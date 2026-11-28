@@ -216,7 +216,8 @@ describe("voice session host: stops", () => {
     const child = childOf("acp", proc.pid);
     await until(() => host.size() === 0);
     await until(() => !alive(proc.pid) && !alive(child));
-    expect(logs.some((l) => l.includes("reason=idle"))).toBe(true);
+    // The stop logs its reason at its end, after the bridge and the record are gone.
+    await until(() => logs.some((l) => l.includes("reason=idle")));
   });
 
   it("does not stop for idleness while a turn runs, and re-arms after it", async () => {
@@ -343,7 +344,7 @@ describe("voice session host: stops", () => {
     const proc = await warm(host, key());
     await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toThrow();
     await until(() => host.size() === 0 && !alive(proc.pid));
-    expect(logs.some((l) => l.includes("reason=client_closed"))).toBe(true);
+    await until(() => logs.some((l) => l.includes("reason=client_closed")));
     expect((await host.acquire(input(key()))).kind).toBe("warm");
   });
 
