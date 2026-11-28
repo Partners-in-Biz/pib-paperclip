@@ -1735,3 +1735,9 @@ export async function deleteAudienceMember(ctx: PluginContext, companyId: string
   const res = await ctx.db.execute(`DELETE FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
   return res.rowCount > 0;
 }
+
+/** Every contact with an enrollment (any status) in this campaign. */
+export async function enrolledContactIds(ctx: PluginContext, campaignId: string): Promise<Set<string>> {
+  const rows = await ctx.db.query<{ contact_id: string }>(`SELECT DISTINCT contact_id FROM ${table(ctx, "campaign_enrollments")} WHERE campaign_id = $1`, [campaignId]);
+  return new Set(rows.map((row) => row.contact_id));
+}

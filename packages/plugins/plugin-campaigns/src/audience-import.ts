@@ -274,3 +274,24 @@ export async function listMembersWithReach(ctx: PluginContext, companyId: string
     })),
   };
 }
+
+/** Our own CRM contacts the page lists for "Pick from CRM": filtered by a search word or a tag, at most 200. Own campaigns only. */
+export async function pickableContacts(ctx: PluginContext, companyId: string, campaign: CampaignDraft, query: unknown, tag: unknown) {
+  const target = importTarget(campaign);
+  if (!target.own) throw new CampaignError("Picking CRM contacts is for our own campaigns; a client's people go on the client's list");
+  const word = typeof query === "string" ? query.trim().slice(0, 100).replace(/[\\%_]/g, (c) => `\\${c}`) : "";
+  const wantedTag = typeof tag === "string" ? tag.trim().toLowerCase().slice(0, 100) : "";
+  const contacts = await ctx.db.query<{ id: string; name: string | null; emails: string[]; tags: string[] }>(
+    `SELECT id, name, emails, tags FROM ${table(ctx, "crm_contacts")}
+      WHERE company_id = $1 AND deleted = false
+        AND ($2 = '' OR name ILIKE '%' || $2 || '%' OR EXISTS (SELECT 1 FROM unnest(emails) AS e(v) WHERE e.v ILIKE '%' || $2 || '%'))
+        AND ($3 = '' OR EXISTS (SELECT 1 FROM unnest(tags) AS t(v) WHERE lower(t.v) = $3))
+      ORDER BY name, id LIMIT 200`,
+    [companyId, word, wantedTag],
+  );
+  const tags = await ctx.db.query<{ tag: string }>(
+    `SELECT DISTINCT lower(t.v) AS tag FROM ${table(ctx, "crm_contacts")}, unnest(tags) AS t(v) WHERE company_id = $1 AND deleted = false ORDER BY 1 LIMIT 100`,
+    [companyId],
+  );
+  return { tag: target.tag, tags: tags.map((row) => row.tag), contacts: contacts.map((row) => ({ id: row.id, name: row.name, email: row.emails?.[0] ?? null, tagged: (row.tags ?? []).some((t) => t.toLowerCase() === target.tag.toLowerCase()) })) };
+}

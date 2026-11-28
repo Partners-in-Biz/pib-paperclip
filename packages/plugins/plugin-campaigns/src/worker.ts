@@ -131,7 +131,7 @@ import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFact
 import { isClientCampaign, isOwnBrandCampaign, ownBrands, withBrand, type OwnBrand } from "./brands.js";
 import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
 import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
-import { applyImport, listMembersWithReach, person, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
+import { applyImport, listMembersWithReach, person, pickableContacts, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
@@ -182,7 +182,7 @@ import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSen
 import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
-import { enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
+import { enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -296,6 +296,7 @@ const plugin = definePlugin({
     act("campaigns.audience-add", (params, context) => audienceAction(ctx, context, params, "add"));
     g.action("campaigns.audience-tick", (params, context) => audienceAction(ctx, context, params, "tick"));
     act("campaigns.audience-members", (params, context) => audienceAction(ctx, context, params, "members"));
+    act("campaigns.audience-contacts", (params, context) => audienceAction(ctx, context, params, "contacts"));
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);
@@ -640,6 +641,7 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
   // Who it goes out as and what is wrong, without asking the web: the page shows this before anyone approves.
   const preflight = await gatherPreflight(ctx, companyId, campaign, steps, { network: false, audience: false }).catch(() => null);
   const running = enrollments.filter((row) => row.status === "running");
+  const enrolledIds = campaign.status === "draft" ? new Set<string>() : await enrolledContactIds(ctx, campaign.id).catch(() => new Set(enrollments.map((row) => row.contactId)));
   const fingerprint = audience ? audienceFingerprint(audience.eligible.map((contact) => contact.id)) : null;
   // The approval bar (plan 5.1): for an own campaign, how many of the people are current clients.
   const deciding = campaign.status === "draft" && Boolean(campaign.approvalIssueId);
@@ -687,6 +689,11 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
     people: peopleRows ? peopleView(peopleRows, steps, now) : null,
     peopleCapped: (peopleRows?.length ?? 0) < stats.enrolled,
     // Before launch nobody is enrolled: the People tab lists who would get it (the same audience the approver sees).
+    // A launched campaign: who matches the audience now but is not in it (a person enrolls them, never an agent on its own).
+    newPeople: campaign.status !== "draft" && campaign.status !== "completed" && audience
+      ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).slice(0, 200).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
+      : null,
+    newPeopleCount: campaign.status !== "draft" && campaign.status !== "completed" && audience ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).length : null,
     audiencePeople: campaign.status === "draft" && audience
       ? audience.eligible.slice(0, 500).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
       : null,
@@ -838,10 +845,11 @@ function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMo
 }
 
 /** The page's Add people (audience-import.ts). An own campaign's result carries the CRM call the page makes next. */
-async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members") {
+async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts") {
   const companyId = requiredCompany(context);
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (step === "members") return listMembersWithReach(ctx, companyId, campaign, params.listName);
+  if (step === "contacts") return pickableContacts(ctx, companyId, campaign, params.query, params.tag);
   if (step === "tick") return tickContacts(ctx, companyId, campaign, stringList(params, "contactIds") ?? []);
   const people = step === "add" ? [person(1, params.name, params.email, params.phone)] : readCsvPeople(requiredString(params, "csv"), columnMapOf(params.columns)).people;
   if (step === "preview") return previewImport(ctx, companyId, campaign, people, params.listName);
