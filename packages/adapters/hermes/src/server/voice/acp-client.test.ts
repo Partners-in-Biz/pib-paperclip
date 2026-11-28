@@ -70,6 +70,17 @@ describe("AcpClient", () => {
     expect(client.closed).toBe(true);
   });
 
+  it("calls onClosed once, also for a line over the size limit", async () => {
+    const { client, stdout, tick } = fakeChild();
+    const reasons: string[] = [];
+    client.onClosed = (reason) => reasons.push(reason);
+    stdout.write("x".repeat(16 * 1024 * 1024 + 1));
+    await tick();
+    client.close("again");
+    expect(reasons).toEqual(["hermes acp sent a line over the size limit"]);
+    expect(client.closed).toBe(true);
+  });
+
   it("times a request out", async () => {
     const { client } = fakeChild();
     await expect(client.request("initialize", {}, { timeoutMs: 20 })).rejects.toMatchObject({ code: "timeout" });

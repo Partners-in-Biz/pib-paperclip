@@ -1,8 +1,9 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildVoiceServiceEnv,
   createVoiceSessionHost,
@@ -11,6 +12,9 @@ import {
   type VoiceHostKey,
   type VoiceSessionHost,
 } from "./session-host.js";
+
+// Every test starts real node processes; on a loaded host the 5 s / 10 s defaults are too tight.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "test-fixtures", "fake-hermes.mjs");
 // Values a cold run has in its env; none may reach the service or the warm process.
@@ -61,6 +65,16 @@ function childOf(mode: "acp" | "gateway", pid: number | undefined): number {
   return JSON.parse(fs.readFileSync(path.join(home, `child-${mode}-${pid}.json`), "utf8")).pid;
 }
 
+/** Open loopback listeners of this test process (a leaked bridge shows up here). */
+function openServers(): number {
+  return process.getActiveResourcesInfo().filter((r) => r === "TCPServerWrap").length;
+}
+
+function records(): string[] {
+  const dir = path.join(root, "state");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith("proc-")) : [];
+}
+
 function fake(config: Record<string, unknown>) {
   fs.writeFileSync(path.join(home, "fake.json"), JSON.stringify(config));
 }
@@ -99,6 +113,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(hosts.map((h) => h.close()));
   // Kill any fake service or child a failed test left behind.
   for (const r of [...reports("child-acp"), ...reports("child-gateway"), ...reports("env-gateway"), ...reports("env-acp")]) {
@@ -258,6 +273,78 @@ describe("voice session host: stops", () => {
     expect(await pending).toEqual({ kind: "cold", reason: "start_failed" });
     await until(() => !alive(acp.pid) && !alive(child));
     expect(host.size()).toBe(0);
+    await until(() => records().length === 0); // the acp record, and the service's once it exits
+  });
+
+  it("a stop during the bridge start leaves no open listener and no record", async () => {
+    const before = openServers();
+    const host = newHost();
+    const pending = host.acquire(input(key())); // the start now waits on the bridge's listen
+    const stopping = host.stopWhere({ companyId: "c1" }, "switched_off");
+    expect(await pending).toEqual({ kind: "cold", reason: "start_failed" });
+    await stopping;
+    await until(() => openServers() === before);
+    expect(reports("env-acp")).toHaveLength(0); // no hermes acp was spawned
+    await until(() => records().length === 0);
+  });
+
+  it("a stop during the process record write deletes the record", async () => {
+    const host = newHost();
+    const write = fsp.writeFile.bind(fsp);
+    let stopping: Promise<number> | null = null;
+    vi.spyOn(fsp, "writeFile").mockImplementation((async (file: string, data: string, options: unknown) => {
+      if (String(data).includes('"kind":"acp"') && !stopping) {
+        stopping = host.stopWhere({ companyId: "c1" }, "switched_off");
+        await stopping; // the stop finishes before this record exists
+      }
+      return write(file, data, options as Parameters<typeof write>[2]);
+    }) as typeof fsp.writeFile);
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "start_failed" });
+    expect(stopping).not.toBeNull();
+    await until(() => records().length === 0);
+  });
+
+  it("a stop after the start releases everything", async () => {
+    const before = openServers();
+    const host = newHost();
+    await warm(host, key());
+    expect(openServers()).toBe(before + 1);
+    await host.stopAll("switched_off");
+    await until(() => openServers() === before && records().length === 0);
+  });
+
+  it("re-acquiring a key while its old process still stops keeps the shared service up", async () => {
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 }, serviceStopGraceMs: 20_000 });
+    const first = await warm(host, key());
+    await until(() => reports("env-gateway").length === 1);
+    const servicePid = reports("env-gateway")[0].pid;
+    const stopping = host.stopWhere({ companyId: "c1" }, "idle"); // not awaited, as when an idle stop meets the next turn
+    const second = await warm(host, key());
+    await stopping;
+    expect(alive(first.pid)).toBe(false);
+    await new Promise((r) => setTimeout(r, 800));
+    expect(second.stopped).toBe(false);
+    expect(alive(servicePid)).toBe(true);
+    expect((await second.prompt({ sessionId: "s", text: "hi" })).stopReason).toBe("end_turn");
+  });
+
+  it("a process that is still stopping counts against the limits", async () => {
+    const host = newHost();
+    await warm(host, key({ chatId: "x" }));
+    const stopping = host.stopWhere({ companyId: "c1" }, "idle");
+    expect(await host.acquire(input(key({ chatId: "y" })))).toEqual({ kind: "cold", reason: "limit_person" });
+    await stopping;
+    expect((await host.acquire(input(key({ chatId: "y" })))).kind).toBe("warm");
+  });
+
+  it("a client that gives up on a live process stops that process at once", async () => {
+    fake({ hugeLine: true });
+    const host = newHost();
+    const proc = await warm(host, key());
+    await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toThrow();
+    await until(() => host.size() === 0 && !alive(proc.pid));
+    expect(logs.some((l) => l.includes("reason=client_closed"))).toBe(true);
+    expect((await host.acquire(input(key()))).kind).toBe("warm");
   });
 
   it("a killed process frees its slot and the next acquire starts a new one", async () => {

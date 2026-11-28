@@ -60,6 +60,7 @@ export type VoiceHostStopReason =
   | "agent_paused"
   | "config_changed"
   | "process_exited"
+  | "client_closed"
   | "cancel_grace_expired"
   | "start_failed"
   | "host_closed";
@@ -237,7 +238,10 @@ interface ServiceEntry {
 }
 
 interface Entry {
+  /** The key triple; at most one live entry per id. */
   id: string;
+  /** Unique per entry: a stopping entry and its successor share `id`, never `uid`. */
+  uid: string;
   key: VoiceHostKey;
   fingerprint: string;
   hermesHome: string;
@@ -283,6 +287,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   };
   const entries = new Map<string, Entry>();
   const services = new Map<string, ServiceEntry>();
+  /** Entries whose stop has begun but whose process may still run; they still count against the limits. */
+  const dying = new Set<Entry>();
   let closed = false;
 
   async function writeRecord(kind: ProcessRecord["kind"], pid: number | undefined): Promise<string | null> {
@@ -320,12 +326,12 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         log(`[voice-host] background service exited code=${code ?? "-"} signal=${signal ?? "-"} (attached to the owner if one runs)`);
       });
     }
-    service.refs.add(entry.id);
+    service.refs.add(entry.uid);
   }
 
   function releaseService(entry: Entry): void {
     const service = services.get(entry.hermesHome);
-    if (!service || !service.refs.delete(entry.id) || service.refs.size > 0) return;
+    if (!service || !service.refs.delete(entry.uid) || service.refs.size > 0) return;
     services.delete(entry.hermesHome);
     const child = service.child;
     if (!child) return;
@@ -353,6 +359,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
     if (entry.stopping) return entry.stopping;
     entry.state = "stopping";
     if (entries.get(entry.id) === entry) entries.delete(entry.id);
+    dying.add(entry);
     clearIdle(entry);
     entry.stopping = (async () => {
       const binding = entry.bridge?.current();
@@ -367,6 +374,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       await entry.bridge?.close().catch(() => {});
       if (entry.record) await fs.rm(entry.record, { force: true }).catch(() => {});
       releaseService(entry);
+      dying.delete(entry);
       log(`[voice-host] stopped pid=${entry.child?.pid ?? "-"} reason=${reason}`);
       return gone;
     })();
@@ -378,20 +386,37 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
 
   async function start(entry: Entry, input: VoiceAcquireInput): Promise<void> {
     ensureService(entry, input.command);
-    entry.bridge = await startVoiceTurnBridge({ upstreamUrl: options.upstreamUrl });
-    if (stopRequested(entry)) throw new Error("stopped during start");
+    // Each awaited step: if a stop landed meanwhile, `stopEntry` has already run without this
+    // step's resource, so the resource is released here before the start gives up.
+    const bridge = await startVoiceTurnBridge({ upstreamUrl: options.upstreamUrl });
+    if (stopRequested(entry)) {
+      await bridge.close();
+      throw new Error("stopped during start");
+    }
+    entry.bridge = bridge;
     const child = spawnDetached(input.command, ["acp", "--accept-hooks"], buildVoiceServiceEnv(entry.hermesHome, baseEnv), input.cwd, true);
     entry.child = child;
     entry.client = new AcpClient(child, log);
     entry.client.onUpdate = (update) => entry.listener?.(update);
+    // A client that closes while its process lives (a line over the size limit) is useless: stop it
+    // now, not at the idle stop. A process exit is reported by the exit handler below.
+    entry.client.onClosed = (reason) => {
+      if (stopRequested(entry) || child.exitCode !== null || child.signalCode !== null) return;
+      log(`[voice-host] ACP client closed: ${reason}`);
+      void stopEntry(entry, "client_closed");
+    };
     child.once("exit", (code, signal) => {
       if (entry.state === "stopping") return;
       log(`[voice-host] hermes acp exited unexpectedly code=${code ?? "-"} signal=${signal ?? "-"}`);
       void stopEntry(entry, "process_exited");
     });
     child.once("error", () => entry.client?.close("hermes acp could not start"));
-    entry.record = await writeRecord("acp", child.pid);
-    if (stopRequested(entry)) throw new Error("stopped during start");
+    const record = await writeRecord("acp", child.pid);
+    if (stopRequested(entry)) {
+      if (record) await fs.rm(record, { force: true });
+      throw new Error("stopped during start");
+    }
+    entry.record = record;
     entry.initializeResult = await entry.client.request(
       "initialize",
       { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
@@ -404,7 +429,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   }
 
   function limitRefusal(key: VoiceHostKey): VoiceHostColdReason | null {
-    const live = [...entries.values()];
+    const live = [...entries.values(), ...dying];
     if (live.length >= limits.host) return "limit_host";
     if (live.filter((e) => e.key.companyId === key.companyId).length >= limits.company) return "limit_company";
     // A user id is instance-wide: one person gets one warm process across all companies.
@@ -528,6 +553,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       buildVoiceServiceEnv(input.hermesHome, baseEnv); // validates the home before anything starts
       const entry: Entry = {
         id,
+        uid: randomUUID(),
         key: { ...input.key },
         fingerprint: input.fingerprint,
         hermesHome: input.hermesHome,

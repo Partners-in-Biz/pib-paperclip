@@ -42,6 +42,11 @@ if (mode === "gateway") {
     else if (msg.method === "session/load") setTimeout(() => send({ id: msg.id, result: {} }), cfg.loadMs ?? 0);
     else if (msg.method === "session/prompt") {
       const { sessionId } = msg.params;
+      // A line over the client's 16 MiB limit, with no newline: the client must give up on the stream.
+      if (cfg.hugeLine) {
+        process.stdout.write("x".repeat(17 * 1024 * 1024));
+        return;
+      }
       send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
       const finish = (stopReason) => {
         clearTimeout(active?.timer);

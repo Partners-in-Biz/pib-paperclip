@@ -40,6 +40,8 @@ export class AcpClient {
   private buffer = "";
   private closedReason: string | null = null;
   onUpdate: (update: AcpSessionUpdate) => void = () => {};
+  /** Called once when the client closes (process exit, broken stream or `close`). */
+  onClosed: (reason: string) => void = () => {};
 
   constructor(
     private readonly child: Pick<ChildProcess, "stdin" | "stdout" | "on">,
@@ -65,6 +67,11 @@ export class AcpClient {
       this.pending.delete(id);
       if (entry.timer) clearTimeout(entry.timer);
       entry.reject(new AcpRequestError(entry.method, "exited", reason));
+    }
+    try {
+      this.onClosed(reason);
+    } catch {
+      // A faulty listener must not break the close.
     }
   }
 
