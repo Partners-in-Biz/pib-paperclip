@@ -110,7 +110,15 @@ export async function startVoiceTurnBridge(input: StartVoiceTurnBridgeInput): Pr
   const upstreamOrigin = new URL(input.upstreamUrl).origin;
   const maxBodyBytes = input.maxBodyBytes ?? DEFAULT_SANDBOX_CALLBACK_BRIDGE_MAX_BODY_BYTES;
   const requestTimeoutMs = input.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  const emit = input.onEvent ?? (() => {});
+  const onEvent = input.onEvent;
+  // A logger fault must never stop the gate from answering: errors are dropped.
+  const emit = (event: VoiceTurnBridgeEvent) => {
+    try {
+      onEvent?.(event);
+    } catch {
+      // ignored on purpose
+    }
+  };
   const token = randomBytes(32).toString("base64url");
   let generation = 0;
   let bound: { runId: string; runToken: string; generation: number; abort: AbortController } | null = null;
@@ -200,7 +208,10 @@ export async function startVoiceTurnBridge(input: StartVoiceTurnBridgeInput): Pr
     }
   };
 
-  const server = http.createServer((req, res) => void handle(req, res));
+  const server = http.createServer((req, res) => {
+    // Last resort: an unexpected fault closes the connection instead of leaving the caller hanging.
+    handle(req, res).catch(() => res.destroy());
+  });
   server.requestTimeout = requestTimeoutMs;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

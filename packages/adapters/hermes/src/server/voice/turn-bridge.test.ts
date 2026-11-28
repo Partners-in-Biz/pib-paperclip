@@ -27,7 +27,10 @@ async function startUpstream() {
         res.end(JSON.stringify({ runId: req.headers["x-paperclip-run-id"] }));
       };
       if (req.url?.startsWith("/api/slow")) held.push(reply);
-      else reply();
+      else if (req.url?.startsWith("/api/redirect")) {
+        res.writeHead(302, { location: "/elsewhere" });
+        res.end();
+      } else reply();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -232,6 +235,51 @@ describe("voice turn bridge", () => {
     });
     expect([413, -1]).toContain(streamed);
     expect(upstream.seen).toHaveLength(0);
+  });
+
+  it("passes a redirect back to the caller and never follows it", async () => {
+    bridge.bind({ runId: "run-1", runToken: "tok-1" });
+    const res = await call(bridge, "/api/redirect", { redirect: "manual" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/elsewhere");
+    expect(upstream.seen.map((s) => s.url)).toEqual(["/api/redirect"]);
+  });
+
+  it("gives up on an upstream that never answers after requestTimeoutMs", async () => {
+    const quick = await startVoiceTurnBridge({ upstreamUrl: upstream.url, requestTimeoutMs: 150 });
+    try {
+      quick.bind({ runId: "run-1", runToken: "tok-1" });
+      const started = Date.now();
+      const res = await call(quick, "/api/slow", { method: "POST", body: "{}" });
+      expect(res.status).toBe(502);
+      expect((await res.json()).code).toBe("voice_bridge_upstream");
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(quick.current()?.runId).toBe("run-1");
+    } finally {
+      await quick.close();
+    }
+  });
+
+  it("still answers when the onEvent logger throws", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    const noisy = await startVoiceTurnBridge({ upstreamUrl: upstream.url, onEvent: () => { throw new Error("logger down"); } });
+    try {
+      const timed = (path: string, init: RequestInit & { token?: string } = {}) =>
+        call(noisy, path, { ...init, signal: AbortSignal.timeout(3_000) });
+      expect((await timed("/api/agents/me", { token: "wrong" })).status).toBe(401);
+      expect((await timed("/api/agents/me")).status).toBe(403);
+      noisy.bind({ runId: "run-1", runToken: "tok-1" });
+      const ok = await timed("/api/issues/a/comments", { method: "POST", body: "{}" });
+      expect(ok.status).toBe(201);
+      expect(await ok.json()).toEqual({ runId: "run-1" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+      await noisy.close();
+    }
   });
 
   it("close() drops the binding and aborts requests in flight", async () => {
