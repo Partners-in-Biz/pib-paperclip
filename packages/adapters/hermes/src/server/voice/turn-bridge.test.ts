@@ -98,6 +98,19 @@ describe("voice turn bridge", () => {
     expect(upstream.seen).toHaveLength(1);
   });
 
+  it("checks the token before the turn: a wrong or missing token gets 401 with no turn bound", async () => {
+    // With the checks swapped this would be 403, which tells any loopback caller whether a turn is bound.
+    for (const token of ["", "tok-1", `${bridge.token}x`, bridge.token.slice(1)]) {
+      const res = await call(bridge, "/api/agents/me", { token });
+      expect(res.status, token).toBe(401);
+      expect((await res.json()).code).toBe("voice_bridge_bad_token");
+    }
+    const unbound = await call(bridge, "/api/agents/me");
+    expect(unbound.status).toBe(403);
+    expect((await unbound.json()).code).toBe("voice_bridge_no_turn");
+    expect(upstream.seen).toHaveLength(0);
+  });
+
   it("refuses a wrong or missing bridge token with 401, also while a turn is bound", async () => {
     bridge.bind({ runId: "run-1", runToken: "tok-1" });
     for (const token of ["", "tok-1", `${bridge.token}x`, bridge.token.slice(1)]) {

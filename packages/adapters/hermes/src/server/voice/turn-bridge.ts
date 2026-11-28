@@ -162,7 +162,9 @@ export async function startVoiceTurnBridge(input: StartVoiceTurnBridgeInput): Pr
       } finally {
         signal.removeEventListener("abort", cutBody);
       }
-      // The turn may have ended while the body was read.
+      // Second guard behind `cutBody`: if the turn ended while the body was
+      // read, nothing is forwarded. `cutBody` normally catches this first, so
+      // no test reaches this line on its own; it stays as defence in depth.
       if (ended()) return refuse(403, "voice_bridge_turn_ended", "The voice turn ended");
 
       const headers = new Headers();
