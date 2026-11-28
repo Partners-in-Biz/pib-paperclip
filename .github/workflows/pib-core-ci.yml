@@ -199,11 +199,13 @@ jobs:
             echo "no related test files"
             exit 0
           fi
-          if [ "${#files[@]}" -gt "$RELATED_SHARD_THRESHOLD" ]; then
+          # The chat suite alone outlasts this step (see CHAT_SUITE in the script), so a set that holds it goes to the
+          # shards and the related-chat job at any size. Read from the list above: no second vitest list.
+          chat="$(RELATED_FILES_OVERRIDE="${RUNNER_TEMP}/related-list.txt" bash scripts/ci/pib-core-related-tests.sh has-chat)"
+          if [ "${#files[@]}" -gt "$RELATED_SHARD_THRESHOLD" ] || [ "$chat" = "true" ]; then
             echo "large=true" >> "$GITHUB_OUTPUT"
-            chat="$(bash scripts/ci/pib-core-related-tests.sh has-chat)"
             echo "chat=${chat}" >> "$GITHUB_OUTPUT"
-            echo "::notice::${#files[@]} related test files (over ${RELATED_SHARD_THRESHOLD}): running them in ${RELATED_SHARD_COUNT} parallel shards in the related-sharded job."
+            echo "::notice::${#files[@]} related test files (threshold ${RELATED_SHARD_THRESHOLD}, chat suite: ${chat}): running them in ${RELATED_SHARD_COUNT} parallel shards in the related-sharded job."
             exit 0
           fi
           printf 'related test file: %s\n' "${files[@]}"
