@@ -23,10 +23,13 @@ report(`env-${mode}`, { env: process.env, ppid: process.ppid, argv: process.argv
 if (mode === "gateway" && fs.existsSync(path.join(home, "owner"))) process.exit(0); // another service owns the home
 const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 report(`child-${mode}`, { pid: sleeper.pid });
+process.on("exit", () => sleeper.kill("SIGKILL"));
 process.on("SIGTERM", () => process.exit(0));
 
 if (mode === "gateway") {
   setInterval(() => {}, 1000);
+  // Like Hermes's --idle-exit: the service ends itself (here soon, so no test leaves one behind).
+  if (process.argv.includes("--idle-exit")) setTimeout(() => process.exit(0), config().idleExitMs ?? 5000);
 } else if (mode === "acp") {
   const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let active = null;

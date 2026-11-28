@@ -109,7 +109,6 @@ function newHost(extra: Partial<Parameters<typeof createVoiceSessionHost>[0]> = 
     upstreamUrl: "http://127.0.0.1:9",
     baseEnv: RUN_ENV,
     cancelGraceMs: 300,
-    serviceStopGraceMs: 500,
     log: (l) => logs.push(l),
     ...extra,
   });
@@ -136,9 +135,25 @@ beforeEach(() => {
   logs = [];
 });
 
+/** Pids of fake hermes processes of this test (their command line holds the test's temp dir). */
+function fakePids(): number[] {
+  const pids: number[] = [];
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      if (fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(command)) pids.push(Number(name));
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return pids;
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(hosts.map((h) => h.close()));
+  // The host never stops a service it started (it idle-exits); stop this test's fakes here.
+  for (const pid of fakePids()) process.kill(pid, "SIGTERM");
   // Kill any fake service or child a failed test left behind.
   for (const r of [...reports("child-acp"), ...reports("child-gateway"), ...reports("env-gateway"), ...reports("env-acp")]) {
     for (const pid of [r.pid, r.data.pid]) if (pid && alive(pid)) process.kill(pid, "SIGKILL");
@@ -190,7 +205,7 @@ describe("voice session host: background service", () => {
     const proc = await warm(host, key());
     await until(() => reports("env-gateway").length === 1);
     const [service] = reports("env-gateway");
-    expect(service.data.argv).toEqual(["gateway", "run", "--quiet"]);
+    expect(service.data.argv).toEqual(["gateway", "run", "--quiet", "--idle-exit"]);
     expect(service.data.ppid).toBe(process.pid); // started by the host, not by an agent's process
     expect(service.data.ppid).not.toBe(proc.pid);
     const expected = { PATH: RUN_ENV.PATH, HOME: RUN_ENV.HOME, HERMES_HOME: home, LANG: "C.UTF-8" };
@@ -203,9 +218,8 @@ describe("voice session host: background service", () => {
     expect(buildVoiceServiceEnv(home, RUN_ENV)).toEqual(expected);
   });
 
-  it("starts one service per Hermes home and stops it with the last process", async () => {
-    // A long kill grace: the service must end on the SIGTERM, not on the fallback kill.
-    const host = newHost({ limits: { host: 3, company: 3, person: 3 }, serviceStopGraceMs: 20_000 });
+  it("starts one service per Hermes home and never stops it: not with the last process, not on close", async () => {
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
     await warm(host, key({ chatId: "x" }));
     await warm(host, key({ chatId: "y" }));
     await until(() => reports("child-gateway").length === 1);
@@ -214,16 +228,36 @@ describe("voice session host: background service", () => {
     const servicePid = services[0].pid;
     const serviceChild = childOf("gateway", servicePid);
     await host.stopWhere({ companyId: "c1", chatId: "x" }, "idle");
-    expect(alive(servicePid)).toBe(true);
     await host.stopWhere({ companyId: "c1", chatId: "y" }, "idle");
-    await until(() => !alive(servicePid) && !alive(serviceChild), 3000);
+    await host.close();
+    await new Promise((r) => setTimeout(r, 500));
+    // Other agents' cold runs may use it; it ends itself through --idle-exit.
+    expect(alive(servicePid)).toBe(true);
+    expect(alive(serviceChild)).toBe(true);
+  });
+
+  it("starts a new service only when the one it started has exited", async () => {
+    fake({ idleExitMs: 60_000 }); // the test ends the first service itself
+    const host = newHost();
+    await warm(host, key({ chatId: "x" }));
+    await until(() => reports("env-gateway").length === 1);
+    const first = reports("env-gateway")[0].pid;
+    await host.stopAll("idle");
+    await warm(host, key({ chatId: "y" }));
+    await new Promise((r) => setTimeout(r, 300)); // room for a wrong second start to show up
+    expect(reports("env-gateway")).toHaveLength(1); // the first still runs: no second start
+    process.kill(first, "SIGKILL"); // stands for its idle exit
+    await until(() => logs.some((l) => l.includes(`background service pid=${first} exited`)));
+    await host.stopAll("idle");
+    await warm(host, key({ chatId: "z" }));
+    await until(() => reports("env-gateway").length === 2);
   });
 
   it("attaches when a service already owns the home", async () => {
     fs.writeFileSync(path.join(home, "owner"), "");
     const host = newHost();
     const proc = await warm(host, key());
-    await until(() => logs.some((l) => l.includes("background service exited code=0")));
+    await until(() => logs.some((l) => /background service pid=\d+ exited code=0/.test(l)));
     expect(proc.stopped).toBe(false);
     expect((await proc.prompt({ sessionId: "s", text: "hi" })).stopReason).toBe("end_turn");
   });
@@ -316,7 +350,7 @@ describe("voice session host: stops", () => {
     expect(await pending).toEqual({ kind: "cold", reason: "start_failed" });
     await until(() => !alive(acp.pid) && !alive(child));
     expect(host.size()).toBe(0);
-    await until(() => records().length === 0); // the acp record, and the service's once it exits
+    await until(() => records().length === 0);
   });
 
   it("a stop during the bridge start leaves no open listener and no record", async () => {
@@ -357,7 +391,7 @@ describe("voice session host: stops", () => {
   });
 
   it("re-acquiring a key while its old process still stops keeps the shared service up", async () => {
-    const host = newHost({ limits: { host: 3, company: 3, person: 3 }, serviceStopGraceMs: 20_000 });
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
     const first = await warm(host, key());
     await until(() => reports("env-gateway").length === 1);
     const servicePid = reports("env-gateway")[0].pid;
@@ -405,7 +439,7 @@ describe("voice session host: stops", () => {
     const crashed = newHost(); // stands for the server process before the restart
     const proc = await warm(crashed, key());
     const child = childOf("acp", proc.pid);
-    await until(() => records().length === 2);
+    await until(() => records().length === 1);
     // The earlier server is gone: its records name an owner that no longer runs.
     const dead = await deadProcess();
     for (const name of records()) setOwner(path.join(stateDir, name), dead);
@@ -413,21 +447,51 @@ describe("voice session host: stops", () => {
     fs.writeFileSync(path.join(stateDir, "proc-stale.json"), JSON.stringify({ kind: "acp", pid: process.pid, startTicks: "1", owner: dead }));
     const restarted = newHost();
     const result = await restarted.sweep();
-    expect(result).toEqual({ killed: 2, removed: 3 });
+    expect(result).toEqual({ killed: 1, removed: 2 });
     await until(() => !alive(proc.pid) && !alive(child));
     expect(fs.readdirSync(stateDir)).toEqual([]);
     expect(await sweepLeftovers(path.join(root, "missing"))).toEqual({ killed: 0, removed: 0 });
   });
 
+  it("a sweep never signals a service, even one an earlier server recorded", async () => {
+    const stateDir = path.join(root, "state");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const service = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      await until(() => readStartTicks(service.pid!) !== null);
+      const dead = await deadProcess();
+      fs.writeFileSync(
+        path.join(stateDir, "proc-service.json"),
+        JSON.stringify({ kind: "service", pid: service.pid, startTicks: readStartTicks(service.pid!), owner: dead }),
+      );
+      expect(await sweepLeftovers(stateDir)).toEqual({ killed: 0, removed: 1 });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(alive(service.pid)).toBe(true);
+    } finally {
+      service.kill("SIGKILL");
+    }
+  });
+
+  it("an owner whose pid now belongs to another process counts as gone", async () => {
+    const stateDir = path.join(root, "state");
+    const host = newHost();
+    const proc = await warm(host, key());
+    await until(() => records().length === 1);
+    // The owner died and its pid was reused (here by this test runner, with another start time).
+    for (const name of records()) setOwner(path.join(stateDir, name), { pid: process.pid, startTicks: "1" });
+    expect(await sweepLeftovers(stateDir)).toEqual({ killed: 1, removed: 1 });
+    await until(() => !alive(proc.pid));
+  });
+
   it("a sweep on a host with a live process kills nothing", async () => {
     const host = newHost();
     const proc = await warm(host, key());
-    await until(() => records().length === 2);
+    await until(() => records().length === 1);
     expect(await host.sweep()).toEqual({ killed: 0, removed: 0 });
     await new Promise((r) => setTimeout(r, 300));
     expect(proc.stopped).toBe(false);
     expect(alive(proc.pid)).toBe(true);
-    expect(records()).toHaveLength(2);
+    expect(records()).toHaveLength(1);
     expect((await proc.prompt({ sessionId: "s", text: "hi" })).stopReason).toBe("end_turn");
   });
 
@@ -435,7 +499,7 @@ describe("voice session host: stops", () => {
     const stateDir = path.join(root, "state");
     const first = newHost();
     const proc = await warm(first, key());
-    await until(() => records().length === 2);
+    await until(() => records().length === 1);
     // Another server process that still runs owns these records.
     const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     try {
@@ -443,7 +507,7 @@ describe("voice session host: stops", () => {
       for (const name of records()) setOwner(path.join(stateDir, name), { pid: other.pid!, startTicks: readStartTicks(other.pid!) });
       expect(await sweepLeftovers(stateDir)).toEqual({ killed: 0, removed: 0 });
       expect(alive(proc.pid)).toBe(true);
-      expect(records()).toHaveLength(2);
+      expect(records()).toHaveLength(1);
     } finally {
       other.kill("SIGKILL");
     }

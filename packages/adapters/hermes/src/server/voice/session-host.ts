@@ -7,12 +7,14 @@
  * never from a client value; the host only ever compares whole keys, so two
  * chats of one agent never share a process.
  *
- * - Background service: at the first process of a Hermes home the host starts
- *   `hermes gateway run --quiet` itself, side by side with `hermes acp` (the
- *   start mode PAR-15334 measured), with a fixed env built here and nothing
- *   else: no run, agent or secret value. If a service already owns the home,
- *   the started one exits and the process attaches to the owner. The host
- *   stops the service it started when the last process of that home stops.
+ * - Background service: when a process starts and no service this host
+ *   started for that Hermes home still runs, the host starts
+ *   `hermes gateway run --quiet --idle-exit` itself, side by side with
+ *   `hermes acp` (the start mode PAR-15334 measured), with a fixed env built
+ *   here and nothing else: no run, agent or secret value. If a service already
+ *   owns the home, the started one exits and the process attaches to the
+ *   owner. The host never signals the service: other agents' cold runs attach
+ *   to it too, so it ends itself after Hermes's idle time (`--idle-exit`).
  *   The `hermes acp` process gets the same fixed env.
  * - Limits (decision D3): 3 on the host, 2 per company, 1 per person. Over a
  *   limit the caller gets `{ kind: "cold" }` and no process starts.
@@ -55,7 +57,6 @@ export const VOICE_HOST_CANCEL_GRACE_MS = 2_000;
 export const VOICE_HOST_MAX_PROMPT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
 const LOAD_TIMEOUT_MS = 120_000;
-const SERVICE_STOP_GRACE_MS = 10_000;
 const KILL_CONFIRM_MS = 5_000;
 const RECORD_PREFIX = "proc-";
 
@@ -123,7 +124,6 @@ export interface VoiceSessionHostOptions {
   cancelGraceMs?: number;
   /** Longest a prompt may run before the host cancels it. Default `VOICE_HOST_MAX_PROMPT_MS`. */
   maxPromptMs?: number;
-  serviceStopGraceMs?: number;
   log?: (line: string) => void;
   /** Base env for the fixed service env (PATH and HOME only are read). Tests inject it. */
   baseEnv?: NodeJS.ProcessEnv;
@@ -210,7 +210,8 @@ interface ProcessIdentity {
 }
 
 interface ProcessRecord extends ProcessIdentity {
-  kind: "acp" | "service";
+  /** Only `hermes acp` processes are recorded; the background service is never signalled. */
+  kind: "acp";
   /** The server process that started it. */
   owner?: ProcessIdentity;
 }
@@ -263,9 +264,9 @@ export async function sweepLeftovers(stateDir: string, log: (line: string) => vo
     try {
       const record = JSON.parse(await fs.readFile(file, "utf8")) as ProcessRecord;
       if (ownerMayLive(record.owner)) continue;
-      if (isSameLiveProcess(record)) {
-        // A leftover service may serve a cold run: give it SIGTERM; a leftover client is killed.
-        signalGroup(record.pid, record.kind === "service" ? "SIGTERM" : "SIGKILL");
+      // Never a service: other runs may use it, and it ends itself.
+      if (record.kind === "acp" && isSameLiveProcess(record)) {
+        signalGroup(record.pid, "SIGKILL");
         killed += 1;
         log(`[voice-host] sweep: stopped leftover ${record.kind} pid=${record.pid}`);
       }
@@ -278,17 +279,9 @@ export async function sweepLeftovers(stateDir: string, log: (line: string) => vo
   return { killed, removed };
 }
 
-interface ServiceEntry {
-  child: ChildProcess | null;
-  record: string | null;
-  refs: Set<string>;
-}
-
 interface Entry {
   /** The key triple; at most one live entry per id. */
   id: string;
-  /** Unique per entry: a stopping entry and its successor share `id`, never `uid`. */
-  uid: string;
   key: VoiceHostKey;
   fingerprint: string;
   hermesHome: string;
@@ -325,7 +318,6 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   const idleMs = options.idleMs ?? VOICE_HOST_IDLE_MS;
   const cancelGraceMs = options.cancelGraceMs ?? VOICE_HOST_CANCEL_GRACE_MS;
   const maxPromptMs = options.maxPromptMs ?? VOICE_HOST_MAX_PROMPT_MS;
-  const serviceStopGraceMs = options.serviceStopGraceMs ?? SERVICE_STOP_GRACE_MS;
   const baseEnv = options.baseEnv ?? process.env;
   const log = (line: string) => {
     try {
@@ -336,7 +328,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   };
   const owner: ProcessIdentity = { pid: process.pid, startTicks: processStartTicks(process.pid) };
   const entries = new Map<string, Entry>();
-  const services = new Map<string, ServiceEntry>();
+  /** The service this host last started per Hermes home, only so at most one runs at a time. */
+  const services = new Map<string, ChildProcess>();
   /** Entries whose stop has begun but whose process may still run; they still count against the limits. */
   const dying = new Set<Entry>();
   let closed = false;
@@ -357,39 +350,23 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   }
 
   function ensureService(entry: Entry, command: string): void {
-    let service = services.get(entry.hermesHome);
-    if (!service) {
-      const created: ServiceEntry = { child: null, record: null, refs: new Set() };
-      service = created;
-      services.set(entry.hermesHome, created);
-      const child = spawnDetached(command, ["gateway", "run", "--quiet"], buildVoiceServiceEnv(entry.hermesHome, baseEnv), entry.hermesHome, false);
-      created.child = child;
-      void writeRecord("service", child.pid).then((file) => {
-        if (created.child === child && child.exitCode === null && child.signalCode === null) created.record = file;
-        else if (file) void fs.rm(file, { force: true });
-      });
-      child.once("exit", (code, signal) => {
-        if (created.child === child) created.child = null;
-        if (created.record) void fs.rm(created.record, { force: true });
-        created.record = null;
-        // Exit 0 right after start is the normal case when a service already owns the home.
-        log(`[voice-host] background service exited code=${code ?? "-"} signal=${signal ?? "-"} (attached to the owner if one runs)`);
-      });
-    }
-    service.refs.add(entry.uid);
-  }
-
-  function releaseService(entry: Entry): void {
-    const service = services.get(entry.hermesHome);
-    if (!service || !service.refs.delete(entry.uid) || service.refs.size > 0) return;
-    services.delete(entry.hermesHome);
-    const child = service.child;
-    if (!child) return;
-    signalGroup(child.pid, "SIGTERM");
-    const timer = setTimeout(() => signalGroup(child.pid, "SIGKILL"), serviceStopGraceMs);
-    timer.unref?.();
-    void exitOf(child).then(() => clearTimeout(timer));
-    log("[voice-host] background service stopped: last process of its Hermes home ended");
+    const running = services.get(entry.hermesHome);
+    if (running && running.exitCode === null && running.signalCode === null) return;
+    const child = spawnDetached(
+      command,
+      ["gateway", "run", "--quiet", "--idle-exit"],
+      buildVoiceServiceEnv(entry.hermesHome, baseEnv),
+      entry.hermesHome,
+      false,
+    );
+    // Not tied to this server: it may serve other runs and outlives a restart until its idle exit.
+    child.unref();
+    services.set(entry.hermesHome, child);
+    child.once("exit", (code, signal) => {
+      if (services.get(entry.hermesHome) === child) services.delete(entry.hermesHome);
+      // Exit 0 right after start is the normal case when a service already owns the home.
+      log(`[voice-host] background service pid=${child.pid ?? "-"} exited code=${code ?? "-"} signal=${signal ?? "-"} (attached to the owner if one runs)`);
+    });
   }
 
   function clearIdle(entry: Entry): void {
@@ -423,7 +400,6 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       }
       await entry.bridge?.close().catch(() => {});
       if (entry.record) await fs.rm(entry.record, { force: true }).catch(() => {});
-      releaseService(entry);
       dying.delete(entry);
       log(`[voice-host] stopped pid=${entry.child?.pid ?? "-"} reason=${reason}`);
       return gone;
@@ -615,7 +591,6 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       buildVoiceServiceEnv(input.hermesHome, baseEnv); // validates the home before anything starts
       const entry: Entry = {
         id,
-        uid: randomUUID(),
         key: { ...input.key },
         fingerprint: input.fingerprint,
         hermesHome: input.hermesHome,
