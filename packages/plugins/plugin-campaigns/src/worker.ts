@@ -15,6 +15,7 @@ import {
   type PreferenceValue,
 } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
+import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
 import {
   definePlugin,
@@ -286,6 +287,8 @@ const plugin = definePlugin({
     g.action("campaigns.set-own-brand", (params, context) => setOwnBrandAction(ctx, context, params));
     act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
+    // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
+    act("campaigns.changes", (params, context) => campaignChangesAction(ctx, requiredCompany(context), params));
     // Planning Canvas entity cards (PAR-14423): registered through the kit helper with the guard's `action`.
     registerCanvasCards({ register: g.action, kinds: [campaignCardKind(ctx)] });
     act("campaigns.ab-suggestion", (params, context) => suggestWinner(ctx, requiredCompany(context), params, actionActor(context)));
@@ -1254,7 +1257,7 @@ async function logReplyTool(ctx: PluginContext, companyId: string, params: Recor
 
 /**
  * Pause, resume or complete (tool and page action). A pause records who paused it (`paused_by`); a resume clears
- * `paused_by`. A complete keeps it, for the record of the last pause. Each writes one activity entry.
+ * `paused_by`. A complete keeps it, for the record of the last pause. Each writes one activity entry and one change row.
  * Mode gates (plan 5.2): an agent may always pause; it resumes only its own pause and completes only in Auto.
  */
 async function setStatus(ctx: PluginContext, companyId: string, params: Record<string, unknown>, to: "paused" | "active" | "completed", actor: CampaignActor | null) {
@@ -1270,6 +1273,10 @@ async function setStatus(ctx: PluginContext, companyId: string, params: Record<s
   await setCampaignStatus(ctx, campaign, to, pausedBy);
   const verb = { paused: ["pause", "paused"], active: ["resume", "resumed"], completed: ["complete", "completed"] }[to];
   await logCampaignActivity(ctx, { companyId, actor, action: verb[0]!, summary: verb[1]!, campaign, details: { from: campaign.status, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) } });
+  await recordCampaignChange(ctx, {
+    companyId, campaignId: campaign.id, kind: verb[0] as "pause" | "resume" | "complete", actor, reason: params.reason,
+    detail: { from: campaign.status, to, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) },
+  });
   return { campaignId: campaign.id, status: to, ...(to === "paused" ? { pausedBy } : {}) };
 }
 
@@ -1291,6 +1298,7 @@ async function setMode(ctx: PluginContext, companyId: string, params: Record<str
   if (mode === from) return { campaignId: campaign.id, mode, previousMode: from, changed: false };
   if (!(await setCampaignMode(ctx, campaign, mode))) throw new CampaignError(`Campaign ${campaign.id} was not found.`);
   await logCampaignActivity(ctx, { companyId, actor, action: "set-mode", summary: `set the mode to ${CAMPAIGN_MODE_LABELS[mode]} (was ${CAMPAIGN_MODE_LABELS[from]}) on`, campaign, mode, details: { from } });
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "mode", actor, reason: params.reason, detail: { from, to: mode } });
   return { campaignId: campaign.id, mode, previousMode: from, changed: true };
 }
 
@@ -1840,6 +1848,8 @@ async function declareWinner(ctx: PluginContext, companyId: string, params: Reco
   campaign.winnerVariant = winner;
   await saveCampaign(ctx, campaign);
   await logCampaignActivity(ctx, { companyId, actor, action: "declare-winner", summary: `declared version ${winner.toUpperCase()} the winner of`, campaign, details: { winner, before, suggestion: suggestion.suggestion } });
+  // The numbers it rested on: the reply-rate suggestion at the moment of the decision.
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "winner", actor, reason: params.reason, evidence: { ...suggestion }, detail: { winner, before } });
   return { campaignId: campaign.id, winner, suggestion };
 }
 
