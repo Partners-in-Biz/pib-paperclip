@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeKit } from "../src/video-edit/brand-kits.js";
-import { appliable, applyAnswer, emptyForm, formProblem, formToKit, kitToForm, kitView, partFlags, scopeParam } from "../src/ui/video-brand-kit.js";
+import { applyAnswer, emptyForm, fieldLabel, formProblem, formToKit, kitToForm, kitView, partFlags, scopeParam } from "../src/ui/video-brand-kit.js";
 
 describe("video brand kit form", () => {
   it("an empty form saves an empty kit the worker accepts", () => {
@@ -37,9 +37,10 @@ describe("video brand kit form", () => {
 });
 
 describe("apply brand kit", () => {
-  it("lists the parts the kit has, in the worker's order", () => {
-    expect(appliable({ outro: { assetId: "v", version: 1 }, logo: { assetId: "a", version: 1 }, colors: { primary: "#112233", secondary: null, accent: null }, look: "warm" } as never)).toEqual(["logo", "outro", "text", "look"]);
-    expect(appliable(null)).toEqual([]);
+  it("labels pre-filled fields as the form does", () => {
+    expect(fieldLabel("colors.primary")).toBe("Primary colour");
+    expect(fieldLabel("handle")).toBe("Handle");
+    expect(fieldLabel("other")).toBe("other");
   });
 
   it("sends a flag for every available part, true only when ticked", () => {

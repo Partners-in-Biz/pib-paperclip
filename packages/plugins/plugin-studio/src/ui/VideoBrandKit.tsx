@@ -8,19 +8,19 @@ import { usePluginData } from "@paperclipai/plugin-sdk/ui";
 import { Button, errorText, Field, Input, PageMessage, SectionHeading, Select } from "@partnersinbiz/pib-plugin-ui";
 import { useStudioAction } from "./action.js";
 import { PIB_BASIC_IDS } from "../video-edit/looks.js";
-import { CAPTION_CHOICES, CORNER_CHOICES, COLOR_FIELDS, emptyForm, FONT_CHOICES, formProblem, formToKit, kitToForm, kitView, MEDIA_FIELDS, type KitForm, type MediaField } from "./video-brand-kit.js";
+import { CAPTION_CHOICES, CORNER_CHOICES, COLOR_FIELDS, emptyForm, fieldLabel, FONT_CHOICES, formProblem, formToKit, kitToForm, kitView, MEDIA_FIELDS, type KitForm, type MediaField } from "./video-brand-kit.js";
 
 interface LibraryAsset { id: string; name: string; status?: string; version?: number }
 const grid = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, minWidth: 0 } as const;
 const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0 } as const;
 
-function AssetPick({ companyId, scope, label, kind, value, onChange }: { companyId: string; scope: string; label: string; kind: "image" | "video"; value: KitForm["logo"]; onChange: (v: KitForm["logo"]) => void }) {
+function AssetPick({ companyId, scope, label, kind, value, disabled, onChange }: { disabled: boolean; companyId: string; scope: string; label: string; kind: "image" | "video"; value: KitForm["logo"]; onChange: (v: KitForm["logo"]) => void }) {
   const list = usePluginData<{ assets: LibraryAsset[] }>("assets", { companyId, client: scope, kind, limit: 100 });
   const assets = (list.data?.assets ?? []).filter((a) => a.status !== "archived");
   const known = value ? assets.some((a) => a.id === value.assetId) : true;
   return (
     <Field label={label}>
-      <Select aria-label={label} value={value?.assetId ?? ""} onChange={(e) => { const a = assets.find((x) => x.id === e.target.value); onChange(a ? { assetId: a.id, version: a.version ?? 0 } : e.target.value ? value : null); }}>
+      <Select aria-label={label} value={value?.assetId ?? ""} disabled={disabled} onChange={(e) => { const a = assets.find((x) => x.id === e.target.value); onChange(a ? { assetId: a.id, version: a.version ?? 0 } : e.target.value ? value : null); }}>
         <option value="">None</option>
         {!known && value ? <option value={value.assetId}>{value.assetId} (not in the list)</option> : null}
         {assets.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -100,7 +100,7 @@ export function VideoBrandKit({ companyId, clients, canEdit }: { companyId: stri
             {text("name", "Kit name", 80)}
             {text("handle", "Handle", 60)}
             {text("cta", "Call to action", 120)}
-            {MEDIA_FIELDS.map((m) => <AssetPick key={m.field} companyId={companyId} scope={scope} label={m.label} kind={m.kind} value={form[m.field as MediaField]} onChange={(v) => setForm({ ...form, [m.field]: v })} />)}
+            {MEDIA_FIELDS.map((m) => <AssetPick key={m.field} companyId={companyId} scope={scope} label={m.label} kind={m.kind} value={form[m.field as MediaField]} disabled={!canEdit} onChange={(v) => setForm({ ...form, [m.field]: v })} />)}
             {pick("logoCorner", "Logo corner", CORNER_CHOICES)}
             {pick("font", "Font", FONT_CHOICES)}
             {pick("captionStyle", "Caption style", CAPTION_CHOICES)}
@@ -109,7 +109,7 @@ export function VideoBrandKit({ companyId, clients, canEdit }: { companyId: stri
               <Field key={key} label={label}><Input aria-label={label} placeholder="#1a2b3c" maxLength={7} value={form[key]} disabled={!canEdit} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /></Field>
             ))}
           </div>
-          {prefilled.length ? <PageMessage tone="warning" message={`Filled from the CRM, not saved yet: ${prefilled.join(", ")}.`} /> : null}
+          {prefilled.length ? <PageMessage tone="warning" message={`Filled from the CRM, not saved yet: ${prefilled.map(fieldLabel).join(", ")}.`} /> : null}
           {problem ? <PageMessage tone="danger" message={problem} /> : null}
           {message ? <PageMessage tone={message.tone} message={message.text} /> : null}
           {canEdit ? <div style={row}><Button disabled={busy || Boolean(problem)} onClick={() => void save()}>{busy ? "Saving…" : "Save brand kit"}</Button></div> : <PageMessage tone="warning" message="You can look at the brand kit but not change it." />}

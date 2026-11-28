@@ -71,14 +71,12 @@ export function kitView(raw: unknown): KitView | null {
 /** The scope the worker's `client` param takes: "own" or "<kind>:<id>". */
 export const scopeParam = (client: { kind?: string | null; id?: string | null } | null | undefined): string => (client?.id ? `${client.kind ?? "client"}:${client.id}` : "own");
 
-/** Which parts of the kit "Apply brand kit" can put on an edit (mirrors the worker's check). */
-export function appliable(kit: Partial<VideoBrandKit> | null | undefined): BrandPart[] {
-  const k = (kit ?? {}) as Partial<VideoBrandKit>;
-  const has: Record<BrandPart, boolean> = {
-    logo: Boolean(k.logo), intro: Boolean(k.intro), outro: Boolean(k.outro),
-    text: Boolean(k.font || k.colors?.primary), captions: Boolean(k.captionStyle), look: Boolean(k.look),
-  };
-  return PART_ORDER.filter((p) => has[p]);
+/** A pre-filled field's name as the form labels it ("colors.primary" reads "Primary colour"). */
+export function fieldLabel(field: string): string {
+  const color = COLOR_FIELDS.find(([key]) => `colors.${key}` === field);
+  if (color) return color[1];
+  const names: Record<string, string> = { name: "Kit name", handle: "Handle", cta: "Call to action", font: "Font", logo: "Logo" };
+  return names[field] ?? field;
 }
 
 export interface ApplyAnswer { ops: unknown[]; undo: unknown[]; applied: BrandPart[] }

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useHostContext } from "@paperclipai/plugin-sdk/ui";
 import { Button, errorText, Modal, PageMessage } from "@partnersinbiz/pib-plugin-ui";
 import { useStudioAction } from "../action.js";
-import { applyAnswer, PART_LABELS, partFlags, type ApplyAnswer } from "../video-brand-kit.js";
+import { applyAnswer, PART_LABELS, PART_ORDER, partFlags, type ApplyAnswer } from "../video-brand-kit.js";
 import { liveUndo } from "./beat-panel.js";
 import type { EditorStore } from "./editor-store.js";
 import type { BrandPart } from "../../video-edit/apply-brand-kit.js";
@@ -23,7 +23,7 @@ export function ApplyBrandKitButton({ store }: { store: EditorStore }) {
   );
 }
 
-const PARTS: readonly BrandPart[] = ["logo", "intro", "outro", "text", "captions", "look"];
+const PARTS = PART_ORDER;
 
 export function ApplyBrandKitDialog({ store, onClose }: { store: EditorStore; onClose: () => void }) {
   const { edit, revision, busy } = useSyncExternalStore(store.subscribe, store.getState, store.getState);
