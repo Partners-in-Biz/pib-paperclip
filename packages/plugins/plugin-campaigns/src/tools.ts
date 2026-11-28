@@ -9,6 +9,7 @@ const str = (description: string): JsonSchema => ({ type: "string", description 
 const int = (description: string, minimum = 0): JsonSchema => ({ type: "integer", minimum, description });
 
 const campaignId = str("Campaign id, from create-campaign or list-campaigns.");
+const reason = str("Optional. Why, in one sentence. Kept on the campaign's record of changes.");
 const enrollmentId = str("Enrollment id: one contact in one campaign (from launch-campaign, enroll-contact, or the step or reply issue).");
 const variant = { type: "string", enum: ["a", "b"], description: "Step version: a (the original) or b (the A/B test version)." } satisfies JsonSchema;
 
@@ -124,27 +125,27 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "pause-campaign",
     displayName: "Pause campaign",
     description: "Pause an active campaign. Nothing is sent and no step issues open until resume-campaign.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "set-campaign-mode",
     displayName: "Set campaign mode",
     description:
       "Set what agents may do on a campaign without a person: off or safe. An agent may lower the mode (safe to off), never raise it: a person raises it on the campaign screen. full (Auto) is refused until it ships. The change applies from now on: what was sent or enrolled stays.",
-    parametersSchema: schema(["campaignId", "mode"], { campaignId, mode: autopilotMode }),
+    parametersSchema: schema(["campaignId", "mode"], { campaignId, mode: autopilotMode, reason }),
   },
   {
     name: "resume-campaign",
     displayName: "Resume campaign",
     description:
       "Resume a paused campaign so due steps go out again. A campaign a person or the automatic pause stopped is resumed by a person, in every mode; one this agent paused itself, by the agent only in Auto (full). When refused, say so on the campaign's task.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "complete-campaign",
     displayName: "Complete campaign",
     description: "End an active or paused campaign. Nothing more is sent. In Off and Safe a person completes it; in Auto (full) an agent may once every enrollment is finished.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "campaign-stats",
@@ -418,6 +419,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["campaignId", "winner"], {
       campaignId,
       winner: { type: "string", enum: ["a", "b"], description: "The variant a person chose." },
+      reason,
     }),
   },
   {

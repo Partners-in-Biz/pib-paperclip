@@ -28,7 +28,7 @@ const rows = (entry: AccessTableEntry, keys: string[]) => Object.fromEntries(key
 
 /** Open to a limited person, within his own companies' campaigns (stage B2). */
 const SCOPED = new Set([
-  "campaigns.load", "campaigns.detail", "campaigns.results", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.create-campaign",
+  "campaigns.load", "campaigns.detail", "campaigns.results", "campaigns.changes", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.create-campaign",
   "campaigns.audience-preview", "campaigns.audience-members", "campaigns.audience-import", "campaigns.audience-add",
   "campaigns.add-step", "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner",
   "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode", "campaigns.client-summary",
@@ -51,7 +51,7 @@ function withScoped(table: Record<string, AccessTableEntry>): AccessTable {
 
 export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   // Page actions.
-  ...rows(VIEW, ["campaigns.load", "campaigns.detail", "campaigns.results", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.growth-load"]),
+  ...rows(VIEW, ["campaigns.load", "campaigns.detail", "campaigns.results", "campaigns.changes", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.growth-load"]),
   // Planning Canvas entity cards (PAR-14423): reading, so `view`, as the page's detail and list.
   ...rows(VIEW, ["canvas.cards.resolve", "canvas.cards.search", "canvas.cards.related"]),
   "campaigns.create-campaign": CREATE,

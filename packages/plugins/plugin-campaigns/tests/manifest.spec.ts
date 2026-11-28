@@ -26,9 +26,9 @@ describe("manifest 0.6", () => {
   });
 
   it("is version 0.8.8 everywhere", () => {
-    expect(manifest.version).toBe("0.26.0");
-    expect(PLUGIN_VERSION).toBe("0.26.0");
-    expect(pkg.version).toBe("0.26.0");
+    expect(manifest.version).toBe("0.27.0");
+    expect(PLUGIN_VERSION).toBe("0.27.0");
+    expect(pkg.version).toBe("0.27.0");
   });
 
   it("declares the activity.log.write capability", () => {
@@ -127,7 +127,7 @@ describe("migrations", () => {
   it("014 is a migration, passes the host guard, widens the step event kinds and indexes the sent events by address", () => {
     const sql = read("014_campaigns.sql");
     expect(files[13]).toBe("014_campaigns.sql");
-    expect(files).toHaveLength(22);
+    expect(files).toHaveLength(23);
     for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
     // Every kind of 013 stays allowed, and the two new ones are added.
@@ -183,6 +183,11 @@ describe("migrations", () => {
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
     const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim();
     expect(code).toBe(`ALTER TABLE ${NAMESPACE}.crm_companies ADD COLUMN IF NOT EXISTS managers jsonb;`);
+  });
+
+  it("023 only creates campaign_changes and its index (Stage 5a; checked in campaign-changes.pg.spec.ts)", () => {
+    expect(files[22]).toBe("023_campaigns.sql");
+    for (const statement of splitSqlStatements(read("023_campaigns.sql"))) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
   });
 
   it("never edits an applied migration: 001 to 013 are live and each file still has the hash it was applied with", () => {
