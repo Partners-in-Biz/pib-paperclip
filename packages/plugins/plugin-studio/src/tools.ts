@@ -6,6 +6,8 @@ import { MAX_BATCH } from "./generation.js";
 import { MAX_ANALYSE_SEC } from "./video-edit/beats.js";
 import { EVERY } from "./video-edit/cut-to-beat.js";
 import { SILENCE_PARAMS } from "./video-edit/silence.js";
+import { LOGO_CORNERS, MAX_KIT_BYTES } from "./video-edit/brand-kits.js";
+import { FONT_IDS } from "./video-edit/fonts.js";
 import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
 import { LIPSYNC } from "./providers/registry.js";
@@ -21,6 +23,7 @@ import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const CLIENT = text('"company:<id>" or "contact:<id>". Omit it to use the client of the issue\'s project, or own work if it has none.');
 const ISSUE = text("The issue this is for. Defaults to the issue of your current run.");
+const MEDIA = { type: "object", additionalProperties: false, required: ["assetId"], properties: { assetId: text("A Studio asset id of this client's library"), version: { type: "integer", minimum: 1, description: "Omit for the current version" } as JsonSchema } } as JsonSchema;
 
 function schema(required: string[], properties: Record<string, JsonSchema>): JsonSchema {
   return { type: "object", additionalProperties: false, required, properties };
@@ -177,6 +180,35 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       minSilence: { type: "number", minimum: SILENCE_PARAMS.minSilence.range[0], maximum: SILENCE_PARAMS.minSilence.range[1], description: `Shortest silence to cut, in seconds; default ${SILENCE_PARAMS.minSilence.default}` } as JsonSchema,
       padding: { type: "number", minimum: SILENCE_PARAMS.padding.range[0], maximum: SILENCE_PARAMS.padding.range[1], description: `Seconds of silence kept next to the sound; default ${SILENCE_PARAMS.padding.default}` } as JsonSchema,
       dryRun: { type: "boolean", description: "Return the ops, cuts and seconds saved without saving; default false" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-brand-kit",
+    displayName: "Read or save a video brand kit",
+    description:
+      `The video brand kit of one scope (own work or one client): name, logo (an image), intro and outro (videos), font (one of ${FONT_IDS.join(", ")}), colours, handle, CTA text, caption style, default look and logo corner. action "get" (default) returns kit (empty fields filled from the CRM brand kit, listed in prefilled), stored (exactly what is saved) and crm (read, unavailable or none). action "save" with kit replaces the whole kit: fields you leave out are cleared, so get first and send it back changed. Assets must be in this client's library (own work: own assets) and of the right kind. At most ${MAX_KIT_BYTES / 1024} KB. Free.`,
+    parametersSchema: schema([], {
+      action: { type: "string", enum: ["get", "save"], description: "Default get" } as JsonSchema,
+      client: CLIENT,
+      issueId: ISSUE,
+      kit: {
+        type: "object",
+        additionalProperties: false,
+        description: "For save: the whole kit (a field left out is cleared)",
+        properties: {
+          name: text("Brand name"),
+          logo: MEDIA,
+          intro: MEDIA,
+          outro: MEDIA,
+          font: { type: "string", enum: [...FONT_IDS] } as JsonSchema,
+          colors: { type: "object", additionalProperties: false, properties: { primary: text("#rrggbb"), secondary: text("#rrggbb"), accent: text("#rrggbb") } } as JsonSchema,
+          handle: text("Social handle, such as @acme"),
+          cta: text("Call-to-action text"),
+          captionStyle: { type: "string", enum: [...CAPTION_STYLES] } as JsonSchema,
+          look: { type: "string", enum: [...PIB_BASIC_IDS] } as JsonSchema,
+          logoCorner: { type: "string", enum: [...LOGO_CORNERS] } as JsonSchema,
+        },
+      } as JsonSchema,
     }),
   },
   {
