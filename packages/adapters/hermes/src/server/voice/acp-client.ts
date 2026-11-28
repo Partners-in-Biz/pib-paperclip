@@ -149,7 +149,8 @@ export class AcpClient {
     if (message.id === undefined) return;
     if (message.method === "session/request_permission") {
       const options = ((message.params as { options?: Array<{ kind?: string; optionId?: string }> })?.options ?? []);
-      const pick = options.find((o) => o.kind === "allow_once") ?? options.find((o) => String(o.kind).startsWith("allow"));
+      // Only a one-time grant: a standing grant (`allow_always`) would outlive this turn.
+      const pick = options.find((o) => o.kind === "allow_once");
       this.write({
         jsonrpc: "2.0",
         id: message.id,

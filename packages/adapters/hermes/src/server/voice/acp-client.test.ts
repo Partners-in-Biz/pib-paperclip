@@ -61,6 +61,18 @@ describe("AcpClient", () => {
     ]);
   });
 
+  it("never picks a standing grant: without allow_once the request is cancelled", async () => {
+    const { sent, reply, tick } = fakeChild();
+    reply({
+      jsonrpc: "2.0",
+      id: "p2",
+      method: "session/request_permission",
+      params: { options: [{ kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" }] },
+    });
+    await tick();
+    expect(sent).toEqual([{ jsonrpc: "2.0", id: "p2", result: { outcome: { outcome: "cancelled" } } }]);
+  });
+
   it("rejects every pending request when the process exits, and later ones at once", async () => {
     const { child, client } = fakeChild();
     const pending = client.request("session/prompt", {});

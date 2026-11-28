@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -73,6 +74,29 @@ function openServers(): number {
 function records(): string[] {
   const dir = path.join(root, "state");
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith("proc-")) : [];
+}
+
+function readStartTicks(pid: number): string | null {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Identity of a process that has exited. */
+async function deadProcess(): Promise<{ pid: number; startTicks: string | null }> {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 200)"], { stdio: "ignore" });
+  await until(() => readStartTicks(child.pid!) !== null);
+  const identity = { pid: child.pid!, startTicks: readStartTicks(child.pid!) };
+  await new Promise((r) => child.once("exit", r));
+  return identity;
+}
+
+function setOwner(file: string, owner: { pid: number; startTicks: string | null }) {
+  const record = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...record, owner }));
 }
 
 function fake(config: Record<string, unknown>) {
@@ -251,6 +275,24 @@ describe("voice session host: stops", () => {
     expect(alive(kept.pid)).toBe(true);
   });
 
+  it("a different Hermes home or command with the same fingerprint replaces the process", async () => {
+    const host = newHost();
+    const before = await warm(host, key());
+    const otherHome = path.join(root, "hermes-home-2");
+    fs.mkdirSync(otherHome);
+    const moved = await host.acquire({ ...input(key()), hermesHome: otherHome });
+    if (moved.kind !== "warm") throw new Error(moved.reason);
+    expect(moved.process.pid).not.toBe(before.pid);
+    await until(() => !alive(before.pid));
+    const otherCommand = path.join(root, "hermes-2.mjs");
+    fs.copyFileSync(command, otherCommand);
+    fs.chmodSync(otherCommand, 0o755);
+    const switched = await host.acquire({ ...input(key()), hermesHome: otherHome, command: otherCommand });
+    if (switched.kind !== "warm") throw new Error(switched.reason);
+    expect(switched.process.pid).not.toBe(moved.process.pid);
+    await until(() => !alive(moved.process.pid));
+  });
+
   it("a config change (new fingerprint) replaces the process", async () => {
     const host = newHost();
     const before = await warm(host, key(), voiceHostFingerprint({ model: "a", provider: "x" }));
@@ -363,15 +405,48 @@ describe("voice session host: stops", () => {
     const crashed = newHost(); // stands for the server process before the restart
     const proc = await warm(crashed, key());
     const child = childOf("acp", proc.pid);
-    await until(() => fs.readdirSync(stateDir).filter((n) => n.startsWith("proc-")).length === 2);
+    await until(() => records().length === 2);
+    // The earlier server is gone: its records name an owner that no longer runs.
+    const dead = await deadProcess();
+    for (const name of records()) setOwner(path.join(stateDir, name), dead);
     // A record whose pid now belongs to another process (here: this test runner) is not killed.
-    fs.writeFileSync(path.join(stateDir, "proc-stale.json"), JSON.stringify({ kind: "acp", pid: process.pid, startTicks: "1" }));
+    fs.writeFileSync(path.join(stateDir, "proc-stale.json"), JSON.stringify({ kind: "acp", pid: process.pid, startTicks: "1", owner: dead }));
     const restarted = newHost();
     const result = await restarted.sweep();
     expect(result).toEqual({ killed: 2, removed: 3 });
     await until(() => !alive(proc.pid) && !alive(child));
     expect(fs.readdirSync(stateDir)).toEqual([]);
     expect(await sweepLeftovers(path.join(root, "missing"))).toEqual({ killed: 0, removed: 0 });
+  });
+
+  it("a sweep on a host with a live process kills nothing", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    await until(() => records().length === 2);
+    expect(await host.sweep()).toEqual({ killed: 0, removed: 0 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(proc.stopped).toBe(false);
+    expect(alive(proc.pid)).toBe(true);
+    expect(records()).toHaveLength(2);
+    expect((await proc.prompt({ sessionId: "s", text: "hi" })).stopReason).toBe("end_turn");
+  });
+
+  it("a sweep leaves the records of another live server alone", async () => {
+    const stateDir = path.join(root, "state");
+    const first = newHost();
+    const proc = await warm(first, key());
+    await until(() => records().length === 2);
+    // Another server process that still runs owns these records.
+    const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      await until(() => readStartTicks(other.pid!) !== null);
+      for (const name of records()) setOwner(path.join(stateDir, name), { pid: other.pid!, startTicks: readStartTicks(other.pid!) });
+      expect(await sweepLeftovers(stateDir)).toEqual({ killed: 0, removed: 0 });
+      expect(alive(proc.pid)).toBe(true);
+      expect(records()).toHaveLength(2);
+    } finally {
+      other.kill("SIGKILL");
+    }
   });
 });
 
@@ -425,6 +500,28 @@ describe("voice session host: turns and cancel", () => {
     await until(() => !alive(child));
     await expect(prompt).rejects.toThrow();
     expect(host.size()).toBe(0);
+  });
+
+  it("a prompt over the maximum time is cancelled through the cancel path", async () => {
+    fake({ promptMs: 10_000 });
+    const host = newHost({ maxPromptMs: 200 });
+    const proc = await warm(host, key());
+    proc.bridge.bind({ runId: "run-1", runToken: "t" });
+    expect((await proc.prompt({ sessionId: "s", text: "long" })).stopReason).toBe("cancelled");
+    expect(proc.bridge.current()).toBeNull();
+    expect(proc.stopped).toBe(false);
+    expect(logs.some((l) => l.includes("prompt ran over 200 ms"))).toBe(true);
+  });
+
+  it("a hung prompt that ignores the cancel is killed and frees its slot", async () => {
+    fake({ promptMs: 60_000, ignoreCancel: true });
+    const host = newHost({ maxPromptMs: 200, cancelGraceMs: 200 });
+    const proc = await warm(host, key());
+    const child = childOf("acp", proc.pid);
+    await expect(proc.prompt({ sessionId: "s", text: "long" })).rejects.toThrow();
+    await until(() => host.size() === 0 && !alive(proc.pid) && !alive(child));
+    await until(() => logs.some((l) => l.includes("reason=prompt_timeout")));
+    expect((await host.acquire(input(key()))).kind).toBe("warm");
   });
 
   it("cancel with no prompt running does nothing", async () => {

@@ -17,8 +17,12 @@
  * - Limits (decision D3): 3 on the host, 2 per company, 1 per person. Over a
  *   limit the caller gets `{ kind: "cold" }` and no process starts.
  * - Stops: 120 s without a turn; `stopWhere` for a switch-off, an agent pause
- *   or a config change; a new fingerprint on `acquire`; `sweepLeftovers` at
- *   server start. Every stop kills the process group, children included.
+ *   or a config change; a new fingerprint, Hermes home or command on
+ *   `acquire`; `sweepLeftovers` at server start (only records whose owning
+ *   server process is gone). Every stop kills the process group, children
+ *   included.
+ * - A prompt that runs longer than `maxPromptMs` (default 5 min) is cancelled
+ *   through the same path as `cancel`, so a hung turn cannot hold a slot.
  * - Cancel: unbind the bridge, ACP `session/cancel`, and a kill after 2 s as a
  *   safety net only. The result names which of the two ended the prompt.
  *
@@ -47,6 +51,8 @@ export interface VoiceHostKey {
 export const VOICE_HOST_LIMITS = { host: 3, company: 2, person: 1 } as const;
 export const VOICE_HOST_IDLE_MS = 120_000;
 export const VOICE_HOST_CANCEL_GRACE_MS = 2_000;
+/** Longest a warm prompt may run before the host cancels it; a spoken turn is far shorter. */
+export const VOICE_HOST_MAX_PROMPT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
 const LOAD_TIMEOUT_MS = 120_000;
 const SERVICE_STOP_GRACE_MS = 10_000;
@@ -62,6 +68,7 @@ export type VoiceHostStopReason =
   | "process_exited"
   | "client_closed"
   | "cancel_grace_expired"
+  | "prompt_timeout"
   | "start_failed"
   | "host_closed";
 /** What ended a cancelled warm prompt (M4f turns the first two into proof for Stop). */
@@ -103,13 +110,19 @@ export interface VoiceAcquireInput {
 }
 
 export interface VoiceSessionHostOptions {
-  /** Private directory (0700) for process records the startup sweep reads. */
+  /**
+   * Private directory (0700) for process records the startup sweep reads. It must belong to
+   * this Paperclip instance alone (under the instance root), never a shared tmp path: a sweep
+   * reads every record in it. Records of a server process that still runs are left alone.
+   */
   stateDir: string;
   /** Paperclip origin the per-process bridge forwards to. */
   upstreamUrl: string;
   limits?: { host: number; company: number; person: number };
   idleMs?: number;
   cancelGraceMs?: number;
+  /** Longest a prompt may run before the host cancels it. Default `VOICE_HOST_MAX_PROMPT_MS`. */
+  maxPromptMs?: number;
   serviceStopGraceMs?: number;
   log?: (line: string) => void;
   /** Base env for the fixed service env (PATH and HOME only are read). Tests inject it. */
@@ -191,15 +204,49 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMEOUT>
 }
 const TIMEOUT = Symbol("timeout");
 
-interface ProcessRecord {
-  kind: "acp" | "service";
+interface ProcessIdentity {
   pid: number;
   startTicks: string | null;
 }
 
+interface ProcessRecord extends ProcessIdentity {
+  kind: "acp" | "service";
+  /** The server process that started it. */
+  owner?: ProcessIdentity;
+}
+
+/** True when the pid still runs and is the same process (same start time). */
+function isSameLiveProcess(identity: ProcessIdentity | undefined): boolean {
+  return (
+    !!identity &&
+    Number.isInteger(identity.pid) &&
+    identity.pid > 1 &&
+    identity.startTicks !== null &&
+    processStartTicks(identity.pid) === identity.startTicks
+  );
+}
+
+/** The owner a record names is still running (or cannot be judged): its processes are not leftovers. */
+function ownerMayLive(owner: ProcessIdentity | undefined): boolean {
+  if (!owner || !Number.isInteger(owner.pid) || owner.pid <= 1) return false;
+  // No start time (not Linux): the pid alone decides, erring towards "alive".
+  return owner.startTicks === null ? existsPid(owner.pid) : isSameLiveProcess(owner);
+}
+
+function existsPid(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /**
  * Kill what an earlier server process left behind and delete its records.
- * A pid is killed only when its start time still matches the record.
+ * A record whose owning server process still runs (this one included) is
+ * skipped: those processes are live calls, not leftovers. A pid is killed
+ * only when its start time still matches the record.
  */
 export async function sweepLeftovers(stateDir: string, log: (line: string) => void = () => {}): Promise<{ killed: number; removed: number }> {
   let names: string[];
@@ -215,8 +262,8 @@ export async function sweepLeftovers(stateDir: string, log: (line: string) => vo
     const file = path.join(stateDir, name);
     try {
       const record = JSON.parse(await fs.readFile(file, "utf8")) as ProcessRecord;
-      const live = Number.isInteger(record.pid) && record.pid > 1 && record.startTicks !== null && processStartTicks(record.pid) === record.startTicks;
-      if (live) {
+      if (ownerMayLive(record.owner)) continue;
+      if (isSameLiveProcess(record)) {
         // A leftover service may serve a cold run: give it SIGTERM; a leftover client is killed.
         signalGroup(record.pid, record.kind === "service" ? "SIGTERM" : "SIGKILL");
         killed += 1;
@@ -245,6 +292,7 @@ interface Entry {
   key: VoiceHostKey;
   fingerprint: string;
   hermesHome: string;
+  command: string;
   callStartedAt: number;
   state: "starting" | "ready" | "stopping";
   ready: Promise<Entry | null>;
@@ -276,6 +324,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   const limits = options.limits ?? VOICE_HOST_LIMITS;
   const idleMs = options.idleMs ?? VOICE_HOST_IDLE_MS;
   const cancelGraceMs = options.cancelGraceMs ?? VOICE_HOST_CANCEL_GRACE_MS;
+  const maxPromptMs = options.maxPromptMs ?? VOICE_HOST_MAX_PROMPT_MS;
   const serviceStopGraceMs = options.serviceStopGraceMs ?? SERVICE_STOP_GRACE_MS;
   const baseEnv = options.baseEnv ?? process.env;
   const log = (line: string) => {
@@ -285,6 +334,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       // A logger fault never stops the host.
     }
   };
+  const owner: ProcessIdentity = { pid: process.pid, startTicks: processStartTicks(process.pid) };
   const entries = new Map<string, Entry>();
   const services = new Map<string, ServiceEntry>();
   /** Entries whose stop has begun but whose process may still run; they still count against the limits. */
@@ -295,7 +345,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
     if (!pid) return null;
     await fs.mkdir(options.stateDir, { recursive: true, mode: 0o700 });
     const file = path.join(options.stateDir, `${RECORD_PREFIX}${randomUUID()}.json`);
-    const record: ProcessRecord = { kind, pid, startTicks: processStartTicks(pid) };
+    const record: ProcessRecord = { kind, pid, startTicks: processStartTicks(pid), owner };
     await fs.writeFile(file, JSON.stringify(record), { mode: 0o600 });
     return file;
   }
@@ -437,6 +487,37 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
     return null;
   }
 
+  /** Unbind, ACP cancel, and a kill after the grace as a safety net only. */
+  async function cancelPrompt(entry: Entry, killReason: VoiceHostStopReason = "cancel_grace_expired"): Promise<VoiceCancelResult> {
+    const active = entry.activePrompt;
+    if (!active || !entry.client) return { outcome: "no_prompt" };
+    // 1. Revoke first: from here the process can do nothing as the turn's run.
+    const binding = entry.bridge?.current();
+    if (binding) entry.bridge!.unbind(binding.generation);
+    // 2. ACP cancel. 3. A kill after the grace, as a safety net only.
+    entry.client.notify("session/cancel", { sessionId: active.sessionId });
+    const ended = await within(
+      active.done.then((result) => ({ stopReason: String(result?.stopReason ?? "cancelled") })),
+      cancelGraceMs,
+    );
+    const exited = entry.child ? entry.child.exitCode !== null || entry.child.signalCode !== null : false;
+    if (exited) {
+      await stopEntry(entry, "process_exited");
+      return { outcome: "process_killed" };
+    }
+    if (ended !== TIMEOUT && ended) {
+      log(`[voice-host] cancel: prompt ended by ACP cancel (${ended.stopReason})`);
+      return { outcome: "prompt_ended", stopReason: ended.stopReason };
+    }
+    if (ended !== TIMEOUT && entry.state !== "stopping") {
+      // The prompt failed while the process lives: it is no longer running.
+      return { outcome: "prompt_ended", stopReason: "error" };
+    }
+    const gone = await stopEntry(entry, killReason);
+    log(`[voice-host] cancel: ACP cancel did not end the prompt in ${cancelGraceMs} ms; process ${gone ? "killed" : "kill unconfirmed"}`);
+    return gone ? { outcome: "process_killed" } : { outcome: "unverified" };
+  }
+
   function handle(entry: Entry): VoiceWarmProcess {
     const client = () => {
       if (entry.state !== "ready" || !entry.client) throw new Error("voice host process is not running");
@@ -483,43 +564,23 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         entry.listener = onUpdate ?? null;
         const done = c.request<{ stopReason?: string }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
         entry.activePrompt = { sessionId, done };
+        // A hung prompt would hold its slots for ever (the idle timer is off while it runs).
+        const ceiling = setTimeout(() => {
+          if (entry.activePrompt?.done !== done) return;
+          log(`[voice-host] prompt ran over ${maxPromptMs} ms: cancelling`);
+          void cancelPrompt(entry, "prompt_timeout");
+        }, maxPromptMs);
+        ceiling.unref?.();
         return done
           .then((result) => ({ stopReason: String(result?.stopReason ?? "end_turn") }))
           .finally(() => {
+            clearTimeout(ceiling);
             if (entry.activePrompt?.done === done) entry.activePrompt = null;
             entry.listener = null;
             armIdle(entry);
           });
       },
-      cancel: async () => {
-        const active = entry.activePrompt;
-        if (!active || !entry.client) return { outcome: "no_prompt" };
-        // 1. Revoke first: from here the process can do nothing as the turn's run.
-        const binding = entry.bridge?.current();
-        if (binding) entry.bridge!.unbind(binding.generation);
-        // 2. ACP cancel. 3. A kill after the grace, as a safety net only.
-        entry.client.notify("session/cancel", { sessionId: active.sessionId });
-        const ended = await within(
-          active.done.then((result) => ({ stopReason: String(result?.stopReason ?? "cancelled") })),
-          cancelGraceMs,
-        );
-        const exited = entry.child ? entry.child.exitCode !== null || entry.child.signalCode !== null : false;
-        if (exited) {
-          await stopEntry(entry, "process_exited");
-          return { outcome: "process_killed" };
-        }
-        if (ended !== TIMEOUT && ended) {
-          log(`[voice-host] cancel: prompt ended by ACP cancel (${ended.stopReason})`);
-          return { outcome: "prompt_ended", stopReason: ended.stopReason };
-        }
-        if (ended !== TIMEOUT && entry.state !== "stopping") {
-          // The prompt failed while the process lives: it is no longer running.
-          return { outcome: "prompt_ended", stopReason: "error" };
-        }
-        const gone = await stopEntry(entry, "cancel_grace_expired");
-        log(`[voice-host] cancel: ACP cancel did not end the prompt in ${cancelGraceMs} ms; process ${gone ? "killed" : "kill unconfirmed"}`);
-        return gone ? { outcome: "process_killed" } : { outcome: "unverified" };
-      },
+      cancel: () => cancelPrompt(entry),
       stop: async (reason) => {
         await stopEntry(entry, reason);
       },
@@ -539,7 +600,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         if (closed) return { kind: "cold", reason: "host_closed" };
         const existing = entries.get(id);
         if (!existing) break;
-        if (existing.fingerprint === input.fingerprint) {
+        // The home and the command are compared here too, not left to the caller's fingerprint.
+        if (existing.fingerprint === input.fingerprint && existing.hermesHome === input.hermesHome && existing.command === input.command) {
           const ready = await existing.ready;
           return ready && ready.state === "ready" ? { kind: "warm", process: handle(ready) } : { kind: "cold", reason: "start_failed" };
         }
@@ -557,6 +619,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         key: { ...input.key },
         fingerprint: input.fingerprint,
         hermesHome: input.hermesHome,
+        command: input.command,
         callStartedAt: input.callStartedAt ?? Date.now(),
         state: "starting",
         ready: Promise.resolve(null),
