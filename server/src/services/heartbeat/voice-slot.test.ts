@@ -255,6 +255,8 @@ describe("voice slot database support", () => {
     const run = await queuedRun();
     expect(await start()).toEqual([]);
     expect((await read(run.id)).status).toBe("queued");
+    // Judged normal at slot selection: no claim for the reserved slot, so no second judgement.
+    expect(hooks.judged.get(run.id)).toBe(1);
   });
 
   it("a run judged voice at slot selection but normal at claim does not keep the reserved slot", async () => {
