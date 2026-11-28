@@ -354,7 +354,9 @@ describe("voice slot database support", () => {
     const voice = await sequence("voice", sam);
     expect(typed.waiting).toEqual([["queued", [typed.first]]]);
     expect(voice.waiting).toEqual([["queued", [voice.first]]]);
-    expect(voice.runs.map((run) => run.comments)).toEqual(typed.runs.map((run) => run.comments));
+    // The same comment groups per run; rows are read without an order, so compare them sorted.
+    const groups = (runs: typeof typed.runs) => runs.map((run) => [...run.comments].sort().join(",")).sort();
+    expect(groups(voice.runs)).toEqual(groups(typed.runs));
     expect(typed.runs.every((run) => !run.voice)).toBe(true);
     expect(voice.runs.every((run) => run.voice)).toBe(true);
   });
