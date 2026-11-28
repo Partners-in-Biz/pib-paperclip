@@ -2410,6 +2410,8 @@ export function renderPaperclipWakePrompt(
     renderPaperclipWakePromptBody(value, options),
     instructions ? `## Assigned connector skills\n\n${instructions}` : "",
     asString(parseObject(parseObject(value).connectionInstructions).text, "").trim(),
+    // Server-owned line on a voice turn (Voice M3b, decision D5); typed turns never carry it.
+    asString(parseObject(value).voiceTurnNote, "").trim(),
   ]);
 }
 
