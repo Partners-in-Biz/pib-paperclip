@@ -219,7 +219,11 @@ export async function saveVideoBrandKit(ctx: PluginContext, companyId: string, w
   if (Buffer.byteLength(JSON.stringify(data), "utf8") > MAX_KIT_BYTES) bad(`A brand kit holds at most ${MAX_KIT_BYTES / 1024} KB.`, "brand_kit_too_large");
   const write = () => ctx.entities.upsert({ entityType: VIDEO_BRAND_KIT_ENTITY, scopeKind: "company", scopeId: companyId, externalId: externalId(companyId, key), title: kit.name ?? key, data: data as unknown as Record<string, unknown> });
   // Two first saves of one scope at once: the second insert hits the unique index; once more finds the row and updates it.
-  await write().catch(() => write());
+  // Only a unique violation is retried: the host's error text is all the worker gets, so it is matched by its words.
+  await write().catch((error: unknown) => {
+    if (/duplicate key|unique constraint|23505/i.test(String((error as Error)?.message ?? error))) return write();
+    throw error;
+  });
   ctx.logger.info("Studio video brand kit saved", { companyId, scope: key, by: data.updatedBy });
   return { scope: key, kit, stored: kit, prefilled: [], crm: "none", updatedAt: data.updatedAt };
 }

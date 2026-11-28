@@ -61,6 +61,8 @@ beforeEach(async () => {
     db: pg.db,
     entities,
     events: { on: vi.fn(), emit: vi.fn() },
+    // The kit's client-project links (pib-kit state): project proj-a belongs to client A.
+    state: { get: async (key: { stateKey: string }) => (key.stateKey === "client-projects:company:client-a" ? { projects: [{ projectId: "proj-a" }] } : null), set: async () => undefined, delete: async () => undefined },
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined },
     projects: { get: async () => null },
   } as unknown as PluginContext;
@@ -158,6 +160,30 @@ describe.skipIf(!available)("video brand kits", () => {
     expect(await runVideoEditTool(ctx, "video-edit-brand-kit", {}, run, { projectId: null })).toMatchObject({ scope: "own", crm: "none", stored: { cta: "Book now" } });
     expect(entities.rows[0]!.data.updatedBy).toBe("agent:agent-1");
     await expect(runVideoEditTool(ctx, "video-edit-brand-kit", { action: "list" }, run, { projectId: null })).rejects.toMatchObject({ code: "bad_brand_kit" });
+  });
+});
+
+describe.skipIf(!available)("video-edit-brand-kit tool on a client's project", () => {
+  const run = { companyId: CO, agentId: "agent-1" };
+  const work = { projectId: "proj-a" };
+  beforeEach(async () => {
+    const ns = pg.db.namespace;
+    await pg.db.execute(`INSERT INTO ${ns}.crm_companies (id, company_id, name, updated_at) VALUES ('client-a', $1, 'Acme', now())`, [CO]);
+    await pg.db.execute(`INSERT INTO ${ns}.crm_contacts (id, company_id, name, updated_at) VALUES ('client-b', $1, 'Bea', now())`, [CO]);
+  });
+
+  it("with no client, get and save use the project's client's kit", async () => {
+    const deps = { brandKit: crmDown };
+    await runVideoEditTool(ctx, "video-edit-brand-kit", { action: "save", kit: { handle: "@acme" } }, run, work, deps);
+    expect(entities.rows.map((r) => r.externalId)).toEqual([`${CO}/company:client-a`]);
+    expect(await runVideoEditTool(ctx, "video-edit-brand-kit", {}, run, work, deps)).toMatchObject({ scope: "company:client-a", stored: { handle: "@acme" } });
+  });
+
+  it("naming another client is refused with wrong_client and writes nothing", async () => {
+    for (const params of [{ client: "contact:client-b" }, { action: "save", client: "contact:client-b", kit: { handle: "@bea" } }]) {
+      await expect(runVideoEditTool(ctx, "video-edit-brand-kit", params, run, work, { brandKit: crmDown })).rejects.toMatchObject({ code: "wrong_client" });
+    }
+    expect(entities.rows).toHaveLength(0);
   });
 });
 
