@@ -44,6 +44,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
     "video-edit-apply-ops", "video-edit-caption", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-voiceover",
     "video-edit-music", "video-edit-cancel-render", "video-edit-version-save", "video-edit-restore", "video-edit-brand-kit-save",
+    "video-edit-apply-brand-kit",
   ]),
   ...rows(DELETE, ["delete-prompt-template", "delete-canvas-template", "canvas-archive", "video-edit-delete"]),
   // Saving to Drive and read-only share links take work out of Studio; the share list carries the secret link paths.
@@ -65,6 +66,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:video-edit-cut-to-beat", "tool:video-edit-cut-silences", "tool:video-edit-cancel-render",
     // get and save in one tool: the row asks for edit, the stricter of the two.
     "tool:video-edit-brand-kit",
+    "tool:video-edit-apply-brand-kit",
   ]),
   ...rows(DELETE, ["tool:video-edit-delete"]),
   ...rows(EXPORT, ["tool:studio-drive-save"]),
