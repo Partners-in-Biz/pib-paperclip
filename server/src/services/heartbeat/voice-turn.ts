@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { heartbeatRuns, issueComments, issues, type Db } from "@paperclipai/db";
 import { issueCommentMetadataSchema } from "@paperclipai/shared";
 import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
@@ -17,7 +17,8 @@ import { readVoiceRunProfileSetting, type VoiceRunProfileSetting } from "./voice
  *
  * The answer can only make a run lighter for the person's own chat. It grants no access.
  *
- * Stage 1 (PAR-15299): nothing calls this yet. M3a calls it at slot selection and at claim.
+ * The queue calls it twice (PAR-15301): when it picks the run for the reserved voice slot, inside the
+ * agent start lock, and again when it claims the run. Only the claim result is stored on the run.
  */
 
 export type VoiceTurnRun = Pick<
@@ -178,4 +179,87 @@ async function decide(db: Db, run: VoiceTurnRun, deps: VoiceTurnDeps): Promise<V
   if (listed && !listed.has(run.agentId)) return normal("agent_not_listed");
 
   return { voice: true, setting, chatIssueId: chat.id, userId, commentIds };
+}
+
+/**
+ * The reserved voice slot (plan PAR-15073 rev 3, 5.5, decision D2; PAR-15301).
+ *
+ * A voice turn does not use the agent's `maxConcurrentRuns`. It runs in one reserved slot with its own
+ * limits: one running voice turn per agent, per chat and per person (in one company). A voice turn that
+ * meets a limit waits in the queue; it never takes a normal slot. Budget stops and daily run caps apply
+ * to it as to every run, because it is claimed by the same claim.
+ *
+ * The claim stores its result under `runner_profile_json.voiceTurn`. A run without the key is a normal
+ * run, which is every run queued or started by code before this change. The run profile (M3b) reads it.
+ */
+export const VOICE_TURN_CLAIM_KEY = "voiceTurn";
+
+export type VoiceTurnClaim = {
+  version: 1;
+  setting: Exclude<VoiceRunProfileSetting, "off">;
+  chatIssueId: string;
+  userId: string;
+};
+
+export function voiceTurnClaim(decision: Extract<VoiceTurnDecision, { voice: true }>): VoiceTurnClaim {
+  return { version: 1, setting: decision.setting, chatIssueId: decision.chatIssueId, userId: decision.userId };
+}
+
+/** Tolerant read of the stored claim result. Any other shape is a normal run. */
+export function readVoiceTurnClaim(runnerProfileJson: unknown): VoiceTurnClaim | null {
+  if (typeof runnerProfileJson !== "object" || runnerProfileJson === null || Array.isArray(runnerProfileJson)) return null;
+  const raw = (runnerProfileJson as Record<string, unknown>)[VOICE_TURN_CLAIM_KEY];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const claim = raw as Record<string, unknown>;
+  const chatIssueId = text(claim.chatIssueId);
+  const userId = text(claim.userId);
+  if (claim.version !== 1 || !chatIssueId || !userId) return null;
+  if (claim.setting !== "profile" && claim.setting !== "profile_and_warm") return null;
+  return { version: 1, setting: claim.setting, chatIssueId, userId };
+}
+
+/** SQL: the run holds the reserved voice slot. */
+export const holdsReservedVoiceSlot = sql`(${heartbeatRuns.runnerProfileJson} -> ${VOICE_TURN_CLAIM_KEY}::text) is not null`;
+
+/** Running runs of one agent, split into normal slots and the reserved voice slot. */
+export async function countRunningSlotsForAgent(db: Db, agentId: string): Promise<{ normal: number; voice: number }> {
+  const [row] = await db
+    .select({
+      total: sql<number>`count(*)`,
+      voice: sql<number>`count(*) filter (where ${holdsReservedVoiceSlot})`,
+    })
+    .from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.status, "running")));
+  const total = Number(row?.total ?? 0);
+  const voice = Number(row?.voice ?? 0);
+  return { normal: total - voice, voice };
+}
+
+/**
+ * Inside the claim transaction: whether another running voice turn holds the slot for this agent, this
+ * chat or this person. A company-wide transaction lock orders voice claims, so two agents of one person
+ * cannot both pass the check; agents of other companies never wait on it.
+ */
+export async function reservedVoiceSlotTaken(
+  tx: Db,
+  run: { id: string; companyId: string; agentId: string },
+  claim: VoiceTurnClaim,
+): Promise<boolean> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`voice-slot:${run.companyId}`}, 0))`);
+  const [holder] = await tx
+    .select({ id: heartbeatRuns.id })
+    .from(heartbeatRuns)
+    .where(and(
+      eq(heartbeatRuns.companyId, run.companyId),
+      eq(heartbeatRuns.status, "running"),
+      ne(heartbeatRuns.id, run.id),
+      holdsReservedVoiceSlot,
+      or(
+        eq(heartbeatRuns.agentId, run.agentId),
+        sql`${heartbeatRuns.runnerProfileJson} -> ${VOICE_TURN_CLAIM_KEY}::text ->> 'chatIssueId' = ${claim.chatIssueId}`,
+        sql`${heartbeatRuns.runnerProfileJson} -> ${VOICE_TURN_CLAIM_KEY}::text ->> 'userId' = ${claim.userId}`,
+      ),
+    ))
+    .limit(1);
+  return Boolean(holder);
 }

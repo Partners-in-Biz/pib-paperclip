@@ -1,4 +1,6 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
+import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
+import { notifyQueuedRunDispatch } from "./run-dispatch-notifications.js";
 import { resolveProviderApiPlacement } from "./native-runtime/provider-api-placement.js";
 import type { StopInvocationOptions } from "./heartbeat/run-control.js";
 import { isContextCompactionRun } from "./context-compaction.js";
@@ -4198,6 +4200,9 @@ export function heartbeatService(
             });
         }
         await startNextQueuedRunForAgent(run.agentId);
+        // The reserved voice slot also holds a chat and a person: another agent's voice turn may wait on it.
+        if (readVoiceTurnClaim(latestRun?.runnerProfileJson)) await db.transaction(tx => notifyQueuedRunDispatch(tx, { companyId: run.companyId }))
+          .catch(err => logger.warn({ err, runId: run.id }, "failed to notify queued runs after a voice turn"));
       }
     }
   }

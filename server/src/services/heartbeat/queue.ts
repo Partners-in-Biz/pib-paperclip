@@ -200,6 +200,15 @@ import {
   recordWakeLoopFlag,
 } from "../issue-wake-guard-store.js";
 import { withAgentStartLock } from "../agent-start-lock.js";
+import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
+import {
+  VOICE_TURN_CLAIM_KEY,
+  countRunningSlotsForAgent,
+  reservedVoiceSlotTaken,
+  resolveVoiceTurn,
+  voiceTurnClaim,
+  type VoiceTurnClaim,
+} from "./voice-turn.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -421,6 +430,24 @@ function issueRunPriorityRank(priority: string | null | undefined) {
     default:
       return 4;
   }
+}
+
+/**
+ * A claim for the reserved voice slot. `refusal` says why the claim did not take it: the run was judged
+ * normal at claim (it waits for a normal slot), or another voice turn holds the slot (it keeps waiting).
+ */
+type ReservedVoiceSlotRequest = {
+  readVoiceFlag: () => Promise<boolean>;
+  refusal?: "judged_normal" | "slot_taken";
+};
+
+/**
+ * The claim's runner profile. The voice claim result replaces any earlier one: a run released back to
+ * the queue and claimed again as a normal run carries no voice key.
+ */
+function claimRunnerProfileJson(adapterType: string, voiceTurn: VoiceTurnClaim | null) {
+  const claimed = { adapterDispatch: { adapterType }, ...(voiceTurn ? { [VOICE_TURN_CLAIM_KEY]: voiceTurn } : {}) };
+  return sql`((case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) - ${VOICE_TURN_CLAIM_KEY}::text) || ${JSON.stringify(claimed)}::jsonb`;
 }
 
 /**
@@ -947,8 +974,37 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     companyAgents?: AgentOrgRow[],
     deferredPostCommitEffects?: WakeQueuePostCommitEffect[],
     deferredCancellations?: Array<() => Promise<void>>,
+    voiceSlot?: ReservedVoiceSlotRequest,
   ) {
     if (run.status !== "queued") return run;
+    // Picked for the reserved voice slot: judged again here. The claim result is the one the run
+    // executes with; judged normal, the run does not keep the reserved slot (plan PAR-15073 5.1).
+    let voiceTurn: { claim: VoiceTurnClaim; commentIds: string[] } | null = null;
+    if (voiceSlot) {
+      const decision = readNativeReviewAssignmentContext(parseObject(run.contextSnapshot))
+        ? null
+        : await resolveVoiceTurn(db, run, { readVoiceFlag: voiceSlot.readVoiceFlag });
+      if (!decision?.voice) {
+        voiceSlot.refusal = "judged_normal";
+        return null;
+      }
+      voiceTurn = { claim: voiceTurnClaim(decision), commentIds: decision.commentIds };
+    }
+    // Under the claim's row locks: the locked row still holds the comments the decision was made on,
+    // and no other running voice turn holds the slot for this agent, chat or person.
+    async function admitVoiceTurn(tx: Db, lockedRun: typeof heartbeatRuns.$inferSelect) {
+      if (!voiceSlot || !voiceTurn) return true;
+      const lockedIds = extractWakeCommentIds(parseObject(lockedRun.contextSnapshot));
+      if (lockedIds.length !== voiceTurn.commentIds.length || lockedIds.some((id) => !voiceTurn!.commentIds.includes(id))) {
+        voiceSlot.refusal = "judged_normal";
+        return false;
+      }
+      if (await reservedVoiceSlotTaken(tx, lockedRun, voiceTurn.claim)) {
+        voiceSlot.refusal = "slot_taken";
+        return false;
+      }
+      return true;
+    }
     const [caseHandoffReceipt] = run.wakeupRequestId ? await db.select().from(caseHandoffs).where(and(
       eq(caseHandoffs.wakeupRequestId, run.wakeupRequestId), eq(caseHandoffs.companyId, run.companyId),
     )).limit(1) : [];
@@ -1514,6 +1570,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               ) {
                 return { kind: "stale" as const, run: null };
               }
+              if (!(await admitVoiceTurn(tx as unknown as Db, lockedRun))) return { kind: "stale" as const, run: null };
 
               if (lockedRun.invocationSource === "automation") {
                 const admission = readChatControlRecoveryAdmission(lockedRun);
@@ -1623,7 +1680,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   .update(heartbeatRuns)
                   .set({
                     status: "running",
-                    runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+                    runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
                     ...legacyControllerClaim(run.runtimeMode),
                     responsibleUserId,
                     startedAt: lockedRun.startedAt ?? claimedAt,
@@ -1730,7 +1787,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 .update(heartbeatRuns)
                 .set({
                   status: "running",
-                  runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+                  runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
                     ...legacyControllerClaim(run.runtimeMode),
                   responsibleUserId,
                   startedAt: lockedRun.startedAt ?? claimedAt,
@@ -1797,7 +1854,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       : await withChatControlRecoveryGate(run, "claim", async (tx) => {
           const claimValues = {
             status: "running",
-            runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+            runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
             ...legacyControllerClaim(run.runtimeMode),
             responsibleUserId,
             startedAt: run.startedAt ?? claimedAt,
@@ -1823,6 +1880,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
             )).for("update");
             if (!lockedRun || lockedRun.status !== "queued") return null;
+            if (!(await admitVoiceTurn(claimTx as unknown as Db, lockedRun))) return null;
             await withExternalAdmissionGuard(claimTx, run.companyId, run.agentId, () => assertNoExternalOverlap(claimTx, run.companyId, run.agentId));
             await notifyChatRunMilestones(claimTx, { companyId: run.companyId, runId: run.id, issueId: issueId ?? undefined });
             const claimedRun = await claimTx.update(heartbeatRuns).set(claimValues).where(and(
@@ -2551,12 +2609,20 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         return [];
       }
       const policy = parseHeartbeatPolicy(agent);
-      const runningCount = await countRunningRunsForAgent(agentId);
+      // A voice turn runs in the reserved voice slot, not in maxConcurrentRuns (plan PAR-15073 5.5, D2).
+      // With the instance flag off nothing is judged and no run takes the reserved slot.
+      const running = await countRunningSlotsForAgent(db, agentId);
       const availableSlots = Math.max(
         0,
-        policy.maxConcurrentRuns - runningCount,
+        policy.maxConcurrentRuns - running.normal,
       );
-      if (availableSlots <= 0) return [];
+      let voiceFlag: Promise<boolean> | undefined;
+      const readVoiceFlag = () => voiceFlag ??= Promise.resolve()
+        .then(() => instanceSettings.getExperimental())
+        .then((settings) => settings?.enableVoiceRunProfile === true, () => false);
+      const voiceJudged = await readVoiceFlag();
+      const voiceSlots = voiceJudged && running.voice === 0 ? 1 : 0;
+      if (availableSlots <= 0 && voiceSlots <= 0) return [];
 
       const queuedRuns = await db
         .select()
@@ -2609,24 +2675,45 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
 
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
-      for (const queuedRun of prioritizedRuns) {
-        if (claimedRuns.length >= availableSlots) break;
-        let claimed: typeof heartbeatRuns.$inferSelect | null;
+      const claim = async (queuedRun: typeof heartbeatRuns.$inferSelect, voiceSlot?: ReservedVoiceSlotRequest) => {
         try {
-          claimed = await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations);
+          return await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations, voiceSlot);
         } catch (err) {
           if (isPermanentClaimRejection(err)) {
             rejectedClaims.push({ run: queuedRun, err });
-            continue;
+            return null;
           }
           if (!isDeferrableClaimRejection(err)) throw err;
           logger.warn(
             { err, runId: queuedRun.id, agentId: queuedRun.agentId, companyId: queuedRun.companyId },
             "queued heartbeat run claim was rejected; leaving it queued for the next recovery pass",
           );
-          continue;
+          return null;
         }
-        if (claimed) claimedRuns.push(claimed);
+      };
+      let normalClaimed = 0;
+      let voiceClaimed = 0;
+      for (const queuedRun of prioritizedRuns) {
+        if (normalClaimed >= availableSlots && voiceClaimed >= voiceSlots) break;
+        // Slot selection: a voice turn waits for the reserved slot and never takes a normal one.
+        if (voiceJudged && (await resolveVoiceTurn(db, queuedRun, { readVoiceFlag })).voice) {
+          if (voiceClaimed >= voiceSlots) continue;
+          const voiceSlot: ReservedVoiceSlotRequest = { readVoiceFlag };
+          const claimed = await claim(queuedRun, voiceSlot);
+          if (claimed) {
+            voiceClaimed += 1;
+            claimedRuns.push(claimed);
+            continue;
+          }
+          // Judged normal at claim: a normal run, which waits for a normal slot.
+          if (voiceSlot.refusal !== "judged_normal") continue;
+        }
+        if (normalClaimed >= availableSlots) continue;
+        const claimed = await claim(queuedRun);
+        if (claimed) {
+          normalClaimed += 1;
+          claimedRuns.push(claimed);
+        }
       }
       if (claimedRuns.length === 0) return [];
 
