@@ -40,7 +40,7 @@ export interface VoiceHostKey {
   agentId: string;
   /** The chat issue id. */
   chatId: string;
-  /** The chat's `conversationUserId`; used for the per-person limit only. */
+  /** The chat's `conversationUserId`; used for the per-person limit only (counted across companies). */
   personUserId: string;
 }
 
@@ -407,9 +407,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
     const live = [...entries.values()];
     if (live.length >= limits.host) return "limit_host";
     if (live.filter((e) => e.key.companyId === key.companyId).length >= limits.company) return "limit_company";
-    if (live.filter((e) => e.key.companyId === key.companyId && e.key.personUserId === key.personUserId).length >= limits.person) {
-      return "limit_person";
-    }
+    // A user id is instance-wide: one person gets one warm process across all companies.
+    if (live.filter((e) => e.key.personUserId === key.personUserId).length >= limits.person) return "limit_person";
     return null;
   }
 

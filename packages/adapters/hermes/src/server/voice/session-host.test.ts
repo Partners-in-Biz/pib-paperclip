@@ -127,7 +127,10 @@ describe("voice session host: keys and limits", () => {
     expect(await host.acquire(input(key({ chatId: "c1-p3", personUserId: "p3" })))).toEqual({ kind: "cold", reason: "limit_company" });
     await warm(host, key({ companyId: "c2", chatId: "c2-p4", personUserId: "p4" }));
     expect(await host.acquire(input(key({ companyId: "c3", chatId: "c3-p5", personUserId: "p5" })))).toEqual({ kind: "cold", reason: "limit_host" });
-    expect(host.size()).toBe(3);
+    await host.stopWhere({ companyId: "c2" }, "idle");
+    // The same person in another company is still one person.
+    expect(await host.acquire(input(key({ companyId: "c3", chatId: "c3-p1", personUserId: "p1" })))).toEqual({ kind: "cold", reason: "limit_person" });
+    expect(host.size()).toBe(2);
     expect(reports("env-acp")).toHaveLength(3);
   });
 
