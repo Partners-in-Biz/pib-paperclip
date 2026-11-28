@@ -101,6 +101,7 @@ function DecideCard({
   const decidable = item.mode === "decide";
   const locked = state.busy || !!state.flash;
   return (
+    <div data-decide-card="">
     <Card
       title={`${index + 1} of ${total}`}
       icon={Scale}
@@ -158,6 +159,7 @@ function DecideCard({
         </div>
       </div>
     </Card>
+    </div>
   );
 }
 

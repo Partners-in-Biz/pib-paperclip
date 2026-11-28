@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecideItem } from "../src/decide-model.js";
 import { DecideBody, clockSast } from "../src/ui/decide.js";
-import { DecideSession, REFETCH_MS, decisionCall, keyIntent, pickMedia, type DecideData } from "../src/ui/decide-session.js";
+import { DecideSession, FLASH_MS, REFETCH_MS, decisionCall, keyIntent, pickMedia, type DecideData } from "../src/ui/decide-session.js";
 import { renderDigest } from "../src/digest-model.js";
 import { tabFromSearch } from "../src/ui/index.js";
 
@@ -42,6 +42,28 @@ describe("Decide tab", () => {
     expect(renderToStaticMarkup(createElement(DecideBody, { state: { ...base, data: data([], { notOwner: true }), items: [], pos: 0 }, linkFor: link }))).toContain("owner");
   });
 
+  it("renders approval details (long payee) and a video with controls", () => {
+    const payee = "A".repeat(80);
+    const approval = item("p", { ref: { kind: "approval", id: "p", issueId: "iss-p" }, options: ["Approve", "Reject"], recommended: null, details: [{ label: "Amount", value: "R 12 345 678.90" }, { label: "Payee", value: payee }] });
+    const base = { busy: false, flash: null, error: null, loading: false, loadError: null };
+    const html = renderToStaticMarkup(createElement(DecideBody, { state: { ...base, data: data([approval]), items: [approval], pos: 0, media: { "iss-p": { kind: "video", src: "/api/attachments/v1/content", name: "demo" } } }, linkFor: link }));
+    for (const text of ["Amount", "R 12 345 678.90", "Payee", payee, "Approve", "Reject"]) expect(html).toContain(text);
+    expect(html).toMatch(/<video[^>]*controls/);
+    expect(html).toContain('src="/api/attachments/v1/content"');
+    expect(html).not.toContain("<img");
+  });
+
+  it("no shortcut on a link or button outside the card; inside the card and the selected tab it works", () => {
+    const control = (inCard: boolean, selected = false) => ({
+      closest: (sel: string) => (sel.startsWith("a,") ? { getAttribute: (n: string) => (n === "aria-selected" && selected ? "true" : null), closest: () => (inCard ? {} : null) } : null),
+    });
+    expect(keyIntent({ key: "Enter", target: control(false) })).toBeNull();
+    expect(keyIntent({ key: " ", target: control(false) })).toBeNull();
+    expect(keyIntent({ key: "Enter", target: control(true) })).toBe("open");
+    expect(keyIntent({ key: " ", target: control(false, true) })).toBe("next");
+    expect(keyIntent({ key: " ", target: { closest: () => null } })).toBe("next");
+  });
+
   it("clock is SAST", () => expect(clockSast("2026-11-28T23:30:00.000Z")).toBe("01:30"));
 
   it("keys: Space next, Enter open, nothing else, nothing in a field or with a modifier", () => {
@@ -65,6 +87,11 @@ describe("Decide tab", () => {
       { contentType: "video/mp4", contentPath: "/new.mp4", createdAt: "2026-11-20T00:00:00Z" },
       { contentType: "application/pdf", contentPath: "/x.pdf", createdAt: "2026-11-25T00:00:00Z" },
       { contentType: "image/png", contentPath: "https://evil/x.png", createdAt: "2026-11-26T00:00:00Z" },
+      { contentType: "image/png", contentPath: "//evil.example/x.png", createdAt: "2026-11-26T00:00:00Z" },
+      { contentType: "image/png", contentPath: "/\\evil/x.png", createdAt: "2026-11-26T00:00:00Z" },
+      { contentType: "image/png", contentPath: "/\t/evil/x.png", createdAt: "2026-11-26T00:00:00Z" },
+      { contentType: "image/png", contentPath: "/\n/evil/x.png", createdAt: "2026-11-26T00:00:00Z" },
+      { contentType: "image/png", contentPath: "/a\\b.png", createdAt: "2026-11-26T00:00:00Z" },
     ];
     expect(pickMedia(rows)).toMatchObject({ kind: "video", src: "/new.mp4" });
     expect(pickMedia([])).toBeNull();
@@ -110,6 +137,16 @@ describe("DecideSession", () => {
     expect(b.s.state.busy).toBe(false);
   });
 
+  it("issue_closed drops the card after the flash", async () => {
+    const { s } = make([data([item("1"), item("2")])], vi.fn(async (..._a: unknown[]) => "issue_closed"));
+    await s.refresh();
+    await s.decide("Yes");
+    expect(s.state.flash).toBe("Done. The task is closed.");
+    await vi.advanceTimersByTimeAsync(FLASH_MS + 100);
+    expect(s.state.items.map((i) => i.ref.id)).toEqual(["2"]);
+    expect(s.state.flash).toBeNull();
+  });
+
   it("Space moves on without deciding, wrapping at the end", async () => {
     const { s, act } = make([data([item("1"), item("2")])]);
     await s.refresh();
@@ -144,5 +181,10 @@ describe("digest link", () => {
   it("links to the Decide tab", () => {
     const body = renderDigest({ items: [], stats: { others: 0, newAsks: 0, routed: null, applied: [], history: [], unread: [] }, now: new Date("2026-11-28T14:00:00Z"), cockpitHref: "https://x.test/PAR/cockpit" });
     expect(body).toContain("[Decide one by one →](https://x.test/PAR/cockpit?tab=decide)");
+  });
+
+  it("has no line without a Cockpit address", () => {
+    const body = renderDigest({ items: [], stats: { others: 0, newAsks: 0, routed: null, applied: [], history: [], unread: [] }, now: new Date("2026-11-28T14:00:00Z") });
+    expect(body).not.toContain("Decide one by one");
   });
 });

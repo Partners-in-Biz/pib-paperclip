@@ -203,12 +203,36 @@ export function inField(target: KeyLike["target"]): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
 }
 
+interface ElementLike {
+  closest?: (selector: string) => ElementLike | null;
+  getAttribute?: (name: string) => string | null;
+}
+
+/**
+ * True when focus is on a link or button that is not part of the Decide card (a host sidebar link, another tab, the
+ * Cockpit Refresh button): its own Space or Enter must keep working. The card is marked `data-decide-card`; the
+ * selected Decide tab counts as ours.
+ */
+export function foreignControl(target: unknown): boolean {
+  const el = target && typeof target === "object" ? (target as ElementLike) : null;
+  if (!el || typeof el.closest !== "function") return false;
+  const control = el.closest('a, button, [role="tab"], [role="button"], summary');
+  if (!control) return false;
+  if (control.getAttribute?.("aria-selected") === "true") return false;
+  return !control.closest?.("[data-decide-card]");
+}
+
 /** Space is next, Enter opens the task. Nothing else, and never a decision. */
 export function keyIntent(e: KeyLike): DecideKey | null {
-  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || inField(e.target)) return null;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || inField(e.target) || foreignControl(e.target)) return null;
   if (e.key === " " || e.key === "Spacebar") return "next";
   if (e.key === "Enter") return "open";
   return null;
+}
+
+/** A path on this host: one leading slash, then no second slash, no backslash and no control character (a `//host` path is another origin). */
+export function isLocalPath(path: string): boolean {
+  return /^\/(?![/\\])[^\\\u0000-\u001f\u007f]*$/.test(path);
 }
 
 /** The newest image or video among an issue's attachments. */
@@ -218,7 +242,7 @@ export function pickMedia(rows: unknown): DecideMedia | null {
   let best: { time: number; media: DecideMedia } | null = null;
   for (const raw of list) {
     const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-    if (!row || typeof row.contentType !== "string" || typeof row.contentPath !== "string" || !row.contentPath.startsWith("/")) continue;
+    if (!row || typeof row.contentType !== "string" || typeof row.contentPath !== "string" || !isLocalPath(row.contentPath)) continue;
     const kind = row.contentType.startsWith("image/") ? "image" : row.contentType.startsWith("video/") ? "video" : null;
     if (!kind) continue;
     const parsed = typeof row.createdAt === "string" ? Date.parse(row.createdAt) : Number.NaN;
