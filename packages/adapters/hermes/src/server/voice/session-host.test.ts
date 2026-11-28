@@ -162,7 +162,8 @@ describe("voice session host: background service", () => {
   });
 
   it("starts one service per Hermes home and stops it with the last process", async () => {
-    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
+    // A long kill grace: the service must end on the SIGTERM, not on the fallback kill.
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 }, serviceStopGraceMs: 20_000 });
     await warm(host, key({ chatId: "x" }));
     await warm(host, key({ chatId: "y" }));
     await until(() => reports("child-gateway").length === 1);
@@ -173,7 +174,7 @@ describe("voice session host: background service", () => {
     await host.stopWhere({ companyId: "c1", chatId: "x" }, "idle");
     expect(alive(servicePid)).toBe(true);
     await host.stopWhere({ companyId: "c1", chatId: "y" }, "idle");
-    await until(() => !alive(servicePid) && !alive(serviceChild));
+    await until(() => !alive(servicePid) && !alive(serviceChild), 3000);
   });
 
   it("attaches when a service already owns the home", async () => {
@@ -241,6 +242,19 @@ describe("voice session host: stops", () => {
     await until(() => !alive(before.pid));
     expect(await host.stopStaleConfig({ companyId: "c1", agentId: "a1" }, "other")).toBe(1);
     await until(() => !alive(after.pid));
+  });
+
+  it("a switch-off during the start stops the starting process and gives the cold path", async () => {
+    fake({ initMs: 2000 });
+    const host = newHost();
+    const pending = host.acquire(input(key()));
+    await until(() => reports("child-acp").length === 1);
+    const [acp] = reports("env-acp");
+    const child = childOf("acp", acp.pid);
+    expect(await host.stopWhere({ companyId: "c1" }, "switched_off")).toBe(1);
+    expect(await pending).toEqual({ kind: "cold", reason: "start_failed" });
+    await until(() => !alive(acp.pid) && !alive(child));
+    expect(host.size()).toBe(0);
   });
 
   it("a killed process frees its slot and the next acquire starts a new one", async () => {

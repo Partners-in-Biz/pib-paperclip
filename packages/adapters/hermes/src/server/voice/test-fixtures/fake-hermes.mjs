@@ -35,7 +35,9 @@ if (mode === "gateway") {
   rl.on("line", (line) => {
     const msg = JSON.parse(line);
     const cfg = config();
-    if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    if (msg.method === "initialize") {
+      setTimeout(() => send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }), cfg.initMs ?? 0);
+    }
     else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "sess-new" } });
     else if (msg.method === "session/load") setTimeout(() => send({ id: msg.id, result: {} }), cfg.loadMs ?? 0);
     else if (msg.method === "session/prompt") {
