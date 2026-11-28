@@ -592,8 +592,17 @@ export function pluginRegistryService(db: Db) {
      * @param query - Optional filters (type, externalId) and pagination (limit, offset).
      * @returns A list of matching `PluginEntityRecord` objects.
      */
-    listEntities: (pluginId: string, query?: PluginEntityQuery) => {
+    listEntities: (pluginId: string, query?: PluginEntityQuery & { companyId?: string | null }) => {
       const conditions = [eq(pluginEntities.pluginId, pluginId)];
+      if (query?.companyId !== undefined) {
+        conditions.push(
+          query.companyId === null
+            ? isNull(pluginEntities.companyId)
+            : eq(pluginEntities.companyId, query.companyId),
+        );
+      }
+      if (query?.scopeKind) conditions.push(eq(pluginEntities.scopeKind, query.scopeKind));
+      if (query?.scopeId) conditions.push(eq(pluginEntities.scopeId, query.scopeId));
       if (query?.entityType) conditions.push(eq(pluginEntities.entityType, query.entityType));
       if (query?.externalId) conditions.push(eq(pluginEntities.externalId, query.externalId));
 
