@@ -1,0 +1,344 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  buildVoiceServiceEnv,
+  createVoiceSessionHost,
+  sweepLeftovers,
+  voiceHostFingerprint,
+  type VoiceHostKey,
+  type VoiceSessionHost,
+} from "./session-host.js";
+
+const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "test-fixtures", "fake-hermes.mjs");
+// Values a cold run has in its env; none may reach the service or the warm process.
+const RUN_ENV = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: os.homedir(),
+  PAPERCLIP_API_KEY: "run-token-secret",
+  PAPERCLIP_RUN_ID: "run-1",
+  PAPERCLIP_AGENT_ID: "agent-1",
+  PAPERCLIP_AGENT_KEY_PRIVATE_KEY: "identity-key",
+  GITHUB_TOKEN: "ghp_secret",
+};
+
+let root: string;
+let home: string;
+let command: string;
+let hosts: VoiceSessionHost[];
+let logs: string[];
+
+function alive(pid: number | undefined): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function until(check: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+type Report = { pid?: number; env?: Record<string, string>; ppid?: number; argv?: string[] };
+
+function reports(prefix: string): Array<{ pid: number; data: Report }> {
+  return fs
+    .readdirSync(home)
+    .filter((n) => n.startsWith(`${prefix}-`))
+    .map((n) => ({ pid: Number(n.slice(prefix.length + 1, -5)), data: JSON.parse(fs.readFileSync(path.join(home, n), "utf8")) }));
+}
+
+function childOf(mode: "acp" | "gateway", pid: number | undefined): number {
+  return JSON.parse(fs.readFileSync(path.join(home, `child-${mode}-${pid}.json`), "utf8")).pid;
+}
+
+function fake(config: Record<string, unknown>) {
+  fs.writeFileSync(path.join(home, "fake.json"), JSON.stringify(config));
+}
+
+function newHost(extra: Partial<Parameters<typeof createVoiceSessionHost>[0]> = {}) {
+  const host = createVoiceSessionHost({
+    stateDir: path.join(root, "state"),
+    upstreamUrl: "http://127.0.0.1:9",
+    baseEnv: RUN_ENV,
+    cancelGraceMs: 300,
+    serviceStopGraceMs: 500,
+    log: (l) => logs.push(l),
+    ...extra,
+  });
+  hosts.push(host);
+  return host;
+}
+
+const key = (over: Partial<VoiceHostKey> = {}): VoiceHostKey => ({ companyId: "c1", agentId: "a1", chatId: "chat-1", personUserId: "u1", ...over });
+const input = (k: VoiceHostKey, fingerprint = "f1") => ({ key: k, command, hermesHome: home, cwd: root, fingerprint });
+
+async function warm(host: VoiceSessionHost, k: VoiceHostKey, fingerprint = "f1") {
+  const result = await host.acquire(input(k, fingerprint));
+  if (result.kind !== "warm") throw new Error(`expected warm, got ${result.reason}`);
+  return result.process;
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "voice-host-"));
+  home = path.join(root, "hermes-home");
+  fs.mkdirSync(home);
+  command = path.join(root, "hermes.mjs");
+  fs.writeFileSync(command, `#!${process.execPath}\n${fs.readFileSync(FIXTURE, "utf8")}`, { mode: 0o755 });
+  hosts = [];
+  logs = [];
+});
+
+afterEach(async () => {
+  await Promise.all(hosts.map((h) => h.close()));
+  // Kill any fake service or child a failed test left behind.
+  for (const r of [...reports("child-acp"), ...reports("child-gateway"), ...reports("env-gateway"), ...reports("env-acp")]) {
+    for (const pid of [r.pid, r.data.pid]) if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("voice session host: keys and limits", () => {
+  it("keeps one process per (company, agent, chat): two chats of one agent never share one", async () => {
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
+    const a = await warm(host, key({ chatId: "chat-1" }));
+    const b = await warm(host, key({ chatId: "chat-2" }));
+    const again = await warm(host, key({ chatId: "chat-1" }));
+    expect(a.pid).not.toBe(b.pid);
+    expect(again.pid).toBe(a.pid);
+    expect(a.bridge.token).not.toBe(b.bridge.token);
+    expect(host.size()).toBe(2);
+  });
+
+  it("refuses over 3 on the host, 2 per company and 1 per person, starting nothing", async () => {
+    const host = newHost();
+    await warm(host, key({ chatId: "c1-p1", personUserId: "p1" }));
+    expect(await host.acquire(input(key({ chatId: "c1-p1-b", personUserId: "p1" })))).toEqual({ kind: "cold", reason: "limit_person" });
+    await warm(host, key({ chatId: "c1-p2", personUserId: "p2" }));
+    expect(await host.acquire(input(key({ chatId: "c1-p3", personUserId: "p3" })))).toEqual({ kind: "cold", reason: "limit_company" });
+    await warm(host, key({ companyId: "c2", chatId: "c2-p4", personUserId: "p4" }));
+    expect(await host.acquire(input(key({ companyId: "c3", chatId: "c3-p5", personUserId: "p5" })))).toEqual({ kind: "cold", reason: "limit_host" });
+    expect(host.size()).toBe(3);
+    expect(reports("env-acp")).toHaveLength(3);
+  });
+
+  it("counts a process that is still starting against the limits", async () => {
+    const host = newHost();
+    const [first, second] = await Promise.all([
+      host.acquire(input(key({ chatId: "x" }))),
+      host.acquire(input(key({ chatId: "y" }))),
+    ]);
+    expect([first.kind, second.kind].sort()).toEqual(["cold", "warm"]);
+    expect(reports("env-acp")).toHaveLength(1);
+  });
+});
+
+describe("voice session host: background service", () => {
+  it("starts the service itself with a fixed env that holds no run, agent or secret value", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    await until(() => reports("env-gateway").length === 1);
+    const [service] = reports("env-gateway");
+    expect(service.data.argv).toEqual(["gateway", "run", "--quiet"]);
+    expect(service.data.ppid).toBe(process.pid); // started by the host, not by an agent's process
+    expect(service.data.ppid).not.toBe(proc.pid);
+    const expected = { PATH: RUN_ENV.PATH, HOME: RUN_ENV.HOME, HERMES_HOME: home, LANG: "C.UTF-8" };
+    expect(service.data.env).toEqual(expected);
+    const [acp] = reports("env-acp");
+    expect(acp.data.env).toEqual(expected);
+    for (const secret of ["run-token-secret", "run-1", "agent-1", "identity-key", "ghp_secret"]) {
+      expect(JSON.stringify([service.data.env, acp.data.env])).not.toContain(secret);
+    }
+    expect(buildVoiceServiceEnv(home, RUN_ENV)).toEqual(expected);
+  });
+
+  it("starts one service per Hermes home and stops it with the last process", async () => {
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
+    await warm(host, key({ chatId: "x" }));
+    await warm(host, key({ chatId: "y" }));
+    await until(() => reports("child-gateway").length === 1);
+    const services = reports("env-gateway");
+    expect(services).toHaveLength(1);
+    const servicePid = services[0].pid;
+    const serviceChild = childOf("gateway", servicePid);
+    await host.stopWhere({ companyId: "c1", chatId: "x" }, "idle");
+    expect(alive(servicePid)).toBe(true);
+    await host.stopWhere({ companyId: "c1", chatId: "y" }, "idle");
+    await until(() => !alive(servicePid) && !alive(serviceChild));
+  });
+
+  it("attaches when a service already owns the home", async () => {
+    fs.writeFileSync(path.join(home, "owner"), "");
+    const host = newHost();
+    const proc = await warm(host, key());
+    await until(() => logs.some((l) => l.includes("background service exited code=0")));
+    expect(proc.stopped).toBe(false);
+    expect((await proc.prompt({ sessionId: "s", text: "hi" })).stopReason).toBe("end_turn");
+  });
+
+  it("refuses a relative Hermes home", () => {
+    expect(() => buildVoiceServiceEnv("relative/home", RUN_ENV)).toThrow(/absolute/);
+  });
+});
+
+describe("voice session host: stops", () => {
+  it("stops after the idle time without a turn, child processes included", async () => {
+    const host = newHost({ idleMs: 200 });
+    const proc = await warm(host, key());
+    const child = childOf("acp", proc.pid);
+    await until(() => host.size() === 0);
+    await until(() => !alive(proc.pid) && !alive(child));
+    expect(logs.some((l) => l.includes("reason=idle"))).toBe(true);
+  });
+
+  it("does not stop for idleness while a turn runs, and re-arms after it", async () => {
+    fake({ promptMs: 400 });
+    const host = newHost({ idleMs: 150 });
+    const proc = await warm(host, key());
+    await proc.prompt({ sessionId: "s", text: "hi" });
+    expect(proc.stopped).toBe(false);
+    await until(() => proc.stopped);
+  });
+
+  it("switch-off stops every host of that company with its children; other companies keep theirs", async () => {
+    const host = newHost();
+    const a = await warm(host, key({ chatId: "x", personUserId: "p1" }));
+    const b = await warm(host, key({ chatId: "y", personUserId: "p2" }));
+    const other = await warm(host, key({ companyId: "c2", chatId: "z", personUserId: "p3" }));
+    const children = [childOf("acp", a.pid), childOf("acp", b.pid)];
+    expect(await host.stopWhere({ companyId: "c1" }, "switched_off")).toBe(2);
+    await until(() => [a.pid, b.pid, ...children].every((pid) => !alive(pid as number)));
+    expect(alive(other.pid)).toBe(true);
+    expect(await host.stopAll("switched_off")).toBe(1);
+    await until(() => !alive(other.pid));
+  });
+
+  it("agent pause stops only that agent's processes", async () => {
+    const host = newHost();
+    const paused = await warm(host, key({ agentId: "a1", chatId: "x", personUserId: "p1" }));
+    const kept = await warm(host, key({ agentId: "a2", chatId: "y", personUserId: "p2" }));
+    expect(await host.stopWhere({ companyId: "c1", agentId: "a1" }, "agent_paused")).toBe(1);
+    await until(() => !alive(paused.pid));
+    expect(alive(kept.pid)).toBe(true);
+  });
+
+  it("a config change (new fingerprint) replaces the process", async () => {
+    const host = newHost();
+    const before = await warm(host, key(), voiceHostFingerprint({ model: "a", provider: "x" }));
+    expect(voiceHostFingerprint({ provider: "x", model: "a" })).toBe(voiceHostFingerprint({ model: "a", provider: "x" }));
+    expect(await host.stopStaleConfig({ companyId: "c1", agentId: "a1" }, voiceHostFingerprint({ model: "a", provider: "x" }))).toBe(0);
+    const after = await warm(host, key(), voiceHostFingerprint({ model: "b", provider: "x" }));
+    expect(after.pid).not.toBe(before.pid);
+    await until(() => !alive(before.pid));
+    expect(await host.stopStaleConfig({ companyId: "c1", agentId: "a1" }, "other")).toBe(1);
+    await until(() => !alive(after.pid));
+  });
+
+  it("a killed process frees its slot and the next acquire starts a new one", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    process.kill(proc.pid!, "SIGKILL");
+    await until(() => host.size() === 0);
+    await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toThrow();
+    const next = await warm(host, key());
+    expect(next.pid).not.toBe(proc.pid);
+  });
+
+  it("the startup sweep kills what an earlier server left and deletes the records", async () => {
+    const stateDir = path.join(root, "state");
+    const crashed = newHost(); // stands for the server process before the restart
+    const proc = await warm(crashed, key());
+    const child = childOf("acp", proc.pid);
+    await until(() => fs.readdirSync(stateDir).filter((n) => n.startsWith("proc-")).length === 2);
+    // A record whose pid now belongs to another process (here: this test runner) is not killed.
+    fs.writeFileSync(path.join(stateDir, "proc-stale.json"), JSON.stringify({ kind: "acp", pid: process.pid, startTicks: "1" }));
+    const restarted = newHost();
+    const result = await restarted.sweep();
+    expect(result).toEqual({ killed: 2, removed: 3 });
+    await until(() => !alive(proc.pid) && !alive(child));
+    expect(fs.readdirSync(stateDir)).toEqual([]);
+    expect(await sweepLeftovers(path.join(root, "missing"))).toEqual({ killed: 0, removed: 0 });
+  });
+});
+
+describe("voice session host: turns and cancel", () => {
+  it("loads a session and logs the time from call start", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    await proc.loadSession("sess-1", root);
+    expect(await proc.newSession(root)).toBe("sess-new");
+    expect(logs.some((l) => /session loaded \d+ ms after call start/.test(l))).toBe(true);
+    const chunks: string[] = [];
+    const result = await proc.prompt({ sessionId: "sess-1", text: "hi", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
+    expect(result.stopReason).toBe("end_turn");
+    expect(chunks).toEqual(["hello"]);
+  });
+
+  it("refuses a second prompt while one runs", async () => {
+    fake({ promptMs: 300 });
+    const host = newHost();
+    const proc = await warm(host, key());
+    const first = proc.prompt({ sessionId: "s", text: "one" });
+    await expect(proc.prompt({ sessionId: "s", text: "two" })).rejects.toThrow(/already runs a prompt/);
+    await first;
+  });
+
+  it("cancel with a working ACP cancel: unbinds first, the prompt ends, the process stays", async () => {
+    fake({ promptMs: 10_000 });
+    const host = newHost();
+    const proc = await warm(host, key());
+    proc.bridge.bind({ runId: "run-1", runToken: "t" });
+    const prompt = proc.prompt({ sessionId: "s", text: "long" });
+    const cancel = proc.cancel();
+    expect(proc.bridge.current()).toBeNull(); // revoked before the cancel is sent
+    expect(await cancel).toEqual({ outcome: "prompt_ended", stopReason: "cancelled" });
+    expect((await prompt).stopReason).toBe("cancelled");
+    expect(alive(proc.pid)).toBe(true);
+    expect(proc.stopped).toBe(false);
+  });
+
+  it("cancel without a working ACP cancel: killed after the grace, and says so", async () => {
+    fake({ promptMs: 10_000, ignoreCancel: true });
+    const host = newHost({ cancelGraceMs: 200 });
+    const proc = await warm(host, key());
+    const child = childOf("acp", proc.pid);
+    const prompt = proc.prompt({ sessionId: "s", text: "long" });
+    prompt.catch(() => {});
+    const started = Date.now();
+    expect(await proc.cancel()).toEqual({ outcome: "process_killed" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+    expect(alive(proc.pid)).toBe(false);
+    await until(() => !alive(child));
+    await expect(prompt).rejects.toThrow();
+    expect(host.size()).toBe(0);
+  });
+
+  it("cancel with no prompt running does nothing", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    expect(await proc.cancel()).toEqual({ outcome: "no_prompt" });
+    expect(alive(proc.pid)).toBe(true);
+  });
+
+  it("a closed host starts nothing", async () => {
+    const host = newHost();
+    await host.close();
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "host_closed" });
+  });
+
+  it("a start that fails gives the cold path", async () => {
+    const host = newHost();
+    const result = await host.acquire({ ...input(key()), command: path.join(root, "missing-hermes") });
+    expect(result).toEqual({ kind: "cold", reason: "start_failed" });
+    expect(host.size()).toBe(0);
+  });
+});
