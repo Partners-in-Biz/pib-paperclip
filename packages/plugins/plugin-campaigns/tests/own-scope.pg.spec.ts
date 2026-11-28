@@ -228,7 +228,7 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
   });
 
   it("templates, senders, preferences, brands, moves, Growth Lab, Cockpit and Setup stay closed; an owner is not limited", async () => {
-    for (const key of ["campaigns.preferences-load", "campaigns.move", "campaigns.set-own-brand", "campaigns.growth-load", "campaigns.audience-tick", "canvas.cards.search"]) {
+    for (const key of ["campaigns.preferences-load", "campaigns.move", "campaigns.set-own-brand", "campaigns.growth-load", "campaigns.audience-tick", "campaigns.audience-contacts", "canvas.cards.search"]) {
       expect(isRefusal(await act(w, key, { campaignId: "c-acme" })), key).toBe(true);
     }
     for (const name of ["list-campaign-templates", "create-campaign-from-template", "list-sender-identities", "set-sender-identity", "create-feed-digest", "get-playbook"]) {

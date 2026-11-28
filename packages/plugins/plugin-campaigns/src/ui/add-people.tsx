@@ -363,7 +363,7 @@ export function NewPeoplePanel({ count, people, busy, onEnroll }: { count: numbe
   const shown = all ? people : people.slice(0, 5);
   return (
     <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
-      <p style={{ margin: 0, fontSize: 13 }}><strong>{plural(count, "new person", "new people")}</strong> match this audience. They are not in the campaign until you enroll them.</p>
+      <p style={{ margin: 0, fontSize: 13 }}><strong>{plural(count, "new person", "new people")}</strong> {count === 1 ? "matches" : "match"} this audience. They are not in the campaign until you enroll them.</p>
       <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 4 }}>
         {shown.map((person) => (
           <li key={person.contactId} style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", minWidth: 0, fontSize: 13 }}>
