@@ -52,6 +52,11 @@ export interface HeartbeatSessionPreparationInput {
   };
   config: {
     runtimeConfig: Record<string, unknown>;
+    /**
+     * The config the session is judged and saved by, when it differs from the run's (a voice turn's
+     * profile, Voice M3b). Defaults to `runtimeConfig`.
+     */
+    sessionAdapterConfig?: Record<string, unknown>;
     agentIdentity: { keyId: string } | undefined;
     issueAssigneeOverrides: unknown;
     originalAiIssueOverrides: unknown;
@@ -160,6 +165,7 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
   const { context, issueRef, issueContext, taskProjectContext, workspaceProjectContext, wakeCommentId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision } = input.task;
   const { taskSession, taskSessionDecodedParams, explicitResumeSessionParams, explicitResumeSessionDisplayId, sessionCodec } = input.session;
   const { runtimeConfig, agentIdentity, issueAssigneeOverrides, originalAiIssueOverrides, managedAiRuntime, aiBinding, requestedAiBinding, secretManifest, runtimeSkillEntries, routineEnvContext } = input.config;
+  const sessionAdapterConfig = input.config.sessionAdapterConfig ?? runtimeConfig;
   const { requestedExecutionWorkspaceMode, effectiveExecutionWorkspaceMode, projectExecutionWorkspacePolicy, issueExecutionWorkspaceSettings, executionPolicy, requestedReusableExecutionWorkspaceConfig, reusableExistingExecutionWorkspace } = input.workspace;
   const { environmentResolution, selectedEnvironmentId, selectedEnvironmentForConfig } = input.environment;
   const latestAgentConfigRevision = await getLatestAgentConfigRevision(
@@ -169,7 +175,7 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
   const sessionConfigMetadataInput = {
       agentIdentityKeyId: agentIdentity?.keyId,
       adapterType: agent.adapterType,
-      effectiveAdapterConfig: runtimeConfig,
+      effectiveAdapterConfig: sessionAdapterConfig,
       managedInstructions: await agentInstructionsService(db).getManagedEntryFingerprint({ ...agent, adapterConfig: runtimeConfig }),
       managedAiHome: managedAiRuntime?.home,
       agentRuntimeConfig: agent.runtimeConfig,
@@ -248,7 +254,7 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
       ? await db.select().from(agentConfigRevisions).where(and(eq(agentConfigRevisions.companyId, agent.companyId), eq(agentConfigRevisions.agentId, agent.id))).orderBy(desc(agentConfigRevisions.createdAt), desc(agentConfigRevisions.id)).limit(21)
       : [];
     const candidates = aiConnectionSessionCompatibilityInputs({
-      effectiveAdapterConfig: runtimeConfig, agentRuntimeConfig: agent.runtimeConfig,
+      effectiveAdapterConfig: sessionAdapterConfig, agentRuntimeConfig: agent.runtimeConfig,
       agentConfigRevision: sessionConfigMetadataInput.agentConfigRevision,
       issueOverrides: issueAssigneeOverrides, originalIssueOverrides: originalAiIssueOverrides,
       binding: aiBinding, router: requestedAiBinding?.mode === "router",
@@ -263,7 +269,7 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
     ])));
   }
   const configuredModel =
-    readConfiguredModelFromAdapterConfig(runtimeConfig);
+    readConfiguredModelFromAdapterConfig(sessionAdapterConfig);
   if (context.refreshTools === true && agent.adapterType !== "paperclip_runner") {
     const capability = getServerAdapter(agent.adapterType).supportsToolRefreshOnResume;
     const canRefresh = typeof capability === "function" ? capability(runtimeConfig) : capability === true;

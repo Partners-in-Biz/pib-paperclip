@@ -1,5 +1,6 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
 import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
+import { applyVoiceRunProfile, applyVoiceTurnNote, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
 import { notifyQueuedRunDispatch } from "./run-dispatch-notifications.js";
 import { resolveProviderApiPlacement } from "./native-runtime/provider-api-placement.js";
 import type { StopInvocationOptions } from "./heartbeat/run-control.js";
@@ -497,6 +498,7 @@ import {
 import {
   applyDefaultIsolatedExecutionWorkspacePolicy,
   buildExecutionWorkspaceAdapterConfig,
+  buildRunAdapterConfigOverrides,
   parseIssueAssigneeAdapterOverrides,
   gateProjectExecutionWorkspacePolicy,
   parseIssueExecutionWorkspaceSettings,
@@ -2718,6 +2720,14 @@ export function heartbeatService(
         policy: { trustPreset, experimentalInstanceSettings, recovering: Boolean(runOptions.nativeRestartRecovery || runOptions.nativeLeaseOwner) },
         services: { issuesSvc, getPinnedSkillTestContext },
       }));
+      // Voice M3b: the claim stored on the run decides the profile; merged after the router key filter.
+      const voiceRunProfile = voiceRunProfileForRun(run);
+      applyVoiceTurnNote(context, voiceRunProfile);
+      const voiceRun = applyVoiceRunProfile(buildRunAdapterConfigOverrides({
+        issueOverrides: issueAssigneeOverrides?.adapterConfig,
+        routerMode: requestedAiBinding?.mode === "router",
+        routerRuntimeConfig: parseObject(parseObject(context.aiRouterSelection).runtimeConfig),
+      }), { profile: voiceRunProfile, adapterType: agent.adapterType, agentConfig: config });
       const sourceWorkspaceConfig = buildExecutionWorkspaceAdapterConfig({
         agentConfig: config,
         projectPolicy: projectExecutionWorkspacePolicy,
@@ -2725,10 +2735,7 @@ export function heartbeatService(
         mode: requestedExecutionWorkspaceMode,
         legacyUseProjectWorkspace:
           issueAssigneeOverrides?.useProjectWorkspace ?? null,
-        adapterConfigOverrides: {
-          ...Object.fromEntries(Object.entries(issueAssigneeOverrides?.adapterConfig ?? {}).filter(([key]) => requestedAiBinding?.mode !== "router" || !["provider", "acpxAgent", "model", "modelReasoningEffort", "reasoningEffort", "effort", "variant"].includes(key))),
-          ...(requestedAiBinding?.mode === "router" ? parseObject(parseObject(context.aiRouterSelection).runtimeConfig) : {}),
-        },
+        adapterConfigOverrides: voiceRun.overrides,
       });
       const {
         persistedRunnerProfile,
@@ -2793,7 +2800,7 @@ export function heartbeatService(
         task: { context, issueRef, issueContext, taskProjectContext, workspaceProjectContext, wakeCommentId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision },
         session: { taskSession, taskSessionDecodedParams, explicitResumeSessionParams, explicitResumeSessionDisplayId, sessionCodec },
         config: {
-          runtimeConfig, agentIdentity, issueAssigneeOverrides, originalAiIssueOverrides,
+          runtimeConfig, sessionAdapterConfig: voiceRun.sessionConfig(runtimeConfig), agentIdentity, issueAssigneeOverrides, originalAiIssueOverrides,
           managedAiRuntime, aiBinding, requestedAiBinding, secretManifest, runtimeSkillEntries, routineEnvContext,
         },
         workspace: {

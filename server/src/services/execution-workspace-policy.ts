@@ -451,6 +451,25 @@ export function resolveSharedWorkspaceConcurrency(input: {
     ?? "auto";
 }
 
+/** Keys a task override cannot set while the agent routes through a pool: the router owns them. */
+const ROUTER_OWNED_ADAPTER_KEYS = new Set(["provider", "acpxAgent", "model", "modelReasoningEffort", "reasoningEffort", "effort", "variant"]);
+
+/**
+ * The adapter config overrides of one run: the task's overrides with the router-owned keys dropped in
+ * router mode, then the router's runtime config. A run profile (Voice M3b) is merged into the result,
+ * after this filter, so the filter cannot drop it.
+ */
+export function buildRunAdapterConfigOverrides(input: {
+  issueOverrides: Record<string, unknown> | null | undefined;
+  routerMode: boolean;
+  routerRuntimeConfig: Record<string, unknown>;
+}): Record<string, unknown> {
+  return {
+    ...Object.fromEntries(Object.entries(input.issueOverrides ?? {}).filter(([key]) => !input.routerMode || !ROUTER_OWNED_ADAPTER_KEYS.has(key))),
+    ...(input.routerMode ? input.routerRuntimeConfig : {}),
+  };
+}
+
 export function buildExecutionWorkspaceAdapterConfig(input: {
   agentConfig: Record<string, unknown>;
   adapterConfigOverrides?: Record<string, unknown> | null;
