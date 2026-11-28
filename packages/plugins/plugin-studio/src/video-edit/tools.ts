@@ -4,8 +4,11 @@
  * issue of the run unless the call names one.
  */
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
+import type { BrandKitReader } from "../brand-kit.js";
 import { StudioError } from "../errors.js";
+import { scopeForWork, scopeInput } from "../scope.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
+import { brandKitAction } from "./brand-kits.js";
 import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
 import { cutToBeatAction } from "./cut-to-beat.js";
@@ -28,6 +31,7 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-detect-beats",
   "video-edit-cut-to-beat",
   "video-edit-cut-silences",
+  "video-edit-brand-kit",
 ] as const;
 
 export const isVideoEditTool = (name: string): boolean => (VIDEO_EDIT_TOOL_NAMES as readonly string[]).includes(name);
@@ -39,7 +43,7 @@ export async function runVideoEditTool(
   params: Record<string, unknown>,
   run: Pick<ToolRunContext, "companyId" | "agentId"> & { runId?: string },
   work: { projectId: string | null; issueId?: string | null },
-  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps } = {},
+  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader } = {},
 ): Promise<unknown> {
   const companyId = run.companyId;
   const actor = { agentId: run.agentId };
@@ -75,6 +79,11 @@ export async function runVideoEditTool(
       return cutToBeatAction(ctx, companyId, params, actor, deps.beats);
     case "video-edit-cut-silences":
       return cutSilencesAction(ctx, companyId, params, actor, deps.silence);
+    case "video-edit-brand-kit": {
+      // The scope is the issue's project's client unless the call names one; naming another client is refused.
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return brandKitAction(ctx, companyId, params, where, actor, deps.brandKit);
+    }
     default:
       throw new StudioError(`Unknown tool ${name}`);
   }
