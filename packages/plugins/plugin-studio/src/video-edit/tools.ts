@@ -8,6 +8,7 @@ import type { BrandKitReader } from "../brand-kit.js";
 import { StudioError } from "../errors.js";
 import { scopeForWork, scopeInput } from "../scope.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
+import { applyBrandKitAction } from "./apply-brand-kit.js";
 import { brandKitAction } from "./brand-kits.js";
 import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
@@ -32,6 +33,7 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-cut-to-beat",
   "video-edit-cut-silences",
   "video-edit-brand-kit",
+  "video-edit-apply-brand-kit",
 ] as const;
 
 export const isVideoEditTool = (name: string): boolean => (VIDEO_EDIT_TOOL_NAMES as readonly string[]).includes(name);
@@ -84,6 +86,9 @@ export async function runVideoEditTool(
       const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
       return brandKitAction(ctx, companyId, params, where, actor, deps.brandKit);
     }
+    case "video-edit-apply-brand-kit":
+      // The kit is the edit's own scope's: the edit names it, not the run's project (another client's kit is refused).
+      return applyBrandKitAction(ctx, companyId, params, actor, { probe: deps.probe, brandKit: deps.brandKit });
     default:
       throw new StudioError(`Unknown tool ${name}`);
   }

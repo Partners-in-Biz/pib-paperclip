@@ -7,6 +7,7 @@ import { MAX_ANALYSE_SEC } from "./video-edit/beats.js";
 import { EVERY } from "./video-edit/cut-to-beat.js";
 import { SILENCE_PARAMS } from "./video-edit/silence.js";
 import { LOGO_CORNERS, MAX_KIT_BYTES } from "./video-edit/brand-kits.js";
+import { BRAND_PARTS } from "./video-edit/apply-brand-kit.js";
 import { FONT_IDS } from "./video-edit/fonts.js";
 import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
@@ -209,6 +210,19 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
           logoCorner: { type: "string", enum: [...LOGO_CORNERS] } as JsonSchema,
         },
       } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-apply-brand-kit",
+    displayName: "Apply the brand kit to a video edit",
+    description:
+      "Apply the video brand kit of the edit's own scope (own work, or the edit's client) at the revision you read: logo (an image at the kit's corner, over the content, on its own top overlay track), intro (a video at the start; everything moves later), outro (a video after the last main clip, cross-faded in), text (the kit's font and primary colour on every text clip), captions (the kit's caption style) and look (the kit's look on the main clips). Each part is applied when the kit has it, unless you set it to false; true for a part the kit lacks is refused. Applying the same kit again changes nothing. kitScope names the kit you expect; a kit of another client is refused. Saves through video-edit-apply-ops and returns the ops and undo (the ops that put the edit back: send them to video-edit-apply-ops at the new revision). dryRun: true returns both without saving. Free.",
+    parametersSchema: schema(["editId", "baseRevision"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      kitScope: text('The kit you mean: "own", "company:<id>" or "contact:<id>". Default the edit\'s own scope; any other is refused.'),
+      ...Object.fromEntries(BRAND_PARTS.map((p) => [p, { type: "boolean", description: `Apply the kit's ${p}; default: when the kit has one` } as JsonSchema])),
+      dryRun: { type: "boolean", description: "Return the ops and undo without saving; default false" } as JsonSchema,
     }),
   },
   {

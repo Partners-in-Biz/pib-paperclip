@@ -17,6 +17,7 @@ import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
 import { brandKitAction } from "./video-edit/brand-kits.js";
+import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -618,6 +619,11 @@ const plugin = definePlugin({
       const me = await videoEditor(context);
       const p = objectParams(params);
       return brandKitAction(ctx, me.companyId, { action: "save", kit: p.kit }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    // The kit of the edit's own scope; openEdit refuses a restricted member another client's edit (PAR-10186).
+    action("video-edit-apply-brand-kit", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return applyBrandKitAction(ctx, me.companyId, p, { userId: me.userId });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
