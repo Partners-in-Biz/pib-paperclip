@@ -345,8 +345,8 @@ const CREATIVE_BAR_BODY = `A post, email or ad is scored on five parts, ${CREATI
 | Part | Points | What earns it |
 |---|---|---|
 | Hook | ${CREATIVE_RUBRIC_WEIGHTS.hook} | The first line is ${HOOK_MAX_WORDS} words or fewer (half), and it asks a question, uses a number, or names a mistake or a myth (half). |
-| Clarity | ${CREATIVE_RUBRIC_WEIGHTS.clarity} | Starts at ${CREATIVE_RUBRIC_WEIGHTS.clarity}; each writing finding (filler, jargon, long sentences) takes off ${CLARITY_PENALTY}. |
-| Brand | ${CREATIVE_RUBRIC_WEIGHTS.brand} | Tone against the profile. Unscored tone counts ${UNSCORED_TONE}; a score you give yourself also counts ${UNSCORED_TONE}; yours as the Reviewer counts only with one sentence of reason, and is capped at ${REVIEWER_TONE_CAP}. |
+| Clarity | ${CREATIVE_RUBRIC_WEIGHTS.clarity} | Starts at ${CREATIVE_RUBRIC_WEIGHTS.clarity}; corporate filler, hedges and actorless passives take off ${CLARITY_PENALTY} each (story sentence length and rhythm are not penalised on marketing copy). |
+| Brand | ${CREATIVE_RUBRIC_WEIGHTS.brand} | Craft and tone against the brand kit (specific proof, voice, visual fit, originality). Unscored counts ${UNSCORED_TONE}; a self-score counts ${UNSCORED_TONE}; yours as the Reviewer counts up to ${REVIEWER_TONE_CAP} with one sentence of reason. |
 | CTA | ${CREATIVE_RUBRIC_WEIGHTS.cta} | Exactly one ask (${CREATIVE_RUBRIC_WEIGHTS.cta}); two or more asks get 5; no ask gets 0. |
 | Format | ${CREATIVE_RUBRIC_WEIGHTS.format} | Alt text on every image or video, or no media at all (5), text within the platform's limit (5), a valid https:// landing page (5). |
 
