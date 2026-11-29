@@ -4,7 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { sweepAskDeadlines } from "../src/register-w1c-deadlines.js";
+import { ownerPushedWithin, recordOwnerPush, sweepAskDeadlines } from "../src/register-w1c-deadlines.js";
 import { listRepairs } from "../src/repairs.js";
 import { getAsk } from "../src/asks.js";
 import { writeOwnerDefaults } from "../src/owner-defaults-store.js";
@@ -29,6 +29,15 @@ d("ask deadline sweep (Postgres)", () => {
   }, 120_000);
   afterAll(async () => {
     await worlds?.stop();
+  });
+
+  it("ownerPushedWithin round-trips false then true against real pg (JSON list param)", async () => {
+    const w = await worlds.make({ prefixes: { [A]: "PAR" } });
+    const issueId = "dddddddd-0000-4000-8000-00000000f001";
+    const now = new Date(NOW);
+    expect(await ownerPushedWithin(w.env.ctx, A, issueId, now)).toBe(false);
+    await recordOwnerPush(w.env.ctx, A, issueId);
+    expect(await ownerPushedWithin(w.env.ctx, A, issueId, new Date())).toBe(true);
   });
 
   let issueCount = 0;
