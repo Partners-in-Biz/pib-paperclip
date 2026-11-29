@@ -157,5 +157,10 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
   if (timedOut) return result({ ...fields, timedOut: true, errorMessage: `Timed out after ${input.timeoutSec}s` });
   if (cancelOutcome) return result({ ...fields, errorMessage: "Voice turn cancelled", errorCode: "hermes_voice_cancelled" });
   if (failure) return result({ ...fields, exitCode: 1, errorMessage: `Warm voice turn failed: ${failure instanceof Error ? failure.message : String(failure)}` });
+  // PAR-15552: a prompt that ended `cancelled` although this run asked for no cancel and did not time out
+  // was stopped by something else (the host's prompt ceiling, a Hermes-side stop): a failed run, not a reply.
+  if (stopReason === "cancelled") {
+    return result({ ...fields, exitCode: 1, errorMessage: "Warm voice turn ended cancelled without a cancel from this run", errorCode: "hermes_voice_prompt_cancelled" });
+  }
   return result({ ...fields, exitCode: 0 });
 }

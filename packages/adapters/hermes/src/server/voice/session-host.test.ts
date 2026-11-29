@@ -36,6 +36,8 @@ const RUN_ENV = {
   GITHUB_TOKEN: "ghp_secret",
 };
 const INSTRUCTIONS = "You are Leo. INSTRUCTION-MARKER-7731.";
+// The voice profile's route (PAR-15552); the fixture home's default model is another one.
+const ROUTE = { model: "claude-sonnet-5-5", provider: "anthropic", reasoning: "none", maxTurns: 6 };
 
 let root: string;
 let home: string;
@@ -136,7 +138,7 @@ async function warm(host: VoiceSessionHost, k: VoiceHostKey, fingerprint = "f1")
   const result = await host.acquire(input(k, fingerprint));
   if (result.kind !== "warm") throw new Error(`expected warm, got ${result.reason}`);
   // A prompt needs a session opened with the instructions; the tests prompt session "s".
-  await result.process.loadSession("s", root, INSTRUCTIONS);
+  await result.process.loadSession("s", root, INSTRUCTIONS, ROUTE);
   return result.process;
 }
 
@@ -226,7 +228,8 @@ describe("voice session host: background service", () => {
     const expected = { PATH: RUN_ENV.PATH, HOME: RUN_ENV.HOME, HERMES_HOME: home, LANG: "C.UTF-8" };
     expect(service.data.env).toEqual(expected);
     const [acp] = reports("env-acp");
-    expect(acp.data.env).toEqual(expected);
+    // HERMES_YOLO_MODE: the session saves the cold path's `--yolo` launch (PAR-15552); never on the service.
+    expect(acp.data.env).toEqual({ ...expected, HERMES_YOLO_MODE: "1" });
     for (const secret of ["run-token-secret", "run-1", "agent-1", "identity-key", "ghp_secret", "/scratch/run-1"]) {
       expect(JSON.stringify([service.data.env, acp.data.env])).not.toContain(secret);
     }
@@ -533,13 +536,13 @@ describe("voice session host: turns and cancel", () => {
   it("loads a session and logs the time from call start", async () => {
     const host = newHost();
     const proc = await warm(host, key());
-    await proc.loadSession("sess-1", root, INSTRUCTIONS);
-    expect(await proc.newSession(root, INSTRUCTIONS)).toBe("sess-new");
+    await proc.loadSession("sess-1", root, INSTRUCTIONS, ROUTE);
+    expect(await proc.newSession(root, INSTRUCTIONS, ROUTE)).toBe("sess-new");
     expect(logs.some((l) => /session loaded \d+ ms after call start/.test(l))).toBe(true);
     const chunks: string[] = [];
     const result = await proc.prompt({ sessionId: "sess-1", text: "hi", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
     expect(result.stopReason).toBe("end_turn");
-    expect(chunks).toEqual([`[system: ${INSTRUCTIONS.length} chars in effect] hello`]);
+    expect(chunks).toEqual([`[system: ${INSTRUCTIONS.length} chars in effect] [model: claude-sonnet-5-5 provider: anthropic reasoning: none turns: 6] hello`]);
   });
 
   it("refuses a second prompt while one runs", async () => {
@@ -722,10 +725,10 @@ describe("voice session host: instructions through the patched Hermes (PAR-15338
     const result = await host.acquire(input(key()));
     if (result.kind !== "warm") throw new Error(result.reason);
     const proc = result.process;
-    const created = await proc.newSession(root, INSTRUCTIONS);
-    await proc.loadSession("sess-old", root, INSTRUCTIONS);
-    expect(reports("meta-session-new").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS }]);
-    expect(reports("meta-session-load").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS }]);
+    const created = await proc.newSession(root, INSTRUCTIONS, ROUTE);
+    await proc.loadSession("sess-old", root, INSTRUCTIONS, ROUTE);
+    expect(reports("meta-session-new").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS, route: ROUTE }]);
+    expect(reports("meta-session-load").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS, route: ROUTE }]);
     for (const sessionId of [created, "sess-old"]) {
       const chunks: string[] = [];
       await proc.prompt({ sessionId, text: "what do you do?", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
@@ -743,8 +746,8 @@ describe("voice session host: instructions through the patched Hermes (PAR-15338
     if (result.kind !== "warm") throw new Error(result.reason);
     const proc = result.process;
     await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toBeInstanceOf(VoiceInstructionsError);
-    await expect(proc.loadSession("s", root, "  ")).rejects.toMatchObject({ reason: "empty" });
-    await expect(proc.newSession(root, "x".repeat(1024 * 1024 + 1))).rejects.toMatchObject({ reason: "too_large" });
+    await expect(proc.loadSession("s", root, "  ", ROUTE)).rejects.toMatchObject({ reason: "empty" });
+    await expect(proc.newSession(root, "x".repeat(1024 * 1024 + 1), ROUTE)).rejects.toMatchObject({ reason: "too_large" });
     await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toBeInstanceOf(VoiceInstructionsError);
     expect(reports("meta-session-load")).toHaveLength(0);
     expect(fs.existsSync(path.join(home, "history-s.jsonl"))).toBe(false);
@@ -775,10 +778,67 @@ describe("voice session host: instructions through the patched Hermes (PAR-15338
     const result = await host.acquire(input(key()));
     if (result.kind !== "warm") throw new Error(result.reason);
     const proc = result.process;
-    await expect(proc.loadSession("s", root, INSTRUCTIONS)).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(proc.loadSession("s", root, INSTRUCTIONS, ROUTE)).rejects.toMatchObject({ reason: "unavailable" });
     expect(proc.stopped).toBe(true);
     await until(() => !alive(proc.pid) && !fs.existsSync(proc.credentialFile));
     await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toThrow();
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
+    expect(reports("env-acp")).toHaveLength(1);
+  });
+});
+
+describe("voice session host: the run's route through the patched Hermes (PAR-15552)", () => {
+  beforeEach(() => {
+    // The home's default is not the voice model: without the route a warm turn would run this one.
+    fs.writeFileSync(path.join(home, "config.yaml"), "model:\n  default: claude-opus-5-5\n  provider: anthropic\n");
+  });
+
+  it("a session opened with the route runs every turn with it, not the home's default model", async () => {
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    const proc = result.process;
+    const created = await proc.newSession(root, INSTRUCTIONS, ROUTE);
+    await proc.loadSession("sess-old", root, INSTRUCTIONS, ROUTE);
+    for (const sessionId of [created, created, "sess-old"]) {
+      const chunks: string[] = [];
+      await proc.prompt({ sessionId, text: "hi", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
+      expect(chunks.join("")).toContain("[model: claude-sonnet-5-5 provider: anthropic reasoning: none turns: 6]");
+      expect(chunks.join("")).not.toContain("claude-opus-5-5");
+    }
+    expect(reports("meta-session-new").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS, route: ROUTE }]);
+  });
+
+  it("never opens a session without the run's model", async () => {
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    await expect(result.process.newSession(root, INSTRUCTIONS, { model: " " })).rejects.toMatchObject({ reason: "empty" });
+    expect(reports("meta-session-new")).toHaveLength(0);
+  });
+
+  it("a Hermes with the prompt patch but without the route: no warm process, later turns cold without a start", async () => {
+    fake({ noRoute: true });
+    const host = newHost({ supportRecheckMs: 60_000 });
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_route_support" });
+    const [probe] = reports("env-acp");
+    await until(() => !alive(probe.pid) && !alive(childOf("acp", probe.pid)));
+    expect(host.size()).toBe(0);
+    await until(() => records().length === 0 && credentialFiles().length === 0);
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
+    expect(reports("env-acp")).toHaveLength(1);
+    expect(reports("meta-session-new")).toHaveLength(0);
+  });
+
+  it("a background service that predates the route fails closed: the process stops and later turns run cold", async () => {
+    fake({ preRouteService: true });
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    const proc = result.process;
+    await expect(proc.newSession(root, INSTRUCTIONS, ROUTE)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(proc.stopped).toBe(true);
+    await until(() => !alive(proc.pid));
     expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
     expect(reports("env-acp")).toHaveLength(1);
   });

@@ -12,6 +12,7 @@ import {
 import { resolveDefaultAgentWorkspaceDir } from "../../home-paths.js";
 import { logger } from "../../middleware/logger.js";
 import { plainEnvOnly, type VoicePreparationCache } from "./voice-preparation.js";
+import { resolveVoiceRunProfile, voiceRunAdapterConfig } from "./voice-run-profile.js";
 import { readVoiceRunProfileSetting } from "./voice-run-setting.js";
 
 /**
@@ -82,6 +83,33 @@ export async function stopVoiceWarm(scope: { companyId: string; agentId?: string
 
 const ACTIVE_RUN_STATUSES = ["queued", "running"];
 
+/**
+ * The agent's env as a turn gets it, without a secret: plain strings, and the values of `plain` bindings
+ * (the stored form, e.g. `HERMES_HOME: {type: "plain", value}`). Secret references are left out. Without
+ * the bindings the call start would read another Hermes home than the turn, and the turn would stop the
+ * process as `config_changed` (PAR-15552).
+ */
+export function plainEnvValues(env: unknown): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const [key, binding] of Object.entries(typeof env === "object" && env !== null ? env : {})) {
+    if (typeof binding === "string") values[key] = binding;
+    else if (typeof binding === "object" && binding !== null && (binding as { type?: unknown }).type === "plain"
+      && typeof (binding as { value?: unknown }).value === "string") values[key] = (binding as { value: string }).value;
+  }
+  return values;
+}
+
+/**
+ * The config a voice turn of this agent runs with, for the call start: plain env values only, and the
+ * voice run profile on top (model, reasoning, turn limit), as the heartbeat applies it to the turn. The
+ * adapter opens the warm session with the route this config gives (PAR-15552), so the turn finds it.
+ */
+export function voicePrewarmConfig(adapterType: string, config: Record<string, unknown>): Record<string, unknown> {
+  const plain = { ...config, env: plainEnvValues(config.env) };
+  const profile = resolveVoiceRunProfile({ voiceRunProfile: "profile_and_warm" });
+  return profile ? { ...plain, ...voiceRunAdapterConfig(profile, { adapterType, config: plain }) } : plain;
+}
+
 export type VoicePrewarmDependencies = {
   readVoiceFlag: () => Promise<boolean>;
   cache: VoicePreparationCache;
@@ -120,7 +148,7 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
 
   return prewarmHermesVoiceCall({
     key: { companyId: input.companyId, agentId: input.agentId, chatId: input.chatId, personUserId: input.userId },
-    config: { ...config, env: plainEnvOnly(config.env) },
+    config: voicePrewarmConfig(agent.adapterType, config),
     agent: { id: agent.id, companyId: agent.companyId, name: agent.name },
     instructionsFilePath,
     cwd: lastCwd ?? resolveDefaultAgentWorkspaceDir(agent.id),

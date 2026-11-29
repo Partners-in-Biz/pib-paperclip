@@ -8,7 +8,7 @@ vi.mock("@paperclipai/hermes-paperclip-adapter/server", async (importOriginal) =
   createVoiceSessionHost: mockCreateHost,
 }));
 
-const { closeVoiceSessionHost, startVoiceSessionHost } = await import("./voice-warm.js");
+const { closeVoiceSessionHost, plainEnvValues, startVoiceSessionHost, voicePrewarmConfig } = await import("./voice-warm.js");
 
 // Voice M4e (PAR-15339): the server's start and stop of the warm voice host.
 function fakeHost(overrides: Partial<Record<"sweep" | "close", () => Promise<unknown>>> = {}) {
@@ -65,5 +65,35 @@ describe("voice host start and stop (M4e)", () => {
     await expect(closeVoiceSessionHost()).resolves.toBeUndefined();
     expect(host.close).toHaveBeenCalledTimes(1);
     expect(voiceSessionHost()).toBeNull();
+  });
+});
+
+// PAR-15552: the call start opens the warm session with the config the voice turn runs with.
+describe("call-start config (PAR-15552)", () => {
+  it("keeps plain env values and plain bindings, never a secret reference", () => {
+    expect(plainEnvValues({
+      A: "1",
+      HERMES_HOME: { type: "plain", value: "/srv/hermes/leo" },
+      TOKEN: { type: "secret_ref", secretId: "s1" },
+      MINE: { type: "user_secret_ref", secretId: "s2" },
+      BAD: { type: "plain", value: 3 },
+      N: 3,
+    })).toEqual({ A: "1", HERMES_HOME: "/srv/hermes/leo" });
+    expect(plainEnvValues(undefined)).toEqual({});
+  });
+
+  it("applies the voice run profile as the heartbeat applies it to the turn", () => {
+    const config = {
+      model: "claude-opus-5-5",
+      maxTurnsPerRun: 40,
+      extraArgs: ["--provider", "claude-subscription", "--reasoning", "high"],
+      env: { HERMES_HOME: { type: "plain", value: "/srv/hermes/leo" }, KEY: { type: "secret_ref", secretId: "s1" } },
+    };
+    expect(voicePrewarmConfig("hermes_local", config)).toEqual({
+      model: "claude-sonnet-5-5",
+      maxTurnsPerRun: 6,
+      extraArgs: ["--provider", "claude-subscription", "--reasoning", "none"],
+      env: { HERMES_HOME: "/srv/hermes/leo" },
+    });
   });
 });

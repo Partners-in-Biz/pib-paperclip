@@ -38,7 +38,7 @@ beforeEach(async () => {
   await fs.writeFile(command, `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.CAPTURE_PATH, JSON.stringify({ args }) + "\\n");
+fs.appendFileSync(process.env.CAPTURE_PATH, JSON.stringify({ args, resumeRoute: process.env.HERMES_PIB_RESUME_RUN_ROUTE ?? null }) + "\\n");
 console.log("cold reply\\nsession_id: " + (args.includes("--resume") ? args[args.indexOf("--resume") + 1] : "${COLD_SESSION}"));
 `, { mode: 0o700 });
 });
@@ -101,13 +101,13 @@ function voiceContext(overrides: Partial<AdapterExecutionContext> = {}, savedSes
   return ctx;
 }
 
-async function coldRuns(): Promise<Array<{ args: string[] }>> {
+async function coldRuns(): Promise<Array<{ args: string[]; resumeRoute: string | null }>> {
   return (await fs.readFile(capturePath, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
-function prewarm(savedSessionId: string | null, runActive = false, recheck?: () => Promise<"agent_paused" | null>) {
+function prewarm(savedSessionId: string | null, runActive = false, recheck?: () => Promise<"agent_paused" | null>, cfg = config()) {
   return prewarmHermesVoiceCall({
-    key: KEY, config: config(), agent: { id: KEY.agentId, companyId: KEY.companyId, name: "Fixture" },
+    key: KEY, config: cfg, agent: { id: KEY.agentId, companyId: KEY.companyId, name: "Fixture" },
     instructionsFilePath, cwd: dir, savedSessionId, runActive, recheck,
   });
 }
@@ -182,6 +182,8 @@ describe("Hermes warm voice turn (M4e)", () => {
     const cold = await execute(typed);
     const [run] = await coldRuns();
     expect(run!.args.slice(run!.args.indexOf("--resume"), run!.args.indexOf("--resume") + 2)).toEqual(["--resume", "sess-acp"]);
+    // PAR-15552: a warm-created session saved the home's launch; the run's own flags ride its prompts.
+    expect(run!.resumeRoute).toBe("1");
     expect(cold.sessionParams).toEqual({ sessionId: "sess-acp" });
   });
 
@@ -194,6 +196,8 @@ describe("Hermes warm voice turn (M4e)", () => {
     expect(fake.ops()).not.toContain("prompt");
     expect(fake.binds).toEqual([]);
     expect((await coldRuns())[0]!.args).toContain(COLD_SESSION);
+    // A session a cold run created keeps Hermes's resume check: no opt-in.
+    expect((await coldRuns())[0]!.resumeRoute).toBeNull();
     expect(result.sessionParams).toEqual({ sessionId: COLD_SESSION });
     // The cold run's session is still cold-created: the kept process does not load it afterwards.
     await new Promise((r) => setTimeout(r, 20));
@@ -299,15 +303,19 @@ describe("Hermes warm voice turn (M4e)", () => {
     expect(result).toMatchObject({ errorCode: "hermes_voice_cancelled", resultJson: { voiceCancel: "prompt_ended" } });
   });
 
-  it("runs cold when the Hermes home's default model is not the run's model (the warm process cannot switch it)", async () => {
-    await fs.writeFile(path.join(home, "config.yaml"), "model:\n  default: some/other-model\n  provider: openai-api\n");
-    const fake = install();
+  it("cancelled with no cancel from the run and no timeout (the host's prompt ceiling): a failed run, not exitCode 0", async () => {
+    install({ prompt: async ({ sessionId, onUpdate }) => {
+      onUpdate?.({ sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Partial" } } });
+      return { stopReason: "cancelled" };
+    } });
     await prewarm(null);
-    const logs: string[] = [];
-    await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }));
-    expect(logs.join("")).toContain("Voice turn runs cold (model_mismatch)");
-    expect(fake.ops()).toEqual(["newSession"]);
-    expect(await coldRuns()).toHaveLength(1);
+    const result = await execute(voiceContext());
+    expect(result.exitCode).toBe(1);
+    expect(result.errorCode).toBe("hermes_voice_prompt_cancelled");
+    expect(result.timedOut).toBe(false);
+    expect(result.resultJson).toMatchObject({ voiceWarm: true, stopReason: "cancelled" });
+    expect(result.resultJson).not.toHaveProperty("voiceCancel");
+    expect(await coldRuns()).toEqual([]);
   });
 
   it.each(["command", "home"] as const)("a changed Hermes %s since the pre-warm: the old process stops (config_changed) and the turn runs cold", async (changed) => {
@@ -352,5 +360,59 @@ describe("Hermes warm voice turn (M4e)", () => {
     await execute(typed);
     expect(fake.ops()).toEqual(["newSession"]);
     expect(await coldRuns()).toHaveLength(1);
+  });
+});
+
+describe("Hermes warm voice turn: the run's route on the warm session (PAR-15552)", () => {
+  // The voice profile as the heartbeat applies it: model, turn limit and reasoning flag.
+  const voiceConfig = () => ({ ...config(), model: "claude-sonnet-5-5", maxTurnsPerRun: 6, extraArgs: ["--reasoning", "none"] });
+  const VOICE_ROUTE = { model: "claude-sonnet-5-5", provider: "anthropic", reasoning: "none", maxTurns: 6 };
+
+  it("a Hermes home whose default model is another one: the session opens with the voice route and the turn runs warm", async () => {
+    await fs.writeFile(path.join(home, "config.yaml"), "model:\n  default: some/other-model\n  provider: openai-api\n");
+    const fake = install();
+    expect(await prewarm(null, false, undefined, voiceConfig())).toEqual({ kind: "loaded", sessionId: "sess-new" });
+    expect(fake.calls.find((c) => c.op === "newSession")!.args[2]).toEqual(VOICE_ROUTE);
+    const result = await execute(voiceContext({ config: voiceConfig() }));
+    expect(result).toMatchObject({ exitCode: 0, model: "claude-sonnet-5-5", resultJson: { voiceWarm: true } });
+    expect(await coldRuns()).toEqual([]);
+  });
+
+  it("a route that changed since the session opened: that turn runs cold, then the session reopens with the new route", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    await prewarm("sess-acp", false, undefined, voiceConfig());
+    const logs: string[] = [];
+    const changed = { ...voiceConfig(), maxTurnsPerRun: 4 };
+    await execute(voiceContext({ config: changed, onLog: async (_s, line) => { logs.push(line); } }, "sess-acp"));
+    expect(logs.join("")).toContain("Voice turn runs cold (route_changed)");
+    expect(fake.ops()).not.toContain("prompt");
+    expect(await coldRuns()).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 20));
+    const loads = fake.calls.filter((c) => c.op === "loadSession");
+    expect(loads.map((c) => c.args[3])).toEqual([VOICE_ROUTE, { ...VOICE_ROUTE, maxTurns: 4 }]);
+    const next = await execute(voiceContext({ runId: "run-voice-2", config: changed }, "sess-acp"));
+    expect(next.resultJson).toMatchObject({ voiceWarm: true });
+  });
+
+  it("a typed cold run that resumes the warm-created session runs with the agent's own flags, not the voice route", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    install();
+    await prewarm("sess-acp", false, undefined, voiceConfig());
+    const typed = voiceContext({ runId: "run-typed", config: { ...config(), model: "claude-opus-5-5", maxTurnsPerRun: 40, extraArgs: ["--reasoning", "high"] } }, "sess-acp");
+    delete (typed.context as Record<string, unknown>).paperclipVoiceWarm;
+    await execute(typed);
+    const [run] = await coldRuns();
+    const flag = (name: string) => run!.args[run!.args.lastIndexOf(name) + 1];
+    expect([flag("-m"), flag("--provider"), flag("--max-turns"), flag("--reasoning")]).toEqual(["claude-opus-5-5", "anthropic", "40", "high"]);
+    expect(run!.args).toContain("--resume");
+    expect(run!.resumeRoute).toBe("1");
+  });
+
+  it("call start for a config whose turns cannot run warm (no saved session) starts no process", async () => {
+    const fake = install();
+    expect(await prewarm(null, false, undefined, { ...voiceConfig(), persistSession: false })).toEqual({ kind: "cold", reason: "not_warm_eligible" });
+    expect(fake.acquires).toEqual([]);
+    expect(fake.ops()).toEqual([]);
   });
 });

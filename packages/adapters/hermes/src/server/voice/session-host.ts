@@ -37,6 +37,12 @@
  *   `session/new` / `session/load` carries the instructions, and `prompt`
  *   refuses a session this process did not open with them, so a warm turn
  *   never runs without instructions.
+ * - Route (PAR-15552): the same holds for the per-session route (model,
+ *   provider, reasoning, turn limit). A Hermes that does not advertise it runs
+ *   the home's default model, so it is never a warm process either. `hermes acp`
+ *   runs with `HERMES_YOLO_MODE=1`, as the cold path runs `--yolo`, so the
+ *   session it creates saves the same approval launch and a typed cold run can
+ *   resume it.
  *
  * Whether the warm path may be used at all (instance flag, company setting at
  * "profile and warm") is decided by the caller before `acquire`.
@@ -51,9 +57,11 @@ import { AcpClient, type AcpSessionUpdate } from "./acp-client.js";
 import { CREDENTIAL_PREFIX, CREDENTIAL_SUFFIX, credentialFileName, withoutVoiceStrippedKeys, writeVoiceCredentialFile } from "./credential-file.js";
 import {
   isPromptUnavailableError,
-  perSessionPromptMeta,
+  perSessionMeta,
   supportsPerSessionPrompt,
+  supportsPerSessionRoute,
   VoiceInstructionsError,
+  type VoiceSessionRoute,
 } from "./session-instructions.js";
 import { startVoiceTurnBridge, type VoiceTurnBridge } from "./turn-bridge.js";
 
@@ -86,7 +94,9 @@ export type VoiceHostColdReason =
   | "start_failed"
   | "host_closed"
   /** Hermes without the per-session prompt patch (or a service on pre-patch code): voice runs cold. */
-  | "no_prompt_support";
+  | "no_prompt_support"
+  /** Hermes with the prompt patch but not the per-session route (PAR-15552): voice runs cold. */
+  | "no_route_support";
 export type VoiceHostStopReason =
   | "idle"
   | "switched_off"
@@ -117,12 +127,12 @@ export interface VoiceWarmProcess {
   readonly credentialFile: string;
   readonly stopped: boolean;
   /**
-   * Both carry the agent instructions as the session's system prompt (`_meta`).
+   * Both carry the agent instructions as the session's system prompt and the run's route (`_meta`).
    * A service on pre-patch code stops the process and throws `VoiceInstructionsError("unavailable")`.
    */
-  newSession(cwd: string, systemPrompt: string): Promise<string>;
+  newSession(cwd: string, systemPrompt: string, route: VoiceSessionRoute): Promise<string>;
   /** Logs the time from call start to the loaded session (gate G2 is measured from it). */
-  loadSession(sessionId: string, cwd: string, systemPrompt: string): Promise<void>;
+  loadSession(sessionId: string, cwd: string, systemPrompt: string, route: VoiceSessionRoute): Promise<void>;
   /**
    * One prompt at a time; the idle timer is off while it runs. Refused for a session
    * this process did not open with instructions.
@@ -398,7 +408,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
 
   function markUnsupported(entry: Entry, why: string): void {
     unsupported.set(supportKey(entry.hermesHome, entry.command), Date.now() + supportRecheckMs);
-    log(`[voice-host] no per-session prompt support (${why}): voice runs cold; next check in ${supportRecheckMs} ms`);
+    log(`[voice-host] no per-session prompt or route support (${why}): voice runs cold; next check in ${supportRecheckMs} ms`);
   }
 
   function knownUnsupported(hermesHome: string, command: string): boolean {
@@ -516,7 +526,10 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       throw new Error("stopped during start");
     }
     entry.bridge = bridge;
-    const child = spawnDetached(input.command, ["acp", "--accept-hooks"], buildVoiceServiceEnv(entry.hermesHome, baseEnv), input.cwd, true);
+    // HERMES_YOLO_MODE: the session saves the cold path's `--yolo` launch (a typed run resumes it); the
+    // client allows every permission request anyway. Hermes strips it from a service it starts.
+    const acpEnv = { ...buildVoiceServiceEnv(entry.hermesHome, baseEnv), HERMES_YOLO_MODE: "1" };
+    const child = spawnDetached(input.command, ["acp", "--accept-hooks"], acpEnv, input.cwd, true);
     entry.child = child;
     entry.client = new AcpClient(child, log);
     entry.client.onUpdate = (update) => entry.listener?.(update);
@@ -551,6 +564,12 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       markUnsupported(entry, "initialize does not advertise it");
       entry.coldReason = "no_prompt_support";
       throw new Error("hermes acp has no per-session prompt support");
+    }
+    // PAR-15552: without the route a warm turn would run the home's default model. Never warm.
+    if (!supportsPerSessionRoute(entry.initializeResult)) {
+      markUnsupported(entry, "initialize does not advertise the per-session route");
+      entry.coldReason = "no_route_support";
+      throw new Error("hermes acp has no per-session route support");
     }
     entry.state = "ready";
     armIdle(entry);
@@ -632,9 +651,9 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       get stopped() {
         return entry.state === "stopping";
       },
-      newSession: (cwd, systemPrompt) =>
+      newSession: (cwd, systemPrompt, route) =>
         busy(async () => {
-          const _meta = perSessionPromptMeta(systemPrompt);
+          const _meta = perSessionMeta(systemPrompt, route);
           const result = await withInstructions(() =>
             client().request<{ sessionId?: unknown }>("session/new", { cwd, mcpServers: [], _meta }, { timeoutMs: LOAD_TIMEOUT_MS }),
           );
@@ -642,9 +661,9 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
           entry.instructed.add(result.sessionId);
           return result.sessionId;
         }),
-      loadSession: (sessionId, cwd, systemPrompt) =>
+      loadSession: (sessionId, cwd, systemPrompt, route) =>
         busy(async () => {
-          const _meta = perSessionPromptMeta(systemPrompt);
+          const _meta = perSessionMeta(systemPrompt, route);
           await withInstructions(() => client().request("session/load", { sessionId, cwd, mcpServers: [], _meta }, { timeoutMs: LOAD_TIMEOUT_MS }));
           entry.instructed.add(sessionId);
           log(`[voice-host] session loaded ${Date.now() - entry.callStartedAt} ms after call start`);
@@ -746,7 +765,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         () => entry,
         async (error: unknown) => {
           log(`[voice-host] start failed: ${error instanceof Error ? error.message : String(error)}`);
-          await stopEntry(entry, entry.coldReason === "no_prompt_support" ? "no_prompt_support" : "start_failed");
+          const unpatched = entry.coldReason === "no_prompt_support" || entry.coldReason === "no_route_support";
+          await stopEntry(entry, unpatched ? "no_prompt_support" : "start_failed");
           return null;
         },
       );

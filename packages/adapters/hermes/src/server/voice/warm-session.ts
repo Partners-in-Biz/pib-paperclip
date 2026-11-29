@@ -10,6 +10,11 @@
  * - else cold (with the voice profile). The process is kept, and `reloadAfterColdRun` loads the
  *   session once that run has finished.
  *
+ * Route (PAR-15552): the session is opened with the run's route (model, provider, reasoning, turn
+ * limit), so it runs the voice profile whatever the Hermes home's default model is. A turn whose route
+ * differs from the one the session was opened with runs cold, and `reloadAfterColdRun` reopens the
+ * session with that turn's route.
+ *
  * Sessions (decision D6, PAR-15338 review): a chat with no saved session gets `newSession` with the
  * instructions. A saved session is loaded only when Hermes's store says an ACP client created it
  * (`sessions.source = "acp"`): a session first created by a cold `hermes chat` run keeps that run's
@@ -21,7 +26,7 @@
  */
 import { createHash } from "node:crypto";
 import { readSessionSource } from "../session-metering.js";
-import { VoiceInstructionsError } from "./session-instructions.js";
+import { VoiceInstructionsError, voiceSessionRouteKey, type VoiceSessionRoute } from "./session-instructions.js";
 import { voiceHostFingerprint, type VoiceHostKey, type VoiceHostStopReason, type VoiceSessionHost, type VoiceWarmProcess } from "./session-host.js";
 
 export const VOICE_FIRST_TURN_WAIT_MS = 3_000;
@@ -35,6 +40,8 @@ export interface VoiceWarmTarget {
   fingerprint: string;
   /** The agent instructions the session is opened with (the cold path's ephemeral system prompt). */
   systemPrompt: string;
+  /** The route every turn of the session runs with: what the cold path's flags give this run (PAR-15552). */
+  route: VoiceSessionRoute;
   /** How Hermes's session store is found (HERMES_HOME). */
   storeEnv: Record<string, string | undefined>;
 }
@@ -54,7 +61,7 @@ export type VoiceWarmColdReason =
   | "instructions_too_large"
   | "instructions_unavailable"
   | "switched_off"
-  | "model_mismatch"
+  | "route_changed"
   | (string & {});
 
 export type VoicePrewarmResult =
@@ -79,6 +86,8 @@ interface ChatState {
   created: boolean;
   cwd: string | null;
   promptHash: string | null;
+  /** The route the session was opened with ({@link voiceSessionRouteKey}). */
+  routeKey: string | null;
   /** Start and session open in flight. */
   loading: Promise<void> | null;
   coldReason: VoiceWarmColdReason | null;
@@ -147,7 +156,7 @@ async function openSession(state: ChatState, target: VoiceWarmTarget, savedSessi
   if (!process) return;
   try {
     if (!savedSessionId) {
-      state.sessionId = await process.newSession(target.cwd, target.systemPrompt);
+      state.sessionId = await process.newSession(target.cwd, target.systemPrompt, target.route);
       state.created = true;
     } else {
       // D6 caution (PAR-15335): a session a cold `hermes chat` run created first keeps that run's env
@@ -157,11 +166,12 @@ async function openSession(state: ChatState, target: VoiceWarmTarget, savedSessi
         state.coldReason = source === null ? "session_unreadable" : "cold_created_session";
         return;
       }
-      await process.loadSession(savedSessionId, target.cwd, target.systemPrompt);
+      await process.loadSession(savedSessionId, target.cwd, target.systemPrompt, target.route);
       state.sessionId = savedSessionId;
     }
     state.cwd = target.cwd;
     state.promptHash = hashOf(target.systemPrompt);
+    state.routeKey = voiceSessionRouteKey(target.route);
     state.coldReason = null;
   } catch (error) {
     // PAR-15338: `unavailable` (process already stopped), `empty`, `too_large`: this turn runs cold, no retry.
@@ -181,7 +191,8 @@ function track(state: ChatState, work: Promise<void>): Promise<void> {
 function sessionReady(state: ChatState, target: VoiceWarmTarget, savedSessionId: string | null): boolean {
   if (!state.sessionId) return false;
   if (savedSessionId ? savedSessionId !== state.sessionId : !state.created) return false;
-  return state.cwd === target.cwd && state.promptHash === hashOf(target.systemPrompt);
+  return state.cwd === target.cwd && state.promptHash === hashOf(target.systemPrompt)
+    && state.routeKey === voiceSessionRouteKey(target.route);
 }
 
 /**
@@ -206,7 +217,7 @@ export async function prewarmVoiceChat(
   const kept = liveState(target.key);
   const state: ChatState = kept && kept.start === startOf(target)
     ? kept
-    : { process: null, start: startOf(target), target, sessionId: null, created: false, cwd: null, promptHash: null, loading: null, coldReason: null, coldRunPending: false };
+    : { process: null, start: startOf(target), target, sessionId: null, created: false, cwd: null, promptHash: null, routeKey: null, loading: null, coldReason: null, coldRunPending: false };
   state.target = target;
   chats.set(id, state);
   let stopped: VoiceWarmColdReason | null = null;
@@ -280,6 +291,8 @@ export async function takeWarmVoiceTurn(
   if (!state.sessionId) return cold(state.coldReason ?? "session_open_failed");
   if (savedSessionId ? savedSessionId !== state.sessionId : !state.created) return cold("session_mismatch");
   if (state.cwd !== target.cwd || state.promptHash !== hashOf(target.systemPrompt)) return cold("instructions_changed");
+  // A changed model, provider, reasoning or turn limit: cold now, and the reload reopens with the new route.
+  if (state.routeKey !== voiceSessionRouteKey(target.route)) return cold("route_changed");
   return { kind: "warm", process: state.process, sessionId: state.sessionId };
 }
 
