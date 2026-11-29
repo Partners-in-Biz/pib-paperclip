@@ -1,3 +1,4 @@
+import { webLinkExportLabel } from "@paperclipai/shared";
 import type {
   CanvasConnector,
   CanvasNode,
@@ -220,7 +221,7 @@ export function buildFrameAgentBrief(
         const body = linkedNote?.body?.trim() || child.content.trim();
         lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
       } else {
-        const text = [child.title, child.content].filter(Boolean).join(" — ").trim();
+        const text = nodeBriefText(child);
         if (text) lines.push(`- [ ] ${text}`);
       }
     }
@@ -295,13 +296,33 @@ export function alignSelectedNodes(
   });
 }
 
+export interface AgentBriefBoardContext {
+  boardId?: string | null;
+  boardTitle?: string | null;
+}
+
+/**
+ * Text a node contributes to an agent brief when it is not a linked note. A web link keeps its URL
+ * only in `data.url` (title and content are empty), so it uses the shared export label, the same
+ * URL-only text the board export gives an agent. The item key lets the agent read the node itself.
+ */
+export function nodeBriefText(node: CanvasNode, board?: AgentBriefBoardContext): string {
+  if ((node.kind as string) === "weblink") {
+    const parts = [`Web link: ${webLinkExportLabel(node as never)}`, `item ${node.id}`];
+    if (board?.boardId) parts.push(`board ${board.boardTitle ? `"${board.boardTitle}" ` : ""}${board.boardId}`);
+    return parts.join(" — ");
+  }
+  return [node.title, node.content].filter(Boolean).join(" — ").trim();
+}
+
 export function buildSelectionAgentBrief(
   selectedNodes: CanvasNode[],
   notesById: Map<string, PersonalNote>,
+  board?: AgentBriefBoardContext,
 ): { title: string; description: string } {
   const title =
     selectedNodes.length === 1
-      ? selectedNodes[0]!.title.trim() || "Canvas Plan"
+      ? selectedNodes[0]!.title.trim() || ((selectedNodes[0]!.kind as string) === "weblink" ? "Canvas web link" : "Canvas Plan")
       : `Canvas Plan (${selectedNodes.length} items)`;
 
   const lines: string[] = [
@@ -318,7 +339,7 @@ export function buildSelectionAgentBrief(
       const body = linked?.body?.trim() || node.content.trim();
       lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
     } else {
-      const text = [node.title, node.content].filter(Boolean).join(" — ").trim();
+      const text = nodeBriefText(node, board);
       if (text) lines.push(`- [ ] ${text}`);
     }
   }

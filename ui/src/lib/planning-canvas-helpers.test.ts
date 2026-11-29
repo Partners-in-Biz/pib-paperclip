@@ -9,6 +9,7 @@ import {
   exportBoardToMarkdown,
   getNodesInRect,
   getNodesInsideFrame,
+  nodeBriefText,
   snapToGrid,
   strokePointsToSvgPath,
 } from "./planning-canvas-helpers";
@@ -163,5 +164,29 @@ describe("planning-canvas-helpers", () => {
     expect(md).toContain("## Now (This Week)");
     expect(md).toContain("## Flow & Dependencies");
     expect(md).toContain("Ship key priority → Next milestone (unlocks)");
+  });
+
+  describe("web link handoff (PAR-15422)", () => {
+    const url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    const link = {
+      id: "weblink-1", kind: "weblink", x: 0, y: 0, width: 400, height: 300, zIndex: 1,
+      color: "slate", title: "", content: "", data: { url },
+    } as unknown as CanvasNode;
+    const sticky = { id: "s1", kind: "sticky", x: 0, y: 0, width: 100, height: 100, zIndex: 1, color: "yellow", title: "Draft deck", content: "v1" } as CanvasNode;
+
+    it("puts the exact URL, item key and board in the brief for a YouTube card", () => {
+      const brief = buildSelectionAgentBrief([link], new Map(), { boardId: "b1", boardTitle: "Plan" });
+      expect(brief.description).toContain(url);
+      expect(brief.description).toContain("item weblink-1");
+      expect(brief.description).toContain('board "Plan" b1');
+      expect(brief.title).toBe("Canvas web link");
+    });
+
+    it("keeps sticky text and mixes with links in a multi-selection", () => {
+      const brief = buildSelectionAgentBrief([sticky, link], new Map());
+      expect(brief.description).toContain("Draft deck — v1");
+      expect(brief.description).toContain(url);
+      expect(nodeBriefText(sticky)).toBe("Draft deck — v1");
+    });
   });
 });
