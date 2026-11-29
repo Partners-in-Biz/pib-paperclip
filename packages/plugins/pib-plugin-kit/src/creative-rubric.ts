@@ -1,7 +1,11 @@
 /**
  * The checkable creative bar (pure). A post, email or ad is scored out of 100 on five parts; it passes at 80 or more with no blocker.
- * A program checks what it can (words, counts, marks). Tone is a judgement, so it comes in as `tone`: unscored tone counts half,
- * a self-awarded score counts as unscored, and a reviewer's score needs one sentence of reason and is capped, so a tone score cannot carry a weak post.
+ * Hard rules (banned words, unapproved claims, required media, alt text) are blockers. Soft craft (tone, voice, specificity, proof)
+ * comes in as `tone`: unscored tone counts half, a self-awarded score counts as unscored, and a reviewer's score needs one sentence
+ * of reason so craft judgement carries real weight up to the full 20 points.
+ *
+ * Marketing copy is not graded on technical-report sentence length or semicolons: `clarity` only deducts for corporate filler,
+ * hedges, and actorless passives (while full `writingFindings` stays on the result as advisory context).
  *
  * Claims: C27 moves the claim terms into the kit. Until then the caller passes `claimTerms`; with none, no claim is flagged.
  */
@@ -11,9 +15,12 @@ import { noMediaExempt, postNeedsMedia, type MediaExperiment, type MediaRule } f
 export const CREATIVE_RUBRIC_WEIGHTS = { hook: 20, clarity: 20, brand: 20, cta: 15, format: 15 } as const;
 export const CREATIVE_PASS_SCORE = 80;
 export const UNSCORED_TONE = 10;
-export const REVIEWER_TONE_CAP = 15;
+export const REVIEWER_TONE_CAP = 20;
 export const CLARITY_PENALTY = 5;
 export const HOOK_MAX_WORDS = 12;
+
+/** Writing rules that hurt customer-facing copy (filler/hedges/actorless passive), excluding report-style length caps. */
+const CREATIVE_CLARITY_RULES = new Set<WritingFinding["rule"]>(["hedge", "passive-no-actor", "unplain-word"]);
 
 export type CreativePlatform = "linkedin" | "instagram" | "facebook" | "x" | "email" | "web";
 
@@ -151,7 +158,8 @@ export function scoreCreative(input: CreativeRubricInput): CreativeRubricResult 
   }
 
   const writing = writingFindings(text);
-  const clarity = Math.max(0, CREATIVE_RUBRIC_WEIGHTS.clarity - CLARITY_PENALTY * writing.length);
+  const clarityFindings = writing.filter((f) => CREATIVE_CLARITY_RULES.has(f.rule));
+  const clarity = Math.max(0, CREATIVE_RUBRIC_WEIGHTS.clarity - CLARITY_PENALTY * clarityFindings.length);
 
   const banned = bannedHits(text, input.bannedWords ?? []);
   for (const word of banned) blockers.push({ rule: "banned_word", text: `Uses "${word}", which the brand profile bans.` });

@@ -54,6 +54,13 @@
           "by": "Leo (Senior Software Engineer)",
           "at": "2026-11-14",
           "expires": "2026-12-14"
+        },
+        {
+          "hash": "b8e0c45215d83f2c",
+          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces the hard '20 words or fewer' cap with 'short sentences', and CREATIVE_BAR_BODY updates marketing clarity/craft scoring (no technical-report length penalty; full 20-point Reviewer craft weight). Re-baseline all four skills from live runs before expiry (Workstream 2.5).",
+          "by": "Owner session",
+          "at": "2026-11-29",
+          "expires": "2026-12-29"
         }
       ]
     },
@@ -95,6 +102,13 @@
           "by": "Delivery Lead",
           "at": "2026-11-04",
           "expires": "2026-12-04"
+        },
+        {
+          "hash": "9b095ee349680ad6",
+          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences', and CREATIVE_BAR_BODY updates marketing clarity/craft scoring. Re-baseline from live runs before expiry (Workstream 2.5).",
+          "by": "Owner session",
+          "at": "2026-11-29",
+          "expires": "2026-12-29"
         }
       ]
     },
@@ -138,6 +152,13 @@
           "by": "Owner session",
           "at": "2026-11-11",
           "expires": "2026-12-04"
+        },
+        {
+          "hash": "d3694e103b2448fb",
+          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences'. No operating rule changed. Re-baseline from live runs before expiry (Workstream 2.5).",
+          "by": "Owner session",
+          "at": "2026-11-29",
+          "expires": "2026-12-29"
         }
       ]
     },
@@ -187,6 +208,13 @@
           "by": "Software Engineer",
           "at": "2026-11-12",
           "expires": "2026-12-12"
+        },
+        {
+          "hash": "04595345cfa4a270",
+          "reason": "0.33.1 (Workstream 2.1, Peet-approved 2026-11-29): kit WRITING_SECTION replaces '20 words or fewer' with 'short sentences'. No acceptance rule changed. Re-baseline from live runs before expiry (Workstream 2.5).",
+          "by": "Owner session",
+          "at": "2026-11-29",
+          "expires": "2026-12-29"
         }
       ]
     }
