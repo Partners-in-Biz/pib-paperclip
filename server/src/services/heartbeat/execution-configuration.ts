@@ -29,6 +29,7 @@ import { recordFailedSkillPreparation, type NativeRunHistoricalSpan } from "../n
 import { collectRunFailureSecretValues } from "../run-failure-diagnostics.js";
 import { skillVersionSelectionMap } from "../runtime-skill-selections.js";
 import { environmentSkillConfig } from "../environment-skills.js";
+import { reconcileVoiceSkills, reusableVoiceSkills, voiceSkillFingerprints, voiceSkillReuseKey, secretFreeResolutionInputs, type LightPreparation } from "./voice-preparation.js";
 import type { selectHeartbeatEnvironment } from "./environment-selection.js";
 import type { createHeartbeatRetries } from "./retries.js";
 import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
@@ -71,6 +72,8 @@ export interface HeartbeatExecutionConfigurationInput {
     routineEnvContext: Awaited<ReturnType<ReturnType<typeof createHeartbeatRunPreparation>["getRoutineEnvForExecutionIssue"]>>;
     /** Resolved from the durable Studio test row by task-context, never wake input. */
     pinnedSkillTest?: { key: string; versionId: string } | null;
+    /** Voice light preparation (PAR-15303); null for every other run. */
+    light?: LightPreparation | null;
   };
   config: {
     sourceWorkspaceConfig: Record<string, unknown>;
@@ -82,7 +85,7 @@ export interface HeartbeatExecutionConfigurationInput {
     "selectedEnvironmentId" | "selectedEnvironmentForConfig" | "resolvedInstanceSettings" | "persistedNativeExecutionInput">;
   services: {
     secretsSvc: Parameters<typeof resolveExecutionRunAdapterConfig>[0]["secretsSvc"];
-    companySkills: Pick<ReturnType<typeof companySkillService>, "withRuntimeSkillEntries">;
+    companySkills: Pick<ReturnType<typeof companySkillService>, "withRuntimeSkillEntries" | "runtimeSkillReuseFingerprints">;
     appendRunEvent: ReturnType<typeof createHeartbeatLifecycle>["appendRunEvent"];
     finalizeAiConnectionBusyDeferral: ReturnType<typeof createHeartbeatRetries>["finalizeAiConnectionBusyDeferral"];
   };
@@ -97,6 +100,7 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   const { run, agent, onFailureSecretsResolved, onManagedAiRuntimeAcquired, onIdentityRedactorPrepared } = input;
   const time = createHeartbeatPreparationTiming(run.id);
   const { issueId, context, responsibleUserId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision, taskProjectContext, routineEnvContext, pinnedSkillTest } = input.task;
+  const light = input.task.light ?? null;
   const { selectedEnvironmentId, selectedEnvironmentForConfig, resolvedInstanceSettings, persistedNativeExecutionInput } = input.environment;
   const sourceWorkspaceConfig = agent.adapterType === "paperclip_runner"
     ? { ...input.config.sourceWorkspaceConfig,
@@ -198,14 +202,16 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
       issueId,
       heartbeatRunId: run.id,
       environmentId: selectedEnvironmentForConfig?.id ?? null,
-      environmentEnv: aiBinding ? stripAiAuthBindings(selectedEnvironmentForConfig?.envVars) : selectedEnvironmentForConfig?.envVars ?? null,
       environmentDriver: selectedEnvironmentForConfig?.driver ?? null,
       projectId: taskProjectContext?.id ?? null,
       routineId: routineEnvContext.routineId,
       responsibleUserId,
-      executionRunConfig: aiBinding ? { ...executionRunConfig, env: stripAiAuthBindings(executionRunConfig.env) } : executionRunConfig,
-      projectEnv: aiBinding ? stripAiAuthBindings(taskProjectContext?.env) : taskProjectContext?.env ?? null,
-      routineEnv: aiBinding ? stripAiAuthBindings(routineEnvContext.env) : routineEnvContext.env,
+      ...secretFreeResolutionInputs(light, {
+        environmentEnv: aiBinding ? stripAiAuthBindings(selectedEnvironmentForConfig?.envVars) : selectedEnvironmentForConfig?.envVars ?? null,
+        projectEnv: aiBinding ? stripAiAuthBindings(taskProjectContext?.env) : taskProjectContext?.env ?? null,
+        routineEnv: aiBinding ? stripAiAuthBindings(routineEnvContext.env) : routineEnvContext.env,
+        executionRunConfig: aiBinding ? { ...executionRunConfig, env: stripAiAuthBindings(executionRunConfig.env) } : executionRunConfig,
+      }),
       secretsSvc,
       trustPreset,
     }));
@@ -296,7 +302,29 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   const skillsPrepareStartedAtMs = Date.now();
   let skillsPrepareEndedAtMs = skillsPrepareStartedAtMs;
   let skillDeliveryConfig = effectiveResolvedConfig;
+  // Voice light preparation reuses the reconciled set when the run selects only the agent's own skills.
+  const voiceSkillReuse = light?.reuse && !hasStoredVersions && !pinnedSkillTest && runScopedSkillKeys.length === 0
+    && environmentSkills.length === 0 && !shadowedSkills?.length
+    ? { cache: light.cache, key: voiceSkillReuseKey({ companyId: agent.companyId, agentId: agent.id, adapterType: agent.adapterType,
+        responsibleUserId, config: effectiveResolvedConfig,
+        versionPinsEnabled: resolvedInstanceSettings.experimental.enableBetaSkills === true }) }
+    : null;
+  const recordVoiceSkillSelection = async (selection: { selected: Array<{ key: string; versionId: string | null }>; skillVersions: Record<string, string | null> }) => {
+    skillDeliveryConfig = writePaperclipSkillSyncPreference(effectiveResolvedConfig, selection.selected);
+    context.skillVersions = selection.skillVersions;
+    context.skillSelectionSnapshot = true;
+    await db.update(heartbeatRuns).set({ contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${JSON.stringify({ skillVersions: selection.skillVersions, skillSelectionSnapshot: true })}::jsonb` }).where(eq(heartbeatRuns.id, run.id));
+  };
+  const prepareVoiceSkills = async (reuse: NonNullable<typeof voiceSkillReuse>) => {
+    const reused = await reusableVoiceSkills(reuse.cache, reuse.key, voiceSkillFingerprints(companySkills, skillActor, agent.companyId));
+    const selection = reused ?? await reconcileVoiceSkills(reuse.cache, companySkills, { key: reuse.key, companyId: agent.companyId,
+      adapterType: agent.adapterType, config: effectiveResolvedConfig,
+      versionPinsEnabled: resolvedInstanceSettings.experimental.enableBetaSkills === true, actor: skillActor });
+    await recordVoiceSkillSelection(selection);
+    return selection.entries;
+  };
   const prepareSkills = async () => {
+    if (voiceSkillReuse) return prepareVoiceSkills(voiceSkillReuse);
 
     try {
       const versionSelections = hasStoredVersions
