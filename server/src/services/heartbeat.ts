@@ -1,7 +1,7 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
 import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
 import { applyVoiceRunProfile, applyVoiceTurnNote, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
-import { lightPreparationForRun, prefillVoicePreparation, sharedVoicePreparationCache } from "./heartbeat/voice-preparation.js";
+import { lightPreparationForRun, plainEnvOnly, prefillVoicePreparation, sharedVoicePreparationCache } from "./heartbeat/voice-preparation.js";
 import { notifyQueuedRunDispatch } from "./run-dispatch-notifications.js";
 import { resolveProviderApiPlacement } from "./native-runtime/provider-api-placement.js";
 import type { StopInvocationOptions } from "./heartbeat/run-control.js";
@@ -3066,8 +3066,7 @@ export function heartbeatService(
         await recordLegacyCaseHandoffCleanupIntent(db, { runId: run.id, issueId, controllerBootId: legacyControllerBootId, scratch: runScratch });
       }
       // A voice turn skips the GitHub environment and launchers (light preparation): its env passes on as is.
-      const gitExecutionEnv = lightPreparation?.skipGitHub ? Object.fromEntries(Object.entries(parseObject(runtimeConfig.env))
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string")) : await timePreparation("github_environment", () => prepareGitHubExecutionEnvironment({
+      const gitExecutionEnv = lightPreparation?.skipGitHub ? plainEnvOnly(runtimeConfig.env) : await timePreparation("github_environment", () => prepareGitHubExecutionEnvironment({
         target: executionTarget,
         cwd: executionWorkspace.cwd,
         env: Object.fromEntries(

@@ -3,11 +3,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
+import { context, trace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import request from "supertest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  agents, authUsers, companies, companyMemberships, companySecretBindings, createDb, heartbeatRuns, pluginCompanySettings, plugins,
+  agents, authUsers, issues, projects, companies, companyMemberships, companySecretBindings, createDb, heartbeatRuns, pluginCompanySettings, plugins,
 } from "@paperclipai/db";
 import { issueRoutes } from "../../routes/issues.js";
 import { errorHandler } from "../../middleware/index.js";
@@ -234,10 +237,18 @@ describe("voice light preparation database support", () => {
 
   it("a voice turn's process has no secret env value while a typed turn on the same agent has them all", async () => {
     const chat = await openChat();
+    // A second secret site: the project's own env, resolved through `projectEnv`.
+    const [secretRow] = await db.select().from(companySecretBindings).where(and(eq(companySecretBindings.companyId, companyId), eq(companySecretBindings.targetId, leo)));
+    const [project] = await db.insert(projects).values({ companyId, name: "Voice project",
+      env: { PROJECT_SECRET: { type: "secret_ref", secretId: secretRow!.secretId }, PROJECT_PLAIN: { type: "plain", value: "project-ok" } } }).returning();
+    await db.insert(companySecretBindings).values({ companyId, secretId: secretRow!.secretId, targetType: "project", targetId: project!.id, configPath: "env.PROJECT_SECRET" });
+    await db.update(issues).set({ projectId: project!.id }).where(eq(issues.id, chat));
     const voice = await turn("voice", chat);
     expect(readVoiceTurnClaim(voice.run.runnerProfileJson)).not.toBeNull();
     expect(env(voice.launch).PLAIN_MARKER).toBe("plain-ok");
     expect(env(voice.launch)).not.toHaveProperty("VOICE_SECRET");
+    expect(env(voice.launch)).not.toHaveProperty("PROJECT_SECRET");
+    expect(env(voice.launch).PROJECT_PLAIN).toBe("project-ok");
     expect(JSON.stringify(voice.launch)).not.toContain(SECRET_VALUE);
     expect(voice.run.contextSnapshot).not.toHaveProperty("paperclipSecrets");
     // GitHub environment and launchers are skipped.
@@ -247,6 +258,7 @@ describe("voice light preparation database support", () => {
     const typed = await turn("typed", chat);
     expect(readVoiceTurnClaim(typed.run.runnerProfileJson)).toBeNull();
     expect(env(typed.launch).VOICE_SECRET).toBe(SECRET_VALUE);
+    expect(env(typed.launch).PROJECT_SECRET).toBe(SECRET_VALUE);
     expect(env(typed.launch).PLAIN_MARKER).toBe("plain-ok");
     expect(env(typed.launch).PAPERCLIP_GITHUB_AUTH_MODE).toBeDefined();
     // Nothing decrypted is held between runs.
@@ -320,4 +332,40 @@ describe("voice light preparation database support", () => {
     expect(voice.launch.config.instructionsText).toBe("You are Leo. Version one.");
     expect(JSON.stringify(sharedVoicePreparationCache.snapshot())).not.toContain(SECRET_VALUE);
   });
+
+  /**
+   * Opt-in measurement (`VOICE_PREP_MEASURE=1`): the preparation spans of turn 2, typed and voice, idle and under a
+   * synthetic main-thread load of about 70 %. Prints a table; asserts nothing about the numbers.
+   */
+  it.runIf(process.env.VOICE_PREP_MEASURE === "1")("measure: preparation spans of the second turn, typed and voice", async () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:1";
+    const exporter = new InMemorySpanExporter();
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+    trace.setGlobalTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] }));
+    const rows: Array<Record<string, number | string>> = [];
+    const load = (busyMs: number) => {
+      const timer = setInterval(() => { const end = Date.now() + busyMs; while (Date.now() < end) { /* busy */ } }, 100);
+      return () => clearInterval(timer);
+    };
+    for (const [label, busyMs] of [["idle", 0], ["load70", 70]] as const) {
+      for (const kind of ["typed", "voice"] as const) {
+        const chat = await openChat();
+        await turn(kind, chat);
+        exporter.reset();
+        const stop = busyMs ? load(busyMs) : () => undefined;
+        const started = Date.now();
+        await turn(kind, chat);
+        const wall = Date.now() - started;
+        stop();
+        const spans = exporter.getFinishedSpans().filter((span) => span.name.startsWith("heartbeat.prepare."));
+        const ms = (names: string[]) => Math.round(spans.filter((span) => names.includes(span.name.slice("heartbeat.prepare.".length)))
+          .reduce((sum, span) => sum + (span.endTime[0] - span.startTime[0]) * 1e3 + (span.endTime[1] - span.startTime[1]) / 1e6, 0));
+        rows.push({ load: label, turn: kind, wallMs: wall, workspace: ms(["workspace", "workspace_validation"]),
+          skills: ms(["configuration_skills"]), instructions: ms(["instructions"]), secrets: ms(["configuration_secrets"]),
+          github: ms(["github_environment", "github_launchers"]) });
+        if (process.env.VOICE_PREP_MEASURE_DETAIL === "1") await fs.appendFile(process.env.VOICE_PREP_MEASURE_OUT!, `${label} ${kind} ` + spans.map((span) => `${span.name.slice(18)}=${Math.round((span.endTime[0] - span.startTime[0]) * 1e3 + (span.endTime[1] - span.startTime[1]) / 1e6)}`).join(" ") + "\n");
+      }
+    }
+    await fs.appendFile(process.env.VOICE_PREP_MEASURE_OUT!, `${JSON.stringify(rows)}\n`);
+  }, 240_000);
 });

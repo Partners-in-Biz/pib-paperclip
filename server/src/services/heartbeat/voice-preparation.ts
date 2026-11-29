@@ -81,6 +81,29 @@ export function withoutSecretConfigBindings(config: Record<string, unknown>): Re
   return kept;
 }
 
+/**
+ * The four places a run's secret bindings enter `resolveExecutionRunAdapterConfig`, in one call so that a voice turn
+ * (profile `secrets: "none"`, decision D5) strips all of them or none. A typed turn passes through untouched.
+ */
+export function secretFreeResolutionInputs<E, P, R, C extends Record<string, unknown>>(
+  light: Pick<LightPreparation, "secrets"> | null,
+  inputs: { environmentEnv: E; projectEnv: P; routineEnv: R; executionRunConfig: C },
+) {
+  if (light?.secrets !== "none") return inputs;
+  return {
+    environmentEnv: withoutSecretEnvBindings(inputs.environmentEnv) as E | null,
+    projectEnv: withoutSecretEnvBindings(inputs.projectEnv) as P | null,
+    routineEnv: withoutSecretEnvBindings(inputs.routineEnv) as R | null,
+    executionRunConfig: withoutSecretConfigBindings(inputs.executionRunConfig) as C,
+  };
+}
+
+/** The GitHub environment of a voice turn: its env passes on as is, without a child process (a chat has no repository). */
+export function plainEnvOnly(env: unknown): Record<string, string> {
+  return Object.fromEntries(Object.entries(typeof env === "object" && env !== null ? env : {})
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
 // ── Cache ──────────────────────────────────────────────────────────────────
 
 export type CachedSkillSelection = {

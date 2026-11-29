@@ -29,8 +29,7 @@ import { recordFailedSkillPreparation, type NativeRunHistoricalSpan } from "../n
 import { collectRunFailureSecretValues } from "../run-failure-diagnostics.js";
 import { skillVersionSelectionMap } from "../runtime-skill-selections.js";
 import { environmentSkillConfig } from "../environment-skills.js";
-import { reconcileVoiceSkills, reusableVoiceSkills, voiceSkillFingerprints, voiceSkillReuseKey, withoutSecretConfigBindings,
-  withoutSecretEnvBindings, type LightPreparation } from "./voice-preparation.js";
+import { reconcileVoiceSkills, reusableVoiceSkills, voiceSkillFingerprints, voiceSkillReuseKey, secretFreeResolutionInputs, type LightPreparation } from "./voice-preparation.js";
 import type { selectHeartbeatEnvironment } from "./environment-selection.js";
 import type { createHeartbeatRetries } from "./retries.js";
 import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
@@ -102,9 +101,6 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   const time = createHeartbeatPreparationTiming(run.id);
   const { issueId, context, responsibleUserId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision, taskProjectContext, routineEnvContext, pinnedSkillTest } = input.task;
   const light = input.task.light ?? null;
-  // D5: a voice turn resolves no secret binding, so no secret value is decrypted for it. Plain values stay.
-  const noSecrets = light?.secrets === "none";
-  const secretFree = <T,>(env: T) => (noSecrets ? withoutSecretEnvBindings(env) : env);
   const { selectedEnvironmentId, selectedEnvironmentForConfig, resolvedInstanceSettings, persistedNativeExecutionInput } = input.environment;
   const sourceWorkspaceConfig = agent.adapterType === "paperclip_runner"
     ? { ...input.config.sourceWorkspaceConfig,
@@ -206,15 +202,16 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
       issueId,
       heartbeatRunId: run.id,
       environmentId: selectedEnvironmentForConfig?.id ?? null,
-      environmentEnv: secretFree(aiBinding ? stripAiAuthBindings(selectedEnvironmentForConfig?.envVars) : selectedEnvironmentForConfig?.envVars ?? null),
       environmentDriver: selectedEnvironmentForConfig?.driver ?? null,
       projectId: taskProjectContext?.id ?? null,
       routineId: routineEnvContext.routineId,
       responsibleUserId,
-      executionRunConfig: (noSecrets ? withoutSecretConfigBindings : <T,>(config: T) => config)(
-        aiBinding ? { ...executionRunConfig, env: stripAiAuthBindings(executionRunConfig.env) } : executionRunConfig),
-      projectEnv: secretFree(aiBinding ? stripAiAuthBindings(taskProjectContext?.env) : taskProjectContext?.env ?? null),
-      routineEnv: secretFree(aiBinding ? stripAiAuthBindings(routineEnvContext.env) : routineEnvContext.env),
+      ...secretFreeResolutionInputs(light, {
+        environmentEnv: aiBinding ? stripAiAuthBindings(selectedEnvironmentForConfig?.envVars) : selectedEnvironmentForConfig?.envVars ?? null,
+        projectEnv: aiBinding ? stripAiAuthBindings(taskProjectContext?.env) : taskProjectContext?.env ?? null,
+        routineEnv: aiBinding ? stripAiAuthBindings(routineEnvContext.env) : routineEnvContext.env,
+        executionRunConfig: aiBinding ? { ...executionRunConfig, env: stripAiAuthBindings(executionRunConfig.env) } : executionRunConfig,
+      }),
       secretsSvc,
       trustPreset,
     }));
