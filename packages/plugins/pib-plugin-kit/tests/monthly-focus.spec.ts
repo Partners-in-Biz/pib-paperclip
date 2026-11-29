@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import {
   clientScopeToFocusRef,
@@ -6,6 +6,8 @@ import {
   focusOf,
   focusOut,
   formatMonthlyFocusPrompt,
+  monthlyFocusFields,
+  MONTHLY_FOCUS_AGENT_NOTE,
   MONTHLY_FOCUS_EVENTS,
   MONTHLY_FOCUS_PRODUCER_PLUGIN,
   monthIn,
@@ -168,5 +170,28 @@ describe("shared monthly focus contract (PAR-15466)", () => {
 
     const unwired = makeBus();
     expect(await readMonthlyFocus(unwired.ctx, "company-1", null)).toBeNull();
+  });
+
+  it("remembers a no_ack so a missing Social plugin costs one wait, not one per read", async () => {
+    const bus = makeBus();
+    registerMonthlyFocusReplies(bus.ctx);
+    const emit = vi.spyOn(bus.ctx.events, "emit");
+    const t0 = Date.now();
+    expect(await readMonthlyFocus(bus.ctx, "company-1", null, { timeoutMs: 40 })).toBeNull();
+    expect(await readMonthlyFocus(bus.ctx, "company-1", null, { timeoutMs: 40 })).toBeNull();
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it("builds the planning fields and tells agents not to invent an expired or missing focus", () => {
+    expect(monthlyFocusFields(null)).toEqual({});
+    const none = monthlyFocusFields({ focus: null, state: "none", thisMonth: "2026-11", past: [] });
+    expect(none.monthlyFocusPrompt).toMatch(/do not invent/);
+    const expired = monthlyFocusFields({
+      focus: { month: "2026-10", theme: "Old", audience: "", offer: "", proof: [], metric: "", setBy: "u", setAt: "2026-10-01T00:00:00Z" } as never,
+      state: "expired", thisMonth: "2026-11", past: [],
+    });
+    expect(expired.monthlyFocusPrompt).toMatch(/past month/);
+    expect(MONTHLY_FOCUS_AGENT_NOTE).toMatch(/monthlyFocus/);
   });
 });

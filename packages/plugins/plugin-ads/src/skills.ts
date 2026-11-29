@@ -20,7 +20,7 @@ Every account, number, cap and proposal belongs to one scope: your company's own
 ## Read first, then decide
 
 1. \`get-budget-status\`: the month's cap, spend, how much of the month has passed, projections, headroom, whether changes are switched on and who must sign. No cap means no change that adds spend can run.
-2. \`get-ads-summary\` (group by platform, campaign, day, account or scope; periods or dates) and \`list-ad-campaigns\` (status, daily budget, last 7 days): spend, impressions, clicks, conversions, CPC, CPA, ROAS across Meta and Google. Say what the numbers show and what you are unsure of. Platforms restate recent days, so a day can move: \`get-spend-ledger\` explains it.
+2. \`get-ads-summary\` (group by platform, campaign, day, account or scope; periods or dates) and \`list-ad-campaigns\` (status, daily budget, last 7 days): spend, impressions, clicks, conversions, CPC, CPA, ROAS across Meta and Google. Say what the numbers show and what you are unsure of. Platforms restate recent days, so a day can move: \`get-spend-ledger\` explains it. For one scope the summary also carries \`monthlyFocus\` and \`monthlyFocusPrompt\` (the month's theme, audience, offer, proof and target metric, shared with Social, Campaigns and SEO): plan this week's ads around it, and when its state is \`none\` or \`expired\` ask the owner or flag it; never invent a focus.
 3. \`list-ad-alerts\`: spend spike, no delivery, cost per result over target, budget nearly used, numbers not updating. \`sync-ad-account\` reads fresh numbers (read-only; the plugin also syncs every 3 hours).
 
 ## Accounts

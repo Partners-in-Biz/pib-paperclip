@@ -3,6 +3,8 @@ import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { MONTHLY_FOCUS_EVENTS, MONTHLY_FOCUS_PRODUCER_PLUGIN, registerMonthlyFocusReplies } from "@partnersinbiz/pib-plugin-kit";
 import { getPlaybookTool } from "../src/service/playbook.js";
 import type { Actor, Env } from "../src/service/common.js";
+import { SKILL_BODY } from "../src/skills.js";
+import { SEO_TOOLS } from "../src/tools.js";
 
 function makeCtx(withBus: boolean) {
   const listeners = new Map<string, Array<(e: PluginEvent) => Promise<void> | void>>();
@@ -109,5 +111,12 @@ describe("SEO shared monthly focus consumer (PAR-15466)", () => {
     const res = await getPlaybookTool(env, "co-1", actor, { client: "own" });
 
     expect("monthlyFocus" in res).toBe(false);
+  });
+
+  it("names monthlyFocus in the skill and tool text and returns a prompt", async () => {
+    expect(SKILL_BODY).toContain("monthlyFocus");
+    expect(SEO_TOOLS.find((t) => t.name === "get-playbook")?.description).toContain("monthlyFocus");
+    const res = await getPlaybookTool(makeEnv(makeCtx(true)), "co-1", actor, { client: "own" });
+    expect(res.monthlyFocusPrompt).toContain("Rank comparison landing pages");
   });
 });

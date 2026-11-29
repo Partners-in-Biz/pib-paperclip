@@ -82,7 +82,10 @@ export interface MonthlyFocusTarget {
 
 export const MONTHLY_FOCUS_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const MONTHLY_FOCUS_LOG_MAX = 12;
-const DEFAULT_TIMEOUT_MS = 4_000;
+const DEFAULT_TIMEOUT_MS = 1_000;
+/** After a no_ack, skip the bus for this long so a missing Social plugin costs one wait, not one per read. */
+export const MONTHLY_FOCUS_NO_ACK_BACKOFF_MS = 30_000;
+const noAckUntil = new WeakMap<object, number>();
 const REF_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** The month of `now` in a time zone, as `YYYY-MM`. */
@@ -238,10 +241,14 @@ export function parseMonthlyFocusParams(
 
 /** Concise plain-text summary of a scope's monthly focus for weekly planning prompts. */
 export function formatMonthlyFocusPrompt(view: MonthlyFocusView | null | undefined): string {
-  if (!view?.focus) return "";
+  if (!view) return "";
+  if (!view.focus) {
+    return `No monthly focus is set for this scope (${view.state}). Ask the owner or flag it in your plan; do not invent one.`;
+  }
   const f = view.focus;
   const lines = [
     `Monthly focus (${f.month}, ${view.state}): ${f.theme}`,
+    view.state === "expired" && `This focus is for a past month (now ${view.thisMonth}). Ask the owner or flag it in your plan; do not treat it as current.`,
     f.audience && `Audience: ${f.audience}`,
     f.offer && `Offer/CTA: ${f.offer}`,
     (f.targetMetric || f.metric) && `Target metric: ${f.targetMetric || f.metric}`,
@@ -249,6 +256,16 @@ export function formatMonthlyFocusPrompt(view: MonthlyFocusView | null | undefin
   ].filter(Boolean);
   return lines.join("\n");
 }
+
+/** Response fields for a plugin's planning read: the view and its ready-to-use prompt. Empty when Social did not answer. */
+export function monthlyFocusFields(view: MonthlyFocusView | null | undefined): { monthlyFocus?: MonthlyFocusView; monthlyFocusPrompt?: string } {
+  if (!view) return {};
+  return { monthlyFocus: view, monthlyFocusPrompt: formatMonthlyFocusPrompt(view) };
+}
+
+/** Tool-description and skill text naming the field, so agents know to read it. */
+export const MONTHLY_FOCUS_AGENT_NOTE =
+  "When present, read `monthlyFocus` (and `monthlyFocusPrompt`) and plan the week around it. If its state is `none` or `expired`, ask the owner or flag it; do not invent a focus.";
 
 // ---------------------------------------------------------------------------
 // Cross-plugin event-bus client (Ads, Campaigns, SEO -> Social)
@@ -408,6 +425,7 @@ export async function readMonthlyFocus(
   opts: { timezone?: string | null; timeoutMs?: number; reader?: MonthlyFocusReader } = {},
 ): Promise<MonthlyFocusView | null> {
   if (!opts.reader && (!ctx?.events || !pendingByCtx.has(ctx))) return null;
+  if (!opts.reader && (noAckUntil.get(ctx) ?? 0) > Date.now()) return null;
   try {
     const read = opts.reader ?? requestMonthlyFocus;
     const result = await read(ctx, {
@@ -416,7 +434,9 @@ export async function readMonthlyFocus(
       timezone: opts.timezone ?? null,
       timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     });
+    if (result.status === "no_ack" && !opts.reader) noAckUntil.set(ctx, Date.now() + MONTHLY_FOCUS_NO_ACK_BACKOFF_MS);
     if (result.status !== "read") return null;
+    noAckUntil.delete(ctx);
     return result.view;
   } catch (error) {
     ctx?.logger?.info?.("Shared monthly focus read failed", {

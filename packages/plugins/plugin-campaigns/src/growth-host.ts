@@ -18,6 +18,7 @@ import {
   proposeExperiment,
   proposePlaybookChange,
   approveExperiment,
+  monthlyFocusFields,
   readMonthlyFocus,
   rejectExperiment,
   rankedHypotheses,
@@ -266,7 +267,7 @@ export async function getCampaignsPlaybookRecord(env: CampaignsGrowthEnv, actor:
   const result = await getPlaybookRecord(env, actor, params);
   const resolved = await env.scopes.fromParams(actor.companyId, params);
   const monthlyFocus = await readMonthlyFocus(env.ctx, actor.companyId, resolved.scope);
-  return { ...result, ...(monthlyFocus ? { monthlyFocus } : {}) };
+  return { ...result, ...monthlyFocusFields(monthlyFocus) };
 }
 
 /** The eight handlers over one env per call (tests pass an env with a fixed scope resolver). */

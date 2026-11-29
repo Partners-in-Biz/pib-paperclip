@@ -9,6 +9,8 @@ import {
   type KitProgram,
 } from "@partnersinbiz/pib-plugin-kit";
 import { campaignsGrowthEnv, getCampaignsPlaybookRecord } from "../src/growth-host.js";
+import { CAMPAIGN_SKILL } from "../src/skills.js";
+import { CAMPAIGN_TOOLS } from "../src/tools.js";
 
 function makeCtx(withBus: boolean) {
   const listeners = new Map<string, Array<(e: PluginEvent) => Promise<void> | void>>();
@@ -117,5 +119,13 @@ describe("Campaigns shared monthly focus consumer (PAR-15466)", () => {
     const res = (await getCampaignsPlaybookRecord(env, actor, {})) as Record<string, unknown>;
 
     expect("monthlyFocus" in res).toBe(false);
+  });
+
+  it("names monthlyFocus in the skill and tool text and returns a prompt", async () => {
+    expect(CAMPAIGN_SKILL).toContain("monthlyFocus");
+    expect(CAMPAIGN_TOOLS.find((t) => t.name === "get-playbook")?.description).toContain("monthlyFocus");
+    const env = campaignsGrowthEnv(makeCtx(true), makeStore(program));
+    const res = (await getCampaignsPlaybookRecord(env, actor, {})) as Record<string, unknown>;
+    expect(res.monthlyFocusPrompt).toContain("Reactivate dormant leads");
   });
 });

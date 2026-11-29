@@ -12,7 +12,7 @@
  *   at once.
  */
 import { randomUUID } from "node:crypto";
-import { readMonthlyFocus } from "@partnersinbiz/pib-plugin-kit";
+import { monthlyFocusFields, readMonthlyFocus } from "@partnersinbiz/pib-plugin-kit";
 import { sameClient, type ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import * as db from "../db.js";
 import { PLAYBOOK_ITEM_KEY, playbookChangesItem } from "../engine/items.js";
@@ -276,7 +276,7 @@ export async function getPlaybookTool(env: Env, companyId: string, _actor: Actor
     autopilotMode: mode,
     version: pb.version,
     playbook: pb.playbook,
-    ...(monthlyFocus ? { monthlyFocus } : {}),
+    ...monthlyFocusFields(monthlyFocus),
     follow: "Follow “Rules we follow”, avoid “Things that did not work”, respect “Constraints”. Test “Open questions” through optimizations. Propose edits with propose-playbook-change.",
     whoDecides: mode && agentMayDecide(mode) ? "The agent may keep or discard (full autopilot)." : "A person keeps or discards (Needs you issue and SEO → Playbook).",
     pendingChanges: changes.filter((c) => c.status === "pending").map(changeOut),

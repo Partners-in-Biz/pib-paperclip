@@ -3,6 +3,8 @@ import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { MONTHLY_FOCUS_EVENTS, MONTHLY_FOCUS_PRODUCER_PLUGIN, registerMonthlyFocusReplies } from "@partnersinbiz/pib-plugin-kit";
 import { summaryRecord } from "../src/records.js";
 import { runtimeFromRaw } from "../src/runtime.js";
+import { ADS_BODY } from "../src/skills.js";
+import { ADS_TOOLS } from "../src/tools.js";
 
 function makeCtx(withBus: boolean) {
   const listeners = new Map<string, Array<(e: PluginEvent) => Promise<void> | void>>();
@@ -77,5 +79,12 @@ describe("Ads shared monthly focus consumer (PAR-15466)", () => {
     const unwired = makeCtx(false);
     const single = await summaryRecord(runtimeFromRaw(unwired, "co-1", {}), { client: "own" });
     expect("monthlyFocus" in single).toBe(false);
+  });
+
+  it("names monthlyFocus in the skill and tool text and returns a prompt", async () => {
+    expect(ADS_BODY).toContain("monthlyFocus");
+    expect(ADS_TOOLS.find((t) => t.name === "get-ads-summary")?.description).toContain("monthlyFocus");
+    const summary = await summaryRecord(runtimeFromRaw(makeCtx(true), "co-1", {}), { client: "own" });
+    expect(summary.monthlyFocusPrompt).toContain("Monthly focus");
   });
 });

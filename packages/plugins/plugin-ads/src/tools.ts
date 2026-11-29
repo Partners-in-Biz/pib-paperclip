@@ -141,7 +141,7 @@ export const ADS_TOOLS: PluginToolDeclaration[] = [
   {
     name: "get-ads-summary",
     displayName: "Cross-platform ads summary",
-    description: "Spend, impressions, clicks, conversions, CPC, CPA and ROAS across Meta and Google, grouped by platform, campaign, day, account or scope, with totals per currency. Amounts are minor units plus formatted text. Never add different currencies yourself.",
+    description: "Spend, impressions, clicks, conversions, CPC, CPA and ROAS across Meta and Google, grouped by platform, campaign, day, account or scope, with totals per currency. Amounts are minor units plus formatted text. Never add different currencies yourself. For one client or own scope it also returns that scope's shared `monthlyFocus` (and `monthlyFocusPrompt`) from Social: plan ads around it; if its state is none or expired, ask the owner or flag it, do not invent a focus.",
     parametersSchema: schema([], {
       client: clientOrAll,
       period,
