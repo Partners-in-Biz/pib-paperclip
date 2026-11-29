@@ -325,10 +325,7 @@ export async function reuseOrCopyVoiceInstructions(
     const hash = await hashInstructionDirectory(staging);
     if (!hash) return null;
     const root = path.join(copies, hash);
-    if (await hashInstructionDirectory(root) !== hash) {
-      await fs.rm(root, { recursive: true, force: true });
-      await fs.rename(staging, root);
-    }
+    await placeInstructionCopy(staging, root, hash);
     const now = new Date();
     await fs.utimes(root, now, now);
     await pruneInstructionCopies(copies, hash);
@@ -338,6 +335,25 @@ export async function reuseOrCopyVoiceInstructions(
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }
+}
+
+/**
+ * Moves a staged copy to its hash folder. A call start and the first turn of that call can copy the same bundle at
+ * once (M3f), so a folder that already holds the same hash is kept, never removed under a run that reads it. Only a
+ * folder with other content is replaced.
+ */
+export async function placeInstructionCopy(staging: string, root: string, hash: string) {
+  if (await hashInstructionDirectory(root) === hash) return;
+  try {
+    await fs.rename(staging, root);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw err;
+  }
+  if (await hashInstructionDirectory(root) === hash) return;
+  await fs.rm(root, { recursive: true, force: true });
+  await fs.rename(staging, root);
 }
 
 async function pruneInstructionCopies(copies: string, keep: string) {

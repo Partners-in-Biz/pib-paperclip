@@ -286,6 +286,7 @@ import type {
   TaskWatchdogServiceDeps,
   taskWatchdogService,
 } from "../services/task-watchdogs.js";
+import { sharedVoiceCallStarts } from "../services/heartbeat/voice-call-start.js";
 import { logger } from "../middleware/logger.js";
 import {
   badRequest,
@@ -19710,10 +19711,12 @@ export function issueRoutes(
 
   // GET stays read-only. POST resolves the single chat on explicit add or first send/upload.
   // Registered one by one so the route-table scan sees both routes (PAR-12608 4.6).
-  const chatWithAgent = (method: "get" | "post") => async (req: Request, res: Response) => {
+  /** The checks of every chat route: a board user with a user id, company access, Agent Chat on, the agent on his list. */
+  const chatAgentForBoardUser = async (req: Request) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
+    const userId = req.actor.userId;
     if (!(await instanceSettings.getExperimental()).enableAgentChat) throw notFound("Agent Chat is disabled");
     const resolved = await agentsSvc.resolveByReference(companyId, req.params.agentRef as string);
     if (resolved.ambiguous) throw conflict("Agent reference is ambiguous");
@@ -19722,24 +19725,46 @@ export function issueRoutes(
     // PAR-12608 4.6 and 4.7: under `enforce` he chats only with an agent on his list.
     const listed = await restrictedAgentIdsForActor(db, req.actor, companyId);
     if (listed && !listed.has(agent.id)) throw notFound("Agent not found");
-    const existing = await svc.getConversation(companyId, agent.id, req.actor.userId);
+    return { companyId, userId, agent };
+  };
+  const chatWithAgent = (method: "get" | "post") => async (req: Request, res: Response) => {
+    const { companyId, userId, agent } = await chatAgentForBoardUser(req);
+    const existing = await svc.getConversation(companyId, agent.id, userId);
     if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
     if (existing || method === "get") {
-      res.json(existing ? (await withConversationReadState(db, companyId, req.actor.userId, [existing]))[0] : null);
+      res.json(existing ? (await withConversationReadState(db, companyId, userId, [existing]))[0] : null);
       return;
     }
     const issue = await svc.create(companyId, {
       title: `Chat with ${agent.name}`, assigneeAgentId: agent.id,
-      conversationAgentId: agent.id, conversationUserId: req.actor.userId,
-      conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
+      conversationAgentId: agent.id, conversationUserId: userId,
+      conversationState: "waiting", status: "in_review", createdByUserId: userId,
     });
-    await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
+    await logActivity(db, { companyId, actorType: "user", actorId: userId,
       action: "issue.conversation_opened", entityType: "issue", entityId: issue.id,
       details: { agentId: agent.id } });
-    res.json((await withConversationReadState(db, companyId, req.actor.userId, [issue]))[0]);
+    res.json((await withConversationReadState(db, companyId, userId, [issue]))[0]);
   };
   router.get("/companies/:companyId/chats/:agentRef", chatWithAgent("get"));
   router.post("/companies/:companyId/chats/:agentRef", chatWithAgent("post"));
+
+  // Voice call start (plan PAR-15073 rev 4, 5.4; PAR-15332): the chat routes' checks, then his own chat, found by
+  // his user id only. Then the voice switches and the 30 s window; 204 when any of them stops it. Stores nothing.
+  router.post("/companies/:companyId/chats/:agentRef/voice-call", async (req, res) => {
+    const { companyId, userId, agent } = await chatAgentForBoardUser(req);
+    const chat = await svc.getConversation(companyId, agent.id, userId);
+    if (!chat) throw notFound("Chat not found");
+    if (!(await assertIssueReadAllowed(req, res, chat))) return;
+    const prepared = await sharedVoiceCallStarts.start(db, {
+      readVoiceFlag: async () => (await instanceSettings.getExperimental()).enableVoiceRunProfile === true,
+      prefill: heartbeat.prefillVoicePreparation,
+    }, { companyId, agentId: agent.id, chatId: chat.id, userId });
+    if (!prepared) {
+      res.status(204).end();
+      return;
+    }
+    res.json({ prepared });
+  });
 
   router.post(
     "/issues/:id/comments",
