@@ -581,6 +581,31 @@ describe("voice session host: turns and cancel", () => {
     expect(host.size()).toBe(0);
   });
 
+  // M4f (PAR-15340): unbind, then the ACP cancel, then the kill only when the grace has passed.
+  it("cancel order: unbind first, then the ACP cancel, then the kill after the grace", async () => {
+    fake({ promptMs: 10_000, ignoreCancel: true });
+    const host = newHost({ cancelGraceMs: 300 });
+    const proc = await warm(host, key());
+    proc.bridge.bind({ runId: "run-1", runToken: "t" });
+    let unboundAt = 0;
+    const unbind = proc.bridge.unbind.bind(proc.bridge);
+    proc.bridge.unbind = (generation) => {
+      unboundAt ||= Date.now();
+      return unbind(generation);
+    };
+    const prompt = proc.prompt({ sessionId: "s", text: "long" });
+    prompt.catch(() => {});
+    const cancel = proc.cancel();
+    expect(unboundAt).toBeGreaterThan(0); // synchronous, before anything is sent
+    await until(() => fs.existsSync(path.join(home, "cancels.log")));
+    const cancelledAt = Number(fs.readFileSync(path.join(home, "cancels.log"), "utf8").trim().split("\n")[0]);
+    expect(cancelledAt).toBeGreaterThanOrEqual(unboundAt);
+    expect(alive(proc.pid)).toBe(true); // the ACP cancel is not the kill
+    expect(await cancel).toEqual({ outcome: "process_killed" });
+    expect(Date.now() - cancelledAt).toBeGreaterThanOrEqual(250);
+    expect(alive(proc.pid)).toBe(false);
+  });
+
   it("a prompt over the maximum time is cancelled through the cancel path", async () => {
     fake({ promptMs: 10_000 });
     const host = newHost({ maxPromptMs: 200 });

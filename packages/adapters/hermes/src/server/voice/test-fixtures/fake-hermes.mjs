@@ -90,6 +90,8 @@ if (mode === "gateway") {
       };
       active = { finish, timer: setTimeout(() => finish("end_turn"), cfg.promptMs ?? 20) };
     } else if (msg.method === "session/cancel") {
+      // When the cancel arrived, for the cancel-order tests (M4f).
+      fs.appendFileSync(path.join(home, "cancels.log"), `${Date.now()}\n`);
       if (active && !cfg.ignoreCancel) active.finish("cancelled");
     }
   });
