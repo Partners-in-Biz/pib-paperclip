@@ -66,7 +66,7 @@ interface Row {
   hidden?: boolean;
 }
 
-function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren" }) {
+function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren" }, callStart: "ok" | "404" = "ok") {
   const rows: Row[] = [];
   let n = 0;
   const get = vi.fn(async (path: string) => {
@@ -84,6 +84,11 @@ function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren"
   });
   const post = vi.fn(async (path: string, body: { body: string; clientRequestId: string }) => {
     if (path === "/companies/c1/chats/a-ren") return { id: "chat-1", identifier: "PAR-1", ...chatIssue };
+    if (path === "/companies/c1/chats/a-ren/voice-call") {
+      // An older server has no such route.
+      if (callStart === "404") throw Object.assign(new Error("Paperclip answered 404"), { status: 404 });
+      return null;
+    }
     if (path === "/issues/chat-1/comments") {
       const row: Row = { id: `u${++n}`, body: body.body, authorAgentId: null, authorUserId: "u1", origin: "comment", deletedAt: null, createdAt: new Date().toISOString() };
       rows.push(row);
@@ -134,9 +139,10 @@ async function make(
     transcribe?: (p: { audio: string; mimeType: string }) => Promise<unknown>;
     onTarget?: (t: unknown) => void;
     onVoicing?: (since: number | null) => void;
+    callStart?: "ok" | "404";
   } = {},
 ) {
-  const fake = fakeApi(opts.chatIssue);
+  const fake = fakeApi(opts.chatIssue, opts.callStart);
   const feed = fakeFeed();
   const speak = vi.fn(opts.speak ?? okSpeak);
   const transcribe = vi.fn(opts.transcribe ?? (async (_p: { audio: string; mimeType: string }) => ({ text: "What is the status?" })));
@@ -228,6 +234,19 @@ describe("DirectSession", () => {
     expect(ctx.fake.comments()).toHaveLength(1);
     expect(ctx.fake.comments()[0]!.body).toBe("What is the status?\n\n_Sent by voice: reply in short spoken sentences._");
     expect(ctx.feed.watch).toHaveBeenCalledWith("chat-1");
+  });
+
+  it.each(["ok", "404"] as const)("tells the server the call started right after opening the chat (%s), and the call goes on", async (callStart) => {
+    const ctx = await make({ callStart });
+    await vi.advanceTimersByTimeAsync(0);
+    const paths = ctx.fake.api.post.mock.calls.map(([p]) => p);
+    expect(paths.slice(0, 2)).toEqual(["/companies/c1/chats/a-ren", "/companies/c1/chats/a-ren/voice-call"]);
+    expect(paths.filter((p) => p.endsWith("/voice-call"))).toHaveLength(1);
+    // A 404 from an older server is ignored: the turn is still posted and nothing is shown as an error.
+    await turn(ctx);
+    expect(ctx.fake.comments()).toHaveLength(1);
+    expect(ctx.onNotice).not.toHaveBeenCalled();
+    expect(ctx.session.currentProvider).toBe("grok");
   });
 
   it("speaks the agent's reply word for word, chunk by chunk in order, at 24 kHz", async () => {

@@ -233,7 +233,10 @@ export class DirectSession {
     this.mic = new MicCapture(this.opts.audioContext, (pcm, lvl) => this.onFrame(pcm, lvl));
     this.unsubscribeFeed = this.feed.onComment((issueId) => this.onEvent(issueId));
     for (const note of this.opts.context.notes) this.addNote(note);
-    void this.chat.resolve().then((target) => this.announceTarget(target), () => undefined);
+    void this.chat.resolve().then((target) => {
+      this.announceTarget(target);
+      void this.chat.startCall(target);
+    }, () => undefined);
     void this.decodeFiller();
     document.addEventListener("visibilitychange", this.onVisibility);
     try {

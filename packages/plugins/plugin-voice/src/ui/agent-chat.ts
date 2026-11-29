@@ -182,6 +182,19 @@ export class AgentChat {
   }
 
   /**
+   * Tells the server a call started in this chat, so it prepares the agent before the first turn (Voice M3f). Never
+   * fails the call: an older server answers 404, and any other answer changes nothing for the person either.
+   */
+  async startCall(target: ChatTarget): Promise<void> {
+    if (!target.agentId) return;
+    try {
+      await this.ctx.api.post<unknown>(`/companies/${this.ctx.companyId}/chats/${encodeURIComponent(target.agentId)}/voice-call`, {});
+    } catch {
+      // 404 from a server without the route, or a refusal: the call goes on, and the first turn prepares in full.
+    }
+  }
+
+  /**
    * Posts one turn. `clientRequestId` is fixed per turn by the caller, so a retry after a lost response
    * cannot post it twice.
    */
