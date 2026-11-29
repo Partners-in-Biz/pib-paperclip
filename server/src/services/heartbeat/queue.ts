@@ -2360,8 +2360,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           gt(heartbeatRuns.createdAt, wake.createdAt),
         ))
         .limit(1);
+      // Candidates are newest first: claim the key before any skip branch so an
+      // older sibling is never replayed while the newest wake is parked.
+      seen.add(key);
       if (laterRun) {
-        seen.add(key);
         await cancelOrphan(wake.id, "Superseded by later run for this agent on this task");
         continue;
       }
@@ -2379,7 +2381,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
       const prevAttempt = Number(reclaim.attempt ?? 0);
       const attempt = prevAttempt + 1;
-      seen.add(key);
       if (attempt > ORPHAN_DEFERRED_MAX_ATTEMPTS) {
         logger.warn({ wakeId: wake.id, issueId, agentId: wake.agentId }, "orphaned deferred wake exceeded reclaim retry limit");
         await cancelOrphan(wake.id, "Orphaned deferred wake exceeded reclaim retry limit");

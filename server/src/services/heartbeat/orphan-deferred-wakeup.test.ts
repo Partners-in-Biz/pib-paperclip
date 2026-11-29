@@ -277,6 +277,51 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
     expect(runs).toHaveLength(1);
   });
 
+  it("does not replay an older sibling when the newest orphan for the same agent+task is in reclaim cooldown", async () => {
+    const f = await seedFixture();
+    const olderAt = new Date(Date.now() - ORPHAN_DEFERRED_MIN_AGE_MS - 300_000);
+    const newerAt = new Date(Date.now() - ORPHAN_DEFERRED_MIN_AGE_MS - 60_000);
+    const [older] = await db.insert(agentWakeupRequests).values({
+      companyId: f.companyId,
+      agentId: f.agent.id,
+      source: "automation",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      requestedByActorType: "agent",
+      payload: { issueId: f.issue.id },
+      createdAt: olderAt,
+      requestedAt: olderAt,
+      updatedAt: olderAt,
+    }).returning();
+    const [newer] = await db.insert(agentWakeupRequests).values({
+      companyId: f.companyId,
+      agentId: f.agent.id,
+      source: "automation",
+      reason: "issue_execution_deferred",
+      status: "deferred_issue_execution",
+      requestedByActorType: "agent",
+      payload: {
+        issueId: f.issue.id,
+        orphanDeferredReclaim: { attempt: 1, lastAttemptAt: new Date().toISOString() },
+      },
+      createdAt: newerAt,
+      requestedAt: newerAt,
+      updatedAt: newerAt,
+    }).returning();
+
+    await f.queue.resumeDeferredExecutionReceipts({ companyId: f.companyId });
+
+    const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId));
+    expect(runs).toHaveLength(0);
+    const [olderRow] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, older.id));
+    expect(olderRow.status).toBe("cancelled");
+    expect(olderRow.runId).toBeNull();
+    expect(olderRow.error).toBe("Superseded by newer orphaned deferred wake");
+    const [newerRow] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, newer.id));
+    expect(newerRow.status).toBe("deferred_issue_execution");
+    expect(newerRow.runId).toBeNull();
+  });
+
   it("cancels stale (>24h) deferred wakes left on terminal or reassigned issues", async () => {
     const f = await seedFixture({ issueStatus: "done" });
     const staleAt = new Date(Date.now() - ORPHAN_DEFERRED_STALE_CANCEL_AGE_MS - 60_000);

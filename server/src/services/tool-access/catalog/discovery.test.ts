@@ -184,8 +184,19 @@ describe("Google Workspace MCP catalog discovery (PAR-15471)", () => {
     const requestRemoteHttpEndpoint = vi.fn(async (url: URL, init?: RequestInit) => {
       const authHeader = new Headers(init?.headers).get("authorization");
       if (authHeader !== "Bearer fresh-token") return unauthorizedResponse();
+      // Reply with one reviewed read tool per service so the granted-scope
+      // filter keeps it and the test can assert the published catalog.
+      const readToolByHost: Record<string, string> = {
+        gmailmcp: "search_threads",
+        drivemcp: "search_files",
+        docsmcp: "read_doc",
+        sheetsmcp: "get_values",
+        slidesmcp: "read_presentation",
+        calendarmcp: "list_events",
+        workspacemcp: "search_corpus",
+      };
       const host = url.hostname.split(".")[0] ?? "svc";
-      return okToolsResponse(`list_${host}`);
+      return okToolsResponse(readToolByHost[host] ?? `unknown_${host}`);
     });
 
     const discovery = createToolCatalogDiscovery({} as never, {
@@ -213,7 +224,14 @@ describe("Google Workspace MCP catalog discovery (PAR-15471)", () => {
 
     const tools = await discovery.remoteTools(connection);
     expect(forceRefreshCalls).toBe(1);
-    expect(tools.length).toBeGreaterThanOrEqual(0);
+    const names = tools.map((tool) => tool.name);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).toEqual(expect.arrayContaining([
+      "gmail__search_threads",
+      "drive__search_files",
+      "calendar__list_events",
+    ]));
+    for (const name of names) expect(name).toMatch(/^[a-z]+__[a-z_]+$/);
     // 6 initial 401 probes + 6 retried 200 probes = 12 HTTP requests, 1 refresh total.
     expect(requestRemoteHttpEndpoint).toHaveBeenCalledTimes(12);
   });

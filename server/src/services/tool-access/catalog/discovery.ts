@@ -128,7 +128,9 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
           headers,
           actor,
           profile.serverUrl,
-          unavailableServices,
+          // Per-service calls take the non-workspace branch and never push to
+          // this list; failures are recorded by the loop below.
+          undefined,
           forceRefreshBatchHeaders,
         );
         return tools.map((tool) => ({ ...tool, name: googleWorkspaceToolName(service, tool.name) }))
