@@ -57,9 +57,10 @@ export function youTubeStartSeconds(url: string): number | null {
   return Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0);
 }
 
-function nodeHeading(node: HandoffBriefNode) {
+function nodeHeading(node: HandoffBriefNode, safe: boolean) {
   const title = node.data.title?.trim();
-  return `Node \`${node.key}\`${title ? ` "${title}"` : ""}:`;
+  // Only top-level sticky/text/shape keep the old raw title line (byte-identical); every other title is a code span.
+  return `Node \`${node.key}\`${title ? ` ${safe ? codeSpan(title.replace(/\s+/g, " ")) : `"${title}"`}` : ""}:`;
 }
 
 function stub(node: HandoffBriefNode) {
@@ -71,20 +72,22 @@ function outsideText(value: unknown) {
 }
 
 /** The lines for one node, without a frame's children. */
-function renderNode(node: HandoffBriefNode, textMax: number): string[] {
+function renderNode(node: HandoffBriefNode, textMax: number, nested = false): string[] {
   const { data } = node;
-  const lines = ["", nodeHeading(node)];
+  const plain = !nested && (data.kind === "sticky" || data.kind === "text" || data.kind === "shape");
+  const lines = ["", nodeHeading(node, !plain)];
   const content = data.content?.trim();
+  const text = (value: string) => (plain ? value : fenced("Board text (data)", value));
   switch (data.kind) {
     case "sticky":
     case "text":
     case "shape":
     case "frame":
-      if (content) lines.push("", truncate(content, textMax));
+      if (content) lines.push("", text(truncate(content, textMax)));
       return lines;
     case "note":
       // The Personal Note body is never copied: the id is all the brief carries.
-      if (content) lines.push("", truncate(content, textMax));
+      if (content) lines.push("", text(truncate(content, textMax)));
       if (data.noteId) lines.push("", `Linked note id: ${codeSpan(data.noteId)}`);
       return lines;
     case "weblink": {
@@ -119,7 +122,7 @@ function renderWithChildren(node: HandoffBriefNode, children: HandoffBriefNode[]
   if (node.data.kind === "frame") {
     for (const child of children.slice(0, HANDOFF_FRAME_CHILDREN_MAX)) {
       // One level deep: a frame inside a frame is a reference, not a copy.
-      lines.push(...(child.data.kind === "frame" ? ["", `frame node ${codeSpan(child.key)}: read it with \`area\``] : renderNode(child, textMax)));
+      lines.push(...(child.data.kind === "frame" ? ["", `frame node ${codeSpan(child.key)}: read it with \`area\``] : renderNode(child, textMax, true)));
     }
     if (children.length > HANDOFF_FRAME_CHILDREN_MAX) {
       lines.push("", `+${children.length - HANDOFF_FRAME_CHILDREN_MAX} more: read frame ${codeSpan(node.key)}`);

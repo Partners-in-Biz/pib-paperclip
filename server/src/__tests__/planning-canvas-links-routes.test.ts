@@ -346,6 +346,34 @@ describe("planning canvas links database support", () => {
     });
   });
 
+  describe("frame children (PAR-15442)", () => {
+    it("includes live children inside the smallest frame; skips deleted and outside; caps at 50", async () => {
+      const at = (key: string, x: number, content: string) => node(key, { x, y: 0, width: 40, height: 30, content });
+      const items = [
+        node("big", { kind: "frame", x: 0, y: 0, width: 4000, height: 100, title: "Big", content: "" }),
+        node("small", { kind: "frame", x: 3000, y: 0, width: 500, height: 100, title: "Small", content: "" }),
+        at("in1", 10, "INSIDE ONE"),
+        at("gone", 20, "DELETED ONE"),
+        at("out", 5000, "OUTSIDE ONE"),
+        at("inSmall", 3100, "SMALL CHILD"),
+        ...Array.from({ length: 52 }, (_, i) => at(`k${i}`, 100 + i * 40, `KID ${i}`)),
+      ];
+      const board = await makeBoard({ scope: "company", memberAccess: "edit" }, items);
+      await planningCanvasOpsService(db).applyOps({ companyId: Y, boardId: board.id, actor: { type: "user", id: OWNER }, batch: { ops: [{ op: "delete", key: "gone" }] } } as never);
+      const res = await handoff(session(MEMBER), board.id, { keys: ["big", "small"], mode: "one_per_node", idempotencyKey: "k-frame" });
+      expect(res.status, res.text).toBe(201);
+      const created = await boardIssues(board.id);
+      const bigDesc = created.find((issue) => issue.originId?.endsWith(":big"))!.description!;
+      const smallDesc = created.find((issue) => issue.originId?.endsWith(":small"))!.description!;
+      expect(bigDesc).toContain("INSIDE ONE");
+      expect(bigDesc).not.toContain("DELETED ONE");
+      expect(bigDesc).not.toContain("OUTSIDE ONE");
+      expect(bigDesc).not.toContain("SMALL CHILD");
+      expect(bigDesc).toMatch(/\+\d+ more: read frame `big`/);
+      expect(smallDesc).toContain("SMALL CHILD");
+    });
+  });
+
   describe("visibility (PAR-15442)", () => {
     it("a personal board's hand-off issue is private; a company board's is not", async () => {
       const personal = await makeBoard();
