@@ -9,7 +9,7 @@
  * text fails loudly here instead of leaking into a template.
  *
  * A template is filed under a scope: own work (any client may use it) or the edit's own client. Listing and "new
- * from template" are D6d2. Tenant key as in brand-kits.ts: the external id is `<companyId>/<uuid>` and every read
+ * from template" are in from-template.ts (D6d2). Tenant key as in brand-kits.ts: the external id is `<companyId>/<uuid>` and every read
  * checks the row's company again.
  */
 import { randomUUID } from "node:crypto";
@@ -34,7 +34,7 @@ export interface TemplateSlot { slot: number; accepts: "visual" | "audio"; uses:
 export type TemplateClip = Record<string, unknown> & { id: string };
 export interface TemplateDoc { schemaVersion: EditDoc["schemaVersion"]; project: EditDoc["project"]; tracks: Array<{ id: string; kind: string; clips: TemplateClip[] }> }
 export interface StrippedEdit { doc: TemplateDoc; slots: TemplateSlot[]; placeholders: number; captions: number }
-interface StoredTemplate extends StrippedEdit { v: 1; companyId: string; id: string; scope: string; name: string; createdAt: string; createdBy: string | null }
+export interface StoredTemplate extends StrippedEdit { v: 1; companyId: string; id: string; scope: string; name: string; createdAt: string; createdBy: string | null }
 
 function bad(message: string, code = "bad_template"): never {
   throw new StudioError(message, code);
