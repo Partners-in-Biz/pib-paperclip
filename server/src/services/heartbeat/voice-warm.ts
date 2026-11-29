@@ -22,21 +22,50 @@ import { readVoiceRunProfileSetting } from "./voice-run-setting.js";
  * - The call-start route pre-warms a chat at "profile and warm" only ({@link prewarmVoiceCall}). Every input
  *   comes from server records: the agent, the chat's saved session, whether a run is active on the chat, the
  *   chat's last workspace, the voice instruction copy. After the process is up the switches are read again.
- * - Stops the host cannot see: the company setting below "profile and warm", the instance flag off, an agent
- *   pause ({@link stopVoiceWarm}). A config change is caught at the next turn (fingerprint), else by the idle stop.
+ * - Stops the host cannot see: the company setting below "profile and warm", the instance flag off, the board's
+ *   agent pause ({@link stopVoiceWarm}). Other pauses (plugin, managed agent, import, the budget hard-stop of the
+ *   company) start no run, so no turn reaches the process and the host's idle stop ends it. A changed config part,
+ *   Hermes command or home is caught at the next turn (the adapter compares every start input), else by the idle stop.
+ * - Server stop closes the host ({@link closeVoiceSessionHost}); the next start's sweep covers a crash.
  *
  * Nothing is persisted. The host and its records live in this process and its state directory.
  */
 
+/**
+ * Server start. Never throws, so startup goes on without voice: a host that cannot be made leaves no host
+ * (every voice turn runs cold); a failed sweep keeps the host and logs it (the next start sweeps again).
+ */
 export async function startVoiceSessionHost(input: { instanceRoot: string; upstreamUrl: string }): Promise<void> {
-  const host = createVoiceSessionHost({
-    stateDir: path.join(input.instanceRoot, "voice-host"),
-    upstreamUrl: input.upstreamUrl,
-    log: (line) => logger.info({ voiceHost: true }, line),
-  });
+  let host: ReturnType<typeof createVoiceSessionHost>;
+  try {
+    host = createVoiceSessionHost({
+      stateDir: path.join(input.instanceRoot, "voice-host"),
+      upstreamUrl: input.upstreamUrl,
+      log: (line) => logger.info({ voiceHost: true }, line),
+    });
+  } catch (err) {
+    logger.warn({ err }, "voice host: could not start; voice turns run cold");
+    return;
+  }
   setVoiceSessionHost(host);
-  const swept = await host.sweep();
-  if (swept.killed || swept.removed) logger.info(swept, "voice host: startup sweep removed leftovers");
+  try {
+    const swept = await host.sweep();
+    if (swept.killed || swept.removed) logger.info(swept, "voice host: startup sweep removed leftovers");
+  } catch (err) {
+    logger.warn({ err }, "voice host: startup sweep failed");
+  }
+}
+
+/** Server stop: every warm process ends with the server. Never throws. */
+export async function closeVoiceSessionHost(): Promise<void> {
+  const host = voiceSessionHost();
+  if (!host) return;
+  setVoiceSessionHost(null);
+  try {
+    await host.close();
+  } catch (err) {
+    logger.warn({ err }, "voice host: close failed");
+  }
 }
 
 /** Stop warm processes of a scope. Never throws: a stop fault must not fail the request that switched it off. */
@@ -82,7 +111,9 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
     .find((cwd): cwd is string => typeof cwd === "string" && path.isAbsolute(cwd));
 
   const config = (agent.adapterConfig ?? {}) as Record<string, unknown>;
-  const copy = deps.cache.instructions.get(`${agent.companyId}:${agent.id}`);
+  // The cache is person-bound: another person's copy is never used for this person's session.
+  const cached = deps.cache.instructions.get(`${agent.companyId}:${agent.id}`);
+  const copy = cached && cached.userId === input.userId ? cached : undefined;
   const instructionsFilePath = copy
     ? path.join(copy.root, copy.entryFile)
     : typeof config.instructionsFilePath === "string" ? config.instructionsFilePath : null;

@@ -4,7 +4,7 @@ import { bindIdleDeadlineOwner } from "./services/idle-deadline-owner.js";
 import { readIdleRetrySchedule } from "./services/heartbeat/idle-retry-schedule.js";
 import { readIdleQuotaSchedule } from "./services/heartbeat/idle-quota-schedule.js";
 import { sweepStaleSshConnectionDirsAtStartup } from "./services/heartbeat/ssh-connection-sweep.js";
-import { startVoiceSessionHost } from "./services/heartbeat/voice-warm.js";
+import { closeVoiceSessionHost, startVoiceSessionHost } from "./services/heartbeat/voice-warm.js";
 import { resolvePaperclipInstanceRoot } from "./home-paths.js";
 import { readIdleSkillSourceSchedule } from "./services/skill-source-idle-schedule.js";
 import { registerNativeCancellationDelivery } from "./services/native-runtime/native-cancellation-delivery.js";
@@ -1114,8 +1114,8 @@ async function startServerWithDatabaseTeardown(
   // recovery must never fall back to a configured/public URL if it is absent.
   const localRuntimeApiUrl = resolveLocalRuntimeApiUrl();
   // Voice M4e: one warm voice host per server process; its sweep removes what an earlier server left.
-  void startVoiceSessionHost({ instanceRoot: resolvePaperclipInstanceRoot(), upstreamUrl: localRuntimeApiUrl })
-    .catch((err) => logger.warn({ err }, "voice host: start or startup sweep failed"));
+  // Never throws (a fault leaves no host or an unswept one, logged); startup does not wait for the sweep.
+  void startVoiceSessionHost({ instanceRoot: resolvePaperclipInstanceRoot(), upstreamUrl: localRuntimeApiUrl });
 
   try {
     const result = await workspaceOperationService(db as any)
@@ -2218,6 +2218,8 @@ async function startServerWithDatabaseTeardown(
     }
 
     await workspaceRecoveryStop;
+    // Voice M4e: runs are drained, so no warm turn is left; the warm processes end with the server.
+    await runBoundedShutdownStep({ step: "voice_host_close", signal, timeoutMs: 5_000, run: closeVoiceSessionHost, log: logger });
 
     const telemetryClient = getTelemetryClient();
     if (telemetryClient) {

@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { installVoiceHostSpy, removeVoiceHostSpy } from "./helpers/voice-host-spy.js";
 
 vi.unmock("http");
 vi.unmock("node:http");
@@ -796,5 +797,34 @@ describe("agent lifecycle retry authorization", () => {
     expect(res.status).toBe(status);
     expect(mockAgentService.retryLifecycle).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe("board pause stops the agent's warm voice processes (Voice M4e, PAR-15339)", () => {
+  // Load the route graph once, outside the per-test timeout (it is heavy on a cold start).
+  beforeAll(async () => {
+    await loadRouteModules();
+  }, 120_000);
+  beforeEach(resetMockDefaults);
+  afterEach(removeVoiceHostSpy);
+  const board = { type: "board", userId: "board-user", companyIds: [companyId], source: "local_implicit", isInstanceAdmin: true };
+
+  it("calls stopWhere({ companyId, agentId }, \"agent_paused\") after the pause", async () => {
+    const host = installVoiceHostSpy();
+    const app = await createApp(board);
+    const res = await requestApp(app, (base) => request(base).post(`/api/agents/${agentId}/pause`).send({}));
+    expect(res.status).toBe(200);
+    expect(host.stopWhere).toHaveBeenCalledTimes(1);
+    expect(host.stopWhere).toHaveBeenCalledWith({ companyId, agentId }, "agent_paused");
+    expect(host.stopAll).not.toHaveBeenCalled();
+  });
+
+  it("a stop that throws still answers 200 for the saved pause", async () => {
+    const host = installVoiceHostSpy({ failStops: true });
+    const app = await createApp(board);
+    const res = await requestApp(app, (base) => request(base).post(`/api/agents/${agentId}/pause`).send({}));
+    expect(res.status).toBe(200);
+    expect(host.stopWhere).toHaveBeenCalledTimes(1);
+    expect(mockAgentService.pause).toHaveBeenCalled();
   });
 });
