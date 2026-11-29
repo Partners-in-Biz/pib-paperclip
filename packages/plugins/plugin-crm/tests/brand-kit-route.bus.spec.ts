@@ -106,10 +106,20 @@ describe("brand kit route on the host event bus (PAR-8134)", () => {
     expect(readProfile).toHaveBeenCalledWith(expect.anything(), "company-b", "company", "co-a");
   });
 
-  it("a plugin not on the brand kit list gets no answer", async () => {
+  it("Social is also on the brand kit list and receives its client's kit", async () => {
     const { bus, readProfile } = await setup();
     const social = pluginCtx(bus, "partnersinbiz.social");
-    const out = await requestBrandKit(social, { companyId: "company-a", client: { kind: "company", ref: "co-a" }, timeoutMs: 300 });
+    const out = await requestBrandKit(social, { companyId: "company-a", client: { kind: "company", ref: "co-a" }, timeoutMs: 2_000 });
+    expect(out.status).toBe("read");
+    if (out.status !== "read") return;
+    expect(out.kit.bannedWords).toEqual(["cheap"]);
+    expect(readProfile).toHaveBeenCalledWith(expect.anything(), "company-a", "company", "co-a");
+  });
+
+  it("a plugin not on the brand kit list gets no answer", async () => {
+    const { bus, readProfile } = await setup();
+    const billing = pluginCtx(bus, "partnersinbiz.billing");
+    const out = await requestBrandKit(billing, { companyId: "company-a", client: { kind: "company", ref: "co-a" }, timeoutMs: 300 });
     expect(out.status).toBe("no_ack");
     expect(readProfile).not.toHaveBeenCalled();
   });
