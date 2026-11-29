@@ -16,6 +16,9 @@ import { captionClipAction } from "./video-edit/auto-caption.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
+import { brandKitAction } from "./video-edit/brand-kits.js";
+import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
+import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -601,6 +604,32 @@ const plugin = definePlugin({
     action("video-edit-cut-silences", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return cutSilencesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
+    const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
+      const where = await resolveScope(ctx, companyId, scopeInput({ client: p.client ?? null }) ?? null);
+      assertOpenToPerson(where.scope, restriction);
+      return where;
+    };
+    action("video-edit-brand-kit-get", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "get" }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    action("video-edit-brand-kit-save", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "save", kit: p.kit }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    // The kit of the edit's own scope; openEdit refuses a restricted member another client's edit (PAR-10186).
+    action("video-edit-apply-brand-kit", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return applyBrandKitAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Save as template (PAR-10187): openEdit refuses a restricted member another client's edit.
+    action("video-edit-template-save", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return saveEditTemplateAction(ctx, me.companyId, p, { userId: me.userId });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
