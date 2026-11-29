@@ -476,6 +476,7 @@ export const planningCanvasHandoffSchema = z.strictObject({
   mode: z.enum(["single", "one_per_node"]),
   idempotencyKey: z.string().min(1).max(200),
   assigneeAgentId: z.string().uuid().optional(),
+  instruction: z.string().max(L.handoffInstructionMaxLength).optional(),
 });
 export type PlanningCanvasHandoff = z.infer<typeof planningCanvasHandoffSchema>;
 

@@ -25,6 +25,13 @@ describe("handoff brief per node kind (PAR-15442)", () => {
     expect(brief([node("n1", { kind: "sticky" })])).toBe([HEAD, "", "Node `n1`:", "", FOOTER].join("\n"));
   });
 
+  it("puts the person's instruction first, before the board text", () => {
+    const out = buildHandoffDescription({ boardTitle: "B", boardId: "bid", nodes: [node("n1", { kind: "sticky", content: "board words" })], instruction: "  Summarise this.  " });
+    expect(out.startsWith("Instruction from the person who handed this off:\n\nSummarise this.\n\n" + HEAD)).toBe(true);
+    expect(out.indexOf("Summarise this.")).toBeLessThan(out.indexOf("board words"));
+    expect(brief([node("n1", { kind: "sticky" })])).not.toContain("Instruction from");
+  });
+
   it("shape carries title and content", () => {
     expect(brief([node("s", { kind: "shape", title: "Box", content: "inside" })])).toContain('Node `s` "Box":\n\ninside');
   });

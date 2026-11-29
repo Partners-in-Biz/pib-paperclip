@@ -9,6 +9,7 @@ import {
   createPlanningCanvasCommentSchema,
   planningCanvasCapExceeded,
   planningCanvasDataSchema,
+  planningCanvasHandoffSchema,
   planningCanvasItemInputSchema,
   planningCanvasJsonBytes,
   planningCanvasNodeFieldsSchema,
@@ -264,5 +265,14 @@ describe("embed node (P2 W1-3a)", () => {
     expect(embed({ plugin: "p", type: "t" }).success).toBe(false);
     expect(embed({ plugin: "p", type: "t", props: {}, extra: 1 }).success).toBe(false);
     expect(planningCanvasItemInputSchema.safeParse(nodeItem("sticky", { data: { plugin: "p", type: "t", props: {} } })).success).toBe(false);
+  });
+});
+
+describe("planningCanvasHandoffSchema instruction (PAR-15443)", () => {
+  const base = { keys: ["n1"], mode: "single" as const, idempotencyKey: "k" };
+  it("is optional and capped at 4,000 characters", () => {
+    expect(planningCanvasHandoffSchema.safeParse(base).success).toBe(true);
+    expect(planningCanvasHandoffSchema.safeParse({ ...base, instruction: "x".repeat(4000) }).success).toBe(true);
+    expect(planningCanvasHandoffSchema.safeParse({ ...base, instruction: "x".repeat(4001) }).success).toBe(false);
   });
 });
