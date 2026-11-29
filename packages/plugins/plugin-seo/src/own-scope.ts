@@ -157,17 +157,21 @@ export async function limitToOwnClients(env: Env, companyId: string, own: Readon
       return "refused" in answer ? answer : { params: { ...params, params: answer.params } };
     }
     case "load": {
+      // The page sends `client: null` when its address names no client (for anyone else, our own sites). For him
+      // that is "none named": open his first company, as Social does. An explicit "own" is still refused.
+      const { client: blank, ...unnamed } = params;
+      const loadParams = blank === null || blank === "" ? unnamed : params;
       const clients = await ownCompanies(env, companyId, own);
-      const asked = namedClients(params);
+      const asked = namedClients(loadParams);
       if (asked && asked.length > 0) {
-        const answer = await limitHandler(env, companyId, own, "client", params);
+        const answer = await limitHandler(env, companyId, own, "client", loadParams);
         if ("refused" in answer) return answer;
         const client = formatClientParam(asked[0]!);
-        return { params, after: (r) => limitLoad(r, client, clients) };
+        return { params: loadParams, after: (r) => limitLoad(r, client, clients) };
       }
       const first = clients[0]?.client;
       if (!asked || !first) return { refused: NOT_AMONG_YOUR_COMPANIES };
-      return { params: { ...params, client: first }, after: (r) => limitLoad(r, first, clients) };
+      return { params: { ...loadParams, client: first }, after: (r) => limitLoad(r, first, clients) };
     }
     default:
       return { refused: NOT_AMONG_YOUR_COMPANIES };
