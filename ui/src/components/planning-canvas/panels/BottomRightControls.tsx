@@ -89,6 +89,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
+        className="max-md:size-11"
         variant="ghost"
         aria-label="Zoom out"
         onClick={() => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom - 0.15) }))}
@@ -98,7 +99,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <button
         type="button"
         onClick={() => setViewport((v) => ({ ...v, zoom: 1 }))}
-        className="min-w-11 rounded px-1.5 py-0.5 text-center font-mono text-xs text-foreground hover:bg-accent"
+        className="min-w-11 max-md:min-h-11 rounded px-1.5 py-0.5 text-center font-mono text-xs text-foreground hover:bg-accent"
         title="Reset zoom to 100%"
       >
         {Math.round(viewport.zoom * 100)}%
@@ -106,6 +107,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
+        className="max-md:size-11"
         variant="ghost"
         aria-label="Zoom in"
         onClick={() => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + 0.15) }))}
@@ -116,6 +118,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
+        className="max-md:size-11"
         variant="ghost"
         title="Fit board to screen"
         aria-label="Fit to screen"
@@ -129,7 +132,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
 
 export function BottomRightControls({ c }: { c: CanvasController }) {
   return (
-    <div className="pointer-events-auto absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2 md:right-full md:mr-3 max-md:bottom-16 max-md:left-3 max-md:right-auto max-md:items-start">
+    <div className="pointer-events-auto absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2 md:right-full md:mr-3 max-md:bottom-20 max-md:left-3 max-md:right-auto max-md:items-start">
       {/* Compact Minimap (hidden on a phone: it covered the board and the Chat button) */}
       <Minimap c={c} />
       <ZoomControls c={c} />

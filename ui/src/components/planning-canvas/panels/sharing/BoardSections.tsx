@@ -28,7 +28,7 @@ export function BoardSelect({
       onChange={onSelect}
       placeholder="Select a board"
       className="max-w-48"
-      triggerClassName="h-7 px-2 text-xs font-medium"
+      triggerClassName="h-7 px-2 text-xs font-medium max-md:h-11"
     />
   );
 }
@@ -48,7 +48,7 @@ export function ArchivedBoards({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" aria-label="Archived boards">
+        <Button type="button" size="xs" variant="outline" className="max-md:h-11" aria-label="Archived boards">
           <Archive className="size-3.5" />
           Archived ({data.length})
         </Button>

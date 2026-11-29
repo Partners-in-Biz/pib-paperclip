@@ -122,7 +122,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
               setConnectFromId(null);
             }}
             className={cn(
-              "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+              "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
               active
                 ? "bg-foreground text-background shadow-xs"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -147,7 +147,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           title={label}
           aria-label={label}
           onClick={() => insertTypedNode(kind)}
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <Icon className="size-4" />
         </button>
@@ -159,7 +159,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
         aria-pressed={webLinkOpen}
         onClick={() => setWebLinkOpen((o) => !o)}
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
           webLinkOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
@@ -175,7 +175,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           setNotesDrawerOpen(false);
         }}
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
           insertPanelOpen
             ? "bg-foreground text-background shadow-xs"
             : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -193,7 +193,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           setInsertPanelOpen(false);
         }}
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
           notesDrawerOpen
             ? "bg-blue-500 text-white shadow-xs"
             : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -208,7 +208,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
         aria-pressed={outlineOpen}
         onClick={() => setOutlineOpen((o) => !o)}
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors",
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
           outlineOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
         )}
       >
@@ -219,7 +219,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
         title="Keyboard shortcuts (?)"
         aria-label="Keyboard shortcuts"
         onClick={() => setCheatSheetOpen(true)}
-        className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:hidden"
+        className="flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:hidden"
       >
         <Keyboard className="size-4" />
       </button>

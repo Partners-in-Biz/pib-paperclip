@@ -16,7 +16,7 @@ export function ShareControls({ c }: { c: CanvasController }) {
   return (
     <>
       {activeBoard ? (
-        <Button type="button" size="xs" variant="outline" onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
+        <Button type="button" size="xs" variant="outline" className="max-md:h-11" onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
           <Share2 className="size-3.5" />
           Share
         </Button>
