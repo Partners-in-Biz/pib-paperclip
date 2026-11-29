@@ -65,3 +65,36 @@ export function parseYouTubeUrl(url: string): string | null {
   }
   return YOUTUBE_PATH_FORM.exec(parsed.pathname)?.[1] ?? null;
 }
+
+const YOUTUBE_START_MAX_SECONDS = 359_999;
+const YOUTUBE_START_UNITS = /^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s)?$/i;
+
+/**
+ * Start offset in whole seconds from the `t=` or `start=` query value of a YouTube url
+ * (`90`, `90s`, `1m30s`, `1h2m3s`), or null when the url is not YouTube, the value is
+ * missing or invalid, or it is 0. `t` wins over `start`.
+ */
+export function parseYouTubeStartSeconds(url: string): number | null {
+  if (parseYouTubeUrl(url) === null) return null;
+  const params = new URL(url).searchParams;
+  const raw = params.get("t") ?? params.get("start");
+  if (raw === null) return null;
+  let seconds: number;
+  if (/^\d{1,6}$/.test(raw)) {
+    seconds = Number(raw);
+  } else {
+    const m = YOUTUBE_START_UNITS.exec(raw);
+    if (!m || raw === "" || (m[1] === undefined && m[2] === undefined && m[3] === undefined)) return null;
+    seconds = Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0);
+  }
+  return seconds > 0 && seconds <= YOUTUBE_START_MAX_SECONDS ? seconds : null;
+}
+
+/** `754` -> "12:34", `3723` -> "1:02:03". */
+export function formatYouTubeStart(seconds: number): string {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
