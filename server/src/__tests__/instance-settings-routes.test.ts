@@ -3,6 +3,7 @@ import express from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hoistModuleGraph } from "./helpers/hoist-module-graph.js";
+import { installVoiceHostSpy, removeVoiceHostSpy } from "./helpers/voice-host-spy.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
 const mockAssertAgentsReadyForEnvironmentChange = vi.hoisted(() => vi.fn(async () => {}));
@@ -290,6 +291,41 @@ describe("instance settings routes", () => {
     });
     expect(mockLogActivity).toHaveBeenCalledTimes(2);
   }, 10_000);
+
+  describe("Voice M4e (PAR-15339): the instance flag off stops every warm voice process", () => {
+    afterEach(removeVoiceHostSpy);
+    const saved = (enableVoiceRunProfile: boolean) => mockInstanceSettingsService.updateExperimental.mockResolvedValue({
+      id: "instance-settings-1",
+      experimental: { enableVoiceRunProfile },
+    });
+
+    it("a save that leaves the flag off calls stopAll(\"switched_off\")", async () => {
+      const host = installVoiceHostSpy();
+      saved(false);
+      const res = await request(createApp(localAdminActor())).patch("/api/instance/settings/experimental").send({ enableVoiceRunProfile: false });
+      expect(res.status).toBe(200);
+      expect(host.stopAll).toHaveBeenCalledTimes(1);
+      expect(host.stopAll).toHaveBeenCalledWith("switched_off");
+      expect(host.stopWhere).not.toHaveBeenCalled();
+    });
+
+    it("a save that leaves the flag on stops nothing", async () => {
+      const host = installVoiceHostSpy();
+      saved(true);
+      const res = await request(createApp(localAdminActor())).patch("/api/instance/settings/experimental").send({ enableVoiceRunProfile: true });
+      expect(res.status).toBe(200);
+      expect(host.stopAll).not.toHaveBeenCalled();
+    });
+
+    it("a stop that throws still answers 200 for the saved flag", async () => {
+      const host = installVoiceHostSpy({ failStops: true });
+      saved(false);
+      const res = await request(createApp(localAdminActor())).patch("/api/instance/settings/experimental").send({ enableVoiceRunProfile: false });
+      expect(res.status).toBe(200);
+      expect(host.stopAll).toHaveBeenCalledTimes(1);
+      expect(mockInstanceSettingsService.updateExperimental).toHaveBeenCalledWith({ enableVoiceRunProfile: false });
+    });
+  });
 
   it("does not expose the retired liveness auto-recovery endpoints", async () => {
     const app = await createApp(localAdminActor());

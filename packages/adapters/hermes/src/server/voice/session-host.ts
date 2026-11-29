@@ -127,7 +127,8 @@ export interface VoiceWarmProcess {
    * One prompt at a time; the idle timer is off while it runs. Refused for a session
    * this process did not open with instructions.
    */
-  prompt(input: { sessionId: string; text: string; onUpdate?: (update: AcpSessionUpdate) => void }): Promise<{ stopReason: string }>;
+  /** `usage` is the ACP `PromptResponse.usage` as sent (Hermes: the session's counters), when there is one. */
+  prompt(input: { sessionId: string; text: string; onUpdate?: (update: AcpSessionUpdate) => void }): Promise<{ stopReason: string; usage?: unknown }>;
   cancel(): Promise<VoiceCancelResult>;
   stop(reason: VoiceHostStopReason): Promise<void>;
 }
@@ -661,7 +662,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         }
         clearIdle(entry);
         entry.listener = onUpdate ?? null;
-        const done = c.request<{ stopReason?: string }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+        const done = c.request<{ stopReason?: string; usage?: unknown }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
         entry.activePrompt = { sessionId, done };
         // A hung prompt would hold its slots for ever (the idle timer is off while it runs).
         const ceiling = setTimeout(() => {
@@ -671,7 +672,10 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         }, maxPromptMs);
         ceiling.unref?.();
         return done
-          .then((result) => ({ stopReason: String(result?.stopReason ?? "end_turn") }))
+          .then((result) => ({
+            stopReason: String(result?.stopReason ?? "end_turn"),
+            ...(result?.usage !== undefined ? { usage: result.usage } : {}),
+          }))
           .finally(() => {
             clearTimeout(ceiling);
             if (entry.activePrompt?.done === done) entry.activePrompt = null;

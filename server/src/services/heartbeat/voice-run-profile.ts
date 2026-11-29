@@ -1,4 +1,5 @@
 import { readVoiceTurnClaim } from "./voice-turn.js";
+import { VOICE_WARM_CONTEXT_KEY } from "@paperclipai/hermes-paperclip-adapter/server";
 import type { VoiceRunProfileSetting } from "./voice-run-setting.js";
 
 /**
@@ -10,7 +11,8 @@ import type { VoiceRunProfileSetting } from "./voice-run-setting.js";
  * started again on the same row gets the same profile, and a run without the key (every run saved by
  * code before the claim existed, and every typed turn) gets none and launches exactly as today.
  *
- * Stage 2: `warm` is always false, also at the setting "profile and warm" (M4e turns it on).
+ * `warm` is true at the setting "profile and warm" (M4e): the run's context then names the chat and person
+ * the Hermes adapter's warm host keys on ({@link applyVoiceWarmContext}).
  * `preparation` and `secrets` are read by light preparation (M3c, PAR-15303); this module only maps the
  * model, effort and turn limit onto the adapter config, and adds the D5 line to the wake prompt.
  */
@@ -39,8 +41,7 @@ export function resolveVoiceRunProfile(company: { voiceRunProfile: VoiceRunProfi
     maxTurns: VOICE_RUN_MAX_TURNS,
     preparation: "light",
     secrets: "none",
-    // Stage 2 has no warm path; "profile and warm" runs cold with the profile until M4e.
-    warm: false,
+    warm: company.voiceRunProfile === "profile_and_warm",
   };
 }
 
@@ -146,4 +147,20 @@ export function applyVoiceTurnNote(context: Record<string, unknown>, profile: Vo
   if (!voice && !(VOICE_TURN_NOTE_KEY in wake)) return;
   const { [VOICE_TURN_NOTE_KEY]: _dropped, ...rest } = wake as Record<string, unknown>;
   context[wakeKey] = voice ? { ...rest, [VOICE_TURN_NOTE_KEY]: VOICE_TURN_SECRETS_NOTE } : rest;
+}
+
+/**
+ * Set or clear the warm marker on the run context (M4e). Server-owned and always replaced: only a claimed
+ * voice turn at "profile and warm" on a local Hermes agent carries it, with the chat and person from the
+ * claim stored on the run (never from a request). Every other run has it removed.
+ */
+export function applyVoiceWarmContext(
+  context: Record<string, unknown>,
+  input: { profile: VoiceRunProfile | null; runnerProfileJson: unknown; adapterType: string },
+): void {
+  delete context[VOICE_WARM_CONTEXT_KEY];
+  if (!input.profile?.warm || input.adapterType !== "hermes_local") return;
+  const claim = readVoiceTurnClaim(input.runnerProfileJson);
+  if (!claim) return;
+  context[VOICE_WARM_CONTEXT_KEY] = { chatId: claim.chatIssueId, personUserId: claim.userId };
 }
