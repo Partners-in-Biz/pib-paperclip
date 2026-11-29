@@ -145,7 +145,7 @@ describe("voice turn bridge", () => {
     const res = await call(bridge, "/api/issues/a/comments?x=1", {
       method: "POST",
       body: '{"n":2}',
-      headers: { "content-type": "application/json", "x-paperclip-run-id": "run-1", cookie: "c=1", "x-forwarded-for": "1.2.3.4", "idempotency-key": "k2" },
+      headers: { "content-type": "application/json", "x-paperclip-run-id": "run-1", cookie: "c=1", "x-forwarded-for": "1.2.3.4", "idempotency-key": "k2", "x-paperclip-tool-gateway-token": "pcgt_turn2", "x-paperclip-other": "x" },
     });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ runId: "run-2" });
@@ -159,6 +159,9 @@ describe("voice turn bridge", () => {
     expect(second!.headers.cookie).toBeUndefined();
     expect(second!.headers["x-forwarded-for"]).toBeUndefined();
     expect(second!.headers["idempotency-key"]).toBe("k2");
+    // M4e: the tool gateway session token passes (the server ties it to its run); other x-paperclip-* do not.
+    expect(second!.headers["x-paperclip-tool-gateway-token"]).toBe("pcgt_turn2");
+    expect(second!.headers["x-paperclip-other"]).toBeUndefined();
     expect(second!).toMatchObject({ url: "/api/issues/a/comments?x=1", body: '{"n":2}' });
     expect(JSON.stringify(events)).not.toContain("tok-");
     expect(JSON.stringify(events)).not.toContain(bridge.token);

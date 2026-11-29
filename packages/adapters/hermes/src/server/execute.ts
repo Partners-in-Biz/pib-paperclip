@@ -97,6 +97,17 @@ import {
   wrapWithPidFile,
   type RemoteRun,
 } from "./remote.js";
+import type { VoiceHostKey, VoiceHostStopReason } from "./voice/session-host.js";
+import {
+  prewarmVoiceChat,
+  readVoiceWarmContext,
+  reloadAfterColdRun,
+  takeWarmVoiceTurn,
+  voiceWarmFingerprint,
+  type VoicePrewarmResult,
+  type VoiceWarmTarget,
+} from "./voice/warm-session.js";
+import { runWarmVoiceTurn } from "./voice/warm-turn.js";
 import {
   formatHermesStreamEventForLog,
   hasHermesStreamJsonEvents,
@@ -437,6 +448,85 @@ function parseHermesOutput(stdout: string, stderr: string): ParsedOutput {
 // ---------------------------------------------------------------------------
 
 /** Set when this run executes on a remote (ssh) target instead of the server. */
+/** The agent instructions file with its "loaded from" line; "" when unset or unreadable (logged, non-fatal). */
+export async function readHermesAgentInstructions(
+  instructionsFilePath: string | undefined,
+  log: (line: string) => Promise<void> | void,
+): Promise<string> {
+  if (!instructionsFilePath) return "";
+  try {
+    const loaded = await fs.readFile(instructionsFilePath, "utf-8");
+    await log(`[hermes] Loaded agent instructions from ${instructionsFilePath} (${loaded.length} chars)\n`);
+    return `${loaded}\nThe above agent instructions were loaded from ${instructionsFilePath}. Resolve any relative file references from ${path.dirname(instructionsFilePath)}/.`;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    // Non-fatal: log to stdout with an explicit "Warning:" prefix so the
+    // Paperclip UI doesn't render this as a red error (stderr output is
+    // surfaced as an error signal even when execution continues).
+    await log(`[hermes] Warning: could not read agent instructions file "${instructionsFilePath}": ${reason}\n`);
+    return "";
+  }
+}
+
+/** The session's system prompt: an operator overlay, the agent instructions, then the API guidance. */
+export function hermesSessionSystemPrompt(overlay: string | undefined, agentInstructions: string, agent: unknown): string {
+  return joinPromptSections([overlay, agentInstructions, renderTemplate(HERMES_SYSTEM_PROMPT_TEMPLATE, { agent })]);
+}
+
+/**
+ * The warm target of a local Hermes agent's chat (M4e). Null when the config cannot run warm (remote
+ * execution, a relative Hermes home or working directory).
+ */
+function voiceWarmTargetFor(input: {
+  config: Record<string, unknown>;
+  key: VoiceHostKey;
+  cwd: string;
+  systemPrompt: string;
+}): VoiceWarmTarget | null {
+  const configEnv = (input.config.env ?? {}) as Record<string, unknown>;
+  const hermesHome = resolveHermesHome(configEnv);
+  if (!path.isAbsolute(hermesHome) || !path.isAbsolute(input.cwd)) return null;
+  return {
+    key: input.key,
+    command: resolveHermesCommand(input.config),
+    hermesHome,
+    cwd: input.cwd,
+    fingerprint: voiceWarmFingerprint(input.config),
+    systemPrompt: input.systemPrompt,
+    storeEnv: { HERMES_HOME: hermesHome },
+  };
+}
+
+/**
+ * Call start at "profile and warm" (M4e): start the host process for the chat and open its session.
+ * The caller (the server's call-start route) reads every input from server records and checks the
+ * switches first; `recheck` runs again after the process is up.
+ */
+export async function prewarmHermesVoiceCall(input: {
+  key: VoiceHostKey;
+  /** The agent's adapter config with plain env values only. */
+  config: Record<string, unknown>;
+  agent: { id: string; companyId: string; name: string };
+  /** The instruction copy a voice turn of this agent reads (light preparation). */
+  instructionsFilePath: string | null;
+  cwd: string;
+  savedSessionId: string | null;
+  runActive: boolean;
+  recheck?: () => Promise<VoiceHostStopReason | null>;
+  callStartedAt?: number;
+}): Promise<VoicePrewarmResult> {
+  const configEnv = (input.config.env ?? {}) as Record<string, unknown>;
+  const instructions = await readHermesAgentInstructions(input.instructionsFilePath ?? undefined, () => {});
+  const target = voiceWarmTargetFor({
+    config: input.config,
+    key: input.key,
+    cwd: cfgString(input.config.cwd) || input.cwd,
+    systemPrompt: hermesSessionSystemPrompt(cfgEnvString(configEnv.HERMES_EPHEMERAL_SYSTEM_PROMPT), instructions, input.agent),
+  });
+  if (!target) return { kind: "cold", reason: "not_local" };
+  return prewarmVoiceChat(target, input);
+}
+
 interface RemoteHermes {
   /** Target with its cwd pointing at the synced remote workspace. */
   target: AdapterExecutionTarget;
@@ -527,6 +617,14 @@ async function executeRemote(
       );
     });
   }
+}
+
+function localRunCwd(ctx: AdapterExecutionContext, config: Record<string, unknown>): string {
+  const workspace = ctx.context?.paperclipWorkspace;
+  const workspaceCwd = workspace && typeof workspace === "object"
+    ? cfgString((workspace as Record<string, unknown>).cwd)
+    : undefined;
+  return cfgString(config.cwd) || workspaceCwd || cfgString(ctx.config?.workspaceDir) || ".";
 }
 
 async function executeHermes(
@@ -638,29 +736,7 @@ async function executeHermes(
   // ── Load agent instructions file (Paperclip instruction bundles) ──────
   // Paperclip can materialize managed instructions into instructionsFilePath;
   // when present, reapply that bundle through Hermes's native system overlay.
-  const instructionsFilePath = cfgString(config.instructionsFilePath);
-  let agentInstructions = "";
-  if (instructionsFilePath) {
-    try {
-      agentInstructions = await fs.readFile(instructionsFilePath, "utf-8");
-      const loadedInstructionsLength = agentInstructions.length;
-      const instructionsFileDir = path.dirname(instructionsFilePath);
-      agentInstructions += `\nThe above agent instructions were loaded from ${instructionsFilePath}. Resolve any relative file references from ${instructionsFileDir}/.`;
-      await ctx.onLog(
-        "stdout",
-        `[hermes] Loaded agent instructions from ${instructionsFilePath} (${loadedInstructionsLength} chars)\n`,
-      );
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      // Non-fatal: log to stdout with an explicit "Warning:" prefix so the
-      // Paperclip UI doesn't render this as a red error (stderr output is
-      // surfaced as an error signal even when execution continues).
-      await ctx.onLog(
-        "stdout",
-        `[hermes] Warning: could not read agent instructions file "${instructionsFilePath}": ${reason}\n`,
-      );
-    }
-  }
+  const agentInstructions = await readHermesAgentInstructions(cfgString(config.instructionsFilePath), (line) => ctx.onLog("stdout", line));
 
   // ── Resume baseline ────────────────────────────────────────────────────
   // What the resumed session had used before this run, so the run is booked for
@@ -714,6 +790,45 @@ async function executeHermes(
   // Agent instructions travel in HERMES_EPHEMERAL_SYSTEM_PROMPT (upstream), so
   // they are no longer prepended to the query on fresh sessions.
   const prompt = buildPrompt(ctx, promptConfig, { resumedSession: checkpointResume });
+
+  // ── Voice turn at "profile and warm" (M4e) ─────────────────────────────
+  // Local runs only. A turn the warm process cannot take runs cold below, with the same profile.
+  const voiceWarm = remote || !persistSession ? null : readVoiceWarmContext(ctx.context);
+  const voiceWarmTarget = voiceWarm && ctx.agent?.companyId && ctx.agent?.id
+    ? voiceWarmTargetFor({
+        config,
+        key: { companyId: ctx.agent.companyId, agentId: ctx.agent.id, chatId: voiceWarm.chatId, personUserId: voiceWarm.personUserId },
+        cwd: path.resolve(localRunCwd(ctx, config)),
+        systemPrompt: hermesSessionSystemPrompt(cfgEnvString((config.env as Record<string, unknown> | undefined)?.HERMES_EPHEMERAL_SYSTEM_PROMPT), agentInstructions, ctx.agent),
+      })
+    : null;
+  if (voiceWarmTarget) {
+    // A warm process runs the Hermes home's default model (`hermes acp` takes no model flag), so a
+    // turn runs warm only when that is the model and provider this run would use.
+    const homeModel = await detectModel(path.join(voiceWarmTarget.hermesHome, "config.yaml"));
+    const sameModel = !!homeModel && homeModel.model === model
+      && (resolvedProvider === "auto" || homeModel.provider === resolvedProvider);
+    const turn = sameModel
+      ? await takeWarmVoiceTurn(voiceWarmTarget, sessionId ?? null)
+      : { kind: "cold" as const, reason: "model_mismatch" };
+    if (turn.kind === "warm") {
+      const warmResult = await runWarmVoiceTurn({
+        ctx,
+        process: turn.process,
+        sessionId: turn.sessionId,
+        prompt,
+        storeEnv: voiceWarmTarget.storeEnv,
+        baseline: resumeBaseline,
+        timeoutSec,
+        provider: resolvedProvider,
+        model,
+        billingType: (cfgString(config.billingType) as AdapterExecutionResult["billingType"]) || "subscription_included",
+      });
+      if (warmResult) return warmResult;
+    } else {
+      await ctx.onLog("stdout", `[hermes] Voice turn runs cold (${turn.reason})\n`);
+    }
+  }
 
   // ── Build command args ─────────────────────────────────────────────────
   // -Q is always used (see file header): quiet mode, response + session_id only.
@@ -795,13 +910,7 @@ async function executeHermes(
   // invocation; never infer its availability from a persisted session ID.
   // Preserve an operator's explicit overlay before Paperclip's instructions.
   applyHeadlessEnv(env);
-  env.HERMES_EPHEMERAL_SYSTEM_PROMPT = joinPromptSections([
-    env.HERMES_EPHEMERAL_SYSTEM_PROMPT,
-    agentInstructions,
-    renderTemplate(HERMES_SYSTEM_PROMPT_TEMPLATE, {
-      agent: ctx.agent,
-    }),
-  ]);
+  env.HERMES_EPHEMERAL_SYSTEM_PROMPT = hermesSessionSystemPrompt(env.HERMES_EPHEMERAL_SYSTEM_PROMPT, agentInstructions, ctx.agent);
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
   // Only this run's own dir, never one inherited from the server or config.env.
@@ -827,13 +936,7 @@ async function executeHermes(
   if (envCommentId) env.PAPERCLIP_WAKE_COMMENT_ID = envCommentId;
 
   // ── Resolve working directory ──────────────────────────────────────────
-  const workspace = ctx.context?.paperclipWorkspace;
-  const workspaceCwd = workspace && typeof workspace === "object"
-    ? cfgString((workspace as Record<string, unknown>).cwd)
-    : undefined;
-  const cwd = remote
-    ? remote.cwd
-    : cfgString(config.cwd) || workspaceCwd || cfgString(ctx.config?.workspaceDir) || ".";
+  const cwd = remote ? remote.cwd : localRunCwd(ctx, config);
   if (!remote) {
     try {
       await ensureAbsoluteDirectory(cwd);
@@ -1156,6 +1259,8 @@ async function executeHermes(
     };
     executionResult.sessionDisplayId = parsed.sessionId.slice(0, 16);
   }
+  // A kept warm process loads the session this cold voice run saved (not awaited).
+  if (voiceWarmTarget) void reloadAfterColdRun(voiceWarmTarget, parsed.sessionId ?? null);
 
   return executionResult;
 }

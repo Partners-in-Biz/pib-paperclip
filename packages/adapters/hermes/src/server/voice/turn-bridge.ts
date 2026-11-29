@@ -79,7 +79,17 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const FORWARDED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 // Request headers the process may set. Authorization, cookies, x-paperclip-*,
 // host, forwarded-* and hop-by-hop headers are dropped; the bridge sets its own.
-const REQUEST_HEADER_ALLOWLIST = ["accept", "content-type", "if-match", "if-none-match", "idempotency-key"] as const;
+// One x-paperclip header passes (M4e, PAR-15339): the plugin tool gateway's session token.
+// The agent mints that session per run, and the server refuses it once that run is no
+// longer active (`session_run_inactive`), so a token from an earlier turn is dead.
+const REQUEST_HEADER_ALLOWLIST = [
+  "accept",
+  "content-type",
+  "if-match",
+  "if-none-match",
+  "idempotency-key",
+  "x-paperclip-tool-gateway-token",
+] as const;
 const RESPONSE_HEADER_ALLOWLIST = ["content-type", "content-disposition", "etag", "last-modified", "location", "retry-after", "cache-control"] as const;
 
 /** The same `/api` routes as a local cold run: origin-form `/api` paths, no dot segments, no `//`, no backslash. */

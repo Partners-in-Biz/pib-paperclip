@@ -1,0 +1,322 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
+
+import { execute, prewarmHermesVoiceCall } from "./execute.js";
+import { sessionCodec } from "./index.js";
+import { VoiceInstructionsError } from "./voice/session-instructions.js";
+import { createFakeVoiceHost, type FakeProcessBehaviour } from "./voice/test-fixtures/fake-voice-host.js";
+import { resetVoiceWarmChatsForTest, setVoiceSessionHost } from "./voice/warm-session.js";
+
+// Voice M4e (PAR-15339): the warm branch and the call-start pre-warm, against an in-memory host
+// and a real cold `hermes` capture process.
+const COLD_SESSION = "20261129_100000_coldaa";
+const INSTRUCTIONS = "You are the fixture agent. INSTRUCTION-MARKER-4410.";
+const D5_LINE = "This is a voice turn: it has the Paperclip API but no secret env values.";
+const KEY = { companyId: "company-1", agentId: "agent-1", chatId: "chat-1", personUserId: "user-1" };
+
+let dir: string;
+let home: string;
+let command: string;
+let capturePath: string;
+let credentialFile: string;
+let instructionsFilePath: string;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-hermes-voice-warm-"));
+  home = path.join(dir, "home");
+  await fs.mkdir(home);
+  await fs.writeFile(path.join(home, "config.yaml"), "model:\n  default: claude-sonnet-5-5\n  provider: anthropic\n");
+  command = path.join(dir, "hermes.cjs");
+  capturePath = path.join(dir, "cold.jsonl");
+  credentialFile = path.join(dir, "cred-1.env");
+  instructionsFilePath = path.join(dir, "AGENTS.md");
+  await fs.writeFile(instructionsFilePath, INSTRUCTIONS);
+  await fs.writeFile(command, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.CAPTURE_PATH, JSON.stringify({ args }) + "\\n");
+console.log("cold reply\\nsession_id: " + (args.includes("--resume") ? args[args.indexOf("--resume") + 1] : "${COLD_SESSION}"));
+`, { mode: 0o700 });
+});
+
+afterEach(async () => {
+  setVoiceSessionHost(null);
+  resetVoiceWarmChatsForTest();
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+/** Hermes's store: `source` says who created each session ("acp" warm, "tool" cold). */
+function writeStore(rows: Array<{ id: string; source: string; input?: number; output?: number }>) {
+  const db = new DatabaseSync(path.join(home, "state.db"));
+  db.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, source TEXT, parent_session_id TEXT, input_tokens REAL, output_tokens REAL, cache_read_tokens REAL, cache_write_tokens REAL, estimated_cost_usd REAL, actual_cost_usd REAL)");
+  for (const row of rows) {
+    db.prepare("INSERT OR REPLACE INTO sessions (id, source, input_tokens, output_tokens) VALUES (?, ?, ?, ?)").run(row.id, row.source, row.input ?? 0, row.output ?? 0);
+  }
+  db.close();
+}
+
+function config(): Record<string, unknown> {
+  return {
+    hermesCommand: command, provider: "anthropic", model: "claude-sonnet-5-5", cwd: dir,
+    instructionsFilePath, env: { CAPTURE_PATH: capturePath, HERMES_HOME: home }, timeoutSec: 10, graceSec: 1,
+    postTurnExitGraceSec: 0,
+  };
+}
+
+function voiceContext(overrides: Partial<AdapterExecutionContext> = {}, savedSessionId: string | null = null): AdapterExecutionContext & { cancellationReady: number } {
+  const ctx = {
+    cancellationReady: 0,
+    runId: "run-voice-1",
+    authToken: "run-token-SECRET-1",
+    agent: { id: KEY.agentId, companyId: KEY.companyId, name: "Fixture", adapterType: "hermes_local", adapterConfig: {} },
+    runtime: { sessionId: null, sessionParams: savedSessionId ? { sessionId: savedSessionId } : null, sessionDisplayId: null, taskKey: KEY.chatId },
+    config: config(),
+    runtimeTools: {
+      version: 1, guidance: "Runtime tools guidance", mcpEndpoint: "http://127.0.0.1:9/mcp",
+      rest: { connectionsSearch: "http://127.0.0.1:9/s", connectionRequest: "http://127.0.0.1:9/r" },
+      bearerToken: "runtime-tool-token-SECRET", expiresAt: "2099-01-01T00:00:00Z", tools: ["connections_search", "connection_request"],
+    },
+    context: {
+      issueId: KEY.chatId,
+      paperclipVoiceWarm: { chatId: KEY.chatId, personUserId: KEY.personUserId },
+      paperclipWake: {
+        reason: "issue_commented",
+        issue: { id: KEY.chatId, title: "Chat", status: "in_review" },
+        comments: [{ id: "c1", body: "What is on my list today?" }],
+        commentWindow: { requestedCount: 1, includedCount: 1, missingCount: 0 },
+        fallbackFetchNeeded: false,
+        voiceTurnNote: D5_LINE,
+      },
+    },
+    onLog: async () => {},
+    ...overrides,
+  } as AdapterExecutionContext & { cancellationReady: number };
+  ctx.onCancellationReady = async () => {
+    ctx.cancellationReady += 1;
+  };
+  return ctx;
+}
+
+async function coldRuns(): Promise<Array<{ args: string[] }>> {
+  return (await fs.readFile(capturePath, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+}
+
+function prewarm(savedSessionId: string | null, runActive = false, recheck?: () => Promise<"agent_paused" | null>) {
+  return prewarmHermesVoiceCall({
+    key: KEY, config: config(), agent: { id: KEY.agentId, companyId: KEY.companyId, name: "Fixture" },
+    instructionsFilePath, cwd: dir, savedSessionId, runActive, recheck,
+  });
+}
+
+function install(behaviour: FakeProcessBehaviour = {}) {
+  const fake = createFakeVoiceHost(credentialFile, behaviour);
+  setVoiceSessionHost(fake.host);
+  return fake;
+}
+
+describe("Hermes warm voice turn (M4e)", () => {
+  it("runs the first turn warm after the call-start pre-warm opened a new session with the instructions", async () => {
+    const fake = install({ prompt: async ({ sessionId, onUpdate }) => {
+      onUpdate?.({ sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Two items." } } });
+      return { stopReason: "end_turn", usage: { inputTokens: 900, outputTokens: 40, cachedReadTokens: 100 } };
+    } });
+    expect(await prewarm(null)).toEqual({ kind: "loaded", sessionId: "sess-new" });
+    const [newSession] = fake.calls.filter((c) => c.op === "newSession");
+    expect(newSession!.args[0]).toBe(dir);
+    expect(String(newSession!.args[1])).toContain("INSTRUCTION-MARKER-4410");
+    expect(fake.ops()).not.toContain("loadSession");
+
+    const ctx = voiceContext();
+    const result = await execute(ctx);
+    expect(await coldRuns()).toEqual([]);
+    expect(ctx.cancellationReady).toBe(1);
+    expect(fake.binds).toEqual([{ runId: "run-voice-1", runToken: "run-token-SECRET-1" }]);
+    expect(fake.bridge.current()).toBeNull();
+    const text = String(fake.calls.find((c) => c.op === "prompt")!.args[1]);
+    expect(text).toContain("What is on my list today?");
+    expect(text).toContain(D5_LINE);
+    expect(text).toContain(`. '${credentialFile}' &&`);
+    // The run token and the runtime-tool token never reach the process.
+    expect(text).not.toContain("SECRET");
+    expect(text).not.toContain("INSTRUCTION-MARKER-4410");
+    expect(result).toMatchObject({
+      exitCode: 0,
+      summary: "Two items.",
+      sessionParams: { sessionId: "sess-new" },
+      usage: { inputTokens: 900, outputTokens: 40, cachedInputTokens: 100 },
+      usageBasis: "per_run",
+      resultJson: { voiceWarm: true, session_id: "sess-new" },
+    });
+    expect(Object.keys(result.sessionParams!)).toEqual(["sessionId"]);
+  });
+
+  it("books the session row delta from Hermes's store when it is readable", async () => {
+    writeStore([{ id: "sess-acp", source: "acp", input: 1000, output: 100 }]);
+    install({ prompt: async () => {
+      writeStore([{ id: "sess-acp", source: "acp", input: 1600, output: 130 }]);
+      return { stopReason: "end_turn", usage: { inputTokens: 1600, outputTokens: 130 } };
+    } });
+    await prewarm("sess-acp");
+    const result = await execute(voiceContext({}, "sess-acp"));
+    expect(result.usage).toEqual({ inputTokens: 600, outputTokens: 30, cachedInputTokens: 0 });
+  });
+
+  it("upgrade-safe: a session last saved by a cold run resumes warm, and a warm-saved session resumes cold", async () => {
+    // Created warm earlier (source acp), then a typed cold run resumed and saved it in the old shape.
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const savedByCold = sessionCodec.deserialize({ sessionId: "sess-acp" });
+    const fake = install();
+    expect(await prewarm(String(savedByCold!.sessionId))).toEqual({ kind: "loaded", sessionId: "sess-acp" });
+    const warm = await execute(voiceContext({}, String(savedByCold!.sessionId)));
+    expect(fake.calls.find((c) => c.op === "loadSession")!.args[0]).toBe("sess-acp");
+    expect(warm.resultJson).toMatchObject({ voiceWarm: true });
+
+    // The reverse: a typed (cold) turn resumes what the warm turn saved.
+    const saved = sessionCodec.deserialize(sessionCodec.serialize(warm.sessionParams ?? null));
+    const typed = voiceContext({ runId: "run-typed" }, String(saved!.sessionId));
+    delete (typed.context as Record<string, unknown>).paperclipVoiceWarm;
+    const cold = await execute(typed);
+    const [run] = await coldRuns();
+    expect(run!.args.slice(run!.args.indexOf("--resume"), run!.args.indexOf("--resume") + 2)).toEqual(["--resume", "sess-acp"]);
+    expect(cold.sessionParams).toEqual({ sessionId: "sess-acp" });
+  });
+
+  it("never loads a session a cold run created first: that chat's voice turns run cold", async () => {
+    writeStore([{ id: COLD_SESSION, source: "tool" }]);
+    const fake = install();
+    expect(await prewarm(COLD_SESSION)).toEqual({ kind: "cold", reason: "cold_created_session" });
+    const result = await execute(voiceContext({}, COLD_SESSION));
+    expect(fake.ops()).not.toContain("loadSession");
+    expect(fake.ops()).not.toContain("prompt");
+    expect(fake.binds).toEqual([]);
+    expect((await coldRuns())[0]!.args).toContain(COLD_SESSION);
+    expect(result.sessionParams).toEqual({ sessionId: COLD_SESSION });
+    // The cold run's session is still cold-created: the kept process does not load it afterwards.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.ops()).not.toContain("loadSession");
+  });
+
+  it("a run active at call start: the process is kept, the turn runs cold, and the session loads after that run", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    expect(await prewarm("sess-acp", true)).toEqual({ kind: "kept", reason: "run_active" });
+    expect(fake.ops()).toEqual([]);
+    await execute(voiceContext({}, "sess-acp"));
+    expect(await coldRuns()).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fake.ops()).toEqual(["loadSession"]);
+    // The next turn runs warm.
+    const next = await execute(voiceContext({ runId: "run-voice-2" }, "sess-acp"));
+    expect(next.resultJson).toMatchObject({ voiceWarm: true });
+    expect(await coldRuns()).toHaveLength(1);
+  });
+
+  it("a turn during the load waits for it, then runs warm", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install({ loadSession: () => new Promise((r) => setTimeout(r, 300)) });
+    const loading = prewarm("sess-acp");
+    await new Promise((r) => setTimeout(r, 30));
+    const result = await execute(voiceContext({}, "sess-acp"));
+    await loading;
+    expect(result.resultJson).toMatchObject({ voiceWarm: true });
+    expect(await coldRuns()).toEqual([]);
+    expect(fake.ops()).toEqual(["loadSession", "prompt"]);
+  });
+
+  it("a turn while the process is still starting waits for it and the session, then runs warm", async () => {
+    const fake = install({ acquireMs: 300 });
+    const starting = prewarm(null);
+    await new Promise((r) => setTimeout(r, 30));
+    const result = await execute(voiceContext());
+    expect(await starting).toEqual({ kind: "loaded", sessionId: "sess-new" });
+    expect(result.resultJson).toMatchObject({ voiceWarm: true });
+    expect(fake.ops()).toEqual(["newSession", "prompt"]);
+    expect(await coldRuns()).toEqual([]);
+  });
+
+  it("a load that takes over 3 s: the turn runs cold and the process is kept", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install({ loadSession: () => new Promise((r) => setTimeout(r, 3_400)) });
+    const loading = prewarm("sess-acp");
+    await new Promise((r) => setTimeout(r, 30));
+    const logs: string[] = [];
+    const result = await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }, "sess-acp"));
+    expect(logs.join("")).toContain("Voice turn runs cold (load_pending)");
+    expect(result.resultJson).not.toMatchObject({ voiceWarm: true });
+    expect(await coldRuns()).toHaveLength(1);
+    expect(await loading).toEqual({ kind: "loaded", sessionId: "sess-acp" });
+    expect(fake.process.stopped).toBe(false);
+  }, 15_000);
+
+  it.each(["unavailable", "empty", "too_large"] as const)("VoiceInstructionsError(%s) after a warm acquire: that turn runs cold, no warm retry", async (reason) => {
+    const fake = install({ newSession: async () => { throw new VoiceInstructionsError(reason, "no instructions"); } });
+    expect(await prewarm(null)).toEqual({ kind: "cold", reason: `instructions_${reason}` });
+    const result = await execute(voiceContext());
+    expect(await coldRuns()).toHaveLength(1);
+    expect(fake.ops().filter((op) => op === "newSession")).toHaveLength(1);
+    expect(fake.ops()).not.toContain("prompt");
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("a prompt the process refuses before sending runs that same turn cold", async () => {
+    install({ prompt: async () => { throw new VoiceInstructionsError("empty", "not opened with instructions"); } });
+    await prewarm(null);
+    const result = await execute(voiceContext());
+    expect(await coldRuns()).toHaveLength(1);
+    expect(result.resultJson).not.toMatchObject({ voiceWarm: true });
+  });
+
+  it("re-checks the switches after acquire and stops the process when one is off", async () => {
+    const fake = install();
+    expect(await prewarm(null, false, async () => "agent_paused")).toEqual({ kind: "cold", reason: "agent_paused" });
+    expect(fake.stopReason()).toBe("agent_paused");
+    expect(fake.ops()).toEqual(["stop"]);
+    await execute(voiceContext());
+    expect(await coldRuns()).toHaveLength(1);
+  });
+
+  it("cancel: unbinds, runs the host cancel and reports its outcome", async () => {
+    const controller = new AbortController();
+    let release: (v: { stopReason: string }) => void = () => {};
+    const fake = install({
+      prompt: () => new Promise((resolve) => {
+        release = resolve;
+        setTimeout(() => controller.abort(), 10);
+      }),
+      cancel: async () => {
+        release({ stopReason: "cancelled" });
+        return { outcome: "prompt_ended", stopReason: "cancelled" };
+      },
+    });
+    await prewarm(null);
+    const result = await execute(voiceContext({ signal: controller.signal }));
+    expect(fake.ops()).toContain("cancel");
+    expect(fake.bridge.current()).toBeNull();
+    expect(result).toMatchObject({ errorCode: "hermes_voice_cancelled", resultJson: { voiceCancel: "prompt_ended" } });
+  });
+
+  it("runs cold when the Hermes home's default model is not the run's model (the warm process cannot switch it)", async () => {
+    await fs.writeFile(path.join(home, "config.yaml"), "model:\n  default: some/other-model\n  provider: openai-api\n");
+    const fake = install();
+    await prewarm(null);
+    const logs: string[] = [];
+    await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }));
+    expect(logs.join("")).toContain("Voice turn runs cold (model_mismatch)");
+    expect(fake.ops()).toEqual(["newSession"]);
+    expect(await coldRuns()).toHaveLength(1);
+  });
+
+  it("without the warm context (a typed turn, or the setting at \"profile\") nothing warm is used", async () => {
+    const fake = install();
+    await prewarm(null);
+    const typed = voiceContext();
+    delete (typed.context as Record<string, unknown>).paperclipVoiceWarm;
+    await execute(typed);
+    expect(fake.ops()).toEqual(["newSession"]);
+    expect(await coldRuns()).toHaveLength(1);
+  });
+});
