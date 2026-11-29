@@ -40,17 +40,17 @@ Models: `higgsfield-ai/soul/v2/standard` is the cheapest image; `recraft/v4.1/te
 
 ## When it fails
 
-- `studio-estimate` or `studio-generate` refuses because the cap is reached, or no cap is set (generation is off): stop. Comment the exact message and ask your manager (PiB for own work); only a company owner can change a cap, on the Studio page. Do not look for another way to generate.
+- `studio-estimate` or `studio-generate` refuses because the cap is reached, or no cap is set (generation is off): stop. Comment the exact message and ask your manager (the company CEO for own work); only a company owner can change a cap, on the Studio page. Do not look for another way to generate.
 - A generation ends `failed`: read the reason in `studio-generation-status`, fix the request, estimate again. One retry, then report.
-- The Studio tools are missing from your session: comment that and set the issue blocked naming PiB. Do not fall back to the API or a key.
+- The Studio tools are missing from your session: comment that and set the issue blocked naming your manager. Do not fall back to the API or a key.
 
-## Where to save (Drive rules, agreed with Peet 10 Oct 2026)
+## Where to save (Drive rules)
 
-- The Studio asset is the master copy. For a person to find it, also save finished files in Google Drive, PIB Shared Drive:
-  - client work: `02 Partners in Biz / Clients / <Company> (<Contact>) / Assets / Images` or `Assets / Video`
-  - our own products: `02 Partners in Biz / Products / <Product> / Marketing assets / Images` or `Video`
+- The Studio asset is the master copy. For a person to find it, also save finished files in the company's configured Shared Drive:
+  - client work: `<Company Drive Root> / Clients / <Company> (<Contact>) / Assets / Images` or `Assets / Video`
+  - own products: `<Company Drive Root> / Products / <Product> / Marketing assets / Images` or `Video`
 - To save a Studio asset to Drive, call `studio-drive-save`. A file over 5 MB comes back as a transfer: poll `studio-drive-transfer` until it is done.
-- Never save to the Drive root, never into Peet's `01 Personal`, never turn on "Anyone with the link".
+- Never save to the Drive root, never into a personal drive folder, and never turn on "Anyone with the link".
 - Human-readable file names only: `YYYY-MM-DD <Client or product> <what it is> v01.png`. No issue keys, UUIDs or Drive IDs in names.
 - If the client folder doesn't exist, create it with the standard subfolders (see `pib-drive-saving`). If you can't reach Drive, say so; the Studio asset stays.
 
