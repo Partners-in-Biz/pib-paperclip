@@ -4,6 +4,7 @@ import { useStudioAction } from "./action.js";
 import { musicUsageLine } from "./editor/audio-track.js";
 import { useMakerLabel } from "./maker.js";
 import { BrandKitBox } from "./BrandKit.js";
+import { VideoBrandKit } from "./VideoBrandKit.js";
 import { ChipGroup } from "./ChipGroup.js";
 import { TemplateGallery } from "./TemplateGallery.js";
 import { fieldLabel, fillPrompt, missingFields, placeholdersOf, type PromptTemplate } from "../prompt-templates.js";
@@ -240,6 +241,7 @@ function StudioPageBody({ context }: PluginPageProps) {
           }}
         />
       ) : null}
+      {tab === "library" ? <VideoBrandKit companyId={companyId} clients={data.clients} canEdit={me?.canGenerate === true} /> : null}
       {tab === "generate" ? (
         <Generate
           companyId={companyId}
