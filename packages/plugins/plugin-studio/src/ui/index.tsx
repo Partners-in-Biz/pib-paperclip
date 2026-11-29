@@ -5,6 +5,8 @@ import { musicUsageLine } from "./editor/audio-track.js";
 import { useMakerLabel } from "./maker.js";
 import { BrandKitBox } from "./BrandKit.js";
 import { VideoBrandKit } from "./VideoBrandKit.js";
+import { NewFromTemplateButton } from "./NewFromTemplate.js";
+import { scopeOf } from "./edit-template.js";
 import { ChipGroup } from "./ChipGroup.js";
 import { TemplateGallery } from "./TemplateGallery.js";
 import { fieldLabel, fillPrompt, missingFields, placeholdersOf, type PromptTemplate } from "../prompt-templates.js";
@@ -571,6 +573,9 @@ function AssetDetail({
               <Button variant="secondary" disabled={busy} onClick={() => void editVideo()}>
                 Edit video
               </Button>
+            ) : null}
+            {canReview && d && kind === "video" ? (
+              <NewFromTemplateButton companyId={companyId} scope={scopeOf(d.asset.client)} assetId={assetId} assetKind={kind} disabled={busy} />
             ) : null}
             {canReview && d ? (
               <SaveToDrive companyId={companyId} assetId={assetId} bytes={d.asset.bytes} savedUrl={(d as { drive?: { url: string }[] }).drive?.[0]?.url ?? null} />
