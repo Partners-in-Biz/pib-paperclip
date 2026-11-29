@@ -502,10 +502,31 @@ async function resolveRunProvider(config: Record<string, unknown>, model: string
   });
 }
 
+/** The toolsets the cold path passes with `-t` (interactive ones stripped). */
+function configToolsets(config: Record<string, unknown>): string | undefined {
+  return stripInteractiveToolsets(cfgString(config.toolsets) || cfgStringArray(config.enabledToolsets)?.join(","));
+}
+
+/** `hermes chat` flags `hermes acp` takes none of, as the cold path or `extraArgs` would pass them. */
+const CHAT_ONLY_EXTRA_FLAGS = new Set(["-t", "--toolsets", "-w", "--worktree", "--checkpoints", "-v", "--verbose"]);
+
+/**
+ * PAR-15612: true when the config adds a `hermes chat` flag a warm session cannot carry (`-t`, `-w`,
+ * `--checkpoints`, `-v`). A warm turn would run without it, and a cold run resuming the warm-created
+ * session would ask Hermes to change a launch setting it refuses on resume. Such an agent runs cold.
+ */
+function configAddsChatOnlyFlags(config: Record<string, unknown>): boolean {
+  if (configToolsets(config)) return true;
+  if (cfgBoolean(config.worktreeMode) === true || cfgBoolean(config.checkpoints) === true) return true;
+  if (cfgBoolean(config.verbose) === true) return true;
+  return (cfgStringArray(config.extraArgs) ?? []).some((arg) => CHAT_ONLY_EXTRA_FLAGS.has(arg.split("=")[0]!));
+}
+
 /**
  * The warm target of a local Hermes agent's chat (M4e). Null when the config cannot run warm (a config
- * that saves no session, no model, a relative Hermes home or working directory). The call start and the
- * turn both build it here, so a turn that cannot run warm starts no process at call start either.
+ * that saves no session, no model, a relative Hermes home or working directory, or adds a `hermes chat`
+ * flag `hermes acp` cannot take). The call start and the turn both build it here, so a turn that cannot
+ * run warm starts no process at call start either.
  */
 function voiceWarmTargetFor(input: {
   config: Record<string, unknown>;
@@ -516,6 +537,7 @@ function voiceWarmTargetFor(input: {
   provider: string;
 }): VoiceWarmTarget | null {
   if (cfgBoolean(input.config.persistSession) === false) return null;
+  if (configAddsChatOnlyFlags(input.config)) return null;
   const configEnv = (input.config.env ?? {}) as Record<string, unknown>;
   const hermesHome = resolveHermesHome(configEnv);
   if (!path.isAbsolute(hermesHome) || !path.isAbsolute(input.cwd)) return null;
@@ -688,9 +710,7 @@ async function executeHermes(
   // PAR-13539: seconds Hermes may keep running after its turn ended; 0 turns the stop off.
   const postTurnExitGraceSec = Math.max(0, cfgNumber(config.postTurnExitGraceSec) ?? DEFAULT_POST_TURN_EXIT_GRACE_SEC);
   const maxTurns = cfgNumber(config.maxTurnsPerRun);
-  const toolsets = stripInteractiveToolsets(
-    cfgString(config.toolsets) || cfgStringArray(config.enabledToolsets)?.join(","),
-  );
+  const toolsets = configToolsets(config);
   const extraArgs = cfgStringArray(config.extraArgs);
   const persistSession = cfgBoolean(config.persistSession) !== false;
   const worktreeMode = cfgBoolean(config.worktreeMode) === true;
