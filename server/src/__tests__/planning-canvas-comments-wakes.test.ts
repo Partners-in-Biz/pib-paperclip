@@ -12,6 +12,7 @@ import {
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
   heartbeatRuns,
   issues,
+  planningCanvasAgentGrants,
   planningCanvases,
   principalPermissionGrants,
 } from "@paperclipai/db";
@@ -19,6 +20,8 @@ import { runningProcesses } from "../adapters/index.ts";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { planningCanvasCommentRoutes } from "../routes/planning-canvas-comments.js";
+import { planningCanvasRoutes } from "../routes/planning-canvases.js";
+import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
@@ -33,11 +36,21 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  * Sites: mention create (`issue_assigned`) and repeat mention (`issue_commented`).
  */
 
-const seen = vi.hoisted(() => ({ app: null as null | express.Express, persons: new Map<string, string | null>() }));
+const seen = vi.hoisted(() => ({
+  app: null as null | express.Express,
+  persons: new Map<string, string | null>(),
+  boardPath: null as null | string,
+  levels: new Map<string, string>(),
+}));
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async (ctx: { runId: string; authToken?: string }) => {
   // While the run is live, call the API with the run's own token.
   const res = await request(seen.app!).get("/api/probe").set("authorization", `Bearer ${ctx.authToken}`);
   seen.persons.set(ctx.runId, res.status === 200 ? res.body.onBehalfOfUserId : `status ${res.status}`);
+  if (seen.boardPath) {
+    // A2 (PAR-15440): the level this run gets on the board, through the real middleware.
+    const board = await request(seen.app!).get(seen.boardPath).set("authorization", `Bearer ${ctx.authToken}`);
+    seen.levels.set(ctx.runId, board.status === 200 ? board.body.access : `status ${board.status}`);
+  }
   return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Canvas wake test run.", provider: "test", model: "test-model" };
 }));
 
@@ -69,6 +82,8 @@ describe("planning canvas wake database support", () => {
   beforeEach(() => {
     vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "planning-canvas-comments-wakes");
     seen.persons.clear();
+    seen.levels.clear();
+    seen.boardPath = null;
     mockAdapterExecute.mockClear();
   });
 
@@ -89,6 +104,7 @@ describe("planning canvas wake database support", () => {
     api.get("/probe", (req, res) => {
       res.json({ type: req.actor.type, onBehalfOfUserId: req.actor.type === "agent" ? req.actor.onBehalfOfUserId ?? null : null });
     });
+    api.use(planningCanvasRoutes(db));
     api.use(planningCanvasCommentRoutes(db, { heartbeat }));
     app.use("/api", api);
     app.use(errorHandler);
@@ -122,8 +138,8 @@ describe("planning canvas wake database support", () => {
     await tempDb?.cleanup();
   }, 60_000);
 
-  const comment = (userId: string, itemKey = "n1") =>
-    request(seen.app!).post(`/api/companies/${companyId}/planning-canvases/${boardId}/comments`)
+  const comment = (userId: string, itemKey = "n1", onBoard = boardId) =>
+    request(seen.app!).post(`/api/companies/${companyId}/planning-canvases/${onBoard}/comments`)
       .set({ "x-test-session": userId, origin: "http://localhost" })
       .send({ itemKey, body: `Over to you [@Planner](agent://${agentId})` });
 
@@ -168,5 +184,51 @@ describe("planning canvas wake database support", () => {
     const executed = runs.filter((run) => seen.persons.has(run.id));
     expect(executed.length).toBeGreaterThan(0);
     expect(executed.map((run) => seen.persons.get(run.id))).toEqual(executed.map(() => OTHER));
+  });
+
+  describe("A2 (PAR-15440): the owner's mention runs on his personal board get edit", () => {
+    let personalId = "";
+
+    beforeAll(async () => {
+      const [board] = await db.insert(planningCanvases)
+        .values({ companyId, userId: OWNER, title: "Owner's own board", scope: "personal" }).returning();
+      personalId = board!.id;
+      await planningCanvasOpsService(db).applyOps({ companyId, boardId: personalId, actor: { type: "user", id: OWNER },
+        batch: { ops: ["p1", "p2"].map((key) => ({ op: "add", item: { itemType: "node", key, kind: "sticky", x: 0, y: 0, width: 100, height: 80, zIndex: 1, color: "yellow", title: `Mine ${key}`, content: "" } })) } });
+    });
+
+    beforeEach(() => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      seen.boardPath = `/api/companies/${companyId}/planning-canvases/${personalId}`;
+    });
+
+    async function ownerRuns(itemKey: string, expectState: string) {
+      const started = new Date();
+      const res = await comment(OWNER, itemKey, personalId);
+      expect(res.status, res.text).toBe(201);
+      expect(res.body.mentionState).toEqual({ [agentId]: expectState });
+      const [issue] = await db.select().from(issues).where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalId}:${itemKey}`)));
+      const runs = (await runsSince(started)).filter((run) => (run.contextSnapshot as { issueId?: string } | null)?.issueId === issue!.id);
+      const executed = runs.filter((run) => seen.levels.has(run.id));
+      expect(executed.length).toBeGreaterThan(0);
+      return executed;
+    }
+
+    it("mention create (issue_assigned): the run works for the owner and gets edit", async () => {
+      const executed = await ownerRuns("p1", "sent");
+      expect(executed.map((run) => [run.responsibleUserId, seen.persons.get(run.id), seen.levels.get(run.id)]))
+        .toEqual(executed.map(() => [OWNER, OWNER, "edit"]));
+    });
+
+    it("repeat mention (issue_commented): the run works for the owner and gets edit", async () => {
+      // The open, idle issue the agent holds for p2 (no live run to coalesce into), with the owner's live grant on it.
+      const [held] = await db.insert(issues).values({ companyId, title: "Canvas: earlier", status: "todo", assigneeAgentId: agentId,
+        originKind: "planning_canvas", originId: `${personalId}:p2`, createdByUserId: OWNER, responsibleUserId: OWNER }).returning();
+      await db.insert(planningCanvasAgentGrants).values({ companyId, boardId: personalId, agentId, issueId: held!.id,
+        grantedByUserId: OWNER, source: "mention" });
+      const executed = await ownerRuns("p2", "added_to_open");
+      expect(executed.map((run) => [run.responsibleUserId, seen.persons.get(run.id), seen.levels.get(run.id)]))
+        .toEqual(executed.map(() => [OWNER, OWNER, "edit"]));
+    });
   });
 });
