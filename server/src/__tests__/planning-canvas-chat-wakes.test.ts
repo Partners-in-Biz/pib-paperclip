@@ -350,11 +350,13 @@ describe("planning canvas chat wake database support", () => {
         .send({ agentId, body: "Sort my notes", clientRequestId: randomUUID(), context: { itemKeys: ["p1"] } });
     }
 
+    // Quinn condition 2 (PAR-15440): the run's acting person under each member-restriction mode, through the real middleware.
+    describe.each(["off", "report", "enforce"] as const)("member restriction %s", (mode) => {
     it.each([
-      ["with a live board grant: reads the board", true, 200],
+      ["with a live board grant: the owner's run reads the board", true, 200],
       ["with no board grant: the run still starts; the board stays closed", false, 404],
     ] as const)("%s; the run works for the asker; nobody joins the private project", async (_label, granted, boardStatus) => {
-      await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, companyId));
+      await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, companyId));
       await db.update(issues).set({ hiddenAt: new Date() })
         .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
       await db.delete(planningCanvasAgentGrants).where(eq(planningCanvasAgentGrants.boardId, personalBoardId));
@@ -384,6 +386,24 @@ describe("planning canvas chat wake database support", () => {
       // Another member still cannot read the thread.
       const other = await request(seen.app!).get(`/api/issues/${thread!.id}`).set({ "x-test-session": SECOND, origin: "http://localhost" });
       expect(other.status).toBe(404);
+    });
+    });
+
+    it.each(["off", "report", "enforce"] as const)("member restriction %s, the mode read throws: the owner's message fails closed, no thread, no run", async (mode) => {
+      await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, companyId));
+      await db.update(issues).set({ hiddenAt: new Date() })
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      const started = new Date();
+      honestRead.fails = true;
+      const res = await sendPersonal();
+      honestRead.fails = false;
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      const threads = await db.select().from(issues)
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      expect(threads.filter((t) => t.hiddenAt === null)).toEqual([]);
+      await drainHeartbeatRunsToQuiescence(db, heartbeat);
+      const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
+      expect(runs.filter((run) => run.createdAt >= started)).toEqual([]);
     });
   });
 

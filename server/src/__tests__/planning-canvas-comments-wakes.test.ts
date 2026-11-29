@@ -214,8 +214,13 @@ describe("planning canvas wake database support", () => {
       return executed;
     }
 
-    it("mention create (issue_assigned): the run works for the owner and gets edit", async () => {
-      const executed = await ownerRuns("p1", "sent");
+    it.each(["off", "report", "enforce"] as const)("member restriction %s, mention create (issue_assigned): the run works for the owner and gets edit", async (mode) => {
+      await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, companyId));
+      // A new node per mode, so each mention creates its own issue.
+      const key = `p1-${mode}`;
+      await planningCanvasOpsService(db).applyOps({ companyId, boardId: personalId, actor: { type: "user", id: OWNER },
+        batch: { ops: [{ op: "add", item: { itemType: "node", key, kind: "sticky", x: 0, y: 0, width: 100, height: 80, zIndex: 1, color: "yellow", title: key, content: "" } }] } });
+      const executed = await ownerRuns(key, "sent");
       expect(executed.map((run) => [run.responsibleUserId, seen.persons.get(run.id), seen.levels.get(run.id)]))
         .toEqual(executed.map(() => [OWNER, OWNER, "edit"]));
     });
