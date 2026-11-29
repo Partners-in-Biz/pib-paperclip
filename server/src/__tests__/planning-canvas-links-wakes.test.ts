@@ -18,6 +18,8 @@ import { runningProcesses } from "../adapters/index.ts";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { planningCanvasLinkRoutes } from "../routes/planning-canvas-links.js";
+import { planningCanvasRoutes } from "../routes/planning-canvases.js";
+import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
@@ -32,10 +34,20 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  * (`issue_assigned`), in both modes.
  */
 
-const seen = vi.hoisted(() => ({ app: null as null | express.Express, persons: new Map<string, string | null>() }));
+const seen = vi.hoisted(() => ({
+  app: null as null | express.Express,
+  persons: new Map<string, string | null>(),
+  boardPath: null as null | string,
+  levels: new Map<string, string>(),
+}));
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async (ctx: { runId: string; authToken?: string }) => {
   const res = await request(seen.app!).get("/api/probe").set("authorization", `Bearer ${ctx.authToken}`);
   seen.persons.set(ctx.runId, res.status === 200 ? res.body.onBehalfOfUserId : `status ${res.status}`);
+  if (seen.boardPath) {
+    // A2 (PAR-15440): the level this run gets on the board, through the real middleware.
+    const board = await request(seen.app!).get(seen.boardPath).set("authorization", `Bearer ${ctx.authToken}`);
+    seen.levels.set(ctx.runId, board.status === 200 ? board.body.access : `status ${board.status}`);
+  }
   return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Canvas handoff wake test run.", provider: "test", model: "test-model" };
 }));
 
@@ -66,6 +78,8 @@ describe("planning canvas handoff wake database support", () => {
   beforeEach(() => {
     vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "planning-canvas-links-wakes");
     seen.persons.clear();
+    seen.levels.clear();
+    seen.boardPath = null;
     mockAdapterExecute.mockClear();
   });
 
@@ -86,6 +100,7 @@ describe("planning canvas handoff wake database support", () => {
     api.get("/probe", (req, res) => {
       res.json({ type: req.actor.type, onBehalfOfUserId: req.actor.type === "agent" ? req.actor.onBehalfOfUserId ?? null : null });
     });
+    api.use(planningCanvasRoutes(db));
     api.use(planningCanvasLinkRoutes(db, { heartbeat }));
     app.use("/api", api);
     app.use(errorHandler);
@@ -117,9 +132,9 @@ describe("planning canvas handoff wake database support", () => {
     await tempDb?.cleanup();
   }, 60_000);
 
-  const handoff = (body: Record<string, unknown>) =>
-    request(seen.app!).post(`/api/companies/${companyId}/planning-canvases/${boardId}/handoff`)
-      .set({ "x-test-session": MEMBER, origin: "http://localhost" })
+  const handoff = (body: Record<string, unknown>, as = MEMBER, onBoard = boardId) =>
+    request(seen.app!).post(`/api/companies/${companyId}/planning-canvases/${onBoard}/handoff`)
+      .set({ "x-test-session": as, origin: "http://localhost" })
       .send({ assigneeAgentId: agentId, ...body });
 
   async function runsFor(issueIds: string[], started: Date) {
@@ -144,5 +159,37 @@ describe("planning canvas handoff wake database support", () => {
     const executed = runs.filter((run) => seen.persons.has(run.id));
     expect(executed.length).toBeGreaterThan(0);
     expect(executed.map((run) => seen.persons.get(run.id))).toEqual(executed.map(() => MEMBER));
+  });
+
+  describe("A2 (PAR-15440): the owner's handoff runs on his personal board get edit", () => {
+    let personalId = "";
+
+    beforeAll(async () => {
+      await db.insert(principalPermissionGrants).values({ companyId, principalType: "user" as const, principalId: OWNER, permissionKey: "tasks:assign" });
+      const [board] = await db.insert(planningCanvases)
+        .values({ companyId, userId: OWNER, title: "Owner's own board", scope: "personal" }).returning();
+      personalId = board!.id;
+      await planningCanvasOpsService(db).applyOps({ companyId, boardId: personalId, actor: { type: "user", id: OWNER },
+        batch: { ops: ["p1", "p2", "p3"].map((key) => ({ op: "add", item: { itemType: "node", key, kind: "sticky", x: 0, y: 0, width: 100, height: 80, zIndex: 1, color: "yellow", title: `Mine ${key}`, content: "" } })) } });
+    });
+
+    beforeEach(() => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      seen.boardPath = `/api/companies/${companyId}/planning-canvases/${personalId}`;
+    });
+
+    it.each([
+      ["one_per_node", ["p1", "p2"]],
+      ["single", ["p3"]],
+    ])("%s handoff (issue_assigned): the run works for the owner and gets edit", async (mode, keys) => {
+      const started = new Date();
+      const res = await handoff({ keys, mode, idempotencyKey: `owner-${mode}` }, OWNER, personalId);
+      expect(res.status, res.text).toBe(201);
+      const runs = await runsFor(res.body.issues.map((issue: { id: string }) => issue.id), started);
+      const executed = runs.filter((run) => seen.levels.has(run.id));
+      expect(executed.length).toBeGreaterThan(0);
+      expect(executed.map((run) => [run.responsibleUserId, seen.persons.get(run.id), seen.levels.get(run.id)]))
+        .toEqual(executed.map(() => [OWNER, OWNER, "edit"]));
+    });
   });
 });

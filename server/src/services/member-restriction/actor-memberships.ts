@@ -1,5 +1,5 @@
 import { and, eq, sql, type SQL } from "drizzle-orm";
-import { companies, companyMemberships, type Db } from "@paperclipai/db";
+import { authUsers, companies, companyMemberships, type Db } from "@paperclipai/db";
 import {
   MEMBER_RESTRICTION_MODES,
   type ActorCompanyMembership,
@@ -72,6 +72,28 @@ export async function loadActorMemberships(
     // `memberRestrictionForMembership`); this is the one place that may omit them.
     return (fields ? { ...membership, ...fields } : membership) as ActorCompanyMembership;
   });
+}
+
+/**
+ * The memberships an agent actor carries for the person its run or key works
+ * for (`onBehalfOfMemberships`): active rows in that one company, and none when
+ * there is no person or the user row is gone. The auth middleware and
+ * `agentRunCanvasLevel` both use this, so a precheck and the run agree.
+ */
+export async function loadRunPersonMemberships(
+  db: Pick<Db, "select">,
+  input: { companyId: string; userId: string | null },
+): Promise<ActorCompanyMembership[]> {
+  if (!input.userId) return [];
+  const [user, memberships] = await Promise.all([
+    db
+      .select({ id: authUsers.id })
+      .from(authUsers)
+      .where(eq(authUsers.id, input.userId))
+      .then((rows) => rows[0] ?? null),
+    loadActorMemberships(db, { userId: input.userId, companyId: input.companyId, activeOnly: true }),
+  ]);
+  return user ? memberships : [];
 }
 
 type MembershipCarryingActor = {
