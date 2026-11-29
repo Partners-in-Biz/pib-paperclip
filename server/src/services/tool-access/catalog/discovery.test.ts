@@ -76,9 +76,6 @@ describe("Google Workspace MCP catalog discovery (PAR-15471)", () => {
     const scopes = googleWorkspaceSelectedScopes({
       gmail: "read",
       drive: "read",
-      docs: "read",
-      sheets: "read",
-      slides: "read",
       calendar: "read",
     });
     const connection = makeGoogleWorkspaceConnection();
@@ -170,9 +167,6 @@ describe("Google Workspace MCP catalog discovery (PAR-15471)", () => {
     const scopes = googleWorkspaceSelectedScopes({
       gmail: "read",
       drive: "read",
-      docs: "read",
-      sheets: "read",
-      slides: "read",
       calendar: "read",
     });
     const connection = makeGoogleWorkspaceConnection();

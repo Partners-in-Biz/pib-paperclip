@@ -105,11 +105,21 @@ describe("reclaimOrphanedDeferredWakeups (PAR-15471)", () => {
       const [row] = await db.select().from(agents).where(eq(agents.id, id));
       return row ?? null;
     });
-    deps.getAgentInvokability.mockImplementation((row) => ({
-      invokable: !["paused", "terminated", "pending_approval", "error"].includes(row.status),
-      reason: row.status,
-      message: `Agent status is ${row.status}`,
-    }));
+    deps.getAgentInvokability.mockImplementation(async (row) => {
+      if (!row) {
+        return { invokable: false, reason: "missing", message: "Agent missing", details: {}, invalidOrgChain: false };
+      }
+      if (row.status === "paused" || row.status === "terminated" || row.status === "pending_approval") {
+        return {
+          invokable: false,
+          reason: row.status,
+          message: `Agent status is ${row.status}`,
+          details: { status: row.status },
+          invalidOrgChain: false,
+        };
+      }
+      return { invokable: true };
+    });
     deps.instanceSettings.getExperimental.mockResolvedValue({
       enableIsolatedWorkspaces: false,
       enableIsolatedWorkspacesByDefault: false,
