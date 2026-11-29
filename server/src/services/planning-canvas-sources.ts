@@ -137,7 +137,7 @@ export function planningCanvasSourcesService(db: Db, deps: PlanningCanvasSources
         throw codeError(409, "The source's action is not a read action this agent may use", CODES.toolNotAllowed);
       }
       const result = await chat.send(
-        { board, askerUserId: ctx.refresherUserId, issuePrefix: ctx.issuePrefix, guard: ctx.guard, now: ctx.now },
+        { board, askerUserId: ctx.refresherUserId, asker: ctx.asker, issuePrefix: ctx.issuePrefix, guard: ctx.guard, now: ctx.now },
         {
           agentId: source.agentId,
           body: PLANNING_CANVAS_SOURCE_REFRESH_TEXT,

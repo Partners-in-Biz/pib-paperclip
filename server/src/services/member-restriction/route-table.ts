@@ -513,6 +513,7 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId/sharing"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/agent-grants"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId/allow"],
     // PAR-13935 (C6): comments. A mention also runs `restrictedTaskBody(..., "createIssue")` on the issue it would create.
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/comments"],
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/comments"],
