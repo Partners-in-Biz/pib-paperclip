@@ -5,6 +5,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { voiceCredentialPromptLine } from "./credential-file.js";
+import { VoiceInstructionsError } from "./session-instructions.js";
 import {
   buildVoiceServiceEnv,
   createVoiceSessionHost,
@@ -25,9 +28,14 @@ const RUN_ENV = {
   PAPERCLIP_API_KEY: "run-token-secret",
   PAPERCLIP_RUN_ID: "run-1",
   PAPERCLIP_AGENT_ID: "agent-1",
-  PAPERCLIP_AGENT_KEY_PRIVATE_KEY: "identity-key",
+  PAPERCLIP_AGENT_PRIVATE_KEY: "identity-key",
+  PAPERCLIP_AGENT_KEY_ID: "identity-key-id",
+  PAPERCLIP_RUN_SCRATCH_DIR: "/scratch/run-1",
+  PAPERCLIP_TMPDIR: "/scratch/run-1",
+  TMPDIR: "/scratch/run-1",
   GITHUB_TOKEN: "ghp_secret",
 };
+const INSTRUCTIONS = "You are Leo. INSTRUCTION-MARKER-7731.";
 
 let root: string;
 let home: string;
@@ -76,6 +84,11 @@ function records(): string[] {
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith("proc-")) : [];
 }
 
+function credentialFiles(): string[] {
+  const dir = path.join(root, "state");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith("cred-")) : [];
+}
+
 function readStartTicks(pid: number): string | null {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -122,6 +135,8 @@ const input = (k: VoiceHostKey, fingerprint = "f1") => ({ key: k, command, herme
 async function warm(host: VoiceSessionHost, k: VoiceHostKey, fingerprint = "f1") {
   const result = await host.acquire(input(k, fingerprint));
   if (result.kind !== "warm") throw new Error(`expected warm, got ${result.reason}`);
+  // A prompt needs a session opened with the instructions; the tests prompt session "s".
+  await result.process.loadSession("s", root, INSTRUCTIONS);
   return result.process;
 }
 
@@ -212,7 +227,7 @@ describe("voice session host: background service", () => {
     expect(service.data.env).toEqual(expected);
     const [acp] = reports("env-acp");
     expect(acp.data.env).toEqual(expected);
-    for (const secret of ["run-token-secret", "run-1", "agent-1", "identity-key", "ghp_secret"]) {
+    for (const secret of ["run-token-secret", "run-1", "agent-1", "identity-key", "ghp_secret", "/scratch/run-1"]) {
       expect(JSON.stringify([service.data.env, acp.data.env])).not.toContain(secret);
     }
     expect(buildVoiceServiceEnv(home, RUN_ENV)).toEqual(expected);
@@ -518,13 +533,13 @@ describe("voice session host: turns and cancel", () => {
   it("loads a session and logs the time from call start", async () => {
     const host = newHost();
     const proc = await warm(host, key());
-    await proc.loadSession("sess-1", root);
-    expect(await proc.newSession(root)).toBe("sess-new");
+    await proc.loadSession("sess-1", root, INSTRUCTIONS);
+    expect(await proc.newSession(root, INSTRUCTIONS)).toBe("sess-new");
     expect(logs.some((l) => /session loaded \d+ ms after call start/.test(l))).toBe(true);
     const chunks: string[] = [];
     const result = await proc.prompt({ sessionId: "sess-1", text: "hi", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
     expect(result.stopReason).toBe("end_turn");
-    expect(chunks).toEqual(["hello"]);
+    expect(chunks).toEqual([`[system: ${INSTRUCTIONS.length} chars in effect] hello`]);
   });
 
   it("refuses a second prompt while one runs", async () => {
@@ -606,5 +621,165 @@ describe("voice session host: turns and cancel", () => {
     const result = await host.acquire({ ...input(key()), command: path.join(root, "missing-hermes") });
     expect(result).toEqual({ kind: "cold", reason: "start_failed" });
     expect(host.size()).toBe(0);
+  });
+});
+
+describe("voice session host: credential file (PAR-15338)", () => {
+  it("writes one file per process, readable by the service user only, with the bridge and the ids only", async () => {
+    const host = newHost({ limits: { host: 3, company: 3, person: 3 } });
+    const a = await warm(host, key({ chatId: "chat-1" }));
+    const b = await warm(host, key({ chatId: "chat-2" }));
+    expect(a.credentialFile).not.toBe(b.credentialFile);
+    expect(credentialFiles()).toHaveLength(2);
+    a.bridge.bind({ runId: "run-77", runToken: "run-token-of-turn" });
+    const dir = path.join(root, "state");
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    const stat = fs.statSync(a.credentialFile);
+    expect(stat.mode & 0o777).toBe(0o600);
+    expect(stat.uid).toBe(process.getuid!());
+    const text = fs.readFileSync(a.credentialFile, "utf8");
+    const exported = Object.fromEntries([...text.matchAll(/^export (\w+)='([^']*)'$/gm)].map((m) => [m[1], m[2]]));
+    expect(exported).toEqual({
+      PAPERCLIP_API_URL: `${a.bridge.url}/api`,
+      PAPERCLIP_API_KEY: a.bridge.token,
+      PAPERCLIP_AGENT_ID: "a1",
+      PAPERCLIP_COMPANY_ID: "c1",
+      PAPERCLIP_TASK_ID: "chat-1",
+    });
+    // None of: a run token, the identity key, a secret env value, a per-run scratch path.
+    for (const value of ["run-token-of-turn", "run-77", "run-token-secret", "identity-key", "ghp_secret", "/scratch/", b.bridge.token]) {
+      expect(text).not.toContain(value);
+    }
+    const line = voiceCredentialPromptLine(a.credentialFile);
+    expect(line).toContain(`. '${a.credentialFile}' &&`);
+    expect(line).not.toContain(a.bridge.token);
+  });
+
+  it("sourcing the file sets the bridge credentials and unsets the identity key and stale scratch keys", async () => {
+    const host = newHost();
+    const proc = await warm(host, key());
+    const out = execFileSync("/bin/sh", ["-c", `. '${proc.credentialFile}' && env`], {
+      env: { ...RUN_ENV, PAPERCLIP_TASK_SCRATCH_DIR: "/scratch/run-0" },
+      encoding: "utf8",
+    });
+    const env = Object.fromEntries(out.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+    expect(env.PAPERCLIP_API_URL).toBe(`${proc.bridge.url}/api`);
+    expect(env.PAPERCLIP_API_KEY).toBe(proc.bridge.token);
+    for (const name of ["PAPERCLIP_AGENT_PRIVATE_KEY", "PAPERCLIP_AGENT_KEY_ID", "PAPERCLIP_RUN_SCRATCH_DIR", "PAPERCLIP_TASK_SCRATCH_DIR", "PAPERCLIP_TMPDIR", "TMPDIR", "PAPERCLIP_RUN_ID"]) {
+      expect(env[name]).toBeUndefined();
+    }
+  });
+
+  it("the file is deleted when the process stops: stop, idle stop, killed process", async () => {
+    const host = newHost({ idleMs: 300, limits: { host: 3, company: 3, person: 3 } });
+    const stopped = await warm(host, key({ chatId: "x" }));
+    await stopped.stop("switched_off");
+    expect(fs.existsSync(stopped.credentialFile)).toBe(false);
+    const idle = await warm(host, key({ chatId: "y" }));
+    await until(() => !fs.existsSync(idle.credentialFile));
+    const killed = await warm(host, key({ chatId: "z" }));
+    process.kill(killed.pid!, "SIGKILL");
+    await until(() => !fs.existsSync(killed.credentialFile));
+    await until(() => credentialFiles().length === 0 && records().length === 0);
+  });
+
+  it("a stop during the credential write leaves no credential file and no record", async () => {
+    const host = newHost();
+    const write = fsp.writeFile.bind(fsp);
+    let stopping: Promise<number> | null = null;
+    vi.spyOn(fsp, "writeFile").mockImplementation((async (file: string, data: string, options: unknown) => {
+      if (String(file).includes("cred-") && !stopping) {
+        stopping = host.stopWhere({ companyId: "c1" }, "switched_off");
+        await stopping;
+      }
+      return write(file, data, options as Parameters<typeof write>[2]);
+    }) as typeof fsp.writeFile);
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "start_failed" });
+    expect(stopping).not.toBeNull();
+    await until(() => credentialFiles().length === 0 && records().length === 0);
+  });
+
+  it("the startup sweep deletes the files of an earlier server and orphans, and keeps live ones", async () => {
+    const stateDir = path.join(root, "state");
+    const crashed = newHost({ limits: { host: 3, company: 3, person: 3 } });
+    const left = await warm(crashed, key({ chatId: "left" }));
+    const live = await warm(crashed, key({ chatId: "live" }));
+    const dead = await deadProcess();
+    const leftRecord = `proc-${path.basename(left.credentialFile).slice("cred-".length, -".env".length)}.json`;
+    setOwner(path.join(stateDir, leftRecord), dead);
+    fs.writeFileSync(path.join(stateDir, "cred-orphan.env"), "export PAPERCLIP_API_KEY='x'\n", { mode: 0o600 });
+    expect(await sweepLeftovers(stateDir)).toEqual({ killed: 1, removed: 2 });
+    expect(fs.existsSync(left.credentialFile)).toBe(false);
+    expect(fs.existsSync(path.join(stateDir, "cred-orphan.env"))).toBe(false);
+    expect(fs.existsSync(live.credentialFile)).toBe(true);
+    expect(credentialFiles()).toEqual([path.basename(live.credentialFile)]);
+  });
+});
+
+describe("voice session host: instructions through the patched Hermes (PAR-15338, D6)", () => {
+  it("sends the instructions on session/new and session/load; in effect on a warm turn, absent from the saved history", async () => {
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    const proc = result.process;
+    const created = await proc.newSession(root, INSTRUCTIONS);
+    await proc.loadSession("sess-old", root, INSTRUCTIONS);
+    expect(reports("meta-session-new").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS }]);
+    expect(reports("meta-session-load").map((r) => r.data)).toEqual([{ prompt: INSTRUCTIONS }]);
+    for (const sessionId of [created, "sess-old"]) {
+      const chunks: string[] = [];
+      await proc.prompt({ sessionId, text: "what do you do?", onUpdate: (u) => chunks.push(String(u.update?.content?.text)) });
+      expect(chunks.join("")).toContain(`[system: ${INSTRUCTIONS.length} chars in effect]`);
+      const history = fs.readFileSync(path.join(home, `history-${sessionId}.jsonl`), "utf8");
+      expect(history).toContain("what do you do?");
+      expect(history).not.toContain("INSTRUCTION-MARKER-7731");
+      expect(history).not.toContain("You are Leo.");
+    }
+  });
+
+  it("a warm turn never runs without instructions: no prompt on a session opened without them", async () => {
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    const proc = result.process;
+    await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toBeInstanceOf(VoiceInstructionsError);
+    await expect(proc.loadSession("s", root, "  ")).rejects.toMatchObject({ reason: "empty" });
+    await expect(proc.newSession(root, "x".repeat(1024 * 1024 + 1))).rejects.toMatchObject({ reason: "too_large" });
+    await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toBeInstanceOf(VoiceInstructionsError);
+    expect(reports("meta-session-load")).toHaveLength(0);
+    expect(fs.existsSync(path.join(home, "history-s.jsonl"))).toBe(false);
+  });
+
+  it("required (PiB condition 2): against a Hermes without the patch no warm process starts and the turn runs cold", async () => {
+    fake({ unpatched: true });
+    const host = newHost({ supportRecheckMs: 400 });
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
+    const [probe] = reports("env-acp");
+    await until(() => !alive(probe.pid) && !alive(childOf("acp", probe.pid)));
+    expect(host.size()).toBe(0);
+    await until(() => records().length === 0 && credentialFiles().length === 0);
+    // Later turns go cold at once, without starting another process, until the recheck time.
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
+    expect(reports("env-acp")).toHaveLength(1);
+    expect(reports("meta-session-load")).toHaveLength(0);
+    expect(logs.some((l) => l.includes("no per-session prompt support"))).toBe(true);
+    // Once the patch is back, the next check after the recheck time goes warm.
+    fake({});
+    await new Promise((r) => setTimeout(r, 450));
+    expect((await host.acquire(input(key()))).kind).toBe("warm");
+  });
+
+  it("a background service on pre-patch code fails closed: the process stops and later turns run cold", async () => {
+    fake({ prePatchService: true });
+    const host = newHost();
+    const result = await host.acquire(input(key()));
+    if (result.kind !== "warm") throw new Error(result.reason);
+    const proc = result.process;
+    await expect(proc.loadSession("s", root, INSTRUCTIONS)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(proc.stopped).toBe(true);
+    await until(() => !alive(proc.pid) && !fs.existsSync(proc.credentialFile));
+    await expect(proc.prompt({ sessionId: "s", text: "hi" })).rejects.toThrow();
+    expect(await host.acquire(input(key()))).toEqual({ kind: "cold", reason: "no_prompt_support" });
+    expect(reports("env-acp")).toHaveLength(1);
   });
 });

@@ -27,6 +27,16 @@
  *   through the same path as `cancel`, so a hung turn cannot hold a slot.
  * - Cancel: unbind the bridge, ACP `session/cancel`, and a kill after 2 s as a
  *   safety net only. The result names which of the two ended the prompt.
+ * - Credentials (PAR-15338): one file per process (`credential-file.ts`),
+ *   written with its process record and deleted with it; the sweep deletes
+ *   files whose record is gone. Every spawn env drops the identity key and the
+ *   per-run scratch keys.
+ * - Instructions (PAR-15338, decision D6): only a Hermes whose `initialize`
+ *   advertises the per-session prompt becomes a warm process; otherwise the
+ *   process is stopped at once and the caller gets the cold path. Each
+ *   `session/new` / `session/load` carries the instructions, and `prompt`
+ *   refuses a session this process did not open with them, so a warm turn
+ *   never runs without instructions.
  *
  * Whether the warm path may be used at all (instance flag, company setting at
  * "profile and warm") is decided by the caller before `acquire`.
@@ -38,6 +48,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { AcpClient, type AcpSessionUpdate } from "./acp-client.js";
+import { CREDENTIAL_PREFIX, CREDENTIAL_SUFFIX, credentialFileName, withoutVoiceStrippedKeys, writeVoiceCredentialFile } from "./credential-file.js";
+import {
+  isPromptUnavailableError,
+  perSessionPromptMeta,
+  supportsPerSessionPrompt,
+  VoiceInstructionsError,
+} from "./session-instructions.js";
 import { startVoiceTurnBridge, type VoiceTurnBridge } from "./turn-bridge.js";
 
 /** Every field is read from server records by the caller, never from a request body. */
@@ -59,8 +76,17 @@ const START_TIMEOUT_MS = 60_000;
 const LOAD_TIMEOUT_MS = 120_000;
 const KILL_CONFIRM_MS = 5_000;
 const RECORD_PREFIX = "proc-";
+/** How long a Hermes found without the patch is not probed again (per home and command). */
+export const VOICE_HOST_SUPPORT_RECHECK_MS = 300_000;
 
-export type VoiceHostColdReason = "limit_host" | "limit_company" | "limit_person" | "start_failed" | "host_closed";
+export type VoiceHostColdReason =
+  | "limit_host"
+  | "limit_company"
+  | "limit_person"
+  | "start_failed"
+  | "host_closed"
+  /** Hermes without the per-session prompt patch (or a service on pre-patch code): voice runs cold. */
+  | "no_prompt_support";
 export type VoiceHostStopReason =
   | "idle"
   | "switched_off"
@@ -71,7 +97,9 @@ export type VoiceHostStopReason =
   | "cancel_grace_expired"
   | "prompt_timeout"
   | "start_failed"
-  | "host_closed";
+  | "host_closed"
+  | "no_prompt_support"
+  | "prompt_unavailable";
 /** What ended a cancelled warm prompt (M4f turns the first two into proof for Stop). */
 export type VoiceCancelResult =
   | { outcome: "prompt_ended"; stopReason: string }
@@ -83,13 +111,22 @@ export interface VoiceWarmProcess {
   readonly key: VoiceHostKey;
   readonly pid: number | undefined;
   readonly bridge: VoiceTurnBridge;
-  /** `initialize` result; M4d reads the patch support from it. */
+  /** `initialize` result (it advertised the per-session prompt, or no warm process exists). */
   readonly initializeResult: unknown;
+  /** Absolute path of this process's credential file; `voiceCredentialPromptLine` names it in each turn. */
+  readonly credentialFile: string;
   readonly stopped: boolean;
-  newSession(cwd: string): Promise<string>;
+  /**
+   * Both carry the agent instructions as the session's system prompt (`_meta`).
+   * A service on pre-patch code stops the process and throws `VoiceInstructionsError("unavailable")`.
+   */
+  newSession(cwd: string, systemPrompt: string): Promise<string>;
   /** Logs the time from call start to the loaded session (gate G2 is measured from it). */
-  loadSession(sessionId: string, cwd: string): Promise<void>;
-  /** One prompt at a time; the idle timer is off while it runs. */
+  loadSession(sessionId: string, cwd: string, systemPrompt: string): Promise<void>;
+  /**
+   * One prompt at a time; the idle timer is off while it runs. Refused for a session
+   * this process did not open with instructions.
+   */
   prompt(input: { sessionId: string; text: string; onUpdate?: (update: AcpSessionUpdate) => void }): Promise<{ stopReason: string }>;
   cancel(): Promise<VoiceCancelResult>;
   stop(reason: VoiceHostStopReason): Promise<void>;
@@ -124,6 +161,8 @@ export interface VoiceSessionHostOptions {
   cancelGraceMs?: number;
   /** Longest a prompt may run before the host cancels it. Default `VOICE_HOST_MAX_PROMPT_MS`. */
   maxPromptMs?: number;
+  /** How long a Hermes without the patch is not probed again. Default `VOICE_HOST_SUPPORT_RECHECK_MS`. */
+  supportRecheckMs?: number;
   log?: (line: string) => void;
   /** Base env for the fixed service env (PATH and HOME only are read). Tests inject it. */
   baseEnv?: NodeJS.ProcessEnv;
@@ -261,6 +300,7 @@ export async function sweepLeftovers(stateDir: string, log: (line: string) => vo
   for (const name of names) {
     if (!name.startsWith(RECORD_PREFIX) || !name.endsWith(".json")) continue;
     const file = path.join(stateDir, name);
+    const credential = path.join(stateDir, credentialFileName(name.slice(RECORD_PREFIX.length, -".json".length)));
     try {
       const record = JSON.parse(await fs.readFile(file, "utf8")) as ProcessRecord;
       if (ownerMayLive(record.owner)) continue;
@@ -273,7 +313,19 @@ export async function sweepLeftovers(stateDir: string, log: (line: string) => vo
     } catch {
       // Unreadable record: delete it.
     }
+    // The credential file first: it never outlives its record.
+    await fs.rm(credential, { force: true });
     await fs.rm(file, { force: true });
+    removed += 1;
+  }
+  // A credential file with no record (a crash between the two deletes). The record is
+  // written before its file, so a file listed here after the record loop has its record.
+  for (const name of await fs.readdir(stateDir).catch(() => [] as string[])) {
+    if (!name.startsWith(CREDENTIAL_PREFIX) || !name.endsWith(CREDENTIAL_SUFFIX)) continue;
+    const id = name.slice(CREDENTIAL_PREFIX.length, -CREDENTIAL_SUFFIX.length);
+    const record = path.join(stateDir, `${RECORD_PREFIX}${id}.json`);
+    if (await fs.stat(record).then(() => true, () => false)) continue;
+    await fs.rm(path.join(stateDir, name), { force: true });
     removed += 1;
   }
   return { killed, removed };
@@ -293,6 +345,11 @@ interface Entry {
   client: AcpClient | null;
   bridge: VoiceTurnBridge | null;
   record: string | null;
+  credentialFile: string | null;
+  /** Sessions this process opened with instructions; `prompt` refuses any other. */
+  instructed: Set<string>;
+  /** Why the start failed, when it maps to a cold reason other than `start_failed`. */
+  coldReason: VoiceHostColdReason | null;
   initializeResult: unknown;
   idleTimer: ReturnType<typeof setTimeout> | null;
   activePrompt: { sessionId: string; done: Promise<{ stopReason?: string }> } | null;
@@ -318,6 +375,7 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   const idleMs = options.idleMs ?? VOICE_HOST_IDLE_MS;
   const cancelGraceMs = options.cancelGraceMs ?? VOICE_HOST_CANCEL_GRACE_MS;
   const maxPromptMs = options.maxPromptMs ?? VOICE_HOST_MAX_PROMPT_MS;
+  const supportRecheckMs = options.supportRecheckMs ?? VOICE_HOST_SUPPORT_RECHECK_MS;
   const baseEnv = options.baseEnv ?? process.env;
   const log = (line: string) => {
     try {
@@ -332,19 +390,55 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
   const services = new Map<string, ChildProcess>();
   /** Entries whose stop has begun but whose process may still run; they still count against the limits. */
   const dying = new Set<Entry>();
+  /** Hermes home + command found without the patch, until when: acquire goes cold without a start. */
+  const unsupported = new Map<string, number>();
+  const supportKey = (hermesHome: string, command: string) => JSON.stringify([hermesHome, command]);
   let closed = false;
 
-  async function writeRecord(kind: ProcessRecord["kind"], pid: number | undefined): Promise<string | null> {
-    if (!pid) return null;
+  function markUnsupported(entry: Entry, why: string): void {
+    unsupported.set(supportKey(entry.hermesHome, entry.command), Date.now() + supportRecheckMs);
+    log(`[voice-host] no per-session prompt support (${why}): voice runs cold; next check in ${supportRecheckMs} ms`);
+  }
+
+  function knownUnsupported(hermesHome: string, command: string): boolean {
+    const until = unsupported.get(supportKey(hermesHome, command));
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    unsupported.delete(supportKey(hermesHome, command));
+    return false;
+  }
+
+  /** The process record, then its credential file (the sweep relies on that order). */
+  async function writeProcessFiles(entry: Entry, pid: number | undefined, bridge: VoiceTurnBridge): Promise<void> {
+    if (!pid) throw new Error("hermes acp has no pid");
     await fs.mkdir(options.stateDir, { recursive: true, mode: 0o700 });
-    const file = path.join(options.stateDir, `${RECORD_PREFIX}${randomUUID()}.json`);
-    const record: ProcessRecord = { kind, pid, startTicks: processStartTicks(pid), owner };
+    await fs.chmod(options.stateDir, 0o700);
+    const id = randomUUID();
+    const file = path.join(options.stateDir, `${RECORD_PREFIX}${id}.json`);
+    const record: ProcessRecord = { kind: "acp", pid, startTicks: processStartTicks(pid), owner };
     await fs.writeFile(file, JSON.stringify(record), { mode: 0o600 });
-    return file;
+    entry.record = file;
+    entry.credentialFile = await writeVoiceCredentialFile(options.stateDir, id, {
+      bridgeUrl: bridge.url,
+      bridgeToken: bridge.token,
+      agentId: entry.key.agentId,
+      companyId: entry.key.companyId,
+      chatId: entry.key.chatId,
+    });
+  }
+
+  async function removeProcessFiles(entry: Entry): Promise<void> {
+    if (entry.credentialFile) await fs.rm(entry.credentialFile, { force: true }).catch(() => {});
+    if (entry.record) await fs.rm(entry.record, { force: true }).catch(() => {});
   }
 
   function spawnDetached(command: string, args: string[], env: Record<string, string>, cwd: string, piped: boolean): ChildProcess {
-    const child = nodeSpawn(command, args, { cwd, env, detached: true, stdio: piped ? ["pipe", "pipe", "ignore"] : "ignore" });
+    const child = nodeSpawn(command, args, {
+      cwd,
+      env: withoutVoiceStrippedKeys(env),
+      detached: true,
+      stdio: piped ? ["pipe", "pipe", "ignore"] : "ignore",
+    });
     child.on("error", (error) => log(`[voice-host] spawn ${args[0]} failed: ${error.message}`));
     return child;
   }
@@ -399,7 +493,8 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         gone = (await within(exitOf(entry.child), KILL_CONFIRM_MS)) !== TIMEOUT;
       }
       await entry.bridge?.close().catch(() => {});
-      if (entry.record) await fs.rm(entry.record, { force: true }).catch(() => {});
+      await removeProcessFiles(entry);
+      entry.instructed.clear();
       dying.delete(entry);
       log(`[voice-host] stopped pid=${entry.child?.pid ?? "-"} reason=${reason}`);
       return gone;
@@ -437,18 +532,25 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       void stopEntry(entry, "process_exited");
     });
     child.once("error", () => entry.client?.close("hermes acp could not start"));
-    const record = await writeRecord("acp", child.pid);
-    if (stopRequested(entry)) {
-      if (record) await fs.rm(record, { force: true });
-      throw new Error("stopped during start");
+    try {
+      await writeProcessFiles(entry, child.pid, bridge);
+    } finally {
+      // `stopEntry` may have run while the files were written: delete what it could not see.
+      if (stopRequested(entry)) await removeProcessFiles(entry);
     }
-    entry.record = record;
+    if (stopRequested(entry)) throw new Error("stopped during start");
     entry.initializeResult = await entry.client.request(
       "initialize",
       { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
       { timeoutMs: START_TIMEOUT_MS },
     );
     if (stopRequested(entry)) throw new Error("stopped during start");
+    // Decision D6: without the patch a warm turn would run without instructions. Never warm.
+    if (!supportsPerSessionPrompt(entry.initializeResult)) {
+      markUnsupported(entry, "initialize does not advertise it");
+      entry.coldReason = "no_prompt_support";
+      throw new Error("hermes acp has no per-session prompt support");
+    }
     entry.state = "ready";
     armIdle(entry);
     log(`[voice-host] started pid=${child.pid} initialized ${Date.now() - entry.callStartedAt} ms after call start`);
@@ -499,6 +601,17 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       if (entry.state !== "ready" || !entry.client) throw new Error("voice host process is not running");
       return entry.client;
     };
+    /** A service on pre-patch code refuses the prompt: the process is useless for voice, stop it. */
+    const withInstructions = async <T>(work: () => Promise<T>): Promise<T> => {
+      try {
+        return await work();
+      } catch (error) {
+        if (!isPromptUnavailableError(error)) throw error;
+        markUnsupported(entry, "the background service predates the patch");
+        await stopEntry(entry, "prompt_unavailable");
+        throw new VoiceInstructionsError("unavailable", "voice host: the Hermes background service cannot hold the agent instructions");
+      }
+    };
     const busy = async <T>(work: () => Promise<T>): Promise<T> => {
       clearIdle(entry);
       try {
@@ -514,22 +627,32 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
       },
       bridge: entry.bridge!,
       initializeResult: entry.initializeResult,
+      credentialFile: entry.credentialFile!,
       get stopped() {
         return entry.state === "stopping";
       },
-      newSession: (cwd) =>
+      newSession: (cwd, systemPrompt) =>
         busy(async () => {
-          const result = await client().request<{ sessionId?: unknown }>("session/new", { cwd, mcpServers: [] }, { timeoutMs: LOAD_TIMEOUT_MS });
+          const _meta = perSessionPromptMeta(systemPrompt);
+          const result = await withInstructions(() =>
+            client().request<{ sessionId?: unknown }>("session/new", { cwd, mcpServers: [], _meta }, { timeoutMs: LOAD_TIMEOUT_MS }),
+          );
           if (typeof result?.sessionId !== "string" || !result.sessionId) throw new Error("ACP session/new returned no session id");
+          entry.instructed.add(result.sessionId);
           return result.sessionId;
         }),
-      loadSession: (sessionId, cwd) =>
+      loadSession: (sessionId, cwd, systemPrompt) =>
         busy(async () => {
-          await client().request("session/load", { sessionId, cwd, mcpServers: [] }, { timeoutMs: LOAD_TIMEOUT_MS });
+          const _meta = perSessionPromptMeta(systemPrompt);
+          await withInstructions(() => client().request("session/load", { sessionId, cwd, mcpServers: [], _meta }, { timeoutMs: LOAD_TIMEOUT_MS }));
+          entry.instructed.add(sessionId);
           log(`[voice-host] session loaded ${Date.now() - entry.callStartedAt} ms after call start`);
         }),
       prompt: ({ sessionId, text, onUpdate }) => {
         if (entry.activePrompt) return Promise.reject(new Error("voice host process already runs a prompt"));
+        if (!entry.instructed.has(sessionId)) {
+          return Promise.reject(new VoiceInstructionsError("empty", "voice host: this session was not opened with the agent instructions"));
+        }
         let c: AcpClient;
         try {
           c = client();
@@ -579,10 +702,13 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         // The home and the command are compared here too, not left to the caller's fingerprint.
         if (existing.fingerprint === input.fingerprint && existing.hermesHome === input.hermesHome && existing.command === input.command) {
           const ready = await existing.ready;
-          return ready && ready.state === "ready" ? { kind: "warm", process: handle(ready) } : { kind: "cold", reason: "start_failed" };
+          return ready && ready.state === "ready"
+            ? { kind: "warm", process: handle(ready) }
+            : { kind: "cold", reason: existing.coldReason ?? "start_failed" };
         }
         await stopEntry(existing, "config_changed");
       }
+      if (knownUnsupported(input.hermesHome, input.command)) return { kind: "cold", reason: "no_prompt_support" };
       const refusal = limitRefusal(input.key);
       if (refusal) {
         log(`[voice-host] no warm process: ${refusal}`);
@@ -602,6 +728,9 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         client: null,
         bridge: null,
         record: null,
+        credentialFile: null,
+        instructed: new Set(),
+        coldReason: null,
         initializeResult: null,
         idleTimer: null,
         activePrompt: null,
@@ -613,12 +742,14 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
         () => entry,
         async (error: unknown) => {
           log(`[voice-host] start failed: ${error instanceof Error ? error.message : String(error)}`);
-          await stopEntry(entry, "start_failed");
+          await stopEntry(entry, entry.coldReason === "no_prompt_support" ? "no_prompt_support" : "start_failed");
           return null;
         },
       );
       const ready = await entry.ready;
-      return ready && ready.state === "ready" ? { kind: "warm", process: handle(ready) } : { kind: "cold", reason: "start_failed" };
+      return ready && ready.state === "ready"
+        ? { kind: "warm", process: handle(ready) }
+        : { kind: "cold", reason: entry.coldReason ?? "start_failed" };
     },
     stopWhere: (scope, reason) =>
       stopMatching(
