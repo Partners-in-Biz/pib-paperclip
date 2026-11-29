@@ -57,6 +57,7 @@ export const paperclipApi: ReportApi = {
       const detail = await res.json().catch(() => null) as { error?: unknown } | null;
       throw Object.assign(new Error(typeof detail?.error === "string" ? detail.error : `Paperclip answered ${res.status}`), { status: res.status });
     }
+    if (res.status === 204) return null as T;
     return (await res.json()) as T;
   },
   async put<T>(path: string, body: unknown): Promise<T> {

@@ -1,15 +1,16 @@
 import { and, eq, isNull, notInArray } from "drizzle-orm";
 import { agents, issues, planningCanvasAgentGrants, planningCanvases, type Db } from "@paperclipai/db";
-import type {
-  ActorCompanyMembership,
-  PlanningCanvasAccessLevel,
-  PlanningCanvasAgentGrant,
-  PlanningCanvasAgentGrantSource,
-  PlanningCanvasMemberAccess,
+import {
+  normalizeAgentApiKeyScope,
+  type ActorCompanyMembership,
+  type PlanningCanvasAccessLevel,
+  type PlanningCanvasAgentGrant,
+  type PlanningCanvasAgentGrantSource,
+  type PlanningCanvasMemberAccess,
 } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 import { authorizationService, type AuthorizationActor } from "./authorization.js";
-import { memberRestrictionForMembership } from "./member-restriction/actor-memberships.js";
+import { loadRunPersonMemberships, memberRestrictionForMembership } from "./member-restriction/actor-memberships.js";
 import { memberRestrictionResolver } from "./member-restriction/resolver.js";
 
 /**
@@ -19,7 +20,9 @@ import { memberRestrictionResolver } from "./member-restriction/resolver.js";
  * edit | admin`; the routes turn `none` into exactly the unknown-id answer.
  *
  * Agents open a personal board only through a live row of
- * `planning_canvas_agent_grants` (Q6), and only while the kill switch
+ * `planning_canvas_agent_grants` (Q6), only in a run for the board owner
+ * (A2, PAR-15440; `agentRunCanvasLevel` asks the same question for a run that
+ * does not exist yet), and only while the kill switch
  * `PLANNING_CANVAS_AGENT_GRANTS` is on (Q14, default off). The switch is read
  * through `planningCanvasAgentGrantsOn` only; the grant writers of C6 and C8
  * use the same helper. A failed restriction read throws 503 (fails closed).
@@ -176,11 +179,14 @@ export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) 
     if (actor.keyScope && actor.keyScope.kind !== "standard") return "none";
 
     const personId = actor.onBehalfOfUserId?.trim() || null;
+    // A2 (PAR-15440): on a personal board only a run for the owner can get a
+    // level. A run for anyone else, or with no person, gets nothing, grant or not.
+    if (board.scope === "personal" && (!personId || !board.userId || personId !== board.userId)) return "none";
     const own = await agentCell(actor.agentId, board);
     if (!personId) return own;
     const membership = actor.onBehalfOfMemberships?.find((m) => m.companyId === board.companyId) ?? null;
     if (board.scope === "personal") {
-      // Grant row only, never the owner's access; a run for a restricted person gets nothing.
+      // Grant row only, never the owner's access; a run for a restricted owner gets nothing.
       if (own === "none" || !membership || membership.status !== "active") return "none";
       return (await restricted(personId, board.companyId, membership)) ? "none" : own;
     }
@@ -204,6 +210,52 @@ export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) 
 /** One board, one actor. */
 export function planningCanvasAccess(db: Db, actor: AuthorizationActor, board: PlanningCanvasAccessBoard) {
   return planningCanvasAccessResolver(db, actor)(board);
+}
+
+export interface AgentRunCanvasLevelInput {
+  agentId: string;
+  /** The person the run would work for (`onBehalfOfUserId`); null for a run with no person. */
+  personId: string | null;
+  board: PlanningCanvasAccessBoard;
+}
+
+/**
+ * The actor the auth middleware builds for a run of `agentId` that works for
+ * `personId` (`agent_jwt`, standard key scope, `onBehalfOfMemberships` read
+ * from the database by the same loader). Null when the middleware would refuse
+ * the agent: missing, of another company, in setup, terminated or pending
+ * approval.
+ */
+export async function agentRunActor(
+  db: Db | Tx,
+  input: { agentId: string; companyId: string; personId: string | null },
+): Promise<AuthorizationActor | null> {
+  const [agent] = await db
+    .select({ id: agents.id, companyId: agents.companyId, status: agents.status, lifecycleHolds: agents.lifecycleHolds })
+    .from(agents)
+    .where(eq(agents.id, input.agentId));
+  if (!agent || agent.companyId !== input.companyId) return null;
+  if (agent.lifecycleHolds?.includes("setup") || agent.status === "terminated" || agent.status === "pending_approval") return null;
+  const personId = input.personId?.trim() || null;
+  return {
+    type: "agent",
+    agentId: agent.id,
+    companyId: agent.companyId,
+    keyScope: normalizeAgentApiKeyScope(undefined),
+    onBehalfOfUserId: personId,
+    onBehalfOfMemberships: await loadRunPersonMemberships(db, { companyId: agent.companyId, userId: personId }),
+    source: "agent_jwt",
+  };
+}
+
+/**
+ * A2 (PAR-15440): the level a run of `agentId` for `personId` would get on
+ * `board`, through the one resolver. A3's chat precheck uses it, so the
+ * precheck and the run cannot disagree. A failed restriction read throws 503.
+ */
+export async function agentRunCanvasLevel(db: Db, input: AgentRunCanvasLevelInput): Promise<PlanningCanvasAccessLevel> {
+  const actor = await agentRunActor(db, { agentId: input.agentId, companyId: input.board.companyId, personId: input.personId });
+  return actor ? planningCanvasAccess(db, actor, input.board) : "none";
 }
 
 // ---------------------------------------------------------------------------

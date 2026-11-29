@@ -6,6 +6,10 @@ import { MAX_BATCH } from "./generation.js";
 import { MAX_ANALYSE_SEC } from "./video-edit/beats.js";
 import { EVERY } from "./video-edit/cut-to-beat.js";
 import { SILENCE_PARAMS } from "./video-edit/silence.js";
+import { LOGO_CORNERS, MAX_KIT_BYTES } from "./video-edit/brand-kits.js";
+import { BRAND_PARTS } from "./video-edit/apply-brand-kit.js";
+import { MAX_ACTIVE_TEMPLATES, MAX_TEMPLATE_NAME } from "./video-edit/edit-templates.js";
+import { FONT_IDS } from "./video-edit/fonts.js";
 import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
 import { LIPSYNC } from "./providers/registry.js";
@@ -21,6 +25,7 @@ import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const CLIENT = text('"company:<id>" or "contact:<id>". Omit it to use the client of the issue\'s project, or own work if it has none.');
 const ISSUE = text("The issue this is for. Defaults to the issue of your current run.");
+const MEDIA = { type: "object", additionalProperties: false, required: ["assetId"], properties: { assetId: text("A Studio asset id of this client's library"), version: { type: "integer", minimum: 1, description: "Omit for the current version" } as JsonSchema } } as JsonSchema;
 
 function schema(required: string[], properties: Record<string, JsonSchema>): JsonSchema {
   return { type: "object", additionalProperties: false, required, properties };
@@ -177,6 +182,59 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       minSilence: { type: "number", minimum: SILENCE_PARAMS.minSilence.range[0], maximum: SILENCE_PARAMS.minSilence.range[1], description: `Shortest silence to cut, in seconds; default ${SILENCE_PARAMS.minSilence.default}` } as JsonSchema,
       padding: { type: "number", minimum: SILENCE_PARAMS.padding.range[0], maximum: SILENCE_PARAMS.padding.range[1], description: `Seconds of silence kept next to the sound; default ${SILENCE_PARAMS.padding.default}` } as JsonSchema,
       dryRun: { type: "boolean", description: "Return the ops, cuts and seconds saved without saving; default false" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-brand-kit",
+    displayName: "Read or save a video brand kit",
+    description:
+      `The video brand kit of one scope (own work or one client): name, logo (an image), intro and outro (videos), font (one of ${FONT_IDS.join(", ")}), colours, handle, CTA text, caption style, default look and logo corner. action "get" (default) returns kit (empty fields filled from the CRM brand kit, listed in prefilled), stored (exactly what is saved) and crm (read, unavailable or none). action "save" with kit replaces the whole kit: fields you leave out are cleared, so get first and send it back changed. Assets must be in this client's library (own work: own assets) and of the right kind. At most ${MAX_KIT_BYTES / 1024} KB. Free.`,
+    parametersSchema: schema([], {
+      action: { type: "string", enum: ["get", "save"], description: "Default get" } as JsonSchema,
+      client: CLIENT,
+      issueId: ISSUE,
+      kit: {
+        type: "object",
+        additionalProperties: false,
+        description: "For save: the whole kit (a field left out is cleared)",
+        properties: {
+          name: text("Brand name"),
+          logo: MEDIA,
+          intro: MEDIA,
+          outro: MEDIA,
+          font: { type: "string", enum: [...FONT_IDS] } as JsonSchema,
+          colors: { type: "object", additionalProperties: false, properties: { primary: text("#rrggbb"), secondary: text("#rrggbb"), accent: text("#rrggbb") } } as JsonSchema,
+          handle: text("Social handle, such as @acme"),
+          cta: text("Call-to-action text"),
+          captionStyle: { type: "string", enum: [...CAPTION_STYLES] } as JsonSchema,
+          look: { type: "string", enum: [...PIB_BASIC_IDS] } as JsonSchema,
+          logoCorner: { type: "string", enum: [...LOGO_CORNERS] } as JsonSchema,
+        },
+      } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-apply-brand-kit",
+    displayName: "Apply the brand kit to a video edit",
+    description:
+      "Apply the video brand kit of the edit's own scope (own work, or the edit's client) at the revision you read: logo (an image at the kit's corner, over the content, on its own top overlay track), intro (a video at the start; everything moves later), outro (a video after the last main clip, cross-faded in), text (the kit's font and primary colour on every text clip), captions (the kit's caption style) and look (the kit's look on the main clips). Each part is applied when the kit has it, unless you set it to false; true for a part the kit lacks is refused. Applying the same kit again changes nothing. kitScope names the kit you expect; a kit of another client is refused. Saves through video-edit-apply-ops and returns the ops and undo (the ops that put the edit back: send them to video-edit-apply-ops at the new revision). dryRun: true returns both without saving. Free.",
+    parametersSchema: schema(["editId", "baseRevision"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      kitScope: text('The kit you mean: "own", "company:<id>" or "contact:<id>". Default the edit\'s own scope; any other is refused.'),
+      ...Object.fromEntries(BRAND_PARTS.map((p) => [p, { type: "boolean", description: `Apply the kit's ${p}; default: when the kit has one` } as JsonSchema])),
+      dryRun: { type: "boolean", description: "Return the ops and undo without saving; default false" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-template-save",
+    displayName: "Save a video edit as a template",
+    description:
+      `Save the shape of a video edit as a new reusable template, with all its content taken out: each library asset becomes a numbered slot (slots), each text clip's words a numbered placeholder (placeholders), and caption words are dropped (the caption keeps its timing and style). Timing, positions, keyframes, transitions, looks, effects, layers and stickers stay. scope files it under own work (any client's edit can use it) or the edit's own client; default the edit's scope, another client is refused. At most ${MAX_ACTIVE_TEMPLATES} templates per company. Free.`,
+    parametersSchema: schema(["editId", "name"], {
+      editId: EDIT_ID,
+      name: { type: "string", maxLength: MAX_TEMPLATE_NAME, description: "The template's name" } as JsonSchema,
+      scope: text('"own", or the edit\'s own client ("company:<id>" or "contact:<id>"). Default the edit\'s scope.'),
     }),
   },
   {

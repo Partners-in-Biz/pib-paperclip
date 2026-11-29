@@ -47,7 +47,7 @@ describe("AgentMail address checks", () => {
     mocks.listCredentials.mockClear();
     await request(app({ type: "agent", agentId: connectionId, companyId })).get(listPath).expect(403);
     await request(app({ type: "board", source: "session", userId: "member", companyIds: [] })).get(listPath).expect(404);
-    await request(app({ type: "board", source: "session", userId: "member", companyIds: [companyId] })).get(listPath).expect(403);
+    await request(app({ type: "board", source: "session", userId: "member", companyIds: [companyId], memberships: [{ companyId, membershipRole: "member", status: "active", restricted: false, restrictionMode: "off" }] })).get(listPath).expect(403);
     expect(mocks.listCredentials).not.toHaveBeenCalled();
   });
   it("uses the company-scoped saved credential and returns only address status", async () => {
@@ -74,7 +74,7 @@ describe("AgentMail address checks", () => {
   });
   it("requires company access and connection management permission", async () => {
     await request(app({ type: "board", source: "session", userId: "member", companyIds: [] })).post(path).send(input).expect(404);
-    await request(app({ type: "board", source: "session", userId: "member", companyIds: [companyId] })).post(path).send(input).expect(403);
+    await request(app({ type: "board", source: "session", userId: "member", companyIds: [companyId], memberships: [{ companyId, membershipRole: "member", status: "active", restricted: false, restrictionMode: "off" }] })).post(path).send(input).expect(403);
     expect(mocks.credential).not.toHaveBeenCalled();
   });
   it("preserves credential access checks", async () => {
