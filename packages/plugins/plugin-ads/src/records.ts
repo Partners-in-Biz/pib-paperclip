@@ -2,7 +2,7 @@
  * Reads for the agent tools and the page, and the settings a person (or, for the harmless ones, the agent) changes on a scope.
  * Money out is always minor units with its currency, plus a formatted text so an agent never has to do currency maths.
  */
-import { parseClientParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { monthlyFocusFields, parseClientParam, readMonthlyFocus, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import {
   audit,
   budgetOverrides,
@@ -130,12 +130,14 @@ export async function summaryRecord(rt: AdsRuntime, params: Record<string, unkno
   const platform = optionalChoice(params, "platform", ["meta", "google", "mock"] as const);
   const rows = await summaryRows(rt.ctx, rt.companyId, { since: period.since, until: period.until, groupBy, ...(scopeKey ? { scopeKey } : {}), ...(platform ? { platform } : {}) });
   const names = await clientNames(rt.ctx, rt.companyId);
+  const monthlyFocus = scopeKey ? await readMonthlyFocus(rt.ctx, rt.companyId, scopeKey) : null;
   const byCurrency = new Map<string, Totals>();
   for (const r of rows) byCurrency.set(r.currency, sumRows([byCurrency.get(r.currency) ?? emptyTotals(), totalsOf(r)]));
   return {
     period,
     groupBy,
     scope: scopeKey ?? "all scopes",
+    ...monthlyFocusFields(monthlyFocus),
     groups: rows.slice(0, 200).map((r) => ({
       key: r.key,
       label: groupBy === "scope" ? scopeLabelOf(r.key, names[r.key]) : r.label,

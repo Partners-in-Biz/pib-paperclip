@@ -160,6 +160,7 @@ import {
   isModuleEnabled,
   checkDoneOnUpdate,
   registerModuleWatch,
+  registerMonthlyFocusReplies,
   registerRoleWatch,
   rememberPluginUiBase,
   reopenApprovalForPerson,
@@ -367,6 +368,8 @@ const plugin = definePlugin({
       ...(skillSync ? { syncer: skillSync } : {}),
       ensureResources: (companyId) => ctx.projects.managed.reconcile(CAMPAIGNS_PROJECT_KEY, companyId),
     });
+    // Shared monthly focus replies from Social over the event bus (PAR-15466).
+    registerMonthlyFocusReplies(ctx);
     g.apiRoute(SETUP_STATUS_ROUTE.routeKey, async (input) => ({ status: 200, body: await setupStatus(ctx, input.companyId) }));
     g.apiRoute(COCKPIT_ROUTE.routeKey, async (input) => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) }));
     g.apiRoute("client-summary", async (input, check) => {

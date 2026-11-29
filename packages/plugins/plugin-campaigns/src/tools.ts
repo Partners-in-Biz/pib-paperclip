@@ -72,6 +72,7 @@ export const GROWTH_TOOL_OPTIONS: GrowthDeclarationOptions = {
   kinds: ["own", "client"],
   descriptions: {
     "performance-review": "Growth Lab review of one scope: running and proposed experiments, pending playbook changes and hypothesis types ranked by UCB. Omit scope for PiB's own work. Never mix scopes.",
+    "get-playbook": "The scope's playbook (markdown rules to follow when planning), its version, recent versions and pending changes. Created on first use. Omit scope for PiB's own work. Never mix scopes. Also returns the scope's shared `monthlyFocus` (and `monthlyFocusPrompt`) from Social: write campaigns around it; if its state is none or expired, ask the owner or flag it, do not invent a focus.",
     "list-experiments": "Growth Lab experiments of one scope with arms, verdicts and the scoreboard. Omit scope for PiB's own work. Never mix scopes.",
   },
 };
