@@ -11,6 +11,7 @@ import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction,
 import { applyBrandKitAction } from "./apply-brand-kit.js";
 import { brandKitAction } from "./brand-kits.js";
 import { saveEditTemplateAction } from "./edit-templates.js";
+import { createFromTemplateAction, listEditTemplatesAction } from "./from-template.js";
 import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
 import { cutToBeatAction } from "./cut-to-beat.js";
@@ -36,6 +37,8 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-brand-kit",
   "video-edit-apply-brand-kit",
   "video-edit-template-save",
+  "video-edit-template-list",
+  "video-edit-from-template",
 ] as const;
 
 export const isVideoEditTool = (name: string): boolean => (VIDEO_EDIT_TOOL_NAMES as readonly string[]).includes(name);
@@ -94,6 +97,15 @@ export async function runVideoEditTool(
     case "video-edit-template-save":
       // Filed under the edit's own scope or own work; the edit names the scope, not the run's project.
       return saveEditTemplateAction(ctx, companyId, params, actor);
+    case "video-edit-template-list": {
+      // The templates a new edit in this scope may use: the issue's project's client unless the call names one.
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return listEditTemplatesAction(ctx, companyId, where.scope);
+    }
+    case "video-edit-from-template": {
+      const projectId = (typeof params.projectId === "string" && params.projectId.trim()) || work.projectId;
+      return createFromTemplateAction(ctx, companyId, { ...params, projectId }, actor);
+    }
     default:
       throw new StudioError(`Unknown tool ${name}`);
   }

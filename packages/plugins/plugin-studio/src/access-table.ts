@@ -34,10 +34,11 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "board-client", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
     "prompt-templates", "canvas-templates", "canvas-text-drafts",
     "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats", "video-edit-brand-kit-get",
+    "video-edit-template-list",
   ]),
   ...rows(CREATE, [
     "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
-    "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save",
+    "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
   ]),
   ...rows(EDIT, [
     "review", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
@@ -55,10 +56,11 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset",
     "tool:studio-drive-transfer", "tool:studio-brand-kit",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
+    "tool:video-edit-template-list",
   ]),
   ...rows(CREATE, [
     "tool:studio-estimate", "tool:studio-generate", "tool:studio-lipsync", "tool:studio-import-from-attachment", "tool:canvas-create-from-brief",
-    "tool:video-edit-create", "tool:video-edit-render", "tool:video-edit-template-save",
+    "tool:video-edit-create", "tool:video-edit-render", "tool:video-edit-template-save", "tool:video-edit-from-template",
   ]),
   ...rows(EDIT, [
     "tool:studio-review-asset", "tool:studio-link-asset", "tool:canvas-write-text",
