@@ -458,3 +458,34 @@ describe("Hermes warm voice turn: the run's route on the warm session (PAR-15552
     expect(fake.ops()).toEqual([]);
   });
 });
+
+describe("Hermes warm voice turn: `hermes chat` flags `hermes acp` cannot take run cold (PAR-15612)", () => {
+  it.each([
+    { key: "toolsets", extra: { toolsets: "web,terminal" }, flag: "-t" },
+    { key: "enabledToolsets", extra: { enabledToolsets: ["web", "terminal"] }, flag: "-t" },
+    { key: "checkpoints", extra: { checkpoints: true }, flag: "--checkpoints" },
+    { key: "worktreeMode", extra: { worktreeMode: true }, flag: "-w" },
+    { key: "verbose", extra: { verbose: true }, flag: "-v" },
+    { key: "extraArgs --toolsets", extra: { extraArgs: ["--toolsets=web"] }, flag: "--toolsets=web" },
+  ])("$key: call start starts no process and the voice turn runs cold with $flag", async ({ extra, flag }) => {
+    const fake = install();
+    const cfg = { ...config(), ...extra };
+    expect(await prewarm(null, false, undefined, cfg)).toEqual({ kind: "cold", reason: "not_warm_eligible" });
+    expect(fake.acquires).toEqual([]);
+    const result = await execute(voiceContext({ config: cfg }));
+    expect(fake.acquires).toEqual([]);
+    expect(fake.ops()).toEqual([]);
+    expect(result.resultJson).not.toMatchObject({ voiceWarm: true });
+    const runs = await coldRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.args).toContain(flag);
+  });
+
+  it("toolsets that are all interactive add no -t, so the agent still runs warm", async () => {
+    install();
+    const cfg = { ...config(), toolsets: "clarify" };
+    expect(await prewarm(null, false, undefined, cfg)).toEqual({ kind: "loaded", sessionId: "sess-new" });
+    expect((await execute(voiceContext({ config: cfg }))).resultJson).toMatchObject({ voiceWarm: true });
+    expect(await coldRuns()).toEqual([]);
+  });
+});
