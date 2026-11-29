@@ -13,11 +13,38 @@ const POLL_MS = 4000;
 /** Keys only, never node text: the server checks them against the board. */
 export type ChatContext = { itemKeys: string[]; frameKey?: string };
 
-export type ChatNotice = { kind: "off" | "rate_limited" | "error"; message: string };
+export type ChatNotice = { kind: "off" | "rate_limited" | "no_access" | "read_only" | "revoked" | "error"; message: string };
+
+/**
+ * A3 (PAR-15441): why the agent cannot take the message, and the next step. Nothing was sent, so the draft stays.
+ * Exported for the panel test and the UI evidence harness.
+ */
+export const CHAT_AGENT_ACCESS_NOTICES = {
+  [PLANNING_CANVAS_CHAT_ERROR_CODES.agentNoAccess]: {
+    kind: "no_access",
+    message:
+      "This agent cannot open this board, so nothing was sent. On a personal board, agent access must be switched on " +
+      "for this workspace; or share the board under Share, or pick another agent.",
+  },
+  [PLANNING_CANVAS_CHAT_ERROR_CODES.agentReadOnly]: {
+    kind: "read_only",
+    message:
+      "This agent can only read this board, so it cannot put an answer on it. Nothing was sent. " +
+      "Give it edit access under Share, or pick another agent.",
+  },
+  [PLANNING_CANVAS_CHAT_ERROR_CODES.agentAccessRevoked]: {
+    kind: "revoked",
+    message:
+      "You removed this agent's access to the board, so nothing was sent. " +
+      "To chat again, open Share and choose Allow again next to the agent.",
+  },
+} as const satisfies Record<string, ChatNotice>;
 
 function noticeFor(err: unknown): ChatNotice {
   if (err instanceof ApiError) {
     if (err.code === PLANNING_CANVAS_CHAT_ERROR_CODES.disabled) return { kind: "off", message: "Board chat is switched off." };
+    const access = err.code ? (CHAT_AGENT_ACCESS_NOTICES as Record<string, ChatNotice>)[err.code] : undefined;
+    if (access) return access;
     if (err.code === PLANNING_CANVAS_CHAT_ERROR_CODES.rateLimited) {
       return { kind: "rate_limited", message: "You have sent a lot of messages. Wait a little, then send again." };
     }
