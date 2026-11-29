@@ -8,6 +8,7 @@ import { EVERY } from "./video-edit/cut-to-beat.js";
 import { SILENCE_PARAMS } from "./video-edit/silence.js";
 import { LOGO_CORNERS, MAX_KIT_BYTES } from "./video-edit/brand-kits.js";
 import { BRAND_PARTS } from "./video-edit/apply-brand-kit.js";
+import { MAX_ACTIVE_TEMPLATES, MAX_TEMPLATE_NAME } from "./video-edit/edit-templates.js";
 import { FONT_IDS } from "./video-edit/fonts.js";
 import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
@@ -223,6 +224,17 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       kitScope: text('The kit you mean: "own", "company:<id>" or "contact:<id>". Default the edit\'s own scope; any other is refused.'),
       ...Object.fromEntries(BRAND_PARTS.map((p) => [p, { type: "boolean", description: `Apply the kit's ${p}; default: when the kit has one` } as JsonSchema])),
       dryRun: { type: "boolean", description: "Return the ops and undo without saving; default false" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-template-save",
+    displayName: "Save a video edit as a template",
+    description:
+      `Save the shape of a video edit as a new reusable template, with all its content taken out: each library asset becomes a numbered slot (slots), each text clip's words a numbered placeholder (placeholders), and caption words are dropped (the caption keeps its timing and style). Timing, positions, keyframes, transitions, looks, effects, layers and stickers stay. scope files it under own work (any client's edit can use it) or the edit's own client; default the edit's scope, another client is refused. At most ${MAX_ACTIVE_TEMPLATES} templates per company. Free.`,
+    parametersSchema: schema(["editId", "name"], {
+      editId: EDIT_ID,
+      name: { type: "string", maxLength: MAX_TEMPLATE_NAME, description: "The template's name" } as JsonSchema,
+      scope: text('"own", or the edit\'s own client ("company:<id>" or "contact:<id>"). Default the edit\'s scope.'),
     }),
   },
   {

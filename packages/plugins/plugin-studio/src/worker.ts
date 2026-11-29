@@ -18,6 +18,7 @@ import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
 import { brandKitAction } from "./video-edit/brand-kits.js";
 import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
+import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -624,6 +625,11 @@ const plugin = definePlugin({
     action("video-edit-apply-brand-kit", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return applyBrandKitAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Save as template (PAR-10187): openEdit refuses a restricted member another client's edit.
+    action("video-edit-template-save", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return saveEditTemplateAction(ctx, me.companyId, p, { userId: me.userId });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
