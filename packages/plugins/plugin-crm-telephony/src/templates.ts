@@ -1,5 +1,6 @@
 import type { PluginDatabaseClient } from "@paperclipai/plugin-sdk";
 import type { TwilioClient } from "./twilio-client.js";
+import { textArrayParam } from "@partnersinbiz/pib-plugin-kit";
 import { writeAudit } from "./audit.js";
 
 export type { TwilioClient };
@@ -165,8 +166,8 @@ export async function syncTemplates(deps: {
     await db.execute(
       `UPDATE ${namespace}.tel_templates
        SET approved = false, updated_at = now()
-       WHERE company_id = $1 AND channel = 'whatsapp' AND approved = true AND twilio_content_sid = ANY($2::text[])`,
-      [companyId, vanishedSids],
+       WHERE company_id = $1 AND channel = 'whatsapp' AND approved = true AND twilio_content_sid = ANY(${textArrayParam(2)})`,
+      [companyId, JSON.stringify(vanishedSids)],
     );
     updated += vanishedSids.length;
   }
