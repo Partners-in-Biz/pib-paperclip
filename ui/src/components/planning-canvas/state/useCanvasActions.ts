@@ -5,7 +5,7 @@ import { personalNotesApi } from "@/api/personalNotes";
 import { clampZoom } from "@/components/planning-canvas/canvas-constants";
 import { newTable } from "@/components/planning-canvas/nodes/table-edit";
 import { boardProjectDefault, newKanban, newTimeline } from "@/components/planning-canvas/nodes/issue-board";
-import { type CanvasAlignMode, alignSelectedNodes, buildFrameAgentBrief, buildSelectionAgentBrief, createCanvasId, nodeBriefText, snapToGrid } from "@/lib/planning-canvas-helpers";
+import { type CanvasAlignMode, alignSelectedNodes, buildFrameAgentBrief, buildSelectionAgentBrief, buildSingleNodeAgentBrief, createCanvasId, snapToGrid } from "@/lib/planning-canvas-helpers";
 import { queryKeys } from "@/lib/queryKeys";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
 import type { CanvasState } from "@/components/planning-canvas/state/useCanvasState";
@@ -334,11 +334,7 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
     }
 
     const linkedNote = node.noteId ? notesById.get(node.noteId) : null;
-    const isWebLink = (node.kind as string) === "weblink";
-    const title = linkedNote?.title ?? (node.title.trim() || (isWebLink ? "Canvas web link" : "Canvas Idea"));
-    const description =
-      linkedNote?.body ??
-      (isWebLink ? nodeBriefText(node, { boardId: activeBoard?.id, boardTitle: activeBoard?.title }) : node.content);
+    const { title, description } = buildSingleNodeAgentBrief(node, linkedNote, { boardId: activeBoard?.id, boardTitle: activeBoard?.title });
 
     openNewIssue(
       {

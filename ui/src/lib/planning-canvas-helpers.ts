@@ -1,5 +1,6 @@
 import { webLinkExportLabel } from "@paperclipai/shared";
 import type {
+  PlanningCanvasNodeFields,
   CanvasConnector,
   CanvasNode,
   CanvasNodeColor,
@@ -306,13 +307,47 @@ export interface AgentBriefBoardContext {
  * only in `data.url` (title and content are empty), so it uses the shared export label, the same
  * URL-only text the board export gives an agent. The item key lets the agent read the node itself.
  */
+/** Title of a brief made from a web link card, which has no title of its own. */
+export const WEBLINK_BRIEF_TITLE = "Canvas web link";
+
+/**
+ * Wraps a value in an inline code span that the value cannot close: the fence is longer than any
+ * backtick run inside it. Newlines collapse to spaces. Used for node and board fields that any
+ * editor can write, so they read as data in the agent's brief and not as prose.
+ */
+export function inlineCode(value: string): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
 export function nodeBriefText(node: CanvasNode, board?: AgentBriefBoardContext): string {
   if ((node.kind as string) === "weblink") {
-    const parts = [`Web link: ${webLinkExportLabel(node as never)}`, `item ${node.id}`];
-    if (board?.boardId) parts.push(`board ${board.boardTitle ? `"${board.boardTitle}" ` : ""}${board.boardId}`);
+    const parts = [
+      `Web link: ${inlineCode(webLinkExportLabel(node as unknown as PlanningCanvasNodeFields))}`,
+      `item ${inlineCode(node.id)}`,
+    ];
+    if (board?.boardId) {
+      parts.push(`board ${board.boardTitle ? `${inlineCode(board.boardTitle)} ` : ""}${inlineCode(board.boardId)}`);
+    }
     return parts.join(" — ");
   }
   return [node.title, node.content].filter(Boolean).join(" — ").trim();
+}
+
+/** Title and description of the issue made when one non-frame card is given to an agent. */
+export function buildSingleNodeAgentBrief(
+  node: CanvasNode,
+  linkedNote: PersonalNote | null | undefined,
+  board?: AgentBriefBoardContext,
+): { title: string; description: string } {
+  const isWebLink = (node.kind as string) === "weblink";
+  return {
+    title: linkedNote?.title ?? (node.title.trim() || (isWebLink ? WEBLINK_BRIEF_TITLE : "Canvas Idea")),
+    description: linkedNote?.body ?? (isWebLink ? nodeBriefText(node, board) : node.content),
+  };
 }
 
 export function buildSelectionAgentBrief(
@@ -322,7 +357,7 @@ export function buildSelectionAgentBrief(
 ): { title: string; description: string } {
   const title =
     selectedNodes.length === 1
-      ? selectedNodes[0]!.title.trim() || ((selectedNodes[0]!.kind as string) === "weblink" ? "Canvas web link" : "Canvas Plan")
+      ? selectedNodes[0]!.title.trim() || ((selectedNodes[0]!.kind as string) === "weblink" ? WEBLINK_BRIEF_TITLE : "Canvas Plan")
       : `Canvas Plan (${selectedNodes.length} items)`;
 
   const lines: string[] = [
