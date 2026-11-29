@@ -17,6 +17,7 @@ import {
   invites,
   issues as issuesTable,
   pluginLogs,
+  plugins as pluginsTable,
   principalPermissionGrants,
   projects as projectsTable,
 } from "@paperclipai/db";
@@ -103,6 +104,8 @@ import {
 } from "./authorization.js";
 import { redactEventPayload, sanitizeRecord } from "../redaction.js";
 import type { WorkerHostCallContext } from "@paperclipai/plugin-sdk";
+import { agentRunActor } from "./planning-canvas-access.js";
+import { boundRunIssueId } from "./run-task-binding.js";
 import { WORKSPACE_OPERATION_FAILURE_REASONS } from "@paperclipai/plugin-sdk";
 import {
   normalizeProviderFamily,
@@ -363,6 +366,9 @@ const MAX_LOG_META_JSON_LENGTH = 50_000;
 
 /** Max length for a metric name. */
 const MAX_METRIC_NAME_LENGTH = 500;
+
+/** PAR-15533: the opt-in for `pluginReadsRunBoundPrivateIssue`. */
+const RUN_BOUND_PRIVATE_ISSUE_CAPABILITY = "issues.read.run-bound-private" as const;
 
 /** Pino reserved field names that plugins must not overwrite. */
 const PINO_RESERVED_KEYS = new Set([
@@ -857,6 +863,54 @@ export function buildHostServices(
     if (!(await canActorReadChat(db, pluginIssuePrivacyActor, issue))) return false;
     if (issuePrivacyMode() !== "enforce") return true;
     return canActorReadIssuePrivacy(db, pluginIssuePrivacyActor, toIssuePrivacyRow(issue));
+  };
+  // PAR-15533: the one private issue a plugin may read by id. All of these must
+  // hold, else the caller gets today's answer (`null`):
+  //   1. the plugin's approved install (status `ready`, stored manifest, and the
+  //      manifest this worker was started with) declares
+  //      `issues.read.run-bound-private`;
+  //   2. the host proved the call comes from the run (`invocationScope.toolRun`,
+  //      set only for `executeTool` called with a run JWT for that run) in the
+  //      issue's company;
+  //   3. that run is `running`, of the same company and agent;
+  //   4. the run is bound to exactly this issue (no parent, child or sibling);
+  //   5. the acting person is set and is the run's person;
+  //   6. the run's agent, working for that person, may read the issue (chat rule
+  //      and issue privacy), so the plugin sees no more than that agent would.
+  const pluginReadsRunBoundPrivateIssue = async (
+    issue: Parameters<typeof toIssuePrivacyRow>[0],
+    companyId: string,
+    context: WorkerHostCallContext | undefined,
+  ): Promise<boolean> => {
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.toolRun;
+    if (!scope || !toolRun?.runId || !toolRun.agentId) return false;
+    if (scope.companyId !== companyId || issue.companyId !== companyId) return false;
+    if (!options.manifest?.capabilities?.includes(RUN_BOUND_PRIVATE_ISSUE_CAPABILITY)) return false;
+    const [install] = await db.select({ status: pluginsTable.status, manifestJson: pluginsTable.manifestJson })
+      .from(pluginsTable).where(eq(pluginsTable.id, pluginId)).limit(1);
+    if (install?.status !== "ready" || !install.manifestJson?.capabilities?.includes(RUN_BOUND_PRIVATE_ISSUE_CAPABILITY)) {
+      return false;
+    }
+    const [run] = await db.select({
+      companyId: heartbeatRuns.companyId,
+      agentId: heartbeatRuns.agentId,
+      status: heartbeatRuns.status,
+      responsibleUserId: heartbeatRuns.responsibleUserId,
+      nativeIssueId: heartbeatRuns.nativeIssueId,
+      issueId: heartbeatRuns.issueId,
+      contextSnapshot: heartbeatRuns.contextSnapshot,
+    }).from(heartbeatRuns).where(eq(heartbeatRuns.id, toolRun.runId)).limit(1);
+    if (!run || run.companyId !== companyId || run.agentId !== toolRun.agentId || run.status !== "running") return false;
+    if (boundRunIssueId(run) !== issue.id) return false;
+    const personId = scope.actingPersonId ?? null;
+    if (!personId || personId !== run.responsibleUserId) return false;
+    const actor = await agentRunActor(db, { agentId: run.agentId, companyId, personId });
+    if (!actor) return false;
+    const runActor: AuthorizationActor = { ...actor, runId: toolRun.runId };
+    if (!(await canActorReadChat(db, runActor, issue))) return false;
+    if (issuePrivacyMode() !== "enforce") return true;
+    return canActorReadIssuePrivacy(db, runActor, toIssuePrivacyRow(issue));
   };
   const pluginReadableIssueIds = async (
     issueList: Array<Parameters<typeof toIssuePrivacyRow>[0]>,
@@ -2147,12 +2201,14 @@ export function buildHostServices(
           readCondition,
         })) as Issue[];
       },
-      async get(params) {
+      async get(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = await issues.getById(params.issueId);
         if (!inCompany(issue, companyId)) return null;
-        if (!(await pluginCanReadIssue(issue))) return null;
+        if (!(await pluginCanReadIssue(issue)) && !(await pluginReadsRunBoundPrivateIssue(issue, companyId, context))) {
+          return null;
+        }
         return issue as Issue;
       },
       async create(params, context) {

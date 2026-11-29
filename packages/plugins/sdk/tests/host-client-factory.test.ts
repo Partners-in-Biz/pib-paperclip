@@ -611,3 +611,35 @@ describe("project Git credentials", () => {
     expect(resolveGitCredential).toHaveBeenCalledWith(params, context);
   });
 });
+
+// PAR-15533: issues.get hands the host service the call context, so the host
+// can see a host-proven tool run. The gate stays `issues.read`.
+describe("createHostClientHandlers issues.get call context", () => {
+  it("passes the host-owned invocation scope, toolRun included, to the issues service", async () => {
+    const get = vi.fn(async () => ({ id: "issue-p" }));
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["issues.read", "issues.read.run-bound-private"],
+      services: { issues: { get } } as unknown as HostServices,
+    });
+    const context = {
+      invocationScope: { companyId: "company-a", actingPersonId: "person-o", toolRun: { agentId: "agent-a", runId: "run-a" } },
+    };
+    const params = { issueId: "issue-p", companyId: "company-a" };
+    await expect(handlers["issues.get"](params, context)).resolves.toEqual({ id: "issue-p" });
+    expect(get).toHaveBeenCalledWith(params, context);
+  });
+
+  it("still needs issues.read; the opt-in alone does not open issues.get", async () => {
+    const get = vi.fn(async () => ({ id: "issue-p" }));
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["issues.read.run-bound-private"],
+      services: { issues: { get } } as unknown as HostServices,
+    });
+    await expect(handlers["issues.get"]({ issueId: "issue-p", companyId: "company-a" }, {
+      invocationScope: { companyId: "company-a" },
+    })).rejects.toBeInstanceOf(CapabilityDeniedError);
+    expect(get).not.toHaveBeenCalled();
+  });
+});

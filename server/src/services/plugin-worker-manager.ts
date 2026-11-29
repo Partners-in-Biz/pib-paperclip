@@ -583,6 +583,16 @@ export type ExecuteLogSink = (
 ) => void | Promise<void>;
 
 /**
+ * Host-only facts about one host→worker call that the worker never sees
+ * (PAR-15533). `toolRun` is set only by a host caller that proved the caller is
+ * that agent run (a run JWT for it). It reaches the invocation scope only for
+ * `executeTool`, and only when it names the call's own run context.
+ */
+export interface PluginHostCallProof {
+  toolRun?: { agentId: string; runId: string } | null;
+}
+
+/**
  * The input the manager needs to open one live login pseudo-terminal route. The
  * manager mints the host route identifier; the caller supplies the sandbox scope,
  * the provider lease id, and the host-resolved launch descriptor. The launch
@@ -747,6 +757,7 @@ export interface PluginWorkerHandle {
     onWorkerSettled?: () => void,
     startupContextId?: string,
     observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+    hostProof?: PluginHostCallProof,
   ): Promise<HostToWorkerMethods[M][1]>;
 
   /**
@@ -897,6 +908,7 @@ export interface PluginWorkerManager {
     onWorkerSettled?: () => void,
     startupContextId?: string,
     observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+    hostProof?: PluginHostCallProof,
   ): Promise<HostToWorkerMethods[M][1]>;
 
   /**
@@ -1278,11 +1290,31 @@ export function createPluginWorkerHandle(
   function deriveInvocationScope(
     method: HostToWorkerMethodName | string,
     params: unknown,
+    hostProof?: PluginHostCallProof,
   ): PluginInvocationScope | null {
     if (!isRecord(params)) return null;
     const scope = deriveCompanyInvocationScope(method, params);
     const actingPersonId = scope ? deriveActingPersonId(method, params) : null;
-    return scope && actingPersonId ? { ...scope, actingPersonId } : scope;
+    const withPerson = scope && actingPersonId ? { ...scope, actingPersonId } : scope;
+    const toolRun = withPerson ? deriveProvenToolRun(method, params, hostProof) : null;
+    return withPerson && toolRun ? { ...withPerson, toolRun } : withPerson;
+  }
+
+  /**
+   * PAR-15533: the run a host caller proved, for that run's own tool call only.
+   * It comes from the host's proof and must name the call's run context; a
+   * `toolRun` anywhere in the params is never read. Every other method gets none.
+   */
+  function deriveProvenToolRun(
+    method: HostToWorkerMethodName | string,
+    params: Record<string, unknown>,
+    hostProof?: PluginHostCallProof,
+  ): { agentId: string; runId: string } | null {
+    if (method !== "executeTool" || !hostProof?.toolRun || !isRecord(params.runContext)) return null;
+    const agentId = readNonEmptyString(params.runContext.agentId);
+    const runId = readNonEmptyString(params.runContext.runId);
+    if (!agentId || !runId || agentId !== hostProof.toolRun.agentId || runId !== hostProof.toolRun.runId) return null;
+    return { agentId, runId };
   }
 
   function deriveCompanyInvocationScope(
@@ -3627,8 +3659,9 @@ export function createPluginWorkerHandle(
     onWorkerSettled?: () => void,
     startupContextId?: string,
     observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+    hostProof?: PluginHostCallProof,
   ): Promise<HostToWorkerMethods[M][1]> {
-    const dispatched = measureRunPhase("execution.plugin_dispatch", () => callInternalRaw(method, params, timeoutMs, executeLogSink, onWorkerSettled, startupContextId, observeResult));
+    const dispatched = measureRunPhase("execution.plugin_dispatch", () => callInternalRaw(method, params, timeoutMs, executeLogSink, onWorkerSettled, startupContextId, observeResult, hostProof));
     // Tracing wraps the RPC in a new promise. Guard the promise handed to the
     // caller as well, without swallowing its eventual rejection for that caller.
     void dispatched.catch(() => undefined);
@@ -3643,6 +3676,7 @@ export function createPluginWorkerHandle(
     onWorkerSettled?: () => void,
     startupContextId?: string,
     observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+    hostProof?: PluginHostCallProof,
   ): Promise<HostToWorkerMethods[M][1]> {
     const rpcPromise = new Promise<HostToWorkerMethods[M][1]>((resolve, reject) => {
       if (startupContextId && startupRetirements.has(startupContextId)) {
@@ -3712,7 +3746,7 @@ export function createPluginWorkerHandle(
           } });
       }
       const timeout = resolveRpcCallTimeoutMs(timeoutMs, rpcTimeoutMs);
-      const invocationScope = deriveInvocationScope(method, params);
+      const invocationScope = deriveInvocationScope(method, params, hostProof);
       const invocation = invocationScope ? registerInvocation(invocationScope) : null;
       if (invocation && startupContextId) activeInvocations.get(invocation.id)!.startupContextId = startupContextId;
       // Register the host-owned execute route only for an execute call that
@@ -3899,6 +3933,7 @@ export function createPluginWorkerHandle(
       onWorkerSettled?: () => void,
       startupContextId?: string,
       observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+      hostProof?: PluginHostCallProof,
     ): Promise<HostToWorkerMethods[M][1]> {
       if (status !== "running" && status !== "starting") {
         onWorkerSettled?.();
@@ -3907,7 +3942,7 @@ export function createPluginWorkerHandle(
             message: `Cannot call "${method}" — worker for "${pluginId}" is ${status}` }),
         );
       }
-      return callInternal(method, params, timeoutMs, executeLogSink, onWorkerSettled, startupContextId, observeResult);
+      return callInternal(method, params, timeoutMs, executeLogSink, onWorkerSettled, startupContextId, observeResult, hostProof);
     },
 
     openLoginPtySession(input: LoginPtyOpenInput) {
@@ -4297,6 +4332,7 @@ export function createPluginWorkerManager(
       onWorkerSettled?: () => void,
       startupContextId?: string,
       observeResult?: (result: HostToWorkerMethods[M][1]) => Promise<void>,
+      hostProof?: PluginHostCallProof,
     ): Promise<HostToWorkerMethods[M][1]> {
       const handle = workers.get(pluginId);
       if (!startupContextId && ["environmentReleaseLease", "environmentDestroyLease"].includes(method)) {
@@ -4323,7 +4359,7 @@ export function createPluginWorkerManager(
       // A caller timeout is not worker completion. Inspection capacity is
       // released only by its actual reply, send failure, or worker exit.
       const finish = onWorkerSettled ? () => { finishInspection?.(); onWorkerSettled(); } : finishInspection;
-      const result = handle.call(method, params, timeoutMs, executeLogSink, finish, startupContextId, observeResult);
+      const result = handle.call(method, params, timeoutMs, executeLogSink, finish, startupContextId, observeResult, hostProof);
       if (method === "configChanged") void result.then(() => {
         for (const listener of configApplied) {
           try { listener(); }

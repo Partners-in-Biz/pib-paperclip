@@ -706,6 +706,9 @@ export const toolGatewaySessions = pgTable(
     mcpSessionId: text("mcp_session_id"),
     correlationId: text("correlation_id"),
     tokenHash: text("token_hash").notNull(),
+    // PAR-15533: a run JWT for `run_id` created this session. False for every
+    // other creator and for rows from before the column existed (fail closed).
+    runProven: boolean("run_proven").notNull().default(false),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),

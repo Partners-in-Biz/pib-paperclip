@@ -1224,6 +1224,13 @@ export function pluginRoutes(
           tool,
           parameters: parameters ?? {},
           runContext,
+          // PAR-15533: a run JWT for this very run. The direct dispatcher path
+          // below (no gateway) never proves a run.
+          runProven: req.actor.source === "agent_jwt"
+            && Boolean(req.actor.runId)
+            && req.actor.runId === runContext.runId
+            && req.actor.agentId === runContext.agentId
+            && req.actor.companyId === runContext.companyId,
         });
         res.json(result);
       } catch (err) {

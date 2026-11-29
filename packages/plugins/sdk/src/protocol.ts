@@ -298,6 +298,13 @@ export interface PluginInvocationScope {
    * never sets it. Rule H6 uses it for tasks a plugin creates.
    */
   actingPersonId?: string | null;
+  /**
+   * The agent run whose tool call opened this invocation, set only when the
+   * host proved the caller is that run (a run JWT for it, PAR-15533). Host-owned
+   * and only for `executeTool`: the worker never sets it, and a `toolRun` in a
+   * worker's params is ignored.
+   */
+  toolRun?: { agentId: string; runId: string } | null;
   projectGit?: { projectId: string; workspaceId?: string; runId?: string; agentId?: string; operation?: "prepare" | "inspect" | "remove" };
 }
 
