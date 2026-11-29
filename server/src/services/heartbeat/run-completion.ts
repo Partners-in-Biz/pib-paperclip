@@ -53,7 +53,7 @@ import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
 import type { createHeartbeatRunPreparation } from "./run-preparation.js";
 import type { createHeartbeatRetries, HeartbeatRetryDependencies } from "./retries.js";
 import type { createHeartbeatQueue } from "./queue.js";
-import type { createHeartbeatRunControl, HeartbeatRunControlDependencies } from "./run-control.js";
+import { warmTurnCancellationAcknowledgement, type createHeartbeatRunControl, type HeartbeatRunControlDependencies } from "./run-control.js";
 import type { issueService } from "../issues.js";
 import type { recoveryService } from "../recovery/index.js";
 import type { BudgetServiceHooks } from "../budgets.js";
@@ -690,6 +690,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
               ? parseObject(latestRun?.resultJson)
               : {}),
             ...parseObject(adapterResult.resultJson),
+            // Voice M4f: a cancelled warm turn is acknowledged only on its typed proof.
+            ...(outcome === "cancelled" ? warmTurnCancellationAcknowledgement(adapterResult.resultJson, new Date()) : {}),
             ...(adapterResult.executionRecovery
               ? { executionRecovery: adapterResult.executionRecovery }
               : {}),

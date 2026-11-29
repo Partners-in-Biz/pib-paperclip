@@ -34,6 +34,7 @@ import { JsonRpcCallError } from "@paperclipai/plugin-sdk";
 import { taskInterruptionPresentation } from "../services/task-interruption-presentation.js";
 import { requestTaskRetry } from "../services/task-retry.js";
 import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
+import { parseObject } from "../adapters/utils.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -10074,6 +10075,105 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       );
       await heartbeat.cancelRun(runId).catch(() => undefined);
     }
+  });
+
+  // Voice M4f (PAR-15340): a warm voice turn has no process of the run, so
+  // Stop succeeds only on the adapter's typed proof of termination.
+  describe("Stop on a warm voice turn", () => {
+    const usage = { inputTokens: 100, outputTokens: 25 };
+    function warmTurn(resultJson: Record<string, unknown>) {
+      mockAdapterExecute.mockImplementationOnce(async (raw?: unknown) => {
+        const input = raw as AdapterExecutionContext;
+        await input.onCancellationReady?.();
+        input.onDispatch?.();
+        await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve(), { once: true }));
+        return { exitCode: null, signal: null, timedOut: false, errorCode: "hermes_voice_cancelled",
+          errorMessage: "Voice turn cancelled", provider: "test", model: "test-model", usage, costUsd: 0.05,
+          resultJson: { voiceWarm: true, ...resultJson } };
+      });
+    }
+    function coldRun(pid: number) {
+      mockAdapterExecute.mockImplementationOnce(async (raw?: unknown) => {
+        const input = raw as AdapterExecutionContext;
+        runningProcesses.set(input.runId, { child: { pid } as ChildProcess, graceSec: 1, processGroupId: null });
+        await waitForValue(async () => !runningProcesses.has(input.runId));
+        return { exitCode: null, signal: "SIGTERM", timedOut: false, errorMessage: "Process terminated",
+          provider: "test", model: "test-model", usage, costUsd: 0.05, resultJson: {} };
+      });
+    }
+    async function startAndStop(seed: Awaited<ReturnType<typeof seedRunFixture>>, owned: () => boolean) {
+      await db.insert(budgetPolicies).values({ companyId: seed.companyId, scopeType: "company", scopeId: seed.companyId,
+        metric: "billed_cents", windowKind: "calendar_month_utc", amount: 10_000, isActive: true });
+      const heartbeat = heartbeatService(db);
+      await heartbeat.resumeQueuedRuns();
+      // Stop only once the adapter owns the turn, as an operator Stop mid-turn.
+      expect(await waitForValue(async () => owned(), 20_000)).toBe(true);
+      const stop = heartbeat.cancelRun(seed.runId, "Operator Stop");
+      void stop.catch(() => undefined);
+      return { heartbeat, stop };
+    }
+    async function rows(runId: string, agentId: string) {
+      const run = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)))[0]!;
+      const costs = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, runId));
+      const reservations = await db.select().from(budgetReservations).where(eq(budgetReservations.runId, runId));
+      const activity = await db.select().from(activityLog).where(eq(activityLog.runId, runId));
+      const runtime = (await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId)))[0];
+      return {
+        status: run.status, errorCode: run.errorCode, cancellation: parseObject(run.resultJson?.executionCancellation).state,
+        costAccountingPending: run.costAccountingPending, usage: { inputTokens: run.usageJson?.inputTokens, outputTokens: run.usageJson?.outputTokens },
+        costs: costs.map((c) => ({ costCents: c.costCents, inputTokens: c.inputTokens, outputTokens: c.outputTokens })),
+        reservations: reservations.map((r) => r.state).sort(),
+        activity: activity.map((a) => a.action).sort(),
+        totalCostCents: Number(runtime?.totalCostCents ?? 0),
+      };
+    }
+
+    it.each([
+      ["prompt ended", { voiceCancel: "prompt_ended", warmTurnTermination: { kind: "prompt_ended", stopReason: "cancelled" } }, "warm_prompt_ended"],
+      ["process killed", { voiceCancel: "process_killed", warmTurnTermination: { kind: "process_killed" } }, "warm_process_killed"],
+    ] as const)("succeeds when the %s", async (_label, resultJson, proof) => {
+      const seed = await seedRunFixture({ adapterType: "hermes_local", runtimeMode: "legacy", agentStatus: "idle", runStatus: "queued", includeIssue: false });
+      warmTurn(resultJson);
+      const { heartbeat, stop } = await startAndStop(seed, () => adapterExecutionControls.has(seed.runId));
+      expect((await stop)?.status).toBe("cancelled");
+      await heartbeat.drainActiveRunExecutions();
+      expect((await heartbeat.getRun(seed.runId))?.resultJson?.executionCancellation).toMatchObject({ state: "acknowledged", proof });
+      expect(mockTerminateLocalService).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["no proof", { voiceCancel: "unverified" }],
+      ["a malformed proof", { voiceCancel: "prompt_ended", warmTurnTermination: { kind: "prompt_ended" } }],
+      ["an unknown proof", { voiceCancel: "unverified", warmTurnTermination: { kind: "kill_unconfirmed" } }],
+    ] as const)("answers 409 on %s", async (_label, resultJson) => {
+      const seed = await seedRunFixture({ adapterType: "hermes_local", runtimeMode: "legacy", agentStatus: "idle", runStatus: "queued", includeIssue: false });
+      warmTurn(resultJson);
+      const { heartbeat, stop } = await startAndStop(seed, () => adapterExecutionControls.has(seed.runId));
+      await expect(stop).rejects.toMatchObject({ status: 409, message: expect.stringContaining("provider termination could not be verified") });
+      await heartbeat.drainActiveRunExecutions();
+      expect((await heartbeat.getRun(seed.runId))?.resultJson?.executionCancellation).toMatchObject({ state: "requested" });
+    });
+
+    it("books a cancelled warm turn's budget and activity rows as a cancelled cold run's", async () => {
+      const cold = await seedRunFixture({ adapterType: "hermes_local", runtimeMode: "legacy", agentStatus: "idle", runStatus: "queued", includeIssue: false });
+      coldRun(12_351);
+      mockTerminateLocalService.mockResolvedValueOnce(undefined);
+      const coldStop = await startAndStop(cold, () => runningProcesses.has(cold.runId));
+      expect((await coldStop.stop)?.status).toBe("cancelled");
+      await coldStop.heartbeat.drainActiveRunExecutions();
+      // Cold Stop is unchanged: the process path acknowledges, with no warm proof.
+      expect((await coldStop.heartbeat.getRun(cold.runId))?.resultJson?.executionCancellation).not.toHaveProperty("proof");
+
+      const warm = await seedRunFixture({ adapterType: "hermes_local", runtimeMode: "legacy", agentStatus: "idle", runStatus: "queued", includeIssue: false });
+      warmTurn({ voiceCancel: "prompt_ended", warmTurnTermination: { kind: "prompt_ended", stopReason: "cancelled" } });
+      const warmStop = await startAndStop(warm, () => adapterExecutionControls.has(warm.runId));
+      expect((await warmStop.stop)?.status).toBe("cancelled");
+      await warmStop.heartbeat.drainActiveRunExecutions();
+
+      const coldRows = await rows(cold.runId, cold.agentId);
+      expect(coldRows).toMatchObject({ status: "cancelled", cancellation: "acknowledged", costs: [{ costCents: 5 }] });
+      expect(await rows(warm.runId, warm.agentId)).toEqual(coldRows);
+    });
   });
 
   it("retains the exact owned child when process Stop cannot verify termination", async () => {
