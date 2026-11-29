@@ -438,7 +438,14 @@ setTimeout(() => {
   it("AC1: cancelling during pass 2 kills only that group and starts no later pass", async () => {
     await steer({ linger: true, sleep: { "chunk-0-1": 20_000 } });
     const abort = new AbortController();
-    const r = await passes(4, { abort, onStart: (k) => void (k === 2 && setTimeout(() => abort.abort(new RenderFailure("The render claim was lost.", "infra", "cancelled")), 100)) });
+    const r = await passes(4, { abort, onStart: (k) => {
+      // Cancel once pass 2's fake ffmpeg has really begun (it logs on boot); a fixed delay lost the race on a loaded CI host.
+      if (k !== 2) return;
+      void (async () => {
+        for (let i = 0; i < 200 && !(await runs()).some((x) => x.id === "chunk-0-1"); i++) await new Promise((res) => setTimeout(res, 25));
+        abort.abort(new RenderFailure("The render claim was lost.", "infra", "cancelled"));
+      })();
+    } });
     expect(r.result).toMatchObject({ error: { code: "cancelled", kind: "infra" } });
     expect(r.runs.map((x) => x.id)).toEqual(["chunk-0-0", "chunk-0-1"]);
     const [first, second] = r.started.map((s) => s.pgid);
