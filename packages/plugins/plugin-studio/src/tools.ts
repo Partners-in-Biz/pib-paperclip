@@ -238,6 +238,27 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "video-edit-template-list",
+    displayName: "List video edit templates",
+    description:
+      "The saved edit templates a new edit for this client (or own work) may use: own-work templates and the client's own, never another client's. Each lists its slots (slot number, accepts visual or audio), how many text placeholders and dropped captions it has, and its size. Read-only.",
+    parametersSchema: schema([], { client: CLIENT, projectId: text("Optional project. Defaults to the project of the issue.") }),
+  },
+  {
+    name: "video-edit-from-template",
+    displayName: "New video edit from a template",
+    description:
+      'Start a new video edit from a saved template (video-edit-template-list). slots maps every slot number to a library asset of the new edit\'s client (a video or picture for a visual slot, a sound file or video for an audio slot), e.g. {"1": "<assetId>"}. texts[0] fills text placeholder 1, and so on (a missing one reads "Text n"). Captions are not kept in templates: caption the new edit with video-edit-caption. Free: nothing renders until video-edit-render.',
+    parametersSchema: schema(["templateId", "slots"], {
+      templateId: text("The template, from video-edit-template-list"),
+      slots: { type: "object", additionalProperties: { type: "string" }, description: 'Slot number to library asset id, e.g. {"1": "<assetId>", "2": "<assetId>"}. Every slot must be filled.' } as JsonSchema,
+      texts: { type: "array", items: { type: "string", maxLength: 500 }, description: "Text for each placeholder, in placeholder order." } as JsonSchema,
+      title: text("Name of the new edit. Default the template's name."),
+      projectId: text("Optional project. Defaults to the project of the issue."),
+      client: CLIENT,
+    }),
+  },
+  {
     name: "video-edit-render",
     displayName: "Render a video edit",
     description:

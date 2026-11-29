@@ -19,6 +19,7 @@ import { cutSilencesAction } from "./video-edit/silence.js";
 import { brandKitAction } from "./video-edit/brand-kits.js";
 import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
 import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
+import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/from-template.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -630,6 +631,15 @@ const plugin = definePlugin({
     action("video-edit-template-save", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return saveEditTemplateAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Templates a new edit in `client` may use, and a new edit from one (PAR-10188): a restricted member gets own work only.
+    action("video-edit-template-list", async (params, context) => {
+      const me = await person(context);
+      return listEditTemplatesAction(ctx, me.companyId, (await kitScope(me.companyId, objectParams(params), me.restriction)).scope);
+    });
+    action("video-edit-from-template", async (params, context) => {
+      const me = await videoEditor(context);
+      return createFromTemplateAction(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
