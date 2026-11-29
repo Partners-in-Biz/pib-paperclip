@@ -184,7 +184,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
               Templates
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 max-w-[calc(100vw-1.5rem)] rounded-xl p-1.5">
+          <PopoverContent align="end" className="w-64 rounded-xl p-1.5">
             <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Insert Miro-style template
             </div>
