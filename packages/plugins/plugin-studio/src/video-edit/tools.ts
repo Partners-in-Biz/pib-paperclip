@@ -16,6 +16,7 @@ import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
 import { cutToBeatAction } from "./cut-to-beat.js";
 import { musicAction, type MusicDeps } from "./music.js";
+import { reframeClipAction, type ReframeDeps } from "./reframe.js";
 import { cutSilencesAction, type SilenceDeps } from "./silence.js";
 import { voiceoverAction, type VoiceoverDeps } from "./voiceover.js";
 
@@ -25,6 +26,7 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-list",
   "video-edit-apply-ops",
   "video-edit-caption",
+  "video-edit-reframe",
   "video-edit-render",
   "video-edit-render-status",
   "video-edit-cancel-render",
@@ -50,7 +52,7 @@ export async function runVideoEditTool(
   params: Record<string, unknown>,
   run: Pick<ToolRunContext, "companyId" | "agentId"> & { runId?: string },
   work: { projectId: string | null; issueId?: string | null },
-  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader } = {},
+  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader; reframe?: ReframeDeps } = {},
 ): Promise<unknown> {
   const companyId = run.companyId;
   const actor = { agentId: run.agentId };
@@ -67,6 +69,8 @@ export async function runVideoEditTool(
       return applyOpsAction(ctx, companyId, params, actor);
     case "video-edit-caption":
       return captionClipAction(ctx, companyId, params, actor, deps);
+    case "video-edit-reframe":
+      return reframeClipAction(ctx, companyId, params, actor, deps.reframe);
     case "video-edit-render":
       return renderAction(ctx, companyId, params, actor);
     case "video-edit-render-status":
