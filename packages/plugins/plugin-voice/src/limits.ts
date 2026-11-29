@@ -67,3 +67,11 @@ export const DIRECT_AWAIT_FAST_MS = 90_000;
 
 /** PAR-15051 T1a: the local "One moment" line plays for a turn with no reply audio this long after its end of speech. */
 export const FILLER_AFTER_MS = 4_000;
+
+/**
+ * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the
+ * lower `tts` p50 in the T3a table, or Gemini when the two are within 1 s. T3a (PAR-15051, 29 Nov) has Gemini
+ * tts p50 4.29 s (n=1) and no Grok run, so Grok is not shown faster and Gemini stays. Gemini still needs its key;
+ * without one the call starts on Grok. Revert alone by setting "grok".
+ */
+export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "gemini";

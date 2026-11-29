@@ -1,5 +1,6 @@
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
 import { readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
+import { DIRECT_DEFAULT_ENGINE } from "./limits.js";
 
 export const instanceConfigSchema: JsonSchema = {
   type: "object",
@@ -25,7 +26,7 @@ export const instanceConfigSchema: JsonSchema = {
       type: "string",
       title: "Default direct voice",
       enum: ["grok", "gemini"],
-      default: "grok",
+      default: DIRECT_DEFAULT_ENGINE,
       description: "The voice engine direct mode starts with for a person who has not picked one. Gemini applies only once its key is saved.",
     },
     voice: {
@@ -120,7 +121,8 @@ export function settingsFrom(config: Record<string, unknown>): VoiceSettings {
   return {
     voice: str(config.voice, "eve"),
     geminiVoice: validGeminiVoice(config.geminiVoice) ?? DEFAULT_GEMINI_VOICE,
-    defaultProvider: config.defaultProvider === "gemini" ? "gemini" : "grok",
+    // A saved choice wins; none saved (or an unknown value) is the measured default, DIRECT_DEFAULT_ENGINE.
+    defaultProvider: config.defaultProvider === "gemini" || config.defaultProvider === "grok" ? config.defaultProvider : DIRECT_DEFAULT_ENGINE,
     language: typeof config.language === "string" ? config.language.trim() : "en",
     keyterms: splitKeyterms(config.keyterms ?? "PiB, Paperclip, SEO, Partners in Biz"),
     voiceNoteAutoSend: config.voiceNoteAutoSend === true,

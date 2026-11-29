@@ -135,6 +135,30 @@ describe("LivePanel call context", () => {
     expect(document.body.textContent).not.toContain("Voicing the reply");
   });
 
+  it("a task-target call says the words post on the task, and its hang-up save is the document only (PAR-15051 T1b)", async () => {
+    await mount();
+    await flush();
+    const opts = h.started[0]! as Record<string, (...args: unknown[]) => unknown>;
+    await act(async () => {
+      opts.onTarget!({ kind: "task", issueId: "i9", ref: "PAR-9", agentName: "Sam", agentId: "a-dev" });
+    });
+    expect(document.querySelector("[data-pib-voice=posts-on]")?.textContent).toBe("Your words post on PAR-9 as your comments. Sam is woken on each turn.");
+    expect(document.body.textContent).not.toContain("About PAR-9");
+    // The task moved on mid-call: the turn went to the chat, and the header goes back to "About".
+    await act(async () => {
+      opts.onTarget!({ kind: "chat", issueId: "chat-7", ref: "PAR-7", agentName: "Sam", agentId: "a-dev" });
+    });
+    expect(document.querySelector("[data-pib-voice=posts-on]")).toBeNull();
+    expect(document.body.textContent).toContain("About PAR-9");
+    const call = { entries: [{ who: "you", text: "Hi", at: Date.now() }], startedAt: Date.now(), endedAt: Date.now() };
+    await act(async () => {
+      opts.onEnd!(call, []);
+    });
+    await flush();
+    expect(fetched.some((p) => p.startsWith("/issues/i9/documents/live-chat-transcript-"))).toBe(true);
+    expect(fetched).not.toContain("/issues/i9/comments");
+  });
+
   it("reads the task once, talks to its assignee, and keeps the header and save target when the route changes", async () => {
     await mount();
     await flush();

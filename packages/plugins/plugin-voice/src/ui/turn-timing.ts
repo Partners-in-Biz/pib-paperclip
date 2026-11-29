@@ -75,6 +75,8 @@ export interface ReplyGroup {
   seenAt: number;
   via: ReplyVia;
   speak?: SpeakMarks;
+  /** The turn this group answers, when the run it came from named it (a task reply, PAR-15051 T1b). */
+  turnN?: number;
 }
 
 export const STEP_NAMES = ["stt", "sttProvider", "sttRest", "post", "agent", "agentFinal", "detect", "queue", "tts", "ttsProvider", "start", "silence", "gap"] as const;
@@ -127,7 +129,15 @@ export function pairReplies(rows: TurnRow[], groups: ReplyGroup[]): Array<{ grou
   const open = rows.filter((r) => r.serverPostedAt !== undefined).sort((a, b) => a.serverPostedAt! - b.serverPostedAt! || a.n - b.n);
   const taken = new Set<TurnRow>();
   const pairs: Array<{ group: ReplyGroup; row: TurnRow; waiting: number }> = [];
+  // A group whose run named its turn answers that turn; the rest go first come, first served.
+  for (const group of groups) {
+    const row = group.turnN === undefined ? undefined : rows.find((r) => r.n === group.turnN);
+    if (!row || taken.has(row)) continue;
+    taken.add(row);
+    pairs.push({ group, row, waiting: 1 });
+  }
   for (const group of [...groups].sort((a, b) => a.firstServerAt - b.firstServerAt)) {
+    if (group.turnN !== undefined) continue;
     const waiting = open.filter((r) => !taken.has(r) && r.serverPostedAt! <= group.firstServerAt);
     const row = waiting[0];
     if (!row) continue;
@@ -262,14 +272,14 @@ export class TurnClock {
   }
 
   /** One agent comment read from the chat; comments of the same run join one group. */
-  noteReply(row: { id: string; runId?: string | null; createdAt?: string | null }, seenAt: number, via: ReplyVia): void {
+  noteReply(row: { id: string; runId?: string | null; createdAt?: string | null }, seenAt: number, via: ReplyVia, turnN?: number): void {
     const at = tsOf(row.createdAt);
     if (at === undefined) return;
     const key = row.runId ? `run:${row.runId}` : `row:${row.id}`;
     this.groupOf.set(row.id, key);
     const group = this.groups.get(key);
     if (!group) {
-      this.groups.set(key, { key, firstId: row.id, firstServerAt: at, finalServerAt: at, count: 1, seenAt, via });
+      this.groups.set(key, { key, firstId: row.id, firstServerAt: at, finalServerAt: at, count: 1, seenAt, via, ...(turnN !== undefined ? { turnN } : {}) });
       return;
     }
     group.count += 1;
