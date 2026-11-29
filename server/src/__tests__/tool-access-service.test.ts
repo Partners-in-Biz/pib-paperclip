@@ -8881,7 +8881,10 @@ describeEmbeddedPostgres("tool access service", () => {
       const health = await fixture.service.checkHealth(fixture.connected.connectionId, fixture.actor);
       expect(health.connection).toMatchObject({ healthStatus: "ok", healthMessage: expect.stringContaining("gmail") });
       const events = await db.select().from(toolAccessAuditEvents).where(eq(toolAccessAuditEvents.connectionId, fixture.connected.connectionId));
-      expect(events).toContainEqual(expect.objectContaining({ reasonCode: "google_workspace_service_unavailable", details: { service: "gmail" } }));
+      expect(events).toContainEqual(expect.objectContaining({
+        reasonCode: "google_workspace_service_unavailable",
+        details: expect.objectContaining({ service: "gmail", status: 503, errorMessage: expect.stringContaining("503") }),
+      }));
       fixture.unavailable.clear();
       const recovered = await fixture.service.refreshCatalog(fixture.connected.connectionId, fixture.actor);
       expect(recovered.catalog.map((entry) => entry.toolName).sort()).toEqual(["docs__read_doc", "gmail__get_message"]);
