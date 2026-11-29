@@ -310,6 +310,40 @@ describe("Hermes warm voice turn (M4e)", () => {
     expect(await coldRuns()).toHaveLength(1);
   });
 
+  it.each(["command", "home"] as const)("a changed Hermes %s since the pre-warm: the old process stops (config_changed) and the turn runs cold", async (changed) => {
+    const fake = install();
+    await prewarm(null);
+    const next = config();
+    if (changed === "command") {
+      const other = path.join(dir, "hermes-other.cjs");
+      await fs.copyFile(command, other);
+      await fs.chmod(other, 0o700);
+      next.hermesCommand = other;
+    } else {
+      const otherHome = path.join(dir, "home-other");
+      await fs.mkdir(otherHome);
+      await fs.copyFile(path.join(home, "config.yaml"), path.join(otherHome, "config.yaml"));
+      next.env = { CAPTURE_PATH: capturePath, HERMES_HOME: otherHome };
+    }
+    const logs: string[] = [];
+    await execute(voiceContext({ config: next, onLog: async (_s, line) => { logs.push(line); } }));
+    expect(fake.stopReason()).toBe("config_changed");
+    expect(fake.ops()).not.toContain("prompt");
+    expect(logs.join("")).toContain("Voice turn runs cold (config_changed)");
+    expect(await coldRuns()).toHaveLength(1);
+  });
+
+  it("a bridge still bound to another turn: this turn runs cold, the other binding is kept", async () => {
+    const fake = install();
+    await prewarm(null);
+    fake.bridge.bind({ runId: "run-other", runToken: "other-token" });
+    const result = await execute(voiceContext());
+    expect(fake.ops()).not.toContain("prompt");
+    expect(await coldRuns()).toHaveLength(1);
+    expect(result.resultJson).not.toMatchObject({ voiceWarm: true });
+    expect(fake.bridge.current()).toMatchObject({ runId: "run-other" });
+  });
+
   it("without the warm context (a typed turn, or the setting at \"profile\") nothing warm is used", async () => {
     const fake = install();
     await prewarm(null);

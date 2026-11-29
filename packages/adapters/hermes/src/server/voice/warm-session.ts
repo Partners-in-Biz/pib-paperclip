@@ -69,7 +69,8 @@ export type VoiceWarmTurn =
 interface ChatState {
   /** Null while the host is still starting it. */
   process: VoiceWarmProcess | null;
-  fingerprint: string;
+  /** Every input the process was started with ({@link startOf}); a turn with other inputs never runs in it. */
+  start: string;
   /** The target the chat was pre-warmed with; a reload after a cold run uses it. */
   target: VoiceWarmTarget;
   /** The session this process opened with instructions. */
@@ -123,6 +124,11 @@ export function voiceSessionHost(): VoiceSessionHost | null {
 }
 
 const chatId = (key: VoiceHostKey) => JSON.stringify([key.companyId, key.agentId, key.chatId]);
+/**
+ * The process's start inputs: the fingerprint plus the command and the Hermes home. The host compares
+ * the last two only in `acquire`, which a turn never calls, so the chat state compares all three.
+ */
+const startOf = (target: VoiceWarmTarget) => JSON.stringify([target.fingerprint, target.command, target.hermesHome]);
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function liveState(key: VoiceHostKey): ChatState | null {
@@ -198,9 +204,9 @@ export async function prewarmVoiceChat(
   const existing = liveState(target.key);
   if (existing?.loading) await existing.loading;
   const kept = liveState(target.key);
-  const state: ChatState = kept && kept.fingerprint === target.fingerprint
+  const state: ChatState = kept && kept.start === startOf(target)
     ? kept
-    : { process: null, fingerprint: target.fingerprint, target, sessionId: null, created: false, cwd: null, promptHash: null, loading: null, coldReason: null, coldRunPending: false };
+    : { process: null, start: startOf(target), target, sessionId: null, created: false, cwd: null, promptHash: null, loading: null, coldReason: null, coldRunPending: false };
   state.target = target;
   chats.set(id, state);
   let stopped: VoiceWarmColdReason | null = null;
@@ -265,7 +271,8 @@ export async function takeWarmVoiceTurn(
     if (!waited) return cold("load_pending");
   }
   if (!state.process || state.process.stopped) return { kind: "cold", reason: state.coldReason ?? "not_prewarmed" };
-  if (state.fingerprint !== target.fingerprint) {
+  if (state.start !== startOf(target)) {
+    // A changed config part, command or Hermes home: the old process never serves this agent's turns.
     await state.process.stop("config_changed");
     chats.delete(chatId(target.key));
     return { kind: "cold", reason: "config_changed" };
@@ -283,7 +290,7 @@ export async function takeWarmVoiceTurn(
  */
 export function reloadAfterColdRun(target: VoiceWarmTarget, sessionId: string | null): Promise<void> | null {
   const state = liveState(target.key);
-  if (!state || state.fingerprint !== target.fingerprint) return null;
+  if (!state || state.start !== startOf(target)) return null;
   const before = state.loading ?? Promise.resolve();
   return track(state, before.then(async () => {
     state.coldRunPending = false;

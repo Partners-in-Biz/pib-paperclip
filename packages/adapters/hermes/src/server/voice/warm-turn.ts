@@ -76,7 +76,14 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
   const runToken = (ctx as { authToken?: string }).authToken;
   if (!runToken) return null;
   const text = joinPromptSections([input.prompt, voiceCredentialPromptLine(warm.credentialFile)]);
-  const binding = warm.bridge.bind({ runId: ctx.runId, runToken });
+  let binding: ReturnType<VoiceWarmProcess["bridge"]["bind"]>;
+  try {
+    binding = warm.bridge.bind({ runId: ctx.runId, runToken });
+  } catch (error) {
+    // Another turn is still bound (or the bridge is closed): nothing was sent, so this turn runs cold.
+    await ctx.onLog("stdout", `[hermes] Warm bridge not free (${error instanceof Error ? error.message : String(error)}); running this turn cold\n`);
+    return null;
+  }
   let reply = "";
   let cancelled: Promise<VoiceCancelResult> | null = null;
   let timedOut = false;
