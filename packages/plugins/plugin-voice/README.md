@@ -40,7 +40,7 @@ Version 0.1.11 (PAR-12678): every action goes through the kit's access guard wit
 
 ## Direct voice (0.2.0)
 
-Direct voice lets you talk straight to the agent: you speak, the words go to the agent as an ordinary chat message, and the agent's own reply is spoken back in its own voice. The older live call (a separate voice model that relays messages) stays as "Classic".
+Direct voice lets you talk straight to the agent: you speak, the words go to the agent as an ordinary chat message (or, on an open task, as your comment on that task; see 0.2.9 below), and the agent's own reply is spoken back in its own voice. The older live call (a separate voice model that relays messages) stays as "Classic".
 
 - **Engines.** Grok (xAI text-to-speech, 28 built-in voices) needs only the xAI key. Gemini (30 prebuilt voices, plus a short style line such as "calm and warm") needs the optional Gemini key in Voice settings. Until it is saved, Gemini controls stay hidden. "Default direct voice" in Voice settings sets the engine for a person who has not picked one.
 - **Per-agent voice.** The agent page has a **Voice** tab: pick the Grok voice, and once Gemini is set up the Gemini voice and style. **Play sample** speaks "Hi, I'm <agent name>." with the saved voice, so save first. A voice left on "Company default" uses the Voice settings. The choice is plugin state on the agent (`voice-profile`); the Grok voice is also kept in the old `voice` key, so a rollback keeps it.
