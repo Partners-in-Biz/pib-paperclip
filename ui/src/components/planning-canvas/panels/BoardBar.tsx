@@ -1,8 +1,10 @@
+import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
 import { cardTitle } from "@/components/planning-canvas/nodes/typed-meta";
 import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, NotebookPen, Plus, Redo2, Search, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { PresenceAvatars } from "@/components/planning-canvas/realtime/PresenceAvatars";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BoardSelect } from "@/components/planning-canvas/panels/sharing/BoardSections";
 import { ShareControls } from "@/components/planning-canvas/panels/sharing/ShareControls";
 import { CANVAS_BOARD_TEMPLATES } from "@/lib/planning-canvas-helpers";
@@ -82,13 +84,13 @@ export function BoardBar({ c }: { c: CanvasController }) {
             setBoardTitle(e.target.value);
             setDirty(true);
           }}
-          className="h-7 w-44 max-md:h-11 rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-foreground outline-none hover:border-border focus:border-ring"
+          className={`h-7 w-44 ${MOBILE_TAP_H} rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-foreground outline-none hover:border-border focus:border-ring`}
         />
 
         <Button
           type="button"
           size="xs"
-          className="max-md:h-11"
+          className={MOBILE_TAP_H}
           variant="outline"
           onClick={() =>
             createBoardMutation.mutate({
@@ -101,8 +103,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
           New board
         </Button>
 
-        <Button type="button" size="xs"
-          className="max-md:h-11" variant="outline" onClick={() => setBlueprintsOpen(true)}>
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} onClick={() => setBlueprintsOpen(true)}>
           <LayoutTemplate className="size-3" />
           Blueprints
         </Button>
@@ -113,7 +114,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
           <Button
             type="button"
             size="icon-sm"
-          className="max-md:size-11"
+            className={MOBILE_TAP_SIZE}
             variant="ghost"
             title="Delete board"
             aria-label="Delete board"
@@ -166,7 +167,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
         <Button
           type="button"
           size="xs"
-          className="max-md:h-11"
+          className={MOBILE_TAP_H}
           variant="outline"
           disabled={nodes.length === 0 || exportBoardAsNoteMutation.isPending}
           onClick={() => exportBoardAsNoteMutation.mutate()}
@@ -176,47 +177,41 @@ export function BoardBar({ c }: { c: CanvasController }) {
           {exportBoardAsNoteMutation.isPending ? "Exporting…" : "Save as Note"}
         </Button>
 
-        <div className="relative">
-          <Button
-            type="button"
-            size="xs"
-          className="max-md:h-11"
-            variant="outline"
-            onClick={() => setTemplatesOpen((v) => !v)}
-          >
-            <LayoutTemplate className="size-3.5 text-violet-500" />
-            Templates
-          </Button>
-          {templatesOpen ? (
-            <div className="absolute right-0 top-9 z-40 w-64 max-md:fixed max-md:inset-x-3 max-md:top-48 max-md:w-auto rounded-xl border border-border bg-popover p-1.5 shadow-lg">
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Insert Miro-style template
-              </div>
-              {CANVAS_BOARD_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => {
-                    const built = tpl.build();
-                    commitCanvasChange(built.nodes, built.connectors);
-                    setViewport(built.viewport);
-                    setTemplatesOpen(false);
-                    pushToast({ title: `Applied “${tpl.label}” template`, tone: "success" });
-                  }}
-                  className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent"
-                >
-                  <span className="text-xs font-medium text-foreground">{tpl.label}</span>
-                  <span className="text-[11px] text-muted-foreground">{tpl.description}</span>
-                </button>
-              ))}
+        <Popover open={templatesOpen} onOpenChange={setTemplatesOpen}>
+          <PopoverTrigger asChild>
+            <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H}>
+              <LayoutTemplate className="size-3.5 text-violet-500" />
+              Templates
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-64 max-w-[calc(100vw-1.5rem)] rounded-xl p-1.5">
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Insert Miro-style template
             </div>
-          ) : null}
-        </div>
+            {CANVAS_BOARD_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => {
+                  const built = tpl.build();
+                  commitCanvasChange(built.nodes, built.connectors);
+                  setViewport(built.viewport);
+                  setTemplatesOpen(false);
+                  pushToast({ title: `Applied “${tpl.label}” template`, tone: "success" });
+                }}
+                className="flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent"
+              >
+                <span className="text-xs font-medium text-foreground">{tpl.label}</span>
+                <span className="text-[11px] text-muted-foreground">{tpl.description}</span>
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
 
         <Button
           type="button"
           size="xs"
-          className="max-md:h-11"
+          className={MOBILE_TAP_H}
           variant={notesDrawerOpen ? "secondary" : "outline"}
           onClick={() => setNotesDrawerOpen((v) => !v)}
         >
@@ -229,7 +224,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
         <Button
           type="button"
           size="icon-sm"
-          className="max-md:size-11"
+          className={MOBILE_TAP_SIZE}
           variant="ghost"
           disabled={!opStore.canUndo}
           title="Undo (⌘Z)"
@@ -241,7 +236,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
         <Button
           type="button"
           size="icon-sm"
-          className="max-md:size-11"
+          className={MOBILE_TAP_SIZE}
           variant="ghost"
           disabled={!opStore.canRedo}
           title="Redo (⇧⌘Z)"
@@ -253,7 +248,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
         <Button
           type="button"
           size="icon-sm"
-          className="max-md:size-11"
+          className={MOBILE_TAP_SIZE}
           variant={snapEnabled ? "secondary" : "ghost"}
           title={snapEnabled ? "Snap to grid: ON" : "Snap to grid: OFF"}
           aria-label="Toggle snap to grid"

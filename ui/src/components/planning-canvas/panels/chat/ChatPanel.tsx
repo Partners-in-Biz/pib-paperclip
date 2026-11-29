@@ -1,3 +1,4 @@
+import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, MessageSquareText, X } from "lucide-react";
 import { MarkdownBody } from "@/components/MarkdownBody";
@@ -86,7 +87,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="text-xs font-semibold text-foreground">Board chat</div>
-        <Button type="button" size="icon-sm" variant="ghost" className="max-md:size-11" aria-label="Close board chat" onClick={() => setOpen(false)}>
+        <Button type="button" size="icon-sm" variant="ghost" className={MOBILE_TAP_SIZE} aria-label="Close board chat" onClick={() => setOpen(false)}>
           <X className="size-3.5" />
         </Button>
       </div>
@@ -183,7 +184,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
             <p role="alert" data-testid="canvas-chat-notice" className="text-xs text-muted-foreground">{chat.notice.message}</p>
           ) : null}
           <div className="flex justify-end">
-            <Button type="submit" size="sm" className="max-md:h-11" disabled={chat.off || !agentId || chat.sending || draft.trim().length === 0}>
+            <Button type="submit" size="sm" className={MOBILE_TAP_H} disabled={chat.off || !agentId || chat.sending || draft.trim().length === 0}>
               Send
             </Button>
           </div>

@@ -1,7 +1,7 @@
 import { Maximize2, Minus, Plus } from "lucide-react";
 import { memo, useEffect, useRef } from "react";
 import type { CanvasNode } from "@paperclipai/shared";
-import { clampZoom } from "@/components/planning-canvas/canvas-constants";
+import { MOBILE_TAP_SIZE, clampZoom } from "@/components/planning-canvas/canvas-constants";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { CANVAS_COLOR_THEMES } from "@/lib/planning-canvas-helpers";
@@ -89,7 +89,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
-        className="max-md:size-11"
+        className={MOBILE_TAP_SIZE}
         variant="ghost"
         aria-label="Zoom out"
         onClick={() => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom - 0.15) }))}
@@ -107,7 +107,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
-        className="max-md:size-11"
+        className={MOBILE_TAP_SIZE}
         variant="ghost"
         aria-label="Zoom in"
         onClick={() => setViewport((v) => ({ ...v, zoom: clampZoom(v.zoom + 0.15) }))}
@@ -118,7 +118,7 @@ export function ZoomControls({ c }: { c: CanvasController }) {
       <Button
         type="button"
         size="icon-sm"
-        className="max-md:size-11"
+        className={MOBILE_TAP_SIZE}
         variant="ghost"
         title="Fit board to screen"
         aria-label="Fit to screen"

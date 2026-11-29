@@ -2,6 +2,7 @@
 import { useCallback, useMemo } from "react";
 import { type CanvasNode, type CanvasNodeColor, type PersonalNote, type PlanningCanvasRefNodeKind, parseYouTubeUrl, planningCanvasWebLinkUrlProblem } from "@paperclipai/shared";
 import { clampZoom } from "@/components/planning-canvas/canvas-constants";
+import { fitViewport } from "@/components/planning-canvas/canvas/fit-viewport";
 import { newTable } from "@/components/planning-canvas/nodes/table-edit";
 import { boardProjectDefault, newKanban, newTimeline } from "@/components/planning-canvas/nodes/issue-board";
 import { type CanvasAlignMode, alignSelectedNodes, createCanvasId, snapToGrid } from "@/lib/planning-canvas-helpers";
@@ -275,27 +276,7 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
 
   const fitToScreen = useCallback(() => {
     const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || nodes.length === 0) {
-      setViewport({ x: 40, y: 40, zoom: 1 });
-      return;
-    }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of nodes) {
-      minX = Math.min(minX, n.x);
-      minY = Math.min(minY, n.y);
-      maxX = Math.max(maxX, n.x + n.width);
-      maxY = Math.max(maxY, n.y + n.height);
-    }
-    const padding = 80;
-    const contentW = Math.max(200, maxX - minX + padding * 2);
-    const contentH = Math.max(200, maxY - minY + padding * 2);
-    const zoom = clampZoom(Math.min(rect.width / contentW, rect.height / contentH, 1.1));
-    const x = Math.round((rect.width - (maxX - minX) * zoom) / 2 - minX * zoom);
-    const y = Math.round((rect.height - (maxY - minY) * zoom) / 2 - minY * zoom);
-    setViewport({ x, y, zoom });
+    setViewport(fitViewport(rect ? nodes : [], rect ?? { width: 0, height: 0 }));
   }, [nodes]);
 
   /** "Give to agent" is a hand-off (PAR-15443): the dialog takes the instruction and makes the issue on the server. */

@@ -18,3 +18,7 @@ export type DragConnectState = {
   currX: number;
   currY: number;
 };
+
+/** Phone-only tap target classes (44px). Written whole so Tailwind sees them. */
+export const MOBILE_TAP_H = "max-md:h-11";
+export const MOBILE_TAP_SIZE = "max-md:size-11";

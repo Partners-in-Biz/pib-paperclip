@@ -1,3 +1,4 @@
+import { MOBILE_TAP_H } from "@/components/planning-canvas/canvas-constants";
 import { useState } from "react";
 import { Share2 } from "lucide-react";
 import { type PlanningCanvasListItem } from "@/api/planningCanvases";
@@ -16,7 +17,7 @@ export function ShareControls({ c }: { c: CanvasController }) {
   return (
     <>
       {activeBoard ? (
-        <Button type="button" size="xs" variant="outline" className="max-md:h-11" onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
           <Share2 className="size-3.5" />
           Share
         </Button>
