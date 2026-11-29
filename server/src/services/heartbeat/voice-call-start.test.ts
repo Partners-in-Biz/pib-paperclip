@@ -23,8 +23,73 @@ import { createVoiceCallStarts } from "./voice-call-start.js";
 import { hashInstructionDirectory, placeInstructionCopy, sharedVoicePreparationCache } from "./voice-preparation.js";
 import { VOICE_PLUGIN_KEY } from "./voice-run-setting.js";
 import { readVoiceTurnClaim } from "./voice-turn.js";
-import { setVoiceSessionHost } from "@paperclipai/hermes-paperclip-adapter/server";
-import { createFakeVoiceHost } from "../../../../packages/adapters/hermes/src/server/voice/test-fixtures/fake-voice-host.js";
+import {
+  setVoiceSessionHost,
+  type VoiceHostStopReason,
+  type VoiceSessionHost,
+  type VoiceTurnBridge,
+  type VoiceWarmProcess,
+} from "@paperclipai/hermes-paperclip-adapter/server";
+
+/**
+ * In-memory host for the call-start warm tests: records acquire, session and stop calls.
+ * Kept here because the server's typecheck may only import the adapter through its package entry.
+ */
+function createFakeVoiceHost(credentialFile: string) {
+  const calls: Array<{ op: string; args: unknown[] }> = [];
+  const acquires: Array<Parameters<VoiceSessionHost["acquire"]>[0]> = [];
+  let stopped = false;
+  let stopReason: VoiceHostStopReason | null = null;
+  const bridge: VoiceTurnBridge = {
+    url: "http://127.0.0.1:1",
+    token: "bridge-token",
+    bind: () => ({ runId: "", generation: 1 }),
+    unbind: () => true,
+    current: () => null,
+    close: async () => {},
+  };
+  const process: VoiceWarmProcess = {
+    key: { companyId: "", agentId: "", chatId: "", personUserId: "" },
+    pid: 4242,
+    bridge,
+    initializeResult: {},
+    credentialFile,
+    get stopped() {
+      return stopped;
+    },
+    newSession: async (cwd, systemPrompt) => {
+      calls.push({ op: "newSession", args: [cwd, systemPrompt] });
+      return "sess-new";
+    },
+    loadSession: async (sessionId, cwd, systemPrompt) => {
+      calls.push({ op: "loadSession", args: [sessionId, cwd, systemPrompt] });
+    },
+    prompt: async (input) => {
+      calls.push({ op: "prompt", args: [input.sessionId, input.text] });
+      return { stopReason: "end_turn" };
+    },
+    cancel: async () => ({ outcome: "no_prompt" }),
+    stop: async (reason) => {
+      calls.push({ op: "stop", args: [reason] });
+      stopped = true;
+      stopReason = reason;
+    },
+  };
+  const host: VoiceSessionHost = {
+    acquire: async (input) => {
+      acquires.push(input);
+      if (stopped) return { kind: "cold", reason: "start_failed" };
+      return { kind: "warm", process };
+    },
+    stopWhere: async () => 0,
+    stopStaleConfig: async () => 0,
+    stopAll: async () => 0,
+    sweep: async () => ({ killed: 0, removed: 0 }),
+    size: () => (stopped ? 0 : 1),
+    close: async () => {},
+  };
+  return { host, calls, acquires, stopReason: () => stopReason, ops: () => calls.map((c) => c.op) };
+}
 
 /**
  * PAR-15332 (Voice M3f; plan PAR-15073 rev 4, 5.4 "Call start", 7 "Stage 2, call-start route"):
