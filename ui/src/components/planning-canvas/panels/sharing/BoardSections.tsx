@@ -1,3 +1,4 @@
+import { MOBILE_TAP_H } from "@/components/planning-canvas/canvas-constants";
 import { useQuery } from "@tanstack/react-query";
 import { Archive } from "lucide-react";
 import { planningCanvasesApi, type PlanningCanvasListItem } from "@/api/planningCanvases";
@@ -28,7 +29,7 @@ export function BoardSelect({
       onChange={onSelect}
       placeholder="Select a board"
       className="max-w-48"
-      triggerClassName="h-7 px-2 text-xs font-medium"
+      triggerClassName={`h-7 px-2 text-xs font-medium ${MOBILE_TAP_H}`}
     />
   );
 }
@@ -48,7 +49,7 @@ export function ArchivedBoards({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" aria-label="Archived boards">
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Archived boards">
           <Archive className="size-3.5" />
           Archived ({data.length})
         </Button>
