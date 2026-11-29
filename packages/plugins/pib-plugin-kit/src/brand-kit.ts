@@ -16,7 +16,7 @@ export const BRAND_KIT_EVENTS = {
 } as const;
 
 /** The plugins that may read a client's brand kit from the CRM. Add a producer here before it calls `requestBrandKit`. */
-export const BRAND_KIT_PRODUCER_PLUGINS = ["partnersinbiz.studio"] as const;
+export const BRAND_KIT_PRODUCER_PLUGINS = ["partnersinbiz.studio", "partnersinbiz.social"] as const;
 
 export interface BrandKit {
   brandVoice: string | null;
