@@ -2,6 +2,7 @@
 // It records what the caller asked of the host; process behaviour is set per test.
 import type { AcpSessionUpdate } from "../acp-client.js";
 import type { VoiceAcquireInput, VoiceCancelResult, VoiceHostStopReason, VoiceSessionHost, VoiceWarmProcess } from "../session-host.js";
+import type { VoiceSessionRoute } from "../session-instructions.js";
 import type { VoiceTurnBridge } from "../turn-bridge.js";
 
 export interface FakeProcessBehaviour {
@@ -46,12 +47,12 @@ export function createFakeVoiceHost(credentialFile: string, behaviour: FakeProce
     get stopped() {
       return stopped;
     },
-    newSession: async (cwd, systemPrompt) => {
-      calls.push({ op: "newSession", args: [cwd, systemPrompt] });
+    newSession: async (cwd, systemPrompt, route: VoiceSessionRoute) => {
+      calls.push({ op: "newSession", args: [cwd, systemPrompt, route] });
       return behaviour.newSession ? behaviour.newSession(cwd, systemPrompt) : "sess-new";
     },
-    loadSession: async (sessionId, cwd, systemPrompt) => {
-      calls.push({ op: "loadSession", args: [sessionId, cwd, systemPrompt] });
+    loadSession: async (sessionId, cwd, systemPrompt, route: VoiceSessionRoute) => {
+      calls.push({ op: "loadSession", args: [sessionId, cwd, systemPrompt, route] });
       if (behaviour.loadSession) await behaviour.loadSession(sessionId, cwd, systemPrompt);
     },
     prompt: async (input) => {

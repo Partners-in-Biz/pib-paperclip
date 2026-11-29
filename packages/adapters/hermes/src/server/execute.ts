@@ -81,7 +81,7 @@ import {
   resolveHermesAgentSkillsDir,
 } from "./skills.js";
 import { guardEnvStrings, prepareQuery } from "./query-file.js";
-import { parseSessionId, readSessionLineage, resolveRun, type SessionRow } from "./session-metering.js";
+import { parseSessionId, readSessionLineage, readSessionSource, resolveRun, type SessionRow } from "./session-metering.js";
 import {
   DEFAULT_POST_TURN_EXIT_GRACE_SEC,
   TURN_REPORT_FILE_ENV,
@@ -98,6 +98,7 @@ import {
   type RemoteRun,
 } from "./remote.js";
 import type { VoiceHostKey, VoiceHostStopReason } from "./voice/session-host.js";
+import { voiceSessionRoute } from "./voice/session-instructions.js";
 import {
   prewarmVoiceChat,
   readVoiceWarmContext,
@@ -474,18 +475,58 @@ export function hermesSessionSystemPrompt(overlay: string | undefined, agentInst
 }
 
 /**
- * The warm target of a local Hermes agent's chat (M4e). Null when the config cannot run warm (remote
- * execution, a relative Hermes home or working directory).
+ * The provider a run of this config uses, as `executeHermes` resolves it (adapterConfig, then the
+ * Hermes home's config.yaml unless remote, then the model name). The call start resolves it the same
+ * way, so the route it opens the warm session with is the route the turn checks (PAR-15552).
+ */
+async function resolveRunProvider(config: Record<string, unknown>, model: string, detect: boolean): Promise<ReturnType<typeof resolveProvider>> {
+  let detectedConfig: Awaited<ReturnType<typeof detectModel>> | null = null;
+  const explicitProvider = cfgString(config.provider);
+  if (!explicitProvider && detect) {
+    try {
+      detectedConfig = await detectModel(
+        path.join(resolveHermesHome((config.env ?? {}) as Record<string, unknown>), "config.yaml"),
+      );
+    } catch {
+      // Non-fatal — detection failure shouldn't block execution
+    }
+  }
+  return resolveProvider({
+    explicitProvider,
+    detectedProvider: detectedConfig?.provider,
+    detectedModel: detectedConfig?.model,
+    detectedBaseUrl: detectedConfig?.baseUrl,
+    detectedHasApiKey: detectedConfig?.hasApiKey,
+    detectedApiMode: detectedConfig?.apiMode,
+    model,
+  });
+}
+
+/**
+ * The warm target of a local Hermes agent's chat (M4e). Null when the config cannot run warm (a config
+ * that saves no session, no model, a relative Hermes home or working directory). The call start and the
+ * turn both build it here, so a turn that cannot run warm starts no process at call start either.
  */
 function voiceWarmTargetFor(input: {
   config: Record<string, unknown>;
   key: VoiceHostKey;
   cwd: string;
   systemPrompt: string;
+  /** The provider the run resolves ({@link resolveRunProvider}). */
+  provider: string;
 }): VoiceWarmTarget | null {
+  if (cfgBoolean(input.config.persistSession) === false) return null;
   const configEnv = (input.config.env ?? {}) as Record<string, unknown>;
   const hermesHome = resolveHermesHome(configEnv);
   if (!path.isAbsolute(hermesHome) || !path.isAbsolute(input.cwd)) return null;
+  // PAR-15552: the session runs the cold path's model, provider, reasoning and turn limit for this config.
+  const route = voiceSessionRoute({
+    model: cfgString(input.config.model) || DEFAULT_MODEL,
+    provider: input.provider,
+    maxTurns: cfgNumber(input.config.maxTurnsPerRun),
+    extraArgs: cfgStringArray(input.config.extraArgs),
+  });
+  if (!route) return null;
   return {
     key: input.key,
     command: resolveHermesCommand(input.config),
@@ -493,6 +534,7 @@ function voiceWarmTargetFor(input: {
     cwd: input.cwd,
     fingerprint: voiceWarmFingerprint(input.config),
     systemPrompt: input.systemPrompt,
+    route,
     storeEnv: { HERMES_HOME: hermesHome },
   };
 }
@@ -504,7 +546,10 @@ function voiceWarmTargetFor(input: {
  */
 export async function prewarmHermesVoiceCall(input: {
   key: VoiceHostKey;
-  /** The agent's adapter config with plain env values only. */
+  /**
+   * The agent's adapter config with plain env values only, with the voice run profile applied (the
+   * config a voice turn runs with), so the session opens with the turn's route.
+   */
   config: Record<string, unknown>;
   agent: { id: string; companyId: string; name: string };
   /** The instruction copy a voice turn of this agent reads (light preparation). */
@@ -517,13 +562,15 @@ export async function prewarmHermesVoiceCall(input: {
 }): Promise<VoicePrewarmResult> {
   const configEnv = (input.config.env ?? {}) as Record<string, unknown>;
   const instructions = await readHermesAgentInstructions(input.instructionsFilePath ?? undefined, () => {});
+  const model = cfgString(input.config.model) || DEFAULT_MODEL;
   const target = voiceWarmTargetFor({
     config: input.config,
     key: input.key,
     cwd: cfgString(input.config.cwd) || input.cwd,
     systemPrompt: hermesSessionSystemPrompt(cfgEnvString(configEnv.HERMES_EPHEMERAL_SYSTEM_PROMPT), instructions, input.agent),
+    provider: (await resolveRunProvider(input.config, model, true)).provider,
   });
-  if (!target) return { kind: "cold", reason: "not_local" };
+  if (!target) return { kind: "cold", reason: "not_warm_eligible" };
   return prewarmVoiceChat(target, input);
 }
 
@@ -708,30 +755,9 @@ async function executeHermes(
   // This ensures that even if the agent was created before provider tracking
   // was added, or if the model was changed without updating provider, the
   // correct provider is still used.
-  let detectedConfig: Awaited<ReturnType<typeof detectModel>> | null = null;
-  const explicitProvider = cfgString(config.provider);
-
   // The server's own config.yaml says nothing about a remote host's Hermes, so
   // remote runs skip detection and pass only what adapterConfig names.
-  if (!explicitProvider && !remote) {
-    try {
-      detectedConfig = await detectModel(
-        path.join(resolveHermesHome((config.env ?? {}) as Record<string, unknown>), "config.yaml"),
-      );
-    } catch {
-      // Non-fatal — detection failure shouldn't block execution
-    }
-  }
-
-  const { provider: resolvedProvider, resolvedFrom } = resolveProvider({
-    explicitProvider,
-    detectedProvider: detectedConfig?.provider,
-    detectedModel: detectedConfig?.model,
-    detectedBaseUrl: detectedConfig?.baseUrl,
-    detectedHasApiKey: detectedConfig?.hasApiKey,
-    detectedApiMode: detectedConfig?.apiMode,
-    model,
-  });
+  const { provider: resolvedProvider, resolvedFrom } = await resolveRunProvider(config, model, !remote);
 
   // ── Load agent instructions file (Paperclip instruction bundles) ──────
   // Paperclip can materialize managed instructions into instructionsFilePath;
@@ -800,17 +826,13 @@ async function executeHermes(
         key: { companyId: ctx.agent.companyId, agentId: ctx.agent.id, chatId: voiceWarm.chatId, personUserId: voiceWarm.personUserId },
         cwd: path.resolve(localRunCwd(ctx, config)),
         systemPrompt: hermesSessionSystemPrompt(cfgEnvString((config.env as Record<string, unknown> | undefined)?.HERMES_EPHEMERAL_SYSTEM_PROMPT), agentInstructions, ctx.agent),
+        provider: resolvedProvider,
       })
     : null;
   if (voiceWarmTarget) {
-    // A warm process runs the Hermes home's default model (`hermes acp` takes no model flag), so a
-    // turn runs warm only when that is the model and provider this run would use.
-    const homeModel = await detectModel(path.join(voiceWarmTarget.hermesHome, "config.yaml"));
-    const sameModel = !!homeModel && homeModel.model === model
-      && (resolvedProvider === "auto" || homeModel.provider === resolvedProvider);
-    const turn = sameModel
-      ? await takeWarmVoiceTurn(voiceWarmTarget, sessionId ?? null)
-      : { kind: "cold" as const, reason: "model_mismatch" };
+    // PAR-15552: the session was opened with this run's route (the host starts no process for a Hermes
+    // without the per-session route), so the Hermes home's default model plays no part here.
+    const turn = await takeWarmVoiceTurn(voiceWarmTarget, sessionId ?? null);
     if (turn.kind === "warm") {
       const warmResult = await runWarmVoiceTurn({
         ctx,
@@ -913,6 +935,14 @@ async function executeHermes(
   env.HERMES_EPHEMERAL_SYSTEM_PROMPT = hermesSessionSystemPrompt(env.HERMES_EPHEMERAL_SYSTEM_PROMPT, agentInstructions, ctx.agent);
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
+  // PAR-15552: a session a warm voice turn created (`source = "acp"`) saved the Hermes home's default
+  // launch, not this run's. With this opt-in the patched Hermes sends this run's -m, --provider,
+  // --reasoning and --max-turns with each prompt of the run instead of refusing the resume; nothing is
+  // saved on the session. Every other resume is checked by Hermes as before.
+  delete env.HERMES_PIB_RESUME_RUN_ROUTE;
+  if (sessionId && !remote && (await readSessionSource(hermesStoreEnv, sessionId)) === "acp") {
+    env.HERMES_PIB_RESUME_RUN_ROUTE = "1";
+  }
   // Only this run's own dir, never one inherited from the server or config.env.
   if (agentSkillsDir) env[HERMES_AGENT_SKILLS_DIR_ENV] = agentSkillsDir;
   else delete env[HERMES_AGENT_SKILLS_DIR_ENV];
