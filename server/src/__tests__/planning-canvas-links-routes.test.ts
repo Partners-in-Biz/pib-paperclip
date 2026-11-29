@@ -346,6 +346,20 @@ describe("planning canvas links database support", () => {
     });
   });
 
+  describe("visibility (PAR-15442)", () => {
+    it("a personal board's hand-off issue is private; a company board's is not", async () => {
+      const personal = await makeBoard();
+      const res = await handoff(session(OWNER), personal.id, { keys: ["n1"], mode: "single", idempotencyKey: "k-priv" });
+      expect(res.status, res.text).toBe(201);
+      expect((await boardIssues(personal.id))[0]).toMatchObject({ visibility: "private" });
+
+      const company = await makeBoard({ scope: "company", memberAccess: "edit" });
+      const pub = await handoff(session(MEMBER), company.id, { keys: ["n1"], mode: "single", idempotencyKey: "k-pub" });
+      expect(pub.status, pub.text).toBe(201);
+      expect((await boardIssues(company.id))[0]).not.toMatchObject({ visibility: "private" });
+    });
+  });
+
   describe("grant rows (Q6, Q14)", () => {
     it("written only for the board owner's own session on a personal board, with the switch on", async () => {
       vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
