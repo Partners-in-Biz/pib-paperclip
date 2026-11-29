@@ -18,6 +18,7 @@ import {
   proposeExperiment,
   proposePlaybookChange,
   approveExperiment,
+  readMonthlyFocus,
   rejectExperiment,
   rankedHypotheses,
   resolveCrmClient,
@@ -260,12 +261,20 @@ export async function rejectCampaignExperiment(env: CampaignsGrowthEnv, actor: G
   return result;
 }
 
+/** Playbook read enriched with the scope's shared monthly focus from Social when wired on the event bus. */
+export async function getCampaignsPlaybookRecord(env: CampaignsGrowthEnv, actor: GrowthActor, params: Record<string, unknown>) {
+  const result = await getPlaybookRecord(env, actor, params);
+  const resolved = await env.scopes.fromParams(actor.companyId, params);
+  const monthlyFocus = await readMonthlyFocus(env.ctx, actor.companyId, resolved.scope);
+  return { ...result, ...(monthlyFocus ? { monthlyFocus } : {}) };
+}
+
 /** The eight handlers over one env per call (tests pass an env with a fixed scope resolver). */
 export function campaignsGrowthHandlers(envFor: () => CampaignsGrowthEnv): GrowthToolsHost<GrowthActor>["handlers"] {
   const run = (fn: (env: CampaignsGrowthEnv, actor: GrowthActor, p: Record<string, unknown>) => Promise<unknown>) => (actor: GrowthActor, p: Record<string, unknown>) => fn(envFor(), actor, p);
   return {
     "performance-review": run(performanceReview),
-    "get-playbook": run(getPlaybookRecord),
+    "get-playbook": run(getCampaignsPlaybookRecord),
     "propose-playbook-change": run(proposePlaybookChange),
     "decide-playbook-change": run(decidePlaybookChange),
     "list-experiments": run(listExperimentsRecord),

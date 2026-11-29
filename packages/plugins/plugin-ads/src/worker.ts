@@ -22,6 +22,7 @@ import {
   registerCrmProjection,
   registerHireWatch,
   registerModuleWatch,
+  registerMonthlyFocusReplies,
   registerRoleWatch,
   rememberPluginUiBase,
   startHire,
@@ -604,6 +605,8 @@ const plugin = definePlugin({
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
     registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
     registerClientProjectWatch(ctx);
+    // Shared monthly focus replies from Social over the event bus (PAR-15466).
+    registerMonthlyFocusReplies(ctx);
     ctx.events.on("issue.updated", async (event: PluginEvent) => {
       try {
         await onIssueUpdated(ctx, event);

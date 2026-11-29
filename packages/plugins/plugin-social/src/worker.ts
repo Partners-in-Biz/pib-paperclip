@@ -88,6 +88,7 @@ import {
 import { spaceOf } from "./space.js";
 import { registerStudioImport } from "./studio-import.js";
 import { registerSocialBrandKit } from "./brand-kit.js";
+import { registerMonthlyFocusProvider } from "./focus.js";
 import { storeRenderedAsset } from "./asset-path.js";
 import { announceExistingMedia } from "./media-announce.js";
 import { importFromAttachment, importFromUrl, listIssueAttachments, presignUpload, registerAsset } from "./media.js";
@@ -797,6 +798,8 @@ const plugin = definePlugin({
     registerStudioImport(ctx);
     // Client brand kit replies from the CRM over the event bus (for get-playbook and review banned-word checks).
     registerSocialBrandKit(ctx);
+    // Shared monthly focus provider for Ads, Campaigns and SEO over the event bus (PAR-15466).
+    registerMonthlyFocusProvider(ctx);
     // An answered "connect this account" ask verifies the connection (Q9-10); the connect flow itself resolves the asking issue.
     registerAskEffect(CONNECT_EFFECT_KEY, connectEffect);
     installAskEffects(ctx);
