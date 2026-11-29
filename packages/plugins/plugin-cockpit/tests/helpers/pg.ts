@@ -114,7 +114,7 @@ export async function startPg(): Promise<PgHarness> {
   await client.query(`CREATE SCHEMA ${NAMESPACE}`);
   // Stand-in for the host's core table the Cockpit may read.
   await client.query(
-    `CREATE TABLE public.heartbeat_runs (id uuid PRIMARY KEY, company_id uuid NOT NULL, agent_id uuid NOT NULL, status text NOT NULL, started_at timestamptz, finished_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), error text, error_code text, context_snapshot jsonb, retry_of_run_id uuid, usage_json jsonb, continuation_attempt integer, issue_id uuid)`,
+    `CREATE TABLE public.heartbeat_runs (id uuid PRIMARY KEY, company_id uuid NOT NULL, agent_id uuid NOT NULL, status text NOT NULL, started_at timestamptz, finished_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), error text, error_code text, context_snapshot jsonb, retry_of_run_id uuid, usage_json jsonb, continuation_attempt integer, issue_id uuid, stdout_excerpt text, stderr_excerpt text, result_json jsonb)`,
   );
   // The host's trigger set_heartbeat_run_scope_kind (core migration 0313) fills issue_id on insert from the
   // context's issueId, else taskId, when it names an issue of the run's company. The Cockpit joins runs to
@@ -134,6 +134,7 @@ export async function startPg(): Promise<PgHarness> {
   await client.query(`CREATE TABLE public.projects (id uuid PRIMARY KEY, company_id uuid NOT NULL, name text NOT NULL, status text NOT NULL DEFAULT 'backlog', archived_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
   await client.query(`CREATE TRIGGER heartbeat_runs_fill_issue_id BEFORE INSERT ON public.heartbeat_runs FOR EACH ROW EXECUTE FUNCTION public.fill_run_issue_id()`);
   await client.query(`CREATE TABLE public.issue_relations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, issue_id uuid NOT NULL, related_issue_id uuid NOT NULL, type text NOT NULL DEFAULT 'blocks', created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+  await client.query(`CREATE TABLE public.issue_comments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid NOT NULL, issue_id uuid NOT NULL, author_agent_id uuid, author_user_id text, body text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), deleted_at timestamptz)`);
   for (const file of readdirSync(join(PLUGIN_ROOT, "migrations")).sort()) {
     const sql = readFileSync(join(PLUGIN_ROOT, "migrations", file), "utf8");
     for (const statement of splitSqlStatements(sql)) validateMigrationStatement(statement, NAMESPACE);
@@ -161,7 +162,7 @@ export async function startPg(): Promise<PgHarness> {
       namespace: NAMESPACE,
       query: async (sql: string, params: unknown[] = []) => {
         dumpSql("query", sql);
-        validateRuntimeQuery(sql, NAMESPACE, ["issues", "heartbeat_runs", "issue_relations", "projects"]);
+        validateRuntimeQuery(sql, NAMESPACE, ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"]);
         return JSON.parse(JSON.stringify((await run(sql, params)).rows));
       },
       execute: async (sql: string, params: unknown[] = []) => {
@@ -265,6 +266,7 @@ export async function startPg(): Promise<PgHarness> {
     async reset() {
       for (const table of ["memory_feedback", "memory_briefs", "memory_facts", "crm_companies", "crm_contacts", "asks", "activity", "onboarding", "health_warnings", "company_profile", "attestations", "client_revenue", "closeout_reviews", "improvements", "goals", "goal_values", "business_reviews", "credentials", "roles", "health_issues", "brief_issues", "snapshots", "acceptance_runs", "acceptance_requests", "plugin_versions", "eval_results", "repairs", "growth_ledger", "growth_metrics", "hosted_usage"]) await client.query(`DELETE FROM ${NAMESPACE}.${table}`);
       await client.query("DELETE FROM public.heartbeat_runs");
+      await client.query("DELETE FROM public.issue_comments");
       await client.query("DELETE FROM public.issue_relations");
       await client.query("DELETE FROM public.issues");
       await client.query("DELETE FROM public.projects");

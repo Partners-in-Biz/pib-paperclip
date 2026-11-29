@@ -20,19 +20,25 @@ import {
   aggregateFromRow,
   BUDGET_MEANING,
   brief,
+  classifyModelTier,
   emptyAggregate,
   failRate,
   reviewCoverage,
   round,
   splitAuthorsReviewers,
+  summarizeFirstPassReviews,
+  summarizeModelTiers,
   type AgentMeasure,
   type CycleRow,
   type DoneIssueReview,
+  type FirstPassReviewStats,
+  type FirstPassReviewSummary,
   type LimitFailures,
   type MeasureReport,
   type ProjectMeasure,
   type ReasonRow,
   type ReviewCoverage,
+  type ReviewVerdictRow,
   type RunAggregate,
   type SpendWindows,
   type TreeMeasure,
@@ -57,12 +63,21 @@ const ago = (now: Date, hours: number) => new Date(now.getTime() - hours * 3_600
 export const usage = (field: string) => `CASE WHEN r.usage_json ->> '${field}' ~ '^[0-9]+(\\.[0-9]+)?$' THEN (r.usage_json ->> '${field}')::double precision ELSE 0 END`;
 
 /**
+ * Banner emitted when a provider falls back to another model mid-session
+ * (`**Model fallback:** ...` or `Model fallback: ...`). Requires the colon so
+ * unrelated prose like "Using fallback workspace" or "model fallbacks" never
+ * inflates the count (PAR-15472).
+ */
+export const MODEL_FALLBACK_TEXT = `(coalesce(r.stdout_excerpt, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?' OR coalesce(r.stderr_excerpt, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?' OR coalesce(r.result_json::text, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?')`;
+
+/**
  * Runs since a time with the fields every aggregate needs. `$1` company, `$2` since. The issue comes from
  * `issue_id` (set by the host on insert), not `context_snapshot`, which is large: PAR-13397.
  */
 const RUNS = `runs AS (
   SELECT r.agent_id, r.status, r.error_code, r.error, r.retry_of_run_id, r.continuation_attempt, r.started_at,
          r.issue_id::text AS issue_id, r.context_snapshot ->> 'wakeReason' AS wake_reason,
+         ${MODEL_FALLBACK_TEXT} AS model_fallback,
          ${usage("costUsd")} AS usd, ${usage("inputTokens")} AS input_tokens, ${usage("outputTokens")} AS output_tokens, ${usage("cachedInputTokens")} AS cached_tokens,
          CASE WHEN r.finished_at IS NOT NULL AND r.finished_at >= r.started_at THEN EXTRACT(EPOCH FROM (r.finished_at - r.started_at))::double precision END AS secs
     FROM public.heartbeat_runs r
@@ -85,6 +100,7 @@ const AGGREGATE = `count(*)::text AS runs,
        count(*) FILTER (WHERE retry_of_run_id IS NOT NULL)::text AS retries,
        count(*) FILTER (WHERE wake_reason = 'issue_continuation_needed' OR coalesce(continuation_attempt, 0) > 0)::text AS continuations,
        count(*) FILTER (WHERE status IN (${FAILED}) AND ${LIMIT_TEXT})::text AS limit_failures,
+       count(*) FILTER (WHERE model_fallback)::text AS model_fallbacks,
        coalesce(sum(usd), 0)::text AS usd,
        coalesce(sum(input_tokens), 0)::text AS input_tokens,
        coalesce(sum(output_tokens), 0)::text AS output_tokens,
@@ -123,14 +139,44 @@ export async function readAgentRuns(ctx: PluginContext, companyId: string, since
   };
 }
 
-export async function agentNames(env: Env, companyId: string): Promise<Map<string, string>> {
+interface AgentDirectory {
+  names: Map<string, string>;
+  models: Map<string, string | null>;
+  reviewers: string[];
+  authors: string[];
+}
+
+function readAgentModel(agent: Raw): string | null {
+  const cfg = agent.adapterConfig && typeof agent.adapterConfig === "object" ? (agent.adapterConfig as Raw) : null;
+  const model = text(cfg?.model ?? agent.model);
+  return model;
+}
+
+export async function agentDirectory(env: Env, companyId: string, reviewerAgentId?: string | null): Promise<AgentDirectory> {
   try {
     const list = (await env.ctx.agents.list({ companyId, limit: 200 })) as unknown as Raw[];
-    return new Map(list.map((a) => [String(a.id), String(a.name ?? "Agent")]));
+    const names = new Map<string, string>();
+    const models = new Map<string, string | null>();
+    const active: Array<{ id: string; name: string; title: string | null; role: string | null }> = [];
+    for (const a of list) {
+      const id = String(a.id);
+      const name = String(a.name ?? "Agent");
+      names.set(id, name);
+      models.set(id, readAgentModel(a));
+      if (!["terminated", "archived", "deleted"].includes(String(a.status ?? ""))) {
+        active.push({ id, name, title: text(a.title), role: text(a.role) });
+      }
+    }
+    const { authors, reviewers } = splitAuthorsReviewers(active, [reviewerAgentId]);
+    return { names, models, authors, reviewers };
   } catch (error) {
     env.ctx.logger.info("Cockpit measure: agent list failed", { companyId, error: message(error) });
-    return new Map();
+    return { names: new Map(), models: new Map(), authors: [], reviewers: reviewerAgentId ? [reviewerAgentId] : [] };
   }
+}
+
+export async function agentNames(env: Env, companyId: string): Promise<Map<string, string>> {
+  return (await agentDirectory(env, companyId)).names;
 }
 
 /**
@@ -142,6 +188,8 @@ export async function agentNames(env: Env, companyId: string): Promise<Map<strin
  */
 export interface AgentMeasureBrief {
   windowHours: number;
+  model?: string | null;
+  modelTier?: string;
   /** What the agent's tokens would cost at list price. Not billed: Claude runs on a flat plan, so budgets stay empty. */
   notionalUsd: number;
   tokens: { input: number; output: number; cached: number };
@@ -151,6 +199,7 @@ export interface AgentMeasureBrief {
   retries?: number;
   continuations?: number;
   limitFailures?: number;
+  modelFallbacks?: number;
   /** The three most common reasons. */
   cancellations?: Array<{ reason: string; count: number }>;
   failures?: Array<{ reason: string; count: number }>;
@@ -158,6 +207,7 @@ export interface AgentMeasureBrief {
   usdPerDone?: number;
   runsPerDone?: number;
   failRate?: number;
+  firstPassReview?: FirstPassReviewStats;
 }
 
 /** How many reasons a measure lists for cancellations and for failures. */
@@ -174,28 +224,50 @@ export function compactMeasure(m: AgentMeasure, windowHours: number): AgentMeasu
     wallHours: b.wallHours,
     doneIssues: m.doneIssues,
   };
+  if (m.model) out.model = m.model;
+  if (m.modelTier && m.modelTier !== "unspecified") out.modelTier = m.modelTier;
   if (b.retries) out.retries = b.retries;
   if (b.continuations) out.continuations = b.continuations;
   if (b.limitFailures) out.limitFailures = b.limitFailures;
+  if (b.modelFallbacks) out.modelFallbacks = b.modelFallbacks;
   if (m.cancellations.length) out.cancellations = m.cancellations.slice(0, MEASURE_REASONS_SHOWN);
   if (m.failures.length) out.failures = m.failures.slice(0, MEASURE_REASONS_SHOWN);
   if (m.usdPerDone !== null) out.usdPerDone = m.usdPerDone;
   if (m.runsPerDone !== null) out.runsPerDone = m.runsPerDone;
   if (m.failRate !== null && m.failRate > 0) out.failRate = round(m.failRate, 3);
+  if (m.firstPassReview && m.firstPassReview.reviewed > 0) out.firstPassReview = m.firstPassReview;
   return out;
 }
 
 /** Every agent's measures over the window, by agent id. An agent with no runs is not in the map. */
 export async function agentMeasureBriefs(env: Env, companyId: string, windowHours: number): Promise<Map<string, AgentMeasureBrief>> {
-  const read = await readAgentRuns(env.ctx, companyId, ago(env.now(), windowHours));
+  const since = ago(env.now(), windowHours);
+  const [read, dir] = await Promise.all([readAgentRuns(env.ctx, companyId, since), agentDirectory(env, companyId)]);
+  const firstPass = await readReviewVerdictRows(env.ctx, companyId, since, dir.reviewers)
+    .then((rows) => summarizeFirstPassReviews(rows, dir.names))
+    .catch(() => null);
+  const firstPassByAuthor = new Map<string, FirstPassReviewStats>(Object.entries(firstPass?.byAuthor ?? {}));
   const out = new Map<string, AgentMeasureBrief>();
-  for (const a of agentMeasures({ ...read, names: new Map() })) out.set(a.agentId, compactMeasure(a, windowHours));
+  for (const a of agentMeasures({ ...read, names: dir.names, models: dir.models, firstPassByAuthor })) {
+    out.set(a.agentId, compactMeasure(a, windowHours));
+  }
   return out;
 }
 
-export async function measureAgents(env: Env, companyId: string, since: string): Promise<AgentMeasure[]> {
-  const [read, names] = await Promise.all([readAgentRuns(env.ctx, companyId, since), agentNames(env, companyId)]);
-  return agentMeasures({ ...read, names });
+export async function measureAgents(env: Env, companyId: string, since: string, reviewerAgentId?: string | null): Promise<{ agents: AgentMeasure[]; dir: AgentDirectory; firstPass: FirstPassReviewSummary | null }> {
+  const [read, dir] = await Promise.all([readAgentRuns(env.ctx, companyId, since), agentDirectory(env, companyId, reviewerAgentId)]);
+  const firstPass = await readReviewVerdictRows(env.ctx, companyId, since, dir.reviewers)
+    .then((rows) => summarizeFirstPassReviews(rows, dir.names))
+    .catch((error) => {
+      env.ctx.logger.info("Cockpit first-pass review read failed", { companyId, error: message(error) });
+      return null;
+    });
+  const firstPassByAuthor = new Map<string, FirstPassReviewStats>(Object.entries(firstPass?.byAuthor ?? {}));
+  return {
+    agents: agentMeasures({ ...read, names: dir.names, models: dir.models, firstPassByAuthor }),
+    dir,
+    firstPass,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +280,7 @@ export async function readProjectRuns(ctx: PluginContext, companyId: string, sin
       `WITH ${RUNS},
        scoped AS (
          SELECT runs.agent_id, runs.status, runs.error_code, runs.error, runs.retry_of_run_id, runs.continuation_attempt, runs.started_at, runs.issue_id, runs.wake_reason,
-                runs.usd, runs.input_tokens, runs.output_tokens, runs.cached_tokens, runs.secs, i.project_id
+                runs.model_fallback, runs.usd, runs.input_tokens, runs.output_tokens, runs.cached_tokens, runs.secs, i.project_id
            FROM runs JOIN public.issues i ON i.id::text = runs.issue_id AND i.company_id = $3::uuid),
        agg AS (
          SELECT project_id::text AS project_id, ${AGGREGATE} FROM scoped GROUP BY project_id ORDER BY sum(usd) DESC, count(*) DESC LIMIT $4)
@@ -248,6 +320,7 @@ export async function readTreeRuns(ctx: PluginContext, companyId: string, since:
               count(*) FILTER (WHERE retry_of_run_id IS NOT NULL) AS retries,
               count(*) FILTER (WHERE wake_reason = 'issue_continuation_needed' OR coalesce(continuation_attempt, 0) > 0) AS continuations,
               count(*) FILTER (WHERE status IN (${FAILED}) AND ${LIMIT_TEXT}) AS limit_failures,
+              count(*) FILTER (WHERE model_fallback) AS model_fallbacks,
               sum(usd) AS usd, sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens, sum(cached_tokens) AS cached_tokens, sum(secs) AS wall_sec
          FROM runs WHERE issue_id IS NOT NULL GROUP BY issue_id, agent_id),
      up AS (
@@ -259,12 +332,12 @@ export async function readTreeRuns(ctx: PluginContext, companyId: string, since:
      roots AS (SELECT issue_id::text AS issue_id, cur_id AS root_id FROM up WHERE next_id IS NULL OR depth = 20),
      per AS (
        SELECT ro.root_id, ri.agent_id, sum(ri.runs) AS runs, sum(ri.ok) AS ok, sum(ri.failed) AS failed, sum(ri.cancelled) AS cancelled, sum(ri.retries) AS retries,
-              sum(ri.continuations) AS continuations, sum(ri.limit_failures) AS limit_failures, sum(ri.usd) AS usd, sum(ri.input_tokens) AS input_tokens,
+              sum(ri.continuations) AS continuations, sum(ri.limit_failures) AS limit_failures, sum(ri.model_fallbacks) AS model_fallbacks, sum(ri.usd) AS usd, sum(ri.input_tokens) AS input_tokens,
               sum(ri.output_tokens) AS output_tokens, sum(ri.cached_tokens) AS cached_tokens, sum(ri.wall_sec) AS wall_sec, count(DISTINCT ri.issue_id) AS issues
          FROM run_issue ri JOIN roots ro ON ro.issue_id = ri.issue_id GROUP BY ro.root_id, ri.agent_id),
      top AS (SELECT root_id FROM per GROUP BY root_id ORDER BY sum(usd) DESC LIMIT $5)
      SELECT per.root_id::text AS root_id, per.agent_id::text AS agent_id, per.runs::text AS runs, per.ok::text AS ok, per.failed::text AS failed, per.cancelled::text AS cancelled,
-            per.retries::text AS retries, per.continuations::text AS continuations, per.limit_failures::text AS limit_failures, per.usd::text AS usd,
+            per.retries::text AS retries, per.continuations::text AS continuations, per.limit_failures::text AS limit_failures, per.model_fallbacks::text AS model_fallbacks, per.usd::text AS usd,
             per.input_tokens::text AS input_tokens, per.output_tokens::text AS output_tokens, per.cached_tokens::text AS cached_tokens, per.wall_sec::text AS wall_sec,
             per.issues::text AS issues, root.identifier, root.title
        FROM per JOIN top ON top.root_id = per.root_id JOIN public.issues root ON root.id = per.root_id AND root.company_id = $6::uuid`,
@@ -282,6 +355,7 @@ export async function readTreeRuns(ctx: PluginContext, companyId: string, since:
     tree.retries += agg.retries;
     tree.continuations += agg.continuations;
     tree.limitFailures += agg.limitFailures;
+    tree.modelFallbacks += agg.modelFallbacks;
     tree.usd += agg.usd;
     tree.inputTokens += agg.inputTokens;
     tree.outputTokens += agg.outputTokens;
@@ -467,6 +541,48 @@ export async function measureReviewCoverage(env: Env, companyId: string, days = 
   }
 }
 
+/** Reviewer verdict comments in the window (used to compute first-pass approval vs rework rate). */
+export async function readReviewVerdictRows(ctx: PluginContext, companyId: string, since: string, reviewers: string[], limit = 1500): Promise<ReviewVerdictRow[]> {
+  if (reviewers.length === 0) return [];
+  const rows = await ctx.db.query<Raw>(
+    `SELECT c.issue_id::text AS issue_id,
+            i.assignee_agent_id::text AS author_agent_id,
+            c.author_agent_id::text AS reviewer_agent_id,
+            c.created_at,
+            c.body
+       FROM public.issue_comments c
+       JOIN public.issues i ON i.id = c.issue_id AND i.company_id = c.company_id
+      WHERE c.company_id = $1::uuid
+        AND c.created_at >= $2::timestamptz
+        AND c.deleted_at IS NULL
+        AND i.hidden_at IS NULL
+        AND c.author_agent_id = ANY(ARRAY(SELECT jsonb_array_elements_text($3::jsonb))::uuid[])
+        AND c.body ~* '\\m(PASS|APPROVED|LGTM|REQUEST_CHANGES|REQUEST CHANGES|CHANGES_REQUESTED|NEEDS_CHANGES|REJECT|REJECTED|FAIL)\\M'
+      ORDER BY c.created_at ASC
+      LIMIT $4`,
+    [companyId, since, JSON.stringify(reviewers), limit],
+  );
+  return rows.map((r) => ({
+    issueId: String(r.issue_id),
+    authorAgentId: text(r.author_agent_id),
+    reviewerAgentId: String(r.reviewer_agent_id),
+    createdAt: iso(r.created_at) ?? "",
+    body: String(r.body ?? ""),
+  }));
+}
+
+/** First-pass reviewer approval rate over the last `windowHours` hours. */
+export async function measureFirstPassReviews(env: Env, companyId: string, windowHours = 168, reviewerAgentId?: string | null): Promise<FirstPassReviewSummary | null> {
+  try {
+    const dir = await agentDirectory(env, companyId, reviewerAgentId);
+    const rows = await readReviewVerdictRows(env.ctx, companyId, ago(env.now(), windowHours), dir.reviewers);
+    return summarizeFirstPassReviews(rows, dir.names);
+  } catch (error) {
+    env.ctx.logger.info("Cockpit first-pass review measure failed", { companyId, error: message(error) });
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The report
 // ---------------------------------------------------------------------------
@@ -481,6 +597,7 @@ const sumAggregates = (list: RunAggregate[]): RunAggregate => {
     total.retries += a.retries;
     total.continuations += a.continuations;
     total.limitFailures += a.limitFailures;
+    total.modelFallbacks += a.modelFallbacks;
     total.usd += a.usd;
     total.inputTokens += a.inputTokens;
     total.outputTokens += a.outputTokens;
@@ -498,20 +615,33 @@ export interface ReportOptions {
   reviewerAgentId?: string | null;
 }
 
-/** The measure report: company totals, per agent, per project, per issue tree, review coverage, limit failures and spend. */
+/** The measure report: company totals, per agent, per model tier, per project, per issue tree, review coverage, first-pass approval rate, limit failures and spend. */
 export async function measureReport(env: Env, companyId: string, options: ReportOptions = {}): Promise<MeasureReport> {
   const windowHours = Math.min(Math.max(Math.round(options.windowHours ?? 168), 1), 24 * 60);
   const parts = new Set(options.parts ?? ["agents", "projects", "trees", "review", "limits"]);
   const now = env.now();
   const since = ago(now, windowHours);
-  const [agents, projects, trees, review, limits, spend] = await Promise.all([
-    parts.has("agents") ? measureAgents(env, companyId, since).catch(() => [] as AgentMeasure[]) : Promise.resolve([] as AgentMeasure[]),
+  const [agentBundle, projects, trees, review, limits, spend] = await Promise.all([
+    parts.has("agents")
+      ? measureAgents(env, companyId, since, options.reviewerAgentId).catch(() => ({
+          agents: [] as AgentMeasure[],
+          dir: { names: new Map<string, string>(), models: new Map<string, string | null>(), authors: [] as string[], reviewers: [] as string[] },
+          firstPass: null as FirstPassReviewSummary | null,
+        }))
+      : Promise.resolve({
+          agents: [] as AgentMeasure[],
+          dir: { names: new Map<string, string>(), models: new Map<string, string | null>(), authors: [] as string[], reviewers: [] as string[] },
+          firstPass: null as FirstPassReviewSummary | null,
+        }),
     parts.has("projects") ? readProjectRuns(env.ctx, companyId, since).catch(() => [] as ProjectMeasure[]) : Promise.resolve([] as ProjectMeasure[]),
     parts.has("trees") ? readTreeRuns(env.ctx, companyId, since).catch(() => [] as TreeMeasure[]) : Promise.resolve([] as TreeMeasure[]),
     parts.has("review") ? measureReviewCoverage(env, companyId, 30, options.reviewerAgentId) : Promise.resolve(null),
     parts.has("limits") ? readLimitFailures(env.ctx, companyId, since).catch(() => ({ total: 0, byAgent: [], since: null }) as LimitFailures) : Promise.resolve({ total: 0, byAgent: [], since: null } as LimitFailures),
     readSpendWindows(env.ctx, companyId, now).catch(() => ({ usd24h: 0, usd7d: 0, usdBaseline7d: 0, daysWithData: 0 }) as SpendWindows),
   ]);
+  const agents = agentBundle.agents;
+  const firstPassReview = agentBundle.firstPass ?? (parts.has("review") ? await measureFirstPassReviews(env, companyId, windowHours, options.reviewerAgentId) : null);
+  const byModelTier = summarizeModelTiers(agents, agentBundle.dir.models);
   const total = sumAggregates(agents);
   const doneIssues = agents.reduce((sum, a) => sum + a.doneIssues, 0);
   return {
@@ -519,10 +649,24 @@ export async function measureReport(env: Env, companyId: string, options: Report
     generatedAt: now.toISOString(),
     budgetMeaning: BUDGET_MEANING,
     company: { ...brief(total), usdPerDay: round(total.usd / (windowHours / 24)), doneIssues, usdPerDone: doneIssues > 0 ? round(total.usd / doneIssues) : null, failRate: failRate(total) === null ? null : round(failRate(total)!, 3) },
-    agents: agents.slice(0, 30).map((a) => ({ ...brief(a), agentId: a.agentId, name: a.name, doneIssues: a.doneIssues, usdPerDone: a.usdPerDone, runsPerDone: a.runsPerDone, failRate: a.failRate === null ? null : round(a.failRate, 3), cancellations: a.cancellations, failures: a.failures })),
+    agents: agents.slice(0, 30).map((a) => ({
+      ...brief(a),
+      agentId: a.agentId,
+      name: a.name,
+      ...(a.model !== undefined ? { model: a.model, modelTier: a.modelTier ?? classifyModelTier(a.model) } : {}),
+      doneIssues: a.doneIssues,
+      usdPerDone: a.usdPerDone,
+      runsPerDone: a.runsPerDone,
+      failRate: a.failRate === null ? null : round(a.failRate, 3),
+      ...(a.firstPassReview ? { firstPassReview: a.firstPassReview } : {}),
+      cancellations: a.cancellations,
+      failures: a.failures,
+    })),
+    byModelTier,
     projects: projects.map((p) => ({ ...brief(p), projectId: p.projectId, name: p.name, doneIssues: p.doneIssues, usdPerDone: p.usdPerDone })),
     issueTrees: trees.map((t) => ({ ...brief(t), rootId: t.rootId, identifier: t.identifier, title: t.title, agents: t.agents.slice(0, 5) })),
     reviewCoverage: review,
+    firstPassReview,
     limitFailures: limits,
     spend,
   };

@@ -22,10 +22,10 @@ d("measurement layer (Postgres)", () => {
   const NOW = new Date("2026-10-03T12:00:00.000Z");
   const ago = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
 
-  const run = (agentId: string, status: string, hoursAgo: number, extra: { usd?: unknown; input?: number; output?: number; secs?: number | null; code?: string | null; error?: string | null; issueId?: string | null; wake?: string | null; retryOf?: string | null; continuation?: number; company?: string } = {}) =>
+  const run = (agentId: string, status: string, hoursAgo: number, extra: { usd?: unknown; input?: number; output?: number; secs?: number | null; code?: string | null; error?: string | null; issueId?: string | null; wake?: string | null; retryOf?: string | null; continuation?: number; company?: string; stdout?: string | null; stderr?: string | null; resultJson?: unknown } = {}) =>
     h.client.query(
-      `INSERT INTO public.heartbeat_runs (id, company_id, agent_id, status, started_at, finished_at, error, error_code, context_snapshot, retry_of_run_id, usage_json, continuation_attempt)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12)`,
+      `INSERT INTO public.heartbeat_runs (id, company_id, agent_id, status, started_at, finished_at, error, error_code, context_snapshot, retry_of_run_id, usage_json, continuation_attempt, stdout_excerpt, stderr_excerpt, result_json)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12, $13, $14, $15::jsonb)`,
       [
         uuid(),
         extra.company ?? COMPANY,
@@ -39,6 +39,9 @@ d("measurement layer (Postgres)", () => {
         extra.retryOf ?? null,
         JSON.stringify(extra.usd === undefined && extra.input === undefined ? {} : { costUsd: extra.usd, inputTokens: extra.input ?? 0, outputTokens: extra.output ?? 0, cachedInputTokens: 1000 }),
         extra.continuation ?? 0,
+        extra.stdout ?? null,
+        extra.stderr ?? null,
+        extra.resultJson === undefined ? null : JSON.stringify(extra.resultJson),
       ],
     );
 
@@ -322,6 +325,81 @@ d("measurement layer (Postgres)", () => {
       expect(report.reviewCoverage).toMatchObject({ done: 1, reviewed: 0 });
       expect(report.budgetMeaning).toContain("notional USD");
       expect(report.spend.usd24h).toBeCloseTo(2, 6);
+    });
+
+    it("counts Model fallback banners without workspace-fallback noise, plus first-pass review rates and model-tier rollups (PAR-15472)", async () => {
+      const env = { ctx: h.ctx, skills: { ensure: async () => [], soon: async () => undefined, force: async () => [] }, now: () => NOW } as never;
+      (h.ctx as unknown as { agents: unknown }).agents = {
+        list: async () => [
+          { id: A, name: "Developer", status: "idle", adapterConfig: { model: "claude-sonnet-5-5" } },
+          { id: B, name: "Code Reviewer", status: "idle", adapterConfig: { model: "claude-opus-5-5" } },
+          { id: C, name: "Support", status: "idle", adapterConfig: { model: "claude-haiku-5-5" } },
+        ],
+      };
+      // Real Model fallback banners (markdown bold + plain + result_json)
+      await run(A, "succeeded", 5, { usd: 2, stdout: "**Model fallback:** claude-opus-5-5 declined; retried with claude-sonnet-5-5." });
+      await run(A, "succeeded", 4, { usd: 1, stderr: "Model fallback: switched to fallback provider." });
+      // False positives that MUST NOT be counted
+      await run(A, "succeeded", 3, { usd: 1, stdout: "Using fallback workspace /tmp/ws for this run. Also discusses model fallbacks." });
+      await run(C, "succeeded", 2, { usd: 0.5, resultJson: { banner: "**Model fallback:** switched model" } });
+
+      await issue(ISSUE.root, "PAR-101", { agent: A, completedHoursAgo: 2 });
+      await issue(ISSUE.child, "PAR-102", { agent: A, completedHoursAgo: 1 });
+      await issue(ISSUE.other, "PAR-103", { agent: C, completedHoursAgo: 1 });
+
+      // Reviewer verdicts: PAR-101 PASS on first review; PAR-102 REQUEST_CHANGES then PASS -> rework; PAR-103 APPROVED
+      await h.client.query(
+        `INSERT INTO public.issue_comments (company_id, issue_id, author_agent_id, body, created_at) VALUES
+         ($1, $2, $3, 'Checking diff now', $4),
+         ($1, $2, $3, 'Review verdict: PASS', $5),
+         ($1, $6, $3, 'REQUEST_CHANGES: add regression test', $7),
+         ($1, $6, $3, 'PASS after test added', $8),
+         ($1, $9, $3, 'APPROVED', $10)`,
+        [COMPANY, ISSUE.root, B, ago(3), ago(2.5), ISSUE.child, ago(2.4), ago(1.5), ISSUE.other, ago(1.2)],
+      );
+
+      const report = await measureReport(env, COMPANY, { windowHours: 48 });
+      expect(report.company.modelFallbacks).toBe(3);
+      const dev = report.agents.find((a) => a.agentId === A)!;
+      expect(dev).toMatchObject({
+        model: "claude-sonnet-5-5",
+        modelTier: "sonnet",
+        modelFallbacks: 2,
+        runsPerDone: 1.5,
+        firstPassReview: { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
+      });
+      const sup = report.agents.find((a) => a.agentId === C)!;
+      expect(sup).toMatchObject({
+        model: "claude-haiku-5-5",
+        modelTier: "haiku",
+        modelFallbacks: 1,
+        runsPerDone: 1,
+        firstPassReview: { reviewed: 1, firstPassApproved: 1, rework: 0, rate: 1 },
+      });
+      expect(report.firstPassReview).toMatchObject({
+        reviewed: 3,
+        firstPassApproved: 2,
+        rework: 1,
+        rate: 0.667,
+      });
+      expect(report.byModelTier.find((t) => t.tier === "sonnet")).toMatchObject({
+        tier: "sonnet",
+        seats: 1,
+        runs: 3,
+        modelFallbacks: 2,
+        doneIssues: 2,
+        runsPerDone: 1.5,
+        firstPassReview: { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
+      });
+      expect(report.byModelTier.find((t) => t.tier === "haiku")).toMatchObject({
+        tier: "haiku",
+        seats: 1,
+        runs: 1,
+        modelFallbacks: 1,
+        doneIssues: 1,
+        runsPerDone: 1,
+        firstPassReview: { reviewed: 1, firstPassApproved: 1, rework: 0, rate: 1 },
+      });
     });
   });
 });

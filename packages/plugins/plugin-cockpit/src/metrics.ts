@@ -19,7 +19,7 @@ import { listSnapshots } from "./db.js";
 import type { Env } from "./env.js";
 import { message } from "./env.js";
 import { isToolBehaviourFact } from "./improvements-model.js";
-import { readAgentRuns, measureReviewCoverage, readCycleRows, readLimitFailures } from "./measure.js";
+import { readAgentRuns, measureFirstPassReviews, measureReviewCoverage, readCycleRows, readLimitFailures } from "./measure.js";
 import { cycleHours, failRate, reviewPassRate, round } from "./measure-model.js";
 import { parseSnapshot } from "./merge.js";
 import { memoryStats } from "./memory/store.js";
@@ -170,6 +170,16 @@ export class MetricReader {
       }
       case "limit_failures_7d":
         return reading((await readLimitFailures(this.env.ctx, companyId, new Date(now.getTime() - WEEK_MS).toISOString())).total);
+      case "model_fallbacks_7d": {
+        const { aggregates } = await this.week();
+        let fallbacks = 0;
+        for (const a of aggregates.values()) fallbacks += a.modelFallbacks;
+        return reading(fallbacks);
+      }
+      case "first_pass_approval_rate": {
+        const fp = await measureFirstPassReviews(this.env, companyId, 168);
+        return reading(fp?.rate == null ? null : fp.rate * 100, fp?.rate == null ? "No reviewed work with verdicts in the window." : null);
+      }
       case "blocked_no_way_out":
         return reading(
           await this.count(
@@ -219,7 +229,7 @@ export class MetricReader {
     const { aggregates, done } = await this.week();
     const a = aggregates.get(agentId);
     const label = `Agent ${agentId.slice(0, 8)}: ${info.label}`;
-    if (!a) return { key, label, unit: info.unit, value: metric === "runs_7d" || metric === "usd_7d" ? 0 : null, note: "The agent had no runs in the window." };
+    if (!a) return { key, label, unit: info.unit, value: metric === "runs_7d" || metric === "usd_7d" || metric === "model_fallbacks_7d" ? 0 : null, note: "The agent had no runs in the window." };
     const finished = done.get(agentId) ?? 0;
     const rate = failRate(a);
     const values: Record<AgentMetric, number | null> = {
@@ -229,6 +239,7 @@ export class MetricReader {
       usd_per_done: finished === 0 ? null : a.usd / finished,
       usd_7d: a.usd,
       runs_7d: a.runs,
+      model_fallbacks_7d: a.modelFallbacks,
     };
     const value = values[metric];
     return { key, label, unit: info.unit, value: value === null ? null : round(value, 2), note: value === null ? "Not enough data in the window." : null };
