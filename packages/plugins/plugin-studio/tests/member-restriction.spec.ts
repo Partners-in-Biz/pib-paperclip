@@ -436,6 +436,8 @@ const BOARD_AND_EDIT_WORK: Array<[string, Record<string, unknown>]> = [
   ["video-edit-brand-kit-save", { client: `company:${CLIENT}`, kit: { handle: "@acme" } }],
   ["video-edit-apply-brand-kit", { editId: CLIENT_EDIT, baseRevision: 1 }],
   ["video-edit-template-save", { editId: CLIENT_EDIT, name: "Promo" }],
+  ["video-edit-template-list", { client: `company:${CLIENT}` }],
+  ["video-edit-from-template", { templateId: "t1", client: `company:${CLIENT}`, slots: { 1: CLIENT_ASSET } }],
 ];
 
 describe("Studio person path: client boards and video edits are closed to restricted members (PAR-14298)", () => {

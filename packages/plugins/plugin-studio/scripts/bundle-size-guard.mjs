@@ -12,7 +12,7 @@ import { checkMlDist, ML_BUDGET, mlBytes } from "./ml-dist-check.mjs";
 // below still guard that, and the stickers are served files under dist/ui/stickers).
 // 2026-11-25: raised to 1,200,000 for Studio 0.1.71 (PAR-14281: the board generate card and its model list grew the
 // unminified UI to 1,162,774 bytes; no font or sticker is inlined, the checks below still guard that).
-const BUDGET = 1_200_000; // bytes; was 1,150,000, before that 1,050,000, before that 950,000 (897,553 before B12 + ~2 KB loader + 50 KB)
+const BUDGET = 1_250_000; // bytes; was 1,200,000 (slice 6 brand kit + template UI: 1,203,800), before that 1,150,000, before that 1,050,000, before that 950,000 (897,553 before B12 + ~2 KB loader + 50 KB)
 const bundle = new URL("../dist/ui/index.js", import.meta.url);
 const fontsDir = new URL("../dist/ui/fonts/", import.meta.url);
 const size = statSync(bundle).size;
