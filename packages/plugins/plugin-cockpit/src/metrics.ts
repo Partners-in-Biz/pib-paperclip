@@ -174,7 +174,7 @@ export class MetricReader {
         const { aggregates } = await this.week();
         let fallbacks = 0;
         for (const a of aggregates.values()) fallbacks += a.modelFallbacks;
-        return reading(fallbacks);
+        return reading(fallbacks, "Lower bound: read from the trailing 32 KB stdout_excerpt, so early fallbacks in very long runs are not seen.");
       }
       case "first_pass_approval_rate": {
         const fp = await measureFirstPassReviews(this.env, companyId, 168);

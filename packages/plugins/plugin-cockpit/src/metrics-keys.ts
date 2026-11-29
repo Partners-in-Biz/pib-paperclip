@@ -39,7 +39,7 @@ export const COMPANY_METRICS = {
   cycle_hours: { label: "Median hours from an issue created to done (30 days)", unit: "h", better: "lower" },
   review_latency_p90_hours: { label: "Slowest 10% of reviews, hours (30 days)", unit: "h", better: "lower" },
   limit_failures_7d: { label: "Runs that hit the subscription limit (7 days)", unit: "runs", better: "lower" },
-  model_fallbacks_7d: { label: "Runs with a model fallback (7 days)", unit: "runs", better: "lower" },
+  model_fallbacks_7d: { label: "Runs with a model fallback in trailing 32 KB stdout excerpt (7 days, lower bound)", unit: "runs", better: "lower" },
   first_pass_approval_rate: { label: "Reviewed work approved on the first pass (7 days)", unit: "%", better: "higher" },
   blocked_no_way_out: { label: "Issues blocked with no way out", unit: "issues", better: "lower" },
   blocked_uncovered: { label: "Blocked issues nobody is working to unblock (no owner, ask or live blocker)", unit: "issues", better: "lower" },
@@ -59,7 +59,7 @@ export const AGENT_METRICS = {
   usd_per_done: { label: "notional spend per finished issue (7 days)", unit: "USD", better: "lower" },
   usd_7d: { label: "notional spend (7 days)", unit: "USD", better: "lower" },
   runs_7d: { label: "runs (7 days)", unit: "runs", better: "lower" },
-  model_fallbacks_7d: { label: "runs with a model fallback (7 days)", unit: "runs", better: "lower" },
+  model_fallbacks_7d: { label: "runs with a model fallback in trailing 32 KB stdout excerpt (7 days, lower bound)", unit: "runs", better: "lower" },
 } as const satisfies Record<string, MetricInfo>;
 export type AgentMetric = keyof typeof AGENT_METRICS;
 

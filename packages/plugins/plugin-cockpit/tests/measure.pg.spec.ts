@@ -327,7 +327,7 @@ d("measurement layer (Postgres)", () => {
       expect(report.spend.usd24h).toBeCloseTo(2, 6);
     });
 
-    it("counts Model fallback banners without workspace-fallback noise, plus first-pass review rates and model-tier rollups (PAR-15472)", async () => {
+    it("counts anchored **Model fallback:** banners without inline prose noise, computes full-history first-pass review rates, and rolls up model tiers (PAR-15472)", async () => {
       const env = { ctx: h.ctx, skills: { ensure: async () => [], soon: async () => undefined, force: async () => [] }, now: () => NOW } as never;
       (h.ctx as unknown as { agents: unknown }).agents = {
         list: async () => [
@@ -336,26 +336,39 @@ d("measurement layer (Postgres)", () => {
           { id: C, name: "Support", status: "idle", adapterConfig: { model: "claude-haiku-5-5" } },
         ],
       };
-      // Real Model fallback banners (markdown bold + plain + result_json)
+      // Real anchored **Model fallback:** banners in stdout_excerpt
       await run(A, "succeeded", 5, { usd: 2, stdout: "**Model fallback:** claude-opus-5-5 declined; retried with claude-sonnet-5-5." });
-      await run(A, "succeeded", 4, { usd: 1, stderr: "Model fallback: switched to fallback provider." });
-      // False positives that MUST NOT be counted
-      await run(A, "succeeded", 3, { usd: 1, stdout: "Using fallback workspace /tmp/ws for this run. Also discusses model fallbacks." });
-      await run(C, "succeeded", 2, { usd: 0.5, resultJson: { banner: "**Model fallback:** switched model" } });
+      await run(A, "succeeded", 4, { usd: 1, stdout: "starting turn\n  **Model fallback:** switched model\ndone" });
+      // Hostile false positives that MUST NOT be counted:
+      // - workspace fallback + inline quoted "Model fallback:" + lowercase + result_json summary
+      await run(A, "succeeded", 3, {
+        usd: 1,
+        stdout: 'Using fallback workspace /tmp/ws. Track "Model fallback:" turns and model fallback: notes.',
+        stderr: "Model fallback: plain unanchored note",
+        resultJson: { summary: "**Model fallback:** quoted inside agent summary" },
+      });
+      await run(C, "succeeded", 2, { usd: 0.5, stdout: "**Model fallback:** claude-haiku-5-5 fallback" });
 
       await issue(ISSUE.root, "PAR-101", { agent: A, completedHoursAgo: 2 });
       await issue(ISSUE.child, "PAR-102", { agent: A, completedHoursAgo: 1 });
       await issue(ISSUE.other, "PAR-103", { agent: C, completedHoursAgo: 1 });
+      await issue(ISSUE.grand, "PAR-104", { agent: A, completedHoursAgo: 1 });
 
-      // Reviewer verdicts: PAR-101 PASS on first review; PAR-102 REQUEST_CHANGES then PASS -> rework; PAR-103 APPROVED
+      // Reviewer comments:
+      // - PAR-101: neutral prose mentioning 'pass' first, then PASS: marker -> first-pass approved
+      // - PAR-102: CHANGES NEEDED: inside window then PASS: -> rework
+      // - PAR-103: Approved: inside window -> first-pass approved
+      // - PAR-104: CHANGES NEEDED: BEFORE the 48h window (72h ago), then PASS: INSIDE the window (1h ago) -> NOT a first-pass approval in window!
       await h.client.query(
         `INSERT INTO public.issue_comments (company_id, issue_id, author_agent_id, body, created_at) VALUES
-         ($1, $2, $3, 'Checking diff now', $4),
-         ($1, $2, $3, 'Review verdict: PASS', $5),
-         ($1, $6, $3, 'REQUEST_CHANGES: add regression test', $7),
-         ($1, $6, $3, 'PASS after test added', $8),
-         ($1, $9, $3, 'APPROVED', $10)`,
-        [COMPANY, ISSUE.root, B, ago(3), ago(2.5), ISSUE.child, ago(2.4), ago(1.5), ISSUE.other, ago(1.2)],
+         ($1, $2, $3, 'Picking this up now; will check that the tests pass and report.', $4),
+         ($1, $2, $3, 'PASS: verified; no FAIL findings, CI not failing', $5),
+         ($1, $6, $3, 'CHANGES NEEDED: add regression test', $7),
+         ($1, $6, $3, 'PASS: test added', $8),
+         ($1, $9, $3, 'Approved: ready to merge', $10),
+         ($1, $11, $3, 'CHANGES NEEDED: rework required before window', $12),
+         ($1, $11, $3, 'PASS: reworked and verified inside window', $13)`,
+        [COMPANY, ISSUE.root, B, ago(3), ago(2.5), ISSUE.child, ago(2.4), ago(1.5), ISSUE.other, ago(1.2), ISSUE.grand, ago(72), ago(1)],
       );
 
       const report = await measureReport(env, COMPANY, { windowHours: 48 });
@@ -365,7 +378,8 @@ d("measurement layer (Postgres)", () => {
         model: "claude-sonnet-5-5",
         modelTier: "sonnet",
         modelFallbacks: 2,
-        runsPerDone: 1.5,
+        runsPerDone: 1,
+        // PAR-104 excluded because its first verdict (CHANGES NEEDED) fell before the 48h window.
         firstPassReview: { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
       });
       const sup = report.agents.find((a) => a.agentId === C)!;
@@ -387,8 +401,8 @@ d("measurement layer (Postgres)", () => {
         seats: 1,
         runs: 3,
         modelFallbacks: 2,
-        doneIssues: 2,
-        runsPerDone: 1.5,
+        doneIssues: 3,
+        runsPerDone: 1,
         firstPassReview: { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
       });
       expect(report.byModelTier.find((t) => t.tier === "haiku")).toMatchObject({

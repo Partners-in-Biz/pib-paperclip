@@ -63,12 +63,15 @@ const ago = (now: Date, hours: number) => new Date(now.getTime() - hours * 3_600
 export const usage = (field: string) => `CASE WHEN r.usage_json ->> '${field}' ~ '^[0-9]+(\\.[0-9]+)?$' THEN (r.usage_json ->> '${field}')::double precision ELSE 0 END`;
 
 /**
- * Banner emitted when a provider falls back to another model mid-session
- * (`**Model fallback:** ...` or `Model fallback: ...`). Requires the colon so
- * unrelated prose like "Using fallback workspace" or "model fallbacks" never
- * inflates the count (PAR-15472).
+ * Banner emitted by `claude-agent-acp` (`claude-status-banners.ts`) when a
+ * provider falls back to another model mid-session: standalone
+ * `**Model fallback:** ...` anchored at line start, case-sensitive, with a
+ * fast `position()` prefilter on `stdout_excerpt` only (avoids detoasting
+ * `result_json` / `stderr_excerpt`, PAR-13397). Because `stdout_excerpt`
+ * retains the trailing 32 KB (`MAX_EXCERPT_BYTES`), early fallbacks in very
+ * long runs may be undercounted (PAR-15472).
  */
-export const MODEL_FALLBACK_TEXT = `(coalesce(r.stdout_excerpt, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?' OR coalesce(r.stderr_excerpt, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?' OR coalesce(r.result_json::text, '') ~* '(\\*\\*)?Model fallback:(\\*\\*)?')`;
+export const MODEL_FALLBACK_TEXT = `(position('**Model fallback:**' in coalesce(r.stdout_excerpt, '')) > 0 AND r.stdout_excerpt ~ '(^|\\n)[ \\t]*\\*\\*Model fallback:\\*\\*')`;
 
 /**
  * Runs since a time with the fields every aggregate needs. `$1` company, `$2` since. The issue comes from
@@ -245,7 +248,10 @@ export async function agentMeasureBriefs(env: Env, companyId: string, windowHour
   const [read, dir] = await Promise.all([readAgentRuns(env.ctx, companyId, since), agentDirectory(env, companyId)]);
   const firstPass = await readReviewVerdictRows(env.ctx, companyId, since, dir.reviewers)
     .then((rows) => summarizeFirstPassReviews(rows, dir.names))
-    .catch(() => null);
+    .catch((error) => {
+      env.ctx.logger.info("Cockpit brief first-pass review read failed", { companyId, error: message(error) });
+      return null;
+    });
   const firstPassByAuthor = new Map<string, FirstPassReviewStats>(Object.entries(firstPass?.byAuthor ?? {}));
   const out = new Map<string, AgentMeasureBrief>();
   for (const a of agentMeasures({ ...read, names: dir.names, models: dir.models, firstPassByAuthor })) {
@@ -541,26 +547,47 @@ export async function measureReviewCoverage(env: Env, companyId: string, days = 
   }
 }
 
-/** Reviewer verdict comments in the window (used to compute first-pass approval vs rework rate). */
-export async function readReviewVerdictRows(ctx: PluginContext, companyId: string, since: string, reviewers: string[], limit = 1500): Promise<ReviewVerdictRow[]> {
+/**
+ * First-line verdict marker prefilter kept in lockstep with
+ * `classifyReviewVerdict` in `measure-model.ts`.
+ */
+const VERDICT_FIRST_LINE_SQL =
+  `ltrim(c.body, E' \\t\\r\\n') ~* '^(CHANGES[ \\t]+NEEDED|CHANGES[ \\t]+REQUESTED|REQUEST[_ \\t]+CHANGES|NEEDS[_ \\t]+CHANGES|REJECT(ED)?|FAIL|PASS|APPROVED|LGTM|DOGFOOD:[ \\t]*(PASS|FAIL))([ \\t]*[:\\-—(]|$)'`;
+
+/**
+ * Chronologically first reviewer verdict comment per issue across full history,
+ * filtered to issues whose first verdict occurred since `since` (so an issue
+ * whose first rework happened before the window and later passed inside the
+ * window is never miscounted as a first-pass approval).
+ */
+export async function readReviewVerdictRows(ctx: PluginContext, companyId: string, since: string, reviewers: string[]): Promise<ReviewVerdictRow[]> {
   if (reviewers.length === 0) return [];
   const rows = await ctx.db.query<Raw>(
-    `SELECT c.issue_id::text AS issue_id,
-            i.assignee_agent_id::text AS author_agent_id,
-            c.author_agent_id::text AS reviewer_agent_id,
-            c.created_at,
-            c.body
-       FROM public.issue_comments c
-       JOIN public.issues i ON i.id = c.issue_id AND i.company_id = c.company_id
-      WHERE c.company_id = $1::uuid
-        AND c.created_at >= $2::timestamptz
-        AND c.deleted_at IS NULL
-        AND i.hidden_at IS NULL
-        AND c.author_agent_id = ANY(ARRAY(SELECT jsonb_array_elements_text($3::jsonb))::uuid[])
-        AND c.body ~* '\\m(PASS|APPROVED|LGTM|REQUEST_CHANGES|REQUEST CHANGES|CHANGES_REQUESTED|NEEDS_CHANGES|REJECT|REJECTED|FAIL)\\M'
-      ORDER BY c.created_at ASC
-      LIMIT $4`,
-    [companyId, since, JSON.stringify(reviewers), limit],
+    `WITH first_verdict AS (
+       SELECT DISTINCT ON (c.issue_id)
+              c.issue_id,
+              i.assignee_agent_id,
+              c.author_agent_id AS reviewer_agent_id,
+              c.created_at,
+              c.body
+         FROM public.issue_comments c
+         JOIN public.issues i ON i.id = c.issue_id AND i.company_id = c.company_id
+        WHERE c.company_id = $1::uuid
+          AND c.deleted_at IS NULL
+          AND i.hidden_at IS NULL
+          AND c.author_agent_id = ANY(ARRAY(SELECT jsonb_array_elements_text($3::jsonb))::uuid[])
+          AND ${VERDICT_FIRST_LINE_SQL}
+        ORDER BY c.issue_id, c.created_at ASC
+     )
+     SELECT issue_id::text AS issue_id,
+            assignee_agent_id::text AS author_agent_id,
+            reviewer_agent_id::text AS reviewer_agent_id,
+            created_at,
+            body
+       FROM first_verdict
+      WHERE created_at >= $2::timestamptz
+      ORDER BY created_at DESC`,
+    [companyId, since, JSON.stringify(reviewers)],
   );
   return rows.map((r) => ({
     issueId: String(r.issue_id),

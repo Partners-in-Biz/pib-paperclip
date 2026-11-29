@@ -492,20 +492,29 @@ export function limitFailureChecks(l: LimitFailures, names: Map<string, string>,
 
 export type ReviewVerdict = "pass" | "rework";
 
-const REWORK_VERDICT = /\b(REQUEST_CHANGES|REQUEST CHANGES|CHANGES_REQUESTED|NEEDS_CHANGES|REJECT|REJECTED|FAIL)\b/i;
-const PASS_VERDICT = /\b(PASS|APPROVED|LGTM)\b/i;
+const REWORK_LINE_MARKER =
+  /^(?:CHANGES\s+NEEDED|CHANGES\s+REQUESTED|REQUEST[_\s]+CHANGES|NEEDS[_\s]+CHANGES|REJECT(?:ED)?|FAIL|DOGFOOD:\s*FAIL)(?:\s*[:\-—(]|$)/i;
+const PASS_LINE_MARKER = /^(?:PASS|APPROVED|LGTM|DOGFOOD:\s*PASS)(?:\s*[:\-—(]|$)/i;
 
 /**
- * Classifies one reviewer comment into a review verdict. Rework keywords are
- * checked first so a comment explaining "FAIL — did not PASS" never counts as
- * a first-pass approval. Returns null for neutral discussion comments.
+ * Classifies one reviewer comment into a review verdict using ONLY its first
+ * non-empty line (anchored to line start, case-insensitive), matching the
+ * reviewer contract (`PASS:`, `CHANGES NEEDED:`, `FAIL:`, `DOGFOOD: PASS|FAIL`,
+ * `Approved:`, `Changes requested:`). Never matches words inside running prose.
  */
 export function classifyReviewVerdict(body: string | null | undefined): ReviewVerdict | null {
   if (!body) return null;
-  if (REWORK_VERDICT.test(body)) return "rework";
-  if (PASS_VERDICT.test(body)) return "pass";
+  const firstLine = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return null;
+  if (REWORK_LINE_MARKER.test(firstLine)) return "rework";
+  if (PASS_LINE_MARKER.test(firstLine)) return "pass";
   return null;
 }
+
+const OPENAI_REASONING = /(?:^|[\s/:_-])o[134](?:$|[\s/:_.-])/;
 
 /** Groups configured adapter model IDs into comparable model tiers. */
 export function classifyModelTier(model: string | null | undefined): string {
@@ -517,7 +526,7 @@ export function classifyModelTier(model: string | null | undefined): string {
   if (m.includes("haiku")) return "haiku";
   if (m.includes("fable")) return "fable";
   if (m.includes("gemini")) return "gemini";
-  if (m.includes("gpt") || m.includes("o1") || m.includes("o3") || m.includes("o4")) return "openai";
+  if (m.includes("gpt") || OPENAI_REASONING.test(m)) return "openai";
   return m;
 }
 
@@ -550,6 +559,8 @@ const makeReviewStats = (reviewed: number, firstPassApproved: number): FirstPass
  * Summarizes first-pass approval rate across issues reviewed by reviewer agents:
  * for each issue, the chronologically first verdict comment decides whether the
  * work passed on its first review (`pass`) or needed rework (`rework`).
+ * `byAuthor` attributes each issue to its current `assignee_agent_id`, matching
+ * the same convention used by `doneIssues`.
  */
 export function summarizeFirstPassReviews(
   rows: ReviewVerdictRow[],
