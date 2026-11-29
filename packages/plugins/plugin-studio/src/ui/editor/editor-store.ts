@@ -21,6 +21,7 @@ export interface EditorApi {
   voiceover?(params: { editId: string; baseRevision: number; script: string; voice: string; at: number }): Promise<unknown>;
   music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number }): Promise<unknown>;
   caption?(params: { editId: string; baseRevision: number; clipId: string; style?: string }): Promise<unknown>;
+  reframe?(params: { editId: string; baseRevision: number; clipId: string; provider?: string }): Promise<unknown>;
 }
 
 export type EditorStatus = "idle" | "loading" | "ready" | "error";
@@ -95,6 +96,8 @@ export interface EditorStore {
   music(params: { prompt: string; duration: number; at: number }): Promise<MusicOutcome>;
   /** `video-edit-caption`: speech in a video/sound clip becomes captions (PAR-8360). False when the page has no such action. */
   autoCaption(params: { clipId: string; style?: string }): Promise<boolean>;
+  /** `video-edit-reframe` (PAR-10126 T7): the clip fills the edit's frame and follows the face. `message` is the server's line for the result. */
+  reframe(params: { clipId: string; provider?: string }): Promise<{ ok: boolean; message: string | null }>;
   setPlayhead(seconds: number): void;
   selectClip(clipId: string | null): void;
   dismissToast(): void;
@@ -198,6 +201,16 @@ export function createEditorStore(api: EditorApi): EditorStore {
   };
   const autoCaption = (params: { clipId: string; style?: string }) =>
     api.caption ? save((p) => api.caption!({ ...p, ...params })) : Promise.resolve(false);
+  const reframe = async (params: { clipId: string; provider?: string }): Promise<{ ok: boolean; message: string | null }> => {
+    if (!api.reframe) return { ok: false, message: null };
+    let message: string | null = null;
+    const ok = await save(async (p) => {
+      const saved = (await api.reframe!({ ...p, ...params })) as { reframe?: { message?: unknown } } | null;
+      message = typeof saved?.reframe?.message === "string" ? saved.reframe.message : null;
+      return saved;
+    });
+    return { ok, message: ok ? message : null };
+  };
 
   return {
     getState: () => state,
@@ -208,6 +221,7 @@ export function createEditorStore(api: EditorApi): EditorStore {
     load,
     applyOps,
     autoCaption,
+    reframe,
     voiceover,
     music,
     setPlayhead: (seconds) => set({ playhead: Number.isFinite(seconds) ? Math.max(0, seconds) : 0 }),
