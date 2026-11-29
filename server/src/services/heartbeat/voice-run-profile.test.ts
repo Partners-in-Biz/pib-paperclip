@@ -6,6 +6,7 @@ import {
   VOICE_TURN_SECRETS_NOTE,
   applyVoiceRunProfile,
   applyVoiceTurnNote,
+  applyVoiceWarmContext,
   resolveVoiceRunProfile,
   voiceRunAdapterConfig,
   voiceRunProfileForRun,
@@ -31,8 +32,9 @@ describe("resolveVoiceRunProfile", () => {
     });
   });
 
-  it("keeps warm off at \"profile and warm\" in stage 2", () => {
-    expect(resolveVoiceRunProfile({ voiceRunProfile: "profile_and_warm" })).toEqual(PROFILE);
+  it("turns warm on at \"profile and warm\" only (M4e)", () => {
+    expect(resolveVoiceRunProfile({ voiceRunProfile: "profile_and_warm" })).toEqual({ ...PROFILE, warm: true });
+    expect(PROFILE.warm).toBe(false);
   });
 
   it("gives no profile when the setting is off", () => {
@@ -43,7 +45,7 @@ describe("resolveVoiceRunProfile", () => {
 describe("voiceRunProfileForRun", () => {
   it("reads the claim stored on the run", () => {
     expect(voiceRunProfileForRun({ runnerProfileJson: claim() })).toEqual(PROFILE);
-    expect(voiceRunProfileForRun({ runnerProfileJson: claim("profile_and_warm") })?.warm).toBe(false);
+    expect(voiceRunProfileForRun({ runnerProfileJson: claim("profile_and_warm") })?.warm).toBe(true);
   });
 
   it.each([
@@ -169,5 +171,25 @@ describe("the D5 prompt line", () => {
     const context: Record<string, unknown> = {};
     applyVoiceTurnNote(context, PROFILE);
     expect(context).toEqual({});
+  });
+});
+
+describe("applyVoiceWarmContext (M4e)", () => {
+  const KEY = "paperclipVoiceWarm";
+  it("marks a claimed voice turn at \"profile and warm\" on a local Hermes agent with the claim's chat and person", () => {
+    const context: Record<string, unknown> = {};
+    const runnerProfileJson = claim("profile_and_warm");
+    applyVoiceWarmContext(context, { profile: voiceRunProfileForRun({ runnerProfileJson }), runnerProfileJson, adapterType: "hermes_local" });
+    expect(context[KEY]).toEqual({ chatId: "chat-1", personUserId: "user-1" });
+  });
+
+  it.each([
+    ["the setting \"profile\"", claim("profile"), "hermes_local"],
+    ["a typed turn", null, "hermes_local"],
+    ["another adapter", claim("profile_and_warm"), "codex_local"],
+  ])("removes the marker for %s, also one the wake data carried", (_name, runnerProfileJson, adapterType) => {
+    const context: Record<string, unknown> = { [KEY]: { chatId: "forged", personUserId: "forged" } };
+    applyVoiceWarmContext(context, { profile: voiceRunProfileForRun({ runnerProfileJson }), runnerProfileJson, adapterType });
+    expect(KEY in context).toBe(false);
   });
 });

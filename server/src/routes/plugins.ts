@@ -19,6 +19,7 @@
  * @see doc/plugins/PLUGIN_SPEC.md for the full plugin specification
  */
 
+import { stopVoiceWarm } from "../services/heartbeat/voice-warm.js";
 import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -3279,6 +3280,8 @@ export function pluginRoutes(
         logger.error({ err, companyId }, "failed to publish voice run profile activity");
       }
     }
+    // Voice M4e: below "profile and warm" every warm process of the company stops at once.
+    if ((await readVoiceRunProfileSetting(db, companyId)) !== "profile_and_warm") await stopVoiceWarm({ companyId }, "switched_off");
     res.json({
       pluginId: plugin.id,
       companyId,

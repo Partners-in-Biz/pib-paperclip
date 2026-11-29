@@ -1,3 +1,4 @@
+import { stopVoiceWarm } from "../services/heartbeat/voice-warm.js";
 import { requestedPauseReason } from "../services/requested-pause-reason.js";
 import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
 import { wakeCausingActorFromActor } from "../services/heartbeat/causing-actor.js";
@@ -5974,6 +5975,7 @@ export function agentRoutes(
     }
 
     await heartbeat.cancelActiveForAgent(id);
+    await stopVoiceWarm({ companyId: agent.companyId, agentId: agent.id }, "agent_paused");
 
     await logActivity(db, {
       companyId: agent.companyId,

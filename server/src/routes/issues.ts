@@ -287,6 +287,8 @@ import type {
   taskWatchdogService,
 } from "../services/task-watchdogs.js";
 import { sharedVoiceCallStarts } from "../services/heartbeat/voice-call-start.js";
+import { sharedVoicePreparationCache } from "../services/heartbeat/voice-preparation.js";
+import { prewarmVoiceCall } from "../services/heartbeat/voice-warm.js";
 import { logger } from "../middleware/logger.js";
 import {
   badRequest,
@@ -19755,9 +19757,12 @@ export function issueRoutes(
     const chat = await svc.getConversation(companyId, agent.id, userId);
     if (!chat) throw notFound("Chat not found");
     if (!(await assertIssueReadAllowed(req, res, chat))) return;
+    const readVoiceFlag = async () => (await instanceSettings.getExperimental()).enableVoiceRunProfile === true;
+    // The chat's person is its conversation owner, checked above; the warm key never comes from the request.
     const prepared = await sharedVoiceCallStarts.start(db, {
-      readVoiceFlag: async () => (await instanceSettings.getExperimental()).enableVoiceRunProfile === true,
+      readVoiceFlag,
       prefill: heartbeat.prefillVoicePreparation,
+      prewarm: (input) => prewarmVoiceCall(db, { readVoiceFlag, cache: sharedVoicePreparationCache }, input),
     }, { companyId, agentId: agent.id, chatId: chat.id, userId });
     if (!prepared) {
       res.status(204).end();

@@ -4,6 +4,8 @@ import { bindIdleDeadlineOwner } from "./services/idle-deadline-owner.js";
 import { readIdleRetrySchedule } from "./services/heartbeat/idle-retry-schedule.js";
 import { readIdleQuotaSchedule } from "./services/heartbeat/idle-quota-schedule.js";
 import { sweepStaleSshConnectionDirsAtStartup } from "./services/heartbeat/ssh-connection-sweep.js";
+import { startVoiceSessionHost } from "./services/heartbeat/voice-warm.js";
+import { resolvePaperclipInstanceRoot } from "./home-paths.js";
 import { readIdleSkillSourceSchedule } from "./services/skill-source-idle-schedule.js";
 import { registerNativeCancellationDelivery } from "./services/native-runtime/native-cancellation-delivery.js";
 import { registerNativeRuntimeResponseDelivery } from "./services/native-runtime/native-runtime-response-delivery.js";
@@ -1110,7 +1112,10 @@ async function startServerWithDatabaseTeardown(
   startupListenerBound = true;
   // The factory publishes the verified numeric endpoint on listening. Native
   // recovery must never fall back to a configured/public URL if it is absent.
-  resolveLocalRuntimeApiUrl();
+  const localRuntimeApiUrl = resolveLocalRuntimeApiUrl();
+  // Voice M4e: one warm voice host per server process; its sweep removes what an earlier server left.
+  void startVoiceSessionHost({ instanceRoot: resolvePaperclipInstanceRoot(), upstreamUrl: localRuntimeApiUrl })
+    .catch((err) => logger.warn({ err }, "voice host: start or startup sweep failed"));
 
   try {
     const result = await workspaceOperationService(db as any)

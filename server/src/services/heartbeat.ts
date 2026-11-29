@@ -1,6 +1,6 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
 import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
-import { applyVoiceRunProfile, applyVoiceTurnNote, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
+import { applyVoiceRunProfile, applyVoiceTurnNote, applyVoiceWarmContext, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
 import { lightPreparationForRun, plainEnvOnly, prefillVoicePreparation, sharedVoicePreparationCache } from "./heartbeat/voice-preparation.js";
 import { notifyQueuedRunDispatch } from "./run-dispatch-notifications.js";
 import { resolveProviderApiPlacement } from "./native-runtime/provider-api-placement.js";
@@ -2726,6 +2726,7 @@ export function heartbeatService(
       // Voice M3b: the claim stored on the run decides the profile; merged after the router key filter.
       const voiceRunProfile = voiceRunProfileForRun(run);
       applyVoiceTurnNote(context, voiceRunProfile);
+      applyVoiceWarmContext(context, { profile: voiceRunProfile, runnerProfileJson: run.runnerProfileJson, adapterType: agent.adapterType });
       const lightPreparation = lightPreparationForRun(voiceRunProfile, agent.adapterType, voicePreparationCache);
       const voiceRun = applyVoiceRunProfile(buildRunAdapterConfigOverrides({
         issueOverrides: issueAssigneeOverrides?.adapterConfig,
