@@ -88,7 +88,11 @@ export const PLANNING_CANVAS_COMMENTS_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute
       "board's project, open on a company board, private on a personal board. The message becomes an issue comment by " +
       "the person (text, item keys and a board link, never node text) and wakes the agent for that person. Context " +
       "keys must be items of this board (`canvas_chat_unknown_context_key`). 30 messages per person per hour " +
-      "(`canvas_chat_rate_limited`, 429). A repeat `clientRequestId` answers 200 with `repeat: true` and writes nothing.",
+      "(`canvas_chat_rate_limited`, 429). A repeat `clientRequestId` answers 200 with `repeat: true` and writes nothing. " +
+      "Before anything is created or woken, the agent's run for the person must get edit on the board, counting the " +
+      "board chat grant this message writes on the owner's personal board (agent grants switched on): no access is " +
+      "`canvas_agent_no_access`, view or comment is `canvas_agent_read_only`, a grant the owner revoked is " +
+      "`canvas_agent_access_revoked` (allow it again under the board's agent grants), all 403.",
     body: planningCanvasChatMessageSchema,
   },
   {

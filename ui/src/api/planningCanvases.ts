@@ -111,6 +111,10 @@ export const planningCanvasesApi = {
   revokeAgentGrant: (companyId: string, boardId: string, grantId: string) =>
     api.delete<PlanningCanvasAgentGrant>(`${boardPath(companyId, boardId)}/agent-grants/${grantId}`),
 
+  /** "Allow again" (A3): clears a revoke. The board owner in his own session only; the server checks it. */
+  allowAgentGrant: (companyId: string, boardId: string, grantId: string) =>
+    api.post<PlanningCanvasAgentGrant>(`${boardPath(companyId, boardId)}/agent-grants/${grantId}/allow`, {}),
+
   archive: (companyId: string, boardId: string) =>
     api.post<{ id: string; archivedAt: string | null }>(`${boardPath(companyId, boardId)}/archive`, {}),
 

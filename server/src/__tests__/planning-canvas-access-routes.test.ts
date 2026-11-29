@@ -67,6 +67,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/sharing
  *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants
  *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId
+ *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId/allow
  *   /api/companies/:companyId/planning-canvases/:boardId/comments
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId/resolve
@@ -151,6 +152,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "PATCH", path: `${P}/:boardId/sharing`, url: (ctx) => `${board(ctx)}/sharing`, body: { scope: "company", memberAccess: "edit" } },
   { method: "GET", path: `${P}/:boardId/agent-grants`, url: (ctx) => `${board(ctx)}/agent-grants` },
   { method: "DELETE", path: `${P}/:boardId/agent-grants/:grantId`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}` },
+  // "Allow again" (A3, PAR-15441).
+  { method: "POST", path: `${P}/:boardId/agent-grants/:grantId/allow`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}/allow` },
   // C6 (PAR-13935). `grantId` doubles as the second path id.
   { method: "GET", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments` },
   { method: "POST", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments`, body: { body: "Hi" } },

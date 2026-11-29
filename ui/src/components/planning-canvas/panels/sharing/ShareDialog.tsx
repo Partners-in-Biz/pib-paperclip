@@ -182,7 +182,7 @@ export function ShareDialogBody({ open, onOpenChange, companyId, board, userId, 
           ) : null}
 
           {perms.canNarrow && board.scope === "personal" ? (
-            <AgentGrantsList companyId={companyId} boardId={board.id} agentNames={agentNames} onError={(m) => onToast(m, "error")} />
+            <AgentGrantsList companyId={companyId} boardId={board.id} agentNames={agentNames} owner={perms.owner} onError={(m) => onToast(m, "error")} />
           ) : null}
         </div>
 

@@ -8,8 +8,10 @@ import { planningCanvases } from "./planning_canvases.js";
 
 /**
  * Server-written grant that lets one agent open one personal board for one
- * issue (plan PAR-13925 Q6). Written only by the canvas comments and links
- * services for the board owner as a session user; no route accepts it.
+ * issue (plan PAR-13925 Q6). Written only by the canvas comments, links and
+ * chat services for the board owner as a session user; no route accepts it.
+ * Source `chat` (A3, PAR-15441, migration 0459): the grant of a board chat
+ * thread; the owner's revoke of it is sticky.
  */
 export const planningCanvasAgentGrants = pgTable(
   "planning_canvas_agent_grants",
@@ -38,6 +40,6 @@ export const planningCanvasAgentGrants = pgTable(
       table.agentId,
       table.issueId,
     ),
-    sourceCheck: check("planning_canvas_agent_grants_source_check", sql`${table.source} IN ('mention', 'handoff')`),
+    sourceCheck: check("planning_canvas_agent_grants_source_check", sql`${table.source} IN ('mention', 'handoff', 'chat')`),
   }),
 );

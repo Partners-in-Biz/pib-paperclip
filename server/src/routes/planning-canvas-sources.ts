@@ -61,6 +61,7 @@ export function planningCanvasSourceRoutes(db: Db, deps: PlanningCanvasSourcesDe
       {
         board,
         refresherUserId,
+        asker: req.actor,
         issuePrefix: company.issuePrefix,
         // The guards of `POST /companies/:companyId/issues` on the thread body (as chat).
         guard: async (body) => {
