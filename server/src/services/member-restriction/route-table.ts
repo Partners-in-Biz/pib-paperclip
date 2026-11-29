@@ -52,6 +52,7 @@ const ACCOUNT_TEST = "server/src/__tests__/member-restriction-route-table-accoun
 const WORKSPACES_TEST = "server/src/__tests__/member-restriction-route-table-workspaces-assets.test.ts";
 const APPROVALS_TEST = "server/src/__tests__/member-restriction-route-table-approvals.test.ts";
 const AGENTS_TEST = "server/src/__tests__/member-restriction-route-table-agents.test.ts";
+const VOICE_CALL_START_TEST = "server/src/services/heartbeat/voice-call-start.test.ts";
 const TASK_LIST_TEST = "server/src/__tests__/member-restriction-task-list-callers.test.ts";
 const INSTANCE_TEST = "server/src/__tests__/member-restriction-route-table-instance.test.ts";
 const AGENT_PAGES_TEST = "server/src/__tests__/member-restriction-route-table-agent-pages.test.ts";
@@ -407,6 +408,8 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/companies/:companyId/chats", class: "open", test: AGENTS_TEST },
   { method: "GET", path: "/api/companies/:companyId/chats/:agentRef", class: "open", test: AGENTS_TEST },
   { method: "POST", path: "/api/companies/:companyId/chats/:agentRef", class: "open", test: AGENTS_TEST },
+  // PAR-15332 (Voice M3f): call start in his own chat, with the chat routes' checks; an agent off his list is "not found".
+  { method: "POST", path: "/api/companies/:companyId/chats/:agentRef/voice-call", class: "open", test: VOICE_CALL_START_TEST },
   // C4c-3b (PAR-13135): a run's own identity (six fields for a run working for
   // him, AC-A2), its inbox (blockers he cannot read are counted, not named;
   // another person's inbox is empty) and its chat post (only an agent on his
