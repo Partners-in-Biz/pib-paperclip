@@ -3280,12 +3280,14 @@ export function pluginRoutes(
         logger.error({ err, companyId }, "failed to publish voice run profile activity");
       }
     }
-    // Voice M4e: below "profile and warm" every warm process of the company stops at once.
-    if ((await readVoiceRunProfileSetting(db, companyId)) !== "profile_and_warm") await stopVoiceWarm({ companyId }, "switched_off");
+    const stored = storedVoiceRunProfileSetting(change.row?.settingsJson);
+    // Voice M4e: below "profile and warm" every warm process of the company stops at once. Decided on the
+    // value this write stored, not a second read; `stopVoiceWarm` never throws, so the saved write answers 200.
+    if (stored !== "profile_and_warm") await stopVoiceWarm({ companyId }, "switched_off");
     res.json({
       pluginId: plugin.id,
       companyId,
-      value: storedVoiceRunProfileSetting(change.row?.settingsJson),
+      value: stored,
       previous: parseVoiceRunProfileSetting(change.previous),
     });
   }
