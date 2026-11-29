@@ -23,6 +23,8 @@ export class AcpRequestError extends Error {
     readonly method: string,
     readonly code: number | "timeout" | "exited",
     message: string,
+    /** The JSON-RPC error's `data`, as sent (the patched Hermes puts `details` here). */
+    readonly data?: unknown,
   ) {
     super(message);
     this.name = "AcpRequestError";
@@ -119,7 +121,7 @@ export class AcpClient {
   }
 
   private onLine(line: string): void {
-    let message: { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
+    let message: { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
     try {
       message = JSON.parse(line);
     } catch {
@@ -132,7 +134,9 @@ export class AcpClient {
       this.pending.delete(message.id as number);
       if (entry.timer) clearTimeout(entry.timer);
       if (message.error) {
-        entry.reject(new AcpRequestError(entry.method, message.error.code ?? -32603, `ACP ${entry.method}: ${message.error.message ?? "error"}`));
+        entry.reject(
+          new AcpRequestError(entry.method, message.error.code ?? -32603, `ACP ${entry.method}: ${message.error.message ?? "error"}`, message.error.data),
+        );
       } else {
         entry.resolve(message.result);
       }

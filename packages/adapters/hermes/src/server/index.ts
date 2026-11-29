@@ -20,6 +20,8 @@ export {
   voiceHostFingerprint,
   VOICE_HOST_LIMITS,
 } from "./voice/session-host.js";
+export { voiceCredentialPromptLine, VOICE_STRIPPED_ENV_KEYS } from "./voice/credential-file.js";
+export { supportsPerSessionPrompt, VoiceInstructionsError } from "./voice/session-instructions.js";
 export type {
   VoiceSessionHost,
   VoiceSessionHostOptions,

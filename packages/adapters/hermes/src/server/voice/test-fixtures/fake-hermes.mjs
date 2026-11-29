@@ -33,24 +33,56 @@ if (mode === "gateway") {
 } else if (mode === "acp") {
   const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   let active = null;
+  // Like the PAR-15335 patch: the per-session prompt lives in memory only; the saved
+  // history ($HERMES_HOME/history-<session>.jsonl) holds user and assistant messages.
+  const systemPrompts = new Map();
+  const historyFile = (sessionId) => path.join(home, `history-${sessionId}.jsonl`);
+  const save = (sessionId, role, text) => fs.appendFileSync(historyFile(sessionId), `${JSON.stringify({ role, text })}\n`);
+  // `unpatched`: no `_meta` in initialize, `_meta` ignored. `prePatchService`: patched viewer, old service.
+  const takePrompt = (msg, cfg) => {
+    const prompt = msg.params?._meta?.["pib.systemPrompt"];
+    if (prompt === undefined || cfg.unpatched) return true;
+    if (cfg.prePatchService) {
+      send({ id: msg.id, error: { code: -32603, message: "Internal error", data: { details: "pib_system_prompt_unavailable: the running gateway predates the patch" } } });
+      return false;
+    }
+    report(`meta-${msg.method.replace("/", "-")}`, { prompt });
+    return prompt;
+  };
   const rl = readline.createInterface({ input: process.stdin });
   rl.on("close", () => process.exit(0));
   rl.on("line", (line) => {
     const msg = JSON.parse(line);
     const cfg = config();
     if (msg.method === "initialize") {
-      setTimeout(() => send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }), cfg.initMs ?? 0);
+      const agentCapabilities = cfg.unpatched ? { loadSession: true } : { loadSession: true, _meta: { "pib.perSessionSystemPrompt": true } };
+      setTimeout(() => send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities } }), cfg.initMs ?? 0);
     }
-    else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "sess-new" } });
-    else if (msg.method === "session/load") setTimeout(() => send({ id: msg.id, result: {} }), cfg.loadMs ?? 0);
+    else if (msg.method === "session/new") {
+      const prompt = takePrompt(msg, cfg);
+      if (prompt === false) return;
+      if (typeof prompt === "string") systemPrompts.set("sess-new", prompt);
+      send({ id: msg.id, result: { sessionId: "sess-new" } });
+    }
+    else if (msg.method === "session/load") {
+      const prompt = takePrompt(msg, cfg);
+      if (prompt === false) return;
+      if (typeof prompt === "string") systemPrompts.set(msg.params.sessionId, prompt);
+      setTimeout(() => send({ id: msg.id, result: {} }), cfg.loadMs ?? 0);
+    }
     else if (msg.method === "session/prompt") {
       const { sessionId } = msg.params;
+      // The reply shows which system prompt is in effect; only the two messages are saved.
+      const userText = msg.params.prompt?.map((p) => p.text).join("") ?? "";
+      const replyText = systemPrompts.has(sessionId) ? `[system: ${systemPrompts.get(sessionId).length} chars in effect] hello` : "hello";
+      save(sessionId, "user", userText);
+      save(sessionId, "assistant", replyText);
       // A line over the client's 16 MiB limit, with no newline: the client must give up on the stream.
       if (cfg.hugeLine) {
         process.stdout.write("x".repeat(17 * 1024 * 1024));
         return;
       }
-      send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
+      send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: replyText } } } });
       const finish = (stopReason) => {
         clearTimeout(active?.timer);
         active = null;
