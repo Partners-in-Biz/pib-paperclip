@@ -152,6 +152,8 @@ export const PLANNING_CANVAS_LIMITS = {
   commentBodyMaxLength: 10_000,
   mentionsPerCommentMax: 5,
   handoffKeysMax: 50,
+  /** Hand-off: the person's own instruction, put first in the brief. */
+  handoffInstructionMaxLength: 4000,
   tombstoneRetentionDays: 30,
   tombstonePurgePerBatchMax: 500,
   opBatchRetentionHours: 24,

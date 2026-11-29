@@ -272,6 +272,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
     nodes: HandoffBriefNode[],
     assigneeAgentId: string | null,
     frameChildren?: Map<string, HandoffBriefNode[]>,
+    instruction?: string,
   ) {
     const single = nodes.length > 1;
     const first = nodes[0]!;
@@ -282,7 +283,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
     );
     return {
       title,
-      description: buildHandoffDescription({ boardTitle: board.title, boardId: board.id, nodes, frameChildren }),
+      description: buildHandoffDescription({ boardTitle: board.title, boardId: board.id, nodes, frameChildren, instruction }),
       status: "todo",
       priority: "medium",
       projectId: board.projectId ?? null,
@@ -465,10 +466,10 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
       const frameChildren = await loadFrameChildren(board, nodes);
       const plans =
         input.mode === "single"
-          ? [{ keys, body: handoffIssueBody(board, nodes, assignee, frameChildren), originKind: PLANNING_CANVAS_ISSUE_ORIGIN_KIND, originId: `${board.id}:handoff:${tag}` }]
+          ? [{ keys, body: handoffIssueBody(board, nodes, assignee, frameChildren, input.instruction), originKind: PLANNING_CANVAS_ISSUE_ORIGIN_KIND, originId: `${board.id}:handoff:${tag}` }]
           : nodes.map((node) => ({
               keys: [node.key],
-              body: handoffIssueBody(board, [node], assignee, frameChildren),
+              body: handoffIssueBody(board, [node], assignee, frameChildren, input.instruction),
               originKind: PLANNING_CANVAS_HANDOFF_ORIGIN_KIND,
               originId: `${board.id}:${tag}:${node.key}`,
             }));

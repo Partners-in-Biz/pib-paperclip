@@ -137,6 +137,8 @@ export interface HandoffBriefInput {
   nodes: HandoffBriefNode[];
   /** Live non-deleted children per frame key (any order). */
   frameChildren?: Map<string, HandoffBriefNode[]>;
+  /** The person's own words, put first. Not board text: it is the one part of the brief that is an instruction. */
+  instruction?: string;
 }
 
 const FOOTER =
@@ -149,8 +151,10 @@ export function buildHandoffDescription(input: HandoffBriefInput): string {
   const head = `Handed off from the planning canvas board "${input.boardTitle}" (board \`${input.boardId}\`).`;
   const tail = `\n\n${FOOTER}`;
   const stubs = input.nodes.map((node) => `\n\n${stub(node)}`);
-  const parts: string[] = [head];
-  let used = head.length + tail.length;
+  const instruction = input.instruction?.trim();
+  const lead = instruction ? `Instruction from the person who handed this off:\n\n${instruction}\n\n` : "";
+  const parts: string[] = [lead, head];
+  let used = lead.length + head.length + tail.length;
   let overflow = false;
   input.nodes.forEach((node, index) => {
     const restReserve = stubs.slice(index + 1).reduce((sum, text) => sum + text.length, 0);

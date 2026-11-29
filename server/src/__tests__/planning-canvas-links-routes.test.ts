@@ -392,8 +392,12 @@ describe("planning canvas links database support", () => {
     it("written only for the board owner's own session on a personal board, with the switch on", async () => {
       vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
       const personal = await makeBoard();
-      const res = await handoff(session(OWNER), personal.id, { keys: ["n1"], mode: "single", idempotencyKey: "k-grant", assigneeAgentId: agentA });
+      const res = await handoff(session(OWNER), personal.id, { keys: ["n1"], mode: "single", idempotencyKey: "k-grant", assigneeAgentId: agentA, instruction: "Do the thing" });
       expect(res.status, res.text).toBe(201);
+      // PAR-15443: one hand-off, one issue, instruction first, linked on its node.
+      expect(res.body.issues).toHaveLength(1);
+      expect((await boardIssues(personal.id))[0]!.description?.startsWith("Instruction from the person who handed this off:\n\nDo the thing")).toBe(true);
+      expect(await links(personal.id, "n1")).toEqual([res.body.issues[0].id]);
       expect(await grants(personal.id)).toEqual([expect.objectContaining({ agentId: agentA, issueId: res.body.issues[0].id, grantedByUserId: OWNER, source: "handoff" })]);
 
       const company = await makeBoard({ scope: "company", memberAccess: "edit" });

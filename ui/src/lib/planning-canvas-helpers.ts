@@ -1,6 +1,4 @@
-import { webLinkExportLabel } from "@paperclipai/shared";
 import type {
-  PlanningCanvasNodeFields,
   CanvasConnector,
   CanvasNode,
   CanvasNodeColor,
@@ -195,42 +193,6 @@ export function computeConnectorPath(
   return { path, midX, midY, startX, startY, endX, endY };
 }
 
-/**
- * Bundles a frame's child stickies/notes/shapes into a single structured agent brief.
- */
-export function buildFrameAgentBrief(
-  frame: CanvasNode,
-  allNodes: CanvasNode[],
-  notesById: Map<string, PersonalNote>,
-): { title: string; description: string } {
-  const children = getNodesInsideFrame(frame, allNodes);
-  const title = frame.title.trim() || "Canvas Plan";
-  const lines: string[] = [
-    `## Goal`,
-    `Execute the planned items grouped inside the **${title}** frame on the Planning Canvas.`,
-    "",
-    `## Items in this Frame`,
-  ];
-
-  if (children.length === 0) {
-    lines.push("- _(No cards inside this frame yet)_");
-  } else {
-    for (const child of children) {
-      if (child.kind === "note" && child.noteId) {
-        const linkedNote = notesById.get(child.noteId);
-        const heading = linkedNote?.title ?? child.title ?? "Personal Note";
-        const body = linkedNote?.body?.trim() || child.content.trim();
-        lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
-      } else {
-        const text = nodeBriefText(child);
-        if (text) lines.push(`- [ ] ${text}`);
-      }
-    }
-  }
-
-  return { title, description: lines.join("\n") };
-}
-
 export interface WorldRect {
   x: number;
   y: number;
@@ -295,91 +257,6 @@ export function alignSelectedNodes(
     const pos = updates.get(n.id);
     return pos ? { ...n, x: pos.x, y: pos.y } : n;
   });
-}
-
-export interface AgentBriefBoardContext {
-  boardId?: string | null;
-  boardTitle?: string | null;
-}
-
-/**
- * Text a node contributes to an agent brief when it is not a linked note. A web link keeps its URL
- * only in `data.url` (title and content are empty), so it uses the shared export label, the same
- * URL-only text the board export gives an agent. The item key lets the agent read the node itself.
- */
-/** Title of a brief made from a web link card, which has no title of its own. */
-export const WEBLINK_BRIEF_TITLE = "Canvas web link";
-
-/**
- * Wraps a value in an inline code span that the value cannot close: the fence is longer than any
- * backtick run inside it. Newlines collapse to spaces. Used for node and board fields that any
- * editor can write, so they read as data in the agent's brief and not as prose.
- */
-export function inlineCode(value: string): string {
-  const text = value.replace(/\s+/g, " ").trim();
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(longest + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${fence}${pad}${text}${pad}${fence}`;
-}
-
-export function nodeBriefText(node: CanvasNode, board?: AgentBriefBoardContext): string {
-  if ((node.kind as string) === "weblink") {
-    const parts = [
-      `Web link: ${inlineCode(webLinkExportLabel(node as unknown as PlanningCanvasNodeFields))}`,
-      `item ${inlineCode(node.id)}`,
-    ];
-    if (board?.boardId) {
-      parts.push(`board ${board.boardTitle ? `${inlineCode(board.boardTitle)} ` : ""}${inlineCode(board.boardId)}`);
-    }
-    return parts.join(" — ");
-  }
-  return [node.title, node.content].filter(Boolean).join(" — ").trim();
-}
-
-/** Title and description of the issue made when one non-frame card is given to an agent. */
-export function buildSingleNodeAgentBrief(
-  node: CanvasNode,
-  linkedNote: PersonalNote | null | undefined,
-  board?: AgentBriefBoardContext,
-): { title: string; description: string } {
-  const isWebLink = (node.kind as string) === "weblink";
-  return {
-    title: linkedNote?.title ?? (node.title.trim() || (isWebLink ? WEBLINK_BRIEF_TITLE : "Canvas Idea")),
-    description: linkedNote?.body ?? (isWebLink ? nodeBriefText(node, board) : node.content),
-  };
-}
-
-export function buildSelectionAgentBrief(
-  selectedNodes: CanvasNode[],
-  notesById: Map<string, PersonalNote>,
-  board?: AgentBriefBoardContext,
-): { title: string; description: string } {
-  const title =
-    selectedNodes.length === 1
-      ? selectedNodes[0]!.title.trim() || ((selectedNodes[0]!.kind as string) === "weblink" ? WEBLINK_BRIEF_TITLE : "Canvas Plan")
-      : `Canvas Plan (${selectedNodes.length} items)`;
-
-  const lines: string[] = [
-    "## Goal",
-    `Execute the ${selectedNodes.length} selected items from the Planning Canvas.`,
-    "",
-    "## Selected Items",
-  ];
-
-  for (const node of selectedNodes) {
-    if (node.kind === "note" && node.noteId) {
-      const linked = notesById.get(node.noteId);
-      const heading = linked?.title ?? node.title ?? "Personal Note";
-      const body = linked?.body?.trim() || node.content.trim();
-      lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
-    } else {
-      const text = nodeBriefText(node, board);
-      if (text) lines.push(`- [ ] ${text}`);
-    }
-  }
-
-  return { title, description: lines.join("\n") };
 }
 
 export function strokePointsToSvgPath(points: Array<{ x: number; y: number }>): string {
