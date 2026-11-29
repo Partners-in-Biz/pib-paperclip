@@ -7,6 +7,7 @@ import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
 
 import { execute, prewarmHermesVoiceCall } from "./execute.js";
 import { sessionCodec } from "./index.js";
+import { AcpRequestError } from "./voice/acp-client.js";
 import { VoiceInstructionsError } from "./voice/session-instructions.js";
 import { createFakeVoiceHost, type FakeProcessBehaviour } from "./voice/test-fixtures/fake-voice-host.js";
 import { resetVoiceWarmChatsForTest, setVoiceSessionHost } from "./voice/warm-session.js";
@@ -296,7 +297,48 @@ describe("Hermes warm voice turn (M4e)", () => {
     const result = await execute(voiceContext({ signal: controller.signal }));
     expect(fake.ops()).toContain("cancel");
     expect(fake.bridge.current()).toBeNull();
-    expect(result).toMatchObject({ errorCode: "hermes_voice_cancelled", resultJson: { voiceCancel: "prompt_ended" } });
+    expect(result).toMatchObject({ errorCode: "hermes_voice_cancelled", resultJson: {
+      voiceCancel: "prompt_ended", warmTurnTermination: { kind: "prompt_ended", stopReason: "cancelled" },
+    } });
+  });
+
+  // M4f (PAR-15340): the typed proof Stop needs. Only "prompt ended" and "process killed" give one.
+  it.each([
+    [{ outcome: "process_killed" } as const, { kind: "process_killed" }],
+    [{ outcome: "unverified" } as const, undefined],
+    [{ outcome: "no_prompt" } as const, undefined],
+  ])("cancel outcome %o gives Stop the proof %o", async (outcome, proof) => {
+    const controller = new AbortController();
+    let fail: (e: Error) => void = () => {};
+    install({
+      prompt: () => new Promise((_resolve, reject) => {
+        fail = reject;
+        setTimeout(() => controller.abort(), 10);
+      }),
+      cancel: async () => {
+        fail(new AcpRequestError("session/prompt", "exited", "process exited"));
+        return outcome;
+      },
+    });
+    await prewarm(null);
+    const result = await execute(voiceContext({ signal: controller.signal }));
+    expect(result).toMatchObject({ errorCode: "hermes_voice_cancelled", resultJson: { voiceCancel: outcome.outcome } });
+    expect(result.resultJson?.warmTurnTermination).toEqual(proof);
+  });
+
+  it("a Stop before the prompt is sent never sends it, and says the prompt ended unsent", async () => {
+    const controller = new AbortController();
+    const fake = install({ cancel: async () => ({ outcome: "no_prompt" }) });
+    await prewarm(null);
+    const result = await execute(voiceContext({
+      signal: controller.signal,
+      onLog: async (_s, line) => {
+        if (line.includes("runs warm in session")) controller.abort();
+      },
+    }));
+    expect(fake.ops()).not.toContain("prompt");
+    expect(fake.bridge.current()).toBeNull();
+    expect(result.resultJson).toMatchObject({ voiceCancel: "no_prompt", warmTurnTermination: { kind: "prompt_ended", stopReason: "not_sent" } });
   });
 
   it("runs cold when the Hermes home's default model is not the run's model (the warm process cannot switch it)", async () => {

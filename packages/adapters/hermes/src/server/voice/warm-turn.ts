@@ -7,7 +7,10 @@
  * - Prompt: the cold path's prompt for this wake (the new comment; the D5 line rides in the wake
  *   payload) plus the credential-file line. Runtime tools (the per-run MCP token) are not offered.
  * - Cancel: `ctx.signal` runs the host's cancel (unbind, ACP cancel, kill after 2 s); its outcome is
- *   reported in `resultJson.voiceCancel` (M4f turns it into Stop's proof).
+ *   reported in `resultJson.voiceCancel`. Stop's typed proof (M4f, PAR-15340) rides in
+ *   `resultJson.warmTurnTermination` (contract: server `heartbeat/run-control.ts`): "prompt_ended"
+ *   when the ACP prompt returned or was never sent, "process_killed" when the host saw the process
+ *   exit. An unverified kill gives no proof, so Stop answers 409.
  * - Usage: the session row delta in Hermes's store, as the cold path books it; when the store is
  *   unreadable, the ACP `PromptResponse.usage` (session counters) minus this process's previous turn.
  * - `sessionParams` stays `{ sessionId }`, so the cold path resumes what a warm turn saved.
@@ -31,6 +34,17 @@ export interface WarmVoiceTurnInput {
   provider: string;
   model: string;
   billingType: AdapterExecutionResult["billingType"];
+}
+
+/** Stop's typed proof of termination (M4f). Mirrors `WarmTurnTerminationProof` in the server's run-control. */
+export type WarmTurnTermination = { kind: "prompt_ended"; stopReason: string } | { kind: "process_killed" };
+
+/** The proof a cancel outcome gives; null when the host could not confirm the turn ended. */
+export function warmTurnTermination(outcome: VoiceCancelResult, promptSent: boolean): WarmTurnTermination | null {
+  if (!promptSent) return { kind: "prompt_ended", stopReason: "not_sent" };
+  if (outcome.outcome === "prompt_ended") return { kind: "prompt_ended", stopReason: outcome.stopReason };
+  if (outcome.outcome === "process_killed") return { kind: "process_killed" };
+  return null;
 }
 
 /** ACP usage counters seen at the end of the last warm turn, per process and session. */
@@ -71,7 +85,11 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
   });
   await ctx.onCancellationReady?.();
   if (ctx.signal?.aborted) {
-    return result({ errorMessage: "Voice turn cancelled before it started", errorCode: "hermes_voice_cancelled", resultJson: { voiceWarm: true, voiceCancel: "no_prompt" } });
+    return result({
+      errorMessage: "Voice turn cancelled before it started",
+      errorCode: "hermes_voice_cancelled",
+      resultJson: { voiceWarm: true, voiceCancel: "no_prompt", warmTurnTermination: warmTurnTermination({ outcome: "no_prompt" }, false) },
+    });
   }
   const runToken = (ctx as { authToken?: string }).authToken;
   if (!runToken) return null;
@@ -99,19 +117,24 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
   let stopReason: string | null = null;
   let rawUsage: unknown;
   let failure: unknown = null;
+  let promptSent = false;
   try {
     ctx.onDispatch?.();
     await ctx.onLog("stdout", `[hermes] Voice turn runs warm in session ${sessionId} (pid ${warm.pid ?? "-"})\n`);
-    const done = await warm.prompt({
-      sessionId,
-      text,
-      onUpdate: (update: AcpSessionUpdate) => {
-        const u = update.update;
-        if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text" && typeof u.content.text === "string") reply += u.content.text;
-      },
-    });
-    stopReason = done.stopReason;
-    rawUsage = done.usage;
+    // A Stop during the log line above found no prompt to cancel: never send it after that.
+    if (!cancelled) {
+      promptSent = true;
+      const done = await warm.prompt({
+        sessionId,
+        text,
+        onUpdate: (update: AcpSessionUpdate) => {
+          const u = update.update;
+          if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text" && typeof u.content.text === "string") reply += u.content.text;
+        },
+      });
+      stopReason = done.stopReason;
+      rawUsage = done.usage;
+    }
   } catch (error) {
     failure = error;
   } finally {
@@ -125,6 +148,10 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
     return null;
   }
   const cancelOutcome = cancelled ? await (cancelled as Promise<VoiceCancelResult>) : null;
+  const termination = cancelOutcome ? warmTurnTermination(cancelOutcome, promptSent) : null;
+  if (cancelOutcome && !termination) {
+    await ctx.onLog("stdout", `[hermes] Voice turn cancel could not confirm the turn ended (${cancelOutcome.outcome})\n`);
+  }
 
   const rows = await readSessionLineage(input.storeEnv, sessionId, input.baseline?.id);
   const booked = usageFromLineage(rows, input.baseline);
@@ -152,6 +179,7 @@ export async function runWarmVoiceTurn(input: WarmVoiceTurnInput): Promise<Adapt
       voiceWarm: true,
       ...(stopReason ? { stopReason } : {}),
       ...(cancelOutcome ? { voiceCancel: cancelOutcome.outcome } : {}),
+      ...(termination ? { warmTurnTermination: termination } : {}),
     },
   };
   if (timedOut) return result({ ...fields, timedOut: true, errorMessage: `Timed out after ${input.timeoutSec}s` });
