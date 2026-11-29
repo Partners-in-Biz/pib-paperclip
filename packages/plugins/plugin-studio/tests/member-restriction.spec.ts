@@ -421,6 +421,7 @@ const BOARD_AND_EDIT_WORK: Array<[string, Record<string, unknown>]> = [
   ["video-edit-create", { assetIds: [CLIENT_ASSET] }],
   ["video-edit-apply-ops", { editId: CLIENT_EDIT, baseRevision: 1, ops: [] }],
   ["video-edit-caption", { editId: CLIENT_EDIT, clipId: "c1" }],
+  ["video-edit-reframe", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-detect-beats", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-to-beat", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-silences", { editId: CLIENT_EDIT, clipId: "c1" }],

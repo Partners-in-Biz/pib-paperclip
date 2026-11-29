@@ -13,6 +13,7 @@ import { addComment, listComments, listVersions, restoreVersion, saveVersion } f
 import { briefDoc } from "./canvas-brief.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
+import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
@@ -593,6 +594,10 @@ const plugin = definePlugin({
     action("video-edit-caption", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return captionClipAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-reframe", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
     });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");

@@ -12,7 +12,7 @@ import { MAX_ACTIVE_TEMPLATES, MAX_TEMPLATE_NAME } from "./video-edit/edit-templ
 import { FONT_IDS } from "./video-edit/fonts.js";
 import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
-import { LIPSYNC } from "./providers/registry.js";
+import { LIPSYNC, PROVIDERS } from "./providers/registry.js";
 import { MAX_START_ASSETS } from "./video-edit/actions.js";
 import { MAX_OPS, OP_NAMES } from "./video-edit/ops.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS } from "./video-edit/looks.js";
@@ -114,6 +114,18 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       style: { type: "string", enum: [...CAPTION_STYLES], description: "Caption look; default plain" } as JsonSchema,
       provider: text("Optional speech to text provider key, e.g. xai; default: the company's setting"),
       language: text("Optional spoken language code, e.g. en or af; default: detect"),
+    }),
+  },
+  {
+    name: "video-edit-reframe",
+    displayName: "Reframe a video clip to the edit's shape",
+    description:
+      "Fit one video clip to the edit's frame (for example a 16:9 clip in a 9:16 edit) so it fills the frame, and follow the main face with x/y keyframes, at the revision you read. Replaces the clip's framing: existing x/y keyframes on the clip are replaced, and its scale, crop and rotation (and their keyframes) are reset. No face found, or provider centre: the clip is scaled to fill and centred. Change the result later with video-edit-apply-ops. Free: runs on our server; takes up to a few minutes for a long clip.",
+    parametersSchema: schema(["editId", "baseRevision", "clipId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      clipId: text("The video clip to reframe"),
+      provider: { type: "string", enum: PROVIDERS.reframe.map((p) => p.key), description: "Optional: local-face follows the face, centre only centres; default: the company's setting" } as JsonSchema,
     }),
   },
   {
