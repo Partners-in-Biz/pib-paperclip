@@ -5,6 +5,9 @@
  *
  * Reply delivery: the person's live-events socket (`ReplyFeed`) and an always-on poll both read new comments
  * into one `seen` set, so a comment is spoken at most once however it arrived.
+ *
+ * On a task call whose task is open and on its agent's desk, turns post on the task (PAR-15051 T1b). There a
+ * comment is a reply only when the run that wrote it was woken by one of this call's turns.
  */
 import { base64ToArrayBuffer, floatToPcm16, MicCapture, Player } from "./audio.js";
 import { ONE_MOMENT_MP3_BASE64 } from "./assets/one-moment.js";
@@ -15,7 +18,7 @@ import { ReplyFeed } from "./reply-feed.js";
 import { chunk, REST_IN_CHAT, toSpeech } from "./speech-text.js";
 import { pruneBuffers, writeBuffer } from "./transcript-buffer.js";
 import type { TranscriptEntry } from "./live-session.js";
-import type { CallRecord, LogEntry, SaveTarget } from "./transcript-report.js";
+import { RECAP_MARKER, type CallRecord, type LogEntry, type SaveTarget } from "./transcript-report.js";
 import { parseServerTime, TurnClock, timingStamp, type ReplyVia, type TurnOutcome, type TurnRow } from "./turn-timing.js";
 import { newUuid } from "./uuid.js";
 import type { WakeGuard } from "./wake-lock.js";
@@ -80,6 +83,22 @@ interface ReplyItem {
   kind?: "reply";
   text: string;
   commentId: string;
+  /** Whose voice speaks it: the comment's author, else the issue's agent. */
+  agentId: string | null;
+}
+
+/** An issue this call posted a turn on, read for replies from its first turn on. */
+interface WatchedIssue {
+  target: ChatTarget;
+  anchorId: string | null;
+  anchorAt: number | null;
+}
+
+interface RunRow {
+  runId?: unknown;
+  id?: unknown;
+  wakeCommentIds?: unknown;
+  wakeCommentId?: unknown;
 }
 
 /** The local "One moment" line for one turn: played through the same player, never posted, never a reply. */
@@ -167,10 +186,14 @@ export class DirectSession {
   private utterance: ArrayBuffer[] | null = null;
   private pendingSends = 0;
 
+  /** Where the latest turn went. */
   private target: ChatTarget | null = null;
-  /** The first comment this call posted: replies are read from there on. */
-  private anchorId: string | null = null;
-  private anchorAt: number | null = null;
+  /** Every issue a turn went to (a task call can move to the chat mid-call), each with its first posted comment. */
+  private readonly watched = new Map<string, WatchedIssue>();
+  /** Run id to the comment ids that woke it, read once per run (`GET /issues/:id/runs?runIds=`). */
+  private readonly runWakes = new Map<string, Set<string>>();
+  /** The agent the header shows; a change (task reassigned, fallback to the chat) is passed on. */
+  private shownAgentId: string | null | undefined = undefined;
   private readonly seen = new Set<string>();
   private awaitingSince: number | null = null;
   /** When the latest turn was posted; the fast reply poll runs for DIRECT_AWAIT_FAST_MS after it. */
@@ -185,6 +208,7 @@ export class DirectSession {
   private replyQueue: Array<ReplyItem | FillerJob> = [];
   /** The reply the speaker is on now (null between replies and during the filler). */
   private voicing: ReplyItem | null = null;
+  private voiceAgentId: string | null = null;
   /** The decoded "One moment" line; null until decoded, or when it could not be. */
   private fillerClip: Clip | null = null;
   private readonly clock = new TurnClock();
@@ -207,6 +231,7 @@ export class DirectSession {
 
   constructor(private readonly opts: DirectSessionOptions) {
     this.provider = opts.provider;
+    if (opts.context.agentId) this.shownAgentId = opts.context.agentId;
     this.player = new Player(opts.audioContext);
     this.player.onLevel = (lvl) => {
       this.voiceLevel = lvl;
@@ -233,9 +258,10 @@ export class DirectSession {
     this.mic = new MicCapture(this.opts.audioContext, (pcm, lvl) => this.onFrame(pcm, lvl));
     this.unsubscribeFeed = this.feed.onComment((issueId) => this.onEvent(issueId));
     for (const note of this.opts.context.notes) this.addNote(note);
-    void this.chat.resolve().then((target) => {
+    void this.chat.begin().then((target) => {
       this.announceTarget(target);
-      void this.chat.startCall(target);
+      // The call-start route prepares the chat; a task call posts on the task and needs no chat.
+      if (target.kind !== "task") void this.chat.startCall(target);
     }, () => undefined);
     void this.decodeFiller();
     document.addEventListener("visibilitychange", this.onVisibility);
@@ -372,12 +398,19 @@ export class DirectSession {
         if (posted.commentId) turn.commentId = posted.commentId;
         this.changed();
         this.target = posted.target;
+        if (posted.note) this.addNote(`Turn ${turn.n}: ${posted.note}`, turn.n);
         this.announceTarget(posted.target);
         if (posted.commentId) this.seen.add(posted.commentId);
-        if (!this.anchorId && posted.commentId) this.anchorId = posted.commentId;
-        if (this.anchorAt === null) {
+        let w = this.watched.get(posted.target.issueId);
+        if (!w) {
+          w = { target: posted.target, anchorId: null, anchorAt: null };
+          this.watched.set(posted.target.issueId, w);
+        }
+        w.target = posted.target;
+        if (!w.anchorId && posted.commentId) w.anchorId = posted.commentId;
+        if (w.anchorAt === null) {
           const at = posted.createdAt ? Date.parse(posted.createdAt) : NaN;
-          this.anchorAt = Number.isFinite(at) ? at : Date.now();
+          w.anchorAt = Number.isFinite(at) ? at : Date.now();
         }
         this.awaitingSince = Date.now();
         this.lastTurnPostedAt = this.awaitingSince;
@@ -398,7 +431,7 @@ export class DirectSession {
   // -------------------------------------------------------------------------
 
   private onEvent(issueId: string): void {
-    if (this.closed || issueId !== this.target?.issueId) return;
+    if (this.closed || !this.watched.has(issueId)) return;
     void (async () => {
       if ((await this.fetchNew("event")) > 0) return;
       // The event can land before the comment row is readable: look again shortly.
@@ -423,7 +456,7 @@ export class DirectSession {
 
   /** One read at a time; a read asked for while one runs runs once more after it. Resolves to new replies found. */
   private fetchNew(via: ReplyVia = "poll"): Promise<number> {
-    if (this.closed || !this.target) return Promise.resolve(0);
+    if (this.closed || this.watched.size === 0) return Promise.resolve(0);
     // A read already running re-runs for this caller, so the latest caller's route is the one recorded.
     this.readVia = via;
     if (this.fetching) {
@@ -454,47 +487,89 @@ export class DirectSession {
     return this.fetching;
   }
 
-  /** Everything after this call's first turn, so a row that commits late is still found; `seen` drops repeats. */
+  /** Everything after this call's first turn on each issue, so a row that commits late is still found; `seen` drops repeats. */
   private async readReplies(via: ReplyVia): Promise<number> {
-    const target = this.target;
-    if (!target) return 0;
-    let after = this.anchorId;
+    let found = 0;
+    for (const w of [...this.watched.values()]) found += await this.readIssue(w, via);
+    if (found > 0) this.refresh();
+    return found;
+  }
+
+  private async readIssue(w: WatchedIssue, via: ReplyVia): Promise<number> {
+    let after = w.anchorId;
     let found = 0;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const query = after ? `after=${encodeURIComponent(after)}&order=asc&limit=${PAGE}` : `order=desc&limit=${PAGE}`;
-      const rows = await this.opts.api.get<CommentRow[]>(`/issues/${target.issueId}/comments?${query}`);
+      const rows = await this.opts.api.get<CommentRow[]>(`/issues/${w.target.issueId}/comments?${query}`);
       if (this.closed) return found;
       const ordered = after ? rows : [...rows].reverse();
       for (const row of ordered) {
         if (!row?.id || this.seen.has(row.id)) continue;
+        // A failed run read throws before the row is marked seen, so the next read tries it again.
+        const answers = await this.replyTo(row, w);
+        if (this.closed) return found;
         this.seen.add(row.id);
-        if (!this.isReply(row, target)) continue;
+        if (!answers) continue;
         found += 1;
-        this.clock.noteReply({ id: row.id, runId: row.createdByRunId, createdAt: row.createdAt }, Date.now(), via);
+        this.clock.noteReply({ id: row.id, runId: row.createdByRunId, createdAt: row.createdAt }, Date.now(), via, answers.turn?.n);
+        if (answers.together.length > 0) this.answeredTogether(answers.together, answers.turn!);
         this.changed();
         this.awaitingSince = null;
         const body = String(row.body ?? "");
         this.upsert(`agent-${row.id}`, "voice", body.trim(), true);
         const speech = toSpeech(body);
         if (speech) {
-          this.replyQueue.push({ text: speech, commentId: row.id });
+          this.replyQueue.push({ text: speech, commentId: row.id, agentId: row.authorAgentId ?? w.target.agentId });
           if (!this.speakingLoop) void this.runSpeaker();
         }
       }
       if (!after || rows.length < PAGE) break;
       after = rows[rows.length - 1]!.id;
     }
-    if (found > 0) this.refresh();
     return found;
   }
 
-  /** The reply: the chat agent's own comment, not the platform receipt, not deleted, written after the turn. */
-  private isReply(row: CommentRow, target: ChatTarget): boolean {
-    if (!row.authorAgentId) return false;
-    if (target.agentId && row.authorAgentId !== target.agentId) return false;
-    if (row.origin === "fast_response" || row.deletedAt) return false;
+  /**
+   * Whether a comment answers this call. On the chat: the chat agent's own comment, not the receipt, not deleted,
+   * written after the turn. On a task: written by a run that one of this call's turns woke, whoever the agent is;
+   * that run's last turn gets the reply and its earlier turns were answered with it.
+   */
+  private async replyTo(row: CommentRow, w: WatchedIssue): Promise<{ turn?: TurnRow; together: TurnRow[] } | null> {
+    if (row.origin === "fast_response" || row.deletedAt) return null;
+    if (w.target.kind === "task") {
+      if (!row.createdByRunId || String(row.body ?? "").includes(RECAP_MARKER)) return null;
+      const woke = await this.wakesOf(w.target.issueId, row.createdByRunId);
+      const turns: TurnRow[] = [];
+      for (let n = 1; n <= this.clock.size; n += 1) {
+        const t = this.clock.turn(n);
+        if (t?.commentId && woke.has(t.commentId)) turns.push(t);
+      }
+      const last = turns[turns.length - 1];
+      return last ? { turn: last, together: turns.slice(0, -1) } : null;
+    }
+    if (!row.authorAgentId) return null;
+    if (w.target.agentId && row.authorAgentId !== w.target.agentId) return null;
     const at = row.createdAt ? Date.parse(row.createdAt) : NaN;
-    return this.anchorAt === null || !Number.isFinite(at) || at >= this.anchorAt;
+    return w.anchorAt === null || !Number.isFinite(at) || at >= w.anchorAt ? { together: [] } : null;
+  }
+
+  /** The comment ids that woke a run, read once per run and kept for the call. */
+  private async wakesOf(issueId: string, runId: string): Promise<Set<string>> {
+    const known = this.runWakes.get(runId);
+    if (known) return known;
+    const runs = await this.opts.api.get<RunRow[]>(`/issues/${issueId}/runs?runIds=${encodeURIComponent(runId)}`);
+    const run = (Array.isArray(runs) ? runs : []).find((r) => r?.runId === runId || r?.id === runId);
+    const ids = new Set<string>();
+    if (Array.isArray(run?.wakeCommentIds)) for (const id of run.wakeCommentIds) if (typeof id === "string") ids.add(id);
+    if (typeof run?.wakeCommentId === "string") ids.add(run.wakeCommentId);
+    this.runWakes.set(runId, ids);
+    return ids;
+  }
+
+  /** One run answered several turns: the earlier ones are `answered_together`, said once. */
+  private answeredTogether(earlier: TurnRow[], last: TurnRow): void {
+    const marked = earlier.filter((t) => this.setOutcome(t, "answered_together"));
+    if (marked.length > 0) this.addNote(`Turns ${earlier[0]!.n}-${last.n} were answered in one reply.`, last.n);
   }
 
   // -------------------------------------------------------------------------
@@ -511,6 +586,7 @@ export class DirectSession {
         if (item.kind === "filler") await this.playFiller(item, this.speakGen);
         else {
           this.voicing = item;
+          this.voiceAgentId = item.agentId;
           try {
             await this.speakReply(item, this.speakGen);
           } finally {
@@ -605,7 +681,7 @@ export class DirectSession {
   }
 
   private async callSpeak(text: string, provider: SpeakProvider): Promise<Clip | null> {
-    const agentId = this.target?.agentId;
+    const agentId = this.voiceAgentId ?? this.target?.agentId;
     if (!agentId) {
       this.speakFailure = "no agent on this chat";
       return null;
@@ -830,6 +906,11 @@ export class DirectSession {
   /** Says once that the call is with the default agent because the asked-for one could not be reached. */
   private announceTarget(target: ChatTarget): void {
     if (!this.closed) this.opts.onTarget?.(target);
+    // The task was reassigned, or a turn moved between the task and the chat: the header follows the agent.
+    if (this.shownAgentId !== undefined && target.agentId !== this.shownAgentId && !this.closed && !target.fellBack) {
+      this.opts.onAgentChange?.({ id: target.agentId, name: target.agentName });
+    }
+    this.shownAgentId = target.agentId;
     if (!target.fellBack || this.fellBackSaid || this.closed) return;
     this.fellBackSaid = true;
     const message = `Could not reach ${target.fellBack.from}; talking with ${target.agentName} instead.`;

@@ -103,18 +103,21 @@ function autosaveCall(call: CallRecord, pageIssueRef: string | null): Promise<vo
   });
 }
 
-/** Puts the call on the task it was opened from and on every task it posted to or created. */
-function saveCall(call: CallRecord, touched: SaveTarget[], pageIssueRef: string | null): Promise<void> {
-  return enqueueSave(() => saveCallNow(call, touched, pageIssueRef));
+/**
+ * Puts the call on the task it was opened from and on every task it posted to or created. A call opened on a task
+ * leaves only the document there: a recap comment would wake the assignee and reopen a done or blocked task.
+ */
+function saveCall(call: CallRecord, touched: SaveTarget[], pageIssueRef: string | null, pageIsTask = false): Promise<void> {
+  return enqueueSave(() => saveCallNow(call, touched, pageIssueRef, pageIsTask));
 }
 
-async function saveCallNow(call: CallRecord, touched: SaveTarget[], pageIssueRef: string | null): Promise<void> {
+async function saveCallNow(call: CallRecord, touched: SaveTarget[], pageIssueRef: string | null, pageIsTask: boolean): Promise<void> {
   if (!hasSpeech(call.entries)) return;
   const targets = [...touched];
   if (pageIssueRef) {
     try {
       const issue = await paperclipApi.get<{ id: string; identifier?: string | null }>(`/issues/${encodeURIComponent(pageIssueRef)}`);
-      targets.unshift({ issueId: issue.id, ref: issue.identifier ?? pageIssueRef });
+      targets.unshift({ issueId: issue.id, ref: issue.identifier ?? pageIssueRef, ...(pageIsTask ? { comment: false } : {}) });
     } catch {
       // The task on screen is optional; the tasks the call touched still get the transcript.
     }
@@ -501,6 +504,8 @@ export function LivePanel({
   // A chat-page call has no task: its transcript goes to the chat issue the session resolves (PAR-15051, T1a).
   const chatSaveRef = useRef<string | null>(null);
   const saveTarget = () => saveRef ?? chatSaveRef.current;
+  // Where the latest turn went: on the task itself, the header says the words post there (PAR-15051 T1b).
+  const [postTarget, setPostTarget] = useState<ChatTarget | null>(null);
 
   useEffect(() => {
     if (voicingSince === null) return;
@@ -576,10 +581,11 @@ export function LivePanel({
       onError: setError,
       onTarget: (target: ChatTarget) => {
         if (callCtx.kind === "chat") chatSaveRef.current = target.issueId;
+        setPostTarget(target);
       },
       onAutosave: (call: CallRecord) => autosaveCall(call, saveTarget()),
       onEnd: (call: CallRecord, touched: SaveTarget[]) =>
-        void saveCall(call, touched, saveTarget()).catch((err) => {
+        void saveCall(call, touched, saveTarget(), callCtx.kind === "task").catch((err) => {
           showSaveNotice(`The call transcript was not saved (${errorText(err)}).`, null);
         }),
     };
@@ -721,7 +727,13 @@ export function LivePanel({
           >
             {callAgent ? `Talking with ${callAgent.name}` : "Live voice"}
           </div>
-          {callCtx?.kind === "task" ? <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>About {callCtx.issueRef}</div> : null}
+          {postTarget?.kind === "task" ? (
+            <div data-pib-voice="posts-on" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+              Your words post on {postTarget.ref} as your comments. {postTarget.agentName} is woken on each turn.
+            </div>
+          ) : callCtx?.kind === "task" ? (
+            <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>About {callCtx.issueRef}</div>
+          ) : null}
         </div>
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, minWidth: 0, maxWidth: "100%" }}>
           <select

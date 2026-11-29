@@ -181,6 +181,29 @@ describe("LiveSession routes every turn to Agent Chat", () => {
     expect(onEnd.mock.calls[0]![1]).toEqual([]);
   });
 
+  it("on a task whose gate holds, posts the turn on the task, not the chat (PAR-15051 T1b)", async () => {
+    const fake = fakeApi();
+    fake.api.get.mockImplementation((async (path: string) => {
+      if (path === "/companies/c1/agents") return [{ id: "a-ceo", name: "PiB", role: "ceo", status: "idle" }];
+      if (path === "/issues/i9") return { status: "in_progress", assigneeAgentId: "a-ceo" };
+      if (path.startsWith("/issues/i9/comments")) return [];
+      throw new Error(`unexpected GET ${path}`);
+    }) as never);
+    fake.api.post.mockImplementation(async (path: string) => {
+      if (path === "/issues/i9/comments") return { id: "t1" };
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const context = { kind: "task", agentId: "a-ceo", agentRef: "a-ceo", blockSent: false, notes: [], issueRef: "PAR-9", issueId: "i9", aboutLine: "from PAR-9", block: null, saveRef: "PAR-9" };
+    const { socket, session, onEnd } = await make(fake.api, { context });
+    heard(socket, "i1", "What is the code word");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const posts = fake.api.post.mock.calls.map(([p, b]) => [p, b.body]);
+    expect(posts).toEqual([["/issues/i9/comments", "What is the code word\n\n_Sent by voice._"]]);
+    session.stop();
+    // The task holds the turns, so it is not a recap target either.
+    expect(onEnd.mock.calls[0]![1]).toEqual([]);
+  });
+
   it("does not send partial transcripts", async () => {
     const fake = fakeApi();
     const { socket } = await make(fake.api);

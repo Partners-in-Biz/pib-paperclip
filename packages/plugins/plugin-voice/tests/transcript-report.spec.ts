@@ -183,6 +183,14 @@ describe("transcript report", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it("a target with comment: false gets the document and no recap; the others keep theirs", async () => {
+    const { api, put, post } = fakeApi(undefined, "11111111-1111-4111-8111-111111111111");
+    const result = await saveLiveTranscript(api, CALL, [{ issueId: "i1", ref: "PAR-1", comment: false }, { issueId: "i2", ref: "PAR-2" }]);
+    expect(result.saved).toEqual(["PAR-1", "PAR-2"]);
+    expect(put.mock.calls.map(([p]) => p)).toEqual([`/issues/i1/documents/${documentKey(START)}`, `/issues/i2/documents/${documentKey(START)}`]);
+    expect(post.mock.calls.map(([p]) => p)).toEqual(["/issues/i2/comments"]);
+  });
+
   it("looks up the latest revision on every autosave and posts the comment once at the end", async () => {
     const { api, put, post } = fakeApi();
     const get = api.get as unknown as ReturnType<typeof vi.fn>;

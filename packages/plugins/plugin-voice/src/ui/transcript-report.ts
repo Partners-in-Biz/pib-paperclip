@@ -25,6 +25,8 @@ export interface CallRecord {
 }
 
 export interface SaveTarget {
+  /** False: the document only, no recap comment (a person's comment on a task wakes and can reopen it). */
+  comment?: boolean;
   issueId: string;
   ref: string;
 }
@@ -210,7 +212,7 @@ export async function saveLiveTranscript(
         changeSummary,
         ...(baseRevisionId ? { baseRevisionId } : {}),
       });
-      if (comment) {
+      if (comment && target.comment !== false) {
         // The comment goes last: a failed document write never leaves a recap pointing at nothing.
         const recapIds = (call.recapIds ??= {});
         const clientRequestId = (recapIds[target.issueId] ??= newUuid());
