@@ -15,6 +15,7 @@ import {
   type PreferenceValue,
 } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
+import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
 import {
   definePlugin,
@@ -131,7 +132,7 @@ import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFact
 import { isClientCampaign, isOwnBrandCampaign, ownBrands, withBrand, type OwnBrand } from "./brands.js";
 import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
 import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
-import { applyImport, listMembersWithReach, person, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
+import { applyImport, listMembersWithReach, person, pickableContacts, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
@@ -182,7 +183,7 @@ import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSen
 import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
-import { enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
+import { enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -286,6 +287,8 @@ const plugin = definePlugin({
     g.action("campaigns.set-own-brand", (params, context) => setOwnBrandAction(ctx, context, params));
     act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
     act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
+    // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
+    act("campaigns.changes", (params, context) => campaignChangesAction(ctx, requiredCompany(context), params));
     // Planning Canvas entity cards (PAR-14423): registered through the kit helper with the guard's `action`.
     registerCanvasCards({ register: g.action, kinds: [campaignCardKind(ctx)] });
     act("campaigns.ab-suggestion", (params, context) => suggestWinner(ctx, requiredCompany(context), params, actionActor(context)));
@@ -296,6 +299,7 @@ const plugin = definePlugin({
     act("campaigns.audience-add", (params, context) => audienceAction(ctx, context, params, "add"));
     g.action("campaigns.audience-tick", (params, context) => audienceAction(ctx, context, params, "tick"));
     act("campaigns.audience-members", (params, context) => audienceAction(ctx, context, params, "members"));
+    act("campaigns.audience-contacts", (params, context) => audienceAction(ctx, context, params, "contacts"));
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);
@@ -640,6 +644,7 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
   // Who it goes out as and what is wrong, without asking the web: the page shows this before anyone approves.
   const preflight = await gatherPreflight(ctx, companyId, campaign, steps, { network: false, audience: false }).catch(() => null);
   const running = enrollments.filter((row) => row.status === "running");
+  const enrolledIds = campaign.status === "draft" ? new Set<string>() : await enrolledContactIds(ctx, campaign.id).catch(() => new Set(enrollments.map((row) => row.contactId)));
   const fingerprint = audience ? audienceFingerprint(audience.eligible.map((contact) => contact.id)) : null;
   // The approval bar (plan 5.1): for an own campaign, how many of the people are current clients.
   const deciding = campaign.status === "draft" && Boolean(campaign.approvalIssueId);
@@ -687,6 +692,11 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
     people: peopleRows ? peopleView(peopleRows, steps, now) : null,
     peopleCapped: (peopleRows?.length ?? 0) < stats.enrolled,
     // Before launch nobody is enrolled: the People tab lists who would get it (the same audience the approver sees).
+    // A launched campaign: who matches the audience now but is not in it (a person enrolls them, never an agent on its own).
+    newPeople: campaign.status !== "draft" && campaign.status !== "completed" && audience
+      ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).slice(0, 200).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
+      : null,
+    newPeopleCount: campaign.status !== "draft" && campaign.status !== "completed" && audience ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).length : null,
     audiencePeople: campaign.status === "draft" && audience
       ? audience.eligible.slice(0, 500).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
       : null,
@@ -838,10 +848,11 @@ function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMo
 }
 
 /** The page's Add people (audience-import.ts). An own campaign's result carries the CRM call the page makes next. */
-async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members") {
+async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts") {
   const companyId = requiredCompany(context);
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (step === "members") return listMembersWithReach(ctx, companyId, campaign, params.listName);
+  if (step === "contacts") return pickableContacts(ctx, companyId, campaign, params.query, params.tag);
   if (step === "tick") return tickContacts(ctx, companyId, campaign, stringList(params, "contactIds") ?? []);
   const people = step === "add" ? [person(1, params.name, params.email, params.phone)] : readCsvPeople(requiredString(params, "csv"), columnMapOf(params.columns)).people;
   if (step === "preview") return previewImport(ctx, companyId, campaign, people, params.listName);
@@ -1246,7 +1257,7 @@ async function logReplyTool(ctx: PluginContext, companyId: string, params: Recor
 
 /**
  * Pause, resume or complete (tool and page action). A pause records who paused it (`paused_by`); a resume clears
- * `paused_by`. A complete keeps it, for the record of the last pause. Each writes one activity entry.
+ * `paused_by`. A complete keeps it, for the record of the last pause. Each writes one activity entry and one change row.
  * Mode gates (plan 5.2): an agent may always pause; it resumes only its own pause and completes only in Auto.
  */
 async function setStatus(ctx: PluginContext, companyId: string, params: Record<string, unknown>, to: "paused" | "active" | "completed", actor: CampaignActor | null) {
@@ -1262,6 +1273,10 @@ async function setStatus(ctx: PluginContext, companyId: string, params: Record<s
   await setCampaignStatus(ctx, campaign, to, pausedBy);
   const verb = { paused: ["pause", "paused"], active: ["resume", "resumed"], completed: ["complete", "completed"] }[to];
   await logCampaignActivity(ctx, { companyId, actor, action: verb[0]!, summary: verb[1]!, campaign, details: { from: campaign.status, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) } });
+  await recordCampaignChange(ctx, {
+    companyId, campaignId: campaign.id, kind: verb[0] as "pause" | "resume" | "complete", actor, reason: params.reason,
+    detail: { from: campaign.status, to, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) },
+  });
   return { campaignId: campaign.id, status: to, ...(to === "paused" ? { pausedBy } : {}) };
 }
 
@@ -1283,6 +1298,7 @@ async function setMode(ctx: PluginContext, companyId: string, params: Record<str
   if (mode === from) return { campaignId: campaign.id, mode, previousMode: from, changed: false };
   if (!(await setCampaignMode(ctx, campaign, mode))) throw new CampaignError(`Campaign ${campaign.id} was not found.`);
   await logCampaignActivity(ctx, { companyId, actor, action: "set-mode", summary: `set the mode to ${CAMPAIGN_MODE_LABELS[mode]} (was ${CAMPAIGN_MODE_LABELS[from]}) on`, campaign, mode, details: { from } });
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "mode", actor, reason: params.reason, detail: { from, to: mode } });
   return { campaignId: campaign.id, mode, previousMode: from, changed: true };
 }
 
@@ -1832,6 +1848,8 @@ async function declareWinner(ctx: PluginContext, companyId: string, params: Reco
   campaign.winnerVariant = winner;
   await saveCampaign(ctx, campaign);
   await logCampaignActivity(ctx, { companyId, actor, action: "declare-winner", summary: `declared version ${winner.toUpperCase()} the winner of`, campaign, details: { winner, before, suggestion: suggestion.suggestion } });
+  // The numbers it rested on: the reply-rate suggestion at the moment of the decision.
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "winner", actor, reason: params.reason, evidence: { ...suggestion }, detail: { winner, before } });
   return { campaignId: campaign.id, winner, suggestion };
 }
 

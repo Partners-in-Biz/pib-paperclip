@@ -38,7 +38,7 @@ export const TAG_AUDIENCE_CLOSED = "Your access is limited to your own companies
 export const ONE_CAMPAIGN_ONLY = "Your access is limited to your own companies: stop the person in this campaign only";
 
 const CAMPAIGN_KEYS = [
-  "campaigns.detail", "campaigns.results", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.add-step",
+  "campaigns.detail", "campaigns.results", "campaigns.changes", "campaigns.stats", "campaigns.ab-suggestion", "campaigns.add-step",
   "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner",
   "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode",
   "campaigns.audience-preview", "campaigns.audience-import", "campaigns.audience-add", "campaigns.audience-members",

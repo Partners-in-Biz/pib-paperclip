@@ -35,6 +35,17 @@ export interface PgHarness {
   stop: () => Promise<void>;
 }
 
+/**
+ * The host binds each param into a drizzle `sql` chunk, and drizzle turns a JS array into a list of params
+ * (`($2, $3)`), so `ANY($2::text[])` with an array fails live (PAR-15245). Plain `pg` takes the array, so refuse it
+ * here: a list goes as JSON with the kit's `textArrayParam`.
+ */
+function assertHostParams(params: unknown[]): void {
+  params.forEach((p, i) => {
+    if (Array.isArray(p)) throw new Error(`param $${i + 1} is an array; the host cannot bind it. Send JSON (textArrayParam)`);
+  });
+}
+
 const GROWTH_TABLES = ["growth_programs", "growth_experiments", "growth_experiment_items"];
 
 export async function startPg(): Promise<PgHarness> {
@@ -57,9 +68,11 @@ export async function startPg(): Promise<PgHarness> {
     db: {
       namespace: NAMESPACE,
       query: async (sql: string, params: unknown[] = []) => {
+        assertHostParams(params);
         return JSON.parse(JSON.stringify((await client.query(sql, params)).rows));
       },
       execute: async (sql: string, params: unknown[] = []) => {
+        assertHostParams(params);
         return { rowCount: (await client.query(sql, params)).rowCount ?? 0 };
       },
     },

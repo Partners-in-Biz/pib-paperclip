@@ -52,6 +52,7 @@ import { clientSummaryModel, type ClientSummaryRow } from "../client-link.js";
 import { approvalState, DELIVERY_LABEL, deliveryLabel, modeChoices, modeOf } from "../detail.js";
 import { CampaignsOverview, STATUS_LABEL, StatusPill, awaitingApproval, percent } from "./overview.js";
 import { WeeklyReview } from "./weekly-review.js";
+import { runCrmAction, type AddPeopleApi, type ApplyResult, type CrmCall, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
 import type { ResultsPayload } from "./results.js";
 import type { CampaignState } from "../attention.js";
@@ -269,6 +270,13 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const setOwnBrand = useCampaignsAction("campaigns.set-own-brand");
   const abSuggestion = useCampaignsAction("campaigns.ab-suggestion");
   const declareWinner = useCampaignsAction("campaigns.declare-winner");
+  const enrollPerson = useCampaignsAction("campaigns.enroll");
+  const audiencePreview = useCampaignsAction("campaigns.audience-preview");
+  const audienceImport = useCampaignsAction("campaigns.audience-import");
+  const audienceAdd = useCampaignsAction("campaigns.audience-add");
+  const audienceTick = useCampaignsAction("campaigns.audience-tick");
+  const audienceMembers = useCampaignsAction("campaigns.audience-members");
+  const audienceContacts = useCampaignsAction("campaigns.audience-contacts");
   const [ab, setAb] = useState<AbSuggestion | null>(null);
   const [delivery, setDelivery] = useState<"issue" | "email" | "auto">("issue");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -532,6 +540,22 @@ function CampaignsPageBody({ context }: PluginPageProps) {
     );
   }
 
+  const openCampaignId = openId;
+  const addPeopleApi = useMemo<AddPeopleApi | undefined>(() => {
+    if (!openCampaignId || !context.companyId) return undefined;
+    const companyId = context.companyId;
+    const campaignId = openCampaignId;
+    return {
+      preview: (input) => audiencePreview({ campaignId, ...input }) as Promise<PreviewResult>,
+      importFile: (input) => audienceImport({ campaignId, ...input }) as Promise<ApplyResult>,
+      addOne: (input) => audienceAdd({ campaignId, ...input }) as Promise<ApplyResult>,
+      contacts: (input) => audienceContacts({ campaignId, ...input }) as Promise<PickResult>,
+      tick: (contactIds) => audienceTick({ campaignId, contactIds }) as Promise<{ tag: string; count: number; crm: CrmCall }>,
+      members: () => audienceMembers({ campaignId }) as Promise<{ members: ListMember[] }>,
+      runCrm: (call) => runCrmAction(companyId, call),
+    };
+  }, [openCampaignId, context.companyId, audiencePreview, audienceImport, audienceAdd, audienceContacts, audienceTick, audienceMembers]);
+
   const body = (
     <>
       <ModuleOffBanner companyId={context.companyId} pluginKey={PLUGIN_ID} />
@@ -566,6 +590,9 @@ function CampaignsPageBody({ context }: PluginPageProps) {
                 if (window.confirm(`Complete ${detail.campaign.name}? Nobody gets its later emails after this.`)) void run(() => complete({ campaignId: detail.campaign.id }), "Campaign completed");
               },
               onAb: () => openAb(detail.campaign.id),
+              addPeople: addPeopleApi,
+              onPeopleAdded: (text) => void run(async () => undefined, text),
+              onEnrollPerson: (contactId) => void run(() => enrollPerson({ campaignId: detail.campaign.id, contactId }), "Enrolled. Their first email follows the campaign's timing."),
               onResults: (range) => loadResults({ campaignId: detail.campaign.id, ...range }) as Promise<ResultsPayload>,
               onApprove: (input) => void run(() => approveCampaign({ campaignId: detail.campaign.id, ...input }), approvedMessage),
               onSendBack: (note) => void run(() => sendBackCampaign({ campaignId: detail.campaign.id, note }), "Sent back. The campaign's agent has a task to fix it."),

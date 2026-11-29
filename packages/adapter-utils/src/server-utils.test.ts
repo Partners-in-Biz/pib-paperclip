@@ -1084,6 +1084,15 @@ describe("runChildProcess", () => {
 });
 
 describe("renderPaperclipWakePrompt", () => {
+  it.each([false, true])("renders the server's voice turn line as one line, and nothing without it (resume=%s)", resumedSession => {
+    const payload = { reason: "issue_commented", issue: { id: "chat", status: "in_progress" },
+      comments: [], commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 }, fallbackFetchNeeded: false };
+    const line = "This is a voice turn: it has no secret env values.";
+    expect(renderPaperclipWakePrompt({ ...payload, voiceTurnNote: line }, { resumedSession, conversationMode: true }))
+      .toMatch(new RegExp(`(^|\\n)${line.replace(/[.]/g, "\\.")}($|\\n)`));
+    expect(renderPaperclipWakePrompt(payload, { resumedSession, conversationMode: true })).not.toContain("voice turn");
+  });
+
   it.each([false, true])("renders the runtime checkout flag for ordinary task wakes (resume=%s)", resumedSession => {
     const payload = { reason: "issue_assigned", issue: { id: "issue-1", status: "in_progress" },
       comments: [], commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },

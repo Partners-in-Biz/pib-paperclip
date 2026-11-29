@@ -322,6 +322,48 @@ describeEmbeddedPostgres("plugin tenant isolation (company_id FK)", () => {
     expect(allRows).toHaveLength(3);
   });
 
+  it("worker RPC ctx.entities upsert/list are company-scoped (PAR-15375)", async () => {
+    const pluginId = await seedPlugin();
+    const companyA = await seedCompany();
+    const companyB = await seedCompany();
+    const { createHostClientHandlers } = await import(
+      "../../../packages/plugins/sdk/src/host-client-factory.js"
+    );
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.tenant-isolation-test",
+      capabilities: ["progress.read", "progress.write"] as any,
+      services: buildHostServices(db, pluginId, "paperclip.tenant-isolation-test", createEventBusStub()),
+    });
+    const upsert = (companyId: string, title: string) =>
+      handlers["entities.upsert"]({
+        entityType: "kit",
+        scopeKind: "company",
+        scopeId: companyId,
+        externalId: "shared",
+        title,
+        data: {},
+      } as any, { invocationScope: { companyId } } as any) as Promise<any>;
+
+    const a = await upsert(companyA, "A");
+    const b = await upsert(companyB, "B");
+    expect(a.id).not.toBe(b.id);
+    const a2 = await upsert(companyA, "A2");
+    expect(a2.id).toBe(a.id);
+
+    const rows = await db.select().from(pluginEntities);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.companyId === companyB)?.title).toBe("B");
+    expect(rows.find((r) => r.companyId === companyA)?.title).toBe("A2");
+
+    const listA = (await handlers["entities.list"](
+      { entityType: "kit", scopeKind: "company", scopeId: companyA } as any,
+      { invocationScope: { companyId: companyA } } as any,
+    )) as any[];
+    expect(listA.map((r) => r.id)).toEqual([a.id]);
+    const unscoped = (await handlers["entities.list"]({ entityType: "kit" } as any, {} as any)) as any[];
+    expect(unscoped).toHaveLength(0);
+  });
+
   it("pluginRegistryService.getEntityByExternalId scopes by companyId — never returns another tenant's row", async () => {
     const pluginId = await seedPlugin();
     const companyA = await seedCompany();

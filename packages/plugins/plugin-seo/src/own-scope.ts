@@ -13,7 +13,7 @@
  * the company's settings, hire and setup; `limitedTo` lists his companies for a picker. `sprint` leaves out the
  * company's project list. `call` checks the handler a `seo.call*` action carries, on its params.
  */
-import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, formatClientParam, isOwnClient, parseScopeKey, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, formatClientParam, isOwnClient, parseScopeKey, textArrayParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "./namespace.js";
 import { PAGE_ONLY_HANDLERS } from "./access-table.js";
 import { HANDLER_RULES, PAGE_RULES, type HandlerRule, type OwnRule } from "./own-rules.js";
@@ -66,9 +66,14 @@ async function recordsAreHis(env: Env, companyId: string, own: ReadonlySet<strin
       const ids = idsOf(params[param]);
       if (!ids) return { ok: false, count };
       count += ids.length;
+      // The host binds an array param as a list of params, not a text[]: lists go as JSON (kit `textArrayParam`).
       const rows = await env.ctx.db.query<ClientRow>(
-        lookup.prefix ? `${lookup.sql} AND (x.id = ANY($2::text[]) OR x.id LIKE ANY($3::text[]))` : `${lookup.sql} AND x.id = ANY($2::text[])`,
-        lookup.prefix ? [companyId, ids, ids.map((id) => `${id.replace(/[\\%_]/g, "\\$&")}%`)] : [companyId, ids],
+        lookup.prefix
+          ? `${lookup.sql} AND (x.id = ANY(${textArrayParam(2)}) OR x.id LIKE ANY(${textArrayParam(3)}))`
+          : `${lookup.sql} AND x.id = ANY(${textArrayParam(2)})`,
+        lookup.prefix
+          ? [companyId, JSON.stringify(ids), JSON.stringify(ids.map((id) => `${id.replace(/[\\%_]/g, "\\$&")}%`))]
+          : [companyId, JSON.stringify(ids)],
       );
       const found = new Set(rows.map((r) => r.id));
       // Every id sent must be found (a prefix by one of its rows), and every row found must be his.
@@ -115,8 +120,8 @@ async function limitHandler(env: Env, companyId: string, own: ReadonlySet<string
 async function ownCompanies(env: Env, companyId: string, own: ReadonlySet<string>): Promise<Array<{ client: string; name: string }>> {
   if (own.size === 0) return [];
   const rows = await env.ctx.db.query<{ id: string; name: string }>(
-    `SELECT id, name FROM ${NAMESPACE}.crm_companies WHERE company_id = $1 AND deleted = false AND id = ANY($2::text[]) ORDER BY lower(name), id`,
-    [companyId, [...own]],
+    `SELECT id, name FROM ${NAMESPACE}.crm_companies WHERE company_id = $1 AND deleted = false AND id = ANY(${textArrayParam(2)}) ORDER BY lower(name), id`,
+    [companyId, JSON.stringify([...own])],
   );
   return rows.map((r) => ({ client: `company:${r.id}`, name: r.name }));
 }
@@ -152,17 +157,21 @@ export async function limitToOwnClients(env: Env, companyId: string, own: Readon
       return "refused" in answer ? answer : { params: { ...params, params: answer.params } };
     }
     case "load": {
+      // The page sends `client: null` when its address names no client (for anyone else, our own sites). For him
+      // that is "none named": open his first company, as Social does. An explicit "own" is still refused.
+      const { client: blank, ...unnamed } = params;
+      const loadParams = blank === null || blank === "" ? unnamed : params;
       const clients = await ownCompanies(env, companyId, own);
-      const asked = namedClients(params);
+      const asked = namedClients(loadParams);
       if (asked && asked.length > 0) {
-        const answer = await limitHandler(env, companyId, own, "client", params);
+        const answer = await limitHandler(env, companyId, own, "client", loadParams);
         if ("refused" in answer) return answer;
         const client = formatClientParam(asked[0]!);
-        return { params, after: (r) => limitLoad(r, client, clients) };
+        return { params: loadParams, after: (r) => limitLoad(r, client, clients) };
       }
       const first = clients[0]?.client;
       if (!asked || !first) return { refused: NOT_AMONG_YOUR_COMPANIES };
-      return { params: { ...params, client: first }, after: (r) => limitLoad(r, first, clients) };
+      return { params: { ...loadParams, client: first }, after: (r) => limitLoad(r, first, clients) };
     }
     default:
       return { refused: NOT_AMONG_YOUR_COMPANIES };

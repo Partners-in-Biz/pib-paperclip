@@ -123,6 +123,9 @@ export const ROUTES: Route[] = [
       .filter((e) => e.campaign_id === p[0])
       .map((e): Row => ({ ...e, name: (s.crm_contacts ?? []).find((c) => c.id === e.contact_id)?.name ?? null }))
       .sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || String(a.next_due_at ?? "9").localeCompare(String(b.next_due_at ?? "9")))],
+  // enrolledContactIds: every contact with an enrollment (any status) in one campaign.
+  [/SELECT DISTINCT contact_id FROM \S+\.campaign_enrollments WHERE campaign_id = \$1/, (p, s) =>
+    [...new Set((s.campaign_enrollments ?? []).filter((e) => e.campaign_id === p[0]).map((e) => e.contact_id))].map((contact_id) => ({ contact_id }))],
   ...SWEEP_ROUTES,
 ];
 

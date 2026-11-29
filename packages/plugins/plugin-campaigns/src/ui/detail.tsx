@@ -8,6 +8,7 @@ import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, S
 import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
+import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
 import { PeopleTab, type AudiencePerson } from "./people.js";
 import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
 import type { CampaignState } from "../attention.js";
@@ -75,6 +76,9 @@ export interface CampaignDetailData {
   peopleCapped?: boolean;
   /** Before launch: who would get it. */
   audiencePeople?: AudiencePerson[] | null;
+  /** A launched campaign: people who match the audience now and are not in it (the first 200, and how many in all). */
+  newPeople?: NewPerson[] | null;
+  newPeopleCount?: number | null;
   results?: CampaignResults | null;
   /** The latest replies with their text. Null when they could not be read. */
   replies?: ReplyView[] | null;
@@ -100,6 +104,11 @@ export interface DetailActions {
   onMove?: (client: string | null) => void;
   /** Reads the Results numbers for a date range. */
   onResults?: (range: ResultsRange) => Promise<ResultsPayload>;
+  /** Add people (Stage 4c). Absent from a host that cannot reach the worker's audience actions. */
+  addPeople?: AddPeopleApi;
+  onPeopleAdded?: (message: string) => void;
+  /** A person enrolls one new person into a launched campaign. */
+  onEnrollPerson?: (contactId: string) => void;
 }
 
 /** "All contacts", "Contacts tagged vip, hot", "Contacts at Northwind", "Northwind only". */
@@ -182,6 +191,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
 }) {
   const { campaign, approval, audience, enrolled } = data;
   const [tab, setTab] = useState<DetailTab>(initialTab);
+  const [listKey, setListKey] = useState(0);
   const draft = campaign.status === "draft";
   const peopleCount = draft ? audience?.willGet ?? null : enrolled.total;
   const state = approvalState(campaign);
@@ -319,6 +329,13 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
             ) : null}
           </>
         )}
+        {actions.addPeople && campaign.status !== "completed" ? (
+          <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <div><AddPeople api={actions.addPeople} own={!campaign.client} disabled={actions.busy} onChanged={(message) => { setListKey((key) => key + 1); actions.onPeopleAdded?.(message); }} /></div>
+            {draft && campaign.audienceMode === "client_list" ? <ClientListMembers api={actions.addPeople} refreshKey={listKey} /> : null}
+          </div>
+        ) : null}
+        {!draft && actions.onEnrollPerson ? <NewPeoplePanel count={data.newPeopleCount ?? 0} people={data.newPeople ?? []} busy={actions.busy} onEnroll={actions.onEnrollPerson} /> : null}
         <p style={{ margin: 0 }}><button type="button" onClick={() => setTab("people")} style={linkButton}>{draft ? "See who would get it" : "See everyone and where they stand"}</button></p>
       </Section>
 

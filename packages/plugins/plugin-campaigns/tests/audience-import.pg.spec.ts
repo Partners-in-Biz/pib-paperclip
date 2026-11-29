@@ -4,8 +4,8 @@
  * opt-in is imported and marked as unable to receive them; our own campaign hands its people to the CRM's import.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { applyImport, classify, listMembersWithReach, person, previewImport, readCsvPeople, tickContacts } from "../src/audience-import.js";
-import { addChannelSuppression, addSuppression, insertCampaign, upsertConsent } from "../src/db.js";
+import { applyImport, classify, listMembersWithReach, person, pickableContacts, previewImport, readCsvPeople, tickContacts } from "../src/audience-import.js";
+import { addChannelSuppression, addSuppression, enrolledContactIds, insertCampaign, upsertConsent } from "../src/db.js";
 import type { CampaignDraft } from "../src/domain.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
@@ -120,5 +120,25 @@ describe.skipIf(!available)("adding people (postgres)", () => {
     await expect(tickContacts(h.ctx, CO, own, ["dan", "stranger"])).rejects.toThrow(/stranger/);
     await expect(tickContacts(h.ctx, "other", own, ["dan"])).rejects.toThrow(/dan/);
     await expect(tickContacts(h.ctx, CO, draft({}), ["dan"])).rejects.toThrow(/own campaigns/);
+  });
+
+  it("pick from CRM lists our contacts by search word or tag, marks the ones already tagged, and is for own campaigns only", async () => {
+    await h.client.query(`INSERT INTO ${NAMESPACE}.crm_contacts (id, company_id, name, emails, phones, tags, updated_at) VALUES
+      ('dan', $1, 'Dan 100%', ARRAY['dan@have.test'], ARRAY[]::text[], ARRAY['Expo-2026'], now()),
+      ('eve', $1, 'Eve', ARRAY['eve@gone.test'], ARRAY[]::text[], ARRAY['vip'], now()),
+      ('zed', 'other', 'Zed', ARRAY['zed@x.test'], ARRAY[]::text[], ARRAY['vip'], now())`, [CO]);
+    const own = draft({ clientKind: null, clientRef: null, clientName: null, audienceMode: "tags", audienceTags: ["expo-2026"] });
+    const all = await pickableContacts(h.ctx, CO, own, "", "");
+    expect(all.tags).toEqual(["expo-2026", "vip"]);
+    expect(all.contacts).toEqual([{ id: "dan", name: "Dan 100%", email: "dan@have.test", tagged: true }, { id: "eve", name: "Eve", email: "eve@gone.test", tagged: false }]);
+    expect((await pickableContacts(h.ctx, CO, own, "GONE", "")).contacts.map((c) => c.id)).toEqual(["eve"]);
+    expect((await pickableContacts(h.ctx, CO, own, "", "VIP")).contacts.map((c) => c.id)).toEqual(["eve"]);
+    expect((await pickableContacts(h.ctx, CO, own, "%", "")).contacts.map((c) => c.id)).toEqual(["dan"]);
+    await expect(pickableContacts(h.ctx, CO, draft({}), "", "")).rejects.toThrow(/own campaigns/);
+  });
+
+  it("knows every contact enrolled in a campaign, whatever the status", async () => {
+    await insertCampaign(h.ctx, draft({}));
+    expect([...(await enrolledContactIds(h.ctx, "camp"))]).toEqual([]);
   });
 });

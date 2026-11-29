@@ -1742,10 +1742,27 @@ export function buildHostServices(
 
     entities: {
       async upsert(params) {
-        return registry.upsertEntity(pluginId, params as any) as any;
+        // Tenant scope: a company-scoped entity is owned by that company. The
+        // host derives company_id from scopeId so a worker can never write
+        // (or overwrite) another company's row via a shared externalId.
+        let companyId: string | null = null;
+        if (params.scopeKind === "company") {
+          companyId = ensureCompanyId(params.scopeId);
+          await ensurePluginAvailableForCompany(companyId);
+        }
+        return registry.upsertEntity(pluginId, { ...(params as any), companyId }) as any;
       },
       async list(params) {
-        return registry.listEntities(pluginId, params as any) as any;
+        const query: Record<string, unknown> = { ...(params as any) };
+        if (params.scopeKind === "company") {
+          const companyId = ensureCompanyId(params.scopeId);
+          await ensurePluginAvailableForCompany(companyId);
+          query.companyId = companyId;
+        } else {
+          // Unscoped or non-company scope: never expose company-owned rows.
+          query.companyId = null;
+        }
+        return registry.listEntities(pluginId, query as any) as any;
       },
     },
 

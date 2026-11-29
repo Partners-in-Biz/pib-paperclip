@@ -122,6 +122,15 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     expect(refusedWith(await act("seo.load", { client: "own" }))).toBe(NAME_YOUR_COMPANY);
   });
 
+  it("the page's load with no client in its address (client null or blank) opens his first company too", async () => {
+    limit();
+    for (const client of [null, ""]) {
+      const load = await act("seo.load", { uiBase: "/x/", client });
+      expect(load.limitedTo?.client).toBe("company:acme");
+      expect(load.sprints.map((s) => s.sprintId)).toEqual(["sp-acme"]);
+    }
+  });
+
   it("a sprint of his opens; another company's sprint, own work and a guessed id get one refusal, and no redirect to a foreign sprint", async () => {
     limit();
     const mine = await act<{ sprint: { sprintId: string }; projects: unknown[] }>("seo.sprint", { sprintId: "sp-acme" });

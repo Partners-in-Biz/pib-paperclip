@@ -13,6 +13,22 @@ export {
 } from "./skills.js";
 export { startVoiceTurnBridge, isForwardableVoiceBridgePath } from "./voice/turn-bridge.js";
 export type { VoiceTurnBridge, VoiceTurnBinding, VoiceTurnBridgeEvent } from "./voice/turn-bridge.js";
+export {
+  createVoiceSessionHost,
+  sweepLeftovers as sweepVoiceSessionHostLeftovers,
+  buildVoiceServiceEnv,
+  voiceHostFingerprint,
+  VOICE_HOST_LIMITS,
+} from "./voice/session-host.js";
+export type {
+  VoiceSessionHost,
+  VoiceSessionHostOptions,
+  VoiceHostKey,
+  VoiceWarmProcess,
+  VoiceAcquireResult,
+  VoiceCancelResult,
+  VoiceHostStopReason,
+} from "./voice/session-host.js";
 
 import type { AdapterSessionCodec } from "@paperclipai/adapter-utils";
 

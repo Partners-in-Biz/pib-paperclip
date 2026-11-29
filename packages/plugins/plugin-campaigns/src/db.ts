@@ -252,6 +252,114 @@ export async function setCampaignMode(ctx: PluginContext, campaign: Pick<Campaig
   return (result.rowCount ?? 0) > 0;
 }
 
+/** What a change row records (plan PAR-9192 rev. 2, 5.3; migration 023). `b_version` arrives with Stage 5b. */
+export const CHANGE_KINDS = ["b_version", "winner", "pause", "resume", "complete", "mode"] as const;
+export const CHANGE_STATES = ["proposed", "applied", "rejected", "undone"] as const;
+export type CampaignChangeKind = (typeof CHANGE_KINDS)[number];
+export type CampaignChangeState = (typeof CHANGE_STATES)[number];
+
+export interface CampaignChange {
+  id: string;
+  campaignId: string;
+  kind: CampaignChangeKind;
+  state: CampaignChangeState;
+  /** `agent:<id>`, `user:<id>`, `auto`, or `unknown` when the caller is not known. */
+  proposedBy: string;
+  decidedBy: string | null;
+  /** One sentence. */
+  reason: string | null;
+  /** The numbers the change rested on, e.g. the A/B suggestion behind a winner. */
+  evidence: Record<string, unknown> | null;
+  /** What changed, e.g. `{ from, to }` for a mode. */
+  detail: Record<string, unknown>;
+  createdAt: string | null;
+  decidedAt: string | null;
+}
+
+interface CampaignChangeRow {
+  id: string;
+  campaign_id: string;
+  kind: string;
+  state: string;
+  proposed_by: string;
+  decided_by: string | null;
+  reason: string | null;
+  evidence: unknown;
+  detail: unknown;
+  created_at: unknown;
+  decided_at: unknown;
+}
+
+const CHANGE_COLUMNS = "id, campaign_id, kind, state, proposed_by, decided_by, reason, evidence, detail, created_at, decided_at";
+
+/** Trims a reason to one line of at most 300 characters; blank is none. */
+export function changeReason(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const line = value.replace(/\s+/g, " ").trim();
+  return line ? line.slice(0, 300) : null;
+}
+
+function jsonObject(value: unknown): Record<string, unknown> | null {
+  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+}
+
+/**
+ * Writes one change row. An applied change (the only state written before Stage 5b) is decided by its proposer at the
+ * same moment; a proposed one has no decider yet.
+ */
+export async function insertCampaignChange(
+  ctx: PluginContext,
+  input: {
+    companyId: string;
+    campaignId: string;
+    kind: CampaignChangeKind;
+    state: CampaignChangeState;
+    proposedBy: string;
+    reason?: string | null;
+    evidence?: Record<string, unknown> | null;
+    detail?: Record<string, unknown>;
+  },
+): Promise<string> {
+  const id = randomUUID();
+  const decided = input.state === "proposed" ? null : input.proposedBy;
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "campaign_changes")}
+       (id, company_id, campaign_id, kind, state, proposed_by, decided_by, reason, evidence, detail, decided_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, ${decided ? "now()" : "NULL"})`,
+    [
+      id, input.companyId, input.campaignId, input.kind, input.state, input.proposedBy, decided, changeReason(input.reason),
+      input.evidence ? JSON.stringify(input.evidence) : null, JSON.stringify(input.detail ?? {}),
+    ],
+  );
+  return id;
+}
+
+/** One campaign's changes in this company, newest first. */
+export async function listCampaignChanges(ctx: PluginContext, companyId: string, campaignId: string, limit = 100): Promise<CampaignChange[]> {
+  const rows = await ctx.db.query<CampaignChangeRow>(
+    `SELECT ${CHANGE_COLUMNS}
+       FROM ${table(ctx, "campaign_changes")}
+      WHERE company_id = $1 AND campaign_id = $2
+      ORDER BY created_at DESC, id DESC
+      LIMIT $3`,
+    [companyId, campaignId, Math.min(Math.max(Math.trunc(limit) || 100, 1), 500)],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    campaignId: row.campaign_id,
+    kind: row.kind as CampaignChangeKind,
+    state: row.state as CampaignChangeState,
+    proposedBy: row.proposed_by,
+    decidedBy: row.decided_by ?? null,
+    reason: row.reason ?? null,
+    evidence: jsonObject(row.evidence),
+    detail: jsonObject(row.detail) ?? {},
+    createdAt: isoTime(row.created_at),
+    decidedAt: isoTime(row.decided_at),
+  }));
+}
+
 export async function saveCampaign(ctx: PluginContext, campaign: CampaignDraft): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "campaigns")}
@@ -1734,4 +1842,10 @@ export async function audienceMembersOf(
 export async function deleteAudienceMember(ctx: PluginContext, companyId: string, id: string): Promise<boolean> {
   const res = await ctx.db.execute(`DELETE FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
   return res.rowCount > 0;
+}
+
+/** Every contact with an enrollment (any status) in this campaign. */
+export async function enrolledContactIds(ctx: PluginContext, campaignId: string): Promise<Set<string>> {
+  const rows = await ctx.db.query<{ contact_id: string }>(`SELECT DISTINCT contact_id FROM ${table(ctx, "campaign_enrollments")} WHERE campaign_id = $1`, [campaignId]);
+  return new Set(rows.map((row) => row.contact_id));
 }
