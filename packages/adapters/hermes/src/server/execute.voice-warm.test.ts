@@ -113,10 +113,10 @@ function voiceContext(overrides: Partial<AdapterExecutionContext> = {}, savedSes
   return ctx;
 }
 
-async function until(check: () => boolean, ms = 8_000): Promise<void> {
+async function until(check: () => boolean, ms = 8_000, label = "condition"): Promise<void> {
   const deadline = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition not met in time");
+    if (Date.now() > deadline) throw new Error(`${label} not met in ${ms} ms`);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
@@ -626,18 +626,20 @@ describe("Voice M4g: one session owner at a time between the warm host and other
 
   it("a release while the process is still starting stops it; the chat is kept and reloads after the next voice run", async () => {
     writeStore([{ id: "sess-acp", source: "acp" }]);
-    const fake = install({ acquireMs: 200 });
+    const fake = install({ acquireMs: 400 });
     const starting = prewarm("sess-acp");
-    await new Promise((r) => setTimeout(r, 30));
+    // Release while the start is in flight (not after a fixed sleep: the call start reads the
+    // instructions and the provider before it acquires, which can take longer on a loaded runner).
+    await until(() => fake.acquires.length === 1, 4_000, "the call-start acquire");
     expect(await releaseWarmVoiceSession(CHAT, "other_run")).toEqual({ outcome: "released" });
     expect(await starting).toEqual({ kind: "cold", reason: "released" });
     expect(fake.ops()).not.toContain("loadSession");
     const logs: string[] = [];
     await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }, "sess-acp"));
     expect(logs.join("")).toContain("Voice turn runs cold (released)");
-    await until(() => fake.ops().includes("loadSession"));
+    await until(() => fake.ops().includes("loadSession"), 6_000, "the reload after the cold run");
     expect((await execute(voiceContext({ runId: "run-voice-2" }, "sess-acp"))).resultJson).toMatchObject({ voiceWarm: true });
-  });
+  }, 15_000);
 
   // Vera (review): each branch of `takeWarmVoiceTurn` that runs a turn cold while the process holds the
   // saved session must release it before the cold run starts, or the two own one session.
