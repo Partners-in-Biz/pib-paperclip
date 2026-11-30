@@ -148,6 +148,10 @@ describe("pausing a sprint parks every agent task issue (PAR-15785 T1)", () => {
     // Oldest week first.
     expect(ids.filter((i) => issues.get(`issue-${i}`)!.status === "todo")).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(w.wakeups).toHaveLength(8);
+    // Adopt does not take the three still parked: they wait for room, not for an agent.
+    w.routes.unshift([/FROM plugin_seo_8099f8879a\.sprints WHERE company_id = \$1/, () => w.sprints] as never);
+    expect(await adoptUnassignedAgentTasks(w.env, "co-1", AGENT)).toBe(0);
+    expect(ids.filter((i) => issues.get(`issue-${i}`)!.status === "backlog")).toEqual([9, 10, 11]);
     // Three of the restored tasks finish: the sprint has room for three more.
     for (const i of [1, 2, 3]) {
       Object.assign(row(w, `t-${i}`), { status: "done", issue_status: "done" });
