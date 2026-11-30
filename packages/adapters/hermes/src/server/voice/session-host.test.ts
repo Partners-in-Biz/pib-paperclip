@@ -327,6 +327,36 @@ describe("voice session host: stops", () => {
     expect(alive(kept.pid)).toBe(true);
   });
 
+  it("M4g: stopChat stops only that chat's process with its children, confirms the exit, and frees the slot", async () => {
+    const host = newHost();
+    const released = await warm(host, key({ chatId: "x", personUserId: "p1" }));
+    const other = await warm(host, key({ chatId: "y", personUserId: "p2" }));
+    const child = childOf("acp", released.pid);
+    expect(await host.stopChat({ companyId: "c1", agentId: "a1", chatId: "x" }, "session_released")).toEqual({ stopped: 1, confirmed: true });
+    // `confirmed` is the process's own exit (reaped by this server process): gone at once.
+    expect(alive(released.pid)).toBe(false);
+    expect(released.stopped).toBe(true);
+    // Its child got the same group SIGKILL; once reparented it is reaped later, so wait for it.
+    await until(() => !alive(child));
+    expect(alive(other.pid)).toBe(true);
+    // Nothing left for that chat: a second release stops nothing; a new acquire starts a new process.
+    expect(await host.stopChat({ companyId: "c1", agentId: "a1", chatId: "x" }, "session_released")).toEqual({ stopped: 0, confirmed: true });
+    const again = await warm(host, key({ chatId: "x", personUserId: "p1" }));
+    expect(again.pid).not.toBe(released.pid);
+  });
+
+  it("M4g: stopChat during the start stops the starting process and the acquire gives the cold path", async () => {
+    fake({ initMs: 2000 });
+    const host = newHost();
+    const acquiring = host.acquire(input(key()));
+    await until(() => reports("child-acp").length === 1);
+    const [acp] = reports("env-acp");
+    expect(await host.stopChat({ companyId: "c1", agentId: "a1", chatId: "chat-1" }, "session_released")).toEqual({ stopped: 1, confirmed: true });
+    expect(alive(acp.pid)).toBe(false);
+    expect(await acquiring).toEqual({ kind: "cold", reason: "start_failed" });
+    expect(host.size()).toBe(0);
+  });
+
   it("a different Hermes home or command with the same fingerprint replaces the process", async () => {
     const host = newHost();
     const before = await warm(host, key());

@@ -5,6 +5,7 @@ import {
   createVoiceSessionHost,
   prewarmHermesVoiceCall,
   setVoiceSessionHost,
+  stopVoiceWarmChats,
   voiceSessionHost,
   type VoiceHostStopReason,
   type VoicePrewarmResult,
@@ -69,13 +70,14 @@ export async function closeVoiceSessionHost(): Promise<void> {
   }
 }
 
-/** Stop warm processes of a scope. Never throws: a stop fault must not fail the request that switched it off. */
+/**
+ * Stop warm processes of a scope, and forget its chats, released ones too, so no reload starts a process
+ * after it (M4g). Never throws: a stop fault must not fail the request that switched it off.
+ */
 export async function stopVoiceWarm(scope: { companyId: string; agentId?: string } | "all", reason: VoiceHostStopReason): Promise<void> {
-  const host = voiceSessionHost();
-  if (!host) return;
+  if (!voiceSessionHost()) return;
   try {
-    if (scope === "all") await host.stopAll(reason);
-    else await host.stopWhere(scope, reason);
+    await stopVoiceWarmChats(scope, reason);
   } catch (err) {
     logger.warn({ err, scope, reason }, "voice host: stop failed");
   }

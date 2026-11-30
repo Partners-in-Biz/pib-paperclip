@@ -149,6 +149,12 @@ export function applyVoiceTurnNote(context: Record<string, unknown>, profile: Vo
   context[wakeKey] = voice ? { ...rest, [VOICE_TURN_NOTE_KEY]: VOICE_TURN_SECRETS_NOTE } : rest;
 }
 
+/** M4g: the run is a claimed warm voice turn (the marker is server-owned: {@link applyVoiceWarmContext}). */
+export function isVoiceWarmRun(context: Record<string, unknown>): boolean {
+  const marker = context[VOICE_WARM_CONTEXT_KEY];
+  return typeof marker === "object" && marker !== null && !Array.isArray(marker);
+}
+
 /**
  * Set or clear the warm marker on the run context (M4e). Server-owned and always replaced: only a claimed
  * voice turn at "profile and warm" on a local Hermes agent carries it, with the chat and person from the

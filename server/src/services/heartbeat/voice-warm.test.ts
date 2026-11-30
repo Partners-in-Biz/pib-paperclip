@@ -15,6 +15,7 @@ function fakeHost(overrides: Partial<Record<"sweep" | "close", () => Promise<unk
   return {
     acquire: vi.fn(),
     stopWhere: vi.fn(async () => 0),
+    stopChat: vi.fn(async () => ({ stopped: 0, confirmed: true })),
     stopStaleConfig: vi.fn(async () => 0),
     stopAll: vi.fn(async () => 0),
     sweep: vi.fn(overrides.sweep ?? (async () => ({ killed: 0, removed: 0 }))),
