@@ -11,8 +11,10 @@ import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { ChildResult, FfmpegChild } from "../src/ml/io.js";
-import { decodeArgs, encodeArgs, MASK_SIZE, matte, parseMatteArgs, parseMatteProbe, toChw01, toGrey, type MatteProbe } from "../src/ml/matte.js";
-import { EXIT, main } from "../src/ml/runner.js";
+import { createHash } from "node:crypto";
+import { externalModelPath, MODNET } from "../src/ml/external-models.js";
+import { decodeArgs, ENGINE_SPECS, encodeArgs, fineSize, MASK_SIZE, matte, parseMatteArgs, parseMatteProbe, toChw01, toGrey, type MatteProbe } from "../src/ml/matte.js";
+import { EXIT, main, readExternalModel } from "../src/ml/runner.js";
 
 const pkg = fileURLToPath(new URL("..", import.meta.url));
 const fixture = join(pkg, "tests/fixtures/face.mp4");
@@ -29,7 +31,15 @@ describe("parseMatteArgs", () => {
   });
 
   it("names an unknown engine bad_engine", () => {
-    expect(() => parseMatteArgs(["--engine", "local-fine", ...args.slice(2)])).toThrow(expect.objectContaining({ code: "bad_engine" }));
+    expect(() => parseMatteArgs(["--engine", "fal-veed", ...args.slice(2)])).toThrow(expect.objectContaining({ code: "bad_engine" }));
+  });
+
+  it("takes local-fine with an absolute --model .onnx only, and --model with no other engine (PAR-15819)", () => {
+    const fine = ["--engine", "local-fine", "--model", "/m/modnet.onnx", ...args.slice(2)];
+    expect(parseMatteArgs(fine)).toEqual({ engine: "local-fine", model: "/m/modnet.onnx", input: "/w/src.mp4", from: 2, to: 12.5, out: "/w/matte.mp4" });
+    for (const bad of [["--engine", "local-fine", ...args.slice(2)], ["--engine", "local-fine", "--model", "m.onnx", ...args.slice(2)], ["--engine", "local-fine", "--model", "/m/x.bin", ...args.slice(2)], [...args, "--model", "/m/modnet.onnx"], [...fine, "--model", "/m/b.onnx"]]) {
+      expect(() => parseMatteArgs(bad)).toThrow(expect.objectContaining({ code: "usage" }));
+    }
   });
 
   it.each([
@@ -79,10 +89,31 @@ describe("probe, decode and encode", () => {
     expect(encodeArgs(parseMatteArgs(args), { ...probe, audio: "aac" }).join(" ")).toContain("-map 0:a:0 -c:a aac -b:a 192k");
   });
 
+  it("sizes local-fine at 288 on the long side in multiples of 32, keeping the shape; caps it at 30 fps", () => {
+    expect(fineSize(1280, 720)).toEqual({ w: 288, h: 160 });
+    expect(fineSize(1920, 1080)).toEqual({ w: 288, h: 160 });
+    expect(fineSize(406, 720)).toEqual({ w: 160, h: 288 });
+    expect(fineSize(1080, 1920)).toEqual({ w: 160, h: 288 });
+    expect(fineSize(1000, 10)).toEqual({ w: 288, h: 32 });
+    expect(ENGINE_SPECS["local-fast"].size(1920, 1080)).toEqual({ w: 256, h: 256 });
+    const streams = JSON.stringify({ streams: [{ codec_type: "video", width: 406, height: 720, avg_frame_rate: "60/1" }] });
+    expect(parseMatteProbe(streams, ENGINE_SPECS["local-fine"].maxFps).fps).toBe("30/1");
+    expect(parseMatteProbe(streams).fps).toBe("60/1");
+  });
+
+  it("decodes and encodes at the engine's size (local-fine golden parts)", () => {
+    const a = parseMatteArgs(["--engine", "local-fine", "--model", "/m/modnet.onnx", ...args.slice(2)]);
+    const size = fineSize(probe.width, probe.height);
+    expect(decodeArgs(a, probe, size)).toContain("fps=30000/1001,scale=288:160:flags=bilinear");
+    expect(encodeArgs(a, probe, size).join(" ")).toContain("-pix_fmt gray -s 288x160 -framerate 30000/1001 -i pipe:0");
+  });
+
   it("scales RGB to 0..1 CHW planes and alphas to grey bytes", () => {
-    const chw = [...toChw01(Uint8Array.from([0, 51, 255, 255, 102, 0, 51, 0, 0, 0, 0, 0]), new Float32Array(12), 2)];
+    const chw = [...toChw01(Uint8Array.from([0, 51, 255, 255, 102, 0, 51, 0, 0, 0, 0, 0]), new Float32Array(12))];
     expect(chw.map((v) => Math.round(v * 100) / 100)).toEqual([0, 1, 0.2, 0, 0.2, 0.4, 0, 0, 1, 0, 0, 0]);
     expect([...toGrey(Float32Array.from([-0.5, 0, 0.5, 1, 1.5]))]).toEqual([0, 0, 128, 255, 255]);
+    // MODNet: mean 0.5, std 0.5.
+    expect([...toChw01(Uint8Array.from([0, 255, 51]), new Float32Array(3), 1 / 127.5, -1)].map((v) => Math.round(v * 100) / 100)).toEqual([-1, 1, -0.6]);
   });
 });
 
@@ -119,6 +150,25 @@ describe("matte with fake children and session", () => {
     expect(r).toEqual({ ok: true, engine: "local-fast", width: 640, height: 360, fps: "12/1", frames: 3, out, bytes: 1234 });
   });
 
+  it("local-fine feeds MODNet `input` at 288x160 and writes one 288x160 mask per frame", async () => {
+    const plane = 288 * 160;
+    const f = fakeStart(0);
+    const fineFrame = Buffer.alloc(plane * 3);
+    const start = (argv: string[], opts: { tool?: string; stdin?: boolean }) => {
+      const c = f.start(argv, opts);
+      return opts.tool || opts.stdin ? c : { ...c, stdout: Readable.from([fineFrame, fineFrame]) };
+    };
+    const runs: Array<Record<string, { dims: number[] }>> = [];
+    const fineSession = { run: vi.fn(async (feeds: Record<string, { dims: number[] }>) => { runs.push(feeds); return { output: { data: new Float32Array(plane).fill(1) } }; }) } as never;
+    const r = await matte({ ...a, engine: "local-fine", model: "/m/modnet.onnx" }, { ort, session: fineSession, start });
+    expect(runs.map((x) => Object.keys(x))).toEqual([["input"], ["input"]]);
+    expect(runs[0]!.input!.dims).toEqual([1, 3, 160, 288]);
+    expect(Buffer.concat(f.written).length).toBe(2 * plane);
+    expect(r).toMatchObject({ engine: "local-fine", frames: 2 });
+    const wrong = { run: async () => ({ alphas: { data: new Float32Array(plane) } }) } as never;
+    await expect(matte({ ...a, engine: "local-fine", model: "/m/modnet.onnx" }, { ort, session: wrong, start })).rejects.toMatchObject({ code: "model_bad" });
+  });
+
   it("names a failed encode, a failed decode, a missing input and an empty range", async () => {
     const boom: ChildResult = { exitCode: 1, signal: null, stderrTail: "boom" };
     await expect(matte(a, { ort, session, start: fakeStart(1, { encode: boom, decode: boom }).start })).rejects.toMatchObject({ code: "encode_failed" });
@@ -138,6 +188,16 @@ describe("runner main", () => {
       write.mockRestore();
     }
     expect(EXIT.bad_engine).toBe(8);
+  });
+
+  it("reads MODNet only when its SHA-256 is the pin: missing is model_missing, other bytes model_bad", () => {
+    expect(() => readExternalModel(join(tmp, "none.onnx"), MODNET)).toThrow(expect.objectContaining({ code: "model_missing" }));
+    const other = join(tmp, "other.onnx");
+    writeFileSync(other, "not modnet");
+    expect(() => readExternalModel(other, MODNET)).toThrow(expect.objectContaining({ code: "model_bad" }));
+    const body = Buffer.from("tiny model");
+    writeFileSync(other, body);
+    expect(readExternalModel(other, { ...MODNET, sha256: createHash("sha256").update(body).digest("hex") }).bytes.equals(body)).toBe(true);
   });
 });
 
@@ -190,6 +250,30 @@ describe.skipIf(!real)("runner.mjs matte (real process, after pnpm build)", () =
     const streams = JSON.parse(probeStreams(out)).streams as { codec_type: string; codec_name: string }[];
     expect(streams.map((s) => `${s.codec_type}:${s.codec_name}`)).toEqual(["video:h264", "audio:aac"]);
   });
+
+  // Needs MODNet placed by dist/ml/fetch-model.mjs; skipped where it is not.
+  it.skipIf(!existsSync(externalModelPath(MODNET)))("local-fine: MODNet keeps the fixture's person (IoU >= 0.85 against the reference)", () => {
+    const out = join(tmp, "face-fine.mp4");
+    const r = contained("matte", "--engine", "local-fine", "--model", externalModelPath(MODNET), "--in", fixture, "--from", "0", "--to", "8", "--out", out);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, engine: "local-fine", width: 640, height: 360, fps: "12/1", frames: 96 });
+    const got = raw("-i", out, "-vf", "select='eq(n,12)+eq(n,48)+eq(n,84)',crop=640:360:0:360", "-fps_mode", "passthrough");
+    const want = raw("-i", reference);
+    const ious: number[] = [];
+    for (let f = 0; f < 3; f++) {
+      let inter = 0;
+      let union = 0;
+      for (let i = f * 640 * 360; i < (f + 1) * 640 * 360; i++) {
+        const g = got[i]! >= 128;
+        const w = want[i]! >= 128;
+        if (g && w) inter++;
+        if (g || w) union++;
+      }
+      ious.push(inter / union);
+    }
+    process.stderr.write(`fine fixture IoU per frame: ${ious.map((v) => v.toFixed(3)).join(", ")}\n`);
+    for (const v of ious) expect(v).toBeGreaterThanOrEqual(0.85);
+  }, 120_000);
 
   it("exits with named codes: bad_engine 8, bad_input 6", () => {
     const r = contained("matte", "--engine", "nope", "--in", fixture, "--from", "0", "--to", "1", "--out", join(tmp, "x.mp4"));
