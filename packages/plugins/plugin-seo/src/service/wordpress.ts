@@ -161,6 +161,6 @@ export async function setVerifyFailure(env: Env, sprint: db.Sprint, kind: Verify
     all[kind] = { at: env.now().toISOString(), error: error.slice(0, 500) };
   }
   const verification = { ...sprint.verification, wpVerifyFailures: all };
-  await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { verification });
+  await db.setVerificationKey(env.ctx.db, sprint.companyId, sprint.id, "wpVerifyFailures", all);
   return { ...sprint, verification };
 }
