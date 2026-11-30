@@ -9,6 +9,7 @@
  */
 
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { textArrayParam } from "@partnersinbiz/pib-plugin-kit";
 import { evaluate, type PolicyAsk, type PolicyClass, POLICY_CLASSES } from "./owner-defaults-model.js";
 import { answerAskByPolicy, askHardStop, getAsk, type AskRow, listCompaniesWithDueAsks, listDueAsks } from "./asks.js";
 import { defaultAppliedComment } from "./ask-model.js";
@@ -74,8 +75,8 @@ export async function ownerPushedWithin(
 ): Promise<boolean> {
   const since = new Date(now.getTime() - hours * 3600000).toISOString();
   const rows = await ctx.db.query<{ exists: boolean }>(
-    `SELECT EXISTS(SELECT 1 FROM ${NAMESPACE}.repairs WHERE company_id = $1 AND target_kind = 'issue' AND target_id = $2 AND action = ANY($3::text[]) AND created_at >= $4) AS exists`,
-    [companyId, issueId, ["push_owner", "create_L4"], since],
+    `SELECT EXISTS(SELECT 1 FROM ${NAMESPACE}.repairs WHERE company_id = $1 AND target_kind = 'issue' AND target_id = $2 AND action = ANY(${textArrayParam(3)}) AND created_at >= $4) AS exists`,
+    [companyId, issueId, JSON.stringify(["push_owner", "create_L4"]), since],
   );
   return rows.length > 0 && rows[0].exists;
 }
