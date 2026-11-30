@@ -742,10 +742,12 @@ async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, c
     return true;
   } catch (error) {
     const attempts = num(row.attempts) + 1;
+    // Raw text (SQL, params, CDN errors) goes to the log only; the row's message is shown to the user.
+    ctx.logger.warn("Studio result not saved", { generationId: row.id, attempts, error: errorText(error) });
     if (attempts >= MAX_STORE_ATTEMPTS) {
-      await fail(ctx, runtime, row, "store_failed", `The file was made but couldn't be saved: ${errorText(error)}. Its credits stay spent.`, { refund: false });
+      await fail(ctx, runtime, row, "store_failed", "The file was made but couldn't be saved. Its credits stay spent.", { refund: false });
     } else {
-      await update(ctx, row, { attempts, error_message: errorText(error).slice(0, 500) });
+      await update(ctx, row, { attempts, error_message: "Saving the file failed; trying again." });
     }
     return false;
   }

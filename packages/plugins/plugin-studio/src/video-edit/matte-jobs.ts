@@ -290,16 +290,18 @@ export function failureFromRun(result: RunResult): MatteFailure | null {
   return new MatteFailure(code, message);
 }
 
-export function classifyMatteError(error: unknown): { code: string; message: string } {
+export const MATTE_UNEXPECTED = "The cut-out failed. Try again; if it keeps failing, tell support.";
+
+/** Known failures keep their plain message; anything else (DB errors with SQL and params) goes to the log only. */
+export function classifyMatteError(error: unknown, logger?: Pick<PluginContext["logger"], "warn">): { code: string; message: string } {
   if (error instanceof MatteFailure || error instanceof StudioError) return { code: error.code, message: error.message };
-  // Raw text (DB errors, SQL, params) never reaches the status line; the job row keeps the code only.
-  console.error("[studio] cut-out failed unexpectedly:", errorText(error));
-  return { code: "unexpected", message: "The cut-out could not be saved. Try again; if it keeps failing, tell support." };
+  logger?.warn("Studio cut-out failed unexpectedly", { error: errorText(error) });
+  return { code: "unexpected", message: MATTE_UNEXPECTED };
 }
 
 /** Fails a claimed job at once (no requeue: only worker death requeues). False = the claim was gone; nothing was written. */
 export async function failMatte(ctx: PluginContext, id: string, token: string, error: unknown): Promise<boolean> {
-  const f = classifyMatteError(error);
+  const f = classifyMatteError(error, ctx.logger);
   const { rowCount } = await ctx.db.execute(
     `UPDATE ${table(ctx, "generations")} SET status = 'failed', error_code = $3, error_message = $4, finished_at = now(), updated_at = now() ${GUARD}`,
     [id, token, f.code.slice(0, 100), f.message.slice(0, 500)],
