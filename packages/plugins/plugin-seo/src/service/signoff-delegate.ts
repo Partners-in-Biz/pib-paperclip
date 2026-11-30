@@ -12,6 +12,7 @@ import * as db from "../db.js";
 import { sprintLabel } from "../engine/copy.js";
 import { openItems } from "../engine/needs-you.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { companyInfo, errorMessage, type Env } from "./common.js";
 import { commentOn, getIssue, OPEN_ISSUE_STATUSES, openIssue, patchIssue } from "./issues.js";
 import { currentDigest } from "./needs-you.js";
@@ -67,7 +68,8 @@ type IssueRow = { id: string; status?: unknown; description?: string | null; cre
 
 export async function syncSignoffDelegateIssue(env: Env, companyId: string, sprintId: string): Promise<void> {
   const sprint = await db.getSprint(env.ctx.db, companyId, sprintId);
-  if (!sprint || isRehearsalSprint(sprint)) return;
+  // A paused sprint opens or changes no delegate issue (PAR-15785); the next sync after resume does.
+  if (!sprint || isRehearsalSprint(sprint) || isFrozenSprint(sprint)) return;
   const delegate = (await delegateAgentIds(env, companyId))[0] ?? null;
   const items = delegate ? await grantable(env, sprint, delegate) : [];
   const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 20 })) as IssueRow[];

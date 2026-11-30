@@ -12,6 +12,7 @@ import type * as db from "../db.js";
 import { withClientPrefix } from "../engine/copy.js";
 import type { NewNeedsYouItem } from "../engine/needs-you.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { assignableUser, errorMessage, type Env } from "./common.js";
 import { openIssue } from "./issues.js";
 
@@ -55,7 +56,8 @@ export function prReviewDescription(item: Pick<NewNeedsYouItem, "title" | "why" 
 
 /** A PR item was added to Needs you: open a review issue for the Reviewer when one is set. Never throws. */
 export async function routePrReview(env: Env, sprint: db.Sprint, item: NewNeedsYouItem): Promise<string | null> {
-  if (isRehearsalSprint(sprint)) return null;
+  // A paused sprint hands nothing to the Reviewer (PAR-15785); the Needs you line stays for the owner.
+  if (isRehearsalSprint(sprint) || isFrozenSprint(sprint)) return null;
   try {
     const reviewer = await reviewerAgentId(env.ctx, sprint.companyId);
     if (!reviewer) return null;

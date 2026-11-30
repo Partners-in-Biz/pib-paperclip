@@ -156,6 +156,12 @@ function fakeHost(opts: { sprint?: Row; tasks?: Row[]; integration?: Row; config
           const t = tasks.get(String(params[0]));
           if (!t || t.issue_id) return { rowCount: 0 };
           t.issue_status = "creating";
+        } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.sprints SET verification = COALESCE(verification")) {
+          // setVerificationKey: merge one key, honouring the onlyIfUnset guard like Postgres (rowCount 0 when it blocks).
+          const key = String(params[0]);
+          const current = (sprint.verification ?? {}) as Record<string, unknown>;
+          if (sql.includes("'liveAt') IS NULL") && (current[key] as { liveAt?: unknown } | undefined)?.liveAt != null) return { rowCount: 0 };
+          sprint.verification = { ...current, [key]: JSON.parse(String(params[1])) };
         } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.sprints SET")) {
           applySet(sprint, sql, params);
         } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.integrations SET")) {

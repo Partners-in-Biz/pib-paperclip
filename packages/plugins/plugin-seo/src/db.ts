@@ -425,7 +425,28 @@ export async function insertSprint(db: SeoDb, sprint: {
 }
 
 export async function updateSprint(db: SeoDb, companyId: string, id: string, patch: Record<string, unknown>): Promise<number> {
+  if ("verification" in patch) throw new Error("updateSprint cannot write verification: use setVerificationKey (one key, merged in SQL)");
   return patchRow(db, "sprints", SPRINT_COLUMNS, { companyId, id }, patch);
+}
+
+/**
+ * Merge ONE key into the sprint's `verification` object in SQL, so a writer working from a stale read cannot drop
+ * another writer's key. With `onlyIfUnset`, the write is skipped once that key's `liveAt` is set. Returns the row count.
+ */
+export async function setVerificationKey(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  key: string,
+  value: unknown,
+  opts: { onlyIfUnset?: "liveAt" } = {},
+): Promise<number> {
+  const guard = opts.onlyIfUnset ? " AND (verification->$1->>'liveAt') IS NULL" : "";
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object($1::text, $2::jsonb), updated_at = now() WHERE id = $3 AND company_id = $4${guard}`,
+    [key, JSON.stringify(value), sprintId, companyId],
+  );
+  return result.rowCount;
 }
 
 export async function setAgentForCompany(db: SeoDb, companyId: string, agentId: string): Promise<void> {
@@ -2925,6 +2946,7 @@ export async function tasksWithIdleChunks(db: SeoDb, companyId: string): Promise
     `SELECT DISTINCT q.task_id FROM ${t("task_chunks")} q
       WHERE q.company_id = $1 AND q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM ${t("task_chunks")} o WHERE o.task_id = q.task_id AND o.parent_issue_id = q.parent_issue_id AND o.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM ${t("sprints")} fz WHERE fz.id = q.sprint_id AND fz.status IN ('paused', 'archived'))
       LIMIT 50`,
     [companyId],
   );

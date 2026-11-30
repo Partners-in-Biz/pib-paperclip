@@ -9,9 +9,10 @@ import { buildOriginId, ORIGIN, taskIdFromBuildOrigin } from "../constants.js";
 import * as db from "../db.js";
 import { t } from "../db.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { siteCopyFor, taskProjectId } from "./tasks.js";
 import { actorLabel, errorMessage, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { assertNotFrozen, loadSprintContext } from "./context.js";
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { previewLink } from "./preview-links.js";
 
@@ -119,7 +120,7 @@ export async function requestBuild(env: Env, companyId: string, actor: Actor, pa
   const taskId = reqStr(params, "taskId", { max: 80 });
   const ctx = await loadSprintContext(env, companyId, sprintId);
   const { sprint } = ctx;
-  assertWritable(sprint);
+  assertNotFrozen(sprint);
   if (isRehearsalSprint(sprint)) throw new SeoError(REHEARSAL_REFUSAL);
   const task = await db.getTask(env.ctx.db, companyId, taskId);
   if (!task || task.sprintId !== sprintId) throw new SeoError("No such task on this sprint.");
@@ -268,6 +269,7 @@ export async function startPreviewFix(env: Env, companyId: string, input: Previe
   if (!task || !task.issueId) return { fallback: "the task has no open issue" };
   const { sprint } = await loadSprintContext(env, companyId, task.sprintId);
   if (isRehearsalSprint(sprint)) return { fallback: "this is a rehearsal sprint: nothing is built for it" };
+  if (isFrozenSprint(sprint)) return { fallback: "the sprint is paused: nothing is handed to a developer until it is resumed" };
   const earlier = buildsOf(task).filter((b) => b.kind === "preview-fix" && b.pageUrl === input.pageUrl).length;
   if (earlier >= MAX_PREVIEW_FIXES) return { fallback: `${earlier} developer fixes of this page did not pass the check; put the question on Needs you for the owner` };
   const { developer, senior } = await findBuilders(env, companyId);

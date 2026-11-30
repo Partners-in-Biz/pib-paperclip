@@ -43,8 +43,9 @@ function origin(siteUrl: string): string {
 
 async function saveVerification(env: Env, sprint: db.Sprint, patch: Record<string, unknown>): Promise<db.Sprint> {
   const latest = (await db.getSprint(env.ctx.db, sprint.companyId, sprint.id)) ?? sprint;
+  for (const [key, value] of Object.entries(patch)) await db.setVerificationKey(env.ctx.db, sprint.companyId, sprint.id, key, value);
+  // A view for the caller only: each key was merged in SQL above.
   const verification = { ...latest.verification, ...patch };
-  await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { verification });
   return { ...sprint, verification };
 }
 

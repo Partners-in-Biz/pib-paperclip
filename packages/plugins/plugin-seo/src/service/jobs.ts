@@ -44,7 +44,7 @@ import { ensureRootIssue, sprintToday } from "./sprints.js";
 import { publishSetupStatuses, seoCompanies, seoOn } from "./setup-status.js";
 import { publishCockpitSnapshots } from "../cockpit.js";
 import { scheduledSnapshots } from "./snapshots.js";
-import { healTasks, materialiseDueTasks, relocateCodeTasks } from "./tasks.js";
+import { healTasks, materialiseDueTasks, relocateCodeTasks, restoreParkedTasks } from "./tasks.js";
 import { guardTaskThreads } from "./thread.js";
 import { sprintWordPressSite, wpConnectorItemFor } from "./wordpress.js";
 
@@ -295,6 +295,14 @@ export async function runDailyForSprint(
   if (sprint.ga4Enabled && clock.day >= 1) {
     const ga4Warning = await ga4Daily(env, info, sprint);
     if (ga4Warning) warnings.push(ga4Warning);
+  }
+
+  // Task issues a pause parked come back before anything new opens; what does not fit waits for the next run (PAR-15785, PAR-9922).
+  try {
+    const back = await restoreParkedTasks(env, sprint, { agent: deps.agent });
+    if (back.remaining > 0) env.ctx.logger.info("SEO daily run: parked tasks wait for room", { sprintId: sprint.id, restored: back.restored, remaining: back.remaining });
+  } catch (error) {
+    warnings.push(`Parked tasks: ${errorMessage(error)}`);
   }
 
   let issuesOpened = 0;

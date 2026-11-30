@@ -12,6 +12,9 @@ import { completionBlocker } from "../engine/guards.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
 import {
   decideAssignee,
+  isFrozenSprint,
+  isRunning,
+  issueRoom,
   needsSignoff,
   selectDueTasks,
   taskStatusFromIssue,
@@ -40,7 +43,7 @@ import {
   type Env,
   type Params,
 } from "./common.js";
-import { assertWritable, loadSprintContext, sprintCopy } from "./context.js";
+import { assertNotFrozen, assertWritable, loadSprintContext, sprintCopy } from "./context.js";
 import { commentOn, getIssue, OPEN_ISSUE_STATUSES, openIssue, patchIssue, readIssueStrict } from "./issues.js";
 import { isAutoSignoff } from "./client-signoff.js";
 import { PLUGIN_VERSION } from "../namespace.js";
@@ -111,6 +114,8 @@ export async function createTaskIssue(env: Env, mc: MaterialiseContext, task: db
   const { sprint, info } = mc;
   // A rehearsal sprint keeps its task rows and opens nothing for them: no issue, no Needs you line (engine/rehearsal.ts).
   if (isRehearsalSprint(sprint)) return null;
+  // Backstop: a paused or archived sprint opens nothing, whichever caller forgot to check (PAR-15785).
+  if (isFrozenSprint(sprint)) return null;
   if (task.owner === "human" && sprint.autopilotMode !== "off") {
     await humanTaskToDigest(env, mc, task);
     return null;
@@ -173,26 +178,50 @@ export async function createTaskIssue(env: Env, mc: MaterialiseContext, task: db
   }
 }
 
-/** A paused or archived sprint is frozen: no new task issue is opened for it. */
-export function isFrozenSprint(sprint: Pick<db.Sprint, "status">): boolean {
-  return sprint.status === "paused" || sprint.status === "archived";
+export { isFrozenSprint };
+
+/** Why a task issue was parked, kept in the task's `evidence.parked` until it is restored (PAR-15785). */
+export interface ParkedFlag {
+  reason: "pause" | "launch";
+  /** The issue's status before it was parked: a blocked one goes back to blocked, anything else to todo. */
+  issueStatus: string;
+  /** The agent it was assigned to (null for a row flagged by hand with parkIssues). */
+  agentId: string | null;
+  byHand?: boolean;
+  at: string;
+}
+
+const UNWAKEABLE = new Set(["paused", "pending_approval", "terminated"]);
+const PARKABLE_ISSUE_STATUSES = new Set(["todo", "backlog", "in_progress", "blocked"]);
+
+/** A row parked by pause: the current flag, or `parkedByPause` written by 0.54.3 (read only, never written again). */
+export function isParkedTask(task: Pick<db.SprintTask, "evidence">): boolean {
+  return Boolean(task.evidence?.parked || task.evidence?.parkedByPause);
+}
+
+function withoutParkFlags(evidence: Record<string, unknown> | null): Record<string, unknown> {
+  const { parked: _parked, parkedByPause: _legacy, ...rest } = evidence ?? {};
+  return rest;
 }
 
 /**
- * Pausing a sprint parks its untouched agent task issues (status todo) in backlog, so the host stops waking the agent on them.
- * Each parked task remembers it in its evidence; resuming puts them back to todo and wakes the agent. Issues already in progress,
- * in review or blocked are left alone. Returns how many were parked.
+ * Pausing a sprint (or holding it for launch) takes every open task issue away from its agent: todo, backlog, in progress and
+ * blocked issues with an agent assignee go to backlog with no assignee, which core never assigns or wakes (plan F4). The row is
+ * written first (`assignee_kind: unassigned`, `issue_status: backlog`, `evidence.parked`), then the issue: a failed issue patch
+ * leaves the flag and restore finds the issue still assigned. Person-assigned issues are untouched. Returns how many were parked.
  */
-export async function parkSprintTasks(env: Env, sprint: db.Sprint): Promise<number> {
-  const tasks = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress"] });
+export async function parkSprintTasks(env: Env, sprint: db.Sprint, reason: ParkedFlag["reason"] = "pause"): Promise<number> {
+  const tasks = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress", "blocked"] });
   let parked = 0;
   for (const task of tasks) {
-    if (!task.issueId || task.assigneeKind !== "agent" || task.issueStatus !== "todo") continue;
+    if (!task.issueId) continue;
     try {
       const issue = await getIssue(env, sprint.companyId, task.issueId);
-      if (!issue || String(issue.status) !== "todo") continue;
-      if (!(await patchIssue(env, sprint.companyId, task.issueId, { status: "backlog" }))) continue;
-      await db.updateTask(env.ctx.db, sprint.companyId, task.id, { issue_status: "backlog", evidence: { ...(task.evidence ?? {}), parkedByPause: true } });
+      const agentId = issue?.assigneeAgentId ? String(issue.assigneeAgentId) : null;
+      if (!issue || !agentId || !PARKABLE_ISSUE_STATUSES.has(String(issue.status))) continue;
+      const flag: ParkedFlag = { reason, issueStatus: String(issue.status), agentId, at: env.now().toISOString() };
+      await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: "unassigned", issue_status: "backlog", evidence: { ...(task.evidence ?? {}), parked: flag } });
+      if (!(await patchIssue(env, sprint.companyId, task.issueId, { assigneeAgentId: null, status: "backlog" }))) continue;
       parked += 1;
     } catch (error) {
       env.ctx.logger.info("SEO task not parked on pause", { taskId: task.id, error: errorMessage(error) });
@@ -201,28 +230,91 @@ export async function parkSprintTasks(env: Env, sprint: db.Sprint): Promise<numb
   return parked;
 }
 
-/** Undo parkSprintTasks on resume: tasks it parked go back to todo and the agent is woken on each. */
-export async function unparkSprintTasks(env: Env, sprint: db.Sprint): Promise<number> {
-  const tasks = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress"] });
-  let back = 0;
-  for (const task of tasks) {
-    if (!task.issueId || !task.evidence?.parkedByPause) continue;
+/**
+ * Hand parked task issues back on a running sprint: only rows flagged by parkSprintTasks (or by hand with parkIssues, or the
+ * 0.54.3 `parkedByPause`), never an unflagged row. At most `issueRoom(inFlight)` rows, oldest week first; the rest keep their flag
+ * and the daily run restores them before it opens due tasks. With an agent that can be woken and autopilot on, the issue goes back
+ * to the agent (blocked stays blocked, anything else todo and woken); otherwise it becomes unassigned (todo, which adopt takes, or
+ * blocked, which the Needs you resolve hands to the agent).
+ */
+export async function restoreParkedTasks(env: Env, sprint: db.Sprint, opts: { agent?: AgentAvailability } = {}): Promise<{ restored: number; remaining: number }> {
+  if (!isRunning(sprint.status) || isRehearsalSprint(sprint)) return { restored: 0, remaining: 0 };
+  const open = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress", "blocked"] });
+  const candidates = open
+    .filter((t) => t.issueId && isParkedTask(t))
+    .sort((a, b) => a.week - b.week || String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || a.id.localeCompare(b.id));
+  if (candidates.length === 0) return { restored: 0, remaining: 0 };
+  const inFlight = open.filter((t) => t.issueId && t.assigneeKind === "agent" && t.status !== "blocked" && !isParkedTask(t)).length;
+  let room = issueRoom(inFlight);
+  const agent = opts.agent !== undefined ? opts.agent : await resolveAgent(env, sprint.companyId);
+  const toAgent = agent && agent.status !== "terminated" && !UNWAKEABLE.has(agent.status) && sprint.autopilotMode !== "off" ? agent : null;
+  let restored = 0;
+  let handled = 0;
+  for (const task of candidates) {
+    if (room <= 0) break;
+    handled += 1;
     try {
-      const { parkedByPause: _gone, ...rest } = task.evidence as Record<string, unknown>;
-      const issue = await getIssue(env, sprint.companyId, task.issueId);
-      if (issue && String(issue.status) === "backlog") {
-        if (!(await patchIssue(env, sprint.companyId, task.issueId, { status: "todo" }))) continue;
-        await db.updateTask(env.ctx.db, sprint.companyId, task.id, { issue_status: "todo", evidence: rest });
-        await wakeIssue(env.ctx, task.issueId, sprint.companyId, `SEO sprint resumed: ${task.title}`);
-        back += 1;
-      } else {
-        await db.updateTask(env.ctx.db, sprint.companyId, task.id, { evidence: rest });
+      const issueId = task.issueId!;
+      const issue = await getIssue(env, sprint.companyId, issueId);
+      if (!issue) continue;
+      const rest = withoutParkFlags(task.evidence);
+      const status = String(issue.status);
+      if (status !== "backlog" || issue.assigneeUserId) {
+        // A person moved or took it, or the park's issue patch failed: only the flag goes, and the row follows the issue.
+        const kind = issue.assigneeAgentId ? "agent" : issue.assigneeUserId ? "user" : "unassigned";
+        await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: kind, issue_status: status, evidence: rest });
+        continue;
       }
+      const flag = task.evidence?.parked as Partial<ParkedFlag> | undefined;
+      // Blocked stays blocked either way, also unassigned: it waits on a person, and resolving that Needs you line hands it to the
+      // agent (needs-you.ts continueTasks). Not a bug: a todo here would let adopt wake the agent on a task still waiting (plan F3).
+      const target = flag?.issueStatus === "blocked" ? "blocked" : "todo";
+      await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: toAgent ? "agent" : "unassigned", issue_status: target, evidence: rest });
+      const patched = await patchIssue(env, sprint.companyId, issueId, { assigneeAgentId: toAgent ? toAgent.id : null, status: target });
+      if (!patched) {
+        // Put the row back as it was, so the next run tries again.
+        await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: task.assigneeKind, issue_status: task.issueStatus, evidence: task.evidence });
+        continue;
+      }
+      if (toAgent && target === "todo") await wakeIssue(env.ctx, issueId, sprint.companyId, `SEO sprint resumed: ${task.title}`);
+      room -= 1;
+      restored += 1;
     } catch (error) {
-      env.ctx.logger.info("SEO task not unparked on resume", { taskId: task.id, error: errorMessage(error) });
+      env.ctx.logger.info("SEO parked task not restored", { taskId: task.id, error: errorMessage(error) });
     }
   }
-  return back;
+  return { restored, remaining: candidates.length - handled };
+}
+
+/** At most this many issue identifiers per parkIssues call. */
+export const PARK_ISSUES_MAX = 50;
+
+/**
+ * Flag task rows a person parked by hand before 0.55 (issue in backlog or todo with no assignee) so a later resume hands them back.
+ * Only open agent tasks of this sprint qualify; every other identifier is reported as skipped with the reason. `dryRun` writes nothing.
+ */
+export async function flagHandParkedTasks(env: Env, sprint: db.Sprint, identifiers: string[], dryRun: boolean): Promise<{ dryRun: boolean; flagged: Array<{ issue: string; taskId: string }>; skipped: Array<{ issue: string; reason: string }> }> {
+  const wanted = [...new Set(identifiers.map((id) => id.trim().toUpperCase()).filter(Boolean))];
+  if (wanted.length > PARK_ISSUES_MAX) throw new SeoError(`parkIssues takes at most ${PARK_ISSUES_MAX} issue identifiers`);
+  const tasks = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id);
+  const flagged: Array<{ issue: string; taskId: string }> = [];
+  const skipped: Array<{ issue: string; reason: string }> = [];
+  for (const identifier of wanted) {
+    const task = tasks.find((t) => t.issueIdentifier?.toUpperCase() === identifier);
+    if (!task || !task.issueId) { skipped.push({ issue: identifier, reason: "not a task issue of this sprint" }); continue; }
+    if (task.owner !== "agent") { skipped.push({ issue: identifier, reason: "a person's task" }); continue; }
+    if ((TERMINAL_TASK_STATUSES as string[]).includes(task.status)) { skipped.push({ issue: identifier, reason: `the task is ${task.status}` }); continue; }
+    if (isParkedTask(task)) { skipped.push({ issue: identifier, reason: "already flagged as parked" }); continue; }
+    const issue = await getIssue(env, sprint.companyId, task.issueId);
+    if (!issue) { skipped.push({ issue: identifier, reason: "the issue could not be read" }); continue; }
+    if (!["backlog", "todo"].includes(String(issue.status))) { skipped.push({ issue: identifier, reason: `the issue is ${String(issue.status)}` }); continue; }
+    if (issue.assigneeAgentId || issue.assigneeUserId) { skipped.push({ issue: identifier, reason: "the issue has an assignee" }); continue; }
+    flagged.push({ issue: identifier, taskId: task.id });
+    if (dryRun) continue;
+    const flag: ParkedFlag = { reason: "pause", issueStatus: "todo", agentId: null, byHand: true, at: env.now().toISOString() };
+    await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: "unassigned", evidence: { ...(task.evidence ?? {}), parked: flag } });
+  }
+  return { dryRun, flagged, skipped };
 }
 
 /** Open sub-issues for due tasks that have none yet (idempotent). */
@@ -267,7 +359,13 @@ export async function syncTaskFromIssue(env: Env, task: db.SprintTask, issue: Is
   if (issue.identifier && issue.identifier !== task.issueIdentifier) patch.issue_identifier = issue.identifier;
   let status = task.status;
   const issueStatus = String(issue.status);
-  if (issueStatus !== task.issueStatus) {
+  if (task.evidence?.parked && issueStatus === "backlog") {
+    // A parked task (pause or launch hold): the issue's backlog is ours, not a person reopening it. Keep the task's status,
+    // blocker and flag (PAR-15785, plan F3); only the issue status is recorded.
+    if (issueStatus !== task.issueStatus) patch.issue_status = issueStatus;
+  } else if (issueStatus !== task.issueStatus) {
+    // A person moved a parked issue on: it is theirs now, so the flag goes and the task follows as usual.
+    if (task.evidence?.parked) patch.evidence = withoutParkFlags(task.evidence);
     patch.issue_status = issueStatus;
     const next = taskStatusFromIssue(issueStatus, task.status);
     if (next) {
@@ -568,6 +666,8 @@ export async function blockTask(env: Env, companyId: string, actor: Actor, param
   if ((TERMINAL_TASK_STATUSES as string[]).includes(task.status)) throw new SeoError(`This task is already ${task.status}`);
   await assertPreviewLinksChecked(env, companyId, params);
   const { sprint, info } = await loadSprintContext(env, companyId, task.sprintId);
+  // Blocking hands the issue to the owner or the Reviewer: not on a paused sprint (PAR-15785, plan F6).
+  assertNotFrozen(sprint);
   const reason = reqStr(params, "reason", { max: 4000 });
   const humanAsk = reqStr(params, "humanAsk", { max: 4000 });
   const review = bool(params, "review") ?? false;
