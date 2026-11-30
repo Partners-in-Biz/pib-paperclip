@@ -292,7 +292,9 @@ export function failureFromRun(result: RunResult): MatteFailure | null {
 
 export function classifyMatteError(error: unknown): { code: string; message: string } {
   if (error instanceof MatteFailure || error instanceof StudioError) return { code: error.code, message: error.message };
-  return { code: "unexpected", message: errorText(error) };
+  // Raw text (DB errors, SQL, params) never reaches the status line; the job row keeps the code only.
+  console.error("[studio] cut-out failed unexpectedly:", errorText(error));
+  return { code: "unexpected", message: "The cut-out could not be saved. Try again; if it keeps failing, tell support." };
 }
 
 /** Fails a claimed job at once (no requeue: only worker death requeues). False = the claim was gone; nothing was written. */
