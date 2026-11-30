@@ -10,7 +10,14 @@ import { sessionCodec } from "./index.js";
 import { AcpRequestError } from "./voice/acp-client.js";
 import { VoiceInstructionsError } from "./voice/session-instructions.js";
 import { createFakeVoiceHost, type FakeProcessBehaviour } from "./voice/test-fixtures/fake-voice-host.js";
-import { releaseWarmVoiceSession, resetVoiceWarmChatsForTest, setVoiceSessionHost, stopVoiceWarmChats } from "./voice/warm-session.js";
+import {
+  hasVoiceWarmChatForTest,
+  releaseWarmVoiceSession,
+  resetVoiceWarmChatsForTest,
+  setReleasedChatTtlForTest,
+  setVoiceSessionHost,
+  stopVoiceWarmChats,
+} from "./voice/warm-session.js";
 
 // Voice M4e (PAR-15339): the warm branch and the call-start pre-warm, against an in-memory host
 // and a real cold `hermes` capture process.
@@ -629,6 +636,88 @@ describe("Voice M4g: one session owner at a time between the warm host and other
     await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }, "sess-acp"));
     expect(logs.join("")).toContain("Voice turn runs cold (released)");
     await until(() => fake.ops().includes("loadSession"));
+    expect((await execute(voiceContext({ runId: "run-voice-2" }, "sess-acp"))).resultJson).toMatchObject({ voiceWarm: true });
+  });
+
+  // Vera (review): each branch of `takeWarmVoiceTurn` that runs a turn cold while the process holds the
+  // saved session must release it before the cold run starts, or the two own one session.
+  it.each([
+    {
+      reason: "session_mismatch",
+      saved: "sess-other",
+      change: async () => ({ config: config() }),
+    },
+    {
+      reason: "instructions_changed",
+      saved: "sess-acp",
+      change: async () => {
+        await fs.writeFile(instructionsFilePath, `${INSTRUCTIONS}\nNew line the agent's owner added.`);
+        return { config: config() };
+      },
+    },
+    {
+      reason: "route_changed",
+      saved: "sess-acp",
+      change: async () => ({ config: { ...config(), maxTurnsPerRun: 4 } }),
+    },
+  ])("a warm turn that goes cold on $reason releases the process before the cold run, then the reload loads what that run saved", async ({ reason, saved, change }) => {
+    writeStore([{ id: "sess-acp", source: "acp" }, { id: "sess-other", source: "acp" }]);
+    const fake = storeBacked();
+    expect(await prewarm("sess-acp")).toEqual({ kind: "loaded", sessionId: "sess-acp" });
+    const first = fake.process;
+    const overrides = await change();
+    let stoppedAtColdStart: boolean | null = null;
+    const result = await execute(turn(`COLD-${reason}`, {
+      ...overrides,
+      onLog: async (_s, line) => {
+        if (line.includes("Voice turn runs cold")) {
+          expect(line).toContain(`(${reason})`);
+          stoppedAtColdStart = first.stopped;
+        }
+      },
+    }, saved));
+    // The process was gone before the cold run resumed the session: never two owners.
+    expect(stoppedAtColdStart).toBe(true);
+    expect(fake.calls.find((c) => c.op === "stopChat")!.args[1]).toBe("session_released");
+    expect(fake.stopReason()).toBe("session_released");
+    expect(fake.calls.filter((c) => c.op === "prompt")).toEqual([]);
+    expect(result.sessionParams).toEqual({ sessionId: saved });
+    expect((await coldRuns())[0]!.args).toContain(saved);
+    // After the cold run a new process loads the session that run saved, with what the run said.
+    await until(() => fake.calls.filter((c) => c.op === "loadSession").length === 2);
+    expect(fake.process).not.toBe(first);
+    expect(fake.calls.filter((c) => c.op === "loadSession").map((c) => c.args[0])).toEqual(["sess-acp", saved]);
+    const next = await execute(turn("AFTER", { runId: "run-voice-2", ...overrides }, saved));
+    expect(next.resultJson).toMatchObject({ voiceWarm: true });
+    expect(String(next.resultJson?.result)).toContain(`COLD-${reason}`);
+  });
+
+  it("a released chat that no turn or call start reloads is forgotten after the TTL", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    setReleasedChatTtlForTest(50);
+    await prewarm("sess-acp");
+    await releaseWarmVoiceSession(CHAT, "other_run");
+    expect(hasVoiceWarmChatForTest(CHAT)).toBe(true);
+    await until(() => !hasVoiceWarmChatForTest(CHAT), 2_000);
+    // Nothing reloads afterwards: the next voice turn finds no record and starts no process.
+    const logs: string[] = [];
+    await execute(voiceContext({ onLog: async (_s, line) => { logs.push(line); } }, "sess-acp"));
+    expect(logs.join("")).toContain("Voice turn runs cold (not_prewarmed)");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fake.acquires).toHaveLength(1);
+  });
+
+  it("a released chat that is reloaded before the TTL keeps its record", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    setReleasedChatTtlForTest(150);
+    await prewarm("sess-acp");
+    await releaseWarmVoiceSession(CHAT, "other_run");
+    await execute(voiceContext({}, "sess-acp"));
+    await until(() => fake.calls.filter((c) => c.op === "loadSession").length === 2);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(hasVoiceWarmChatForTest(CHAT)).toBe(true);
     expect((await execute(voiceContext({ runId: "run-voice-2" }, "sess-acp"))).resultJson).toMatchObject({ voiceWarm: true });
   });
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, agentTaskSessions, authUsers, companies, companyMemberships, createDb, executionWorkspaces, heartbeatRuns, issues, plugins, projects } from "@paperclipai/db";
+import { agents, agentTaskSessions, authUsers, companies, companyMemberships, createDb, executionWorkspaces, heartbeatRuns, issueComments, issues, plugins, projects } from "@paperclipai/db";
 import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionContext } from "../adapters/index.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -22,6 +22,8 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
   const captured = new Map<string, AdapterExecutionContext>();
   /** Voice M4g: the order of warm-session releases and adapter executions. */
   const order: string[] = [];
+  /** Voice M4g: the agent's run statuses at each release (the release must come before the run settles). */
+  const runStatusesAtRelease: string[][] = [];
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
   let heartbeat: ReturnType<typeof heartbeatService>;
@@ -35,6 +37,8 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
       supportsLocalAgentJwt: false,
       releaseWarmSession: async (input) => {
         order.push(`release ${input.companyId} ${input.agentId} ${input.taskKey} ${input.reason}`);
+        runStatusesAtRelease.push((await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
+          .where(eq(heartbeatRuns.agentId, input.agentId))).map((row) => row.status));
         return { outcome: "released" };
       },
       execute: async (input) => {
@@ -63,7 +67,7 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
     await db.insert(companyMemberships).values({ companyId, principalId: userId, principalType: "user", status: "active", membershipRole: "member" });
     await db.insert(agents).values({ id: agentId, companyId, name: "Session reader", adapterType, status: "idle", adapterConfig: { model: "model-a" }, runtimeConfig });
     await db.insert(issues).values({ id: issueId, companyId, title: "Session fixture", status: "todo", assigneeAgentId: agentId, responsibleUserId: userId, issueNumber: 1 });
-    return { companyId, agentId, issueId };
+    return { companyId, agentId, issueId, userId };
   }
 
   async function execute(f: Awaited<ReturnType<typeof seed>>, context: Record<string, unknown> = {}) {
@@ -208,6 +212,34 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
     const forged = await execute(f, { paperclipVoiceWarm: { chatId: f.issueId, personUserId: "someone" } });
     expect(forged.input.context.paperclipVoiceWarm).toBeUndefined();
     expect(order).toEqual([`release ${f.companyId} ${f.agentId} ${f.issueId} other_run`, `execute ${forged.finished.id}`]);
+  });
+
+  it("a chat's /new reset releases the warm session as a session reset before the reset run settles, and runs no adapter", async () => {
+    const f = await seed();
+    const settings = instanceSettingsService(db);
+    const before = (await settings.getExperimental()).enableAgentChat;
+    await settings.updateExperimental({ enableAgentChat: true });
+    try {
+      await db.update(issues).set({ conversationAgentId: f.agentId, conversationUserId: f.userId, conversationState: "active" }).where(eq(issues.id, f.issueId));
+      const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId, authorType: "user", authorUserId: f.userId, body: "/new" }).returning();
+      order.length = 0;
+      runStatusesAtRelease.length = 0;
+      const run = await heartbeat.wakeup(f.agentId, {
+        causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+        payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, source: "issue.comment", wakeCommentId: comment.id },
+      });
+      expect(run).not.toBeNull();
+      await heartbeat.drainActiveRunExecutions();
+      const [finished] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run!.id));
+      expect(finished?.status, finished?.error ?? undefined).toBe("succeeded");
+      expect(finished?.resultJson).toMatchObject({ conversationReset: true });
+      expect(order).toEqual([`release ${f.companyId} ${f.agentId} ${f.issueId} session_reset`]);
+      // At the release the reset run had not settled yet.
+      expect(runStatusesAtRelease).toEqual([["running"]]);
+      expect(captured.has(run!.id)).toBe(false);
+    } finally {
+      await settings.updateExperimental({ enableAgentChat: before });
+    }
   });
 
   it("a run that resets the task session releases it as a session reset", async () => {

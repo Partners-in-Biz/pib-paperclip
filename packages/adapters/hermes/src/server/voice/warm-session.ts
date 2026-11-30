@@ -32,7 +32,8 @@
  * - A released chat keeps its record (no process). The chat's next voice run runs cold, and after it
  *   {@link reloadAfterColdRun} starts a new process that loads the session from the store, so it holds
  *   what the other run wrote. A call start reloads it too. A switch-off or pause forgets the record
- *   ({@link stopVoiceWarmChats}), so nothing reloads after it.
+ *   ({@link stopVoiceWarmChats}), so nothing reloads after it. A released record that nothing reloads
+ *   is forgotten after {@link VOICE_RELEASED_CHAT_TTL_MS} (the host's idle time).
  *
  * Nothing here is persisted: chat state is process memory, keyed like the host (company, agent,
  * chat), and is dropped when its process stops (a released chat: when it is forgotten).
@@ -40,9 +41,22 @@
 import { createHash } from "node:crypto";
 import { readSessionSource } from "../session-metering.js";
 import { VoiceInstructionsError, voiceSessionRouteKey, type VoiceSessionRoute } from "./session-instructions.js";
-import { voiceHostFingerprint, type VoiceHostKey, type VoiceHostStopReason, type VoiceSessionHost, type VoiceWarmProcess } from "./session-host.js";
+import {
+  VOICE_HOST_IDLE_MS,
+  voiceHostFingerprint,
+  type VoiceHostKey,
+  type VoiceHostStopReason,
+  type VoiceSessionHost,
+  type VoiceWarmProcess,
+} from "./session-host.js";
 
 export const VOICE_FIRST_TURN_WAIT_MS = 3_000;
+/**
+ * M4g: how long a released chat keeps its record when no voice turn or call start reloads it. The host's
+ * idle time: a process with no turn for that long would have stopped too, so the call is taken as over.
+ */
+export const VOICE_RELEASED_CHAT_TTL_MS = VOICE_HOST_IDLE_MS;
+let releasedChatTtlMs = VOICE_RELEASED_CHAT_TTL_MS;
 
 /** Everything a warm process and its session depend on, derived from the agent config by the adapter. */
 export interface VoiceWarmTarget {
@@ -229,6 +243,16 @@ function sessionReady(state: ChatState, target: VoiceWarmTarget, savedSessionId:
     && state.routeKey === voiceSessionRouteKey(target.route);
 }
 
+/** Drops a released record after the TTL, unless a reload, a call start or a later release came first. */
+function forgetIfStillReleased(state: ChatState): void {
+  const id = chatId(state.target.key);
+  const releases = state.releases;
+  const timer = setTimeout(() => {
+    if (chats.get(id) === state && state.released && state.releases === releases && !state.loading) chats.delete(id);
+  }, releasedChatTtlMs);
+  timer.unref?.();
+}
+
 /** Marks the chat released and stops its process (starting, running or stopping). */
 async function release(
   host: VoiceSessionHost,
@@ -244,6 +268,7 @@ async function release(
     state.sessionId = null;
     state.created = false;
     state.coldReason = "released";
+    forgetIfStillReleased(state);
   }
   return host.stopChat({ companyId: key.companyId, agentId: key.agentId, chatId: key.chatId }, reason);
 }
@@ -449,7 +474,18 @@ export function reloadAfterColdRun(target: VoiceWarmTarget, sessionId: string | 
   }));
 }
 
-/** Test seam: forget every chat (the host is kept). */
+/** Test seam: forget every chat (the host is kept) and restore the released-record TTL. */
 export function resetVoiceWarmChatsForTest(): void {
   chats.clear();
+  releasedChatTtlMs = VOICE_RELEASED_CHAT_TTL_MS;
+}
+
+/** Test seam: the released-record TTL. */
+export function setReleasedChatTtlForTest(ms: number): void {
+  releasedChatTtlMs = ms;
+}
+
+/** Test seam: whether the chat has a record (live or released). */
+export function hasVoiceWarmChatForTest(key: Pick<VoiceHostKey, "companyId" | "agentId" | "chatId">): boolean {
+  return chats.has(chatId(key));
 }
