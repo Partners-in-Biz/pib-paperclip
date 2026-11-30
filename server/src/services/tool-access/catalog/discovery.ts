@@ -19,6 +19,7 @@ import type { Db } from "@paperclipai/db";
 import { connectionGrants, toolConnections } from "@paperclipai/db";
 import { GOOGLE_WORKSPACE_CONNECTOR_PROFILES, getConnectableAppDefinition } from "@paperclipai/shared";
 import { badRequest, HttpError, unprocessable } from "../../../errors.js";
+import { logger } from "../../../middleware/logger.js";
 import { isSlackMcpAccessDisabledResponse } from "../../slack-mcp-error.js";
 import { initializeMcpHttpSession, McpHttpInitializationError, getMcpHttpSession, forgetMcpHttpSessions, readMcpHttpResponse, mcpHttpRequestHeaders } from "../../mcp-http.js";
 import { secretService } from "../../secrets.js";
@@ -39,6 +40,31 @@ function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value as Record<string, unknown>;
   return {};
+}
+
+function describeCatalogFailure(reason: unknown): {
+  errorMessage: string;
+  errorCode?: string;
+  status?: number;
+} {
+  if (reason instanceof HttpError) {
+    const details = asRecord(reason.details);
+    const errorCode = typeof details.code === "string" ? details.code : undefined;
+    const status = typeof details.status === "number" ? details.status : reason.status;
+    return {
+      errorMessage: reason.message.slice(0, 300),
+      ...(errorCode ? { errorCode } : {}),
+      ...(typeof status === "number" ? { status } : {}),
+    };
+  }
+  if (reason instanceof Error) {
+    const code = (reason as { code?: unknown }).code;
+    return {
+      errorMessage: reason.message.slice(0, 300),
+      ...(typeof code === "string" ? { errorCode: code } : {}),
+    };
+  }
+  return { errorMessage: String(reason).slice(0, 300) };
 }
 
 export function isAgentMailConnection(connection: typeof toolConnections.$inferSelect) {
@@ -69,6 +95,7 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
     actor?: ActorInfo,
     workspaceEndpoint?: string,
     unavailableServices: string[] = [],
+    sharedOAuthForceRefresh?: () => Promise<Record<string, string>>,
   ): Promise<McpToolDescriptor[]> {
     assertSupportedConnection(connection);
     await assertConnectorConnectionSetupEnabled(connection);
@@ -81,10 +108,31 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
       const scopes = googleWorkspaceGrantedScopes(grant);
       const services = (Object.keys(GOOGLE_WORKSPACE_SERVICES) as GoogleWorkspaceService[])
         .filter((service) => googleWorkspaceServiceGranted(service, scopes));
+      // Coalesce forced OAuth refresh across all parallel Google Workspace
+      // service probes in this sweep so a persistent 401 (e.g. non-agentic
+      // OAuth client rejection) triggers at most one token refresh instead of N.
+      let batchForceRefresh: Promise<Record<string, string>> | null = null;
+      const forceRefreshBatchHeaders = () => {
+        if (!batchForceRefresh) {
+          batchForceRefresh = resolveCredentialHeaders(connection, actor, {
+            forceRefresh: true,
+          });
+        }
+        return batchForceRefresh;
+      };
       // One credential authority, no child connections or implied service grants.
       const catalogs = await Promise.allSettled(services.map(async (service) => {
         const profile = GOOGLE_WORKSPACE_CONNECTOR_PROFILES[GOOGLE_WORKSPACE_SERVICES[service]];
-        const tools = await remoteTools(connection, headers, actor, profile.serverUrl);
+        const tools = await remoteTools(
+          connection,
+          headers,
+          actor,
+          profile.serverUrl,
+          // Per-service calls take the non-workspace branch and never push to
+          // this list; failures are recorded by the loop below.
+          undefined,
+          forceRefreshBatchHeaders,
+        );
         return tools.map((tool) => ({ ...tool, name: googleWorkspaceToolName(service, tool.name) }))
           .filter((tool) => isGoogleWorkspaceToolGranted(tool.name, scopes));
       }));
@@ -92,9 +140,14 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
         if (catalog.status === "fulfilled") continue;
         const service = services[index]!;
         unavailableServices.push(service);
+        const failure = describeCatalogFailure(catalog.reason);
+        logger.warn(
+          { companyId: connection.companyId, connectionId: connection.id, service, ...failure },
+          "Google Workspace MCP service catalog discovery failed",
+        );
         await audit({ companyId: connection.companyId, connectionId: connection.id,
           action: "tool_connection.catalog_refresh", outcome: "failure", actor,
-          reasonCode: "google_workspace_service_unavailable", details: { service } });
+          reasonCode: "google_workspace_service_unavailable", details: { service, ...failure } });
       }
       const currentGrant = await vaultGrantForConnection(connection, actor);
       if (!currentGrant) throw unprocessable("OAuth authorization must be reconnected", { code: "oauth_reauthorization_required" });
@@ -228,9 +281,11 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
     ) {
       headers = {
         ...projectedConnectionHeaders(connection),
-        ...(await resolveCredentialHeaders(connection, actor, {
-          forceRefresh: true,
-        })),
+        ...(await (sharedOAuthForceRefresh
+          ? sharedOAuthForceRefresh()
+          : resolveCredentialHeaders(connection, actor, {
+              forceRefresh: true,
+            }))),
       };
       response = await sendToolsList(headers);
       if (
