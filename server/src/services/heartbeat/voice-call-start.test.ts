@@ -82,6 +82,7 @@ function createFakeVoiceHost(credentialFile: string) {
       return { kind: "warm", process };
     },
     stopWhere: async () => 0,
+    stopChat: async () => ({ stopped: 0, confirmed: true }),
     stopStaleConfig: async () => 0,
     stopAll: async () => 0,
     sweep: async () => ({ killed: 0, removed: 0 }),

@@ -13,6 +13,7 @@ export function installVoiceHostSpy(options: { failStops?: boolean } = {}) {
   const host = {
     acquire: vi.fn(async () => ({ kind: "cold" as const, reason: "test" })),
     stopWhere: vi.fn(fail),
+    stopChat: vi.fn(async () => ({ stopped: 0, confirmed: true })),
     stopStaleConfig: vi.fn(async () => 0),
     stopAll: vi.fn(fail),
     sweep: vi.fn(async () => ({ killed: 0, removed: 0 })),
