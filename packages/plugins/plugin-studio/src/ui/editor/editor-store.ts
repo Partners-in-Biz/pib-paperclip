@@ -22,6 +22,11 @@ export interface EditorApi {
   music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number }): Promise<unknown>;
   caption?(params: { editId: string; baseRevision: number; clipId: string; style?: string }): Promise<unknown>;
   reframe?(params: { editId: string; baseRevision: number; clipId: string; provider?: string }): Promise<unknown>;
+  /** Background removal (PAR-10126 T14): the four `video-edit-*` calls of the cut-out panel. */
+  removeBackground?(params: { editId: string; clipId: string; background?: string }): Promise<unknown>;
+  useCutOut?(params: { editId: string; baseRevision: number; clipId: string; generationId: string }): Promise<unknown>;
+  changeBackground?(params: { generationId: string; background: string }): Promise<unknown>;
+  cancelMatte?(params: { generationId: string }): Promise<unknown>;
 }
 
 export type EditorStatus = "idle" | "loading" | "ready" | "error";
@@ -98,6 +103,14 @@ export interface EditorStore {
   autoCaption(params: { clipId: string; style?: string }): Promise<boolean>;
   /** `video-edit-reframe` (PAR-10126 T7): the clip fills the edit's frame and follows the face. `message` is the server's line for the result. */
   reframe(params: { clipId: string; provider?: string }): Promise<{ ok: boolean; message: string | null }>;
+  /** `video-edit-remove-background` (T14): queues the cut-out of a clip; the edit is not changed. The job id, or null (the toast says why). */
+  startCutOut(params: { clipId: string; background: string }): Promise<string | null>;
+  /** `video-edit-use-cut-out`: puts the finished cut-out on the clip; saved like any edit (undo is Versions). */
+  useCutOut(params: { clipId: string; generationId: string }): Promise<boolean>;
+  /** `video-edit-change-background`: composes the stored cut-out over another colour or picture. */
+  changeBackground(params: { generationId: string; background: string }): Promise<boolean>;
+  /** `video-edit-cancel-matte`: a queued job stops at once, a running one within about 15 s. */
+  cancelCutOut(params: { generationId: string }): Promise<boolean>;
   setPlayhead(seconds: number): void;
   selectClip(clipId: string | null): void;
   dismissToast(): void;
@@ -211,6 +224,27 @@ export function createEditorStore(api: EditorApi): EditorStore {
     });
     return { ok, message: ok ? message : null };
   };
+  /** A call that does not change the doc (no revision, no busy): a refusal is the toast. */
+  const side = async (call: (() => Promise<unknown>) | null): Promise<{ ok: boolean; out: Record<string, unknown> | null }> => {
+    if (!call) return { ok: false, out: null };
+    try {
+      return { ok: true, out: (await call()) as Record<string, unknown> | null };
+    } catch (err) {
+      set({ toast: messageOf(err) });
+      return { ok: false, out: null };
+    }
+  };
+  const startCutOut = async (params: { clipId: string; background: string }): Promise<string | null> => {
+    const id = editId;
+    const r = await side(id && api.removeBackground ? () => api.removeBackground!({ editId: id, ...params }) : null);
+    return r.ok && typeof r.out?.generationId === "string" ? r.out.generationId : null;
+  };
+  const useCutOut = (params: { clipId: string; generationId: string }) =>
+    api.useCutOut ? save((p) => api.useCutOut!({ ...p, ...params })) : Promise.resolve(false);
+  const changeBackground = async (params: { generationId: string; background: string }) =>
+    (await side(api.changeBackground ? () => api.changeBackground!(params) : null)).ok;
+  const cancelCutOut = async (params: { generationId: string }) =>
+    (await side(api.cancelMatte ? () => api.cancelMatte!(params) : null)).ok;
 
   return {
     getState: () => state,
@@ -222,6 +256,10 @@ export function createEditorStore(api: EditorApi): EditorStore {
     applyOps,
     autoCaption,
     reframe,
+    startCutOut,
+    useCutOut,
+    changeBackground,
+    cancelCutOut,
     voiceover,
     music,
     setPlayhead: (seconds) => set({ playhead: Number.isFinite(seconds) ? Math.max(0, seconds) : 0 }),
