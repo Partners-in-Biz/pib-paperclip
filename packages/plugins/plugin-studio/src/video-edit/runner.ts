@@ -114,6 +114,11 @@ export type RenderExecutor = (ctx: PluginContext, job: ClaimedRender, control: R
 export interface RunnerOptions {
   /** Without one the runner only recovers stale rows and never claims (A7b supplies the pipeline). */
   executor?: RenderExecutor;
+  /**
+   * Asked before each claim (PAR-10126 D5b: the host CPU gate, false while a background removal runs). False or a throw
+   * skips the claim for this tick; recovery still runs every tick.
+   */
+  claimAllowed?: () => boolean | Promise<boolean>;
   heartbeatMs?: number;
   staleAfterSec?: number;
   killGraceMs?: number;
@@ -286,6 +291,15 @@ export function createRenderRunner(ctx: PluginContext, opts: RunnerOptions = {})
     }
     const current = active.keys().next().value ?? null;
     if (current || !opts.executor) return { recovered, claimed: null, running: current };
+    if (opts.claimAllowed) {
+      const allowed = await Promise.resolve()
+        .then(opts.claimAllowed)
+        .catch((e) => {
+          ctx.logger.warn("Studio render claim check failed", { error: errorText(e) });
+          return false;
+        });
+      if (!allowed) return { recovered, claimed: null, running: null };
+    }
     const job = await claimNextRender(ctx);
     if (!job) return { recovered, claimed: null, running: null };
     start(job, opts.executor);

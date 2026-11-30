@@ -20,7 +20,7 @@ import { ttsCredits } from "../video-edit/tts-price.js";
 import { MUSIC_MAX_SECONDS, STABLE_AUDIO_USD_PER_GENERATION, musicCredits } from "../music/stable-audio-price.js";
 import { fakeMusic, stabilityMusic, type MusicGenerator } from "../music/stable-audio.js";
 
-export type Capability = "stt" | "tts" | "music" | "reframe";
+export type Capability = "stt" | "tts" | "music" | "reframe" | "matting";
 
 export interface ProviderEntry {
   key: string;
@@ -36,25 +36,34 @@ const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stabl
 
 const LOCAL_FACE: ProviderEntry = { key: "local-face", label: "Follow the face (on our server)" };
 const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };
+/** Background removal (PAR-10126 D5b): launch ships one engine; later engines are additions to this list. */
+const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Cut out people (on our server)" };
 
-export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE] };
+export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST] };
 
 /** SHA-256 of the shipped YuNet model (ml-models/SHA256SUMS); `local-face` is configured only when dist/ml/models holds exactly this file. */
 export const YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
+/** SHA-256 of the shipped selfie segmentation model; `local-fast` is configured only when dist/ml/models holds exactly this file. */
+export const SELFIE_SEGMENTATION_SHA256 = "3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad";
 
 /** `dist/ml/models` next to the bundled worker. */
 export function reframeModelDir(): string {
   return fileURLToPath(new URL("./ml/models/", import.meta.url));
 }
 
-export function yunetReady(dir: string = reframeModelDir()): boolean {
-  const file = `${dir.replace(/\/+$/, "")}/yunet.onnx`;
+function modelReady(dir: string, name: string, sha256: string): boolean {
+  const file = `${dir.replace(/\/+$/, "")}/${name}`;
   try {
-    return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === YUNET_SHA256;
+    return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === sha256;
   } catch {
     return false;
   }
 }
+
+export const yunetReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "yunet.onnx", YUNET_SHA256);
+export const matteModelReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "selfie-segmentation.onnx", SELFIE_SEGMENTATION_SHA256);
+/** Engines that run on our server are configured when their model file is in place. */
+const localReady = (key: string): boolean | undefined => (key === "local-face" ? yunetReady() : key === "local-fast" ? matteModelReady() : undefined);
 
 const clean = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -77,11 +86,11 @@ export interface ProviderStatus {
 /** The provider each capability uses by default, and whether its key is set. Never returns the key. */
 export async function providerStatus(config: StudioConfig): Promise<ProviderStatus[]> {
   const out: ProviderStatus[] = [];
-  for (const capability of ["stt", "tts", "music", "reframe"] as const) {
+  for (const capability of ["stt", "tts", "music", "reframe", "matting"] as const) {
     // Music has one provider and no company default setting.
     const configured = capability === "music" ? undefined : await config.providerDefault(capability).catch(() => undefined);
     const entry = resolveProvider(capability, undefined, configured);
-    const ready = entry.secret ? await config.hasSecret(entry.secret) : entry.key === "local-face" ? yunetReady() : true;
+    const ready = entry.secret ? await config.hasSecret(entry.secret) : (localReady(entry.key) ?? true);
     out.push({ capability, provider: entry.key, label: entry.label, configured: ready });
   }
   return out;
@@ -184,6 +193,7 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
     "local-face": { price: "free, runs on our server", qualityNote: "Follows the main face and keeps it in frame; needs a clear, front-facing face." },
     centre: { price: "free, runs on our server", qualityNote: "Always crops the middle of the picture; steady, but ignores where people are." },
   },
+  matting: { "local-fast": { price: "free, runs on our server", qualityNote: "people, upper body" } },
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
   },
@@ -203,7 +213,7 @@ export async function providerOptions(config: Pick<StudioConfig, "providerDefaul
   const voice = async (cap: Capability) => {
     const configured = cap === "music" ? undefined : await def(cap);
     const chosen = safe(() => resolveProvider(cap, undefined, configured).key, () => PROVIDERS[cap][0].key);
-    return Promise.all(PROVIDERS[cap].map(async (p) => ({ key: p.key, label: p.label, ...VOICE_NOTES[cap][p.key]!, isDefault: p.key === chosen, configured: p.key === "local-face" ? yunetReady() : config.hasSecret && p.secret ? await config.hasSecret(p.secret) : undefined })));
+    return Promise.all(PROVIDERS[cap].map(async (p) => ({ key: p.key, label: p.label, ...VOICE_NOTES[cap][p.key]!, isDefault: p.key === chosen, configured: localReady(p.key) ?? (config.hasSecret && p.secret ? await config.hasSecret(p.secret) : undefined) })));
   };
   const lookDefault = await def("looks");
   const defaults = { audio: await def("lipsync"), line: await def("lipsyncLine") };
@@ -217,7 +227,7 @@ export async function providerOptions(config: Pick<StudioConfig, "providerDefaul
   });
   const lookChosen = safe(() => resolveLookPack(undefined, lookDefault).key, () => LOOK_PACKS[0]!.key);
   const looks = LOOK_PACKS.map((p) => ({ key: p.key, label: p.label, ids: p.ids, isDefault: p.key === lookChosen }));
-  return { stt: await voice("stt"), tts: await voice("tts"), music: await voice("music"), reframe: await voice("reframe"), lipsync, looks, stickers: STICKER_PACK_ENTRIES };
+  return { stt: await voice("stt"), tts: await voice("tts"), music: await voice("music"), reframe: await voice("reframe"), matting: await voice("matting"), lipsync, looks, stickers: STICKER_PACK_ENTRIES };
 }
 
 /** Speech to text for `override` (or the company default). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
