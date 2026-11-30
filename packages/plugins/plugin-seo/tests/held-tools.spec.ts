@@ -42,7 +42,7 @@ describe("held-tools map", () => {
 
   it("allows only reads and the status changes", () => {
     const allowed = Object.entries(HELD_TOOLS).filter(([, c]) => c === "allowed").map(([n]) => n);
-    for (const name of allowed) expect(name, name).toMatch(/^(list-|get-|today$|needs-you$|setup-checklist$|keyword-history$|audit-summary$|(pause|resume|archive)-sprint$)/);
+    for (const name of allowed) expect(name, name).toMatch(/^(list-|get-|today$|needs-you$|setup-checklist$|keyword-history$|audit-summary$|(pause|resume|archive)-sprint$|(check|mark)-site-live$)/);
     expect(HELD_TOOLS["gsc-pull"]).toBe("refused");
     expect(HELD_TOOLS["run-pagespeed"]).toBe("refused");
     expect(HELD_TOOLS["start-task"]).toBe("refused");

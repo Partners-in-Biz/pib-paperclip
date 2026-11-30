@@ -152,6 +152,20 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   },
   { group: "Sprints", name: "resume-sprint", displayName: "Resume SEO sprint", description: "Resume a paused or archived sprint; its status follows the calendar again.", parametersSchema: schema(["sprintId"], { sprintId }) },
   { group: "Sprints", name: "archive-sprint", displayName: "Archive SEO sprint", description: "End a sprint. Nothing runs for it afterwards. On a rehearsal sprint it also cancels any issue the sprint still has.", parametersSchema: schema(["sprintId"], { sprintId, reason: text("Why it ends, posted on the sprint root issue (max 1000 chars)") }) },
+  {
+    group: "Sprints",
+    name: "check-site-live",
+    displayName: "Check the sprint's site is live",
+    description: "Fetch the sprint's home page now and say whether the site is live (live, waiting or unknown, with the reason). A sprint held as Waiting for launch starts at once when its site is live (that day is Day 0); under the enforce gate a running sprint whose new site is not live is held. Once the site was seen live, it only reports.",
+    parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Sprints",
+    name: "mark-site-live",
+    displayName: "Mark the sprint's site live",
+    description: "A person only (it starts the paid SEO work): records that the site is live (who and when) and starts a sprint held as Waiting for launch; the plan starts today (Day 0). The site-live check stops for the sprint.",
+    parametersSchema: schema(["sprintId"], { sprintId, note: text("Why, e.g. the launch date (max 500 chars)") }),
+  },
   { group: "Sprints", name: "post-digest", displayName: "Post SEO digest", description: "Once a day: post a short digest (under 1,000 characters) on the sprint root issue: your summary plus today's completed and waiting tasks. Full task reports belong on the task issue.", parametersSchema: schema(["sprintId", "summary"], { sprintId, summary: text("What you did, what moved, what is next — real numbers only") }) },
 
   // Tasks

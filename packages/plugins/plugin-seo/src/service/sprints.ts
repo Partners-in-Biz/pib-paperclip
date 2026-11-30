@@ -65,6 +65,7 @@ import { autoLinkClientProject, siteLinkView } from "./site.js";
 import { autoLinkWordPressSite, sprintWordPressSite, wordPressSiteView } from "./wordpress.js";
 import { isCodeTask } from "../engine/site-change.js";
 import { geoLine } from "../engine/geo.js";
+import { checkLaunch, isGateHeld, launchOf, WAITING_FOR_LAUNCH } from "./launch.js";
 
 /** The plan to seed: `businessType` when given, else local for a client and software for our own sites. */
 export function businessTypeParam(params: Params, forClient: boolean): BusinessType {
@@ -252,8 +253,19 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     warnings.push(`Root issue not created yet (${errorMessage(error)}); the daily run retries.`);
   }
   await db.updateSprint(env.ctx.db, companyId, id, { current_day: clock.day, current_week: clock.week, current_phase: clock.phase });
+  // The site-live gate before any task issue opens (PAR-15787): under enforce a site that is not live holds the new sprint.
+  let waitingForLaunch: { reason: string } | null = null;
+  if (!rehearsal) {
+    try {
+      const gate = await checkLaunch(env, info, sprint);
+      if (gate.held) waitingForLaunch = { reason: gate.reason ?? "the site is not live yet" };
+      if (gate.warning) warnings.push(gate.warning);
+    } catch (error) {
+      warnings.push(`Site-live check: ${errorMessage(error)}`);
+    }
+  }
   let materialised = { created: 0, remaining: 0, errors: [] as string[] };
-  if (sprint.rootIssueId) {
+  if (sprint.rootIssueId && !waitingForLaunch) {
     materialised = await materialiseDueTasks(
       env,
       { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId },
@@ -270,7 +282,7 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     clientRef,
     clientName,
     startDate,
-    status: clock.runningStatus,
+    status: waitingForLaunch ? "paused" : clock.runningStatus,
     day: clock.day,
     week: clock.week,
     autopilotMode,
@@ -287,9 +299,12 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     siteAccess: sprint.siteAccess,
     ...(rehearsal ? { rehearsal: true, note: REHEARSAL_NOTE } : {}),
     ...(wordpressLinked ? { wordpressSite: wordpressLinked } : {}),
+    ...(waitingForLaunch ? { waitingForLaunch } : {}),
     next: rehearsal
       ? "Read the plan with list-tasks or get-sprint; end the rehearsal with archive-sprint."
-      : wordpressLinked
+      : waitingForLaunch
+        ? `${WAITING_FOR_LAUNCH}: ${waitingForLaunch.reason}. No SEO work runs until the site is live; it is checked daily and the plan starts (Day 0) the day it is live. If it is live already, a person uses The site is live on the SEO page (mark-site-live).`
+        : wordpressLinked
         ? `Linked to the client's WordPress site ${wordpressLinked} through the PiB Connector: the agent makes SEO changes there itself. The agent verifies Search Console itself with the service account; anything only a person can do goes on the weekly Needs you issue. Wrong plan for this business? change-plan.`
         : "Link the site's repo project (link-site, or the sprint's Integrations tab) so code tasks open there. The agent verifies Search Console itself with the service account; anything only a person can do goes on the weekly Needs you issue. Wrong plan for this business? change-plan.",
   };
@@ -363,6 +378,8 @@ export function sprintView(sprint: db.Sprint, today: string, overview?: SprintOv
     /** The extras a person switched on for this sprint (AI search, Google Analytics, page groups); all off until then. */
     switches: switchesOf(sprint),
     site: siteLinkView(sprint),
+    /** The site-live gate's record (verdict, reason, checkedAt, liveAt, pausedByGate = held as Waiting for launch); null before the first check. */
+    launch: launchOf(sprint),
     ...(overview ? { tasks: overview.numbers, next: overview.next } : {}),
   };
 }
@@ -470,7 +487,8 @@ export async function sprintToday(env: Env, info: CompanyInfo, sprint: db.Sprint
   const next: string[] = [];
   const rehearsal = isRehearsalSprint(sprint);
   if (rehearsal) next.push(REHEARSAL_NOTE);
-  if (!isRunning(sprint.status)) next.push(`Sprint is ${sprint.status}; nothing runs until it is resumed.`);
+  if (isGateHeld(sprint)) next.push(`${WAITING_FOR_LAUNCH}: ${launchOf(sprint)?.reason ?? "the site is not live yet"}. Nothing runs until the site is live; it is checked daily.`);
+  else if (!isRunning(sprint.status)) next.push(`Sprint is ${sprint.status}; nothing runs until it is resumed.`);
   if (sprint.clientSignoff === "auto") {
     next.push("Client sign-off is automatic: for any page a client must approve, make previews with create-preview (one per page) and end your turn. The plugin parks the task, drafts the approval email and wakes you when the client has answered; never use Needs you or block-task for it. Carry on with the next due task meanwhile.");
   }
@@ -689,11 +707,33 @@ export async function setSprintStatus(env: Env, companyId: string, actor: Actor,
   let status: SprintStatus;
   if (target === "resume") {
     if (isRunning(sprint.status)) return { sprintId: sprint.id, status: sprint.status, unchanged: true };
+    // The site-live gate first (PAR-15787): a site that is still not live keeps the sprint paused, now as Waiting for launch (it
+    // starts by itself the day the site is live); a held sprint whose site is live starts with this check.
+    if (!isRehearsalSprint(sprint)) {
+      const gate = await checkLaunch(env, info, sprint, { resuming: true }).catch((error: unknown) => {
+        env.ctx.logger.info("SEO site-live check on resume failed; resuming", { sprintId: sprint.id, error: errorMessage(error) });
+        return null;
+      });
+      if (gate?.held) {
+        return {
+          sprintId: sprint.id,
+          status: "paused" as const,
+          previous: sprint.status,
+          waitingForLaunch: { reason: gate.reason ?? "the site is not live yet" },
+          next: `Not resumed: ${WAITING_FOR_LAUNCH.toLowerCase()} (${gate.reason ?? "the site is not live yet"}). The sprint is checked daily and starts by itself the day the site is live. If it is live, a person uses The site is live on the SEO page (mark-site-live).`,
+        };
+      }
+      if (gate?.released) {
+        return { sprintId: sprint.id, status: gate.status ?? "active", previous: sprint.status, siteLive: true, ...(gate.tasksRestored ? { tasksRestored: gate.tasksRestored } : {}), ...(gate.issuesOpened ? { issuesOpened: gate.issuesOpened } : {}) };
+      }
+    }
     status = nextSprintStatus("active", clockFor(sprint, info.today));
   } else {
     status = target;
   }
   await db.updateSprint(env.ctx.db, companyId, sprint.id, { status, paused_reason: target === "resume" ? null : reason });
+  // A person's pause, archive or resume takes the pause over from the gate: it is no longer lifted by the site going live.
+  if (launchOf(sprint)?.pausedByGate) await db.mergeLaunchFields(env.ctx.db, companyId, sprint.id, { pausedByGate: false });
   // Archiving a rehearsal sprint also closes any issue it still has (from before issues were refused for it): nobody has to clean up after a rehearsal.
   const rehearsal = isRehearsalSprint(sprint);
   if (rehearsal && target === "archived") {

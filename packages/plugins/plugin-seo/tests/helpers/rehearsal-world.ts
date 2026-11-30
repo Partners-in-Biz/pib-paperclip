@@ -66,6 +66,8 @@ export interface WorldInput {
   /** `review_issue_id` of the sprint's previews. */
   previewReviews?: string[];
   routes?: Route[];
+  /** Extra pages of the site fetcher (url -> answer), e.g. a sprint's home page for the site-live check. */
+  siteRoutes?: Parameters<typeof site>[0];
   /** A person-or-agent mix: the SEO agent linked to the company. */
   agent?: { id: string; status: string } | null;
 }
@@ -73,7 +75,7 @@ export interface WorldInput {
 export function world(input: WorldInput = {}) {
   const sprints = (input.sprints ?? []).map((r) => ({ ...r }));
   const store = memTables({ sprint_tasks: input.tasks ?? [], task_chunks: input.chunks ?? [] }, (sprintId) => sprints.find((s) => s.id === sprintId)?.pacing as string | undefined);
-  const web = site();
+  const web = site(input.siteRoutes);
   const issueStatus = new Map<string, string>(Object.entries(input.issues ?? {}));
   // The Needs you digests, applied as the plugin writes them, so one weekly digest and one issue come out of many lines.
   const needsYou: Row[] = (input.needsYouRecent ?? []).map((r) => ({ ...r }));
@@ -91,6 +93,9 @@ export function world(input: WorldInput = {}) {
     [/FROM plugin_seo_8099f8879a\.optimizations WHERE company_id = \$1 AND sprint_id = \$2/, () => input.optimizations ?? []],
     [/FROM plugin_seo_8099f8879a\.previews WHERE company_id = \$1 AND sprint_id = \$2 AND review_issue_id IS NOT NULL/, () => (input.previewReviews ?? []).map((review_issue_id) => ({ review_issue_id }))],
     [/FROM plugin_seo_8099f8879a\.sprints WHERE id = \$1 AND company_id = \$2/, (p) => sprints.filter((s) => s.id === p[0] && s.company_id === p[1])],
+    // db.listGateHeldSprints (the site-live gate's daily re-check) and db.listRunnableSprints (the daily job).
+    [/FROM plugin_seo_8099f8879a\.sprints\s+WHERE status = 'paused' AND seeded_at IS NOT NULL AND \(verification->'launch'->>'pausedByGate'\) = 'true'/, () => sprints.filter((s) => s.status === "paused" && s.seeded_at && (s.verification as { launch?: { pausedByGate?: boolean } } | undefined)?.launch?.pausedByGate === true)],
+    [/FROM plugin_seo_8099f8879a\.sprints\s+WHERE status IN \('pre_launch', 'active', 'compounding'\) AND seeded_at IS NOT NULL/, () => sprints.filter((s) => ["pre_launch", "active", "compounding"].includes(String(s.status)) && s.seeded_at)],
     [/FROM plugin_seo_8099f8879a\.company_switches/, () => []],
   ];
   const host = seoHost({
@@ -126,10 +131,38 @@ export function world(input: WorldInput = {}) {
       const row = needsYou.find((r) => r.id === params[2]);
       if (row) Object.assign(row, { issue_id: params[0], issue_identifier: params[1] });
     }
+    // The sprint's `verification` writers (db.setVerificationKey, mergeLaunchFields, holdSprintForLaunch), with their
+    // compare-and-set guards: the row count is what Postgres would return.
+    if (/^UPDATE plugin_seo_8099f8879a\.sprints SET verification = /.test(sql)) {
+      const at = (n: string) => params[Number(n) - 1];
+      const where = /WHERE id = \$(\d+) AND company_id = \$(\d+)/.exec(sql)!;
+      const row = sprints.find((s) => s.id === at(where[1]!) && s.company_id === at(where[2]!));
+      // A copy: the fixture rows share one `verification` object (SPRINT_OFF), which must never change under another test.
+      const verification = { ...((typeof row?.verification === "string" ? JSON.parse(row.verification) : row?.verification ?? {}) as Record<string, Record<string, unknown> | undefined>) };
+      const result = await execute(sql, params);
+      let ok = Boolean(row);
+      const status = /AND status = \$(\d+)/.exec(sql);
+      if (ok && status && row!.status !== at(status[1]!)) ok = false;
+      if (ok && /->>'liveAt'\) IS NULL/.test(sql)) {
+        const key = /verification->\$1->>'liveAt'/.test(sql) ? String(params[0]) : "launch";
+        if (verification[key]?.liveAt != null) ok = false;
+      }
+      if (!ok) return { ...result, rowCount: 0 };
+      const merge = /jsonb_build_object\('launch', COALESCE\(verification->'launch', '\{\}'::jsonb\) \|\| \$(\d+)::jsonb\)/.exec(sql);
+      const whole = /jsonb_build_object\('launch', \$(\d+)::jsonb\)/.exec(sql);
+      const keyed = /jsonb_build_object\(\$1::text, \$2::jsonb\)/.test(sql);
+      if (merge) verification.launch = { ...(verification.launch ?? {}), ...JSON.parse(String(at(merge[1]!))) };
+      else if (whole) verification.launch = JSON.parse(String(at(whole[1]!)));
+      else if (keyed) verification[String(params[0])] = JSON.parse(String(params[1]));
+      row!.verification = verification;
+      if (/status = 'paused', paused_reason = \$2/.test(sql)) Object.assign(row!, { status: "paused", paused_reason: params[1] });
+      return { ...result, rowCount: 1 };
+    }
     const m = /^UPDATE plugin_seo_8099f8879a\.sprints SET (.+?) WHERE id = \$(\d+) AND company_id = \$(\d+)/s.exec(sql);
     if (m) {
       const row = sprints.find((s) => s.id === params[Number(m[2]) - 1] && s.company_id === params[Number(m[3]) - 1]);
       if (row) for (const a of m[1]!.matchAll(/([a-z_]+) = \$(\d+)(?!\d)/g)) row[a[1]!] = params[Number(a[2]) - 1];
+      if (row) for (const a of m[1]!.matchAll(/([a-z_]+) = NULL/g)) row[a[1]!] = null;
     }
     return execute(sql, params);
   };

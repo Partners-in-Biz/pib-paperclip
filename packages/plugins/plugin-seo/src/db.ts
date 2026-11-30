@@ -449,6 +449,48 @@ export async function setVerificationKey(
   return result.rowCount;
 }
 
+/**
+ * Merge fields into `verification.launch` in SQL (the site-live gate, service/launch.ts): the fields not in `patch` stay as they
+ * are, so a person's "the site is live" and the gate's own flags never drop each other. Unconditional. Returns the row count.
+ */
+export async function mergeLaunchFields(db: SeoDb, companyId: string, sprintId: string, patch: Record<string, unknown>): Promise<number> {
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object('launch', COALESCE(verification->'launch', '{}'::jsonb) || $1::jsonb), updated_at = now() WHERE id = $2 AND company_id = $3`,
+    [JSON.stringify(patch), sprintId, companyId],
+  );
+  return result.rowCount;
+}
+
+/**
+ * Hold a sprint as "Waiting for launch" in one statement: status paused, the reason, and the gate's `launch` record. Only while the
+ * sprint still has the status the caller read and nobody marked it live meanwhile (compare-and-set). Returns the row count: 0 = it
+ * changed under us (a person paused, archived or marked it live), so nothing is held.
+ */
+export async function holdSprintForLaunch(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  expectedStatus: string,
+  pausedReason: string,
+  launch: Record<string, unknown>,
+): Promise<number> {
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object('launch', $1::jsonb), status = 'paused', paused_reason = $2, updated_at = now() WHERE id = $3 AND company_id = $4 AND status = $5 AND (verification->'launch'->>'liveAt') IS NULL`,
+    [JSON.stringify(launch), pausedReason, sprintId, companyId, expectedStatus],
+  );
+  return result.rowCount;
+}
+
+/** Sprints the site-live gate holds (paused with `launch.pausedByGate`), across companies: the daily re-check works through them. */
+export async function listGateHeldSprints(db: SeoDb): Promise<Sprint[]> {
+  const rows = await db.query(
+    `SELECT ${SPRINT_SELECT} FROM ${t("sprints")}
+      WHERE status = 'paused' AND seeded_at IS NOT NULL AND (verification->'launch'->>'pausedByGate') = 'true'
+      ORDER BY company_id, created_at`,
+  );
+  return rows.map(sprintFrom);
+}
+
 export async function setAgentForCompany(db: SeoDb, companyId: string, agentId: string): Promise<void> {
   await db.execute(`UPDATE ${t("sprints")} SET agent_id = $1, updated_at = now() WHERE company_id = $2`, [agentId, companyId]);
 }

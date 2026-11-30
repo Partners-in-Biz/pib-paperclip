@@ -32,3 +32,10 @@ the output is still byte-identical. Regenerate only on purpose:
 ## faq.html
 
 FAQ page used by the confirm-facts tests.
+
+## tvisha-coming-soon.html (PAR-15787)
+
+The live home page of https://tvisha.co.za/ on 30 Nov 2026 (`curl -L` with the plugin's own User-Agent
+`PiB-SEO-Bot/1.0 (+https://partnersinbiz.online)`): HTTP 200, final URL `https://tvisha.co.za/`, the hosting company's
+placeholder with `<title>tvisha.co.za coming soon</title>`. Unchanged. `tests/launch.spec.ts` classifies it as waiting
+(plan fact F1). No personal data.

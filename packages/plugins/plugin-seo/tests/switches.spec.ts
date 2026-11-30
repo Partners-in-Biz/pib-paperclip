@@ -41,8 +41,10 @@ const user: Actor = { kind: "user", userId: "user-peet" };
 const agent: Actor = { kind: "agent", agentId: "agent-1", runId: "run-1", responsibleUserId: "user-peet" };
 const SEO_AGENT = { id: "agent-1", status: "idle" };
 
-// A live sprint: on plan version 4 (all five running sprints are), every extra off.
-const sprintRow = (id: string, extra: Row = {}): Row => ({ ...SPRINT_OFF, id, name: id, site_name: id, root_issue_id: `root-${id}`, template_version: 4, ...extra });
+// A live sprint: on plan version 4 (all five running sprints are), every extra off. Its site was seen live, so the site-live
+// check (service/launch.ts) is over for it and the daily pass fetches nothing for it.
+const LIVE_LAUNCH = { launch: { verdict: "live", kind: "ok", liveAt: "2026-09-01T06:00:00.000Z", grandfathered: true } };
+const sprintRow = (id: string, extra: Row = {}): Row => ({ ...SPRINT_OFF, id, name: id, site_name: id, root_issue_id: `root-${id}`, template_version: 4, verification: LIVE_LAUNCH, ...extra });
 
 /**
  * A company's sprints with a small in-memory sprint_tasks table, a site that records every fetch and Google calls that are

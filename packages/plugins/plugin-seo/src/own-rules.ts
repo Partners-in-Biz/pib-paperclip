@@ -27,7 +27,7 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
       "add-task", "split-task", "request-build", "create-preview", "draft-progress-report", "propose-client-facts",
       "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add", "record-finding",
       "record-ai-mentions", "propose-playbook-change", "add-redesign", "update-sprint", "change-plan", "pause-sprint",
-      "resume-sprint", "post-digest", "start-task", "complete-task", "block-task", "skip-task", "start-tasks-now",
+      "resume-sprint", "post-digest", "check-site-live", "mark-site-live", "start-task", "complete-task", "block-task", "skip-task", "start-tasks-now",
       "review-preview", "set-rehearsal-preview", "cancel-previews", "update-keyword", "retire-keyword", "update-backlink",
       "update-content", "link-social-post", "gsc-pull", "gsc-submit-sitemap", "request-indexing", "bing-submit",
       "needs-you-resolve", "needs-you-give", "run-audit-snapshot", "resolve-finding", "geo-audit", "detect-signals",
