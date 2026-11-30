@@ -53,7 +53,8 @@ describe("failureFromRun", () => {
 describe.skipIf(!available)("matte jobs against real Postgres", () => {
   const T = (name: string) => `${pg.db.namespace}.${name}`;
   const ctx = { db: undefined as unknown, logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } } as unknown as PluginContext;
-  const rows = async (sql: string, params: unknown[] = []) => (await pg.db.query(sql, params)) as Record<string, any>[];
+  type GenRow = Record<string, unknown> & { status: string; params: Record<string, unknown> & { run?: unknown } };
+  const rows = async (sql: string, params: unknown[] = []) => (await pg.db.query(sql, params)) as GenRow[];
   const row = async (id: string) => (await rows(`SELECT * FROM ${T("generations")} WHERE id = $1`, [id]))[0]!;
   const stale = (id: string) => pg.client.query(`UPDATE ${T("generations")} SET updated_at = now() - interval '5 minutes' WHERE id = $1`, [id]);
 
