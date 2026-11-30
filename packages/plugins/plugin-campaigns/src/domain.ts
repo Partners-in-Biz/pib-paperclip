@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ClientKind, ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
-import { experimentVerdict, senderKeyOf, type SuppressionReason, type Verdict } from "@partnersinbiz/pib-plugin-kit";
+import { DEFAULT_CAMPAIGN_MODE, experimentVerdict, senderKeyOf, type CampaignMode, type SuppressionReason, type Verdict } from "@partnersinbiz/pib-plugin-kit";
 import { parseChannel, type Channel } from "./channels.js";
 
 export const CAMPAIGN_STATUSES = ["draft", "scheduled", "active", "paused", "completed"] as const;
@@ -57,6 +57,10 @@ export interface CampaignDraft {
   /** Who a launch would have enrolled when approval was requested: the count and a hash of the sorted contact ids. */
   approvalAudienceCount?: number | null;
   approvalAudienceHash?: string | null;
+  /** What an agent may do on it without a person (kit `agentMay`). Read as `safe` when a row predates the column (021). */
+  autopilotMode?: CampaignMode;
+  /** Who paused it last: `agent:<id>`, `user:<id>` or `auto`. */
+  pausedBy?: string | null;
 }
 
 export const CAMPAIGN_DELIVERIES = ["issue", "email", "auto"] as const;
@@ -90,8 +94,13 @@ export function campaignSenderKey(campaign: Pick<CampaignDraft, "clientKind" | "
  * - `tags`: CRM contacts matching `audienceTags` (empty = every contact).
  * - `client_contacts`: contacts at the client company, narrowed by `audienceTags` when set.
  * - `client_contact`: the client contact (a sole trader) alone.
+ * - `client_list`: the people on the client's own list (`audience_members`), never our CRM contacts. A draft may
+ *   have it; it cannot be approved or launched until the stop paths for list members ship (Stage 4d).
  */
-export const AUDIENCE_MODES = ["tags", "client_contacts", "client_contact"] as const;
+export const AUDIENCE_MODES = ["tags", "client_contacts", "client_contact", "client_list"] as const;
+
+/** The refusal a `client_list` campaign gets at approval and launch until members can be sent to. */
+export const CLIENT_LIST_NOT_SENDABLE = "client lists cannot be sent to yet";
 export type AudienceMode = (typeof AUDIENCE_MODES)[number];
 
 /** The client a campaign is for, as resolved from the CRM. */
@@ -183,6 +192,7 @@ export function createCampaign(input: {
   delivery?: string | null;
   ownerUserId?: string | null;
   ownerAgentId?: string | null;
+  autopilotMode?: CampaignMode;
   id?: string;
 }): CampaignDraft {
   const name = input.name.trim();
@@ -211,6 +221,7 @@ export function createCampaign(input: {
     delivery: assertDelivery(input.delivery),
     ownerUserId: input.ownerUserId ?? null,
     ownerAgentId: input.ownerAgentId ?? null,
+    autopilotMode: input.autopilotMode ?? DEFAULT_CAMPAIGN_MODE,
   };
 }
 
@@ -230,7 +241,10 @@ export function defaultAudienceMode(client: ClientScope): AudienceMode {
 export function assertAudienceMode(value: string | null | undefined, client: ClientScope): AudienceMode {
   if (value == null || value === "") return defaultAudienceMode(client);
   if (!AUDIENCE_MODES.includes(value as AudienceMode)) {
-    throw new CampaignError("audienceMode must be tags, client_contacts, or client_contact");
+    throw new CampaignError("audienceMode must be tags, client_contacts, client_contact, or client_list");
+  }
+  if (value === "client_list" && !client) {
+    throw new CampaignError("The client_list audience (the client's own list) needs a client; our own campaigns use tags");
   }
   if (value === "client_contacts" && client?.kind !== "company") {
     throw new CampaignError("The client_contacts audience (contacts at this company) needs a company client");
@@ -265,9 +279,13 @@ export function withClient(campaign: CampaignDraft, client: CampaignClient | nul
 export type AudienceSource =
   | { kind: "tags"; tags: string[] }
   | { kind: "company-contacts"; crmCompanyId: string; tags: string[] }
-  | { kind: "contact"; contactId: string };
+  | { kind: "contact"; contactId: string }
+  | { kind: "list"; client: ClientScope };
 
-/** Where launch finds the contacts to enroll. A mode that no longer fits the client falls back to tags. */
+/**
+ * Where launch finds the contacts to enroll. A mode that no longer fits the client falls back to tags, except a
+ * client list: that never falls back to our own contacts (F16), with or without its client.
+ */
 export function audienceSource(campaign: Pick<CampaignDraft, "audienceMode" | "audienceTags" | "clientKind" | "clientRef">): AudienceSource {
   const scope = campaignScope(campaign);
   if (campaign.audienceMode === "client_contacts" && scope?.kind === "company") {
@@ -276,6 +294,7 @@ export function audienceSource(campaign: Pick<CampaignDraft, "audienceMode" | "a
   if (campaign.audienceMode === "client_contact" && scope?.kind === "contact") {
     return { kind: "contact", contactId: scope.id };
   }
+  if (campaign.audienceMode === "client_list") return { kind: "list", client: scope };
   return { kind: "tags", tags: campaign.audienceTags };
 }
 
@@ -300,6 +319,7 @@ export function audienceLine(
   const source = audienceSource(campaign);
   const tags = (list: string[]) => list.map((tag) => `\`${tag}\``).join(", ");
   if (source.kind === "contact") return `${campaign.clientName ?? "The client contact"} only (${count})`;
+  if (source.kind === "list") return `People on ${campaign.clientName ?? "the client"}'s list (${count})`;
   if (source.kind === "company-contacts") {
     const at = campaign.clientName ?? "the client company";
     return source.tags.length ? `Contacts at ${at} tagged ${tags(source.tags)} (${count})` : `Contacts at ${at} (${count})`;
@@ -443,6 +463,13 @@ export function matchesAudience(contactTags: string[], audienceTags: string[]): 
   if (audienceTags.length === 0) return true;
   const contact = new Set(contactTags.map((tag) => tag.toLowerCase()));
   return audienceTags.some((tag) => contact.has(tag.toLowerCase()));
+}
+
+/** Enroll goes only into a draft or an active campaign; which row of the mode table applies (plan 5.2, Q4). */
+export function assertCanEnroll(status: CampaignStatus): "enroll-draft" | "enroll-launched" {
+  if (status === "draft") return "enroll-draft";
+  if (status === "active") return "enroll-launched";
+  throw new CampaignError("Enroll only in an active or draft campaign");
 }
 
 export function assertCanDeclareWinner(status: CampaignStatus): void {

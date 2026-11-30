@@ -152,6 +152,8 @@ export const PLANNING_CANVAS_LIMITS = {
   commentBodyMaxLength: 10_000,
   mentionsPerCommentMax: 5,
   handoffKeysMax: 50,
+  /** Hand-off: the person's own instruction, put first in the brief. */
+  handoffInstructionMaxLength: 4000,
   tombstoneRetentionDays: 30,
   tombstonePurgePerBatchMax: 500,
   opBatchRetentionHours: 24,
@@ -477,6 +479,18 @@ export const PLANNING_CANVAS_CHAT_ERROR_CODES = {
   rateLimited: "canvas_chat_rate_limited",
   unknownContextKey: "canvas_chat_unknown_context_key",
   unknownAgent: "canvas_chat_unknown_agent",
+  /** A3 precheck (PAR-15441, Q11): the agent's run would get `none` on the board. Nothing is created or woken. */
+  agentNoAccess: "canvas_agent_no_access",
+  /** A3 precheck (Q11): the agent's run would get only `view` or `comment`, so it cannot answer on the board. */
+  agentReadOnly: "canvas_agent_read_only",
+  /** A3 precheck (Q12): the owner revoked this thread's chat grant; only "Allow again" clears it. */
+  agentAccessRevoked: "canvas_agent_access_revoked",
+} as const;
+
+/** Refusal codes of the agent grant routes (A3, PAR-15441). */
+export const PLANNING_CANVAS_AGENT_GRANT_ERROR_CODES = {
+  /** "Allow again": only the board owner, signed in as himself, on a personal board, with the grants switch on. */
+  ownerSessionOnly: "canvas_agent_grant_owner_session_only",
 } as const;
 
 /** Refusal codes of connector sources on a board (PAR-14257 C "Interfaces", D 4a). */
@@ -538,7 +552,8 @@ export interface PlanningCanvasChatMessageResult {
   repeat: boolean;
 }
 
-export const PLANNING_CANVAS_AGENT_GRANT_SOURCES = ["mention", "handoff"] as const;
+/** `chat` (A3, PAR-15441): the grant of the owner's board chat thread with the agent. */
+export const PLANNING_CANVAS_AGENT_GRANT_SOURCES = ["mention", "handoff", "chat"] as const;
 export type PlanningCanvasAgentGrantSource = (typeof PLANNING_CANVAS_AGENT_GRANT_SOURCES)[number];
 
 export interface PlanningCanvasAgentGrant {

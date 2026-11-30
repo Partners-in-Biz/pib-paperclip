@@ -31,10 +31,11 @@ describe("scoreCreative", () => {
     expect(r.pass).toBe(false);
   });
 
-  it("caps a reviewer's tone at 15 and needs a reason", () => {
-    const high = scoreCreative({ ...good, tone: { score: 20, source: "reviewer", reason: "Warm and plain." } });
+  it("allows a reviewer's tone/craft score up to 20 with a reason", () => {
+    const high = scoreCreative({ ...good, tone: { score: 20, source: "reviewer", reason: "Warm, specific and on brand." } });
     expect(high.parts.brand).toBe(REVIEWER_TONE_CAP);
-    expect(high.score).toBe(85);
+    expect(REVIEWER_TONE_CAP).toBe(20);
+    expect(high.score).toBe(90);
     expect(scoreCreative({ ...good, tone: { score: 20, source: "reviewer" } }).parts.brand).toBe(10);
   });
 
@@ -42,10 +43,18 @@ describe("scoreCreative", () => {
     expect(scoreCreative({ ...good, tone: { score: 20, source: "self", reason: "Great." } }).parts.brand).toBe(10);
   });
 
-  it("takes 5 off clarity for each writing finding", () => {
+  it("takes 5 off clarity for filler/hedges, but does not penalise story sentence length or semicolons", () => {
     const r = scoreCreative({ ...good, text: `${good.text} We might utilize it.` });
     expect(r.writing.length).toBe(2);
     expect(r.parts.clarity).toBe(10);
+
+    const story = scoreCreative({
+      ...good,
+      text: "Why do most invoices arrive late?\nLast month a Cape Town supplier waited forty-two days for one signed PO; we cut that to three days without adding headcount or chasing a single spreadsheet.\nBook a call with us today.",
+    });
+    expect(story.writing.some((f) => f.rule === "long-sentence")).toBe(true);
+    expect(story.writing.some((f) => f.rule === "semicolon")).toBe(true);
+    expect(story.parts.clarity).toBe(20);
   });
 
   it("scores a long or hookless first line low", () => {

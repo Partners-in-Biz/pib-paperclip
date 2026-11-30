@@ -1,12 +1,11 @@
 // PAR-13933: moved verbatim from pages/PlanningCanvas.tsx; no behaviour change.
 import { useCallback, useMemo } from "react";
 import { type CanvasNode, type CanvasNodeColor, type PersonalNote, type PlanningCanvasRefNodeKind, parseYouTubeUrl, planningCanvasWebLinkUrlProblem } from "@paperclipai/shared";
-import { personalNotesApi } from "@/api/personalNotes";
 import { clampZoom } from "@/components/planning-canvas/canvas-constants";
+import { fitViewport } from "@/components/planning-canvas/canvas/fit-viewport";
 import { newTable } from "@/components/planning-canvas/nodes/table-edit";
 import { boardProjectDefault, newKanban, newTimeline } from "@/components/planning-canvas/nodes/issue-board";
-import { type CanvasAlignMode, alignSelectedNodes, buildFrameAgentBrief, buildSelectionAgentBrief, createCanvasId, snapToGrid } from "@/lib/planning-canvas-helpers";
-import { queryKeys } from "@/lib/queryKeys";
+import { type CanvasAlignMode, alignSelectedNodes, createCanvasId, snapToGrid } from "@/lib/planning-canvas-helpers";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
 import type { CanvasState } from "@/components/planning-canvas/state/useCanvasState";
 import type { CanvasBoard } from "@/components/planning-canvas/state/useCanvasBoard";
@@ -17,11 +16,8 @@ export const WEBLINK_INVALID_MESSAGE = "This link can't be a card";
 export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
   const {
     selectedCompanyId,
-    openNewIssue,
-    pushToast,
-    queryClient,
+    setHandoffOpen,
     personalNotes,
-    notesById,
     nodes,
     connectors,
     viewport,
@@ -280,95 +276,13 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
 
   const fitToScreen = useCallback(() => {
     const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || nodes.length === 0) {
-      setViewport({ x: 40, y: 40, zoom: 1 });
-      return;
-    }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of nodes) {
-      minX = Math.min(minX, n.x);
-      minY = Math.min(minY, n.y);
-      maxX = Math.max(maxX, n.x + n.width);
-      maxY = Math.max(maxY, n.y + n.height);
-    }
-    const padding = 80;
-    const contentW = Math.max(200, maxX - minX + padding * 2);
-    const contentH = Math.max(200, maxY - minY + padding * 2);
-    const zoom = clampZoom(Math.min(rect.width / contentW, rect.height / contentH, 1.1));
-    const x = Math.round((rect.width - (maxX - minX) * zoom) / 2 - minX * zoom);
-    const y = Math.round((rect.height - (maxY - minY) * zoom) / 2 - minY * zoom);
-    setViewport({ x, y, zoom });
+    setViewport(fitViewport(rect ? nodes : [], rect ?? { width: 0, height: 0 }));
   }, [nodes]);
 
+  /** "Give to agent" is a hand-off (PAR-15443): the dialog takes the instruction and makes the issue on the server. */
   function handleGiveNodeToAgent(node: CanvasNode) {
-    if (node.kind === "frame") {
-      const brief = buildFrameAgentBrief(node, nodes, notesById);
-      openNewIssue(
-        {
-          title: brief.title,
-          description: brief.description,
-          status: "todo",
-        },
-        {
-          onCreated: (created) => {
-            commitCanvasChange(
-              nodes.map((n) =>
-                n.id === node.id
-                  ? { ...n, handedOffIssueId: created.id, handedOffIssueIdentifier: created.identifier }
-                  : n,
-              ),
-              connectors,
-            );
-            pushToast({
-              title: "Frame delegated to agent",
-              body: `${created.identifier ?? created.title} created from frame “${brief.title}”.`,
-              tone: "success",
-            });
-          },
-        },
-      );
-      return;
-    }
-
-    const linkedNote = node.noteId ? notesById.get(node.noteId) : null;
-    const title = linkedNote?.title ?? (node.title.trim() || "Canvas Idea");
-    const description = linkedNote?.body ?? node.content;
-
-    openNewIssue(
-      {
-        title,
-        description,
-        projectId: linkedNote?.projectId ?? undefined,
-        status: "todo",
-      },
-      {
-        onCreated: (created) => {
-          commitCanvasChange(
-            nodes.map((n) =>
-              n.id === node.id
-                ? { ...n, handedOffIssueId: created.id, handedOffIssueIdentifier: created.identifier }
-                : n,
-            ),
-            connectors,
-          );
-          if (linkedNote && selectedCompanyId) {
-            void personalNotesApi
-              .recordHandoff(selectedCompanyId, linkedNote.id, created.id, null)
-              .then(() => {
-                queryClient.invalidateQueries({ queryKey: queryKeys.personalNotes.list(selectedCompanyId) });
-              });
-          }
-          pushToast({
-            title: "Given to agent",
-            body: `${created.identifier ?? created.title} created from Planning Canvas.`,
-            tone: "success",
-          });
-        },
-      },
-    );
+    setSelectedNodeIds([node.id]);
+    setHandoffOpen(true);
   }
 
   function handleAlignSelection(mode: CanvasAlignMode) {
@@ -377,25 +291,8 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
   }
 
   function handleDelegateMultiSelection() {
-    const selected = nodes.filter((n) => selectedNodeIds.includes(n.id));
-    if (selected.length === 0) return;
-    const brief = buildSelectionAgentBrief(selected, notesById);
-    openNewIssue(
-      {
-        title: brief.title,
-        description: brief.description,
-        status: "todo",
-      },
-      {
-        onCreated: (created) => {
-          pushToast({
-            title: "Selection delegated to agent",
-            body: `${created.identifier ?? created.title} created from ${selected.length} canvas items.`,
-            tone: "success",
-          });
-        },
-      },
-    );
+    if (selectedNodeIds.length === 0) return;
+    setHandoffOpen(true);
   }
 
   const primarySelectedNode = useMemo(

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { assertDelivery, audienceSource, campaignSenderKey, matchesAudience, type AudienceMode, type CampaignDraft, type CampaignStepDraft, type CampaignSuppressionReason, type EnrollmentDraft } from "./domain.js";
-import { clientWhere, listCrmContacts, listCrmContactsAtCompany, suppressionBlocks, textArrayParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { clientWhere, DEFAULT_CAMPAIGN_MODE, listCrmContacts, listCrmContactsAtCompany, parseCampaignMode, suppressionBlocks, textArrayParam, OWN_SENDER, type CampaignMode, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import type { Channel, MessagingChannel } from "./channels.js";
 
 export function table(ctx: PluginContext, name: string): string {
@@ -39,10 +39,12 @@ export interface CampaignRow {
   client_yes_at?: unknown;
   approval_audience_count?: number | string | null;
   approval_audience_hash?: string | null;
+  autopilot_mode?: string | null;
+  paused_by?: string | null;
 }
 
 const CAMPAIGN_COLUMNS =
-  "id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant, client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, approved_by_user_id, launched_at, launch_error, client_yes_ref, client_yes_by, client_yes_at, approval_audience_count, approval_audience_hash";
+  "id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant, client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, approved_by_user_id, launched_at, launch_error, client_yes_ref, client_yes_by, client_yes_at, approval_audience_count, approval_audience_hash, autopilot_mode, paused_by";
 
 export interface StepRow {
   id: string;
@@ -134,6 +136,8 @@ function mapCampaign(row: CampaignRow): CampaignDraft {
     clientYesAt: asIso(row.client_yes_at),
     approvalAudienceCount: row.approval_audience_count == null ? null : Number(row.approval_audience_count),
     approvalAudienceHash: row.approval_audience_hash ?? null,
+    autopilotMode: parseCampaignMode(row.autopilot_mode) ?? DEFAULT_CAMPAIGN_MODE,
+    pausedBy: row.paused_by ?? null,
   };
 }
 
@@ -197,8 +201,8 @@ export async function insertCampaign(ctx: PluginContext, campaign: CampaignDraft
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaigns")}
       (id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant,
-       client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, feed_url, feed_category, feed_item_keys)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb)`,
+       client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, feed_url, feed_category, feed_item_keys, autopilot_mode)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24)`,
     [
       campaign.id,
       campaign.companyId,
@@ -223,8 +227,137 @@ export async function insertCampaign(ctx: PluginContext, campaign: CampaignDraft
       campaign.feedUrl ?? null,
       campaign.feedCategory ?? null,
       campaign.feedItemKeys ? JSON.stringify(campaign.feedItemKeys) : null,
+      campaign.autopilotMode ?? DEFAULT_CAMPAIGN_MODE,
     ],
   );
+}
+
+/**
+ * Status and who paused it, in one statement. A pause names the caller (`agent:<id>`, `user:<id>`, `auto`); a resume
+ * clears it, so `paused_by` always belongs to the current pause. saveCampaign leaves both mode and pauser alone.
+ */
+export async function setCampaignStatus(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, status: CampaignDraft["status"], pausedBy: string | null): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET status = $3, paused_by = $4, updated_at = now() WHERE id = $1 AND company_id = $2`,
+    [campaign.id, campaign.companyId, status, pausedBy],
+  );
+}
+
+/** Sets the mode. Only the caller's rule check (kit `agentMaySetMode`, `full` refused until it ships) stands in front of it. */
+export async function setCampaignMode(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, mode: CampaignMode): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaigns")} SET autopilot_mode = $3, updated_at = now() WHERE id = $1 AND company_id = $2`,
+    [campaign.id, campaign.companyId, mode],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/** What a change row records (plan PAR-9192 rev. 2, 5.3; migration 023). `b_version` arrives with Stage 5b. */
+export const CHANGE_KINDS = ["b_version", "winner", "pause", "resume", "complete", "mode"] as const;
+export const CHANGE_STATES = ["proposed", "applied", "rejected", "undone"] as const;
+export type CampaignChangeKind = (typeof CHANGE_KINDS)[number];
+export type CampaignChangeState = (typeof CHANGE_STATES)[number];
+
+export interface CampaignChange {
+  id: string;
+  campaignId: string;
+  kind: CampaignChangeKind;
+  state: CampaignChangeState;
+  /** `agent:<id>`, `user:<id>`, `auto`, or `unknown` when the caller is not known. */
+  proposedBy: string;
+  decidedBy: string | null;
+  /** One sentence. */
+  reason: string | null;
+  /** The numbers the change rested on, e.g. the A/B suggestion behind a winner. */
+  evidence: Record<string, unknown> | null;
+  /** What changed, e.g. `{ from, to }` for a mode. */
+  detail: Record<string, unknown>;
+  createdAt: string | null;
+  decidedAt: string | null;
+}
+
+interface CampaignChangeRow {
+  id: string;
+  campaign_id: string;
+  kind: string;
+  state: string;
+  proposed_by: string;
+  decided_by: string | null;
+  reason: string | null;
+  evidence: unknown;
+  detail: unknown;
+  created_at: unknown;
+  decided_at: unknown;
+}
+
+const CHANGE_COLUMNS = "id, campaign_id, kind, state, proposed_by, decided_by, reason, evidence, detail, created_at, decided_at";
+
+/** Trims a reason to one line of at most 300 characters; blank is none. */
+export function changeReason(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const line = value.replace(/\s+/g, " ").trim();
+  return line ? line.slice(0, 300) : null;
+}
+
+function jsonObject(value: unknown): Record<string, unknown> | null {
+  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+}
+
+/**
+ * Writes one change row. An applied change (the only state written before Stage 5b) is decided by its proposer at the
+ * same moment; a proposed one has no decider yet.
+ */
+export async function insertCampaignChange(
+  ctx: PluginContext,
+  input: {
+    companyId: string;
+    campaignId: string;
+    kind: CampaignChangeKind;
+    state: CampaignChangeState;
+    proposedBy: string;
+    reason?: string | null;
+    evidence?: Record<string, unknown> | null;
+    detail?: Record<string, unknown>;
+  },
+): Promise<string> {
+  const id = randomUUID();
+  const decided = input.state === "proposed" ? null : input.proposedBy;
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "campaign_changes")}
+       (id, company_id, campaign_id, kind, state, proposed_by, decided_by, reason, evidence, detail, decided_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, ${decided ? "now()" : "NULL"})`,
+    [
+      id, input.companyId, input.campaignId, input.kind, input.state, input.proposedBy, decided, changeReason(input.reason),
+      input.evidence ? JSON.stringify(input.evidence) : null, JSON.stringify(input.detail ?? {}),
+    ],
+  );
+  return id;
+}
+
+/** One campaign's changes in this company, newest first. */
+export async function listCampaignChanges(ctx: PluginContext, companyId: string, campaignId: string, limit = 100): Promise<CampaignChange[]> {
+  const rows = await ctx.db.query<CampaignChangeRow>(
+    `SELECT ${CHANGE_COLUMNS}
+       FROM ${table(ctx, "campaign_changes")}
+      WHERE company_id = $1 AND campaign_id = $2
+      ORDER BY created_at DESC, id DESC
+      LIMIT $3`,
+    [companyId, campaignId, Math.min(Math.max(Math.trunc(limit) || 100, 1), 500)],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    campaignId: row.campaign_id,
+    kind: row.kind as CampaignChangeKind,
+    state: row.state as CampaignChangeState,
+    proposedBy: row.proposed_by,
+    decidedBy: row.decided_by ?? null,
+    reason: row.reason ?? null,
+    evidence: jsonObject(row.evidence),
+    detail: jsonObject(row.detail) ?? {},
+    createdAt: isoTime(row.created_at),
+    decidedAt: isoTime(row.decided_at),
+  }));
 }
 
 export async function saveCampaign(ctx: PluginContext, campaign: CampaignDraft): Promise<void> {
@@ -287,7 +420,7 @@ export async function campaignByApprovalIssue(ctx: PluginContext, issueId: strin
 export async function claimLaunch(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "approvedByUserId">, fromStatus: string, approvedByUserId: string | null): Promise<boolean> {
   const res = await ctx.db.execute(
     `UPDATE ${table(ctx, "campaigns")}
-        SET status = 'active', launched_at = now(), launch_error = NULL, approved_by_user_id = $3, updated_at = now()
+        SET status = 'active', launched_at = now(), launch_error = NULL, paused_by = NULL, approved_by_user_id = $3, updated_at = now()
       WHERE id = $1 AND status = $2`,
     [campaign.id, fromStatus, approvedByUserId ?? campaign.approvedByUserId ?? null],
   );
@@ -604,6 +737,8 @@ export interface AudienceContact {
  */
 export async function audienceContacts(ctx: PluginContext, companyId: string, campaign: CampaignDraft): Promise<AudienceContact[]> {
   const source = audienceSource(campaign);
+  // A client list is never our CRM contacts. Members cannot be enrolled before Stage 4d.
+  if (source.kind === "list") return [];
   if (source.kind === "contact") return crmContactsByIds(ctx, companyId, [source.contactId]);
   if (source.kind === "company-contacts") {
     const rows = await listCrmContactsAtCompany(ctx, ctx.db.namespace, companyId, source.crmCompanyId);
@@ -698,34 +833,86 @@ export interface StepStats {
   unsubscribes: number;
 }
 
-export async function stepEventStats(
-  ctx: PluginContext,
-  campaignId: string,
-): Promise<Array<StepStats>> {
+/** One step version's counts. `variant` is the step version: "a" (the original; events with no version recorded count here) or "b". */
+export interface StepVersionStats extends StepStats {
+  variant: string;
+}
+
+export interface StepStatsRange {
+  /** Only events at or after this time (ISO date or timestamp). */
+  from?: string;
+  /** Only events before this time (ISO date or timestamp). */
+  to?: string;
+}
+
+function emptyStats(stepPosition: number): StepStats {
+  return { stepPosition, opens: 0, clicks: 0, sent: 0, delivered: 0, replies: 0, bounces: 0, softBounces: 0, complaints: 0, unsubscribes: 0 };
+}
+
+function addEventCount(step: StepStats, eventType: string, count: number): void {
+  if (eventType === "open") step.opens += count;
+  if (eventType === "click") step.clicks += count;
+  if (eventType === "sent") step.sent += count;
+  if (eventType === "delivered") step.delivered += count;
+  if (eventType === "reply") step.replies += count;
+  if (eventType === "bounce") step.bounces += count;
+  if (eventType === "soft_bounce") step.softBounces += count;
+  if (eventType === "complaint") step.complaints += count;
+  if (eventType === "unsubscribe") step.unsubscribes += count;
+}
+
+export function rangeSql(range: StepStatsRange | undefined, first: number): { sql: string; params: string[] } {
+  const params: string[] = [];
+  let sql = "";
+  for (const [key, op] of [["from", ">="], ["to", "<"]] as const) {
+    const value = range?.[key];
+    if (value == null || value === "") continue;
+    if (Number.isNaN(Date.parse(value))) throw new Error(`${key} is not a valid date`);
+    // A bare date is midnight UTC, whatever the database session timezone is.
+    params.push(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value);
+    sql += ` AND occurred_at ${op} $${first + params.length - 1}::timestamptz`;
+  }
+  return { sql, params };
+}
+
+export async function stepEventStats(ctx: PluginContext, campaignId: string, range?: StepStatsRange): Promise<Array<StepStats>> {
+  const when = rangeSql(range, 2);
   const rows = await ctx.db.query<{ step_position: number; event_type: string; count: string | number }>(
     `SELECT step_position, event_type, count(*) AS count
        FROM ${table(ctx, "campaign_step_events")}
-      WHERE campaign_id = $1
+      WHERE campaign_id = $1${when.sql}
       GROUP BY step_position, event_type
       ORDER BY step_position`,
-    [campaignId],
+    [campaignId, ...when.params],
   );
   const byStep = new Map<number, StepStats>();
   for (const row of rows) {
-    const step = byStep.get(row.step_position) ?? { stepPosition: row.step_position, opens: 0, clicks: 0, sent: 0, delivered: 0, replies: 0, bounces: 0, softBounces: 0, complaints: 0, unsubscribes: 0 };
-    const count = Number(row.count ?? 0);
-    if (row.event_type === "open") step.opens = count;
-    if (row.event_type === "click") step.clicks = count;
-    if (row.event_type === "sent") step.sent = count;
-    if (row.event_type === "delivered") step.delivered = count;
-    if (row.event_type === "reply") step.replies = count;
-    if (row.event_type === "bounce") step.bounces = count;
-    if (row.event_type === "soft_bounce") step.softBounces = count;
-    if (row.event_type === "complaint") step.complaints = count;
-    if (row.event_type === "unsubscribe") step.unsubscribes = count;
+    const step = byStep.get(row.step_position) ?? emptyStats(row.step_position);
+    addEventCount(step, row.event_type, Number(row.count ?? 0));
     byStep.set(row.step_position, step);
   }
   return [...byStep.values()];
+}
+
+/** The same counts split by step version (A and B), optionally inside a date range. Summing both versions of a step gives `stepEventStats`. */
+export async function stepEventStatsByVersion(ctx: PluginContext, campaignId: string, range?: StepStatsRange): Promise<Array<StepVersionStats>> {
+  const when = rangeSql(range, 2);
+  const rows = await ctx.db.query<{ step_position: number; variant: string; event_type: string; count: string | number }>(
+    `SELECT step_position, coalesce(variant, 'a') AS variant, event_type, count(*) AS count
+       FROM ${table(ctx, "campaign_step_events")}
+      WHERE campaign_id = $1${when.sql}
+      GROUP BY step_position, coalesce(variant, 'a'), event_type
+      ORDER BY step_position, 2`,
+    [campaignId, ...when.params],
+  );
+  const byKey = new Map<string, StepVersionStats>();
+  for (const row of rows) {
+    const key = `${row.step_position}:${row.variant}`;
+    const step = byKey.get(key) ?? { ...emptyStats(row.step_position), variant: row.variant };
+    addEventCount(step, row.event_type, Number(row.count ?? 0));
+    byKey.set(key, step);
+  }
+  return [...byKey.values()];
 }
 
 export async function setStepHtml(
@@ -1016,13 +1203,30 @@ export async function ownSuppressionsSince(ctx: PluginContext, source: string, s
   );
 }
 
-/** How many addresses may not get campaigns, for the page. */
-export async function suppressionCount(ctx: PluginContext, companyId: string): Promise<number> {
+/**
+ * How many addresses may not get this page's campaigns: that sender's rows, rows with no
+ * sender (legacy, block every sender) and hard bounces (`scope = 'all'`), as the kit's
+ * `suppressionBlocks` decides. Another sender's unsubscribe is not counted.
+ */
+export async function suppressionCount(ctx: PluginContext, companyId: string, senderKey: string = OWN_SENDER): Promise<number> {
   const rows = await ctx.db.query<{ n: string | number }>(
-    `SELECT count(*)::text AS n FROM ${table(ctx, "suppressions")} WHERE company_id = $1`,
-    [companyId],
+    `SELECT count(DISTINCT email)::text AS n FROM ${table(ctx, "suppressions")}
+      WHERE company_id = $1 AND (scope = 'all' OR sender_key IS NULL OR sender_key = '' OR sender_key = $2)`,
+    [companyId, senderKey],
   );
   return Number(rows[0]?.n ?? 0);
+}
+
+/** The same count for SMS and WhatsApp numbers ("Do not contact"), per channel, for this sender. */
+export async function channelSuppressionCount(ctx: PluginContext, companyId: string, senderKey: string = OWN_SENDER): Promise<{ sms: number; whatsapp: number }> {
+  const rows = await ctx.db.query<{ channel: string; n: string | number }>(
+    `SELECT channel, count(DISTINCT address)::text AS n FROM ${table(ctx, "channel_suppressions")}
+      WHERE company_id = $1 AND (scope = 'all' OR sender_key IS NULL OR sender_key = '' OR sender_key = $2)
+      GROUP BY channel`,
+    [companyId, senderKey],
+  );
+  const by = (channel: string) => Number(rows.find((row) => row.channel === channel)?.n ?? 0);
+  return { sms: by("sms"), whatsapp: by("whatsapp") };
 }
 
 /** Running enrollments of a contact that still wait on a step issue. */
@@ -1496,4 +1700,152 @@ export async function latestMessageFor(ctx: PluginContext, companyId: string, to
     senderKey ? [companyId, channel, toAddress, senderKey] : [companyId, channel, toAddress],
   );
   return rows[0] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Client lists (audience_members, Stage 4c)
+// ---------------------------------------------------------------------------
+
+/** How a list member may be contacted at all (the kit's lawful bases). */
+export const LAWFUL_BASES = ["consent", "contract", "legitimate_interest", "legal_obligation"] as const;
+export type LawfulBasisValue = (typeof LAWFUL_BASES)[number];
+
+/** One person on a client's list. Never one of our CRM contacts. */
+export interface AudienceMember {
+  id: string;
+  companyId: string;
+  client: { kind: "company" | "contact"; id: string };
+  listName: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  source: string;
+  lawfulBasis: LawfulBasisValue;
+  addedBy: string | null;
+  addedAt: string | null;
+  crmLeadId: string | null;
+}
+
+interface AudienceMemberRow {
+  id: string;
+  company_id: string;
+  client_kind: "company" | "contact";
+  client_ref: string;
+  list_name: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  source: string;
+  lawful_basis: LawfulBasisValue;
+  added_by: string | null;
+  added_at: unknown;
+  crm_lead_id: string | null;
+}
+
+const MEMBER_COLUMNS = "id, company_id, client_kind, client_ref, list_name, name, email, phone, source, lawful_basis, added_by, added_at, crm_lead_id";
+
+function toMember(row: AudienceMemberRow): AudienceMember {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    client: { kind: row.client_kind, id: row.client_ref },
+    listName: row.list_name,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    source: row.source,
+    lawfulBasis: row.lawful_basis,
+    addedBy: row.added_by,
+    addedAt: isoTime(row.added_at),
+    crmLeadId: row.crm_lead_id,
+  };
+}
+
+export interface AudienceMemberInput {
+  companyId: string;
+  client: { kind: "company" | "contact"; id: string };
+  listName: string;
+  name?: string | null;
+  /** Lower-cased here. */
+  email?: string | null;
+  /** Already in international form (`normalizePhone`). */
+  phone?: string | null;
+  source: string;
+  lawfulBasis: LawfulBasisValue;
+  addedBy?: string | null;
+  crmLeadId?: string | null;
+}
+
+/**
+ * Adds one person to a client's list. A person already on that list (same email, or same phone when there is
+ * no email) is left as it is: returns null.
+ */
+export async function addAudienceMember(ctx: PluginContext, input: AudienceMemberInput): Promise<AudienceMember | null> {
+  const email = input.email?.trim().toLowerCase() || null;
+  const phone = input.phone?.trim() || null;
+  if (!email && !phone) throw new Error("A list member needs an email or a phone number");
+  if (!input.client?.id || (input.client.kind !== "company" && input.client.kind !== "contact")) throw new Error("A list belongs to one client");
+  if (!input.listName?.trim() || !input.source?.trim()) throw new Error("A list member needs a list name and a source");
+  if (!LAWFUL_BASES.includes(input.lawfulBasis)) throw new Error(`lawfulBasis must be one of ${LAWFUL_BASES.join(", ")}`);
+  const id = randomUUID();
+  const res = await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "audience_members")} (id, company_id, client_kind, client_ref, list_name, name, email, phone, source, lawful_basis, added_by, crm_lead_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     ON CONFLICT (company_id, client_kind, client_ref, list_name, (coalesce(email, phone))) DO NOTHING`,
+    [id, input.companyId, input.client.kind, input.client.id, input.listName.trim(), input.name?.trim() || null, email, phone, input.source.trim(), input.lawfulBasis, input.addedBy ?? null, input.crmLeadId ?? null],
+  );
+  if (res.rowCount === 0) return null;
+  const rows = await ctx.db.query<AudienceMemberRow>(`SELECT ${MEMBER_COLUMNS} FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND id = $2`, [input.companyId, id]);
+  return rows[0] ? toMember(rows[0]) : null;
+}
+
+/** The people on one client's lists (one list when `listName` is given), oldest first. */
+export async function listAudienceMembers(ctx: PluginContext, companyId: string, client: { kind: "company" | "contact"; id: string }, listName?: string | null, limit = 500): Promise<AudienceMember[]> {
+  const rows = await ctx.db.query<AudienceMemberRow>(
+    `SELECT ${MEMBER_COLUMNS} FROM ${table(ctx, "audience_members")}
+      WHERE company_id = $1 AND client_kind = $2 AND client_ref = $3${listName ? " AND list_name = $5" : ""}
+      ORDER BY added_at, id
+      LIMIT $4`,
+    listName ? [companyId, client.kind, client.id, Math.min(Math.max(limit, 1), 5000), listName] : [companyId, client.kind, client.id, Math.min(Math.max(limit, 1), 5000)],
+  );
+  return rows.map(toMember);
+}
+
+/**
+ * The list rows of one person, for a privacy export or erasure: matched by email and by phone. With `client` only
+ * that client's lists; without it every client list in this company (a data subject request is about the person).
+ */
+export async function audienceMembersOf(
+  ctx: PluginContext,
+  companyId: string,
+  person: { emails: string[]; phones: string[] },
+  client?: { kind: "company" | "contact"; id: string } | null,
+): Promise<AudienceMember[]> {
+  const found = new Map<string, AudienceMember>();
+  const scoped = client ? " AND client_kind = $3 AND client_ref = $4" : "";
+  const lookups: Array<["email" | "phone", string]> = [
+    ...person.emails.map((email) => ["email", email.trim().toLowerCase()] as ["email", string]),
+    ...person.phones.map((phone) => ["phone", phone.trim()] as ["phone", string]),
+  ];
+  for (const [column, value] of lookups) {
+    if (!value) continue;
+    const rows = await ctx.db.query<AudienceMemberRow>(
+      `SELECT ${MEMBER_COLUMNS} FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND ${column} = $2${scoped} ORDER BY added_at, id LIMIT 500`,
+      client ? [companyId, value, client.kind, client.id] : [companyId, value],
+    );
+    for (const row of rows) found.set(row.id, toMember(row));
+  }
+  return [...found.values()];
+}
+
+/** Deletes one list row of this company. True when it was there. */
+export async function deleteAudienceMember(ctx: PluginContext, companyId: string, id: string): Promise<boolean> {
+  const res = await ctx.db.execute(`DELETE FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
+  return res.rowCount > 0;
+}
+
+/** Every contact with an enrollment (any status) in this campaign. */
+export async function enrolledContactIds(ctx: PluginContext, campaignId: string): Promise<Set<string>> {
+  const rows = await ctx.db.query<{ contact_id: string }>(`SELECT DISTINCT contact_id FROM ${table(ctx, "campaign_enrollments")} WHERE campaign_id = $1`, [campaignId]);
+  return new Set(rows.map((row) => row.contact_id));
 }

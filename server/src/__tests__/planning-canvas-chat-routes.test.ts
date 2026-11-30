@@ -30,6 +30,7 @@ import { planningCanvasRoutes } from "../routes/planning-canvases.js";
 import { sidebarBadgeRoutes } from "../routes/sidebar-badges.js";
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
+import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
 import { PLANNING_CANVAS_CHAT_ENV } from "../services/planning-canvas-switches.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -299,6 +300,8 @@ describe("planning canvas chat database support", () => {
     });
 
     it("personal board: the thread is private and lands in the asker's personal private project", async () => {
+      // A3 (PAR-15441): a personal-board chat needs agent grants on; the send writes the thread's chat grant.
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
       const personal = await makeBoard({ scope: "personal" });
       const res = await chat(session(OWNER), personal.id, msg());
       expect(res.status, res.text).toBe(201);
@@ -486,6 +489,7 @@ describe("planning canvas chat database support", () => {
     }
 
     it("through every read route; widening the board to company keeps the old thread private", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
       const personal = await makeBoard({ scope: "personal" });
       const res = await chat(session(OWNER), personal.id, msg({ body: `Plan ${MARK}` }));
       expect(res.status, res.text).toBe(201);

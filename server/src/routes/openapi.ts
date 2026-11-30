@@ -4330,6 +4330,16 @@ for (const method of ["get", "post"] as const) {
 }
 
 registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/chats/{agentRef}/voice-call",
+  tags: ["issues"],
+  summary: "Tell the server a voice call started in the board user's chat with one agent",
+  description: "Same checks as opening the chat; the chat must exist and is found by the caller's own user id. When the voice plugin is enabled for the company, the instance flag enableVoiceRunProfile is on and the company setting voiceRunProfile is not off, it prepares the agent's skills and instruction copy for the first voice turn and returns what it did. Otherwise, and for a second call for the same chat within 30 s, it answers 204 and does nothing. Stores nothing and writes no activity.",
+  request: { params: z.object({ companyId: z.string(), agentRef: z.string() }) },
+  responses: { 200: r.ok(), 204: r.noContent, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/companies/{companyId}/inbox/mine",
   tags: ["issues"],
@@ -11299,6 +11309,25 @@ registerCurrentRoute({
   summary: "Update a routine description annotation thread",
   body: updateDocumentAnnotationThreadSchema,
 });
+
+// PAR-15298: board-only company setting `voiceRunProfile` of the voice plugin.
+const pluginVoiceRunProfileRequestSchema = z.object({
+  value: z.enum(["off", "profile", "profile_and_warm"]),
+});
+
+for (const route of [
+  ["get", "Get the voice run profile company setting"],
+  ["put", "Set the voice run profile company setting"],
+  ["delete", "Clear the voice run profile company setting"],
+] as const) {
+  registerCurrentRoute({
+    method: route[0],
+    path: "/api/plugins/{pluginId}/companies/{companyId}/voice-run-profile",
+    tags: ["plugins"],
+    summary: route[1],
+    ...(route[0] === "put" ? { body: pluginVoiceRunProfileRequestSchema } : {}),
+  });
+}
 
 const pluginLocalFolderRequestSchema = z.object({
   path: z.string().min(1),

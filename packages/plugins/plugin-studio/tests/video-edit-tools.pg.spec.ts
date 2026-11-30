@@ -46,7 +46,8 @@ describe("video edit tool declarations", () => {
   });
 
   it("takes no spending or company fields", () => {
-    for (const t of tools) expect(Object.keys((t.parametersSchema as { properties: object }).properties).filter((k) => /company|credit|cap|limit(?!$)|cost/i.test(k))).toEqual([]);
+    // "cap" is a spending cap; "captions" (video-edit-apply-brand-kit) is not.
+    for (const t of tools) expect(Object.keys((t.parametersSchema as { properties: object }).properties).filter((k) => /company|credit|cap(?!tion)|limit(?!$)|cost/i.test(k))).toEqual([]);
   });
 });
 

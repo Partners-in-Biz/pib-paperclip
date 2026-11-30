@@ -232,7 +232,7 @@ d("ask deadline sweep - ladder & errors (Postgres)", () => {
 
   it("(l) push disabled + no healthIssueId: no push_owner record, ladder level-4 still allowed", async () => {
     const w = await worlds.make({
-      savedConfigs: { [A]: { healthIssue: true, pushEnabled: false } }, // push disabled, no healthIssueId
+      savedConfigs: { [A]: { pushEnabled: false } }, // push disabled, no healthIssueId
       prefixes: { [A]: "PAR" },
       agents: [
         { id: OP, companyId: A, name: "Olive", status: "active", role: "general" },

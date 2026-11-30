@@ -156,6 +156,13 @@ describe("runContained (mocked spawn)", () => {
 });
 
 describe("probe parsing", () => {
+  it("accepts a still image (PNG) that has no duration, as ffprobe reports it", () => {
+    const r = parseProbe(JSON.stringify({ format: { format_name: "png_pipe", size: "1234" }, streams: [{ codec_type: "video", codec_name: "png", width: 512, height: 256 }] }));
+    expect(r).toMatchObject({ durationSec: 0, width: 512, height: 256, hasVideo: true, hasAudio: false, formatName: "png_pipe" });
+  });
+  it("still refuses a durationless non-image file", () => {
+    expect(() => parseProbe(JSON.stringify({ format: { format_name: "mov,mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 10, height: 10 }] }))).toThrow(/no playable/);
+  });
   it("reads duration, size, fps, codecs and audio", () => {
     const r = parseProbe(JSON.stringify({
       format: { duration: "3.5", format_name: "mov,mp4", size: "1000" },

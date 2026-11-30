@@ -1,15 +1,16 @@
 import { and, eq, isNull, notInArray } from "drizzle-orm";
 import { agents, issues, planningCanvasAgentGrants, planningCanvases, type Db } from "@paperclipai/db";
-import type {
-  ActorCompanyMembership,
-  PlanningCanvasAccessLevel,
-  PlanningCanvasAgentGrant,
-  PlanningCanvasAgentGrantSource,
-  PlanningCanvasMemberAccess,
+import {
+  normalizeAgentApiKeyScope,
+  type ActorCompanyMembership,
+  type PlanningCanvasAccessLevel,
+  type PlanningCanvasAgentGrant,
+  type PlanningCanvasAgentGrantSource,
+  type PlanningCanvasMemberAccess,
 } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 import { authorizationService, type AuthorizationActor } from "./authorization.js";
-import { memberRestrictionForMembership } from "./member-restriction/actor-memberships.js";
+import { loadRunPersonMemberships, memberRestrictionForMembership } from "./member-restriction/actor-memberships.js";
 import { memberRestrictionResolver } from "./member-restriction/resolver.js";
 
 /**
@@ -19,7 +20,9 @@ import { memberRestrictionResolver } from "./member-restriction/resolver.js";
  * edit | admin`; the routes turn `none` into exactly the unknown-id answer.
  *
  * Agents open a personal board only through a live row of
- * `planning_canvas_agent_grants` (Q6), and only while the kill switch
+ * `planning_canvas_agent_grants` (Q6), only in a run for the board owner
+ * (A2, PAR-15440; `agentRunCanvasLevel` asks the same question for a run that
+ * does not exist yet), and only while the kill switch
  * `PLANNING_CANVAS_AGENT_GRANTS` is on (Q14, default off). The switch is read
  * through `planningCanvasAgentGrantsOn` only; the grant writers of C6 and C8
  * use the same helper. A failed restriction read throws 503 (fails closed).
@@ -100,7 +103,16 @@ type UserCaller = {
  * Builds a resolver for one actor. Restriction and `project:read` answers are
  * memoized per call of this factory, so a list resolves many boards cheaply.
  */
-export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) {
+export interface PlanningCanvasAccessResolverOptions {
+  /**
+   * A3 (PAR-15441): count a grant that a send is about to write for this agent
+   * (the chat precheck). Only `planningCanvasChatAgentLevel` sets it, after
+   * `planningCanvasAgentGrantEligible` passed; the switch is still read here.
+   */
+  pendingGrantAgentId?: string | null;
+}
+
+export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor, options: PlanningCanvasAccessResolverOptions = {}) {
   const authz = authorizationService(db);
   const resolveRestriction = memberRestrictionResolver(db);
   const restrictionMemo = new Map<string, Promise<boolean>>();
@@ -157,7 +169,10 @@ export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) 
 
   /** The agent's own cell, before the person it works for is applied. */
   async function agentCell(agentId: string, board: PlanningCanvasAccessBoard): Promise<PlanningCanvasAccessLevel> {
-    if (board.scope === "personal") return (await hasLiveGrant(db, board, agentId)) ? "edit" : "none";
+    if (board.scope === "personal") {
+      if (options.pendingGrantAgentId === agentId && board.userId && planningCanvasAgentGrantsOn()) return "edit";
+      return (await hasLiveGrant(db, board, agentId)) ? "edit" : "none";
+    }
     if (board.scope === "company") return "edit";
     if (!board.projectId) return "none";
     return (await canReadProject(actor, `agent:${agentId}`, board.companyId, board.projectId)) ? "edit" : "none";
@@ -176,11 +191,14 @@ export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) 
     if (actor.keyScope && actor.keyScope.kind !== "standard") return "none";
 
     const personId = actor.onBehalfOfUserId?.trim() || null;
+    // A2 (PAR-15440): on a personal board only a run for the owner can get a
+    // level. A run for anyone else, or with no person, gets nothing, grant or not.
+    if (board.scope === "personal" && (!personId || !board.userId || personId !== board.userId)) return "none";
     const own = await agentCell(actor.agentId, board);
     if (!personId) return own;
     const membership = actor.onBehalfOfMemberships?.find((m) => m.companyId === board.companyId) ?? null;
     if (board.scope === "personal") {
-      // Grant row only, never the owner's access; a run for a restricted person gets nothing.
+      // Grant row only, never the owner's access; a run for a restricted owner gets nothing.
       if (own === "none" || !membership || membership.status !== "active") return "none";
       return (await restricted(personId, board.companyId, membership)) ? "none" : own;
     }
@@ -204,6 +222,55 @@ export function planningCanvasAccessResolver(db: Db, actor: AuthorizationActor) 
 /** One board, one actor. */
 export function planningCanvasAccess(db: Db, actor: AuthorizationActor, board: PlanningCanvasAccessBoard) {
   return planningCanvasAccessResolver(db, actor)(board);
+}
+
+export interface AgentRunCanvasLevelInput {
+  agentId: string;
+  /** The person the run would work for (`onBehalfOfUserId`); null for a run with no person. */
+  personId: string | null;
+  board: PlanningCanvasAccessBoard;
+  /** A3: count the grant this send would write (see `planningCanvasChatAgentLevel`). */
+  pendingGrant?: boolean;
+}
+
+/**
+ * The actor the auth middleware builds for a run of `agentId` that works for
+ * `personId` (`agent_jwt`, standard key scope, `onBehalfOfMemberships` read
+ * from the database by the same loader). Null when the middleware would refuse
+ * the agent: missing, of another company, in setup, terminated or pending
+ * approval.
+ */
+export async function agentRunActor(
+  db: Db | Tx,
+  input: { agentId: string; companyId: string; personId: string | null },
+): Promise<AuthorizationActor | null> {
+  const [agent] = await db
+    .select({ id: agents.id, companyId: agents.companyId, status: agents.status, lifecycleHolds: agents.lifecycleHolds })
+    .from(agents)
+    .where(eq(agents.id, input.agentId));
+  if (!agent || agent.companyId !== input.companyId) return null;
+  if (agent.lifecycleHolds?.includes("setup") || agent.status === "terminated" || agent.status === "pending_approval") return null;
+  const personId = input.personId?.trim() || null;
+  return {
+    type: "agent",
+    agentId: agent.id,
+    companyId: agent.companyId,
+    keyScope: normalizeAgentApiKeyScope(undefined),
+    onBehalfOfUserId: personId,
+    onBehalfOfMemberships: await loadRunPersonMemberships(db, { companyId: agent.companyId, userId: personId }),
+    source: "agent_jwt",
+  };
+}
+
+/**
+ * A2 (PAR-15440): the level a run of `agentId` for `personId` would get on
+ * `board`, through the one resolver. A3's chat precheck uses it, so the
+ * precheck and the run cannot disagree. A failed restriction read throws 503.
+ */
+export async function agentRunCanvasLevel(db: Db, input: AgentRunCanvasLevelInput): Promise<PlanningCanvasAccessLevel> {
+  const actor = await agentRunActor(db, { agentId: input.agentId, companyId: input.board.companyId, personId: input.personId });
+  if (!actor) return "none";
+  return planningCanvasAccessResolver(db, actor, { pendingGrantAgentId: input.pendingGrant ? input.agentId : null })(input.board);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,19 +301,31 @@ function grantOf(row: typeof planningCanvasAgentGrants.$inferSelect): PlanningCa
 }
 
 /**
+ * The one eligibility predicate of a grant write (A3, PAR-15441, Quinn
+ * condition 3): the switch is on, the board is personal with an owner, and the
+ * caller is that owner signed in as himself (a session, not a key, not an
+ * agent). `writePlanningCanvasAgentGrant`, the chat precheck and "Allow again"
+ * all ask this and nothing else, so they cannot drift apart.
+ */
+export function planningCanvasAgentGrantEligible(actor: AuthorizationActor, board: PlanningCanvasAccessBoard): boolean {
+  if (!planningCanvasAgentGrantsOn()) return false;
+  if (board.scope !== "personal" || !board.userId) return false;
+  return actor.type === "board" && actor.source === "session" && actor.userId === board.userId;
+}
+
+/**
  * Writes (or renews) a grant inside the caller's issue-create transaction.
- * Writes only when the switch is on, the board is personal, and the caller is
- * the board owner signed in as himself (a session, not a key, not an agent).
- * Otherwise writes nothing and answers null. No route takes a grant in its body.
+ * Writes only when `planningCanvasAgentGrantEligible` holds; otherwise writes
+ * nothing and answers null. No route takes a grant in its body. A `chat` grant
+ * the owner revoked is never renewed (Q12): the stored, still revoked row is
+ * answered instead, and the chat send refuses on it.
  */
 export async function writePlanningCanvasAgentGrant(
   tx: Db | Tx,
   input: WritePlanningCanvasAgentGrantInput,
 ): Promise<PlanningCanvasAgentGrant | null> {
   const { actor, board } = input;
-  if (!planningCanvasAgentGrantsOn()) return null;
-  if (board.scope !== "personal" || !board.userId) return null;
-  if (actor.type !== "board" || actor.source !== "session" || actor.userId !== board.userId) return null;
+  if (!planningCanvasAgentGrantEligible(actor, board) || !board.userId) return null;
   const [agent] = await tx
     .select({ id: agents.id })
     .from(agents)
@@ -269,11 +348,70 @@ export async function writePlanningCanvasAgentGrant(
     })
     .onConflictDoUpdate({
       target: [planningCanvasAgentGrants.boardId, planningCanvasAgentGrants.agentId, planningCanvasAgentGrants.issueId],
-      // A new owner action on a revoked grant renews it.
-      set: { revokedAt: null, grantedByUserId: board.userId },
+      ...(input.source === "chat"
+        ? // A revoke of a chat grant is sticky: a revoked row is left as it is.
+          { set: { grantedByUserId: board.userId }, setWhere: isNull(planningCanvasAgentGrants.revokedAt) }
+        : // A new mention or hand-off on a revoked grant renews it (each is a new issue anyway).
+          { set: { revokedAt: null, grantedByUserId: board.userId } }),
     })
     .returning();
-  return row ? grantOf(row) : null;
+  if (row) return grantOf(row);
+  const [stored] = await tx
+    .select()
+    .from(planningCanvasAgentGrants)
+    .where(
+      and(
+        eq(planningCanvasAgentGrants.boardId, board.id),
+        eq(planningCanvasAgentGrants.agentId, agent.id),
+        eq(planningCanvasAgentGrants.issueId, issue.id),
+      ),
+    );
+  return stored ? grantOf(stored) : null;
+}
+
+export type PlanningCanvasChatAgentAccess = {
+  /** The level a run of the agent for the asker would get, counting the grant this send would write. */
+  level: PlanningCanvasAccessLevel;
+  /** True when this send would write (or keep) a `chat` grant: the eligibility predicate held and no revoke stands. */
+  countsGrant: boolean;
+  /** True when the owner revoked the chat grant of the existing thread (Q12). */
+  revoked: boolean;
+};
+
+/**
+ * A3 chat precheck (PAR-15441, Q11, Q12), asked before anything is created or
+ * woken. The level comes from `agentRunCanvasLevel` for the agent and the
+ * asker, so the precheck and the run cannot disagree. It counts the grant the
+ * send would write exactly when `planningCanvasAgentGrantEligible` holds and
+ * the existing thread has no revoked chat grant. A failed restriction read
+ * throws 503.
+ */
+export async function planningCanvasChatAgentLevel(
+  db: Db,
+  input: { asker: AuthorizationActor; board: PlanningCanvasAccessBoard; agentId: string; threadIssueId: string | null },
+): Promise<PlanningCanvasChatAgentAccess> {
+  const { asker, board, agentId, threadIssueId } = input;
+  const personId = asker.type === "board" ? asker.userId?.trim() || null : null;
+  let revoked = false;
+  const eligible = planningCanvasAgentGrantEligible(asker, board);
+  if (eligible && threadIssueId) {
+    const [stored] = await db
+      .select({ revokedAt: planningCanvasAgentGrants.revokedAt })
+      .from(planningCanvasAgentGrants)
+      .where(
+        and(
+          eq(planningCanvasAgentGrants.boardId, board.id),
+          eq(planningCanvasAgentGrants.companyId, board.companyId),
+          eq(planningCanvasAgentGrants.agentId, agentId),
+          eq(planningCanvasAgentGrants.issueId, threadIssueId),
+          eq(planningCanvasAgentGrants.source, "chat"),
+        ),
+      );
+    revoked = Boolean(stored?.revokedAt);
+  }
+  const countsGrant = eligible && !revoked;
+  const level = await agentRunCanvasLevel(db, { agentId, personId, board, pendingGrant: countsGrant });
+  return { level, countsGrant, revoked };
 }
 
 export type PlanningCanvasAgentGrantView = PlanningCanvasAgentGrant & {
@@ -298,6 +436,26 @@ export async function listPlanningCanvasAgentGrants(db: Db, board: PlanningCanva
       !issueHiddenAt &&
       !CLOSED_ISSUE_STATUSES.includes(issueStatus),
   }));
+}
+
+/**
+ * "Allow again" (A3, Q12): clears `revoked_at` of one revoked grant of the
+ * board. Only the route's owner check (`planningCanvasAgentGrantEligible`)
+ * lets a caller get here. Null when the board has no such grant; a live grant
+ * is answered as it is.
+ */
+export async function allowPlanningCanvasAgentGrant(
+  db: Db,
+  board: PlanningCanvasAccessBoard,
+  grantId: string,
+): Promise<PlanningCanvasAgentGrant | null> {
+  const where = and(
+    eq(planningCanvasAgentGrants.id, grantId),
+    eq(planningCanvasAgentGrants.boardId, board.id),
+    eq(planningCanvasAgentGrants.companyId, board.companyId),
+  );
+  const [updated] = await db.update(planningCanvasAgentGrants).set({ revokedAt: null }).where(where).returning();
+  return updated ? grantOf(updated) : null;
 }
 
 /** Revokes one grant of the board. Null when the board has no such grant. Revoking twice keeps the first time. */

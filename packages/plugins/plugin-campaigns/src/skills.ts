@@ -7,7 +7,7 @@ export const CAMPAIGN_SKILL = `# Campaigns
 Themed email, SMS and WhatsApp programs for your company's own marketing or a client's, with the \`partnersinbiz.campaigns\` tools. You build and run them; a person approves every launch.
 
 ## Learning
-The Growth Lab tools (\`performance-review\`, \`get-playbook\`, \`propose-playbook-change\`, \`decide-playbook-change\`, \`list-experiments\`, \`propose-experiment\`, \`approve-experiment\`, \`reject-experiment\`) keep a playbook per scope and test one change at a time on A/B steps. Read \`get-playbook\` before you write a campaign. Details: references/growth-lab.md.
+The Growth Lab tools (\`performance-review\`, \`get-playbook\`, \`propose-playbook-change\`, \`decide-playbook-change\`, \`list-experiments\`, \`propose-experiment\`, \`approve-experiment\`, \`reject-experiment\`) keep a playbook per scope and test one change at a time on A/B steps. Read \`get-playbook\` before you write a campaign; it also returns \`monthlyFocus\` and \`monthlyFocusPrompt\` (the month's theme, audience, offer, proof and target metric, shared with Social, Ads and SEO): write to it, and when its state is \`none\` or \`expired\` ask the owner or flag it; never invent a focus. Details: references/growth-lab.md.
 
 ## Scope
 - Own work: omit \`client\`. Client work: \`client\` is \`company:<CRM id>\` or \`contact:<CRM id>\`, never a name. \`list-campaigns\` takes the same \`client\`. Client issue titles start with \`[Client name]\`, and a client's issues open in the client's own project. One of our own brands that is a CRM company (a product or site we run under its own name) is a \`client\` too: create its campaigns with \`client: company:<CRM id>\` and give it its own sender, so they show under the brand and go out as the brand. A person marks which companies are our own brands; those need no client's yes.
@@ -27,10 +27,11 @@ The Growth Lab tools (\`performance-review\`, \`get-playbook\`, \`propose-playbo
 - The approver sees the real sender on the approval ("Sent as"). Details: references/senders-and-unsubscribe.md.
 
 ## Audience
-- \`audienceMode\`: \`tags\` (contacts with any of \`audienceTags\`), \`client_contacts\` (the people at the client company, narrowed by tags), \`client_contact\` (the client contact alone).
+- \`audienceMode\`: \`tags\` (contacts with any of \`audienceTags\`), \`client_contacts\` (the people at the client company, narrowed by tags), \`client_contact\` (the client contact alone), \`client_list\` (the people on the client's own list, never our contacts; such a draft cannot be approved or launched yet: "client lists cannot be sent to yet").
 - Tags mode with no tags means **all CRM contacts**. It launches only when the approval says "All contacts (N)" and a person approves. Prefer tags.
 - Unsubscribed and bounced addresses are never enrolled, emailed or given a step issue. The do-not-email list is **per sender**: someone who unsubscribed from a client's list can still get the company's own or another client's mail; a hard bounce stops every sender.
 - \`enroll-contact\` adds one contact: only someone who fits the approved audience and agreed to hear from us.
+- A person asks what we hold about them: \`export-person-data\` with their email or phone gives the client lists they are on and their opt-ins. Check it is them before you share it. An erasure comes from the CRM and also removes their list rows.
 
 ## Writing the emails (POPIA)
 For a client's campaign, read \`partnersinbiz.crm:get-client-profile\` first (brand voice, audience, banned words). Every email must:
@@ -62,7 +63,9 @@ Merge tokens: \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}
 ## Running
 - \`issue\` delivery: each due step opens an issue for you with the email filled in for that contact, ending with who we are and their own unsubscribe link (the footer): send it whole. Send it (\`partnersinbiz.mailbox:create-draft\`, then \`send-draft\` when your delegation allows), then mark the issue **done**: that moves them to the next step. **Cancel** the issue to stop the campaign for that contact.
 - \`email\` and \`auto\` delivery: the plugin sends each due step. A failed send opens "Email not sent" (or "SMS not sent") for you: fix the cause, then mark it done (or cancel to stop). An SMS or WhatsApp result that is unknown is never repeated by itself: check the Twilio log first.
-- \`pause-campaign\`, \`resume-campaign\`, \`complete-campaign\` control the whole campaign.
+- \`pause-campaign\`, \`resume-campaign\`, \`complete-campaign\` control the whole campaign. A pause records that you paused it.
+- Each campaign has a mode (Off, Safe; Auto comes later). New campaigns start in Safe. \`set-campaign-mode\` may lower it (Safe to Off), never raise it: ask a person to raise it on the campaign screen.
+- What the mode lets you do: in Off only pause, \`stop-enrollment\` and suppress; in Safe also create and edit drafts, enroll into a draft, ask for approval and read results. A person always launches, resumes after a pause that is not yours, completes, picks the A/B winner and enrolls into a running campaign. When a call is refused, say so on the campaign's task and stop: a person does it on the campaign screen.
 
 ## Replies
 - With Jev: interested or a question stops this campaign for them and opens "Reply from" for you: answer, then log it in the CRM. Not now stops it. Unsubscribe stops that sender's campaigns and adds the address to the do-not-email list. A bounce stops and suppresses. Out of office moves the next step 5 days.
@@ -83,7 +86,8 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 - Opt-outs and hard bounces from the CRM and the Mailbox apply here too. A person's erasure request removes their campaign data (references/privacy.md).
 
 ## Results
-- \`campaign-stats\`, \`campaign-funnel\`, \`campaign-step-analytics\` (per step: sent, delivered, replies, hard and soft bounces, complaints, unsubscribes, opens, clicks). \`record-step-event\` only for an open or click from a real report; never estimate. Replies, bounces, unsubscribes and SMS delivery are captured; for email through the email provider so are delivered, soft bounces, complaints and, only when tracking is on for the sending domain at the provider, opens and clicks (nothing here switches tracking on).
+- \`seed-canary-results-fixture\` (canary client only, no send: a campaign with replies, a bounce, a complaint, an opt-out and an A/B step, to check the Results numbers against).
+- \`campaign-stats\`, \`campaign-funnel\`, \`campaign-step-analytics\`, \`campaign-results\` (per step; campaign-results also splits A and B and takes a from and to date; per step: sent, delivered, replies, hard and soft bounces, complaints, unsubscribes, opens, clicks). \`record-step-event\` only for an open or click from a real report; never estimate. Replies, bounces, unsubscribes and SMS delivery are captured; for email through the email provider so are delivered, soft bounces, complaints and, only when tracking is on for the sending domain at the provider, opens and clicks (nothing here switches tracking on).
 - A/B: \`suggest-ab-winner\` (20 sends per variant, else inconclusive). A person picks the winner: ask with the suggestion, then \`declare-ab-winner\`.
 
 ## Never

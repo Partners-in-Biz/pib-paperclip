@@ -2,7 +2,9 @@
  * Server-side adapter module exports.
  */
 
-export { execute } from "./execute.js";
+export { execute, prewarmHermesVoiceCall } from "./execute.js";
+export { setVoiceSessionHost, voiceSessionHost, VOICE_WARM_CONTEXT_KEY, voiceWarmFingerprint } from "./voice/warm-session.js";
+export type { VoicePrewarmResult } from "./voice/warm-session.js";
 export { testEnvironment } from "./test.js";
 export { detectModel, parseModelFromConfig, resolveProvider, inferProviderFromModel } from "./detect-model.js";
 export { getConfigSchema } from "./config-schema.js";
@@ -11,6 +13,26 @@ export {
   syncHermesSkills as syncSkills,
   resolveHermesDesiredSkillNames as resolveDesiredSkillNames,
 } from "./skills.js";
+export { startVoiceTurnBridge, isForwardableVoiceBridgePath } from "./voice/turn-bridge.js";
+export type { VoiceTurnBridge, VoiceTurnBinding, VoiceTurnBridgeEvent } from "./voice/turn-bridge.js";
+export {
+  createVoiceSessionHost,
+  sweepLeftovers as sweepVoiceSessionHostLeftovers,
+  buildVoiceServiceEnv,
+  voiceHostFingerprint,
+  VOICE_HOST_LIMITS,
+} from "./voice/session-host.js";
+export { voiceCredentialPromptLine, VOICE_STRIPPED_ENV_KEYS } from "./voice/credential-file.js";
+export { supportsPerSessionPrompt, VoiceInstructionsError } from "./voice/session-instructions.js";
+export type {
+  VoiceSessionHost,
+  VoiceSessionHostOptions,
+  VoiceHostKey,
+  VoiceWarmProcess,
+  VoiceAcquireResult,
+  VoiceCancelResult,
+  VoiceHostStopReason,
+} from "./voice/session-host.js";
 
 import type { AdapterSessionCodec } from "@paperclipai/adapter-utils";
 

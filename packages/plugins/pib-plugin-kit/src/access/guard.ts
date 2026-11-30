@@ -18,6 +18,20 @@
  * | agent, run not found / ended / read fails         | refused                           |
  * | agent with no `runId`                             | refused                           |
  *
+ * The acting person from the host (PAR-12608 4.10, H3). A core that sends
+ * `onBehalfOfUserId` on the caller has already decided who the call works for
+ * (a run's person, a long-lived key's person, a connection's person), so the
+ * guard uses that person and never looks a run id up:
+ *
+ * | caller, host sent the fields                      | decision                          |
+ * |---------------------------------------------------|-----------------------------------|
+ * | agent, `onBehalfOfUserId` set (with or without run) | as if that person had called    |
+ * | agent, `onBehalfOfUserId` null                    | refused (no run / no person)      |
+ * | person                                            | as above (his own id)             |
+ * | `onBehalfOfRestricted` and no company row          | refused, even with the switch absent |
+ *
+ * Without the fields (a core older than H3) everything stays as in the first table.
+ *
  * `enforce` answers a refusal (an action: the 200 refusal form; a tool: a tool
  * `error`; an API route: a 403 with the refusal form). `report` lets the call
  * through. Both report the refusal to Setup.
@@ -27,14 +41,17 @@
  * `onApiRequest`. The route caller is mapped to the form above (`routeCaller`).
  * Under `report` and `enforce` a route key with no `api:` table entry is refused
  * for every caller; under `off` it goes where it went before (the fallback, else
- * a 404). The guard also registers `access.me` (4.6, `./me.ts`).
+ * a 404). The guard also registers `access.me` (4.6, `./me.ts`) and, in every
+ * plugin but Setup, the receiver of Setup's `access.updated` (4.2, `./receiver.ts`).
  */
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPerformActionContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
+import { hostActingPerson, type HostActingPerson } from "./acting-person.js";
 import { CANNOT_VERIFY_ACCESS, cachedAccessFor, cachedActingPerson, noteAccessReceived } from "./cache.js";
 import { ACCESS_ME_ACTION, allowedKeys, areaKeys, areasOf, type AccessMe } from "./me.js";
-import { onAccessReceived } from "./receiver.js";
+import { SETUP_PLUGIN } from "../setup.js";
+import { onAccessReceived, registerAccessReceiver } from "./receiver.js";
 import { permissionRefusal, type ActionRefusal } from "./refusal.js";
 import { reportAccessRefusal } from "./report.js";
 import { readAccessSwitch, type AccessMode } from "./switch.js";
@@ -60,6 +77,8 @@ export interface AccessCaller {
   userId: string | null;
   agentId: string | null;
   runId: string | null;
+  /** The acting person the host sent (H3); absent from a core older than H3. */
+  onBehalfOf?: HostActingPerson;
 }
 
 export type AccessAllowed = Extract<Decision, { allowed: true }>;
@@ -72,7 +91,7 @@ export interface AccessCheck {
   decision: AccessAllowed;
 }
 
-type Verdict = { ok: true; decision: AccessAllowed } | { ok: false; reason: string; userId: string | null };
+type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null } | { ok: false; reason: string; userId: string | null };
 
 export type GuardedAction = (params: Record<string, unknown>, context: PluginPerformActionContext, check: AccessCheck) => Promise<unknown>;
 export type GuardedTool = (params: unknown, run: ToolRunContext, check: AccessCheck) => Promise<ToolResult>;
@@ -102,6 +121,14 @@ export interface AccessGuardOptions {
   table: AccessTable;
   /** Clock for the switch and the report, for tests. */
   now?: () => number;
+  /**
+   * The CRM companies this person manages (stage B, PAR-12581). When set, a `linked`
+   * decision under `enforce` carries this list instead of the grant's `linkedCompanyIds`:
+   * the CRM is the source of a person's own companies. A read that throws refuses the
+   * call. The CRM answers from its own tables, the other plugins from their CRM copy
+   * (`listManagedCrmCompanyIds`).
+   */
+  linkedCompanies?: (companyId: string, userId: string) => Promise<string[]>;
 }
 
 const RUN_REASONS = {
@@ -113,6 +140,7 @@ const RUN_REASONS = {
 const NO_RUN = "This agent call has no run, so the person it works for is unknown";
 const NOT_OPEN = "This is not open to limited members";
 const UNKNOWN_ROUTE = "This route is not in the plugin's access table";
+const NO_ROW = "Your access is restricted, and this app has no access settings for this company yet";
 const OWN_COMPANIES = "Your access is limited to your own companies, and this is not yet limited that way";
 
 /**
@@ -166,7 +194,13 @@ export function actionCaller(context: PluginPerformActionContext | undefined): A
   const a = context?.actor;
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   const type = a?.type === "agent" || a?.type === "user" ? a.type : "system";
-  return { type, userId: str(a?.userId), agentId: str(a?.agentId), runId: str(a?.runId) };
+  return withHostPerson({ type, userId: str(a?.userId), agentId: str(a?.agentId), runId: str(a?.runId) }, a);
+}
+
+/** Adds the host's acting person when the host sent one (never to `system`: the host itself has none). */
+function withHostPerson(caller: AccessCaller, raw: Parameters<typeof hostActingPerson>[0]): AccessCaller {
+  const host = caller.type === "system" ? null : hostActingPerson(raw);
+  return host ? { ...caller, onBehalfOf: host } : caller;
 }
 
 /**
@@ -177,20 +211,16 @@ export function actionCaller(context: PluginPerformActionContext | undefined): A
  */
 export function routeCaller(actor: Partial<PluginApiRequestInput["actor"]> | null | undefined): AccessCaller {
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-  if (actor?.actorType === "agent") return { type: "agent", userId: null, agentId: str(actor.agentId), runId: str(actor.runId) };
-  if (actor?.actorType === "user") return { type: "user", userId: str(actor.userId) ?? str(actor.actorId), agentId: null, runId: str(actor.runId) };
+  if (actor?.actorType === "agent") return withHostPerson({ type: "agent", userId: null, agentId: str(actor.agentId), runId: str(actor.runId) }, actor);
+  if (actor?.actorType === "user") return withHostPerson({ type: "user", userId: str(actor.userId) ?? str(actor.actorId), agentId: null, runId: str(actor.runId) }, actor);
   return { type: "user", userId: null, agentId: null, runId: null };
 }
 
 /** A refused API route: 403 with the refusal form, so a page `fetch` does not read it as data. */
 export const routeRefusal = (reason: string): PluginApiResponse => ({ status: 403, body: permissionRefusal(reason) });
 
-export const toolCaller = (run: ToolRunContext): AccessCaller => ({
-  type: "agent",
-  userId: null,
-  agentId: run?.agentId || null,
-  runId: run?.runId || null,
-});
+export const toolCaller = (run: ToolRunContext): AccessCaller =>
+  withHostPerson({ type: "agent", userId: null, agentId: run?.agentId || null, runId: run?.runId || null }, run);
 
 export function createAccessGuard(ctx: PluginContext, options: AccessGuardOptions): AccessGuard {
   const { pluginKey, table } = options;
@@ -199,12 +229,22 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
   const areas = areasOf(pluginKey);
   const probe = () => guardProbes().get(pluginKey);
   onAccessReceived(ctx, (companyId) => noteAccessReceived(ctx, companyId));
+  // Every guarded plugin keeps its copy of Setup's row (4.2; PAR-15008: no plugin called
+  // this itself, so nothing ever confirmed). Setup is the source: it reads `access_settings`
+  // and counts itself confirmed, so it runs no receiver.
+  if (pluginKey !== SETUP_PLUGIN) registerAccessReceiver(ctx, pluginKey);
 
   /** The caller's access, or why it has none (`unverified`: a read failed). */
   async function accessOf(companyId: string, caller: AccessCaller): Promise<{ access: Access } | { reason: string; userId: string | null; unverified: boolean }> {
     if (caller.type === "system") return { access: BYPASS };
     let userId = caller.userId;
-    if (caller.type === "agent") {
+    const host = caller.onBehalfOf;
+    if (host?.userId) {
+      // H3: core computed the person (and checked a run a long-lived key names, H5); no run lookup.
+      userId = host.userId;
+    } else if (host && caller.type === "agent") {
+      return { reason: caller.runId ? RUN_REASONS["no-person"] : NO_RUN, userId: null, unverified: false };
+    } else if (caller.type === "agent") {
       if (!caller.agentId || !caller.runId) return { reason: NO_RUN, userId: null, unverified: false };
       const run = await cachedActingPerson(ctx, { companyId, agentId: caller.agentId, runId: caller.runId });
       if (!run.ok) return { reason: RUN_REASONS[run.reason], userId: null, unverified: run.reason === "read-failed" };
@@ -216,7 +256,22 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
 
   async function verdictFor(companyId: string, entry: AccessTableEntry | undefined, caller: AccessCaller): Promise<Verdict> {
     const a = await accessOf(companyId, caller);
-    return "access" in a ? judgeAccess(a.access, entry) : { ok: false, reason: a.reason, userId: a.userId };
+    if (!("access" in a)) return { ok: false, reason: a.reason, userId: a.userId };
+    const verdict = judgeAccess(a.access, entry);
+    return verdict.ok ? { ...verdict, userId: a.access.userId } : verdict;
+  }
+
+  /** Under `enforce`, a `linked` decision gets the person's companies from the plugin's resolver (stage B). */
+  async function withLinkedCompanies(companyId: string, verdict: Extract<Verdict, { ok: true }>): Promise<Verdict> {
+    const resolve = options.linkedCompanies;
+    if (!resolve || verdict.decision.scope !== "linked") return verdict;
+    if (!verdict.userId) return { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: null };
+    try {
+      const ids = [...new Set(await resolve(companyId, verdict.userId))].filter((id) => typeof id === "string" && id !== "");
+      return { ...verdict, decision: Object.freeze({ allowed: true, scope: "linked", companyIds: ids }) as AccessAllowed };
+    } catch {
+      return { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: verdict.userId };
+    }
   }
 
   /**
@@ -229,8 +284,14 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       const admin = caller.type === "system" || (caller.type === "user" && caller.userId !== null);
       return admin ? { check: { mode: "off", caller, decision: ALL } } : { refused: "This call names no company" };
     }
-    const { mode } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
-    if (mode === "off") return { check: { mode, caller, decision: ALL } };
+    const { mode, source } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
+    if (mode === "off") {
+      if (!(source === "absent" && caller.onBehalfOf?.restricted)) return { check: { mode, caller, decision: ALL } };
+      // H3: core enforces this person's restriction, and this plugin has no row to decide by.
+      const userId = caller.onBehalfOf.userId;
+      await reportAccessRefusal(ctx, "enforce", { companyId, pluginKey, userId, key, permission: null, viaAgentId: caller.type === "agent" ? caller.agentId : null }, { now: options.now });
+      return { refused: NO_ROW };
+    }
     const entry = Object.hasOwn(table, key) && !probe()?.hidden.has(key) ? table[key] : undefined;
     const viaAgentId = caller.type === "agent" ? caller.agentId : null;
     if (strictKey && entry === undefined) {
@@ -243,6 +304,8 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     } catch {
       verdict = { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: caller.userId };
     }
+    // Only `enforce` hands a limit to the handler, so only then is the list read.
+    if (verdict.ok && mode === "enforce") verdict = await withLinkedCompanies(companyId, verdict);
     if (verdict.ok) return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL } };
     await reportAccessRefusal(ctx, mode, { companyId, pluginKey, userId: verdict.userId, key, permission: permissionOf(entry), viaAgentId }, { now: options.now });
     return mode === "enforce" ? { refused: verdict.reason } : { check: { mode, caller, decision: ALL } };
@@ -255,7 +318,8 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       const admin = caller.type === "system" || (caller.type === "user" && caller.userId !== null);
       return admin ? { mode: "off", open: true, permissions: every() } : permissionRefusal("This call names no company");
     }
-    const { mode } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
+    const { mode, source } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
+    if (mode === "off" && source === "absent" && caller.onBehalfOf?.restricted) return { mode, open: false, permissions: [] };
     if (mode !== "enforce") return { mode, open: true, permissions: every() };
     let a: Awaited<ReturnType<typeof accessOf>>;
     try {

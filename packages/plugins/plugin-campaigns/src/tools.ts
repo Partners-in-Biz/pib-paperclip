@@ -9,6 +9,7 @@ const str = (description: string): JsonSchema => ({ type: "string", description 
 const int = (description: string, minimum = 0): JsonSchema => ({ type: "integer", minimum, description });
 
 const campaignId = str("Campaign id, from create-campaign or list-campaigns.");
+const reason = str("Optional. Why, in one sentence. Kept on the campaign's record of changes.");
 const enrollmentId = str("Enrollment id: one contact in one campaign (from launch-campaign, enroll-contact, or the step or reply issue).");
 const variant = { type: "string", enum: ["a", "b"], description: "Step version: a (the original) or b (the A/B test version)." } satisfies JsonSchema;
 
@@ -21,9 +22,16 @@ const clientParams: Record<string, JsonSchema> = {
 
 const audienceMode = {
   type: "string",
-  enum: ["tags", "client_contacts", "client_contact"],
+  enum: ["tags", "client_contacts", "client_contact", "client_list"],
   description:
-    "Who launch enrolls. tags: CRM contacts with any of audienceTags; no tags means ALL contacts, allowed only when the approval says 'All contacts (N)'. client_contacts: the contacts at the client company, narrowed by audienceTags (default for a company client). client_contact: the client contact alone (default for a contact client).",
+    "Who launch enrolls. tags: CRM contacts with any of audienceTags; no tags means ALL contacts, allowed only when the approval says 'All contacts (N)'. client_contacts: the contacts at the client company, narrowed by audienceTags (default for a company client). client_contact: the client contact alone (default for a contact client). client_list: the people on the client's own list, never our contacts; such a draft cannot be approved or launched yet.",
+} satisfies JsonSchema;
+
+/** A campaign's mode: what an agent may do on it without a person. `full` is Auto, not selectable until it ships. */
+const autopilotMode = {
+  type: "string",
+  enum: ["off", "safe", "full"],
+  description: "off: agents only stop sends. safe (default): agents draft, read and stop; launching, resuming, enrolling into a running campaign and picking a winner are a person's click. full (Auto) is not available yet.",
 } satisfies JsonSchema;
 
 const audienceTags = { type: "array", items: { type: "string" }, description: "CRM tags; a contact with any of them is in the audience. Case does not matter." } satisfies JsonSchema;
@@ -64,6 +72,7 @@ export const GROWTH_TOOL_OPTIONS: GrowthDeclarationOptions = {
   kinds: ["own", "client"],
   descriptions: {
     "performance-review": "Growth Lab review of one scope: running and proposed experiments, pending playbook changes and hypothesis types ranked by UCB. Omit scope for PiB's own work. Never mix scopes.",
+    "get-playbook": "The scope's playbook (markdown rules to follow when planning), its version, recent versions and pending changes. Created on first use. Omit scope for PiB's own work. Never mix scopes. Also returns the scope's shared `monthlyFocus` (and `monthlyFocusPrompt`) from Social: write campaigns around it; if its state is none or expired, ask the owner or flag it, do not invent a focus.",
     "list-experiments": "Growth Lab experiments of one scope with arms, verdicts and the scoreboard. Omit scope for PiB's own work. Never mix scopes.",
   },
 };
@@ -74,7 +83,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     displayName: "Create campaign",
     description:
       "Create a draft email program. Pass client for a client's campaign (it must exist in the CRM); omit it for PiB's own work. Returns the campaign id; next add steps, then request-campaign-approval.",
-    parametersSchema: schema(["name"], campaignFields),
+    parametersSchema: schema(["name"], { ...campaignFields, autopilotMode: { ...autopilotMode, description: "The mode it starts in: safe (default) or off. In Off an agent may not create, edit, enroll into a draft, ask for approval or read results; a person creates it in Off. An agent cannot create a campaign in full (Auto)." } }),
   },
   {
     name: "update-campaign",
@@ -107,7 +116,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "launch-campaign",
     displayName: "Launch campaign",
     description:
-      "Only for a paused campaign (enrolls audience contacts not in it yet, then runs) or a draft whose approval a person already marked done. An approved campaign normally launches by itself. Suppressed addresses are left out.",
+      "Only for a paused campaign (enrolls audience contacts not in it yet, then runs) or a draft whose approval a person already marked done. An approved campaign normally launches by itself. Suppressed addresses are left out. In every mode a launch is a person's click: an agent is refused and says so on the campaign's task.",
     parametersSchema: schema(["campaignId"], {
       campaignId,
       contactIds: { type: "array", items: { type: "string" }, description: "CRM contact ids to enroll instead of the audience. Omit to use the audience." },
@@ -117,19 +126,27 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "pause-campaign",
     displayName: "Pause campaign",
     description: "Pause an active campaign. Nothing is sent and no step issues open until resume-campaign.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
+  },
+  {
+    name: "set-campaign-mode",
+    displayName: "Set campaign mode",
+    description:
+      "Set what agents may do on a campaign without a person: off or safe. An agent may lower the mode (safe to off), never raise it: a person raises it on the campaign screen. full (Auto) is refused until it ships. The change applies from now on: what was sent or enrolled stays.",
+    parametersSchema: schema(["campaignId", "mode"], { campaignId, mode: autopilotMode, reason }),
   },
   {
     name: "resume-campaign",
     displayName: "Resume campaign",
-    description: "Resume a paused campaign so due steps go out again.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    description:
+      "Resume a paused campaign so due steps go out again. A campaign a person or the automatic pause stopped is resumed by a person, in every mode; one this agent paused itself, by the agent only in Auto (full). When refused, say so on the campaign's task.",
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "complete-campaign",
     displayName: "Complete campaign",
-    description: "End an active or paused campaign. Nothing more is sent.",
-    parametersSchema: schema(["campaignId"], { campaignId }),
+    description: "End an active or paused campaign. Nothing more is sent. In Off and Safe a person completes it; in Auto (full) an agent may once every enrollment is finished.",
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "campaign-stats",
@@ -141,7 +158,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "enroll-contact",
     displayName: "Enroll contact in campaign",
     description:
-      "Add one CRM contact to a draft or active campaign. Only someone who fits the approved audience and agreed to hear from us. Refused for an unsubscribed or bounced address, or a second running enrollment.",
+      "Add one CRM contact to a draft or active campaign. Only someone who fits the approved audience and agreed to hear from us. Refused for an unsubscribed or bounced address, or a second running enrollment. Into a draft an agent may in Safe and Auto, not in Off; into a launched campaign a person enrolls, in every mode: say so on the campaign's task.",
     parametersSchema: schema(["campaignId", "contactId"], {
       campaignId,
       contactId: str("CRM contact id (the id part of contact:<id>)."),
@@ -231,6 +248,16 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "export-person-data",
+    displayName: "Export what Campaigns holds about a person",
+    description:
+      "For a data subject access request: every client list the person is on (with its source and lawful basis) and their SMS, WhatsApp and email opt-ins, found by email or phone. Their campaign sends are in campaign-stats. Check the requester is the person before you share it.",
+    parametersSchema: schema([], {
+      email: str("The person's email address."),
+      phone: str("The person's mobile number, like 082 123 4567 or +27821234567."),
+    }),
+  },
+  {
     name: "log-reply",
     displayName: "Log what was done about a reply",
     description:
@@ -307,6 +334,22 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["campaignId"], { campaignId }),
   },
   {
+    name: "seed-canary-results-fixture",
+    displayName: "Seed canary results fixture",
+    description: "CANARY client only (client = company:canary-<id>, as create-canary-client returned it; anything else is refused). Makes, once, a sent-looking campaign for checking the Results section: step 1 has versions A and B, with a reply (with text), a hard bounce, a complaint, delivered, opens and a click; step 2 has an opt-out. Nothing is sent and every address is at canary.invalid. Asking again changes nothing. Returns the campaign id and the per-step and per-version numbers (the same as campaign-step-analytics and campaign-results) with the hand count.",
+    parametersSchema: schema(["client"], { client: str("The canary client, company:canary-<id>.") }),
+  },
+  {
+    name: "campaign-results",
+    displayName: "Campaign results",
+    description: "A campaign's step counts (sent, delivered, replies, bounces, softBounces, complaints, unsubscribes, opens, clicks) per step and split by step version (A and B), for all time or a date range. Reads events already recorded; collects nothing new.",
+    parametersSchema: schema(["campaignId"], {
+      campaignId,
+      from: str("Only events on or after this date (midnight UTC), like 2026-11-01. Leave out for no start."),
+      to: str("Only events before this date (midnight UTC), like 2026-12-01 (so the last day counted is the day before). Leave out for no end."),
+    }),
+  },
+  {
     name: "set-step-html",
     displayName: "Set step HTML",
     description: "Set the HTML body of a draft's step; the plain body stays as the text version. Cancels a pending approval (ask again).",
@@ -373,10 +416,11 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
   {
     name: "declare-ab-winner",
     displayName: "Declare A/B winner",
-    description: "Record the winning variant a person chose; new enrollments then get only it. The result includes the reply-rate suggestion.",
+    description: "Record the winning variant a person chose; new enrollments then get only it. The result includes the reply-rate suggestion. In Off and Safe a person picks it on the campaign screen; in Auto (full) an agent may when suggest-ab-winner names that version.",
     parametersSchema: schema(["campaignId", "winner"], {
       campaignId,
       winner: { type: "string", enum: ["a", "b"], description: "The variant a person chose." },
+      reason,
     }),
   },
   {

@@ -216,6 +216,48 @@ export interface HeartbeatRunControlDependencies extends Pick<ReturnType<typeof 
   completedProcessRunCancellations: Map<string, ProcessRunCancellationSettlement>;
 }
 
+/**
+ * Proof of termination for Stop on a warm voice turn (Voice M4f, PAR-15073 plan 5.4).
+ *
+ * A warm turn runs in a process the host keeps between turns, so Stop has no
+ * process of the run to end. Its adapter reports one typed proof under
+ * `resultJson.warmTurnTermination`:
+ * - `prompt_ended`: the ACP prompt returned after the cancel (the process lives on);
+ * - `process_killed`: the host saw its process exit.
+ * What counts as ended is the adapter's decision. This contract is the only
+ * place that turns that proof into an acknowledged cancellation; any other
+ * value leaves the cancellation unacknowledged, and Stop answers 409 as it
+ * does for every run without termination evidence.
+ */
+export type WarmTurnTerminationProof =
+  | { kind: "prompt_ended"; stopReason: string }
+  | { kind: "process_killed" };
+
+export const WARM_TURN_TERMINATION_KEY = "warmTurnTermination";
+
+export function readWarmTurnTerminationProof(resultJson: unknown): WarmTurnTerminationProof | null {
+  const proof = parseObject(parseObject(resultJson)[WARM_TURN_TERMINATION_KEY]);
+  if (proof.kind === "process_killed") return { kind: "process_killed" };
+  if (proof.kind === "prompt_ended" && typeof proof.stopReason === "string" && proof.stopReason) {
+    return { kind: "prompt_ended", stopReason: proof.stopReason };
+  }
+  return null;
+}
+
+/** The acknowledgement a cancelled run's result gains from a valid warm-turn proof, else nothing. */
+export function warmTurnCancellationAcknowledgement(resultJson: unknown, acknowledgedAt: Date): Record<string, unknown> {
+  const proof = readWarmTurnTerminationProof(resultJson);
+  if (!proof) return {};
+  return {
+    executionCancellation: {
+      state: "acknowledged",
+      acknowledgedAt: acknowledgedAt.toISOString(),
+      forced: proof.kind === "process_killed",
+      proof: proof.kind === "process_killed" ? "warm_process_killed" : "warm_prompt_ended",
+    },
+  };
+}
+
 export function leaseReleaseStatusForRunStatus(
   status: string | null | undefined,
 ): Extract<EnvironmentLeaseStatus, "released" | "expired" | "failed"> {
@@ -1564,6 +1606,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             }
             const stopped = await getRun(run.id);
             if (stopped && isHeartbeatRunTerminalStatus(stopped.status)) {
+              // A warm voice turn reaches "acknowledged" only through its typed
+              // proof (warmTurnCancellationAcknowledgement, applied at completion).
               if (
                 parseObject(stopped.resultJson?.executionCancellation).state !==
                 "acknowledged"

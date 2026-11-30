@@ -31,6 +31,12 @@ const USED_METHODS_TO_CAPABILITIES: Record<string, PluginCapability[]> = {
   "ctx.issues.createComment": ["issue.comments.create"],
   "ctx.issues.requestWakeup": ["issues.wakeup"],
 
+  // decide-actions.ts (PAR-15315 T2) - acting as the owner from Cockpit → Decide
+  "ctx.approvals.get": ["approvals.read"],
+  "ctx.approvals.decide": ["approvals.respond"],
+  "ctx.issues.respondInteraction": ["issue.interactions.respond"],
+  "ctx.issues.createComment({ actorUserId })": ["issue.comments.create", "issue.comments.create_human_attributed"],
+
   // escalate - agent operations
   "ctx.agents.get": ["agents.read"],
 
@@ -53,5 +59,31 @@ describe("Cockpit manifest capabilities", () => {
     }
 
     expect(missing, `Missing capabilities:\n${missing.join("\n")}`).toEqual([]);
+  });
+});
+
+/** Mirrors UI_SLOT_CAPABILITIES in server/src/services/plugin-capability-validator.ts (the host refuses an upgrade whose slot lacks its capability). */
+const SLOT_CAPABILITY: Record<string, string> = {
+  sidebar: "ui.sidebar.register",
+  sidebarPanel: "ui.sidebar.register",
+  page: "ui.page.register",
+  detailTab: "ui.detailTab.register",
+  dashboardWidget: "ui.dashboardWidget.register",
+  globalToolbarButton: "ui.action.register",
+  toolbarButton: "ui.action.register",
+  contextMenuItem: "ui.action.register",
+  commentContextMenuItem: "ui.action.register",
+  settingsPage: "instance.settings.register",
+};
+
+describe("Cockpit manifest UI slots", () => {
+  it("declares the capability of every slot type (PAR-14783: toolbarButton needs ui.action.register)", () => {
+    const caps = new Set<string>(manifest.capabilities);
+    const slots = (manifest.ui?.slots ?? []) as Array<{ id: string; type: string }>;
+    const problems = slots.flatMap((s) => {
+      const need = SLOT_CAPABILITY[s.type];
+      return need ? (caps.has(need) ? [] : [`${s.id} (${s.type}) needs ${need}`]) : [`${s.id}: unknown slot type ${s.type}, add it to SLOT_CAPABILITY`];
+    });
+    expect(problems).toEqual([]);
   });
 });

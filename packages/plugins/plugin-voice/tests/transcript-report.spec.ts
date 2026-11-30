@@ -37,6 +37,35 @@ describe("transcript report", () => {
     expect(doc).toContain("2 min 5 s");
   });
 
+  it("adds a Turn timing section only when the call has turns, and leaves the rest byte-equal", () => {
+    const plain = buildTranscriptDocument(CALL);
+    expect(plain).not.toContain("Turn timing");
+    expect(buildTranscriptDocument({ ...CALL, turns: [] })).toBe(plain);
+    const turns = [{ n: 1, startAt: 0, endAt: 2_000, endKind: "end" as const, textAt: 2_800, postStartAt: 2_800, postedAt: 2_900, provider: "gemini" as const }];
+    const doc = buildTranscriptDocument({ ...CALL, turns, timingStamp: "plugin-voice 0.2.3, quiet 1200 ms" });
+    expect(doc.startsWith(plain.trimEnd())).toBe(true);
+    expect(doc).toContain("## Turn timing");
+    expect(doc).toContain("Stamp: plugin-voice 0.2.3, quiet 1200 ms");
+    expect(doc).toContain("| stt (end of speech to text) | 1 | 0.8 | 0.8 |");
+    const block = /```json\n([\s\S]*?)\n```/.exec(doc);
+    expect(JSON.parse(block![1]!)).toEqual(turns);
+  });
+
+  it("adds the provider rows and an outcome count (0.2.5); older rows leave them empty", () => {
+    const turns = [
+      { n: 1, endAt: 0, endKind: "end" as const, textAt: 1_000, sttProviderMs: 600, speakStartAt: 2_000, audioAt: 2_500, ttsProviderMs: 400, outcome: "voiced" as const },
+      { n: 2, endAt: 5_000, endKind: "end" as const, outcome: "not_heard" as const },
+    ];
+    const doc = buildTranscriptDocument({ ...CALL, turns });
+    expect(doc).toContain("Outcomes: voiced 1, not_heard 1.");
+    expect(doc).toContain("| stt.provider (xAI speech-to-text call) | 1 | 0.6 | 0.6 |");
+    expect(doc).toContain("| stt.rest (stt minus stt.provider: encode, upload, bridge) | 1 | 0.4 | 0.4 |");
+    expect(doc).toContain("| tts.provider (speak call for the first chunk) | 1 | 0.4 | 0.4 |");
+    const old = buildTranscriptDocument({ ...CALL, turns: [{ n: 1, endAt: 0, endKind: "end" as const, textAt: 900 }] });
+    expect(old).not.toContain("Outcomes:");
+    expect(old).toContain("| stt.provider (xAI speech-to-text call) | 0 | - | - |");
+  });
+
   it("recaps topics and actions and names the document", () => {
     const recap = buildRecap(CALL, documentKey(START));
     expect(recap).toContain("1 turns from you and 2 from the voice");
@@ -152,6 +181,14 @@ describe("transcript report", () => {
     expect(put.mock.calls[0]![0]).toBe(`/issues/i1/documents/${documentKey(START)}`);
     expect(put.mock.calls[0]![1]).toMatchObject({ baseRevisionId: "11111111-1111-4111-8111-111111111111", changeSummary: "Autosaved" });
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("a target with comment: false gets the document and no recap; the others keep theirs", async () => {
+    const { api, put, post } = fakeApi(undefined, "11111111-1111-4111-8111-111111111111");
+    const result = await saveLiveTranscript(api, CALL, [{ issueId: "i1", ref: "PAR-1", comment: false }, { issueId: "i2", ref: "PAR-2" }]);
+    expect(result.saved).toEqual(["PAR-1", "PAR-2"]);
+    expect(put.mock.calls.map(([p]) => p)).toEqual([`/issues/i1/documents/${documentKey(START)}`, `/issues/i2/documents/${documentKey(START)}`]);
+    expect(post.mock.calls.map(([p]) => p)).toEqual(["/issues/i2/comments"]);
   });
 
   it("looks up the latest revision on every autosave and posts the comment once at the end", async () => {

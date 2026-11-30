@@ -1,4 +1,22 @@
-import { createAccessGuard, normalizeToolResult, registerCanvasCards, type AccessGuard, type PreferenceValue } from "@partnersinbiz/pib-plugin-kit";
+import {
+  agentMayCreateIn,
+  agentMaySetMode,
+  CAMPAIGN_MODE_LABELS,
+  createAccessGuard,
+  listManagedCrmCompanyIds,
+  normalizeToolResult,
+  ownCompaniesOf,
+  permissionRefusal,
+  routeRefusal,
+  parseCampaignMode,
+  registerCanvasCards,
+  type AccessGuard,
+  type CampaignMode,
+  type PreferenceValue,
+} from "@partnersinbiz/pib-plugin-kit";
+import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
+import { campaignChangesAction, recordCampaignChange } from "./changes.js";
+import { assertAgentMay, resumeRule } from "./mode-gates.js";
 import {
   definePlugin,
   runWorker,
@@ -44,14 +62,18 @@ import {
   REPLY_OUTCOMES,
   replyEvent,
   saveCampaign,
+  setCampaignMode,
+  setCampaignStatus,
   saveEnrollment,
   setLaunchError,
   setStepHtml,
   updateStepText,
   stepEventStats,
+  stepEventStatsByVersion,
   stopEnrollment,
   stopEnrollmentsForContact,
   suppressionCount,
+  channelSuppressionCount,
 } from "./db.js";
 import {
   advanceEnrollment,
@@ -70,6 +92,7 @@ import {
   stepFor,
   assertCanComplete,
   assertCanDeclareWinner,
+  assertCanEnroll,
   assertCanLaunch,
   assertCanPause,
   assertCanRequestApproval,
@@ -91,8 +114,10 @@ import {
   type EnrollmentDraft,
 } from "./domain.js";
 import { CAMPAIGN_TOOLS } from "./tools.js";
+import { seedCanaryResultsFixture } from "./canary-fixture.js";
 import { createFeedDigest } from "./feed-digest.js";
 import { CAMPAIGNS_ACCESS_TABLE } from "./access-table.js";
+import { limitToOwnClients } from "./own-scope.js";
 import { SKILLS } from "./skills.js";
 import { firstName, nextSend } from "./detail.js";
 import { channelsUsed, firstChannel, launchAudience } from "./audience.js";
@@ -105,8 +130,9 @@ import { objectParams, optionalString, requiredString, stringList, integer } fro
 import { DOMAIN_HEALTH_EVENT, gatherPreflight, preflightLines, rememberDomainHealth, rememberSenderHealth, SENDER_HEALTH_EVENT, unfilledPlaceholders } from "./preflight.js";
 import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFacts } from "./attention.js";
 import { isClientCampaign, isOwnBrandCampaign, ownBrands, withBrand, type OwnBrand } from "./brands.js";
-import { enrollmentPeople, peopleView, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
-import { eraseSubject, onConsentRecorded } from "./privacy.js";
+import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
+import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
+import { applyImport, listMembersWithReach, person, pickableContacts, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
@@ -134,6 +160,7 @@ import {
   isModuleEnabled,
   checkDoneOnUpdate,
   registerModuleWatch,
+  registerMonthlyFocusReplies,
   registerRoleWatch,
   rememberPluginUiBase,
   reopenApprovalForPerson,
@@ -157,7 +184,7 @@ import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSen
 import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
-import { enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
+import { enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -181,9 +208,25 @@ const plugin = definePlugin({
     pluginCtx = ctx;
     skillSync = createSkillSyncer(ctx, SKILLS);
     // Every action, tool and API route goes through the access guard (PAR-12578 plan 4.4; rows in access-table.ts).
-    const g = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: CAMPAIGNS_ACCESS_TABLE });
+    // A limited person's own companies come from the CRM copy (stage B2): the ones he owns or manages.
+    const g = createAccessGuard(ctx, {
+      pluginKey: PLUGIN_ID,
+      table: CAMPAIGNS_ACCESS_TABLE,
+      linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, ctx.db.namespace, companyId, userId),
+    });
     guard = g;
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true });
+    // A limited person's page call is checked against his companies first (own-scope.ts); everyone else's runs as before.
+    const act = (key: string, handler: (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>) =>
+      g.action(key, async (params, context, check) => {
+        const own = ownCompaniesOf(check);
+        if (!own) return handler(params, context);
+        const limited = await limitToOwnClients(ctx, requiredCompany(context), own, key, params);
+        if ("refused" in limited) return permissionRefusal(limited.refused);
+        const result = await handler(limited.params, context);
+        return limited.after ? limited.after(result) : result;
+      });
+    // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
     registerModuleWatch(ctx);
     registerRoleWatch(ctx);
     // A client's issues open in the client's own project (the CRM's link), else the managed Campaigns project.
@@ -202,14 +245,14 @@ const plugin = definePlugin({
     });
     for (const tool of CAMPAIGN_TOOLS) {
       if ((GROWTH_TOOL_NAMES as readonly string[]).includes(tool.name)) continue;
-      g.tool(tool.name, tool, async (params, run) => {
+      g.tool(tool.name, tool, async (params, run, check) => {
         // A tool call never waits long for the skill sync (kit `soon`).
         await skillSync?.soon(run.companyId);
-        return runTool(ctx, tool.name, params, run).then(normalizeToolResult);
+        return runTool(ctx, tool.name, params, run, ownCompaniesOf(check)).then(normalizeToolResult);
       });
     }
     registerGrowthTools(ctx, campaignsGrowthToolsHost(ctx), g);
-    g.action("campaigns.load", async (params, context) => {
+    act("campaigns.load", async (params, context) => {
       // The page never waits long for the skill sync (kit `soon`).
       if (context.companyId) await skillSync?.soon(context.companyId);
       // The page reports /_plugins/<installation uuid>/ui/ so Setup can link the settings page.
@@ -217,7 +260,7 @@ const plugin = definePlugin({
       if (context.companyId) await rememberCompany(ctx, context.companyId);
       return load(ctx, context, params);
     });
-    g.action("campaigns.client-summary", async (_params, context) => ({ clients: await ownClientCounts(ctx, requiredCompany(context)) }));
+    act("campaigns.client-summary", async (_params, context) => ({ clients: await ownClientCounts(ctx, requiredCompany(context)) }));
     g.action("campaigns.preferences-load", (_params, context) => preferencesLoad(ctx, requiredCompany(context)));
     g.action("campaigns.preferences-save", async (params, context) => {
       const result = await preferencesSave(ctx, context, (params.patch ?? {}) as Record<string, PreferenceValue | null>);
@@ -228,25 +271,36 @@ const plugin = definePlugin({
     g.action("campaigns.growth-approve-experiment", (params, context) => growthApproveExperiment(ctx, context, params));
     g.action("campaigns.growth-reject-experiment", (params, context) => growthRejectExperiment(ctx, context, params));
     g.action("campaigns.growth-decide-change", (params, context) => growthDecideChange(ctx, context, params));
-    g.action("campaigns.approve", (params, context) => approveAction(ctx, context, params, APPROVAL_PATHS));
-    g.action("campaigns.send-back", (params, context) => sendBackAction(ctx, context, params, APPROVAL_PATHS));
-    g.action("campaigns.request-approval", (params, context) => requestApproval(ctx, requiredCompany(context), params));
+    act("campaigns.approve", (params, context) => approveAction(ctx, context, params, APPROVAL_PATHS));
+    act("campaigns.send-back", (params, context) => sendBackAction(ctx, context, params, APPROVAL_PATHS));
+    act("campaigns.request-approval", (params, context) => requestApproval(ctx, requiredCompany(context), params, actionActor(context)));
     g.action("campaigns.sync-skills", async (_params, context) => ({ results: await skillSync?.force(requiredCompany(context)) }));
-    g.action("campaigns.create-campaign", (params, context) => createCampaignAction(ctx, context, params));
-    g.action("campaigns.add-step", (params, context) => addStepAction(ctx, context, params));
-    g.action("campaigns.launch", (params, context) => launchAction(ctx, context, params));
-    g.action("campaigns.pause", (params, context) => pauseAction(ctx, context, params));
-    g.action("campaigns.resume", (params, context) => resumeAction(ctx, context, params));
-    g.action("campaigns.complete", (params, context) => completeAction(ctx, context, params));
-    g.action("campaigns.stats", (params, context) => statsAction(ctx, context, params));
-    g.action("campaigns.enroll", (params, context) => enrollAction(ctx, context, params));
+    act("campaigns.create-campaign", (params, context) => createCampaignAction(ctx, context, params));
+    act("campaigns.add-step", (params, context) => addStepAction(ctx, context, params));
+    act("campaigns.launch", (params, context) => launchAction(ctx, context, params));
+    act("campaigns.pause", (params, context) => pauseAction(ctx, context, params));
+    act("campaigns.resume", (params, context) => resumeAction(ctx, context, params));
+    act("campaigns.complete", (params, context) => completeAction(ctx, context, params));
+    act("campaigns.set-mode", (params, context) => setMode(ctx, requiredCompany(context), params, actionActor(context)));
+    act("campaigns.stats", (params, context) => statsAction(ctx, context, params));
+    act("campaigns.enroll", (params, context) => enrollAction(ctx, context, params));
     g.action("campaigns.move", (params, context) => moveCampaignAction(ctx, context, params));
     g.action("campaigns.set-own-brand", (params, context) => setOwnBrandAction(ctx, context, params));
-    g.action("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
+    act("campaigns.detail", (params, context) => campaignDetail(ctx, requiredCompany(context), params));
+    act("campaigns.results", (params, context) => campaignResultsView(ctx, requiredCompany(context), params, actionActor(context)));
+    // The change list (Stage 5a): pauses, resumes, completes, modes and winners, newest first. Stage 6 draws the timeline.
+    act("campaigns.changes", (params, context) => campaignChangesAction(ctx, requiredCompany(context), params));
     // Planning Canvas entity cards (PAR-14423): registered through the kit helper with the guard's `action`.
     registerCanvasCards({ register: g.action, kinds: [campaignCardKind(ctx)] });
-    g.action("campaigns.ab-suggestion", (params, context) => suggestWinner(ctx, requiredCompany(context), params));
-    g.action("campaigns.declare-winner", (params, context) => declareWinner(ctx, requiredCompany(context), params));
+    act("campaigns.ab-suggestion", (params, context) => suggestWinner(ctx, requiredCompany(context), params, actionActor(context)));
+    act("campaigns.declare-winner", (params, context) => declareWinner(ctx, requiredCompany(context), params, actionActor(context)));
+    // Adding people (Stage 4c): preview, import, add one, tick own contacts, a client list with its reach. Never a send.
+    act("campaigns.audience-preview", (params, context) => audienceAction(ctx, context, params, "preview"));
+    act("campaigns.audience-import", (params, context) => audienceAction(ctx, context, params, "import"));
+    act("campaigns.audience-add", (params, context) => audienceAction(ctx, context, params, "add"));
+    g.action("campaigns.audience-tick", (params, context) => audienceAction(ctx, context, params, "tick"));
+    act("campaigns.audience-members", (params, context) => audienceAction(ctx, context, params, "members"));
+    act("campaigns.audience-contacts", (params, context) => audienceAction(ctx, context, params, "contacts"));
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);
@@ -314,9 +368,19 @@ const plugin = definePlugin({
       ...(skillSync ? { syncer: skillSync } : {}),
       ensureResources: (companyId) => ctx.projects.managed.reconcile(CAMPAIGNS_PROJECT_KEY, companyId),
     });
+    // Shared monthly focus replies from Social over the event bus (PAR-15466).
+    registerMonthlyFocusReplies(ctx);
     g.apiRoute(SETUP_STATUS_ROUTE.routeKey, async (input) => ({ status: 200, body: await setupStatus(ctx, input.companyId) }));
     g.apiRoute(COCKPIT_ROUTE.routeKey, async (input) => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) }));
-    g.apiRoute("client-summary", (input) => handleApiRoute(ctx, input));
+    g.apiRoute("client-summary", async (input, check) => {
+      // A limited person reads the counts of his own clients only; another company's and a guessed id get the same 403.
+      const own = ownCompaniesOf(check);
+      if (own) {
+        const limited = await limitToOwnClients(ctx, input.companyId, own, "api:client-summary", { client: `${firstQuery(input.query.kind)}:${firstQuery(input.query.id)}` });
+        if ("refused" in limited) return routeRefusal(limited.refused);
+      }
+      return handleApiRoute(ctx, input);
+    });
     ctx.logger.info("Campaigns plugin ready");
   },
   async onHealth() {
@@ -337,10 +401,16 @@ const plugin = definePlugin({
 export default plugin;
 runWorker(plugin, import.meta.url);
 
-async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext): Promise<ToolResult> {
+/** `own`: the companies a limited person's call is limited to (stage B2), null for no limit. */
+async function runTool(ctx: PluginContext, name: string, params: unknown, run: ToolRunContext, own: ReadonlySet<string> | null = null): Promise<ToolResult> {
   try {
-    const body = objectParams(params);
-    const data = await dispatch(ctx, name, body, run);
+    let body = objectParams(params);
+    if (!own) return { content: name, data: await dispatch(ctx, name, body, run) };
+    const limited = await limitToOwnClients(ctx, run.companyId, own, `tool:${name}`, body);
+    if ("refused" in limited) return { error: `Access refused: ${limited.refused}.` };
+    body = limited.params;
+    const result = await dispatch(ctx, name, body, run);
+    const data = limited.after ? await limited.after(result) : result;
     return { content: name, data };
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Campaign tool failed" };
@@ -384,11 +454,11 @@ async function withExperiment<T extends { id?: unknown }>(ctx: PluginContext, co
 
 async function dispatch(ctx: PluginContext, name: string, body: Record<string, unknown>, run: ToolRunContext): Promise<unknown> {
   const companyId = run.companyId;
-  if (name === "create-campaign") return withExperiment(ctx, companyId, body, await createCampaignRecord(ctx, companyId, body, { agentId: run.agentId }));
-  if (name === "update-campaign") return withExperiment(ctx, companyId, body, await updateCampaignRecord(ctx, companyId, body));
+  if (name === "create-campaign") return withExperiment(ctx, companyId, body, await createCampaignRecord(ctx, companyId, body, { agentId: run.agentId }, toolActor(run)));
+  if (name === "update-campaign") return withExperiment(ctx, companyId, body, await updateCampaignRecord(ctx, companyId, body, toolActor(run)));
   if (name === "list-campaigns") return listCampaignsRecord(ctx, companyId, body);
-  if (name === "add-campaign-step") return addStep(ctx, companyId, body);
-  if (name === "launch-campaign") return launch(ctx, companyId, body);
+  if (name === "add-campaign-step") return addStep(ctx, companyId, body, toolActor(run));
+  if (name === "launch-campaign") return launch(ctx, companyId, body, toolActor(run));
   if (name === "stop-enrollment") return stopEnrollmentTool(ctx, companyId, body);
   if (name === "suppress-address") return suppressAddressTool(ctx, companyId, body);
   if (name === "suppress-phone") return suppressPhone(ctx, companyId, body);
@@ -397,26 +467,30 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "remove-sender-identity") return removeSenderIdentity(ctx, companyId, body);
   if (name === "list-sender-identities") return listSenderIdentities(ctx, companyId);
   if (name === "preflight-campaign") return preflightCampaign(ctx, companyId, body);
+  if (name === "export-person-data") return exportPersonDataTool(ctx, companyId, body);
   if (name === "log-reply") return logReplyTool(ctx, companyId, body, run.agentId ?? null);
-  if (name === "pause-campaign") return setStatus(ctx, companyId, body, "paused");
-  if (name === "resume-campaign") return setStatus(ctx, companyId, body, "active");
-  if (name === "complete-campaign") return setStatus(ctx, companyId, body, "completed");
-  if (name === "campaign-stats") return stats(ctx, companyId, body);
-  if (name === "enroll-contact") return enroll(ctx, companyId, body);
-  if (name === "request-campaign-approval") return requestApproval(ctx, companyId, body);
-  if (name === "create-feed-digest") return createFeedDigest(ctx, companyId, body, { agentId: run.agentId }, requestApproval);
+  if (name === "pause-campaign") return setStatus(ctx, companyId, body, "paused", toolActor(run));
+  if (name === "resume-campaign") return setStatus(ctx, companyId, body, "active", toolActor(run));
+  if (name === "complete-campaign") return setStatus(ctx, companyId, body, "completed", toolActor(run));
+  if (name === "set-campaign-mode") return setMode(ctx, companyId, body, toolActor(run));
+  if (name === "campaign-stats") return stats(ctx, companyId, body, toolActor(run));
+  if (name === "enroll-contact") return enroll(ctx, companyId, body, toolActor(run));
+  if (name === "request-campaign-approval") return requestApproval(ctx, companyId, body, toolActor(run));
+  if (name === "create-feed-digest") return createFeedDigest(ctx, companyId, body, { agentId: run.agentId }, (c, co, p) => requestApproval(c, co, p, toolActor(run)));
   if (name === "review-campaign-approval") return reviewApprovalTool(ctx, companyId, run.agentId, body, APPROVAL_PATHS);
-  if (name === "create-ab-variant") return createAbVariant(ctx, companyId, body);
-  if (name === "campaign-funnel") return funnel(ctx, companyId, body);
+  if (name === "create-ab-variant") return createAbVariant(ctx, companyId, body, toolActor(run));
+  if (name === "campaign-funnel") return funnel(ctx, companyId, body, toolActor(run));
   if (name === "record-step-event") return recordStepEvent(ctx, companyId, body);
-  if (name === "campaign-step-analytics") return stepAnalytics(ctx, companyId, body);
-  if (name === "set-step-html") return setStepHtmlAction(ctx, companyId, body);
-  if (name === "edit-campaign-step") return editCampaignStepAction(ctx, companyId, body);
+  if (name === "campaign-step-analytics") return stepAnalytics(ctx, companyId, body, toolActor(run));
+  if (name === "campaign-results") return campaignResults(ctx, companyId, body, toolActor(run));
+  if (name === "seed-canary-results-fixture") return seedCanaryResultsFixture(ctx, companyId, { client: requiredString(body, "client") });
+  if (name === "set-step-html") return setStepHtmlAction(ctx, companyId, body, toolActor(run));
+  if (name === "edit-campaign-step") return editCampaignStepAction(ctx, companyId, body, toolActor(run));
   if (name === "create-campaign-template") return createTemplateAction(ctx, companyId, body);
   if (name === "list-campaign-templates") return listTemplatesAction(ctx, companyId);
-  if (name === "create-campaign-from-template") return createFromTemplate(ctx, companyId, body, { agentId: run.agentId });
-  if (name === "declare-ab-winner") return declareWinner(ctx, companyId, body);
-  if (name === "suggest-ab-winner") return suggestWinner(ctx, companyId, body);
+  if (name === "create-campaign-from-template") return createFromTemplate(ctx, companyId, body, { agentId: run.agentId }, toolActor(run));
+  if (name === "declare-ab-winner") return declareWinner(ctx, companyId, body, toolActor(run));
+  if (name === "suggest-ab-winner") return suggestWinner(ctx, companyId, body, toolActor(run));
   throw new CampaignError(`Unknown campaign tool ${name}`);
 }
 
@@ -428,15 +502,17 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
 async function load(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown> = {}) {
   const companyId = requiredCompany(context);
   const scope = readClientScope(params) ?? null;
+  const senderKey = senderKeyOf(scope ? { clientKind: scope.kind, clientRef: scope.id } : null);
   const campaigns = await listCampaigns(ctx, companyId, scope);
   const config = await readConfig(ctx, companyId).catch(() => ({}));
   const now = new Date();
   const ids = new Set(campaigns.map((campaign) => campaign.id));
-  const [counts, days, suppressed, attention] = await Promise.all([
+  const [counts, days, suppressed, doNotContact, attention] = await Promise.all([
     // null = the counts could not be read: the page then claims no number, never 0.
     eventCounts(ctx, companyId).catch(() => null),
     eventDays(ctx, companyId, new Date(now.getTime() - 84 * 86_400_000).toISOString()).catch(() => []),
-    suppressionCount(ctx, companyId).catch(() => 0),
+    suppressionCount(ctx, companyId, senderKey).catch(() => 0),
+    channelSuppressionCount(ctx, companyId, senderKey).catch(() => ({ sms: 0, whatsapp: 0 })),
     attentionFacts(ctx, companyId),
   ]);
   const byCampaign = eventTotals(counts ?? [], ids);
@@ -475,6 +551,7 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
     // Whether this page's client is one of our own brands (the workspace says so, and the client's-yes rule does not apply).
     ownBrand: scope ? isOwnBrandCampaign(brands, { clientKind: scope.kind, clientRef: scope.id }) : false,
     suppressed,
+    doNotContact,
     series: { weeks: weeklySends(days, now, 12, ids), byCampaign },
     settingsSaved: Object.keys(config).length > 0,
     client: scope ? await clientDetails(ctx, companyId, scope, campaigns) : null,
@@ -553,7 +630,7 @@ async function clientDetails(ctx: PluginContext, companyId: string, scope: NonNu
 async function campaignDetail(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   const now = new Date();
-  const [steps, stats, enrollments, approval, peopleRows, results, attention] = await Promise.all([
+  const [steps, stats, enrollments, approval, peopleRows, results, attention, replies] = await Promise.all([
     listSteps(ctx, campaign.id),
     campaignStats(ctx, campaign.id),
     enrollmentViews(ctx, campaign.id),
@@ -562,6 +639,7 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
     enrollmentPeople(ctx, companyId, campaign.id).catch(() => null),
     resultRows(ctx, companyId, campaign.id).catch(() => null),
     attentionFacts(ctx, companyId),
+    listSteps(ctx, campaign.id).then((all) => replyList(ctx, companyId, campaign.id, all)).catch(() => null),
   ]);
   // The same resolution (and country) as the approve action, so the hash the bar sends matches when nothing changed.
   const setup = await messagingSetup(ctx, companyId).catch(() => null);
@@ -569,6 +647,7 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
   // Who it goes out as and what is wrong, without asking the web: the page shows this before anyone approves.
   const preflight = await gatherPreflight(ctx, companyId, campaign, steps, { network: false, audience: false }).catch(() => null);
   const running = enrollments.filter((row) => row.status === "running");
+  const enrolledIds = campaign.status === "draft" ? new Set<string>() : await enrolledContactIds(ctx, campaign.id).catch(() => new Set(enrollments.map((row) => row.contactId)));
   const fingerprint = audience ? audienceFingerprint(audience.eligible.map((contact) => contact.id)) : null;
   // The approval bar (plan 5.1): for an own campaign, how many of the people are current clients.
   const deciding = campaign.status === "draft" && Boolean(campaign.approvalIssueId);
@@ -616,11 +695,32 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
     people: peopleRows ? peopleView(peopleRows, steps, now) : null,
     peopleCapped: (peopleRows?.length ?? 0) < stats.enrolled,
     // Before launch nobody is enrolled: the People tab lists who would get it (the same audience the approver sees).
+    // A launched campaign: who matches the audience now but is not in it (a person enrolls them, never an agent on its own).
+    newPeople: campaign.status !== "draft" && campaign.status !== "completed" && audience
+      ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).slice(0, 200).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
+      : null,
+    newPeopleCount: campaign.status !== "draft" && campaign.status !== "completed" && audience ? audience.eligible.filter((contact) => !enrolledIds.has(contact.id)).length : null,
     audiencePeople: campaign.status === "draft" && audience
       ? audience.eligible.slice(0, 500).map((contact) => ({ contactId: contact.id, name: contact.name, email: campaignAddress(contact.emails) ?? null }))
       : null,
     results: results ? resultsView(steps, results) : null,
+    replies,
   };
+}
+
+/** The Results section for a date range: the same view as the detail's, plus the replies in that range. `from` is inclusive and `to` is EXCLUSIVE: to include 30 Nov, pass 1 Dec. */
+async function campaignResultsView(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
+  const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
+  const from = optionalString(params, "from");
+  const to = optionalString(params, "to");
+  for (const [key, value] of [["from", from], ["to", to]] as const) {
+    if (value && Number.isNaN(Date.parse(value))) throw new CampaignError(`${key} must be a date like 2026-11-01`);
+  }
+  const range = { from, to };
+  const steps = await listSteps(ctx, campaign.id);
+  const [rows, replies] = await Promise.all([resultRows(ctx, companyId, campaign.id, range), replyList(ctx, companyId, campaign.id, steps, range)]);
+  return { results: resultsView(steps, rows), replies };
 }
 
 /** Why this campaign cannot move between our own work and our own brands, or null when it can. */
@@ -703,38 +803,77 @@ async function listCampaignsRecord(ctx: PluginContext, companyId: string, params
 }
 
 async function createCampaignAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return createCampaignRecord(ctx, requiredCompany(context), params, { userId: context.actor.userId, agentId: context.actor.agentId });
+  return createCampaignRecord(ctx, requiredCompany(context), params, { userId: context.actor.userId, agentId: context.actor.agentId }, actionActor(context));
 }
 
 async function addStepAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return addStep(ctx, requiredCompany(context), params);
+  return addStep(ctx, requiredCompany(context), params, actionActor(context));
 }
 
 async function launchAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return launch(ctx, requiredCompany(context), params);
+  return launch(ctx, requiredCompany(context), params, actionActor(context));
 }
 
 async function pauseAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return setStatus(ctx, requiredCompany(context), params, "paused");
+  return setStatus(ctx, requiredCompany(context), params, "paused", actionActor(context));
 }
 
 async function resumeAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return setStatus(ctx, requiredCompany(context), params, "active");
+  return setStatus(ctx, requiredCompany(context), params, "active", actionActor(context));
 }
 
 async function completeAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return setStatus(ctx, requiredCompany(context), params, "completed");
+  return setStatus(ctx, requiredCompany(context), params, "completed", actionActor(context));
 }
 
 async function statsAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return stats(ctx, requiredCompany(context), params);
+  return stats(ctx, requiredCompany(context), params, actionActor(context));
 }
 
 async function enrollAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
-  return enroll(ctx, requiredCompany(context), params);
+  return enroll(ctx, requiredCompany(context), params, actionActor(context));
 }
 
-async function createCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner = {}) {
+/** Auto (`full`) cannot be chosen until it ships (plan Stage 5a). */
+const AUTO_LATER = "Auto mode arrives in a later release. For now a campaign runs in Off or Safe.";
+
+/** The mode a new campaign starts in: Safe unless the call names Off or Safe. Nobody creates in Auto (an agent never may). */
+function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMode | undefined {
+  if (params.autopilotMode === undefined || params.autopilotMode === null) return undefined;
+  const mode = parseCampaignMode(params.autopilotMode);
+  if (!mode) throw new CampaignError("autopilotMode must be off, safe or full.");
+  if (owner.agentId) {
+    const rule = agentMayCreateIn(mode);
+    if (!rule.allowed) throw new CampaignError(rule.reason);
+  }
+  if (mode === "full") throw new CampaignError(AUTO_LATER);
+  return mode;
+}
+
+/** The page's Add people (audience-import.ts). An own campaign's result carries the CRM call the page makes next. */
+async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts") {
+  const companyId = requiredCompany(context);
+  const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  if (step === "members") return listMembersWithReach(ctx, companyId, campaign, params.listName);
+  if (step === "contacts") return pickableContacts(ctx, companyId, campaign, params.query, params.tag);
+  if (step === "tick") return tickContacts(ctx, companyId, campaign, stringList(params, "contactIds") ?? []);
+  const people = step === "add" ? [person(1, params.name, params.email, params.phone)] : readCsvPeople(requiredString(params, "csv"), columnMapOf(params.columns)).people;
+  if (step === "preview") return previewImport(ctx, companyId, campaign, people, params.listName);
+  const result = await applyImport(ctx, companyId, campaign, people, readProvenance(params, actorLabel({ agentId: context.actor.agentId ?? "", userId: context.actor.userId })), params.listName);
+  const one = result.rows[0];
+  if (step === "add" && one && one.status !== "new" && !(one.status === "duplicate" && result.crm)) throw new CampaignError(`Not added: ${one.reason ?? one.status}`);
+  return result;
+}
+
+function columnMapOf(value: unknown): ColumnMap {
+  const map = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const pick = (key: string) => (typeof map[key] === "string" ? (map[key] as string) : null);
+  return { name: pick("name"), email: pick("email"), phone: pick("phone") };
+}
+
+/** Create (tool and page). A new draft is an edit of a draft (plan 5.2): an agent may not create one in Off. One entry. */
+async function createCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner, actor: CampaignActor | null) {
+  const autopilotMode = creationMode(params, owner);
   const client = await requireClient(ctx, companyId, readClientScope(params) ?? null);
   const campaign = createCampaign({
     companyId,
@@ -751,16 +890,20 @@ async function createCampaignRecord(ctx: PluginContext, companyId: string, param
     delivery: optionalString(params, "delivery"),
     ownerUserId: owner.userId ?? null,
     ownerAgentId: owner.agentId ?? null,
+    autopilotMode,
   });
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   await insertCampaign(ctx, campaign);
+  await logCampaignActivity(ctx, { companyId, actor, action: "create", summary: "created", campaign });
   return publicCampaign(campaign);
 }
 
-/** Edits a draft. `client` moves it to a client (or `null` to own work); omitted fields stay. */
-async function updateCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+/** Edits a draft. `client` moves it to a client (or `null` to own work); omitted fields stay. Gated (edit-draft); one entry. */
+async function updateCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const original = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   let campaign = original;
   if (campaign.status !== "draft") throw new CampaignError("Only a draft campaign can be edited");
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const scope = readClientScope(params);
   const audienceMode = optionalString(params, "audienceMode");
   if (scope !== undefined) {
@@ -785,19 +928,21 @@ async function updateCampaignRecord(ctx: PluginContext, companyId: string, param
     delivery: params.delivery === undefined ? campaign.delivery : optionalString(params, "delivery"),
     ownerUserId: campaign.ownerUserId,
     ownerAgentId: campaign.ownerAgentId,
+    autopilotMode: campaign.autopilotMode,
   });
   if (edited.delivery !== "auto") {
     // SMS and WhatsApp are sent by the plugin itself, so a campaign that has such a step cannot go back to a delivery that cannot send them.
     const texted = (await listSteps(ctx, campaign.id)).find((row) => stepChannel(row) !== "email");
     if (texted) throw new CampaignError(`This campaign has a ${stepChannel(texted) === "sms" ? "SMS" : "WhatsApp"} step, so its delivery must be auto.`);
   }
-  const next: CampaignDraft = { ...edited, approvalIssueId: campaign.approvalIssueId, winnerVariant: campaign.winnerVariant };
+  const next: CampaignDraft = { ...edited, approvalIssueId: campaign.approvalIssueId, winnerVariant: campaign.winnerVariant, pausedBy: campaign.pausedBy ?? null };
   // What goes out, to whom and when changed after approval was asked for: that approval no longer counts.
   const approvalReset = approvalFields(next) !== approvalFields(original)
     ? await invalidateApproval(ctx, companyId, next, "the campaign's audience, sender, delivery or dates changed")
     : false;
   await saveCampaign(ctx, next);
   if (approvalFields(next) !== approvalFields(original) || next.description !== original.description) await markEdited(ctx, next.id);
+  await logCampaignActivity(ctx, { companyId, actor, action: "edit", summary: "edited", campaign: next, details: { approvalReset } });
   return { ...publicCampaign(next), approvalReset };
 }
 
@@ -809,9 +954,10 @@ function approvalFields(campaign: CampaignDraft): string {
   ]);
 }
 
-async function addStep(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function addStep(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (campaign.status !== "draft") throw new CampaignError("Steps can only be added to a draft campaign");
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const steps = await listSteps(ctx, campaign.id);
   const channel = assertChannel(params.channel);
   assertStepFitsDelivery(campaign.delivery, channel);
@@ -834,6 +980,7 @@ async function addStep(ctx: PluginContext, companyId: string, params: Record<str
   await insertStep(ctx, { companyId, campaignId: campaign.id, step });
   await markEdited(ctx, campaign.id);
   const approvalReset = await invalidateApproval(ctx, companyId, campaign, `step ${step.position} was added`);
+  await logCampaignActivity(ctx, { companyId, actor, action: "add-step", summary: `added step ${step.position} to`, campaign, details: { position: step.position, channel, approvalReset } });
   return { campaignId: campaign.id, step, approvalReset };
 }
 
@@ -841,10 +988,12 @@ async function addStep(ctx: PluginContext, companyId: string, params: Record<str
  * `launch-campaign` (tool and page): a paused campaign enrolls its audience
  * again and runs; a draft launches only when a person approved it (normally
  * that already happened by itself when the approval was marked done).
+ * Both are a person's click in every mode (plan 5.2): an agent is refused first.
  */
-async function launch(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function launch(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   assertCanLaunch(campaign.status);
+  await assertAgentMay(ctx, companyId, campaign, actor, campaign.status === "paused" ? "launch-paused" : "first-launch");
   if (campaign.status === "draft") {
     if (!campaign.approvalIssueId) {
       throw new CampaignError("Request approval first (request-campaign-approval). It launches by itself once a person marks that issue done.");
@@ -856,7 +1005,7 @@ async function launch(ctx: PluginContext, companyId: string, params: Record<stri
       throw new CampaignError("The approval issue was closed while assigned to an agent. A person must approve it: reopen it, assign it to the approver and have them mark it done.");
     }
   }
-  return launchCampaign(ctx, companyId, campaign, { contactIds: stringList(params, "contactIds"), approvedByUserId: null });
+  return launchCampaign(ctx, companyId, campaign, { contactIds: stringList(params, "contactIds"), approvedByUserId: null, actor });
 }
 
 export interface LaunchResult {
@@ -876,7 +1025,9 @@ export interface LaunchResult {
 }
 
 /**
- * The one launch path (approval, sweep, tool). Checks: at least one step, a
+ * The one launch path (approval, sweep, tool). The caller passes the mode gate
+ * (an agent never launches; plan 5.2) and the launch writes one activity entry.
+ * Checks: at least one step, a
  * known audience, and an audience of every CRM contact only when the
  * approval said "All contacts (N)". Suppressed addresses are never enrolled.
  * Throws `CampaignError` with what to fix; changes nothing then.
@@ -885,9 +1036,11 @@ async function launchCampaign(
   ctx: PluginContext,
   companyId: string,
   campaign: CampaignDraft,
-  options: { contactIds?: string[]; approvedByUserId: string | null },
+  options: { contactIds?: string[]; approvedByUserId: string | null; actor: CampaignActor | null },
 ): Promise<LaunchResult> {
   assertCanLaunch(campaign.status);
+  const from = campaign.status;
+  await assertAgentMay(ctx, companyId, campaign, options.actor, from === "paused" ? "launch-paused" : "first-launch");
   // A client's campaign launches the first time only with the client's written yes on record (plan 5.1): a hand-marked issue is not enough.
   // One of our own brands is not a client: it launches like an own campaign.
   const forClient = await isClientCampaign(ctx, companyId, campaign);
@@ -961,6 +1114,15 @@ async function launchCampaign(
       skippedRunning += 1;
     }
   }
+  const again = from === "paused";
+  await logCampaignActivity(ctx, {
+    companyId,
+    actor: options.actor,
+    action: again ? "launch-paused" : "launch",
+    summary: again ? `launched again (resumed, ${enrolled} enrolled)` : `launched (${enrolled} enrolled)`,
+    campaign,
+    details: { from, enrolled, ...(again ? { pausedBy: campaign.pausedBy ?? null } : {}) },
+  });
   return { campaignId: campaign.id, status: "active", enrolled, skippedSuppressed: suppressedCount, skippedNotReachable: notReachable, skippedRunning, audience, firstStepAt: start.toISOString() };
 }
 
@@ -977,7 +1139,9 @@ function launchSummary(result: LaunchResult): string {
 /** A person marked the approval done: launch now, or hand the approval back with the reason. */
 async function launchOnApproval(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, approvedByUserId: string | null): Promise<LaunchResult | null> {
   try {
-    const result = await launchCampaign(ctx, companyId, campaign, { approvedByUserId });
+    // A person approved it (the issue event, the sweep or Approve and launch); an unnamed one is the plugin acting on it.
+    const actor: CampaignActor = approvedByUserId ? { kind: "user", id: approvedByUserId } : { kind: "auto" };
+    const result = await launchCampaign(ctx, companyId, campaign, { approvedByUserId, actor });
     if (!result.alreadyLaunched) await commentOn(ctx, companyId, issueId, launchSummary(result));
     return result;
   } catch (error) {
@@ -1094,29 +1258,67 @@ async function logReplyTool(ctx: PluginContext, companyId: string, params: Recor
   return { logged: true, id, messageId, outcome, campaignId: reply.campaignId, enrollmentId: reply.enrollmentId, next: "Mark the reply issue done." };
 }
 
-async function setStatus(ctx: PluginContext, companyId: string, params: Record<string, unknown>, to: "paused" | "active" | "completed") {
+/**
+ * Pause, resume or complete (tool and page action). A pause records who paused it (`paused_by`); a resume clears
+ * `paused_by`. A complete keeps it, for the record of the last pause. Each writes one activity entry and one change row.
+ * Mode gates (plan 5.2): an agent may always pause; it resumes only its own pause and completes only in Auto.
+ */
+async function setStatus(ctx: PluginContext, companyId: string, params: Record<string, unknown>, to: "paused" | "active" | "completed", actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (to === "paused") assertCanPause(campaign.status);
   if (to === "active") {
     if (campaign.status !== "paused") throw new CampaignError("Only a paused campaign can be resumed");
   }
   if (to === "completed") assertCanComplete(campaign.status);
-  campaign.status = to;
-  await saveCampaign(ctx, campaign);
-  return { campaignId: campaign.id, status: to };
+  if (to === "active") await assertAgentMay(ctx, companyId, campaign, actor, resumeRule(campaign, actor));
+  if (to === "completed") await assertAgentMay(ctx, companyId, campaign, actor, "complete");
+  const pausedBy = to === "paused" ? (actor ? actorRef(actor) : null) : to === "active" ? null : campaign.pausedBy ?? null;
+  await setCampaignStatus(ctx, campaign, to, pausedBy);
+  const verb = { paused: ["pause", "paused"], active: ["resume", "resumed"], completed: ["complete", "completed"] }[to];
+  await logCampaignActivity(ctx, { companyId, actor, action: verb[0]!, summary: verb[1]!, campaign, details: { from: campaign.status, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) } });
+  await recordCampaignChange(ctx, {
+    companyId, campaignId: campaign.id, kind: verb[0] as "pause" | "resume" | "complete", actor, reason: params.reason,
+    detail: { from: campaign.status, to, ...(to === "active" ? { pausedBy: campaign.pausedBy ?? null } : {}) },
+  });
+  return { campaignId: campaign.id, status: to, ...(to === "paused" ? { pausedBy } : {}) };
 }
 
-async function stats(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+/**
+ * `set-campaign-mode` (tool) and `campaigns.set-mode` (page). An agent may keep or lower the mode, never raise it; a
+ * person may choose Off or Safe. Auto (`full`) is refused for everyone until it ships. A change applies from now on.
+ */
+async function setMode(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  const mode = parseCampaignMode(params.mode);
+  if (!mode) throw new CampaignError("mode must be off, safe or full.");
+  if (!actor || actor.kind === "auto") throw new CampaignError("Only a signed-in person or an agent changes a campaign's mode.");
+  const from = campaign.autopilotMode ?? "safe";
+  if (actor.kind === "agent") {
+    const rule = agentMaySetMode(from, mode);
+    if (!rule.allowed) throw new CampaignError(rule.reason);
+  }
+  if (mode === "full") throw new CampaignError(AUTO_LATER);
+  if (mode === from) return { campaignId: campaign.id, mode, previousMode: from, changed: false };
+  if (!(await setCampaignMode(ctx, campaign, mode))) throw new CampaignError(`Campaign ${campaign.id} was not found.`);
+  await logCampaignActivity(ctx, { companyId, actor, action: "set-mode", summary: `set the mode to ${CAMPAIGN_MODE_LABELS[mode]} (was ${CAMPAIGN_MODE_LABELS[from]}) on`, campaign, mode, details: { from } });
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "mode", actor, reason: params.reason, detail: { from, to: mode } });
+  return { campaignId: campaign.id, mode, previousMode: from, changed: true };
+}
+
+async function stats(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
+  const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
   const counts = await campaignStats(ctx, campaign.id);
   return { campaignId: campaign.id, ...counts };
 }
 
-async function enroll(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+/**
+ * Enroll one contact (tool and page). Into a draft an agent may in Safe and Auto, not in Off; into a launched campaign
+ * a person enrolls, in every mode (plan 5.2, Q4). One entry.
+ */
+async function enroll(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
-  if (campaign.status !== "active" && campaign.status !== "draft") {
-    throw new CampaignError("Enroll only in an active or draft campaign");
-  }
+  await assertAgentMay(ctx, companyId, campaign, actor, assertCanEnroll(campaign.status));
   const steps = await listSteps(ctx, campaign.id);
   const contactId = requiredString(params, "contactId");
   const [contact] = await crmContactsByIds(ctx, companyId, [contactId]);
@@ -1141,6 +1343,7 @@ async function enroll(ctx: PluginContext, companyId: string, params: Record<stri
     variant: pickVariant(campaign, steps, contactId),
   });
   await insertEnrollment(ctx, enrollment);
+  await logCampaignActivity(ctx, { companyId, actor, action: "enroll", summary: `enrolled contact ${contactId} in`, campaign, details: { contactId, enrollmentId: enrollment.id, status: campaign.status } });
   return enrollment;
 }
 
@@ -1306,9 +1509,10 @@ async function onIssueUpdated(ctx: PluginContext, event: PluginEvent) {
   await launchOnApproval(ctx, companyId, campaign, issue.id, personId);
 }
 
-async function requestApproval(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function requestApproval(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   assertCanRequestApproval(campaign.status);
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   if (campaign.approvalIssueId) {
     const current = await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null);
     if (current && current.status !== "cancelled") throw new CampaignError(`Approval was already requested for this campaign (issue ${campaign.approvalIssueId}). It launches by itself once a person marks that issue done.`);
@@ -1383,6 +1587,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
   await setLaunchError(ctx, campaign.id, null);
   // Who this approval is for: a launch compares against it, so someone added to the audience meanwhile is noticed.
   await setApprovalAudience(ctx, campaign.id, audienceFingerprint(eligible.map((contact) => contact.id)));
+  await logCampaignActivity(ctx, { companyId, actor, action: "request-approval", summary: "asked for approval of", campaign, details: { approvalIssueId: approval.id, willGet: eligible.length } });
   return {
     campaignId: campaign.id,
     approvalIssueId: approval.id,
@@ -1408,6 +1613,8 @@ export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delive
     ? `contacts tagged ${campaign.audienceTags.length ? campaign.audienceTags.map((tag) => `\`${tag}\``).join(", ") : "(no tags: all contacts)"}`
     : campaign.audienceMode === "client_contact"
       ? `the client contact ${campaign.clientName ?? campaign.clientRef ?? ""}`.trim()
+      : campaign.audienceMode === "client_list"
+        ? `the people on ${campaign.clientName ?? campaign.clientRef ?? "the client"}'s list`
       : `the contacts at ${campaign.clientName ?? campaign.clientRef ?? "the client"}`;
   return reviewerBrief({
     what: `the launch of campaign ${campaign.name} (${campaign.delivery === "email" ? "sent by email through the Mailbox" : "each step opens an issue"})`,
@@ -1424,9 +1631,10 @@ export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delive
   });
 }
 
-async function createAbVariant(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function createAbVariant(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (campaign.status !== "draft") throw new CampaignError("A/B variants can only be added to a draft campaign");
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const position = integer(params.position, "position");
   const existing = await listSteps(ctx, campaign.id);
   const original = existing.find((step) => step.position === position && step.variant === "a");
@@ -1454,11 +1662,13 @@ async function createAbVariant(ctx: PluginContext, companyId: string, params: Re
   await insertStep(ctx, { companyId, campaignId: campaign.id, step });
   await markEdited(ctx, campaign.id);
   const approvalReset = await invalidateApproval(ctx, companyId, campaign, `a B version of step ${position} was added`);
+  await logCampaignActivity(ctx, { companyId, actor, action: "add-variant", summary: `added a B version of step ${position} to`, campaign, details: { position, approvalReset } });
   return { campaignId: campaign.id, step, approvalReset };
 }
 
-async function funnel(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function funnel(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
   const funnel = await campaignFunnel(ctx, campaign.id);
   return { campaignId: campaign.id, ...funnel };
 }
@@ -1478,16 +1688,33 @@ async function recordStepEvent(ctx: PluginContext, companyId: string, params: Re
   return { enrollmentId: enrollment.id, stepPosition, eventType };
 }
 
-async function stepAnalytics(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function stepAnalytics(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
   const byStep = await stepEventStats(ctx, campaign.id);
   return { campaignId: campaign.id, byStep };
 }
 
-async function setStepHtmlAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+/** Results read: per step and version counts for a date range. Reads existing events only. Not for an agent in Off. */
+async function campaignResults(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
+  const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
+  const from = optionalString(params, "from");
+  const to = optionalString(params, "to");
+  for (const [key, value] of [["from", from], ["to", to]] as const) {
+    if (value && Number.isNaN(Date.parse(value))) throw new CampaignError(`${key} must be a date like 2026-11-01`);
+  }
+  const range = { from, to };
+  const byVersion = await stepEventStatsByVersion(ctx, campaign.id, range);
+  const byStep = await stepEventStats(ctx, campaign.id, range);
+  return { campaignId: campaign.id, from: from ?? null, to: to ?? null, byStep, byVersion };
+}
+
+async function setStepHtmlAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   // The approver saw the copy: what goes out may only change on a draft.
   if (campaign.status !== "draft") throw new CampaignError("Only a draft campaign's steps can change. Pause it and create a new draft instead.");
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const position = integer(params.position, "position");
   const variant = params.variant == null ? "a" : assertVariant(requiredString(params, "variant"));
   const html = requiredString(params, "html");
@@ -1498,12 +1725,14 @@ async function setStepHtmlAction(ctx: PluginContext, companyId: string, params: 
   await setStepHtml(ctx, { companyId, campaignId: campaign.id, position, variant, html });
   await markEdited(ctx, campaign.id);
   const approvalReset = await invalidateApproval(ctx, companyId, campaign, `the HTML of step ${position}${variant === "b" ? "B" : ""} changed`);
+  await logCampaignActivity(ctx, { companyId, actor, action: "set-step-html", summary: `set the HTML of step ${position}${variant === "b" ? "B" : ""} on`, campaign, details: { position, variant, approvalReset } });
   return { campaignId: campaign.id, position, variant, htmlSet: true, approvalReset };
 }
 
-async function editCampaignStepAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function editCampaignStepAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (campaign.status !== "draft") throw new CampaignError("Only a draft campaign's steps can change. Pause it and create a new draft instead.");
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const position = integer(params.position, "position");
   const variant = params.variant == null ? "a" : assertVariant(requiredString(params, "variant"));
   const subject = params.subject == null ? undefined : requiredString(params, "subject");
@@ -1515,6 +1744,7 @@ async function editCampaignStepAction(ctx: PluginContext, companyId: string, par
   await updateStepText(ctx, { companyId, campaignId: campaign.id, position, variant, subject, body: text });
   await markEdited(ctx, campaign.id);
   const approvalReset = await invalidateApproval(ctx, companyId, campaign, `the text of step ${position}${variant === "b" ? "B" : ""} changed`);
+  await logCampaignActivity(ctx, { companyId, actor, action: "edit-step", summary: `edited the text of step ${position}${variant === "b" ? "B" : ""} on`, campaign, details: { position, variant, approvalReset } });
   // Preflight on the edited steps (no link check over the network), so the writer sees at once whether the fix holds.
   const result = await gatherPreflight(ctx, companyId, campaign, await listSteps(ctx, campaign.id), { network: false });
   return {
@@ -1545,7 +1775,7 @@ async function listTemplatesAction(ctx: PluginContext, companyId: string) {
   return rows.map((row) => ({ id: row.id, name: row.name, description: row.description }));
 }
 
-async function createFromTemplate(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner = {}) {
+async function createFromTemplate(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner, actor: CampaignActor | null) {
   const template = await getCampaignTemplate(ctx, requiredString(params, "templateId"));
   if (!template || template.company_id !== companyId) throw new CampaignError("Template was not found");
   const steps = parseSteps(template.steps);
@@ -1560,10 +1790,12 @@ async function createFromTemplate(ctx: PluginContext, companyId: string, params:
     ownerAgentId: owner.agentId ?? null,
   });
   for (const step of steps) assertStepFitsDelivery(campaign.delivery, stepChannel(step));
+  await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   await insertCampaign(ctx, campaign);
   for (const step of steps) {
     await insertStep(ctx, { companyId, campaignId: campaign.id, step });
   }
+  await logCampaignActivity(ctx, { companyId, actor, action: "create", summary: "created", campaign, details: { templateId: template.id, stepCount: steps.length } });
   return { campaignId: campaign.id, stepCount: steps.length, client: publicCampaign(campaign).client };
 }
 
@@ -1608,19 +1840,26 @@ function templateSteps(params: Record<string, unknown>): Array<{ subject: string
   return result;
 }
 
-async function declareWinner(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+/** A person picks the A/B winner in Off and Safe; in Auto an agent may when the significance rule names it (plan 5.2). One entry. */
+async function declareWinner(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   assertCanDeclareWinner(campaign.status);
   const winner = assertVariant(requiredString(params, "winner"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "declare-winner", { winner });
   const suggestion = await abSuggestionFor(ctx, campaign.id);
+  const before = campaign.winnerVariant ?? null;
   campaign.winnerVariant = winner;
   await saveCampaign(ctx, campaign);
+  await logCampaignActivity(ctx, { companyId, actor, action: "declare-winner", summary: `declared version ${winner.toUpperCase()} the winner of`, campaign, details: { winner, before, suggestion: suggestion.suggestion } });
+  // The numbers it rested on: the reply-rate suggestion at the moment of the decision.
+  await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "winner", actor, reason: params.reason, evidence: { ...suggestion }, detail: { winner, before } });
   return { campaignId: campaign.id, winner, suggestion };
 }
 
 /** Reply-rate verdict per variant (kit `experimentVerdict`); a person still declares with declare-ab-winner. */
-async function suggestWinner(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function suggestWinner(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
   const suggestion = await abSuggestionFor(ctx, campaign.id);
   return { campaignId: campaign.id, winnerVariant: campaign.winnerVariant, ...suggestion };
 }
@@ -1653,6 +1892,8 @@ function publicCampaign(campaign: CampaignDraft) {
     approvedByUserId: campaign.approvedByUserId ?? null,
     launchedAt: isoTime(campaign.launchedAt),
     launchError: campaign.launchError ?? null,
+    autopilotMode: campaign.autopilotMode ?? "safe",
+    pausedBy: campaign.pausedBy ?? null,
   };
 }
 

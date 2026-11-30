@@ -5,13 +5,14 @@
  */
 import { useState, type ReactNode } from "react";
 import { Button, ChartColumn, CircleAlert, Clock, LayoutDashboard, Mail, Pill, Send, Tabs, Users, formatDate, formatShortDate, tokens, tone } from "@partnersinbiz/pib-plugin-ui";
-import { approvalState, bodyPreview, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
+import { approvalState, bodyPreview, modeChoices, modeOf, modeTitle, DELIVERY_DETAIL, deliveryKey, deliveryLabel, orderedSteps, showApprovalBar, type NextSend } from "../detail.js";
 import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
+import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
 import { PeopleTab, type AudiencePerson } from "./people.js";
-import { ResultsTab } from "./results.js";
+import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
 import type { CampaignState } from "../attention.js";
-import type { CampaignResults, PersonView } from "../people.js";
+import type { CampaignResults, PersonView, ReplyView } from "../people.js";
 
 export type DetailTab = "summary" | "people" | "emails" | "results";
 
@@ -25,9 +26,11 @@ export interface CampaignDetailData {
     name: string;
     description: string;
     status: string;
+    /** Off, Safe or Auto (`full`): what an agent may do here. Absent from an older worker (Safe). */
+    autopilotMode?: "off" | "safe" | "full";
     delivery?: "issue" | "email" | "auto";
     audienceTags: string[];
-    audienceMode?: "tags" | "client_contacts" | "client_contact";
+    audienceMode?: "tags" | "client_contacts" | "client_contact" | "client_list";
     client?: { kind: "company" | "contact"; id: string; name: string | null } | null;
     startAt?: string | null;
     launchedAt?: string | null;
@@ -73,7 +76,12 @@ export interface CampaignDetailData {
   peopleCapped?: boolean;
   /** Before launch: who would get it. */
   audiencePeople?: AudiencePerson[] | null;
+  /** A launched campaign: people who match the audience now and are not in it (the first 200, and how many in all). */
+  newPeople?: NewPerson[] | null;
+  newPeopleCount?: number | null;
   results?: CampaignResults | null;
+  /** The latest replies with their text. Null when they could not be read. */
+  replies?: ReplyView[] | null;
   /** Where a person may move this draft: our own work or one of our own brands (`client` null is our own). Empty when it cannot move. */
   moveTargets?: Array<{ client: string | null; name: string }>;
 }
@@ -84,6 +92,8 @@ export interface DetailActions {
   onLaunch: () => void;
   onAddStep: () => void;
   onPause: () => void;
+  /** A person changes the mode (Off or Safe; Auto is not chosen yet). */
+  onSetMode?: (mode: "off" | "safe") => void;
   onResume: () => void;
   onEnrollNew: () => void;
   onComplete: () => void;
@@ -92,6 +102,13 @@ export interface DetailActions {
   onSendBack: (note: string) => void;
   /** Move a draft to our own work (null) or to one of our own brands (`company:<id>`). */
   onMove?: (client: string | null) => void;
+  /** Reads the Results numbers for a date range. */
+  onResults?: (range: ResultsRange) => Promise<ResultsPayload>;
+  /** Add people (Stage 4c). Absent from a host that cannot reach the worker's audience actions. */
+  addPeople?: AddPeopleApi;
+  onPeopleAdded?: (message: string) => void;
+  /** A person enrolls one new person into a launched campaign. */
+  onEnrollPerson?: (contactId: string) => void;
 }
 
 /** "All contacts", "Contacts tagged vip, hot", "Contacts at Northwind", "Northwind only". */
@@ -100,6 +117,7 @@ export function audienceText(campaign: Pick<CampaignDetailData["campaign"], "aud
   const client = campaign.client?.name ?? null;
   if (campaign.audienceMode === "client_contacts") return tags ? `Contacts at ${client ?? "the client"} tagged ${tags}` : `Contacts at ${client ?? "the client"}`;
   if (campaign.audienceMode === "client_contact") return `${client ?? "The client contact"} only`;
+  if (campaign.audienceMode === "client_list") return `People on ${client ?? "the client"}'s list`;
   return tags ? `Contacts tagged ${tags}` : "All contacts";
 }
 
@@ -133,6 +151,37 @@ function nextSendText(data: CampaignDetailData, numbers: Map<number, number>, no
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
+/** The list's read-only mode chip. */
+export function ModePill({ campaign }: { campaign: { autopilotMode?: "off" | "safe" | "full" | null } }) {
+  const mode = modeOf(campaign);
+  const label = modeChoices().find((c) => c.mode === mode)!.label;
+  return <Pill tone={mode === "off" ? "neutral" : mode === "full" ? "warn" : "info"} title={modeTitle(mode)}>{`Mode: ${label}`}</Pill>;
+}
+
+/** The campaign screen's mode chip: Off, Safe, and Auto shown but not selectable. */
+export function ModeChip({ campaign, busy, onSetMode }: { campaign: { autopilotMode?: "off" | "safe" | "full" | null }; busy: boolean; onSetMode?: (mode: "off" | "safe") => void }) {
+  const current = modeOf(campaign);
+  return (
+    <div role="group" aria-label="What agents may do on this campaign" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", minWidth: 0 }}>
+      <span style={{ fontSize: 12.5, color: tokens.muted }}>Agent mode</span>
+      {modeChoices().map((choice) => (
+        <Button
+          key={choice.mode}
+          type="button"
+          variant={choice.mode === current ? "primary" : "secondary"}
+          style={{ height: 28, fontSize: 12.5 }}
+          title={choice.title}
+          aria-pressed={choice.mode === current}
+          disabled={busy || !choice.selectable || !onSetMode}
+          onClick={() => { if (choice.selectable && choice.mode !== current) onSetMode?.(choice.mode as "off" | "safe"); }}
+        >
+          {choice.label}{choice.selectable ? "" : " (arrives later)"}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function CampaignDetail({ data, actions, linkFor, now = new Date(), initialTab = "summary" }: {
   data: CampaignDetailData;
   actions: DetailActions;
@@ -142,6 +191,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
 }) {
   const { campaign, approval, audience, enrolled } = data;
   const [tab, setTab] = useState<DetailTab>(initialTab);
+  const [listKey, setListKey] = useState(0);
   const draft = campaign.status === "draft";
   const peopleCount = draft ? audience?.willGet ?? null : enrolled.total;
   const state = approvalState(campaign);
@@ -182,6 +232,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           {data.state ? <Pill tone={data.state.tone} dot>{data.state.label}</Pill> : <StatusPill status={campaign.status} />}
         </div>
+        <ModeChip campaign={campaign} busy={actions.busy} onSetMode={actions.onSetMode} />
         {data.state?.key === "stuck" ? (
           <Callout tone="bad">
             {data.state.detail} <button type="button" onClick={() => setTab("people")} style={linkButton}>See who is held</button>
@@ -278,6 +329,13 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
             ) : null}
           </>
         )}
+        {actions.addPeople && campaign.status !== "completed" ? (
+          <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <div><AddPeople api={actions.addPeople} own={!campaign.client} disabled={actions.busy} onChanged={(message) => { setListKey((key) => key + 1); actions.onPeopleAdded?.(message); }} /></div>
+            {draft && campaign.audienceMode === "client_list" ? <ClientListMembers api={actions.addPeople} refreshKey={listKey} /> : null}
+          </div>
+        ) : null}
+        {!draft && actions.onEnrollPerson ? <NewPeoplePanel count={data.newPeopleCount ?? 0} people={data.newPeople ?? []} busy={actions.busy} onEnroll={actions.onEnrollPerson} /> : null}
         <p style={{ margin: 0 }}><button type="button" onClick={() => setTab("people")} style={linkButton}>{draft ? "See who would get it" : "See everyone and where they stand"}</button></p>
       </Section>
 
@@ -332,7 +390,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         </>
       ) : null}
 
-      {tab === "results" ? <ResultsTab results={data.results ?? null} draft={draft} delivery={deliveryKey(campaign.delivery)} /> : null}
+      {tab === "results" ? <ResultsTab results={data.results ?? null} replies={data.replies} load={actions.onResults} draft={draft} delivery={deliveryKey(campaign.delivery)} /> : null}
     </div>
   );
 }

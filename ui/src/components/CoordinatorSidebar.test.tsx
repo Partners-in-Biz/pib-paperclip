@@ -10,16 +10,16 @@ import { coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey } fro
 import { queryKeys } from "@/lib/queryKeys";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const fixture = vi.hoisted(() => ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), pathname: "/COO/issues", collapsed: false, userId: "reviewer", chats: [] as Array<{ isUnreadForMe: boolean }>,
+const fixture = vi.hoisted(() => ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), pathname: "/COO/issues", collapsed: false, isMobile: false, sessionLoaded: true, setCollapseScope: vi.fn(), toggleCollapsed: vi.fn(), userId: "reviewer", chats: [] as Array<{ isUnreadForMe: boolean }>,
   recentTasks: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, projectTasks: vi.fn(), enableCases: false, agents: [] as Agent[],
-  pluginSlots: [] as unknown[], pluginLaunchers: [] as unknown[] }));
+  pluginSlots: [] as unknown[], pluginLaunchers: [] as unknown[], mountProps: [] as Array<{ className?: string }>, setSidebarOpen: vi.fn() }));
 vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () => ({
-  companyId: "company", userId: fixture.userId, agents: { data: fixture.agents }, chats: { data: fixture.chats }, session: { isSuccess: true },
+  companyId: "company", userId: fixture.userId, agents: { data: fixture.agents }, chats: { data: fixture.chats }, session: { isSuccess: fixture.sessionLoaded },
 }) }));
 vi.mock("@/hooks/useRecentTasks", () => ({ useRecentTasks: () => ({ entries: fixture.recentTasks }) }));
 vi.mock("@/api/issues", () => ({ issuesApi: { listCompact: fixture.projectTasks } }));
 vi.mock("@/context/DialogContext", () => ({ useDialogActions: () => ({ openNewIssue: fixture.openNewIssue }) }));
-vi.mock("@/context/SidebarContext", () => ({ useSidebar: () => ({ collapsed: fixture.collapsed, peeking: false, isMobile: false, setSidebarOpen: vi.fn() }) }));
+vi.mock("@/context/SidebarContext", () => ({ useSidebar: () => ({ collapsed: fixture.collapsed, peeking: false, isMobile: fixture.isMobile, setSidebarOpen: fixture.setSidebarOpen, setCollapseScope: fixture.setCollapseScope, toggleCollapsed: fixture.toggleCollapsed }) }));
 vi.mock("@/api/auth", () => ({ authApi: { getSession: async () => ({ session: { id: "s", userId: "u" }, user: null, memberRestrictions: [] }) } }));
 vi.mock("@/api/attention", () => ({ attentionApi: { list: fixture.attention, summary: fixture.summary } }));
 vi.mock("@/api/instanceSettings", () => ({ instanceSettingsApi: { getExperimental: async () => ({ enableCases: fixture.enableCases }) } }));
@@ -28,12 +28,17 @@ vi.mock("./SidebarCompanyMenu", () => ({ SidebarCompanyMenu: () => null }));
 vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: { id: "company", issuePrefix: "COO" } }) }));
 vi.mock("@/plugins/slots", () => ({
   usePluginSlots: () => ({ slots: fixture.pluginSlots }),
-  PluginSlotOutlet: ({ slotTypes, context }: { slotTypes: string[]; context: { companyPrefix: string | null } }) =>
-    <div data-plugin-slot-types={slotTypes.join(",")} data-prefix={context.companyPrefix ?? ""}>Plugin slot outlet</div>,
+  PluginSlotOutlet: ({ slotTypes, context, filter, className }: { className?: string; slotTypes: string[]; context: { companyPrefix: string | null }; filter?: (slot: { pluginKey: string; id: string }) => boolean }) =>
+    <div className={className} data-plugin-slot-types={slotTypes.join(",")} data-prefix={context.companyPrefix ?? ""}>Plugin slot outlet{(fixture.pluginSlots as Array<{ pluginKey: string; id: string; displayName: string; rendersNothing?: boolean }>).filter(slot => !filter || filter(slot)).map(slot => slot.rendersNothing ? <div key={slot.id} data-outlet-empty={slot.id} /> :
+      <span key={slot.id} data-outlet-app={slot.id}>{slot.displayName}</span>)}</div>,
+  PluginSlotMount: (props: { slot: { id: string; displayName: string }; className?: string }) => {
+    fixture.mountProps.push(props);
+    return <span data-mounted-app={props.slot.id}><a href={`/app/${props.slot.id}`}>{props.slot.displayName}</a><button type="button" aria-label={`Expand ${props.slot.displayName}`}>v</button></span>;
+  },
 }));
 vi.mock("@/plugins/launchers", () => ({
   usePluginLaunchers: () => ({ launchers: fixture.pluginLaunchers }),
-  PluginLauncherOutlet: ({ placementZones }: { placementZones: string[] }) => <div data-plugin-launcher-zone={placementZones.join(",")}>Plugin launcher outlet</div>,
+  PluginLauncherOutlet: ({ placementZones, className }: { placementZones: string[]; className?: string }) => <div className={className} data-plugin-launcher-zone={placementZones.join(",")}>Plugin launcher outlet</div>,
 }));
 vi.mock("@/lib/router", () => ({
   useLocation: () => ({ pathname: fixture.pathname, search: "" }),
@@ -57,8 +62,8 @@ function summary(items: AttentionItem[]) {
 
 let root: Root, container: HTMLDivElement, client: QueryClient;
 beforeEach(() => {
-  vi.clearAllMocks(); localStorage.clear(); fixture.collapsed = false; fixture.userId = "reviewer"; fixture.pathname = "/COO/issues";
-  fixture.chats = []; fixture.recentTasks = []; fixture.projects = []; fixture.enableCases = false; fixture.agents = []; fixture.pluginSlots = []; fixture.pluginLaunchers = [];
+  vi.clearAllMocks(); localStorage.clear(); fixture.collapsed = false; fixture.isMobile = false; fixture.sessionLoaded = true; fixture.userId = "reviewer"; fixture.pathname = "/COO/issues";
+  fixture.chats = []; fixture.recentTasks = []; fixture.projects = []; fixture.enableCases = false; fixture.agents = []; fixture.pluginSlots = []; fixture.pluginLaunchers = []; fixture.mountProps = [];
   fixture.summary.mockResolvedValue(summary([pending("question"), pending("review")]));
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -323,5 +328,130 @@ describe("Coordinator plugin navigation", () => {
     fixture.pluginLaunchers = [{ id: "open" }]; fixture.collapsed = true;
     await renderSidebar();
     expect(container.querySelector(".design-sidebar-apps")).toBeNull();
+  });
+});
+
+const appSlot = (id: string, order = 0) => ({ pluginKey: `pib.${id}`, id, displayName: id.toUpperCase(), type: "sidebar", order });
+const appKey = (id: string) => `slot:pib.${id}:${id}`;
+const hiddenKey = (user = "reviewer") => `paperclip.coordinator.hidden-apps.v1:${user}`;
+const openMore = async () => act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!.click());
+const appToggle = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label^="${name} "][aria-label$="sidebar"]`)!;
+
+describe("Coordinator apps in More", () => {
+  it("lists every app in manifest order with a pin toggle and mounts without a className", async () => {
+    fixture.pluginSlots = [appSlot("crm"), appSlot("wiki")];
+    await renderSidebar(); await openMore();
+    const group = document.querySelector(".design-sidebar-more-apps")!;
+    expect([...group.querySelectorAll("[data-mounted-app]")].map(node => node.getAttribute("data-mounted-app"))).toEqual(["crm", "wiki"]);
+    expect(fixture.mountProps.length).toBeGreaterThan(0);
+    expect(fixture.mountProps.every(props => props.className === undefined)).toBe(true);
+    expect(appToggle("Unpin CRM").getAttribute("aria-pressed")).toBe("true");
+    expect(group.textContent).toContain("Apps");
+  });
+  it("unpinning removes the app from the sidebar section at once and pinning restores it", async () => {
+    fixture.pluginSlots = [appSlot("crm"), appSlot("wiki")];
+    await renderSidebar(); await openMore();
+    const outlet = () => [...container.querySelectorAll("[data-outlet-app]")].map(node => node.getAttribute("data-outlet-app"));
+    expect(outlet()).toEqual(["crm", "wiki"]);
+    await act(async () => appToggle("Unpin CRM").click());
+    expect(outlet()).toEqual(["wiki"]);
+    expect(JSON.parse(localStorage.getItem(hiddenKey())!)).toEqual([appKey("crm")]);
+    expect(appToggle("Pin CRM").getAttribute("aria-pressed")).toBe("false");
+    await act(async () => appToggle("Pin CRM").click());
+    expect(outlet()).toEqual(["crm", "wiki"]);
+  });
+  it("follows another tab and shows a new app by default", async () => {
+    fixture.pluginSlots = [appSlot("crm")];
+    await renderSidebar();
+    localStorage.setItem(hiddenKey(), JSON.stringify([appKey("crm")]));
+    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: hiddenKey() })); });
+    expect(container.querySelector(".design-sidebar-apps")).toBeNull();
+    fixture.pluginSlots = [appSlot("crm"), appSlot("new")];
+    await renderSidebar();
+    expect(container.querySelector('[data-outlet-app="new"]')).not.toBeNull();
+  });
+  it("drops the whole Apps section when everything is unpinned, even with launchers", async () => {
+    fixture.pluginSlots = [appSlot("crm")];
+    fixture.pluginLaunchers = [{ id: "launch" }];
+    localStorage.setItem(hiddenKey(), JSON.stringify([appKey("crm")]));
+    await renderSidebar();
+    expect(container.querySelector(".design-sidebar-apps")).toBeNull();
+    await openMore();
+    expect(document.querySelector(".design-sidebar-more-apps [data-plugin-launcher-zone]")).toBeNull();
+  });
+  it("hides the Apps header when the remaining slot renders nothing, and shows it again when a row returns", async () => {
+    fixture.pluginSlots = [appSlot("crm"), { ...appSlot("ghost"), rendersNothing: true }];
+    localStorage.setItem(hiddenKey(), JSON.stringify([appKey("crm")]));
+    await renderSidebar();
+    expect(container.querySelector(".design-sidebar-apps")).not.toBeNull();
+    expect((container.querySelector(".design-sidebar-apps") as HTMLElement).style.display).toBe("none");
+    localStorage.setItem(hiddenKey(), JSON.stringify([]));
+    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: hiddenKey() })); });
+    expect((container.querySelector(".design-sidebar-apps") as HTMLElement).style.display).toBe("");
+  });
+  it("uses the signed-in user's key only and disables toggles without a user", async () => {
+    fixture.pluginSlots = [appSlot("crm")];
+    localStorage.setItem(hiddenKey("someone-else"), JSON.stringify([appKey("crm")]));
+    await renderSidebar();
+    expect(container.querySelector('[data-outlet-app="crm"]')).not.toBeNull();
+    fixture.userId = null as unknown as string;
+    await renderSidebar(); await openMore();
+    expect(appToggle("Unpin CRM").disabled).toBe(true);
+    expect(container.querySelector('[data-outlet-app="crm"]')).not.toBeNull();
+  });
+  it("closes More on a link click but not on an expander click", async () => {
+    fixture.pluginSlots = [appSlot("crm")];
+    await renderSidebar(); await openMore();
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Expand CRM"]')!.click());
+    expect(document.querySelector(".design-sidebar-more-apps")).not.toBeNull();
+    await act(async () => document.querySelector<HTMLAnchorElement>(".design-sidebar-more-apps a")!.click());
+    expect(document.querySelector(".design-sidebar-more-apps")).toBeNull();
+  });
+  it("shows no Apps group without any app", async () => {
+    await renderSidebar(); await openMore();
+    expect(document.querySelector(".design-sidebar-more-apps")).toBeNull();
+  });
+});
+
+describe("Coordinator collapse toggle", () => {
+  const toggle = (label: string) => container.querySelector<HTMLButtonElement>(`.design-sidebar-brand button[aria-label="${label}"]`);
+  it.each([[false, "Collapse sidebar"], [true, "Expand sidebar"]])("labels the brand-row toggle for collapsed=%s and toggles on click", async (collapsed, label) => {
+    fixture.collapsed = collapsed;
+    await renderSidebar();
+    const button = toggle(label);
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute("aria-expanded")).toBe(String(!collapsed));
+    await act(async () => button!.click());
+    expect(fixture.toggleCollapsed).toHaveBeenCalledOnce();
+  });
+  it("renders no toggle on mobile", async () => {
+    fixture.isMobile = true;
+    await renderSidebar();
+    expect(toggle("Collapse sidebar")).toBeNull();
+    expect(toggle("Expand sidebar")).toBeNull();
+  });
+  it("sets the per-user scope on mount and clears it on unmount", async () => {
+    await renderSidebar();
+    expect(fixture.setCollapseScope).toHaveBeenCalledWith("paperclip.coordinator.sidebar-collapsed.v1:reviewer");
+    fixture.setCollapseScope.mockClear();
+    act(() => root.unmount());
+    expect(fixture.setCollapseScope).toHaveBeenCalledWith(null);
+  });
+  it("leaves the hinted scope alone while the session loads", async () => {
+    fixture.sessionLoaded = false; fixture.userId = null as unknown as string;
+    await renderSidebar();
+    expect(fixture.setCollapseScope).not.toHaveBeenCalled();
+  });
+  it("clears the scope when the session resolved with no user", async () => {
+    fixture.userId = null as unknown as string;
+    await renderSidebar();
+    expect(fixture.setCollapseScope).toHaveBeenCalledWith(null);
+  });
+  it("keeps apps reachable through More while collapsed", async () => {
+    fixture.collapsed = true;
+    fixture.pluginSlots = [{ id: "crm", pluginKey: "crm", displayName: "CRM" }];
+    await renderSidebar();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!.click());
+    expect(document.body.querySelector('[data-mounted-app="crm"]')).not.toBeNull();
   });
 });

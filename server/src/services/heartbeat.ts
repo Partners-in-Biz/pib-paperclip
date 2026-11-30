@@ -1,4 +1,8 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
+import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
+import { applyVoiceRunProfile, applyVoiceTurnNote, applyVoiceWarmContext, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
+import { lightPreparationForRun, plainEnvOnly, prefillVoicePreparation, sharedVoicePreparationCache } from "./heartbeat/voice-preparation.js";
+import { notifyQueuedRunDispatch } from "./run-dispatch-notifications.js";
 import { resolveProviderApiPlacement } from "./native-runtime/provider-api-placement.js";
 import type { StopInvocationOptions } from "./heartbeat/run-control.js";
 import { isContextCompactionRun } from "./context-compaction.js";
@@ -495,6 +499,7 @@ import {
 import {
   applyDefaultIsolatedExecutionWorkspacePolicy,
   buildExecutionWorkspaceAdapterConfig,
+  buildRunAdapterConfigOverrides,
   parseIssueAssigneeAdapterOverrides,
   gateProjectExecutionWorkspacePolicy,
   parseIssueExecutionWorkspaceSettings,
@@ -996,6 +1001,8 @@ export function heartbeatService(
       pluginWorkerManager: options.pluginWorkerManager,
     });
   const instructionCopies = agentInstructionWorkingCopyService(db, { environmentRuntime });
+  // Voice light preparation (PAR-15303): one process-wide reuse cache, so the call-start route fills what runs read.
+  const voicePreparationCache = sharedVoicePreparationCache;
   const envOrchestrator = environmentRunOrchestrator(db, {
     pluginWorkerManager: options.pluginWorkerManager,
     environmentRuntime,
@@ -2716,6 +2723,16 @@ export function heartbeatService(
         policy: { trustPreset, experimentalInstanceSettings, recovering: Boolean(runOptions.nativeRestartRecovery || runOptions.nativeLeaseOwner) },
         services: { issuesSvc, getPinnedSkillTestContext },
       }));
+      // Voice M3b: the claim stored on the run decides the profile; merged after the router key filter.
+      const voiceRunProfile = voiceRunProfileForRun(run);
+      applyVoiceTurnNote(context, voiceRunProfile);
+      applyVoiceWarmContext(context, { profile: voiceRunProfile, runnerProfileJson: run.runnerProfileJson, adapterType: agent.adapterType });
+      const lightPreparation = lightPreparationForRun(voiceRunProfile, agent.adapterType, voicePreparationCache);
+      const voiceRun = applyVoiceRunProfile(buildRunAdapterConfigOverrides({
+        issueOverrides: issueAssigneeOverrides?.adapterConfig,
+        routerMode: requestedAiBinding?.mode === "router",
+        routerRuntimeConfig: parseObject(parseObject(context.aiRouterSelection).runtimeConfig),
+      }), { profile: voiceRunProfile, adapterType: agent.adapterType, agentConfig: config });
       const sourceWorkspaceConfig = buildExecutionWorkspaceAdapterConfig({
         agentConfig: config,
         projectPolicy: projectExecutionWorkspacePolicy,
@@ -2723,10 +2740,7 @@ export function heartbeatService(
         mode: requestedExecutionWorkspaceMode,
         legacyUseProjectWorkspace:
           issueAssigneeOverrides?.useProjectWorkspace ?? null,
-        adapterConfigOverrides: {
-          ...Object.fromEntries(Object.entries(issueAssigneeOverrides?.adapterConfig ?? {}).filter(([key]) => requestedAiBinding?.mode !== "router" || !["provider", "acpxAgent", "model", "modelReasoningEffort", "reasoningEffort", "effort", "variant"].includes(key))),
-          ...(requestedAiBinding?.mode === "router" ? parseObject(parseObject(context.aiRouterSelection).runtimeConfig) : {}),
-        },
+        adapterConfigOverrides: voiceRun.overrides,
       });
       const {
         persistedRunnerProfile,
@@ -2764,7 +2778,7 @@ export function heartbeatService(
       let nativeChatExpectedCwd = selectedNativeChatExpectedCwd;
       const executionConfiguration = await timePreparation("execution_configuration", () => prepareHeartbeatExecutionConfiguration(db, {
         run, agent,
-        task: { issueId, context, responsibleUserId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision, taskProjectContext, routineEnvContext, pinnedSkillTest },
+        task: { issueId, context, responsibleUserId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision, taskProjectContext, routineEnvContext, pinnedSkillTest, light: lightPreparation },
         config: { sourceWorkspaceConfig, aiBinding },
         policy: { trustPreset, useIsolatedTaskDirectory, explicitTaskDirectory, requestedExecutionWorkspaceMode },
         environment: { selectedEnvironmentId, selectedEnvironmentForConfig, resolvedInstanceSettings, persistedNativeExecutionInput },
@@ -2791,7 +2805,7 @@ export function heartbeatService(
         task: { context, issueRef, issueContext, taskProjectContext, workspaceProjectContext, wakeCommentId, acceptedPlanContinuationWake, acceptedPlanWakeRoutingDecision },
         session: { taskSession, taskSessionDecodedParams, explicitResumeSessionParams, explicitResumeSessionDisplayId, sessionCodec },
         config: {
-          runtimeConfig, agentIdentity, issueAssigneeOverrides, originalAiIssueOverrides,
+          runtimeConfig, sessionAdapterConfig: voiceRun.sessionConfig(runtimeConfig), agentIdentity, issueAssigneeOverrides, originalAiIssueOverrides,
           managedAiRuntime, aiBinding, requestedAiBinding, secretManifest, runtimeSkillEntries, routineEnvContext,
         },
         workspace: {
@@ -2880,7 +2894,7 @@ export function heartbeatService(
         },
       }));
       const preparedInstructions = instructionWorkingCopy = createHeartbeatInstructionWorkingCopy({
-        observabilityCompatibilityKey: observability?.compatibilityKey,
+        observabilityCompatibilityKey: observability?.compatibilityKey, light: lightPreparation,
         db, instructionCopies, readRun: () => run!, agent, context,
         session: { taskSession, taskSessionForRun, sessionConfigMetadata },
         workspace: { executionTarget, executionWorkspace, persistedExecutionWorkspace },
@@ -3052,7 +3066,8 @@ export function heartbeatService(
       if (issueId && (!executionTarget || executionTarget.kind === "local")) {
         await recordLegacyCaseHandoffCleanupIntent(db, { runId: run.id, issueId, controllerBootId: legacyControllerBootId, scratch: runScratch });
       }
-      const gitExecutionEnv = await timePreparation("github_environment", () => prepareGitHubExecutionEnvironment({
+      // A voice turn skips the GitHub environment and launchers (light preparation): its env passes on as is.
+      const gitExecutionEnv = lightPreparation?.skipGitHub ? plainEnvOnly(runtimeConfig.env) : await timePreparation("github_environment", () => prepareGitHubExecutionEnvironment({
         target: executionTarget,
         cwd: executionWorkspace.cwd,
         env: Object.fromEntries(
@@ -3069,8 +3084,9 @@ export function heartbeatService(
       }));
       runtimeConfig = { ...runtimeConfig, env: gitExecutionEnv };
       for (const key of MANAGED_GITHUB_TOKEN_KEYS) secretKeys.add(key);
-      context.githubAuthenticationMode = useHostGitHub ? "host" : "managed";
-      if (!useHostGitHub && !providerApiPlacement) {
+      if (lightPreparation?.skipGitHub) delete context.githubAuthenticationMode;
+      else context.githubAuthenticationMode = useHostGitHub ? "host" : "managed";
+      if (!useHostGitHub && !providerApiPlacement && !lightPreparation?.skipGitHub) {
         const githubLaunchers = await timePreparation("github_launchers", () => prepareHeartbeatGitHubLaunchers({
           native: agent.adapterType === "paperclip_runner",
           githubConfigured: githubSelection.configured,
@@ -4198,6 +4214,9 @@ export function heartbeatService(
             });
         }
         await startNextQueuedRunForAgent(run.agentId);
+        // The reserved voice slot also holds a chat and a person: another agent's voice turn may wait on it.
+        if (readVoiceTurnClaim(latestRun?.runnerProfileJson)) await db.transaction(tx => notifyQueuedRunDispatch(tx, { companyId: run.companyId }))
+          .catch(err => logger.warn({ err, runId: run.id }, "failed to notify queued runs after a voice turn"));
       }
     }
   }
@@ -4226,6 +4245,11 @@ export function heartbeatService(
 
   return {
     stopInvocationsForAgents,
+    /** Voice call start (M3f): fill the skill and instruction reuse for a chat before its first voice turn. */
+    prefillVoicePreparation: (input: { companyId: string; agentId: string; userId: string }) => prefillVoicePreparation(db, {
+      cache: voicePreparationCache, skills: companySkills,
+      versionPinsEnabled: async () => (await instanceSettings.getExperimental()).enableBetaSkills === true,
+    }, input),
     waitForRunExecutionDrain: async (
       runId: string,
       options: { timeoutMs?: number; intervalMs?: number } = {},

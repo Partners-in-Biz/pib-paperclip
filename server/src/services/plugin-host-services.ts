@@ -17,6 +17,7 @@ import {
   invites,
   issues as issuesTable,
   pluginLogs,
+  plugins as pluginsTable,
   principalPermissionGrants,
   projects as projectsTable,
 } from "@paperclipai/db";
@@ -85,7 +86,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { logger } from "../middleware/logger.js";
-import { isLegacyIpv6EmbeddedOrReserved, isPrivateOrReservedIp } from "./remote-http-endpoint-guard.js";
+import { isPrivateOrReservedIp } from "./remote-http-endpoint-guard.js";
 import { pluginActingPersonBoundByH } from "./member-restriction/acting-person.js";
 import { recordMemberRestrictionDenial } from "./member-restriction/admin.js";
 import { restrictedPluginTaskBody } from "./member-restriction/body-allowlist.js";
@@ -103,6 +104,8 @@ import {
 } from "./authorization.js";
 import { redactEventPayload, sanitizeRecord } from "../redaction.js";
 import type { WorkerHostCallContext } from "@paperclipai/plugin-sdk";
+import { agentRunActor } from "./planning-canvas-access.js";
+import { boundRunIssueId } from "./run-task-binding.js";
 import { WORKSPACE_OPERATION_FAILURE_REASONS } from "@paperclipai/plugin-sdk";
 import {
   normalizeProviderFamily,
@@ -125,40 +128,6 @@ const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const TELEMETRY_EVENT_NAME_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
- * Check if an IP address is in a private/reserved range (RFC 1918, loopback,
- * link-local, etc.) that plugins should never be able to reach.
- *
- * Handles IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) which Node's
- * dns.lookup may return depending on OS configuration.
- */
-function isPrivateIP(ip: string): boolean {
-  const lower = ip.toLowerCase();
-
-  // Unwrap IPv4-mapped IPv6 addresses (::ffff:x.x.x.x) and re-check as IPv4
-  const v4MappedMatch = lower.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (v4MappedMatch && v4MappedMatch[1]) return isPrivateIP(v4MappedMatch[1]);
-
-  // IPv4 patterns
-  if (ip.startsWith("10.")) return true;
-  if (ip.startsWith("172.")) {
-    const second = parseInt(ip.split(".")[1]!, 10);
-    if (second >= 16 && second <= 31) return true;
-  }
-  if (ip.startsWith("192.168.")) return true;
-  if (ip.startsWith("127.")) return true;                   // loopback
-  if (ip.startsWith("169.254.")) return true;               // link-local
-  if (ip === "0.0.0.0") return true;
-
-  // IPv6 patterns
-  if (lower === "::1") return true;                          // loopback
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // ULA
-  if (lower.startsWith("fe80")) return true;                 // link-local
-  if (lower === "::") return true;
-
-  return false;
-}
-
-/**
  * Validate a URL for plugin fetch: protocol whitelist + private IP blocking.
  *
  * SSRF Prevention Strategy:
@@ -177,8 +146,6 @@ function isPrivateIP(ip: string): boolean {
 interface ValidatedFetchTarget {
   parsedUrl: URL;
   resolvedAddress: string;
-  /** Every resolved address `isPrivateIP` let through, in lookup order (the first is pinned). */
-  allowedAddresses: string[];
   hostHeader: string;
   tlsServername?: string;
   useTls: boolean;
@@ -223,7 +190,9 @@ async function validateAndResolveFetchUrl(urlString: string): Promise<ValidatedF
     // Filter to only non-private IPs instead of rejecting the entire request
     // when some IPs are private. This handles multi-homed hosts that resolve
     // to both private and public addresses.
-    const safeResults = results.filter((entry) => !isPrivateIP(entry.address));
+    // `isPrivateOrReservedIp` is the server-wide guard: RFC 1918, loopback, CGNAT/Tailscale,
+    // benchmark, multicast, NAT64, hex IPv4-mapped and legacy IPv6 forms (PAR-14396).
+    const safeResults = results.filter((entry) => !isPrivateOrReservedIp(entry.address));
     if (safeResults.length === 0) {
       throw new Error(
         `All resolved IPs for ${originalHostname} are in private/reserved ranges`,
@@ -234,7 +203,6 @@ async function validateAndResolveFetchUrl(urlString: string): Promise<ValidatedF
     return {
       parsedUrl: parsed,
       resolvedAddress: resolved.address,
-      allowedAddresses: safeResults.map((entry) => entry.address),
       hostHeader,
       tlsServername: parsed.protocol === "https:" && isIP(originalHostname) === 0
         ? originalHostname
@@ -250,49 +218,6 @@ async function validateAndResolveFetchUrl(urlString: string): Promise<ValidatedF
     )) throw err;
     throw new Error(`DNS resolution failed for ${originalHostname}: ${(err as Error).message}`);
   }
-}
-
-// ---------------------------------------------------------------------------
-// Report-only stricter address check (PAR-14396)
-// ---------------------------------------------------------------------------
-
-/** The check PAR-14396 will enforce: the server-wide guard plus the IPv6 forms it misses. */
-function isRefusedByStrictFetchCheck(address: string): boolean {
-  return isPrivateOrReservedIp(address) || isLegacyIpv6EmbeddedOrReserved(address);
-}
-
-const FETCH_ADDRESS_REPORT_INTERVAL_MS = 10 * 60_000;
-const FETCH_ADDRESS_REPORT_MAX_KEYS = 1_000;
-const fetchAddressReportState = new Map<string, { loggedAt: number; repeats: number }>();
-
-/**
- * Log, never refuse, a plugin fetch whose pinned address the stricter check would
- * refuse. Host and address only (no path, no query string, no credentials); one line
- * per plugin+host+address every 10 minutes, carrying the repeats in between.
- */
-function reportStrictFetchAddress(pluginKey: string, target: ValidatedFetchTarget, now = Date.now()): void {
-  if (!isRefusedByStrictFetchCheck(target.resolvedAddress)) return;
-  const key = `${pluginKey}\n${target.hostHeader}\n${target.resolvedAddress}`;
-  const previous = fetchAddressReportState.get(key);
-  if (previous && now - previous.loggedAt < FETCH_ADDRESS_REPORT_INTERVAL_MS) {
-    previous.repeats += 1;
-    return;
-  }
-  if (!previous && fetchAddressReportState.size >= FETCH_ADDRESS_REPORT_MAX_KEYS) {
-    const oldest = fetchAddressReportState.keys().next().value;
-    if (oldest !== undefined) fetchAddressReportState.delete(oldest);
-  }
-  fetchAddressReportState.set(key, { loggedAt: now, repeats: 0 });
-  const fallbackAddress = target.allowedAddresses.find((address) => !isRefusedByStrictFetchCheck(address)) ?? null;
-  logger.warn({
-    event: "plugin_fetch_strict_address_report",
-    pluginKey,
-    host: target.hostHeader,
-    resolvedAddress: target.resolvedAddress,
-    wouldFail: fallbackAddress === null,
-    fallbackAddress,
-    repeatsSinceLastReport: previous?.repeats ?? 0,
-  }, "Plugin fetch address would be refused by the stricter check (report only, not refused)");
 }
 
 function buildPinnedRequestOptions(
@@ -441,6 +366,9 @@ const MAX_LOG_META_JSON_LENGTH = 50_000;
 
 /** Max length for a metric name. */
 const MAX_METRIC_NAME_LENGTH = 500;
+
+/** PAR-15533: the opt-in for `pluginReadsRunBoundPrivateIssue`. */
+const RUN_BOUND_PRIVATE_ISSUE_CAPABILITY = "issues.read.run-bound-private" as const;
 
 /** Pino reserved field names that plugins must not overwrite. */
 const PINO_RESERVED_KEYS = new Set([
@@ -935,6 +863,54 @@ export function buildHostServices(
     if (!(await canActorReadChat(db, pluginIssuePrivacyActor, issue))) return false;
     if (issuePrivacyMode() !== "enforce") return true;
     return canActorReadIssuePrivacy(db, pluginIssuePrivacyActor, toIssuePrivacyRow(issue));
+  };
+  // PAR-15533: the one private issue a plugin may read by id. All of these must
+  // hold, else the caller gets today's answer (`null`):
+  //   1. the plugin's approved install (status `ready`, stored manifest, and the
+  //      manifest this worker was started with) declares
+  //      `issues.read.run-bound-private`;
+  //   2. the host proved the call comes from the run (`invocationScope.toolRun`,
+  //      set only for `executeTool` called with a run JWT for that run) in the
+  //      issue's company;
+  //   3. that run is `running`, of the same company and agent;
+  //   4. the run is bound to exactly this issue (no parent, child or sibling);
+  //   5. the acting person is set and is the run's person;
+  //   6. the run's agent, working for that person, may read the issue (chat rule
+  //      and issue privacy), so the plugin sees no more than that agent would.
+  const pluginReadsRunBoundPrivateIssue = async (
+    issue: Parameters<typeof toIssuePrivacyRow>[0],
+    companyId: string,
+    context: WorkerHostCallContext | undefined,
+  ): Promise<boolean> => {
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.toolRun;
+    if (!scope || !toolRun?.runId || !toolRun.agentId) return false;
+    if (scope.companyId !== companyId || issue.companyId !== companyId) return false;
+    if (!options.manifest?.capabilities?.includes(RUN_BOUND_PRIVATE_ISSUE_CAPABILITY)) return false;
+    const [install] = await db.select({ status: pluginsTable.status, manifestJson: pluginsTable.manifestJson })
+      .from(pluginsTable).where(eq(pluginsTable.id, pluginId)).limit(1);
+    if (install?.status !== "ready" || !install.manifestJson?.capabilities?.includes(RUN_BOUND_PRIVATE_ISSUE_CAPABILITY)) {
+      return false;
+    }
+    const [run] = await db.select({
+      companyId: heartbeatRuns.companyId,
+      agentId: heartbeatRuns.agentId,
+      status: heartbeatRuns.status,
+      responsibleUserId: heartbeatRuns.responsibleUserId,
+      nativeIssueId: heartbeatRuns.nativeIssueId,
+      issueId: heartbeatRuns.issueId,
+      contextSnapshot: heartbeatRuns.contextSnapshot,
+    }).from(heartbeatRuns).where(eq(heartbeatRuns.id, toolRun.runId)).limit(1);
+    if (!run || run.companyId !== companyId || run.agentId !== toolRun.agentId || run.status !== "running") return false;
+    if (boundRunIssueId(run) !== issue.id) return false;
+    const personId = scope.actingPersonId ?? null;
+    if (!personId || personId !== run.responsibleUserId) return false;
+    const actor = await agentRunActor(db, { agentId: run.agentId, companyId, personId });
+    if (!actor) return false;
+    const runActor: AuthorizationActor = { ...actor, runId: toolRun.runId };
+    if (!(await canActorReadChat(db, runActor, issue))) return false;
+    if (issuePrivacyMode() !== "enforce") return true;
+    return canActorReadIssuePrivacy(db, runActor, toIssuePrivacyRow(issue));
   };
   const pluginReadableIssueIds = async (
     issueList: Array<Parameters<typeof toIssuePrivacyRow>[0]>,
@@ -1820,10 +1796,27 @@ export function buildHostServices(
 
     entities: {
       async upsert(params) {
-        return registry.upsertEntity(pluginId, params as any) as any;
+        // Tenant scope: a company-scoped entity is owned by that company. The
+        // host derives company_id from scopeId so a worker can never write
+        // (or overwrite) another company's row via a shared externalId.
+        let companyId: string | null = null;
+        if (params.scopeKind === "company") {
+          companyId = ensureCompanyId(params.scopeId);
+          await ensurePluginAvailableForCompany(companyId);
+        }
+        return registry.upsertEntity(pluginId, { ...(params as any), companyId }) as any;
       },
       async list(params) {
-        return registry.listEntities(pluginId, params as any) as any;
+        const query: Record<string, unknown> = { ...(params as any) };
+        if (params.scopeKind === "company") {
+          const companyId = ensureCompanyId(params.scopeId);
+          await ensurePluginAvailableForCompany(companyId);
+          query.companyId = companyId;
+        } else {
+          // Unscoped or non-company scope: never expose company-owned rows.
+          query.companyId = null;
+        }
+        return registry.listEntities(pluginId, query as any) as any;
       },
     },
 
@@ -1859,7 +1852,6 @@ export function buildHostServices(
         // SSRF protection: validate protocol whitelist + block private IPs.
         // Resolve once, then connect directly to that IP to prevent DNS rebinding.
         const target = await validateAndResolveFetchUrl(params.url);
-        reportStrictFetchAddress(pluginKey, target);
 
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), PLUGIN_FETCH_TIMEOUT_MS);
@@ -2209,12 +2201,14 @@ export function buildHostServices(
           readCondition,
         })) as Issue[];
       },
-      async get(params) {
+      async get(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = await issues.getById(params.issueId);
         if (!inCompany(issue, companyId)) return null;
-        if (!(await pluginCanReadIssue(issue))) return null;
+        if (!(await pluginCanReadIssue(issue)) && !(await pluginReadsRunBoundPrivateIssue(issue, companyId, context))) {
+          return null;
+        }
         return issue as Issue;
       },
       async create(params, context) {

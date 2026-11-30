@@ -188,6 +188,7 @@ import { crmCardKinds } from "./canvas-cards.js";
 import { CRM_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
 import { CRM_MUTATIONS, crmCompanyIds, emitChanges, emitContactDeleted, touchContact } from "./sync.js";
+import { managedAccountIds, managersView, setManagers } from "./managers.js";
 import { cockpitSnapshot, publishAllCockpit } from "./cockpit.js";
 import {
   deleteCompanyRecord,
@@ -219,13 +220,11 @@ import { ESIGN_PERSON_ACTIONS, ESIGN_TOOL_NAMES, isEsignTool, runEsignTool } fro
 import { EVENTS_ENDPOINT_KEY, SIGN_ENDPOINT_KEY } from "./endpoints.js";
 import { handleSignWebhook } from "./esign-public.js";
 import { GROWTH_TOOL_NAMES, isGrowthTool, runGrowthTool } from "./growth-dispatch.js";
-import { driveFolderResolve, driveFolderEnsure, driveProjectKindSet, driveProjectKindList, driveFileSave, driveTransferStatus, driveFilesList, driveFileTrash, createBrokerForCompany } from "./drive/tools.js";
+import { driveFolderResolve, driveFolderEnsure, driveProjectKindSet, driveProjectKindList, driveFileSave, driveTransferStatus, driveFilesList, driveFileTrash, driveFilesPage, driveFolderPage } from "./drive/tools.js";
 import { driveFileFetch } from "./drive/fetch.js";
 import { driveBindingDiscover, driveBindingSet, driveBindingStatus, onDriveBindingSetEvent } from "./drive/binding.js";
 import { registerDriveSaveRoute } from "./drive/save-route.js";
 import { reportsDriveCatchup } from "./report-drive-catchup.js";
-import { listDriveFiles } from "./drive/store.js";
-import { listClientFiles } from "./drive/files-list.js";
 import { clientAgreementsAndGrowth } from "./growth-view.js";
 import { handleEventsWebhook } from "./site-events.js";
 import { syncAllPages } from "./esign-sync.js";
@@ -248,7 +247,9 @@ import {
   parseClientRef,
   pickProfile,
   updateClientProfile,
+  visibleCrmRecords,
 } from "./lookup.js";
+import { actingUserIdNow, linkedCompanyIdsNow, withAccessCheck } from "./access-scope.js";
 import { companyPrefix, crmLink, refOf } from "./refs.js";
 import { contactAssignee } from "./mail.js";
 import { onNewsletterSendResult, purgeSettledSignupMails } from "./newsletter-send-result.js";
@@ -305,27 +306,33 @@ const plugin = definePlugin({
     registerCallNotedSubscriber(ctx);
     registerPrivacy(ctx);
     // Every action, tool and API route goes through the access guard (PAR-12679). With the switch off it is a pass-through.
-    const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: ACCESS_TABLE });
+    // Stage B (PAR-12581): a limited person's own companies are the ones he owns or manages here, read live.
+    const guard = createAccessGuard(ctx, {
+      pluginKey: PLUGIN_ID,
+      table: ACCESS_TABLE,
+      linkedCompanies: (companyId, userId) => managedAccountIds(ctx, companyId, userId),
+    });
     accessGuard = guard;
     const registerAction = (
       key: string,
       handler: (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>,
     ) => {
-      guard.action(key, async (params, context) => {
+      // Stage B: the handler runs with the guard's decision, so every viewer it builds carries his companies.
+      guard.action(key, (params, context, check) => withAccessCheck(check, async () => {
         // A page action never waits long for the skill sync (kit `soon`).
         if (context.companyId) await skillSync?.soon(context.companyId);
         const result = await handler(params, context);
         if (context.companyId && CRM_MUTATIONS.has(key)) await afterMutation(ctx, context.companyId, key, params);
         return result;
-      });
+      }));
     };
     for (const tool of CRM_TOOLS) {
-      guard.tool(tool.name, tool, async (params, run) => normalizeToolResult(await runTool(ctx, tool.name, params, run)));
+      guard.tool(tool.name, tool, (params, run, check) => withAccessCheck(check, async () => normalizeToolResult(await runTool(ctx, tool.name, params, run))));
     }
     // The manifest's API routes, each through the guard (`api:<routeKey>` rows).
-    guard.apiRoute(SETUP_STATUS_ROUTE.routeKey, async (input) => ({ status: 200, body: await setupStatus(ctx, input.companyId) }));
-    guard.apiRoute(COCKPIT_ROUTE.routeKey, async (input) => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) }));
-    guard.apiRoute("record-grant", (input) => acceptPartnerGrant(ctx, input));
+    guard.apiRoute(SETUP_STATUS_ROUTE.routeKey, (input, check) => withAccessCheck(check, async () => ({ status: 200, body: await setupStatus(ctx, input.companyId) })));
+    guard.apiRoute(COCKPIT_ROUTE.routeKey, (input, check) => withAccessCheck(check, async () => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) })));
+    guard.apiRoute("record-grant", (input, check) => withAccessCheck(check, () => acceptPartnerGrant(ctx, input)));
     registerAction("crm.load", async (params, context) => {
       // The page reports /_plugins/<installation uuid>/ui/ so Setup can link the settings page.
       await rememberPluginUiBase(ctx, params.uiBase);
@@ -358,8 +365,16 @@ const plugin = definePlugin({
     registerAction("crm.create-company", (params, context) => createCompanyAction(ctx, context, params));
     registerAction("crm.update-company", (params, context) => updateCompanyAction(ctx, context, params));
     registerAction("crm.delete-company", (params, context) => deleteCompanyAction(ctx, context, params));
+    // "Managed by" (stage B): owner or admin only, checked in the handler with any switch setting.
+    registerAction("crm.set-managers", async (params, context) => {
+      requireUser(context, "change who manages a company");
+      return setManagers(ctx, await actionViewer(ctx, context), params);
+    });
     registerAction("crm.create-contact", (params, context) => createContactAction(ctx, context, params));
     registerAction("crm.update-contact", (params, context) => updateContactAction(ctx, context, params));
+    // The same import and bulk tag as the tools, for a page (Campaigns' Add people on our own campaigns, PAR-9242).
+    registerAction("crm.import-contacts", async (params, context) => importContacts(ctx, await actionViewer(ctx, context), params));
+    registerAction("crm.bulk-tag-contacts", async (params, context) => bulkTagContacts(ctx, await actionViewer(ctx, context), params));
     registerAction("crm.set-email-status", (params, context) => emailStatusAction(ctx, context, params));
     registerAction("crm.update-client-profile", async (params, context) => updateClientProfile(ctx, await actionViewer(ctx, context), params, actionSource(context)));
     // The page only reads the site and puts what it finds in the form: the person saves (apply is always off here).
@@ -389,6 +404,10 @@ const plugin = definePlugin({
     registerAction("crm.site-changes", async (params, context) => siteChangesTool(ctx, await actionViewer(ctx, context), params));
     registerAction("crm.link-client-project", async (params, context) => linkClientProject(ctx, await actionViewer(ctx, context), params));
     registerAction("crm.unlink-client-project", async (params, context) => unlinkClientProject(ctx, await actionViewer(ctx, context), params, actionSource(context)));
+    // Drive on the client page (stage B-3, plan PAR-12581 B-D5): actions through the guard, so the caller is checked
+    // (they were data handlers with no caller).
+    registerAction("crm.drive-folder", async (params, context) => driveFolderPage(ctx, await actionViewer(ctx, context), params));
+    registerAction("crm.drive-files", async (params, context) => driveFilesPage(ctx, await actionViewer(ctx, context), params));
     registerAction("crm.set-sequence-delivery", async (params, context) => setSequenceDelivery(ctx, await actionViewer(ctx, context), params));
     // Lead forms (public lead capture), starting a new client, and the canary client.
     registerAction("crm.create-lead-endpoint", async (params, context) => createLeadEndpoint(ctx, await actionViewer(ctx, context), params, actionSource(context)));
@@ -401,9 +420,10 @@ const plugin = definePlugin({
     // Company and contact cards on a planning canvas (PAR-14416): the kit helper, straight on the guard (no skill sync wait).
     registerCanvasCards({
       register: guard.action,
-      kinds: crmCardKinds(ctx, (call) => viewerFor(ctx, {
+      // The kit hands each kind the guard's check (stage B: a limited person's own companies).
+      kinds: crmCardKinds(ctx, (call) => withAccessCheck(call.check, () => viewerFor(ctx, {
         companyId: call.companyId, userId: call.context.actor.userId, agentId: call.context.actor.agentId, runId: call.context.actor.runId,
-      })),
+      }))),
     });
     registerAction("crm.create-canary-client", async (params, context) => ensureCanaryClient(ctx, await actionViewer(ctx, context), params));
     registerAction("crm.cleanup-canary", async (params, context) => cleanupCanary(ctx, await actionViewer(ctx, context), params));
@@ -623,39 +643,6 @@ const plugin = definePlugin({
         }
       } catch (error) {
         ctx.logger.info("CRM drive.binding.set event handler failed", { error: String(error) });
-      }
-    });
-
-    // Data handler for Drive folder registry lookup (read-only, never calls ensure)
-    ctx.data.register("drive-folder", async (params) => {
-      const hostCompanyId = params.companyId as string | undefined;
-      const crmCompanyId = params.crmCompanyId as string | undefined;
-      if (!hostCompanyId || !crmCompanyId) return { folder: null };
-      try {
-        const broker = await createBrokerForCompany(ctx, hostCompanyId);
-        if (!broker) return { folder: null };
-        const folder = await broker.resolve("crm_company", crmCompanyId);
-        if (!folder) return { folder: null };
-        const name = folder.path.split("/").pop() || folder.path;
-        return { folder: { name, url: folder.folder_url } };
-      } catch {
-        return { folder: null };
-      }
-    });
-
-    // Data handler for Drive files list (read-only, grouped by folder)
-    ctx.data.register("drive-files", async (params) => {
-      const companyId = params.companyId as string | undefined;
-      const projectId = params.projectId as string | undefined;
-      if (!companyId || !projectId) return { groups: [] };
-      try {
-        const files = await listDriveFiles(ctx, companyId, { projectId });
-        const groups = listClientFiles(files);
-        return { groups };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        ctx.logger.error(`drive-files handler error for company ${companyId} project ${projectId}: ${message}`);
-        return { groups: [], error: "Could not load files." };
       }
     });
 
@@ -938,26 +925,16 @@ const DESK_DEPS: DeskDeps = {
 
 async function visibleRecords(ctx: PluginContext, viewer: Viewer) {
   const pipeline = await ensurePipeline(ctx, viewer.companyId);
-  const [accounts, contacts, deals, links, sequences, stages, pipelines] = await Promise.all([
-    listAccounts(ctx, viewer.companyId),
-    listContacts(ctx, viewer.companyId),
-    listDeals(ctx, viewer.companyId),
-    listLinks(ctx, viewer.companyId),
+  const [visible, sequences, stages, pipelines] = await Promise.all([
+    visibleCrmRecords(ctx, viewer),
     listSequences(ctx, viewer.companyId),
     listCompanyStages(ctx, viewer.companyId),
     listPipelines(ctx, viewer.companyId),
   ]);
-  const [accountGrants, contactGrants, dealGrants] = await Promise.all([
-    grantsFor(ctx, "company", viewer.companyId),
-    grantsFor(ctx, "contact", viewer.companyId),
-    grantsFor(ctx, "deal", viewer.companyId),
-  ]);
-  const visibleAccounts = accounts.filter((row) => canSeeRecord(viewer, row, accountGrants.get(row.id) ?? []));
-  const visibleContacts = contacts.filter((row) => canSeeRecord(viewer, row, contactGrants.get(row.id) ?? []));
-  const visibleDeals = deals.filter((row) => canSeeRecord(viewer, row, dealGrants.get(row.id) ?? []));
-  const contactIds = new Set(visibleContacts.map((row) => row.id));
-  const visibleLinks = links.filter((link) => contactIds.has(link.contactId));
-  return { pipeline, defaultPipelineId: pipeline.pipelineId, pipelines, visibleAccounts, visibleContacts, visibleDeals, visibleLinks, sequences, stages };
+  return {
+    pipeline, defaultPipelineId: pipeline.pipelineId, pipelines, sequences, stages,
+    visibleAccounts: visible.accounts, visibleContacts: visible.contacts, visibleDeals: visible.deals, visibleLinks: visible.links,
+  };
 }
 
 async function load(ctx: PluginContext, context: PluginPerformActionContext) {
@@ -999,9 +976,11 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext) {
   }
 
   const settingsSaved = Object.keys(await readConfig(ctx, viewer.companyId).catch(() => ({}))).length > 0;
+  // Hiring and the held-lead queue are company-wide (admin and inbound work): not shown to an own-companies person.
+  const own = Boolean(viewer.linkedCompanyIds);
   const [hire, held] = await Promise.all([
-    context.actor.type === "user" ? hireView(ctx, viewer.companyId, context.actor.userId ?? null).catch(() => null) : Promise.resolve(null),
-    heldLeadStats(ctx, viewer.companyId).catch(() => ({ count: 0, oldest: null })),
+    context.actor.type === "user" && !own ? hireView(ctx, viewer.companyId, context.actor.userId ?? null).catch(() => null) : Promise.resolve(null),
+    own ? Promise.resolve({ count: 0, oldest: null }) : heldLeadStats(ctx, viewer.companyId).catch(() => ({ count: 0, oldest: null })),
   ]);
   const [dealDates, contactDates] = await Promise.all([
     recordDates(ctx, "deals", visibleDeals.map((deal) => deal.id)).catch(() => []),
@@ -1198,6 +1177,7 @@ async function clientWorkspace(ctx: PluginContext, viewer: Viewer, ref: ClientRe
     found: true as const,
     care,
     hosted: account ? await getHosted(ctx, account.id).catch(() => null) : null,
+    managers: account ? await managersView(ctx, viewer, account.id) : null,
     agreements: agreementsAndGrowth.agreements,
     growth: agreementsAndGrowth.growth,
     company: account,
@@ -1347,7 +1327,11 @@ async function requireProduct(ctx: PluginContext, viewer: Viewer, id: string): P
 }
 
 async function findDuplicates(ctx: PluginContext, viewer: Viewer) {
-  return duplicateGroups(await findDuplicateContacts(ctx, viewer.companyId));
+  const contacts = await findDuplicateContacts(ctx, viewer.companyId);
+  if (!viewer.linkedCompanyIds) return duplicateGroups(contacts);
+  // Stage B: only his contacts, so a group never names a contact he may not open.
+  const mine = new Set((await visibleCrmRecords(ctx, viewer)).contacts.map((row) => row.id));
+  return duplicateGroups(contacts.filter((row) => mine.has(row.id)));
 }
 
 async function mergeContactsRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
@@ -1402,8 +1386,8 @@ async function deleteSavedViewRecord(ctx: PluginContext, viewer: Viewer, params:
 const EXPORT_COLUMNS = ["id", "ref", "name", "emails", "phones", "lifecycle", "email_status", "tags", "companies"];
 
 async function exportContacts(ctx: PluginContext, viewer: Viewer) {
-  const [contacts, links, grants] = await Promise.all([listContacts(ctx, viewer.companyId), listLinks(ctx, viewer.companyId), grantsFor(ctx, "contact", viewer.companyId)]);
-  const visible = contacts.filter((contact) => canSeeRecord(viewer, contact, grants.get(contact.id) ?? []));
+  // The visible contacts and their links (under a `linked` decision only links to his companies, B-D4).
+  const { contacts: visible, links } = await visibleCrmRecords(ctx, viewer);
   const rows = visible.map((contact) => ({
     id: contact.id,
     ref: refOf("contact", contact.id),
@@ -1428,6 +1412,9 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
   const phoneIdx = headers.indexOf("phones");
   const lifecycleIdx = headers.indexOf("lifecycle");
   const tagsIdx = headers.indexOf("tags");
+  // Where the list came from and the lawful basis (Campaigns' import states both): kept on the contact, never overwritten.
+  const sourceIdx = headers.indexOf("source");
+  const basisIdx = headers.indexOf("lawful_basis");
   if (nameIdx < 0) throw new CrmError("CSV needs a name column");
   let created = 0;
   let updated = 0;
@@ -1438,10 +1425,11 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
     const emails = normalizeEmails(splitList(row[emailIdx]));
     const phones = splitList(row[phoneIdx]);
     const tags = splitList(row[tagsIdx]);
+    const custom = importProvenance(row[sourceIdx], row[basisIdx]);
     // Earlier rows are already saved, so a person listed twice in the file is matched too.
     const existing = await findExistingContact(ctx, viewer.companyId, emails, phones);
     if (existing) {
-      await foldIntoExisting(ctx, existing, { name, emails, phones, tags }, `Import row ${i + 1}`);
+      await foldIntoExisting(ctx, existing, { name, emails, phones, tags, custom }, `Import row ${i + 1}`);
       updated += 1;
       continue;
     }
@@ -1452,6 +1440,7 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
       phones,
       lifecycle: lifecycleIdx >= 0 ? row[lifecycleIdx] : undefined,
       tags,
+      custom,
       ownerUserId: viewer.userId,
       assigneeAgentId: viewer.agentId,
     });
@@ -1459,6 +1448,15 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
     created += 1;
   }
   return { created, updated };
+}
+
+const LAWFUL_BASES = new Set(["consent", "contract", "legitimate_interest", "legal_obligation"]);
+
+function importProvenance(source: string | undefined, basis: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (source?.trim()) out.import_source = source.trim().slice(0, 200);
+  if (basis && LAWFUL_BASES.has(basis.trim())) out.lawful_basis = basis.trim();
+  return out;
 }
 
 function splitList(value: string | undefined): string[] {
@@ -1499,13 +1497,15 @@ async function bulkTagContacts(ctx: PluginContext, viewer: Viewer, params: Recor
 
 async function contactGraph(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const contact = await requireContact(ctx, viewer, contactIdOf(params));
-  const links = (await listLinks(ctx, viewer.companyId)).filter((link) => link.contactId === contact.id);
+  // Stage B (B-D4): under a `linked` decision only his companies and deals are named.
+  const scoped = viewer.linkedCompanyIds ? await visibleCrmRecords(ctx, viewer) : null;
+  const links = (scoped?.links ?? await listLinks(ctx, viewer.companyId)).filter((link) => link.contactId === contact.id);
   const accounts = [];
   for (const link of links) {
     const account = await getAccount(ctx, link.accountId);
     if (account) accounts.push({ id: account.id, name: account.name, role: link.roleLabel });
   }
-  const deals = (await listDeals(ctx, viewer.companyId)).filter((deal) => deal.contactId === contact.id);
+  const deals = (scoped?.deals ?? await listDeals(ctx, viewer.companyId)).filter((deal) => deal.contactId === contact.id);
   const activities = await listActivities(ctx, "contact", contact.id, 20);
   return {
     contact: { ref: refOf("contact", contact.id), id: contact.id, name: contact.name, lifecycle: contact.lifecycle, tags: contact.tags },
@@ -1566,7 +1566,28 @@ async function listDealProductsRecord(ctx: PluginContext, viewer: Viewer, params
 async function createCompany(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const name = requiredString(params, "name");
   const domain = normalizeDomain(optionalString(params, "domain"));
-  const [existing] = await companiesByDomainOrName(ctx, viewer.companyId, domain, name);
+  // A limited person (linked decision, enforce): the company is his alone. Nothing is read or written without a verified
+  // person, he cannot set the canary flag, and a match that is not his is refused with one fixed answer.
+  if (viewer.linkedCompanyIds && !viewer.userId) {
+    throw new CrmError("Could not verify who is creating this company, so nothing was created. Sign in and try again.");
+  }
+  if (viewer.linkedCompanyIds) refuseCanaryFlag(params);
+  const matches = await companiesByDomainOrName(ctx, viewer.companyId, domain, name);
+  const linkedIds = viewer.linkedCompanyIds;
+  const existing = linkedIds ? matches.find((match) => linkedIds.includes(match.id)) : matches[0];
+  if (linkedIds && matches.length && !existing) {
+    try {
+      await ctx.activity.log({
+        companyId: viewer.companyId,
+        message: "A limited person's company create matched a company that is not theirs",
+        entityType: "crm_company",
+        metadata: { userId: viewer.userId, agentId: viewer.agentId, runId: viewer.runId ?? null, attemptedName: name, attemptedDomain: domain },
+      });
+    } catch (error) {
+      ctx.logger.info("Could not write the refused-create audit entry", { error: error instanceof Error ? error.message : String(error) });
+    }
+    throw new CrmError("A company with this name or website is already in the CRM. Ask an owner or admin to add you to its Managed by.");
+  }
   if (existing) {
     const filled: string[] = [];
     if (domain && !existing.domain && !existing.humanOwned.includes("domain")) {
@@ -1621,9 +1642,32 @@ async function createCompany(ctx: PluginContext, viewer: Viewer, params: Record<
   return account;
 }
 
+/** A limited person cannot set the canary flag (custom `canary`, any value) or the tag `canary` (any case): it hides a company's hand-offs and revenue. */
+function refuseCanaryFlag(params: Record<string, unknown>): void {
+  const custom = params.custom && typeof params.custom === "object" && !Array.isArray(params.custom) ? (params.custom as Record<string, unknown>) : {};
+  const tags = params.tags == null ? [] : asStringList(params.tags);
+  const flagged = Object.keys(custom).some((key) => key.trim().toLowerCase() === "canary") || tags.some((tag) => tag.trim().toLowerCase() === "canary");
+  if (flagged) throw new CrmError("The canary flag can only be set by an owner or admin.");
+}
+
+/**
+ * The same rule on a built update patch: `patchFrom` spreads `custom` into the patch and `applyFieldPatch` writes a key that
+ * is a column into the column, so `custom: { tags: ["Canary"] }` must be caught here, not on the raw params. `checkTags`
+ * only for a company (the canary tag hides its hand-offs).
+ */
+function refuseCanaryPatch(viewer: Viewer, patch: Record<string, unknown>, checkTags: boolean): void {
+  if (!viewer.linkedCompanyIds) return;
+  const tags = checkTags && patch.tags != null ? asStringList(patch.tags) : [];
+  if (Object.keys(patch).some((key) => key.trim().toLowerCase() === "canary") || tags.some((tag) => tag.trim().toLowerCase() === "canary")) {
+    throw new CrmError("The canary flag can only be set by an owner or admin.");
+  }
+}
+
 async function updateCompany(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, source: "agent" | "human") {
   const account = await requireAccount(ctx, viewer, companyIdOf(params));
   const lifecycleBefore = account.lifecycle;
+  const patch = patchFrom(params, ["name", "domain", "lifecycle", "currency", "tags", ...BILLING_KEYS]);
+  refuseCanaryPatch(viewer, patch, true);
   const result = applyFieldPatch({
     columns: {
       name: account.name,
@@ -1640,7 +1684,7 @@ async function updateCompany(ctx: PluginContext, viewer: Viewer, params: Record<
     custom: account.custom,
     humanOwned: account.humanOwned,
     columnKeys: columnKeysFor("company"),
-    patch: patchFrom(params, ["name", "domain", "lifecycle", "currency", "tags", ...BILLING_KEYS]),
+    patch,
     source,
   });
   normalizeAccountColumns(result.columns);
@@ -1766,6 +1810,8 @@ async function createContactRecord(ctx: PluginContext, viewer: Viewer, params: R
 async function updateContact(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, source: "agent" | "human") {
   const contact = await requireContact(ctx, viewer, contactIdOf(params));
   const lifecycleBefore = contact.lifecycle;
+  const contactPatch = patchFrom(params, ["name", "emails", "phones", "lifecycle", "tags", "nextActionKind", "nextActionDueAt"]);
+  refuseCanaryPatch(viewer, contactPatch, false);
   const result = applyFieldPatch({
     columns: {
       name: contact.name,
@@ -1779,7 +1825,7 @@ async function updateContact(ctx: PluginContext, viewer: Viewer, params: Record<
     custom: contact.custom,
     humanOwned: contact.humanOwned,
     columnKeys: columnKeysFor("contact"),
-    patch: patchFrom(params, ["name", "emails", "phones", "lifecycle", "tags", "nextActionKind", "nextActionDueAt"]),
+    patch: contactPatch,
     source,
   });
   contact.name = String(result.columns.name ?? contact.name).trim();
@@ -1939,12 +1985,14 @@ function linkParam(params: Record<string, unknown>, key: string, kind: "company"
  */
 async function updateDealRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>, source: "agent" | "human") {
   const deal = await requireDeal(ctx, viewer, requiredString(params, "dealId"));
+  const dealPatch = patchFrom(params, ["title", "amountMinor", "currency"]);
+  refuseCanaryPatch(viewer, dealPatch, false);
   const result = applyFieldPatch({
     columns: { title: deal.title, amountMinor: deal.amountMinor, currency: deal.currency },
     custom: deal.custom,
     humanOwned: deal.humanOwned,
     columnKeys: columnKeysFor("deal"),
-    patch: patchFrom(params, ["title", "amountMinor", "currency"]),
+    patch: dealPatch,
     source,
   });
   const next: DealDraft = { ...deal, custom: result.custom };
@@ -2398,7 +2446,10 @@ async function viewerFor(
   ctx: PluginContext,
   input: { companyId: string; userId: string | null; agentId: string | null; runId?: string | null },
 ): Promise<Viewer> {
-  let userId = input.userId;
+  // Stage B (B-D3): inside a guarded call under `enforce`, a limited person's own companies, judged for the person the
+  // guard decided for (an agent's call: the person it works for).
+  const linkedCompanyIds = linkedCompanyIdsNow();
+  let userId = input.userId ?? (linkedCompanyIds ? actingUserIdNow() : null);
   if (!userId && input.runId && input.agentId) {
     const rows = await ctx.db.query<{ responsible_user_id: string | null }>(
       `SELECT responsible_user_id
@@ -2416,7 +2467,7 @@ async function viewerFor(
     const member = members.find((item) => item.principalType === "user" && item.principalId === userId && item.status === "active");
     role = member?.membershipRole ?? null;
   }
-  return { companyId: input.companyId, userId, agentId: input.agentId, role, runId: input.runId ?? null };
+  return { companyId: input.companyId, userId, agentId: input.agentId, role, runId: input.runId ?? null, ...(linkedCompanyIds ? { linkedCompanyIds } : {}) };
 }
 
 async function actionViewer(ctx: PluginContext, context: PluginPerformActionContext): Promise<Viewer> {
@@ -2429,9 +2480,18 @@ async function actionViewer(ctx: PluginContext, context: PluginPerformActionCont
   });
 }
 
+/** Under a `linked` decision a record check reads the same lists as every page (B-D3: a contact's companies, a deal's contact). */
+async function requireLinked(ctx: PluginContext, viewer: Viewer, recordType: RecordType, id: string): Promise<void> {
+  const sets = await visibleCrmRecords(ctx, viewer);
+  const rows: Array<{ id: string }> = recordType === "company" ? sets.accounts : recordType === "contact" ? sets.contacts : sets.deals;
+  // Same text as a guessed id: a limited person cannot tell another client's record from one that does not exist.
+  if (!rows.some((row) => row.id === id)) throw new CrmError(recordType === "company" ? "Company was not found" : recordType === "contact" ? "Contact was not found" : "Deal was not found");
+}
+
 async function requireAccount(ctx: PluginContext, viewer: Viewer, id: string): Promise<AccountDraft> {
   const account = await getAccount(ctx, id);
   if (!account) throw new CrmError("Company was not found");
+  if (viewer.linkedCompanyIds) return requireLinked(ctx, viewer, "company", id).then(() => account);
   const grants = await grantsFor(ctx, "company", viewer.companyId);
   return requireVisible(viewer, account, grants.get(id) ?? []);
 }
@@ -2439,6 +2499,7 @@ async function requireAccount(ctx: PluginContext, viewer: Viewer, id: string): P
 async function requireContact(ctx: PluginContext, viewer: Viewer, id: string): Promise<ContactDraft> {
   const contact = await getContact(ctx, id);
   if (!contact) throw new CrmError("Contact was not found");
+  if (viewer.linkedCompanyIds) return requireLinked(ctx, viewer, "contact", id).then(() => contact);
   const grants = await grantsFor(ctx, "contact", viewer.companyId);
   return requireVisible(viewer, contact, grants.get(id) ?? []);
 }
@@ -2446,6 +2507,7 @@ async function requireContact(ctx: PluginContext, viewer: Viewer, id: string): P
 async function requireDeal(ctx: PluginContext, viewer: Viewer, id: string): Promise<DealDraft> {
   const deal = await getDeal(ctx, id);
   if (!deal) throw new CrmError("Deal was not found");
+  if (viewer.linkedCompanyIds) return requireLinked(ctx, viewer, "deal", id).then(() => deal);
   const grants = await grantsFor(ctx, "deal", viewer.companyId);
   return requireVisible(viewer, deal, grants.get(id) ?? []);
 }

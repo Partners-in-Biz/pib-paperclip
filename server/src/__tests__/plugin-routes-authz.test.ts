@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { installVoiceHostSpy, removeVoiceHostSpy } from "./helpers/voice-host-spy.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -8,6 +9,7 @@ const mockRegistry = vi.hoisted(() => ({
   upsertConfig: vi.fn(),
   getCompanySettings: vi.fn(),
   upsertCompanySettings: vi.fn(),
+  mergeCompanySettingsKey: vi.fn(),
 }));
 
 const mockLifecycle = vi.hoisted(() => ({
@@ -535,6 +537,107 @@ describe("plugin local folder routes", () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toContain("Local folder key is not declared");
     expect(mockRegistry.upsertCompanySettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("voice run profile company setting route (PAR-15298)", () => {
+  const route = `/api/plugins/${pluginId}/companies/${companyA}/voice-run-profile`;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRegistry.getById.mockResolvedValue({
+      id: pluginId, pluginKey: "partnersinbiz.voice", version: "1.0.0", status: "ready", manifestJson: { id: "partnersinbiz.voice" },
+    });
+    mockRegistry.mergeCompanySettingsKey.mockImplementation(async (_plugin, _company, key, value, afterWrite) => {
+      const change = { previous: undefined, row: { settingsJson: value === undefined ? {} : { [key]: value } } };
+      await afterWrite?.({}, change);
+      return change;
+    });
+  });
+
+  describe("Voice M4e (PAR-15339): below \"profile and warm\" the company's warm voice processes stop", () => {
+    // Load the route graph once, outside the per-test timeout (it is heavy on a cold start).
+    beforeAll(async () => {
+      await Promise.all([import("../routes/plugins.js"), import("../middleware/index.js")]);
+    }, 120_000);
+    afterEach(removeVoiceHostSpy);
+
+    it.each(["off", "profile"])("a save of %s calls stopWhere({ companyId }, \"switched_off\")", async (value) => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      const res = await request(app).put(route).send({ value });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(host.stopWhere).toHaveBeenCalledTimes(1);
+      expect(host.stopWhere).toHaveBeenCalledWith({ companyId: companyA }, "switched_off");
+    });
+
+    it("a clear (DELETE) stops too: no setting reads as off", async () => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      expect((await request(app).delete(route)).status).toBe(200);
+      expect(host.stopWhere).toHaveBeenCalledWith({ companyId: companyA }, "switched_off");
+    });
+
+    it("a save of profile_and_warm stops nothing", async () => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      expect((await request(app).put(route).send({ value: "profile_and_warm" })).status).toBe(200);
+      expect(host.stopWhere).not.toHaveBeenCalled();
+      expect(host.stopAll).not.toHaveBeenCalled();
+    });
+
+    it("a stop that throws still answers 200 for the saved value", async () => {
+      const host = installVoiceHostSpy({ failStops: true });
+      const { app } = await createApp(boardActor());
+      const res = await request(app).put(route).send({ value: "off" });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toMatchObject({ value: "off" });
+      expect(host.stopWhere).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("merges the value for a board member and logs it in the same write", async () => {
+    const { logActivity } = await import("../services/activity-log.js");
+    const { app } = await createApp(boardActor());
+
+    const res = await request(app).put(route).send({ value: "profile_and_warm" });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ value: "profile_and_warm", previous: null });
+    expect(mockRegistry.mergeCompanySettingsKey).toHaveBeenCalledWith(pluginId, companyA, "voiceRunProfile", "profile_and_warm", expect.any(Function));
+    expect(mockRegistry.upsertCompanySettings).not.toHaveBeenCalled();
+    expect(logActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      companyId: companyA, action: "plugin.voice_run_profile.set", actorType: "user", actorId: "user-1",
+    }), expect.any(Array));
+  });
+
+  it("refuses agents, other companies, invalid values and other plugins without writing", async () => {
+    const attempts: Array<[string, () => request.Test, number]> = [];
+    const agent = await createApp(agentActor());
+    attempts.push(["agent put", () => request(agent.app).put(route).send({ value: "profile" }), 403]);
+    attempts.push(["agent delete", () => request(agent.app).delete(route), 403]);
+    const board = await createApp(boardActor());
+    attempts.push(["other company", () => request(board.app).put(`/api/plugins/${pluginId}/companies/${companyB}/voice-run-profile`).send({ value: "profile" }), 403]);
+    attempts.push(["invalid value", () => request(board.app).put(route).send({ value: "warm" }), 400]);
+    attempts.push(["missing value", () => request(board.app).put(route).send({}), 400]);
+    for (const [name, attempt, status] of attempts) {
+      const res = await attempt();
+      expect(res.status, `${name}: ${JSON.stringify(res.body)}`).toBe(status);
+    }
+    mockRegistry.getById.mockResolvedValue({ id: pluginId, pluginKey: "paperclip.example", version: "1.0.0", status: "ready" });
+    expect((await request(board.app).put(route).send({ value: "profile" })).status).toBe(404);
+    expect(mockRegistry.mergeCompanySettingsKey).not.toHaveBeenCalled();
+  });
+
+  it("a failing settings read is a 500 and logs nothing", async () => {
+    const { logActivity } = await import("../services/activity-log.js");
+    mockRegistry.mergeCompanySettingsKey.mockRejectedValue(new Error("settings read failed"));
+    const { app } = await createApp(boardActor());
+
+    const res = await request(app).put(route).send({ value: "profile" });
+
+    expect(res.status).toBe(500);
+    expect(logActivity).not.toHaveBeenCalled();
   });
 });
 
@@ -1234,6 +1337,11 @@ describe("operator-hidden plugin management floor", () => {
           .put(`/api/plugins/${pluginId}/companies/${companyA}/local-folders/data`)
           .send({ path: "/tmp/folder" }),
       ],
+      [
+        "voice run profile",
+        request(app).put(`/api/plugins/${pluginId}/companies/${companyA}/voice-run-profile`).send({ value: "profile" }),
+      ],
+      ["voice run profile clear", request(app).delete(`/api/plugins/${pluginId}/companies/${companyA}/voice-run-profile`)],
     ];
     for (const [name, attempt] of attempts) {
       const res = await attempt;
@@ -1246,6 +1354,7 @@ describe("operator-hidden plugin management floor", () => {
     expect(mockLifecycle.upgrade).not.toHaveBeenCalled();
     expect(mockLifecycle.unload).not.toHaveBeenCalled();
     expect(mockRegistry.upsertConfig).not.toHaveBeenCalled();
+    expect(mockRegistry.mergeCompanySettingsKey).not.toHaveBeenCalled();
   });
 
   it("keeps plugin reads open while the surface is hidden", async () => {

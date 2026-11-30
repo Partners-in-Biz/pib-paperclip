@@ -127,6 +127,26 @@ node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html 
 
 Migrations 001–019 are applied on installed instances; 0.23.0 adds `020_seo.sql` and 0.23.1 adds `021_seo.sql`. Never edit an applied one — add `022_seo.sql` and up. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
 
+## 0.54.2: a limited person's SEO page opens his first company (PAR-15401)
+
+- Fix: under `enforce`, the SEO page with no client in its address showed only "Your access is limited to your own companies: name one of them as the client", with no picker. The page sends `client: null` (our own sites) and the own-company check refused it. For a limited person, a load with `client` null or blank now opens his first company, as Social does; an explicit `"own"` is still refused. Nothing changed for anyone else. src-only, no migration.
+
+## 0.54.1: a limited person's SEO opens live (PAR-15245)
+
+- Fix: under `enforce`, every SEO call of a limited person failed with "Failed query" (his own companies too), because the own-company check sent id lists as JS arrays and the host binds an array as a list of params, not a `text[]`. The lists now go as JSON with the kit's `textArrayParam`. Nothing changed for anyone while the switch is `off`.
+- Guardrail: the Postgres test helper (`tests/helpers/pg.ts`) refuses an array param the way the host does, so a `*.pg.spec.ts` fails on it.
+
+## 0.54.0: the client picker for a limited person (stage B2-5, PAR-15212)
+
+- src-only (UI kit 0.6.0). A limited person's page follows the client the load opened (`?client=` is set to his first company when the address names none), and a picker under the client header lists his companies (`limitedTo`); a pick opens that company's workspace. The "Our own ..." back link is left out for him (the company-wide page refuses him). Without `limitedTo` (switch off, or a person who is not limited) the page is as before. No migration, no capability change.
+
+## 0.53.0: a limited person works only on his own companies' sprints (stage B2-4, PAR-15211)
+
+- With the company's access switch on `enforce`, a person limited to his own companies (the CRM companies he owns or is on "Managed by" for; the CRM copy keeps `managers`, migration 031) reaches SEO only for their sprints. The switch stays `off` everywhere, and with it nothing changes.
+- One check before every handler (`src/own-scope.ts`, rules in `src/own-rules.ts`): each record id a call sends (sprint, task, preview or preview prefix, keyword, backlink, content, finding, optimization, playbook change, experiment) is looked up to its client, and every one must be his; a client the call names must be his too. A guessed id and another company's id get the same answer: "That was not found among your companies".
+- A call with no record or client (it would read every sprint), `own` or `all` is refused: he names one of his clients. The page opens his first company by name and returns `limitedTo` for a picker; the company's settings details, hire, setup and project list are left out. The sprint page never redirects him to another client's sprint. The client summary answers only for his clients.
+- Closed to him (not `scoped`): settings, the Cockpit, setup status, routine reports, the CRM client list, the legacy upgrade, task threads by issue id, and the agent.
+
 ## 0.52.5: approval emails in the Mailbox drafts; one open draft per sprint (PAR-12249, PAR-14558)
 
 - The approval email and the progress email are drafts in the Paperclip Mailbox drafts (Mailbox 0.9.20), never Gmail Drafts.

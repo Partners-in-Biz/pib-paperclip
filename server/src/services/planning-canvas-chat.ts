@@ -8,11 +8,18 @@ import {
 } from "@paperclipai/shared";
 import { HttpError, unprocessable } from "../errors.js";
 import type { ActivityPublication } from "./activity-log.js";
+import type { AuthorizationActor } from "./authorization.js";
 import { publishActivity } from "./activity-log.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
 import { executeIssuePostCommitActions, issueService, type IssuePostCommitAction } from "./issues.js";
 import { honestPersonRuleFor } from "./member-restriction/honest-person.js";
+import {
+  planningCanvasAccessAtLeast,
+  planningCanvasChatAgentLevel,
+  writePlanningCanvasAgentGrant,
+  type PlanningCanvasChatAgentAccess,
+} from "./planning-canvas-access.js";
 import {
   PLANNING_CANVAS_ISSUE_ORIGIN_KIND,
   planningCanvasBoardLink,
@@ -35,6 +42,15 @@ import {
  * `responsibleUserId` is the asker too (created by him, no parent, no actor
  * run), which covers wakes with no comment. No person or run id is read from
  * the request body or the caller's run header.
+ *
+ * Board access (A3, PAR-15441, plan PAR-15423 Q11, Q12): before anything is
+ * created or woken, the agent's run for the asker must get `edit` on the
+ * board (`planningCanvasChatAgentLevel`), counting the `chat` grant this send
+ * writes. Every accepted message, created or reopened (not the
+ * `clientRequestId` repeat), calls `writePlanningCanvasAgentGrant` with source
+ * `chat` inside the send transaction; it writes only for the owner of a
+ * personal board in a session, with the switch on. A revoked chat grant stays
+ * revoked and the send is refused.
  *
  * Stored text: the person's message, the item keys and a board link. Never
  * node text: the agent reads items through the board API, where the access
@@ -62,6 +78,8 @@ export interface PlanningCanvasChatContext {
   board: BoardRow;
   /** The signed-in person. The route takes it from the session or board key, never from the body. */
   askerUserId: string;
+  /** The asker's actor as the auth middleware built it (A3): the grant writer and the precheck need its source. */
+  asker: AuthorizationActor;
   /** Company prefix, for the board link. */
   issuePrefix: string;
   /** The create-issue guards of the comments route, run on the thread body. */
@@ -71,6 +89,27 @@ export interface PlanningCanvasChatContext {
 
 function codeError(status: number, message: string, code: string, extra: Record<string, unknown> = {}) {
   return new HttpError(status, message, { code, ...extra });
+}
+
+export const PLANNING_CANVAS_CHAT_REVOKED_TEXT = "You removed this agent's access to the board; allow it again under Share";
+
+function revokedError() {
+  return codeError(403, PLANNING_CANVAS_CHAT_REVOKED_TEXT, CODES.agentAccessRevoked);
+}
+
+function noAccessError() {
+  return codeError(403, "This agent cannot open this board, so it cannot answer here", CODES.agentNoAccess);
+}
+
+/** Q11: the agent writes its answer on the board, so anything below `edit` is refused. */
+export function assertPlanningCanvasChatAgentAccess(access: PlanningCanvasChatAgentAccess) {
+  if (access.revoked) throw revokedError();
+  if (access.level === "none") throw noAccessError();
+  if (!planningCanvasAccessAtLeast(access.level, "edit")) {
+    throw codeError(403, "This agent can only read this board, so it cannot put an answer on it", CODES.agentReadOnly, {
+      level: access.level,
+    });
+  }
 }
 
 /** The stored message: the person's text, then the keys and a board link. */
@@ -244,6 +283,14 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
       await ctx.guard(newThread);
       // Rule group H is read again by the wake; a failing read fails here, before anything is written.
       await honestPersonRuleFor(db, askerUserId, board.companyId);
+      // A3 precheck: the agent's run for the asker must get `edit`. Nothing is created or woken before this.
+      const access = await planningCanvasChatAgentLevel(db, {
+        asker: ctx.asker,
+        board,
+        agentId: agent.id,
+        threadIssueId: (await findThread(db, board, agent.id, askerUserId))?.id ?? null,
+      });
+      assertPlanningCanvasChatAgentAccess(access);
 
       const publications: ActivityPublication[] = [];
       const postCommit: IssuePostCommitAction[] = [];
@@ -294,6 +341,10 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
           thread = reopened as unknown as IssueRow;
           state = "reopened";
         }
+        // A3: the thread's chat grant, in this transaction. A revoke that landed after the precheck still refuses.
+        const grant = await writePlanningCanvasAgentGrant(tx, { actor: ctx.asker, board, agentId: agent.id, issueId: thread.id, source: "chat", now });
+        if (grant?.revokedAt) throw revokedError();
+        if (access.countsGrant && !grant) throw noAccessError();
         const comment = await issueSvc.addComment(thread.id, body, { userId: askerUserId }, { clientRequestId: input.clientRequestId }, tx);
         return { thread, commentId: comment.id, state, repeat: false };
       });

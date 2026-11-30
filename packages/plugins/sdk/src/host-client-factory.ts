@@ -274,7 +274,7 @@ export interface HostServices {
   /** Provides issue read/write, relation, checkout, wakeup, summary, comment methods. */
   issues: {
     list(params: WorkerToHostMethods["issues.list"][0]): Promise<WorkerToHostMethods["issues.list"][1]>;
-    get(params: WorkerToHostMethods["issues.get"][0]): Promise<WorkerToHostMethods["issues.get"][1]>;
+    get(params: WorkerToHostMethods["issues.get"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.get"][1]>;
     create(params: WorkerToHostMethods["issues.create"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.create"][1]>;
     update(params: WorkerToHostMethods["issues.update"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.update"][1]>;
     getRelations(params: WorkerToHostMethods["issues.relations.get"][0]): Promise<WorkerToHostMethods["issues.relations.get"][1]>;
@@ -975,8 +975,8 @@ export function createHostClientHandlers(
     "issues.list": gated("issues.list", async (params) => {
       return services.issues.list(params);
     }),
-    "issues.get": gated("issues.get", async (params) => {
-      return services.issues.get(params);
+    "issues.get": gated("issues.get", async (params, context) => {
+      return services.issues.get(params, context);
     }),
     "issues.create": gated("issues.create", async (params, context) => {
       return services.issues.create(params, context);

@@ -122,6 +122,30 @@ export function outputPlace(items: readonly BoardNode[], selfKey: string, n: num
   return { x, y };
 }
 
+/** An empty generate card's size on the board. */
+export const GENERATE_CARD_SIZE = { width: 360, height: 440 } as const;
+
+/** A new, empty generate card (PAR-14817): default settings, no inputs, no file. Placed from the library panel. */
+export function newGenerateCardOp(at: { x: number; y: number }, key = `studio-generate-${Math.random().toString(36).slice(2, 12)}`) {
+  return {
+    op: "add" as const,
+    item: {
+      itemType: "node" as const,
+      key,
+      kind: "embed" as const,
+      x: at.x,
+      y: at.y,
+      width: GENERATE_CARD_SIZE.width,
+      height: GENERATE_CARD_SIZE.height,
+      zIndex: 1,
+      color: "slate" as const,
+      title: "Generate with Studio",
+      content: "",
+      data: { plugin: STUDIO_PLUGIN_KEY, type: STUDIO_GENERATE_CARD, props: propsFromSettings(settingsFromProps({})) },
+    },
+  };
+}
+
 /** The output: its own Studio media card, pointing at the generation until the file exists. */
 export function outputNodeOp(input: { generationId: string; title: string; kind: "image" | "video"; at: { x: number; y: number } }) {
   return {
@@ -148,6 +172,8 @@ export interface Estimate {
   dailyLimit: number;
   usedToday: number;
   payer: string;
+  /** The client the estimate priced for (`company:<id>`), null for own work. Sent back as `expectedClient`. */
+  client: string | null;
 }
 
 export function estimateFromReply(out: unknown): Estimate {
@@ -156,6 +182,7 @@ export function estimateFromReply(out: unknown): Estimate {
     creditsTotal: Number(r.creditsTotal ?? 0),
     dailyLimit: Number(r.dailyLimit ?? 0),
     usedToday: Number(r.usedToday ?? 0),
+    client: typeof r.client === "string" && r.client ? r.client : r.client && typeof r.client === "object" ? `${(r.client as { kind?: unknown }).kind}:${(r.client as { id?: unknown }).id}` : null,
     payer: r.client ? (typeof r.clientName === "string" && r.clientName ? r.clientName : "This board's client") : "Own work",
   };
 }
@@ -164,9 +191,14 @@ export function estimateFromReply(out: unknown): Estimate {
 export type GenerateStep =
   | { step: "idle" }
   | { step: "estimating" }
-  | { step: "confirm"; estimate: Estimate }
+  | { step: "confirm"; estimate: Estimate; notice?: string }
   | { step: "sending"; estimate: Estimate }
   | { step: "message"; text: string; tone: "info" | "error" };
+
+/** The worker refused because the board's client changed after the estimate (PAR-14835 Approach 4). */
+export function isClientChanged(error: unknown): boolean {
+  return !!error && typeof error === "object" && (error as { code?: unknown }).code === "board_client_changed";
+}
 
 /** Plain words for a refusal; the worker's own message otherwise. */
 export function refusalText(error: unknown): string {

@@ -12,6 +12,7 @@ import {
   companies,
   companyMemberships,
   createDb,
+  heartbeatRuns,
   instanceUserRoles,
   issues,
   planningCanvasAgentGrants,
@@ -38,6 +39,7 @@ import { MEMBER_RESTRICTION_ROUTE_TABLE } from "../services/member-restriction/r
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
 import {
   PLANNING_CANVAS_AGENT_GRANTS_ENV,
+  agentRunCanvasLevel,
   planningCanvasAccess,
   planningCanvasAgentGrantsOn,
   writePlanningCanvasAgentGrant,
@@ -65,6 +67,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/sharing
  *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants
  *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId
+ *   /api/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId/allow
  *   /api/companies/:companyId/planning-canvases/:boardId/comments
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId/resolve
@@ -149,6 +152,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "PATCH", path: `${P}/:boardId/sharing`, url: (ctx) => `${board(ctx)}/sharing`, body: { scope: "company", memberAccess: "edit" } },
   { method: "GET", path: `${P}/:boardId/agent-grants`, url: (ctx) => `${board(ctx)}/agent-grants` },
   { method: "DELETE", path: `${P}/:boardId/agent-grants/:grantId`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}` },
+  // "Allow again" (A3, PAR-15441).
+  { method: "POST", path: `${P}/:boardId/agent-grants/:grantId/allow`, url: (ctx) => `${board(ctx)}/agent-grants/${ctx.grantId}/allow` },
   // C6 (PAR-13935). `grantId` doubles as the second path id.
   { method: "GET", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments` },
   { method: "POST", path: `${P}/:boardId/comments`, url: (ctx) => `${board(ctx)}/comments`, body: { body: "Hi" } },
@@ -214,6 +219,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
     jwtNoPerson: { name: "agent_jwt run with no person", headers: jwt(() => agentY, () => Y, null) },
     jwtRestricted: { name: "agent_jwt run for the restricted member", headers: jwt(() => agentY, () => Y, RESTRICTED) },
     jwtOwner: { name: "agent_jwt run for the owner", headers: jwt(() => agentY, () => Y, OWNER) },
+    jwtMember: { name: "agent_jwt run for the member", headers: jwt(() => agentY, () => Y, MEMBER) },
+    keyOwner: { name: "agent_key for the owner", headers: key(OWNER) },
     keyMember: { name: "agent_key for the member", headers: key(MEMBER) },
     keyRestricted: { name: "agent_key for the restricted member", headers: key(RESTRICTED) },
     jwtOtherCompany: { name: "agent_jwt of another company", headers: jwt(() => agentX, () => X, null) },
@@ -342,6 +349,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
       jwtNoPerson:     { personal: "none",  company: "edit",    project: "edit",  projectless: "none",  ownerless: "edit" },
       jwtRestricted:   { personal: "none",  company: "none",    project: "edit",  projectless: "none",  ownerless: "none" },
       jwtOwner:        { personal: "none",  company: "edit",    project: "edit",  projectless: "none",  ownerless: "view" },
+      jwtMember:       { personal: "none",  company: "comment", project: "edit",  projectless: "none",  ownerless: "view" },
+      keyOwner:        { personal: "none",  company: "edit",    project: "edit",  projectless: "none",  ownerless: "view" },
       keyMember:       { personal: "none",  company: "comment", project: "edit",  projectless: "none",  ownerless: "view" },
       keyRestricted:   { personal: "none",  company: "none",    project: "edit",  projectless: "none",  ownerless: "none" },
       jwtOtherCompany: { personal: "none",  company: "none",    project: "none",  projectless: "none",  ownerless: "none" },
@@ -450,31 +459,36 @@ const DENIAL_ROUTES: DenialRoute[] = [
       return { row, issue, grant: grant! };
     }
 
-    it("switch off (default): a live grant opens nothing; switch on: edit for the agent, never the owner's admin", async () => {
+    it("switch off (default): a live grant opens nothing; switch on: edit for a run for the owner, never the owner's admin", async () => {
       const { row } = await grantedBoard();
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+      expect(await levelOf(C.jwtOwner, row)).toBe("none");
+      expect(await levelOf(C.keyOwner, row)).toBe("none");
       vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("edit");
       expect(await levelOf(C.jwtOwner, row)).toBe("edit");
-      expect(await levelOf(C.keyMember, row)).toBe("edit");
-      // An agent run for a restricted member gets nothing, grant or not.
+      expect(await levelOf(C.keyOwner, row)).toBe("edit");
+      // A2 (PAR-15440): a run for anyone else, or with no person, gets nothing, live grant or not.
+      expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+      expect(await levelOf(C.jwtMember, row)).toBe("none");
+      expect(await levelOf(C.keyMember, row)).toBe("none");
       expect(await levelOf(C.jwtRestricted, row)).toBe("none");
       expect(await levelOf(C.keyRestricted, row)).toBe("none");
-      const list = await send(C.jwtNoPerson, "GET", `/api/companies/${Y}/planning-canvases?scope=personal`);
+      const list = await send(C.jwtOwner, "GET", `/api/companies/${Y}/planning-canvases?scope=personal`);
       expect(list.body.map((item: { id: string }) => item.id)).toContain(row.id);
+      const notListed = await send(C.jwtMember, "GET", `/api/companies/${Y}/planning-canvases?scope=personal`);
+      expect(notListed.body.map((item: { id: string }) => item.id)).not.toContain(row.id);
     });
 
-    it("an agent without a grant gets the unknown-id answer with the switch on", async () => {
+    it("an agent without a grant gets the unknown-id answer with the switch on, even in a run for the owner", async () => {
       vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
-      expect(await levelOf(C.jwtNoPerson, await makeBoard({}))).toBe("none");
+      expect(await levelOf(C.jwtOwner, await makeBoard({}))).toBe("none");
     });
 
     it.each(["done", "cancelled"])("the grant lapses when its issue is %s", async (status) => {
       vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
       const { row, issue } = await grantedBoard();
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("edit");
+      expect(await levelOf(C.jwtOwner, row)).toBe("edit");
       await db.update(issues).set({ status }).where(eq(issues.id, issue.id));
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+      expect(await levelOf(C.jwtOwner, row)).toBe("none");
     });
 
     it("reading the switch throws: no grant access, and the personal board answers the unknown-id 404", async () => {
@@ -488,7 +502,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
       });
       try {
         expect(planningCanvasAgentGrantsOn()).toBe(false);
-        expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+        expect(await levelOf(C.jwtOwner, row)).toBe("none");
+        expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: OWNER, board: row })).toBe("none");
       } finally {
         process.env = original;
       }
@@ -506,7 +521,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
       const revoked = await send(C.owner, "DELETE", `${url}/${grant.id}`);
       expect(revoked.status, revoked.text).toBe(200);
       expect(revoked.body.revokedAt).toEqual(expect.any(String));
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+      expect(await levelOf(C.jwtOwner, row)).toBe("none");
       expect((await send(C.owner, "GET", url)).body.grants[0].active).toBe(false);
       expect((await send(C.owner, "DELETE", `${url}/${randomUUID()}`)).status).toBe(404);
       const [logged] = await db.select().from(activityLog)
@@ -556,7 +571,108 @@ const DENIAL_ROUTES: DenialRoute[] = [
       expect(await db.select().from(planningCanvasAgentGrants).where(eq(planningCanvasAgentGrants.boardId, row.id))).toEqual([]);
       const written = await write(ownerSession);
       expect(written).toMatchObject({ boardId: row.id, agentId: agentY, issueId: issue.id, grantedByUserId: OWNER, revokedAt: null });
-      expect(await levelOf(C.jwtNoPerson, row)).toBe("edit");
+      expect(await levelOf(C.jwtOwner, row)).toBe("edit");
+    });
+  });
+
+  describe("A2: a personal board opens only to a run for its owner (PAR-15440)", () => {
+    async function grantFor(row: { id: string }, grantedBy: string) {
+      const [issue] = await db.insert(issues)
+        .values({ companyId: Y, title: `Grant ${randomUUID().slice(0, 6)}`, status: "todo", createdByUserId: grantedBy, responsibleUserId: grantedBy })
+        .returning();
+      await db.insert(planningCanvasAgentGrants).values({
+        companyId: Y, boardId: row.id, agentId: agentY, issueId: issue!.id, grantedByUserId: grantedBy, source: "handoff",
+      });
+      return issue!;
+    }
+
+    it("a run for a non-owner with a live grant gets none; a run with no person gets none", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      const row = await makeBoard({});
+      await grantFor(row, OWNER);
+      expect(await levelOf(C.jwtOwner, row)).toBe("edit");
+      expect(await levelOf(C.jwtMember, row)).toBe("none");
+      expect(await levelOf(C.keyMember, row)).toBe("none");
+      expect(await levelOf(C.jwtNoPerson, row)).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: MEMBER, board: row })).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: null, board: row })).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: "  ", board: row })).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: OWNER, board: row })).toBe("edit");
+    });
+
+    it("accepted exposure (plan G): the same agent, in a run for the owner on an unrelated issue, gets edit", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      const row = await makeBoard({});
+      const grantIssue = await grantFor(row, OWNER);
+      const unrelated = await makeIssue();
+      expect(unrelated.id).not.toBe(grantIssue.id);
+      const runId = randomUUID();
+      await db.insert(heartbeatRuns).values({ id: runId, companyId: Y, agentId: agentY, status: "running",
+        responsibleUserId: OWNER, contextSnapshot: { issueId: unrelated.id } });
+      const caller: Caller = {
+        name: "agent_jwt run for the owner on an unrelated issue",
+        headers: async () => ({
+          authorization: `Bearer ${createLocalAgentJwt(agentY, Y, "process", runId, OWNER)}`,
+          "x-paperclip-run-id": runId,
+        }),
+      };
+      expect(await levelOf(caller, row)).toBe("edit");
+    });
+
+    it("a run for a restricted owner gets none, grant or not", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      const row = await makeBoard({ userId: RESTRICTED });
+      await grantFor(row, RESTRICTED);
+      expect(await levelOf(C.jwtRestricted, row)).toBe("none");
+      expect(await levelOf(C.keyRestricted, row)).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: RESTRICTED, board: row })).toBe("none");
+    });
+
+    it("agentRunCanvasLevel equals the level the run gets through the real middleware with a run JWT", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      const granted = await makeBoard({});
+      await grantFor(granted, OWNER);
+      const restrictedOwners = await makeBoard({ userId: RESTRICTED });
+      await grantFor(restrictedOwners, RESTRICTED);
+      const rows = [
+        granted,
+        restrictedOwners,
+        await makeBoard({}),
+        await makeBoard({ scope: "company", memberAccess: "comment" }),
+        await makeBoard({ scope: "project", projectId: projectP, memberAccess: "edit" }),
+        await makeBoard({ scope: "project", projectId: projectQ, memberAccess: "edit" }),
+        await makeBoard({ scope: "project", projectId: null, memberAccess: "edit" }),
+      ];
+      const seenLevels = new Set<PlanningCanvasAccessLevel>();
+      for (const person of [null, OWNER, MEMBER, VIEWER, RESTRICTED, OTHER]) {
+        const caller: Caller = { name: `run for ${person}`, headers: jwt(() => agentY, () => Y, person) };
+        for (const row of rows) {
+          const viaRun = await levelOf(caller, row);
+          seenLevels.add(viaRun);
+          expect({ person, board: row.id, level: await agentRunCanvasLevel(db, { agentId: agentY, personId: person, board: row }) })
+            .toEqual({ person, board: row.id, level: viaRun });
+        }
+      }
+      // The table is not trivially all-none.
+      expect([...seenLevels].sort()).toEqual(["comment", "edit", "none", "view"]);
+    });
+
+    it("agentRunCanvasLevel gives none for an agent the middleware would refuse (other company, terminated, unknown)", async () => {
+      vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+      const row = await makeBoard({ scope: "company", memberAccess: "edit" });
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: OWNER, board: row })).toBe("edit");
+      expect(await agentRunCanvasLevel(db, { agentId: agentX, personId: OWNER, board: row })).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: randomUUID(), personId: OWNER, board: row })).toBe("none");
+      const [gone] = await db.insert(agents)
+        .values({ companyId: Y, name: "Gone", role: "engineer", adapterType: "process", status: "terminated" }).returning();
+      expect(await agentRunCanvasLevel(db, { agentId: gone!.id, personId: OWNER, board: row })).toBe("none");
+    });
+
+    it("switch off: a run for the owner with a live grant gets none, through the run and the helper", async () => {
+      const row = await makeBoard({});
+      await grantFor(row, OWNER);
+      expect(await levelOf(C.jwtOwner, row)).toBe("none");
+      expect(await agentRunCanvasLevel(db, { agentId: agentY, personId: OWNER, board: row })).toBe("none");
     });
   });
 

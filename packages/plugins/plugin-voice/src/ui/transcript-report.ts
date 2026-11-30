@@ -1,4 +1,5 @@
 import { clip, type ApiClient } from "./agent-chat.js";
+import { STEP_NAMES, TURN_OUTCOMES, turnStats, type StepName, type TurnRow } from "./turn-timing.js";
 import { newUuid } from "./uuid.js";
 
 /** One line of the call, with the time it first appeared. */
@@ -18,9 +19,14 @@ export interface CallRecord {
   endedAt: number;
   /** Recap request id per task, kept so a retry reuses it and the host drops a duplicate. */
   recapIds?: Record<string, string>;
+  /** Direct mode only: per-turn timing rows and the stamp (plugin version and constants) they were taken under. */
+  turns?: TurnRow[];
+  timingStamp?: string;
 }
 
 export interface SaveTarget {
+  /** False: the document only, no recap comment (a person's comment on a task wakes and can reopen it). */
+  comment?: boolean;
   issueId: string;
   ref: string;
 }
@@ -55,6 +61,52 @@ export function hasSpeech(entries: LogEntry[]): boolean {
   return entries.some((e) => e.who !== "note" && e.text.trim().length > 0);
 }
 
+const MAX_TIMING_ROWS = 200;
+const STEP_LABELS: Record<StepName, string> = {
+  stt: "stt (end of speech to text)",
+  sttProvider: "stt.provider (xAI speech-to-text call)",
+  sttRest: "stt.rest (stt minus stt.provider: encode, upload, bridge)",
+  post: "post (text to comment posted)",
+  agent: "agent (first reply, server clock)",
+  agentFinal: "agentFinal (last reply, server clock)",
+  detect: "detect (reply posted to reply seen)",
+  queue: "queue (seen to speaker starts)",
+  tts: "tts (speaker starts to first audio)",
+  ttsProvider: "tts.provider (speak call for the first chunk)",
+  start: "start (first audio to sound out)",
+  silence: "silence (end of speech to sound out)",
+  gap: "gap (silence between chunks)",
+};
+
+const seconds = (ms: number | null) => (ms === null ? "-" : (ms / 1000).toFixed(1));
+
+/** "Outcomes: voiced 3, no_reply 1." plus a blank line; nothing for rows written before 0.2.5. */
+function outcomeLine(turns: TurnRow[]): string[] {
+  const counts = TURN_OUTCOMES.map((o) => [o, turns.filter((t) => t.outcome === o).length] as const).filter(([, n]) => n > 0);
+  const none = turns.filter((t) => !t.outcome).length;
+  if (counts.length === 0) return [];
+  const parts = counts.map(([o, n]) => `${o} ${n}`);
+  if (none > 0) parts.push(`none ${none}`);
+  return [`Outcomes: ${parts.join(", ")}.`, ""];
+}
+
+/** The "## Turn timing" lines: the stamp, a p50/p95 table and the raw rows. */
+function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
+  const stats = turnStats(turns);
+  const out = ["", "## Turn timing", ""];
+  if (stamp) out.push(`Stamp: ${stamp}`, "");
+  out.push(
+    `${stats.turns} turns, ${stats.answered} answered. Voiced by Gemini: ${stats.gemini}, by Grok: ${stats.grok}. Split turns: ${stats.splits}. Clock skew: ${stats.skewMs} ms.`,
+    "",
+    ...outcomeLine(turns),
+    "| Step | n | p50 (s) | p95 (s) |",
+    "|---|---|---|---|",
+  );
+  for (const s of STEP_NAMES) out.push(`| ${STEP_LABELS[s]} | ${stats.steps[s].n} | ${seconds(stats.steps[s].p50)} | ${seconds(stats.steps[s].p95)} |`);
+  out.push("", "```json", JSON.stringify(turns.slice(-MAX_TIMING_ROWS)), "```");
+  return out;
+}
+
 export function buildTranscriptDocument(call: CallRecord): string {
   const lines = call.entries
     .filter((e) => e.text.trim())
@@ -70,9 +122,13 @@ export function buildTranscriptDocument(call: CallRecord): string {
     "Spoken text is machine-transcribed and may contain mistakes.",
     "",
     ...lines,
+    ...(call.turns && call.turns.length > 0 ? timingSection(call.turns, call.timingStamp) : []),
     "",
   ].join("\n");
 }
+
+/** The first line of the recap comment; the call context skips comments that carry it. */
+export const RECAP_MARKER = "**Live chat recap**";
 
 export function buildRecap(call: CallRecord, key: string): string {
   const spoken = call.entries.filter((e) => e.who !== "note" && e.text.trim());
@@ -80,7 +136,7 @@ export function buildRecap(call: CallRecord, key: string): string {
   const voiceTurns = spoken.filter((e) => e.who === "voice");
   const actions = call.entries.filter((e) => e.who === "note" && /^(Posted to|Created) /.test(e.text));
   const out = [
-    "**Live chat recap**",
+    RECAP_MARKER,
     "",
     `${duration(call.endedAt - call.startedAt)} call, ${youTurns.length} turns from you and ${voiceTurns.length} from the voice.`,
   ];
@@ -156,7 +212,7 @@ export async function saveLiveTranscript(
         changeSummary,
         ...(baseRevisionId ? { baseRevisionId } : {}),
       });
-      if (comment) {
+      if (comment && target.comment !== false) {
         // The comment goes last: a failed document write never leaves a recap pointing at nothing.
         const recapIds = (call.recapIds ??= {});
         const clientRequestId = (recapIds[target.issueId] ??= newUuid());

@@ -35,6 +35,7 @@ import {
 } from "./host.js";
 import { ownSocialName } from "../preferences.js";
 import { focusOut, monthIn, setFocusRecord } from "../focus.js";
+import { readClientBrandKit } from "../brand-kit.js";
 import { hookBoard, partOf } from "../hook-board.js";
 import { hookGiveText, scopeParamOf, type GivePart } from "../hook-give.js";
 // Import engine functions and types used locally (E.* references in old code)
@@ -398,7 +399,14 @@ export async function getPlaybookRecord(env: GrowthEnv, actor: GrowthActor, para
   // loadError is ignored here; get-playbook always returns the effective rule, not a verdict
   const program = await programForParams(env, actor, params);
   const config = await loadSocialConfig(env.ctx, actor.companyId);
-  return { ...result, mediaRule, mediaRuleSource, focus: focusOut(program, monthIn(config.timezone)) };
+  const brandKit = await readClientBrandKit(env.ctx, actor.companyId, resolved.scope);
+  return {
+    ...result,
+    mediaRule,
+    mediaRuleSource,
+    focus: focusOut(program, monthIn(config.timezone)),
+    ...(brandKit ? { brandKit: { ...brandKit.kit, promptText: brandKit.promptText } } : {}),
+  };
 }
 
 // ── The monthly focus and the hook board ───────────────────────────────────

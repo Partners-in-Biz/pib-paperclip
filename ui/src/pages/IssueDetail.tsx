@@ -132,6 +132,7 @@ import {
   createIssueDetailPath,
   readIssueDetailLocationState,
   readIssueDetailBreadcrumb,
+  resolveIssueBackHref,
   readIssueDetailHeaderSeed,
   withIssueDetailHeaderSeed,
   rememberIssueDetailLocationState,
@@ -3794,8 +3795,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     instanceGeneralSettings?.feedbackDataSharingPreference ?? "prompt";
   const showPlanDecompositionsSection =
     instanceExperimentalSettings?.enableIssuePlanDecompositions === true;
+  // The task's workspace file routes are closed to a restricted member under
+  // `enforce` (PAR-15227, PAR-12608 4.6): no file viewer, so no request.
   const fileViewerEnabled =
-    instanceExperimentalSettings?.enableExperimentalFileViewer === true;
+    instanceExperimentalSettings?.enableExperimentalFileViewer === true && !memberGate.closed;
   const { orderedProjects } = useProjectOrder({
     projects,
     companyId: selectedCompanyId,
@@ -4235,6 +4238,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     [comments, optimisticComments],
   );
   const breadcrumbTitle = issue?.title ?? issueHeaderSeed?.title ?? "";
+  const breadcrumbBackHref = resolveIssueBackHref(issue, sourceBreadcrumb.href);
   const breadcrumbIdentifier =
     issue?.identifier ?? issueHeaderSeed?.identifier ?? (issueId && /^[a-z0-9]+-\d+$/i.test(issueId) ? issueId : undefined);
   const breadcrumbStatus = issue?.status ?? issueHeaderSeed?.status;
@@ -5992,9 +5996,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         identifier: breadcrumbIdentifier,
         leading: breadcrumbStatusLeading,
         leadingKey: breadcrumbStatusKey,
+        backHref: breadcrumbBackHref,
       },
     ]);
   }, [
+    breadcrumbBackHref,
     conversationAgent,
     coordinatorWorkspaceEnabled,
     breadcrumbTitle,

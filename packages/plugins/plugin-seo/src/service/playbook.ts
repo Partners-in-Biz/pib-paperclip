@@ -12,6 +12,7 @@
  *   at once.
  */
 import { randomUUID } from "node:crypto";
+import { monthlyFocusFields, readMonthlyFocus } from "@partnersinbiz/pib-plugin-kit";
 import { sameClient, type ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import * as db from "../db.js";
 import { PLAYBOOK_ITEM_KEY, playbookChangesItem } from "../engine/items.js";
@@ -261,7 +262,11 @@ export async function getPlaybookTool(env: Env, companyId: string, _actor: Actor
   const target = await targetFor(env, companyId, params);
   const pb = await ensurePlaybook(env, companyId, target.scope, target.clientName);
   const withText = bool(params, "includeVersionText") ?? false;
-  const [versions, changes] = await Promise.all([env.playbooks.listVersions(companyId, pb.id, 30), env.playbooks.listChanges(companyId, pb.id)]);
+  const [versions, changes, monthlyFocus] = await Promise.all([
+    env.playbooks.listVersions(companyId, pb.id, 30),
+    env.playbooks.listChanges(companyId, pb.id),
+    readMonthlyFocus(env.ctx, companyId, target.scope),
+  ]);
   const mode = target.sprint?.autopilotMode ?? null;
   return {
     playbookId: pb.id,
@@ -271,6 +276,7 @@ export async function getPlaybookTool(env: Env, companyId: string, _actor: Actor
     autopilotMode: mode,
     version: pb.version,
     playbook: pb.playbook,
+    ...monthlyFocusFields(monthlyFocus),
     follow: "Follow “Rules we follow”, avoid “Things that did not work”, respect “Constraints”. Test “Open questions” through optimizations. Propose edits with propose-playbook-change.",
     whoDecides: mode && agentMayDecide(mode) ? "The agent may keep or discard (full autopilot)." : "A person keeps or discards (Needs you issue and SEO → Playbook).",
     pendingChanges: changes.filter((c) => c.status === "pending").map(changeOut),

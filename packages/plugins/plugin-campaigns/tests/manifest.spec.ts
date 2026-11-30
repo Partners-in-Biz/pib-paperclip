@@ -26,9 +26,9 @@ describe("manifest 0.6", () => {
   });
 
   it("is version 0.8.8 everywhere", () => {
-    expect(manifest.version).toBe("0.17.0");
-    expect(PLUGIN_VERSION).toBe("0.17.0");
-    expect(pkg.version).toBe("0.17.0");
+    expect(manifest.version).toBe("0.27.1");
+    expect(PLUGIN_VERSION).toBe("0.27.1");
+    expect(pkg.version).toBe("0.27.1");
   });
 
   it("declares the activity.log.write capability", () => {
@@ -127,7 +127,7 @@ describe("migrations", () => {
   it("014 is a migration, passes the host guard, widens the step event kinds and indexes the sent events by address", () => {
     const sql = read("014_campaigns.sql");
     expect(files[13]).toBe("014_campaigns.sql");
-    expect(files).toHaveLength(18);
+    expect(files).toHaveLength(23);
     for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
     // Every kind of 013 stays allowed, and the two new ones are added.
@@ -145,6 +145,49 @@ describe("migrations", () => {
     for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
     expect(sql).toContain("ADD COLUMN feed_item_keys jsonb");
     expect(sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n")).not.toMatch(/\b(delete|drop)\b|ADD COLUMN[^;,]*\b(not null|default)\b/i);
+  });
+
+  it("019 widens the audience_mode check to client_list and only that", () => {
+    const sql = read("019_campaigns.sql");
+    expect(files[18]).toBe("019_campaigns.sql");
+    for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
+    for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
+    expect(sql).toContain("CHECK (audience_mode IN ('tags', 'client_contacts', 'client_contact', 'client_list'))");
+    expect(sql).not.toMatch(/\b(delete|update)\b|drop\s+table/i);
+  });
+
+  it("020 only creates audience_members and its indexes, keyed on company, client, list and email or phone", () => {
+    const sql = read("020_campaigns.sql");
+    expect(files[19]).toBe("020_campaigns.sql");
+    for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
+    for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
+    const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(code).toContain("CREATE TABLE plugin_campaigns_d355219713.audience_members (");
+    expect(code).toContain("audience_members (company_id, client_kind, client_ref, list_name, (coalesce(email, phone)))");
+    expect(code).not.toMatch(/\b(delete|update|drop|alter)\b/i);
+  });
+
+  it("021 only adds autopilot_mode (default safe, checked) and paused_by to campaigns", () => {
+    const sql = read("021_campaigns.sql");
+    expect(files[20]).toBe("021_campaigns.sql");
+    for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
+    const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(code).toContain("ADD COLUMN autopilot_mode text NOT NULL DEFAULT 'safe'");
+    expect(code).not.toMatch(/\b(delete|update|drop)\b/i);
+  });
+
+  it("022 only adds the CRM copy's managers to crm_companies (stage B2, a nullable column)", () => {
+    const sql = read("022_campaigns.sql");
+    expect(files[21]).toBe("022_campaigns.sql");
+    for (const statement of splitSqlStatements(sql)) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
+    for (const line of sql.split("\n").filter((l) => l.trim().startsWith("--"))) expect(line).not.toMatch(/['"]/);
+    const code = sql.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim();
+    expect(code).toBe(`ALTER TABLE ${NAMESPACE}.crm_companies ADD COLUMN IF NOT EXISTS managers jsonb;`);
+  });
+
+  it("023 only creates campaign_changes and its index (Stage 5a; checked in campaign-changes.pg.spec.ts)", () => {
+    expect(files[22]).toBe("023_campaigns.sql");
+    for (const statement of splitSqlStatements(read("023_campaigns.sql"))) expect(() => validateMigrationStatement(statement, NAMESPACE), statement.slice(0, 80)).not.toThrow();
   });
 
   it("never edits an applied migration: 001 to 013 are live and each file still has the hash it was applied with", () => {

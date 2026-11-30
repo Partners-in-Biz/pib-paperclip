@@ -58,6 +58,12 @@ export function parseProbe(json: string): ProbeResult {
   const audio = streams.find((s) => s.codec_type === "audio");
   const durations = [num(data.format?.duration), ...streams.map((s) => num(s.duration))].filter((d): d is number => d !== null && d > 0);
   const durationSec = num(data.format?.duration) ?? (durations.length ? Math.max(...durations) : null);
+  // A still image (PNG, JPEG, WebP...) has no duration in ffprobe; it is a valid picture of length 0, not a broken file.
+  const formatName = data.format?.format_name ?? "";
+  const isStill = !audio && !!video?.width && !!video?.height && /(^|,)(image2|[a-z0-9]+_pipe)(,|$)/.test(formatName);
+  if (durationSec === null && isStill) {
+    return { durationSec: 0, width: video!.width ?? null, height: video!.height ?? null, fps: null, videoCodec: video!.codec_name ?? null, audioCodec: null, hasVideo: true, hasAudio: false, formatName, sizeBytes: num(data.format?.size) };
+  }
   if (durationSec === null || !(video || audio)) throw new StudioError("That file has no playable video or audio", "probe_failed");
   return {
     durationSec,

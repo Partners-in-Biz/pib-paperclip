@@ -102,6 +102,12 @@ import {
 import {
   escalateStuckOwnerExitWait, isEscalatedOwnerExitWait, ownerExitEscalatedSql, ownerExitRetryExhausted,
 } from "./owner-exit-retry.js";
+import {
+  ORPHAN_DEFERRED_MAX_ATTEMPTS,
+  ORPHAN_DEFERRED_RETRY_COOLDOWN_MS,
+  orphanDeferredLiveCandidateSql,
+  orphanDeferredStaleCandidateSql,
+} from "./orphan-deferred-wakeup.js";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -200,6 +206,15 @@ import {
   recordWakeLoopFlag,
 } from "../issue-wake-guard-store.js";
 import { withAgentStartLock } from "../agent-start-lock.js";
+import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
+import {
+  VOICE_TURN_CLAIM_KEY,
+  countRunningSlotsForAgent,
+  reservedVoiceSlotTaken,
+  resolveVoiceTurn,
+  voiceTurnClaim,
+  type VoiceTurnClaim,
+} from "./voice-turn.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -421,6 +436,24 @@ function issueRunPriorityRank(priority: string | null | undefined) {
     default:
       return 4;
   }
+}
+
+/**
+ * A claim for the reserved voice slot. `refusal` says why the claim did not take it: the run was judged
+ * normal at claim (it waits for a normal slot), or another voice turn holds the slot (it keeps waiting).
+ */
+type ReservedVoiceSlotRequest = {
+  readVoiceFlag: () => Promise<boolean>;
+  refusal?: "judged_normal" | "slot_taken";
+};
+
+/**
+ * The claim's runner profile. The voice claim result replaces any earlier one: a run released back to
+ * the queue and claimed again as a normal run carries no voice key.
+ */
+function claimRunnerProfileJson(adapterType: string, voiceTurn: VoiceTurnClaim | null) {
+  const claimed = { adapterDispatch: { adapterType }, ...(voiceTurn ? { [VOICE_TURN_CLAIM_KEY]: voiceTurn } : {}) };
+  return sql`((case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) - ${VOICE_TURN_CLAIM_KEY}::text) || ${JSON.stringify(claimed)}::jsonb`;
 }
 
 /**
@@ -947,8 +980,37 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     companyAgents?: AgentOrgRow[],
     deferredPostCommitEffects?: WakeQueuePostCommitEffect[],
     deferredCancellations?: Array<() => Promise<void>>,
+    voiceSlot?: ReservedVoiceSlotRequest,
   ) {
     if (run.status !== "queued") return run;
+    // Picked for the reserved voice slot: judged again here. The claim result is the one the run
+    // executes with; judged normal, the run does not keep the reserved slot (plan PAR-15073 5.1).
+    let voiceTurn: { claim: VoiceTurnClaim; commentIds: string[] } | null = null;
+    if (voiceSlot) {
+      const decision = readNativeReviewAssignmentContext(parseObject(run.contextSnapshot))
+        ? null
+        : await resolveVoiceTurn(db, run, { readVoiceFlag: voiceSlot.readVoiceFlag });
+      if (!decision?.voice) {
+        voiceSlot.refusal = "judged_normal";
+        return null;
+      }
+      voiceTurn = { claim: voiceTurnClaim(decision), commentIds: decision.commentIds };
+    }
+    // Under the claim's row locks: the locked row still holds the comments the decision was made on,
+    // and no other running voice turn holds the slot for this agent, chat or person.
+    async function admitVoiceTurn(tx: Db, lockedRun: typeof heartbeatRuns.$inferSelect) {
+      if (!voiceSlot || !voiceTurn) return true;
+      const lockedIds = extractWakeCommentIds(parseObject(lockedRun.contextSnapshot));
+      if (lockedIds.length !== voiceTurn.commentIds.length || lockedIds.some((id) => !voiceTurn!.commentIds.includes(id))) {
+        voiceSlot.refusal = "judged_normal";
+        return false;
+      }
+      if (await reservedVoiceSlotTaken(tx, lockedRun, voiceTurn.claim)) {
+        voiceSlot.refusal = "slot_taken";
+        return false;
+      }
+      return true;
+    }
     const [caseHandoffReceipt] = run.wakeupRequestId ? await db.select().from(caseHandoffs).where(and(
       eq(caseHandoffs.wakeupRequestId, run.wakeupRequestId), eq(caseHandoffs.companyId, run.companyId),
     )).limit(1) : [];
@@ -1514,6 +1576,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               ) {
                 return { kind: "stale" as const, run: null };
               }
+              if (!(await admitVoiceTurn(tx as unknown as Db, lockedRun))) return { kind: "stale" as const, run: null };
 
               if (lockedRun.invocationSource === "automation") {
                 const admission = readChatControlRecoveryAdmission(lockedRun);
@@ -1623,7 +1686,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   .update(heartbeatRuns)
                   .set({
                     status: "running",
-                    runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+                    runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
                     ...legacyControllerClaim(run.runtimeMode),
                     responsibleUserId,
                     startedAt: lockedRun.startedAt ?? claimedAt,
@@ -1730,7 +1793,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 .update(heartbeatRuns)
                 .set({
                   status: "running",
-                  runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+                  runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
                     ...legacyControllerClaim(run.runtimeMode),
                   responsibleUserId,
                   startedAt: lockedRun.startedAt ?? claimedAt,
@@ -1797,7 +1860,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       : await withChatControlRecoveryGate(run, "claim", async (tx) => {
           const claimValues = {
             status: "running",
-            runnerProfileJson: sql`(case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object' then ${heartbeatRuns.runnerProfileJson} else '{}'::jsonb end) || ${JSON.stringify({ adapterDispatch: { adapterType: agent.adapterType } })}::jsonb`,
+            runnerProfileJson: claimRunnerProfileJson(agent.adapterType, voiceTurn?.claim ?? null),
             ...legacyControllerClaim(run.runtimeMode),
             responsibleUserId,
             startedAt: run.startedAt ?? claimedAt,
@@ -1823,6 +1886,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
             )).for("update");
             if (!lockedRun || lockedRun.status !== "queued") return null;
+            if (!(await admitVoiceTurn(claimTx as unknown as Db, lockedRun))) return null;
             await withExternalAdmissionGuard(claimTx, run.companyId, run.agentId, () => assertNoExternalOverlap(claimTx, run.companyId, run.agentId));
             await notifyChatRunMilestones(claimTx, { companyId: run.companyId, runId: run.id, issueId: issueId ?? undefined });
             const claimedRun = await claimTx.update(heartbeatRuns).set(claimValues).where(and(
@@ -2212,6 +2276,188 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
   }
 
+  /**
+   * PAR-15471: reclaim or clean up orphaned `deferred_issue_execution` wakes
+   * left parked with `run_id IS NULL` and no active execution lock or live run.
+   *
+   * 1. Stale rows (>= 24 h) on finished, reassigned, or deleted tasks are
+   *    cancelled cleanly so they do not sit in `deferred_issue_execution`
+   *    forever.
+   * 2. Live rows (>= 10 min, <= 7 d) on open tasks assigned to an invokable
+   *    agent with no execution blocker are replayed through ordinary
+   *    `enqueueWakeup` (bounded by `ORPHAN_DEFERRED_MAX_ATTEMPTS` and a retry
+   *    cooldown), or cancelled if the agent already ran on the task after the
+   *    wake was created.
+   */
+  async function reclaimOrphanedDeferredWakeups(scope: DeferredReceiptRecoveryOptions = {}) {
+    const now = new Date();
+    const cutoff = await getWorktreeExecutionCutoff();
+
+    // Pass 1: cancel stale deferred wakes on terminal, reassigned, or deleted tasks.
+    const staleRows = await db.select({ id: agentWakeupRequests.id })
+      .from(agentWakeupRequests)
+      .where(and(
+        scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
+        scope.requestId ? eq(agentWakeupRequests.id, scope.requestId) : undefined,
+        orphanDeferredStaleCandidateSql(now),
+        cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
+      ))
+      .orderBy(asc(agentWakeupRequests.createdAt))
+      .limit(50);
+    if (staleRows.length > 0) {
+      await db.update(agentWakeupRequests)
+        .set({
+          status: "cancelled",
+          finishedAt: now,
+          updatedAt: now,
+          error: "Deferred execution wake no longer applies: task finished, reassigned, or deleted",
+        })
+        .where(and(
+          inArray(agentWakeupRequests.id, staleRows.map(row => row.id)),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+        ));
+    }
+
+    // Pass 2: reclaim orphaned live deferred wakes with no active execution lock.
+    const candidates = await db.select({ wake: agentWakeupRequests })
+      .from(agentWakeupRequests)
+      .where(and(
+        scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
+        scope.requestId ? eq(agentWakeupRequests.id, scope.requestId) : undefined,
+        orphanDeferredLiveCandidateSql(now),
+        cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
+      ))
+      .orderBy(desc(agentWakeupRequests.createdAt), desc(agentWakeupRequests.id))
+      .limit(50);
+
+    const cancelOrphan = async (wakeId: string, error: string) => {
+      await db.update(agentWakeupRequests)
+        .set({ status: "cancelled", finishedAt: now, updatedAt: now, error })
+        .where(and(
+          eq(agentWakeupRequests.id, wakeId),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+        ));
+    };
+
+    const seen = new Set<string>();
+    for (const { wake } of candidates) {
+      const issueId = readNonEmptyString(wake.payload?.issueId);
+      if (!issueId) continue;
+      const key = `${wake.agentId}:${issueId}`;
+      if (seen.has(key)) {
+        await cancelOrphan(wake.id, "Superseded by newer orphaned deferred wake");
+        continue;
+      }
+
+      const [laterRun] = await db.select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.companyId, wake.companyId),
+          eq(heartbeatRuns.agentId, wake.agentId),
+          sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`,
+          gt(heartbeatRuns.createdAt, wake.createdAt),
+        ))
+        .limit(1);
+      // Candidates are newest first: claim the key before any skip branch so an
+      // older sibling is never replayed while the newest wake is parked.
+      seen.add(key);
+      if (laterRun) {
+        await cancelOrphan(wake.id, "Superseded by later run for this agent on this task");
+        continue;
+      }
+
+      if (await getExecutionBlocker(db, wake.companyId, issueId)) continue;
+
+      const existingPayload = parseObject(wake.payload);
+      const reclaim = parseObject(existingPayload.orphanDeferredReclaim);
+      const lastAttemptMs = typeof reclaim.lastAttemptAt === "string"
+        ? Date.parse(reclaim.lastAttemptAt)
+        : Number.NaN;
+      if (Number.isFinite(lastAttemptMs) && now.getTime() - lastAttemptMs < ORPHAN_DEFERRED_RETRY_COOLDOWN_MS) {
+        continue;
+      }
+
+      const prevAttempt = Number(reclaim.attempt ?? 0);
+      const attempt = prevAttempt + 1;
+      if (attempt > ORPHAN_DEFERRED_MAX_ATTEMPTS) {
+        logger.warn({ wakeId: wake.id, issueId, agentId: wake.agentId }, "orphaned deferred wake exceeded reclaim retry limit");
+        await cancelOrphan(wake.id, "Orphaned deferred wake exceeded reclaim retry limit");
+        continue;
+      }
+
+      const nextReclaim = {
+        attempt,
+        lastAttemptAt: now.toISOString(),
+      };
+      const [claimed] = await db.update(agentWakeupRequests)
+        .set({
+          payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{orphanDeferredReclaim}', ${JSON.stringify(nextReclaim)}::jsonb)`,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(agentWakeupRequests.id, wake.id),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+          sql`coalesce((${agentWakeupRequests.payload}->'orphanDeferredReclaim'->>'attempt')::int, 0) = ${prevAttempt}`,
+        ))
+        .returning({ id: agentWakeupRequests.id });
+      if (!claimed) continue;
+
+      const context = parseObject(existingPayload[DEFERRED_WAKE_CONTEXT_KEY]);
+      const {
+        executionWait: _wait,
+        interruptedRunId: _interruptedRunId,
+        [DEFERRED_WAKE_CONTEXT_KEY]: _context,
+        ...cleanPayload
+      } = existingPayload;
+      cleanPayload.orphanDeferredReclaim = { sourceWakeId: wake.id, attempt };
+
+      const source = (["timer", "assignment", "on_demand", "automation"] as const)
+        .find(s => s === wake.source) ?? "automation";
+      const triggerDetail = (["manual", "ping", "callback", "system"] as const)
+        .find(t => t === wake.triggerDetail);
+      const actorType = (["user", "agent", "system"] as const)
+        .find(t => t === wake.requestedByActorType) ?? "system";
+      const replayReason = readNonEmptyString(context.wakeReason)
+        ?? (wake.reason && wake.reason !== "issue_execution_deferred" ? wake.reason : "deferred_redeliver");
+
+      try {
+        const run = await enqueueWakeup(wake.agentId, {
+          causingActor: wakeCausingActorFromStoredWake(wake, context),
+          source,
+          triggerDetail,
+          reason: replayReason,
+          payload: cleanPayload,
+          contextSnapshot: context,
+          requestedByActorType: actorType,
+          requestedByActorId: wake.requestedByActorId ?? null,
+          idempotencyKey: `orphan-deferred-reclaim:${wake.id}:${attempt}`,
+        });
+        if (run) {
+          await db.update(agentWakeupRequests)
+            .set({
+              status: "coalesced",
+              runId: run.id,
+              finishedAt: new Date(),
+              updatedAt: new Date(),
+              error: "Reclaimed orphaned deferred wake",
+            })
+            .where(and(
+              eq(agentWakeupRequests.id, wake.id),
+              eq(agentWakeupRequests.status, "deferred_issue_execution"),
+              isNull(agentWakeupRequests.runId),
+            ));
+        }
+      } catch (err) {
+        if (err instanceof PersistedExecutionWaitRefusal) continue;
+        scope.onError?.(err);
+        logger.warn({ err, wakeId: wake.id, issueId }, "failed to reclaim orphaned deferred wake");
+      }
+    }
+  }
+
   async function resumeDeferredExecutionReceipts(scope: DeferredReceiptRecoveryOptions = {}) {
     if ((await getSchedulingSuppression()).suppressed) return;
     await resumeExecutionWaitComments(scope);
@@ -2427,6 +2673,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
     }
 
+    await reclaimOrphanedDeferredWakeups(scope).catch((err) => {
+      scope.onError?.(err);
+      logger.warn({ err }, "orphaned deferred wakeup reclaim sweep failed");
+    });
   }
 
   async function resumeQueuedRuns() {
@@ -2551,12 +2801,20 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         return [];
       }
       const policy = parseHeartbeatPolicy(agent);
-      const runningCount = await countRunningRunsForAgent(agentId);
+      // A voice turn runs in the reserved voice slot, not in maxConcurrentRuns (plan PAR-15073 5.5, D2).
+      // With the instance flag off nothing is judged and no run takes the reserved slot.
+      const running = await countRunningSlotsForAgent(db, agentId);
       const availableSlots = Math.max(
         0,
-        policy.maxConcurrentRuns - runningCount,
+        policy.maxConcurrentRuns - running.normal,
       );
-      if (availableSlots <= 0) return [];
+      let voiceFlag: Promise<boolean> | undefined;
+      const readVoiceFlag = () => voiceFlag ??= Promise.resolve()
+        .then(() => instanceSettings.getExperimental())
+        .then((settings) => settings?.enableVoiceRunProfile === true, () => false);
+      const voiceJudged = await readVoiceFlag();
+      const voiceSlots = voiceJudged && running.voice === 0 ? 1 : 0;
+      if (availableSlots <= 0 && voiceSlots <= 0) return [];
 
       const queuedRuns = await db
         .select()
@@ -2609,24 +2867,45 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
 
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
-      for (const queuedRun of prioritizedRuns) {
-        if (claimedRuns.length >= availableSlots) break;
-        let claimed: typeof heartbeatRuns.$inferSelect | null;
+      const claim = async (queuedRun: typeof heartbeatRuns.$inferSelect, voiceSlot?: ReservedVoiceSlotRequest) => {
         try {
-          claimed = await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations);
+          return await claimQueuedRun(queuedRun, companyAgents, deferredPostCommitEffects, deferredCancellations, voiceSlot);
         } catch (err) {
           if (isPermanentClaimRejection(err)) {
             rejectedClaims.push({ run: queuedRun, err });
-            continue;
+            return null;
           }
           if (!isDeferrableClaimRejection(err)) throw err;
           logger.warn(
             { err, runId: queuedRun.id, agentId: queuedRun.agentId, companyId: queuedRun.companyId },
             "queued heartbeat run claim was rejected; leaving it queued for the next recovery pass",
           );
-          continue;
+          return null;
         }
-        if (claimed) claimedRuns.push(claimed);
+      };
+      let normalClaimed = 0;
+      let voiceClaimed = 0;
+      for (const queuedRun of prioritizedRuns) {
+        if (normalClaimed >= availableSlots && voiceClaimed >= voiceSlots) break;
+        // Slot selection: a voice turn waits for the reserved slot and never takes a normal one.
+        if (voiceJudged && (await resolveVoiceTurn(db, queuedRun, { readVoiceFlag })).voice) {
+          if (voiceClaimed >= voiceSlots) continue;
+          const voiceSlot: ReservedVoiceSlotRequest = { readVoiceFlag };
+          const claimed = await claim(queuedRun, voiceSlot);
+          if (claimed) {
+            voiceClaimed += 1;
+            claimedRuns.push(claimed);
+            continue;
+          }
+          // Judged normal at claim: a normal run, which waits for a normal slot.
+          if (voiceSlot.refusal !== "judged_normal") continue;
+        }
+        if (normalClaimed >= availableSlots) continue;
+        const claimed = await claim(queuedRun);
+        if (claimed) {
+          normalClaimed += 1;
+          claimedRuns.push(claimed);
+        }
       }
       if (claimedRuns.length === 0) return [];
 

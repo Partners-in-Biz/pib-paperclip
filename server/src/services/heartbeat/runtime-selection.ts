@@ -80,6 +80,7 @@ import {
   materializeExternalChatQuestionResponseInput,
 } from "../native-runtime/external-chat-question-response-input.js";
 import { CHAT_CONTROL_RECOVERY_ADMISSION_KEY } from "../chat-control-recovery-stop.js";
+import { VOICE_TURN_CLAIM_KEY } from "./voice-turn.js";
 import { NATIVE_PREPARATION_FENCING_VERSION } from "../native-runtime/native-active-runs.js";
 import type { issueService } from "../issues.js";
 import { buildPlanReviewContext } from "../plan-review-context.js";
@@ -1131,12 +1132,16 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
         runtimeModeReason: nativeRuntimeResolution.reason,
         runtimeModeResolvedAt: run.runtimeModeResolvedAt ?? new Date(),
         // Preserve server-owned admission and dispatch evidence on this
-        // row; never copy another run's execution profile.
+        // row (the voice claim holds the reserved slot); never copy another
+        // run's execution profile.
         runnerProfileJson: sql`(case when ${heartbeatRuns.runnerProfileJson} ? ${CHAT_CONTROL_RECOVERY_ADMISSION_KEY}
                 then jsonb_build_object(${CHAT_CONTROL_RECOVERY_ADMISSION_KEY}::text, ${heartbeatRuns.runnerProfileJson}->${CHAT_CONTROL_RECOVERY_ADMISSION_KEY})
                 else '{}'::jsonb end)
               || (case when ${heartbeatRuns.runnerProfileJson} ? 'adapterDispatch'
                 then jsonb_build_object('adapterDispatch', ${heartbeatRuns.runnerProfileJson}->'adapterDispatch')
+                else '{}'::jsonb end)
+              || (case when ${heartbeatRuns.runnerProfileJson} ? ${VOICE_TURN_CLAIM_KEY}
+                then jsonb_build_object(${VOICE_TURN_CLAIM_KEY}::text, ${heartbeatRuns.runnerProfileJson}->${VOICE_TURN_CLAIM_KEY})
                 else '{}'::jsonb end) || ${JSON.stringify(providerTraceRequested ? { providerTrace: { mode: "raw", traceId: providerTraceCapture?.metadata.id ?? null, maxBytes: PROVIDER_TRACE_MAX_BYTES } } : {})}::jsonb`,
         updatedAt: new Date(),
       })

@@ -19,6 +19,7 @@ vi.mock("../src/ui/audio.js", () => ({
 }));
 
 import { LiveSession } from "../src/ui/live-session.js";
+import { plainChatContext } from "../src/ui/call-context.js";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -87,7 +88,7 @@ async function make(api: ReturnType<typeof fakeApi>["api"], extra: Record<string
     api: api as never,
     companyId: "c1",
     userId: "u1",
-    pageIssueRef: null,
+    context: plainChatContext(),
     audioContext: { close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as never,
     onState: vi.fn(),
     onTranscript: vi.fn(),
@@ -169,7 +170,7 @@ describe("LiveSession routes every turn to Agent Chat", () => {
 
   it("sends a held turn on hang-up and keeps the chat issue out of the recap targets", async () => {
     const fake = fakeApi();
-    const { session, socket, onEnd } = await make(fake.api, { pageIssueRef: null });
+    const { session, socket, onEnd } = await make(fake.api, { context: plainChatContext() });
     heard(socket, "i1", "First thing");
     await vi.advanceTimersByTimeAsync(2_000);
     heard(socket, "i2", "and one last thing");
@@ -177,6 +178,29 @@ describe("LiveSession routes every turn to Agent Chat", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(fake.comments().map((b) => b.body)).toEqual(["First thing\n\n_Sent by voice._", "and one last thing\n\n_Sent by voice._"]);
     expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onEnd.mock.calls[0]![1]).toEqual([]);
+  });
+
+  it("on a task whose gate holds, posts the turn on the task, not the chat (PAR-15051 T1b)", async () => {
+    const fake = fakeApi();
+    fake.api.get.mockImplementation((async (path: string) => {
+      if (path === "/companies/c1/agents") return [{ id: "a-ceo", name: "PiB", role: "ceo", status: "idle" }];
+      if (path === "/issues/i9") return { status: "in_progress", assigneeAgentId: "a-ceo" };
+      if (path.startsWith("/issues/i9/comments")) return [];
+      throw new Error(`unexpected GET ${path}`);
+    }) as never);
+    fake.api.post.mockImplementation(async (path: string) => {
+      if (path === "/issues/i9/comments") return { id: "t1" };
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const context = { kind: "task", agentId: "a-ceo", agentRef: "a-ceo", blockSent: false, notes: [], issueRef: "PAR-9", issueId: "i9", aboutLine: "from PAR-9", block: null, saveRef: "PAR-9" };
+    const { socket, session, onEnd } = await make(fake.api, { context });
+    heard(socket, "i1", "What is the code word");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const posts = fake.api.post.mock.calls.map(([p, b]) => [p, b.body]);
+    expect(posts).toEqual([["/issues/i9/comments", "What is the code word\n\n_Sent by voice._"]]);
+    session.stop();
+    // The task holds the turns, so it is not a recap target either.
     expect(onEnd.mock.calls[0]![1]).toEqual([]);
   });
 

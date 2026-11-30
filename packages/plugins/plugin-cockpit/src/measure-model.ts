@@ -84,6 +84,8 @@ export interface RunAggregate {
   continuations: number;
   /** Failures that say the subscription limit was hit. */
   limitFailures: number;
+  /** Runs whose log/result recorded a `Model fallback:` banner. */
+  modelFallbacks: number;
   usd: number;
   inputTokens: number;
   outputTokens: number;
@@ -97,7 +99,7 @@ export interface RunAggregate {
 }
 
 export function emptyAggregate(): RunAggregate {
-  return { runs: 0, succeeded: 0, failed: 0, cancelled: 0, retries: 0, continuations: 0, limitFailures: 0, usd: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, wallSec: 0, p50Sec: null, p90Sec: null, issues: 0 };
+  return { runs: 0, succeeded: 0, failed: 0, cancelled: 0, retries: 0, continuations: 0, limitFailures: 0, modelFallbacks: 0, usd: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, wallSec: 0, p50Sec: null, p90Sec: null, issues: 0 };
 }
 
 /** A SQL row (text numbers) as a `RunAggregate`. */
@@ -111,6 +113,7 @@ export function aggregateFromRow(row: Record<string, unknown>): RunAggregate {
     retries: n(row.retries),
     continuations: n(row.continuations),
     limitFailures: n(row.limit_failures),
+    modelFallbacks: n(row.model_fallbacks),
     usd: n(row.usd),
     inputTokens: n(row.input_tokens),
     outputTokens: n(row.output_tokens),
@@ -133,13 +136,24 @@ export interface Breakdown {
   count: number;
 }
 
+export interface FirstPassReviewStats {
+  reviewed: number;
+  firstPassApproved: number;
+  rework: number;
+  /** `firstPassApproved / reviewed`, 0..1; null when no issues had a verdict. */
+  rate: number | null;
+}
+
 export interface AgentMeasure extends RunAggregate {
   agentId: string;
   name: string | null;
+  model?: string | null;
+  modelTier?: string;
   doneIssues: number;
   usdPerDone: number | null;
   runsPerDone: number | null;
   failRate: number | null;
+  firstPassReview?: FirstPassReviewStats | null;
   /** Why runs were cancelled (`workspace_busy`, `issue_reassigned`...), most common first. */
   cancellations: Breakdown[];
   /** Error codes of failed runs, most common first. */
@@ -170,18 +184,29 @@ export function breakdowns(rows: ReasonRow[], agentId: string): { cancellations:
   return { cancellations: fold(CANCELLED), failures: fold(FAILED) };
 }
 
-export function agentMeasures(input: { aggregates: Map<string, RunAggregate>; reasons: ReasonRow[]; done: Map<string, number>; names: Map<string, string> }): AgentMeasure[] {
+export function agentMeasures(input: {
+  aggregates: Map<string, RunAggregate>;
+  reasons: ReasonRow[];
+  done: Map<string, number>;
+  names: Map<string, string>;
+  models?: Map<string, string | null>;
+  firstPassByAuthor?: Map<string, FirstPassReviewStats>;
+}): AgentMeasure[] {
   const out: AgentMeasure[] = [];
   for (const [agentId, agg] of input.aggregates) {
     const done = input.done.get(agentId) ?? 0;
+    const model = input.models?.get(agentId) ?? null;
+    const firstPass = input.firstPassByAuthor?.get(agentId) ?? null;
     out.push({
       ...agg,
       agentId,
       name: input.names.get(agentId) ?? null,
+      ...(input.models ? { model, modelTier: classifyModelTier(model) } : {}),
       doneIssues: done,
       usdPerDone: done > 0 ? round(agg.usd / done) : null,
       runsPerDone: done > 0 ? round(agg.runs / done, 1) : null,
       failRate: failRate(agg),
+      ...(firstPass ? { firstPassReview: firstPass } : {}),
       ...breakdowns(input.reasons, agentId),
     });
   }
@@ -211,6 +236,7 @@ export interface RunBrief {
   retries: number;
   continuations: number;
   limitFailures: number;
+  modelFallbacks: number;
   notionalUsd: number;
   inputTokens: number;
   outputTokens: number;
@@ -228,6 +254,7 @@ export function brief(a: RunAggregate): RunBrief {
     retries: a.retries,
     continuations: a.continuations,
     limitFailures: a.limitFailures,
+    modelFallbacks: a.modelFallbacks,
     notionalUsd: round(a.usd),
     inputTokens: a.inputTokens,
     outputTokens: a.outputTokens,
@@ -460,6 +487,218 @@ export function limitFailureChecks(l: LimitFailures, names: Map<string, string>,
 }
 
 // ---------------------------------------------------------------------------
+// First-pass reviewer approval & model-tier telemetry (PAR-15472)
+// ---------------------------------------------------------------------------
+
+export type ReviewVerdict = "pass" | "rework";
+
+const REWORK_LINE_MARKER =
+  /^(?:CHANGES\s+NEEDED|CHANGES\s+REQUESTED|REQUEST[_\s]+CHANGES|NEEDS[_\s]+CHANGES|REJECT(?:ED)?|FAIL|DOGFOOD:\s*FAIL)(?:\s*[:\-—(]|$)/i;
+const PASS_LINE_MARKER = /^(?:PASS|APPROVED|LGTM|DOGFOOD:\s*PASS)(?:\s*[:\-—(]|$)/i;
+
+/**
+ * Classifies one reviewer comment into a review verdict using ONLY its first
+ * non-empty line (anchored to line start, case-insensitive), matching the
+ * reviewer contract (`PASS:`, `CHANGES NEEDED:`, `FAIL:`, `DOGFOOD: PASS|FAIL`,
+ * `Approved:`, `Changes requested:`). Never matches words inside running prose.
+ */
+export function classifyReviewVerdict(body: string | null | undefined): ReviewVerdict | null {
+  if (!body) return null;
+  const firstLine = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return null;
+  if (REWORK_LINE_MARKER.test(firstLine)) return "rework";
+  if (PASS_LINE_MARKER.test(firstLine)) return "pass";
+  return null;
+}
+
+const OPENAI_REASONING = /(?:^|[\s/:_-])o[134](?:$|[\s/:_.-])/;
+
+/** Groups configured adapter model IDs into comparable model tiers. */
+export function classifyModelTier(model: string | null | undefined): string {
+  const m = (model ?? "").trim().toLowerCase();
+  if (!m) return "unspecified";
+  if (m.includes(":free")) return "free";
+  if (m.includes("opus")) return "opus";
+  if (m.includes("sonnet")) return "sonnet";
+  if (m.includes("haiku")) return "haiku";
+  if (m.includes("fable")) return "fable";
+  if (m.includes("gemini")) return "gemini";
+  if (m.includes("gpt") || OPENAI_REASONING.test(m)) return "openai";
+  return m;
+}
+
+export interface ReviewVerdictRow {
+  issueId: string;
+  authorAgentId: string | null;
+  reviewerAgentId: string;
+  createdAt: string;
+  body: string;
+}
+
+export interface ReviewerFirstPassEntry extends FirstPassReviewStats {
+  reviewerAgentId: string;
+  name: string | null;
+}
+
+export interface FirstPassReviewSummary extends FirstPassReviewStats {
+  byReviewer: ReviewerFirstPassEntry[];
+  byAuthor: Record<string, FirstPassReviewStats>;
+}
+
+const makeReviewStats = (reviewed: number, firstPassApproved: number): FirstPassReviewStats => ({
+  reviewed,
+  firstPassApproved,
+  rework: reviewed - firstPassApproved,
+  rate: reviewed === 0 ? null : round(firstPassApproved / reviewed, 3),
+});
+
+/**
+ * Summarizes first-pass approval rate across issues reviewed by reviewer agents:
+ * for each issue, the chronologically first verdict comment decides whether the
+ * work passed on its first review (`pass`) or needed rework (`rework`).
+ * `byAuthor` attributes each issue to its current `assignee_agent_id`, matching
+ * the same convention used by `doneIssues`.
+ */
+export function summarizeFirstPassReviews(
+  rows: ReviewVerdictRow[],
+  names: Map<string, string> = new Map(),
+): FirstPassReviewSummary {
+  const sorted = [...rows].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.issueId.localeCompare(b.issueId));
+  const firstByIssue = new Map<string, { verdict: ReviewVerdict; authorAgentId: string | null; reviewerAgentId: string }>();
+  for (const row of sorted) {
+    if (firstByIssue.has(row.issueId)) continue;
+    const verdict = classifyReviewVerdict(row.body);
+    if (!verdict) continue;
+    firstByIssue.set(row.issueId, { verdict, authorAgentId: row.authorAgentId, reviewerAgentId: row.reviewerAgentId });
+  }
+
+  let totalReviewed = 0;
+  let totalPass = 0;
+  const reviewerBuckets = new Map<string, { reviewed: number; pass: number }>();
+  const authorBuckets = new Map<string, { reviewed: number; pass: number }>();
+
+  for (const entry of firstByIssue.values()) {
+    const isPass = entry.verdict === "pass" ? 1 : 0;
+    totalReviewed += 1;
+    totalPass += isPass;
+
+    const rev = reviewerBuckets.get(entry.reviewerAgentId) ?? { reviewed: 0, pass: 0 };
+    rev.reviewed += 1;
+    rev.pass += isPass;
+    reviewerBuckets.set(entry.reviewerAgentId, rev);
+
+    if (entry.authorAgentId) {
+      const auth = authorBuckets.get(entry.authorAgentId) ?? { reviewed: 0, pass: 0 };
+      auth.reviewed += 1;
+      auth.pass += isPass;
+      authorBuckets.set(entry.authorAgentId, auth);
+    }
+  }
+
+  const byReviewer: ReviewerFirstPassEntry[] = [...reviewerBuckets.entries()]
+    .map(([reviewerAgentId, b]) => ({ reviewerAgentId, name: names.get(reviewerAgentId) ?? null, ...makeReviewStats(b.reviewed, b.pass) }))
+    .sort((a, b) => b.reviewed - a.reviewed || a.reviewerAgentId.localeCompare(b.reviewerAgentId));
+
+  const byAuthor: Record<string, FirstPassReviewStats> = {};
+  for (const [authorAgentId, b] of authorBuckets) {
+    byAuthor[authorAgentId] = makeReviewStats(b.reviewed, b.pass);
+  }
+
+  return {
+    ...makeReviewStats(totalReviewed, totalPass),
+    byReviewer,
+    byAuthor,
+  };
+}
+
+export interface ModelTierMeasure {
+  tier: string;
+  models: string[];
+  seats: number;
+  runs: number;
+  failed: number;
+  modelFallbacks: number;
+  notionalUsd: number;
+  doneIssues: number;
+  runsPerDone: number | null;
+  usdPerDone: number | null;
+  failRate: number | null;
+  firstPassReview: FirstPassReviewStats;
+}
+
+/** Rolls up agent measures and first-pass review stats by model tier. */
+export function summarizeModelTiers(
+  agents: AgentMeasure[],
+  agentModels: Map<string, string | null>,
+): ModelTierMeasure[] {
+  const buckets = new Map<string, {
+    models: Set<string>;
+    seats: number;
+    runs: number;
+    succeeded: number;
+    failed: number;
+    modelFallbacks: number;
+    usd: number;
+    doneIssues: number;
+    reviewed: number;
+    firstPassApproved: number;
+  }>();
+
+  for (const a of agents) {
+    const model = a.model !== undefined ? a.model : (agentModels.get(a.agentId) ?? null);
+    const tier = a.modelTier ?? classifyModelTier(model);
+    const b = buckets.get(tier) ?? {
+      models: new Set<string>(),
+      seats: 0,
+      runs: 0,
+      succeeded: 0,
+      failed: 0,
+      modelFallbacks: 0,
+      usd: 0,
+      doneIssues: 0,
+      reviewed: 0,
+      firstPassApproved: 0,
+    };
+    if (model && model.trim()) b.models.add(model.trim());
+    b.seats += 1;
+    b.runs += a.runs;
+    b.succeeded += a.succeeded;
+    b.failed += a.failed;
+    b.modelFallbacks += a.modelFallbacks;
+    b.usd += a.usd;
+    b.doneIssues += a.doneIssues;
+    if (a.firstPassReview) {
+      b.reviewed += a.firstPassReview.reviewed;
+      b.firstPassApproved += a.firstPassReview.firstPassApproved;
+    }
+    buckets.set(tier, b);
+  }
+
+  return [...buckets.entries()]
+    .map(([tier, b]) => {
+      const fr = failRate({ succeeded: b.succeeded, failed: b.failed });
+      return {
+        tier,
+        models: [...b.models].sort(),
+        seats: b.seats,
+        runs: b.runs,
+        failed: b.failed,
+        modelFallbacks: b.modelFallbacks,
+        notionalUsd: round(b.usd),
+        doneIssues: b.doneIssues,
+        runsPerDone: b.doneIssues > 0 ? round(b.runs / b.doneIssues, 1) : null,
+        usdPerDone: b.doneIssues > 0 ? round(b.usd / b.doneIssues) : null,
+        failRate: fr === null ? null : round(fr, 3),
+        firstPassReview: makeReviewStats(b.reviewed, b.firstPassApproved),
+      };
+    })
+    .sort((a, b) => b.notionalUsd - a.notionalUsd || b.runs - a.runs || a.tier.localeCompare(b.tier));
+}
+
+// ---------------------------------------------------------------------------
 // The report
 // ---------------------------------------------------------------------------
 
@@ -468,10 +707,12 @@ export interface MeasureReport {
   generatedAt: string;
   budgetMeaning: string;
   company: RunBrief & { usdPerDay: number; doneIssues: number; usdPerDone: number | null; failRate: number | null };
-  agents: Array<RunBrief & { agentId: string; name: string | null; doneIssues: number; usdPerDone: number | null; runsPerDone: number | null; failRate: number | null; cancellations: Breakdown[]; failures: Breakdown[] }>;
+  agents: Array<RunBrief & { agentId: string; name: string | null; model?: string | null; modelTier?: string; doneIssues: number; usdPerDone: number | null; runsPerDone: number | null; failRate: number | null; firstPassReview?: FirstPassReviewStats | null; cancellations: Breakdown[]; failures: Breakdown[] }>;
+  byModelTier: ModelTierMeasure[];
   projects: Array<RunBrief & { projectId: string | null; name: string | null; doneIssues: number; usdPerDone: number | null }>;
   issueTrees: Array<RunBrief & { rootId: string; identifier: string | null; title: string | null; agents: Array<{ agentId: string; usd: number; runs: number }> }>;
   reviewCoverage: ReviewCoverage | null;
+  firstPassReview: FirstPassReviewSummary | null;
   limitFailures: LimitFailures;
   spend: SpendWindows;
 }
@@ -480,10 +721,12 @@ export interface MeasureReport {
 export function agentMeasureBrief(m: AgentMeasure): Record<string, unknown> {
   return {
     ...brief(m),
+    ...(m.model !== undefined ? { model: m.model, modelTier: m.modelTier ?? classifyModelTier(m.model) } : {}),
     doneIssues: m.doneIssues,
     usdPerDone: m.usdPerDone,
     runsPerDone: m.runsPerDone,
     failRate: m.failRate === null ? null : round(m.failRate, 3),
+    ...(m.firstPassReview ? { firstPassReview: m.firstPassReview } : {}),
     cancellations: m.cancellations,
     failures: m.failures,
   };

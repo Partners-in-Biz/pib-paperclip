@@ -9,6 +9,7 @@ import { ensureNativeCompletionContract } from "./completion-contracts.js";
 import { NATIVE_RUNTIME_RESOLVER_VERSION } from "./runtime-mode.js";
 import { NATIVE_PREPARATION_FENCING_VERSION } from "./native-active-runs.js";
 import { CHAT_CONTROL_RECOVERY_ADMISSION_KEY } from "../chat-control-recovery-stop.js";
+import { VOICE_TURN_CLAIM_KEY } from "../heartbeat/voice-turn.js";
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -152,6 +153,10 @@ export async function prepareNativeHeartbeatRun(input: {
               [CHAT_CONTROL_RECOVERY_ADMISSION_KEY]:
                 record(locked.runnerProfileJson)[CHAT_CONTROL_RECOVERY_ADMISSION_KEY],
             }
+            : {}),
+          // The claim's voice result holds the reserved voice slot for the run's lifetime.
+          ...(Object.hasOwn(record(locked.runnerProfileJson), VOICE_TURN_CLAIM_KEY)
+            ? { [VOICE_TURN_CLAIM_KEY]: record(locked.runnerProfileJson)[VOICE_TURN_CLAIM_KEY] }
             : {}),
         },
         runnerInstanceId,

@@ -25,7 +25,7 @@ import {
   stageKind,
   table,
 } from "./db.js";
-import { BILLING_KEYS, canSeeRecord, CrmError, DEAL_STATUSES, FIND_KINDS, FIND_MAX, LIFECYCLES, type AccountDraft, type ContactDraft, type DealDraft, type Lifecycle, type Viewer } from "./domain.js";
+import { BILLING_KEYS, CrmError, visibleSets, DEAL_STATUSES, FIND_KINDS, FIND_MAX, LIFECYCLES, type AccountDraft, type ContactDraft, type DealDraft, type Lifecycle, type Viewer } from "./domain.js";
 import { companyPrefix, crmLink, refOf, workspaceLinks, type ClientKind } from "./refs.js";
 import { CANARY_RULES, isCanaryAccount, isCanaryContact, isCanaryId } from "./canary-flag.js";
 import { consentSummary } from "./consent.js";
@@ -71,22 +71,35 @@ async function visible(ctx: PluginContext, viewer: Viewer) {
     grantsFor(ctx, "contact", viewer.companyId),
     grantsFor(ctx, "deal", viewer.companyId),
   ]);
-  const visibleAccounts = accounts.filter((row) => canSeeRecord(viewer, row, accountGrants.get(row.id) ?? []));
-  const visibleContacts = contacts.filter((row) => canSeeRecord(viewer, row, contactGrants.get(row.id) ?? []));
-  const visibleDeals = deals.filter((row) => canSeeRecord(viewer, row, dealGrants.get(row.id) ?? []));
-  const contactIds = new Set(visibleContacts.map((row) => row.id));
-  return { accounts: visibleAccounts, contacts: visibleContacts, deals: visibleDeals, links: links.filter((link) => contactIds.has(link.contactId)) };
+  // One rule for every list and, under a `linked` decision, every record check (B-D3, `visibleSets`).
+  return visibleSets(viewer, { accounts, contacts, deals, links }, { company: accountGrants, contact: contactGrants, deal: dealGrants });
 }
 
 /** Every record this viewer may see, as `find-records` and `get-company` read them (the canvas cards use it). */
 export const visibleCrmRecords = visible;
 
-/** The clients this viewer may see, loaded once: for a list that must check many of them. */
-export async function visibleClients(ctx: PluginContext, viewer: Viewer): Promise<{ has: (kind: ClientKind, id: string) => boolean }> {
+/**
+ * The clients this viewer may see, loaded once: for a list that must check many of them. `listed` is the row rule of
+ * a client-keyed list: a row of a client he may see; a row with no client (our own form, key or cost) only under
+ * scope `all`, since under a `linked` decision it is not one of his companies (stage B-3, plan PAR-12581 B-D3).
+ */
+export async function visibleClients(ctx: PluginContext, viewer: Viewer): Promise<{
+  has: (kind: ClientKind, id: string) => boolean;
+  listed: (kind: ClientKind | null | undefined, id: string | null | undefined) => boolean;
+}> {
   const records = await visible(ctx, viewer);
   const companies = new Set(records.accounts.map((row) => row.id));
   const contacts = new Set(records.contacts.map((row) => row.id));
-  return { has: (kind, id) => (kind === "company" ? companies.has(id) : contacts.has(id)) };
+  const has = (kind: ClientKind, id: string) => (kind === "company" ? companies.has(id) : contacts.has(id));
+  return { has, listed: (kind, id) => (kind && id ? has(kind, id) : !viewer.linkedCompanyIds) };
+}
+
+/**
+ * Stage B-3 (plan PAR-12581 B-D3): a client-keyed row or call that names no client is the workspace's own work, not
+ * one of a limited person's companies, so it is refused under a `linked` decision. Scope `all`: nothing changes.
+ */
+export function requireNamedClient(viewer: Viewer, client: unknown, what: string): void {
+  if (viewer.linkedCompanyIds && !client) throw new CrmError(`${what} names no client, and you work only on your own companies' records: name the client (find-records shows them)`);
 }
 
 /** Every stage of every pipeline of the company, each tagged with its pipeline (a deal belongs to the pipeline of its stage). */
@@ -665,6 +678,20 @@ export async function requireClient(ctx: PluginContext, viewer: Viewer, client: 
   const row = client.kind === "company" ? records.accounts.find((a) => a.id === client.id) : records.contacts.find((c) => c.id === client.id);
   if (!row) throw new CrmError(`${client.kind === "company" ? "Company" : "Contact"} was not found or is not visible to you (find it with find-records)`);
   return row.name;
+}
+
+/**
+ * `requireClient` for a record that hangs off a client (site, document, case). Under a `linked` decision a client that is not his
+ * answers with the record's own not-found text, the same as a guessed id; other scopes keep the client text.
+ */
+export async function requireClientOfRecord(ctx: PluginContext, viewer: Viewer, client: { kind: ClientKind; id: string }, notFound: string): Promise<string> {
+  if (!viewer.linkedCompanyIds) return requireClient(ctx, viewer, client);
+  try {
+    return await requireClient(ctx, viewer, client);
+  } catch (error) {
+    if (error instanceof CrmError) throw new CrmError(notFound);
+    throw error;
+  }
 }
 
 /** The client's name and, for a company, the domain on its CRM record. Refused when the viewer may not see the client. */

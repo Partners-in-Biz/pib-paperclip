@@ -48,6 +48,7 @@ export * from "./ask-effects.js";
 export * from "./privacy.js";
 export * from "./growth-scope.js";
 export * from "./sender-scope.js";
+export * from "./campaign-mode.js";
 export * from "./growth/engine.js";
 export * from "./growth/types.js";
 export * from "./growth/tools.js";
@@ -55,6 +56,7 @@ export * from "./drive.js";
 export * from "./drive-transfer.js";
 export * from "./drive-read.js";
 export * from "./brand-kit.js";
+export * from "./monthly-focus.js";
 export * from "./brand-extract.js";
 export * from "./preferences.js";
 

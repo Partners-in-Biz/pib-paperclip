@@ -115,6 +115,24 @@ describe("ChatPanel", () => {
     expect(container.querySelector("textarea")!.value).toBe("hello");
   });
 
+  // A3 (PAR-15441): the precheck refusals say why and what to do; nothing was sent, so the draft stays.
+  it.each([
+    ["canvas_agent_no_access", "cannot open this board", "share the board under Share"],
+    ["canvas_agent_read_only", "can only read this board", "Give it edit access under Share"],
+    ["canvas_agent_access_revoked", "You removed this agent's access", "Allow again"],
+  ])("shows the %s refusal with its next step and keeps the draft", async (code, reason, nextStep) => {
+    sendChat.mockRejectedValue(new ApiError("refused", 403, {}, { code }));
+    await mount("edit");
+    await pickAndType("hello");
+    await act(async () => { sendButton().click(); });
+    const notice = container.querySelector('[data-testid="canvas-chat-notice"]')?.textContent ?? "";
+    expect(notice).toContain(reason);
+    expect(notice).toContain(nextStep);
+    expect(notice).toMatch(/nothing was sent/i);
+    expect(container.querySelector("textarea")!.value).toBe("hello");
+    expect(container.querySelector("textarea")!.disabled).toBe(false);
+  });
+
   it("sends one clientRequestId for a double click and reuses it on retry", async () => {
     let release!: () => void;
     sendChat.mockImplementationOnce(() => new Promise((_, rej) => { release = () => rej(new ApiError("x", 500, {})); }));

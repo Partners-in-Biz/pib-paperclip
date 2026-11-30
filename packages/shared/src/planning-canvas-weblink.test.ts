@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPlanningCanvasWebLinkUrl, parseYouTubeUrl } from "./planning-canvas-weblink.js";
+import { formatYouTubeStart, isPlanningCanvasWebLinkUrl, parseYouTubeStartSeconds, parseYouTubeUrl } from "./planning-canvas-weblink.js";
 
 const ID = "dQw4w9WgXcQ";
 
@@ -80,5 +80,28 @@ describe("parseYouTubeUrl (PAR-14389 C.5)", () => {
       expect(parseYouTubeUrl(url), url).toBeNull();
       expect(isPlanningCanvasWebLinkUrl(url) && parseYouTubeUrl(url) !== null).toBe(false);
     }
+  });
+});
+
+describe("parseYouTubeStartSeconds (PAR-15445)", () => {
+  const w = `https://www.youtube.com/watch?v=${ID}`;
+  it("reads t= and start=", () => {
+    expect(parseYouTubeStartSeconds(`${w}&t=90`)).toBe(90);
+    expect(parseYouTubeStartSeconds(`${w}&t=90s`)).toBe(90);
+    expect(parseYouTubeStartSeconds(`${w}&t=1m30s`)).toBe(90);
+    expect(parseYouTubeStartSeconds(`${w}&t=1h2m3s`)).toBe(3723);
+    expect(parseYouTubeStartSeconds(`${w}&start=90`)).toBe(90);
+    expect(parseYouTubeStartSeconds(`https://youtu.be/${ID}?t=754`)).toBe(754);
+  });
+  it("ignores invalid, zero and missing values", () => {
+    for (const q of ["t=abc", "t=", "t=-5", "t=1x", "t=0", "t=1.5", "t=99999999", "start=zz", ""]) {
+      expect(parseYouTubeStartSeconds(`${w}${q ? `&${q}` : ""}`), q).toBeNull();
+    }
+    expect(parseYouTubeStartSeconds(`https://evil.test/watch?v=${ID}&t=90`)).toBeNull();
+    expect(parseYouTubeUrl(`${w}&t=abc`)).toBe(ID);
+  });
+  it("formats", () => {
+    expect(formatYouTubeStart(754)).toBe("12:34");
+    expect(formatYouTubeStart(3723)).toBe("1:02:03");
   });
 });

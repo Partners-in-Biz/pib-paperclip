@@ -28,7 +28,7 @@ import { loadAgentRunAuthentication, refreshRunIdentityPerson } from "./agent-ru
 import { isUuidLike, normalizeAgentApiKeyScope, type ActorCompanyMembership, type DeploymentMode } from "@paperclipai/shared";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "./logger.js";
-import { loadActorMemberships } from "../services/member-restriction/actor-memberships.js";
+import { loadActorMemberships, loadRunPersonMemberships } from "../services/member-restriction/actor-memberships.js";
 import { agentKeyRunNamingError } from "../services/member-restriction/rule-group-h.js";
 import { boardAuthService } from "../services/board-auth.js";
 import { retryIdempotentDatabaseOperation } from "../database-retry.js";
@@ -89,21 +89,8 @@ async function resolveLegacyRunResponsibleUserId(
   return normalizeOptionalString(run?.responsibleUserId);
 }
 
-async function loadResponsibleUserMemberships(
-  db: Db,
-  input: { companyId: string; userId: string | null },
-) {
-  if (!input.userId) return [];
-  const [user, memberships] = await Promise.all([
-    db
-      .select({ id: authUsers.id })
-      .from(authUsers)
-      .where(eq(authUsers.id, input.userId))
-      .then((rows) => rows[0] ?? null),
-    loadActorMemberships(db, { userId: input.userId, companyId: input.companyId, activeOnly: true }),
-  ]);
-  return user ? memberships : [];
-}
+// One loader with `agentRunCanvasLevel` (PAR-15440), so a canvas precheck and the run agree.
+const loadResponsibleUserMemberships = loadRunPersonMemberships;
 
 /**
  * The user's own active company memberships — the exact company scope a

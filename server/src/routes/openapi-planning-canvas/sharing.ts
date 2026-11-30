@@ -18,7 +18,7 @@ export const PLANNING_CANVAS_SHARING_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute[
     path: `${BOARD}/agent-grants`,
     tags: ["planning-canvases"],
     summary: "List the agent grants of a personal planning canvas board",
-    description: "An agent gets access to a personal board only through a grant tied to an issue (mention or handoff) made by the board owner. No route accepts a grant in its body. Owner only.",
+    description: "An agent gets access to a personal board only through a grant tied to an issue (mention, handoff or board chat) made by the board owner. No route accepts a grant in its body. Owner only.",
   },
   {
     method: "delete",
@@ -26,5 +26,15 @@ export const PLANNING_CANVAS_SHARING_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute[
     tags: ["planning-canvases"],
     summary: "Revoke one agent grant of a planning canvas board",
     description: "Revokes the grant; the agent loses access to the personal board at once. Owner only.",
+  },
+  {
+    method: "post",
+    path: `${BOARD}/agent-grants/{grantId}/allow`,
+    tags: ["planning-canvases"],
+    summary: "Allow an agent again on a personal planning canvas board",
+    description:
+      "Clears the revoke of one grant, so the agent can open the board again while the grant's issue is open. " +
+      "A revoked board chat grant stays revoked until this is called. Only the board owner, signed in as himself, " +
+      "with agent grants switched on (`canvas_agent_grant_owner_session_only`).",
   },
 ];

@@ -82,7 +82,7 @@ const instanceConfigSchema: JsonSchema = {
       type: "string",
       title: "Live browser (owner company only)",
       description:
-        "Off: nobody can watch the agents' browser. View: the owner or an admin can watch it live, read only, from Cockpit -> Browser. Take over adds keyboard and mouse for one login (coming next). Agents can never use it.",
+        "Off: nobody can watch the agents' browser. View: the owner or an admin can watch it live, read only, from Cockpit -> Browser. Take over: also keyboard and mouse for one login at a time, for at most 20 minutes, then \"Done - resume agent\" wakes the tasks that waited for that login. Agents can never use it.",
       enum: ["off", "view", "takeover"],
       default: "off",
     },
@@ -284,6 +284,12 @@ const manifest: PaperclipPluginManifestV1 = {
     "issue.relations.read",
     "issue.attachments.read",
     "approvals.read",
+    // 0.33.0 (PAR-15315 T2): Cockpit → Decide resolves the owner's approvals, confirmation cards and asks as the owner.
+    // Only `decide-actions.ts` calls them (tests/act-as-person.spec.ts), and only for the company's owner; the host
+    // re-checks an active non-viewer member. Three new capabilities, so the release is stop-first (DEPLOY.md).
+    "approvals.respond",
+    "issue.interactions.respond",
+    "issue.comments.create_human_attributed",
     "agents.read",
     "agents.pause",
     "agents.resume",
@@ -319,6 +325,8 @@ const manifest: PaperclipPluginManifestV1 = {
     // core signs the upgrade for a signed-in person only. A new capability, so the release is stop-first (DEPLOY.md).
     // The worker's own calls to that socket (/status) are plain node:http and claim no capability (design 3, F22).
     "websocket.local",
+    // 0.31.3: the Watch live toolbarButton slot (PAR-14752) needs it; the host refused 0.31.x without it (PAR-14783). A new capability, so the release is stop-first (DEPLOY.md).
+    "ui.action.register",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] },

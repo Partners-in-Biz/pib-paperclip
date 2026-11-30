@@ -3,7 +3,8 @@ import { registerSocialMediaSync } from "./social-media-sync.js";
 import { actingRestriction, createAccessGuard, normalizeToolResult, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { boardLibrary } from "./board-library.js";
 import { boardScopeInput, boardTarget } from "./board-scope.js";
-import { boardGenerationFor, boardGenerationState, boardMarkForRun } from "./board-generation.js";
+import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
+import { boardClientView, setBoardClient } from "./board-clients.js";
 import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets } from "./assets.js";
 import { archiveCanvas, canvasScope, createCanvas, getCanvas, listCanvases, saveCanvas } from "./canvas.js";
 import { getRender } from "./video-edit/render-queue.js";
@@ -12,9 +13,14 @@ import { addComment, listComments, listVersions, restoreVersion, saveVersion } f
 import { briefDoc } from "./canvas-brief.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
+import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
+import { brandKitAction } from "./video-edit/brand-kits.js";
+import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
+import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
+import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/from-template.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -101,14 +107,19 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
     }
     case "studio-estimate": {
       const work = await workOf(ctx, run, params);
-      return estimateGeneration(ctx, companyId, params, { projectId: work.projectId });
+      // On a board chat thread the board decides who pays, as for studio-generate (PAR-14835 Approach 5).
+      const thread = await boardRunFor(ctx, run, work.issueId);
+      const scope = thread ? await scopeForBoardRun(ctx, companyId, thread.board, scopeInput(params)) : undefined;
+      return estimateGeneration(ctx, companyId, params, { projectId: work.projectId, board: thread?.mark, scope });
     }
     case "studio-generate": {
       const work = await workOf(ctx, run, params);
       if (!work.issueId) throw new StudioError("Generation is charged to a task: pass issueId, or run from an issue.", "no_issue");
-      // A run bound to a board chat thread counts against its person's daily board limit (PAR-14281, stage 3d).
-      const board = (await boardMarkForRun(ctx, run, work.issueId)) ?? undefined;
-      const out = await requestGeneration(ctx, companyId, params, { agentId: run.agentId, runId: run.runId, issueId: work.issueId, projectId: work.projectId, board });
+      // A run bound to a board chat thread counts against its person's daily board limit (PAR-14281, stage 3d), and
+      // charges the board's client: its project's, else the board's link (PAR-14835 Approach 5).
+      const thread = await boardRunFor(ctx, run, work.issueId);
+      const scope = thread ? await scopeForBoardRun(ctx, companyId, thread.board, scopeInput(params)) : undefined;
+      const out = await requestGeneration(ctx, companyId, params, { agentId: run.agentId, runId: run.runId, issueId: work.issueId, projectId: work.projectId, board: thread?.mark, scope });
       runDetached(() => void processQueue(ctx).catch((error) => ctx.logger.info("Studio queue kick failed", { error: errorText(error) })));
       return out;
     }
@@ -314,6 +325,18 @@ const plugin = definePlugin({
       return boardLibrary(ctx, me.companyId, scope, me.restriction, { kind: p.kind, limit: p.limit });
     });
 
+    // The board's CRM client (PAR-14835): what the panel shows, and setting or clearing it (owner or admin, Q7).
+    action("board-client", async (params, context) => {
+      const me = await person(context);
+      const scope = boardScopeInput(objectParams(params));
+      if (!scope) throw new StudioError("boardScope is required.", "bad_board_scope");
+      return boardClientView(ctx, me.companyId, scope, me);
+    });
+    action("board-client-set", async (params, context) => {
+      const me = await person(context);
+      return setBoardClient(ctx, me.companyId, objectParams(params), me);
+    });
+
     // Approve or reject on the page. Viewers can't; approving sends the file to Social.
     action("review", async (params, context) => {
       const me = await person(context);
@@ -447,7 +470,7 @@ const plugin = definePlugin({
       return assetUrlsForPerson(ctx, me.companyId, ids, me.restriction, 300, undefined, await boardFor(me.companyId, p));
     });
 
-    async function generator(context: Parameters<typeof person>[0], params: unknown) {
+    async function generator(context: Parameters<typeof person>[0], params: unknown, opts: { generate?: boolean } = {}) {
       const me = await person(context);
       if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't generate. Ask a company owner for member access.", "forbidden");
       const p = objectParams(params);
@@ -455,10 +478,12 @@ const plugin = definePlugin({
       const board = boardScopeInput(p);
       if (board) {
         const on = await boardGenerationFor(ctx, me.companyId, board, p, me.userId, me.restriction);
+        // A card that names its board confirms the client its estimate showed (PAR-14835 Approach 4); old tabs don't.
+        if (opts.generate && board.boardId) assertExpectedClient(p, on.client);
         const expected = p.expectedCredits === undefined || p.expectedCredits === null ? undefined : Number(p.expectedCredits);
         if (expected !== undefined && !Number.isFinite(expected)) throw new StudioError("expectedCredits must be a number.", "bad_request");
-        // No client (refused above) and no issue: the board's project decides who pays.
-        return { me, request: pageRequest(p), actor: { userId: me.userId, issueId: null, projectId: on.projectId, restriction: me.restriction, board: on.mark, expectedCredits: expected } };
+        // No client from the browser (refused above) and no issue: the board decides who pays, server-side.
+        return { me, request: pageRequest(p), actor: { userId: me.userId, issueId: null, projectId: on.projectId, restriction: me.restriction, board: on.mark, expectedCredits: expected, scope: on.scope } };
       }
       const ref = typeof p.issueId === "string" ? p.issueId.trim() : "";
       const issue = ref ? await loadIssue(ctx, me.companyId, ref) : null;
@@ -472,7 +497,7 @@ const plugin = definePlugin({
     });
 
     action("generate", async (params, context) => {
-      const { me, request, actor } = await generator(context, params);
+      const { me, request, actor } = await generator(context, params, { generate: true });
       const out = await requestGeneration(ctx, me.companyId, request, actor);
       runDetached(() => void processQueue(ctx).catch((error) => ctx.logger.info("Studio queue kick failed", { error: errorText(error) })));
       return out;
@@ -570,6 +595,10 @@ const plugin = definePlugin({
       const { me, p } = await editor(context, params, openEdit, "editId");
       return captionClipAction(ctx, me.companyId, p, { userId: me.userId });
     });
+    action("video-edit-reframe", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
+    });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");
       return detectBeatsAction(ctx, me.companyId, p);
@@ -581,6 +610,41 @@ const plugin = definePlugin({
     action("video-edit-cut-silences", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return cutSilencesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
+    const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
+      const where = await resolveScope(ctx, companyId, scopeInput({ client: p.client ?? null }) ?? null);
+      assertOpenToPerson(where.scope, restriction);
+      return where;
+    };
+    action("video-edit-brand-kit-get", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "get" }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    action("video-edit-brand-kit-save", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "save", kit: p.kit }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    // The kit of the edit's own scope; openEdit refuses a restricted member another client's edit (PAR-10186).
+    action("video-edit-apply-brand-kit", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return applyBrandKitAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Save as template (PAR-10187): openEdit refuses a restricted member another client's edit.
+    action("video-edit-template-save", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return saveEditTemplateAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Templates a new edit in `client` may use, and a new edit from one (PAR-10188): a restricted member gets own work only.
+    action("video-edit-template-list", async (params, context) => {
+      const me = await person(context);
+      return listEditTemplatesAction(ctx, me.companyId, (await kitScope(me.companyId, objectParams(params), me.restriction)).scope);
+    });
+    action("video-edit-from-template", async (params, context) => {
+      const me = await videoEditor(context);
+      return createFromTemplateAction(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");

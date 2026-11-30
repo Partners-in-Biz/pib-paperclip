@@ -1,0 +1,77 @@
+/**
+ * Every size and timeout of the spoken-reply path in one place, so a dogfood run can retune them
+ * without touching logic (plan PAR-14808, T1).
+ */
+
+/** The Gemini text-to-speech model. One constant, no per-company setting. */
+export const GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
+
+/** Both providers answer headerless PCM16 little-endian mono at this rate. */
+export const TTS_SAMPLE_RATE = 24000;
+
+/** One `speak` call carries at least 1 and at most this many characters. */
+export const SPEAK_MIN_CHARS = 1;
+export const SPEAK_MAX_CHARS = 600;
+
+/** Characters one person may have spoken per UTC day. */
+export const SPEAK_DAILY_CHAR_CAP = 50_000;
+
+/** The provider fetch is aborted after this long. */
+export const PROVIDER_TIMEOUT_MS = 12_000;
+
+/** The whole action answers `timeout` itself after this long; the host RPC gives up at 30 s. */
+export const SPEAK_DEADLINE_MS = 20_000;
+
+/** A provider answer above this many audio bytes (about 60 s of 24 kHz PCM16) is treated as a bad body. */
+export const MAX_TTS_AUDIO_BYTES = 3 * 1024 * 1024;
+
+/** Longest Gemini style line sent in `speech_metadata.style`. */
+export const GEMINI_STYLE_MAX_CHARS = 120;
+
+/** Spoken-reply text (T3): cap before "The rest is in the chat.", first and later chunk sizes. */
+export const SPEECH_MAX_CHARS = 1_500;
+/** PAR-14996 T3: was 160; the first chunk is shorter so speech starts sooner. Revert alone by setting 160. */
+export const SPEECH_FIRST_CHUNK_CHARS = 90;
+export const SPEECH_CHUNK_CHARS = 300;
+
+/** Direct-mode endpointing (T3): all times in ms, levels are RMS 0..1 from `level()` in `ui/audio.ts`. */
+export const ENDPOINT_SPEECH_LEVEL = 0.02;
+export const ENDPOINT_START_MS = 150;
+/** PAR-14996 T3: was 1_200. Revert alone by setting 1_200. */
+export const ENDPOINT_END_QUIET_MS = 900;
+export const ENDPOINT_MAX_UTTERANCE_MS = 90_000;
+/** Barge-in: level above this multiple of the speech level for this long. */
+export const BARGE_IN_LEVEL_FACTOR = 2;
+export const BARGE_IN_MS = 300;
+/** Audio kept from before speech was detected, so the first syllable is not cut off. */
+export const ENDPOINT_PREROLL_MS = 300;
+
+/** Direct session (T4): the always-on reply poll, the re-reads after a live event, and retries. */
+export const DIRECT_REPLY_POLL_MS = 10_000;
+/** After a live event finds nothing yet (the row can land after the event): read again at +1 s and +3 s. */
+export const DIRECT_REFETCH_MS = [1_000, 3_000] as const;
+/** One turn is posted at most this many times, with one clientRequestId. */
+export const DIRECT_SEND_ATTEMPTS = 3;
+/** A Grok chunk is tried this many times before the rest of the reply is left in the chat. */
+export const XAI_SPEAK_ATTEMPTS = 2;
+
+/** PAR-14996 T3: was off (Grok only). Prefetch one chunk ahead for Gemini too; a non-ok falls back to Grok as before. Revert alone with false. */
+export const GEMINI_PREFETCH = true;
+/**
+ * PAR-14996 T3: was a flat 10 s (DIRECT_REPLY_POLL_MS). For DIRECT_AWAIT_FAST_MS after the latest turn post
+ * (`lastTurnPostedAt`) the reply is read every DIRECT_AWAIT_POLL_MS; outside it, every 10 s. Revert alone by
+ * setting DIRECT_AWAIT_POLL_MS to 10_000 (or DIRECT_AWAIT_FAST_MS to 0).
+ */
+export const DIRECT_AWAIT_POLL_MS = 2_000;
+export const DIRECT_AWAIT_FAST_MS = 90_000;
+
+/** PAR-15051 T1a: the local "One moment" line plays for a turn with no reply audio this long after its end of speech. */
+export const FILLER_AFTER_MS = 4_000;
+
+/**
+ * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the
+ * lower `tts` p50 in the T3a table, or Gemini when the two are within 1 s. T3a (PAR-15051, 29 Nov) has Gemini
+ * tts p50 4.29 s (n=1) and no Grok run, so Grok is not shown faster and Gemini stays. Gemini still needs its key;
+ * without one the call starts on Grok. Revert alone by setting "grok".
+ */
+export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "gemini";

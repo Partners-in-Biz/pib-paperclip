@@ -448,6 +448,7 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | | `projects.read` |
 | | `project.workspaces.read` |
 | | `issues.read` |
+| | `issues.read.run-bound-private` |
 | | `issue.comments.read` |
 | | `issue.documents.read` |
 | | `issue.relations.read` |

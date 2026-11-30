@@ -14,6 +14,7 @@ import type { HeartbeatRuntimeSelectionInput } from "./runtime-selection.js";
 import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
 import type { EffectiveRunSessionConfigMetadata } from "./workspaces.js";
 import type { NativeLifecyclePolicy } from "./native-lifecycle.js";
+import { reuseOrCopyVoiceInstructions, VOICE_INSTRUCTION_COPY_GUIDANCE, type LightPreparation } from "./voice-preparation.js";
 
 type Copies = ReturnType<typeof agentInstructionWorkingCopyService>;
 type Selection = HeartbeatRuntimeSelectionInput;
@@ -56,6 +57,8 @@ export function createHeartbeatInstructionCopyRelease(
 
 interface InstructionWorkingCopyInput {
   observabilityCompatibilityKey?: string;
+  /** Voice light preparation (PAR-15303): a read-only copy per bundle hash instead of a per-run working copy. */
+  light?: LightPreparation | null;
   db: Db;
   instructionCopies: Copies;
   // The executor replaces its run row before preparation. Callbacks must see it.
@@ -130,6 +133,20 @@ export function createHeartbeatInstructionWorkingCopy(input: InstructionWorkingC
     hasInstructionFilesystem: boolean;
     nativeLifecyclePolicy: NativeLifecyclePolicy | null;
   }) {
+    if (input.light?.reuse && hasInstructionFilesystem && !task && nativeRuntimeResolution.kind !== "native"
+      && executionTarget?.kind !== "remote") {
+      const copy = await reuseOrCopyVoiceInstructions(db, input.light.cache, agent,
+        { type: "agent", companyId: agent.companyId, agentId: agent.id, runId: readRun().id, source: "agent_jwt" })
+        .catch((error: { status?: number }) => { if (error?.status === 403) return null; throw error; });
+      if (copy) {
+        const workspace = parseObject(context.paperclipWorkspace);
+        context.paperclipWorkspace = { ...workspace, agentHome: copy.root, agentHomeForPermissions: workspace.agentHome };
+        for (const key of ["paperclipTaskMarkdown", "paperclipTaskMarkdownCompact"]) {
+          context[key] = [readNonEmptyString(context[key]), VOICE_INSTRUCTION_COPY_GUIDANCE].filter(Boolean).join("\n\n");
+        }
+        return { ...runtimeConfig, instructionsFilePath: path.join(copy.root, copy.entryFile) };
+      }
+    }
     if (hasInstructionFilesystem && !task) {
       try {
         // Missing contract fields on a restored session mean the deployed

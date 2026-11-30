@@ -31,19 +31,21 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
 
   // Page actions.
   ...rows(VIEW, [
-    "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
+    "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "board-client", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
     "prompt-templates", "canvas-templates", "canvas-text-drafts",
-    "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats",
+    "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats", "video-edit-brand-kit-get",
+    "video-edit-template-list",
   ]),
   ...rows(CREATE, [
     "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
-    "canvas-create", "video-edit-create", "video-edit-render",
+    "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
   ]),
   ...rows(EDIT, [
     "review", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
-    "canvas-version-save", "canvas-version-restore", "canvas-comment-add",
-    "video-edit-apply-ops", "video-edit-caption", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-voiceover",
-    "video-edit-music", "video-edit-cancel-render", "video-edit-version-save", "video-edit-restore",
+    "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
+    "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-voiceover",
+    "video-edit-music", "video-edit-cancel-render", "video-edit-version-save", "video-edit-restore", "video-edit-brand-kit-save",
+    "video-edit-apply-brand-kit",
   ]),
   ...rows(DELETE, ["delete-prompt-template", "delete-canvas-template", "canvas-archive", "video-edit-delete"]),
   // Saving to Drive and read-only share links take work out of Studio; the share list carries the secret link paths.
@@ -54,15 +56,19 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset",
     "tool:studio-drive-transfer", "tool:studio-brand-kit",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
+    "tool:video-edit-template-list",
   ]),
   ...rows(CREATE, [
     "tool:studio-estimate", "tool:studio-generate", "tool:studio-lipsync", "tool:studio-import-from-attachment", "tool:canvas-create-from-brief",
-    "tool:video-edit-create", "tool:video-edit-render",
+    "tool:video-edit-create", "tool:video-edit-render", "tool:video-edit-template-save", "tool:video-edit-from-template",
   ]),
   ...rows(EDIT, [
     "tool:studio-review-asset", "tool:studio-link-asset", "tool:canvas-write-text",
-    "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-voiceover", "tool:video-edit-music",
+    "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-voiceover", "tool:video-edit-music",
     "tool:video-edit-cut-to-beat", "tool:video-edit-cut-silences", "tool:video-edit-cancel-render",
+    // get and save in one tool: the row asks for edit, the stricter of the two.
+    "tool:video-edit-brand-kit",
+    "tool:video-edit-apply-brand-kit",
   ]),
   ...rows(DELETE, ["tool:video-edit-delete"]),
   ...rows(EXPORT, ["tool:studio-drive-save"]),

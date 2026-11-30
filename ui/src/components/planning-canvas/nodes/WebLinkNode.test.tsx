@@ -75,8 +75,8 @@ describe("web link card on raw stored nodes (PAR-14389 E D1b)", () => {
     const button = container.querySelector<HTMLButtonElement>("button");
     if (button) await act(async () => button.click());
     for (const frame of frames()) {
-      expect(frame.getAttribute("src")).toBe(NOCOOKIE);
-      expect(frame.getAttribute("src")).toMatch(/^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}$/);
+      expect(frame.getAttribute("src")).toMatch(new RegExp(`^${NOCOOKIE}(\\?start=\\d+)?$`));
+      expect(frame.getAttribute("src")).toMatch(/^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}(\?start=\d+)?$/);
     }
     if (frames().length) expect(stored).toBe(true);
     for (const a of container.querySelectorAll("a")) expect(a.getAttribute("href")).toMatch(/^https:\/\//);
@@ -139,5 +139,16 @@ describe("web link card on raw stored nodes (PAR-14389 E D1b)", () => {
   it("youTubeEmbedSrc builds only the nocookie embed", () => {
     expect(youTubeEmbedSrc(`https://www.youtube.com/watch?v=${ID}&list=x`)).toBe(NOCOOKIE);
     expect(youTubeEmbedSrc(`https://evil.test/watch?v=${ID}`)).toBeNull();
+  });
+
+  it("youTubeEmbedSrc carries a valid start time only", () => {
+    expect(youTubeEmbedSrc(`https://youtu.be/${ID}?t=754`)).toBe(`${NOCOOKIE}?start=754`);
+    expect(youTubeEmbedSrc(`https://youtu.be/${ID}?t=1m30s`)).toBe(`${NOCOOKIE}?start=90`);
+    expect(youTubeEmbedSrc(`https://youtu.be/${ID}?t=bad`)).toBe(NOCOOKIE);
+  });
+
+  it("shows 'from 12:34' on a card with a start time", async () => {
+    await renderRaw({ url: `https://youtu.be/${ID}?t=754` });
+    expect(container.textContent).toContain("from 12:34");
   });
 });

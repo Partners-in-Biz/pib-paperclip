@@ -915,7 +915,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     name: "get-playbook",
     displayName: "Get SEO playbook",
     description:
-      "The learned playbook for a sprint's scope (one client, or your company's own sites; shared by every sprint of that client): markdown rules kept from measured optimizations, its version, recent versions with reasons, and pending changes. Created on first use. Call it before working a sprint's tasks and follow it.",
+      "The learned playbook for a sprint's scope (one client, or your company's own sites; shared by every sprint of that client): markdown rules kept from measured optimizations, its version, recent versions with reasons, and pending changes. Created on first use. Call it before working a sprint's tasks and follow it. It also returns the scope's shared `monthlyFocus` (and `monthlyFocusPrompt`) from Social: plan the sprint's content and pages around it; if its state is none or expired, ask the owner or flag it, do not invent a focus.",
     parametersSchema: schema([], {
       sprintId: text("Sprint id: the playbook of its scope (preferred)"),
       ...clientProps('Without sprintId: "own" for your company\'s own sites, "company:<CRM company id>" or "contact:<CRM contact id>".'),

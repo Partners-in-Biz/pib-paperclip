@@ -26,7 +26,7 @@ describe("Campaigns tool surface", () => {
 
   it("uses enums where the values are fixed", () => {
     const enumOf = (tool: string, param: string) => ((CAMPAIGN_TOOLS.find((t) => t.name === tool)!.parametersSchema as Schema).properties![param]!).enum;
-    expect(enumOf("create-campaign", "audienceMode")).toEqual(["tags", "client_contacts", "client_contact"]);
+    expect(enumOf("create-campaign", "audienceMode")).toEqual(["tags", "client_contacts", "client_contact", "client_list"]);
     expect(enumOf("create-campaign", "delivery")).toEqual(["issue", "email", "auto"]);
     expect(enumOf("add-campaign-step", "channel")).toEqual(["email", "sms", "whatsapp"]);
     expect(enumOf("record-channel-consent", "channel")).toEqual(["sms", "whatsapp"]);
@@ -44,6 +44,17 @@ describe("Campaigns tool surface", () => {
     expect(names).not.toContain("complete-step");
     expect(names).toEqual(expect.arrayContaining(["stop-enrollment", "suppress-address", "request-campaign-approval", "launch-campaign", "set-sender-identity", "remove-sender-identity", "list-sender-identities", "record-channel-consent", "suppress-phone", "preflight-campaign", "create-feed-digest"]));
     expect(manifest.tools).toBe(CAMPAIGN_TOOLS);
+  });
+
+  it("says in each gated tool which mode lets an agent do it, and that a person does it otherwise", () => {
+    const text = (name: string) => CAMPAIGN_TOOLS.find((tool) => tool.name === name)!.description;
+    expect(text("launch-campaign")).toMatch(/In every mode a launch is a person's click/);
+    expect(text("resume-campaign")).toMatch(/resumed by a person, in every mode; .* by the agent only in Auto \(full\)/);
+    expect(text("complete-campaign")).toMatch(/In Off and Safe a person completes it; in Auto \(full\) an agent may once every enrollment is finished/);
+    expect(text("pause-campaign")).not.toMatch(/person/);
+    expect(text("enroll-contact")).toMatch(/Into a draft an agent may in Safe and Auto, not in Off; into a launched campaign a person enrolls, in every mode/);
+    expect(text("declare-ab-winner")).toMatch(/In Off and Safe a person picks it on the campaign screen; in Auto \(full\) an agent may when suggest-ab-winner names that version/);
+    for (const name of ["stop-enrollment", "suppress-address", "suppress-phone"]) expect(text(name), name).not.toMatch(/mode/);
   });
 
   it("declares what launch on approval and the shared list need", () => {

@@ -1,3 +1,4 @@
+import { stopVoiceWarm } from "../services/heartbeat/voice-warm.js";
 import type { IdleDeadlineOwners } from "../services/idle-deadline-types.js";
 import { verifiedIdleCapabilities } from "../middleware/cloud-control.js";
 import { trackIdleWork } from "../services/task-admission.js";
@@ -285,6 +286,8 @@ export function instanceSettingsRoutes(
           hidden.has("instance.experimental") || hidden.has(`instance.experimental.${field}`),
       );
       const updated = await svc.updateExperimental(req.body);
+      // Voice M4e: the instance flag off stops every warm voice process.
+      if (updated.experimental.enableVoiceRunProfile !== true) await stopVoiceWarm("all", "switched_off");
       const actor = getActorInfo(req);
       const companyIds = await svc.listCompanyIds();
       await Promise.all(

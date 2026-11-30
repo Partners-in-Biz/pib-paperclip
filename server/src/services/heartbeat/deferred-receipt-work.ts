@@ -9,6 +9,10 @@ import { issueBlockersResolvedWakePayloadSql } from "../issue-dependency-wakeups
 import {
   isEscalatedOwnerExitWait, isPendingOwnerExitWait, ownerExitEscalatedSql, ownerExitRetryDelayMs, ownerExitRetryExhausted,
 } from "./owner-exit-retry.js";
+import {
+  orphanDeferredLiveCandidateSql,
+  orphanDeferredStaleCandidateSql,
+} from "./orphan-deferred-wakeup.js";
 
 type Entry = { id: string; companyId: string; dueAt: number; immediate: boolean };
 
@@ -63,6 +67,7 @@ export function registerDeferredReceiptWork(
         const key = scope ? JSON.stringify({ companyId: scope.companyId, requestId: scope.requestId }) : "*";
         if (!enabled) { cursors.delete(key); return []; }
         const cursor = cursors.get(key);
+        const nowDate = new Date();
         const rows = await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId,
           status: agentWakeupRequests.status, updatedAt: agentWakeupRequests.updatedAt,
           claimedAt: agentWakeupRequests.claimedAt, error: agentWakeupRequests.error,
@@ -96,6 +101,11 @@ export function registerDeferredReceiptWork(
             // PAR-8293: a hand-off wake skipped while the previous owner was still
             // exiting. resume() replays it once that owner is gone (redeliverOwnerExitWaits).
             ownerExitRedeliveryPendingSql(Boolean(scope?.requestId)),
+            // PAR-15471: orphaned deferred_issue_execution wakes left without an
+            // active execution lock past the settle window, plus stale wakes on
+            // terminal/reassigned/deleted tasks.
+            orphanDeferredLiveCandidateSql(nowDate),
+            orphanDeferredStaleCandidateSql(nowDate),
           ) : and(eq(agentWakeupRequests.status, "deferred_issue_execution"),
             eq(agentWakeupRequests.reason, "task_retry"),
             sql`${agentWakeupRequests.payload}#>>'{taskRetry,chatActionId}' is not null`),
