@@ -63,13 +63,15 @@ const ago = (now: Date, hours: number) => new Date(now.getTime() - hours * 3_600
 export const usage = (field: string) => `CASE WHEN r.usage_json ->> '${field}' ~ '^[0-9]+(\\.[0-9]+)?$' THEN (r.usage_json ->> '${field}')::double precision ELSE 0 END`;
 
 /**
- * Banner emitted by `claude-agent-acp` (`claude-status-banners.ts`) when a
- * provider falls back to another model mid-session: standalone
- * `**Model fallback:** ...` anchored at line start, case-sensitive, with a
- * fast `position()` prefilter on `stdout_excerpt` only (avoids detoasting
- * `result_json` / `stderr_excerpt`, PAR-13397). Because `stdout_excerpt`
- * retains the trailing 32 KB (`MAX_EXCERPT_BYTES`), early fallbacks in very
- * long runs may be undercounted (PAR-15472).
+ * Legacy-adapter runs whose `stdout_excerpt` recorded the standalone
+ * `**Model fallback:** ...` banner anchored at line start, case-sensitive,
+ * with a fast `position()` prefilter on `stdout_excerpt` only (avoids
+ * detoasting `result_json` / `stderr_excerpt`, PAR-13397). Because
+ * `stdout_excerpt` retains the trailing 32 KB (`MAX_EXCERPT_BYTES`), early
+ * fallbacks in very long runs may be undercounted. Native ACPX/Codex fallbacks
+ * are intercepted into `heartbeat_run_events` (`provider.notice.recorded` with
+ * `category: "model_fallback"` and `runner.model_fallback`), which is not in
+ * Cockpit's manifest `coreReadTables` (PAR-15472).
  */
 export const MODEL_FALLBACK_TEXT = `(position('**Model fallback:**' in coalesce(r.stdout_excerpt, '')) > 0 AND r.stdout_excerpt ~ '(^|\\n)[ \\t]*\\*\\*Model fallback:\\*\\*')`;
 
@@ -552,7 +554,7 @@ export async function measureReviewCoverage(env: Env, companyId: string, days = 
  * `classifyReviewVerdict` in `measure-model.ts`.
  */
 const VERDICT_FIRST_LINE_SQL =
-  `ltrim(c.body, E' \\t\\r\\n') ~* '^(CHANGES[ \\t]+NEEDED|CHANGES[ \\t]+REQUESTED|REQUEST[_ \\t]+CHANGES|NEEDS[_ \\t]+CHANGES|REJECT(ED)?|FAIL|PASS|APPROVED|LGTM|DOGFOOD:[ \\t]*(PASS|FAIL))([ \\t]*[:\\-—(]|$)'`;
+  `ltrim(c.body, E' \\t\\r\\n') ~* '^(CHANGES[ \\t]+NEEDED|CHANGES[ \\t]+REQUESTED|REQUEST[_ \\t]+CHANGES|NEEDS[_ \\t]+CHANGES|REJECT(ED)?|FAIL|PASS|APPROVED|LGTM|DOGFOOD:[ \\t]*(PASS|FAIL))([ \\t]*[:\\-—(]|[ \\t]*(\\r?\\n|$))'`;
 
 /**
  * Chronologically first reviewer verdict comment per issue across full history,

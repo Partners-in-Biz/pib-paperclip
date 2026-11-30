@@ -357,7 +357,7 @@ d("measurement layer (Postgres)", () => {
       // Reviewer comments:
       // - PAR-101: neutral prose mentioning 'pass' first, then PASS: marker -> first-pass approved
       // - PAR-102: CHANGES NEEDED: inside window then PASS: -> rework
-      // - PAR-103: Approved: inside window -> first-pass approved
+      // - PAR-103: bare first-line PASS followed by body lines inside window -> first-pass approved
       // - PAR-104: CHANGES NEEDED: BEFORE the 48h window (72h ago), then PASS: INSIDE the window (1h ago) -> NOT a first-pass approval in window!
       await h.client.query(
         `INSERT INTO public.issue_comments (company_id, issue_id, author_agent_id, body, created_at) VALUES
@@ -365,7 +365,7 @@ d("measurement layer (Postgres)", () => {
          ($1, $2, $3, 'PASS: verified; no FAIL findings, CI not failing', $5),
          ($1, $6, $3, 'CHANGES NEEDED: add regression test', $7),
          ($1, $6, $3, 'PASS: test added', $8),
-         ($1, $9, $3, 'Approved: ready to merge', $10),
+         ($1, $9, $3, E'PASS\\nReady to merge after checking tests.', $10),
          ($1, $11, $3, 'CHANGES NEEDED: rework required before window', $12),
          ($1, $11, $3, 'PASS: reworked and verified inside window', $13)`,
         [COMPANY, ISSUE.root, B, ago(3), ago(2.5), ISSUE.child, ago(2.4), ago(1.5), ISSUE.other, ago(1.2), ISSUE.grand, ago(72), ago(1)],
