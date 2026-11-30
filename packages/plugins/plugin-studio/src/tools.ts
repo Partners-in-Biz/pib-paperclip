@@ -14,6 +14,7 @@ import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
 import { LIPSYNC, PROVIDERS } from "./providers/registry.js";
 import { MAX_START_ASSETS } from "./video-edit/actions.js";
+import { DEFAULT_BACKGROUND, MATTE_MAX_SEC, MATTE_PER_COMPANY } from "./video-edit/matte-jobs.js";
 import { MAX_OPS, OP_NAMES } from "./video-edit/ops.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS } from "./video-edit/looks.js";
 import { ADJUST_FIELDS, BLEND_MODES, CAPTION_STYLES, EASES, EFFECTS, LIMITS, SIZES, TEXT_ANIMATIONS, TRANSITIONS } from "./video-edit/timeline.js";
@@ -126,6 +127,18 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
       clipId: text("The video clip to reframe"),
       provider: { type: "string", enum: PROVIDERS.reframe.map((p) => p.key), description: "Optional: local-face follows the face, centre only centres; default: the company's setting" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-remove-background",
+    displayName: "Remove the background of a video clip",
+    description:
+      `Cut the person out of one video clip of the edit (at most ${MATTE_MAX_SEC} s of it) and put them on a solid colour or a picture. The result is a new video clip on that colour or picture, not a transparent layer. Returns a generationId at once: the work runs in the background (a few minutes), so poll studio-generation-status with that id until it says succeeded; its assetId is the cut-out, a new video in the edit's library. Put it on the clip with video-edit-apply-ops setProps {assetId, version: 1, in: 0, out: <the clip's out minus in>}. The edit is not changed until you do. Free: runs on our server. One at a time per run, ${MATTE_PER_COMPANY} per company; more answers busy.`,
+    parametersSchema: schema(["editId", "clipId"], {
+      editId: EDIT_ID,
+      clipId: text("The video clip to cut out"),
+      provider: { type: "string", enum: PROVIDERS.matting.map((p) => p.key), description: "Optional engine; default: the company's setting" } as JsonSchema,
+      background: text(`Optional: a colour as #RRGGBB, or the asset id of a picture in the edit's library; default ${DEFAULT_BACKGROUND} (green, which chroma key can lift later)`),
     }),
   },
   {

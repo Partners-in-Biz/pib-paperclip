@@ -11,7 +11,7 @@ import { getRender } from "./video-edit/render-queue.js";
 import { videoEditScope } from "./video-edit/store.js";
 import { addComment, listComments, listVersions, restoreVersion, saveVersion } from "./canvas-versions.js";
 import { briefDoc } from "./canvas-brief.js";
-import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
+import { applyOpsAction, cancelMatteAction, cancelRenderAction, changeBackgroundAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, removeBackgroundAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction, useCutOutAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
 import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
@@ -45,6 +45,8 @@ import { canGenerate, isCompanyOwner, isOwnerOrAdmin, memberRole, overview, usag
 import { sweepLocalCopies } from "./storage.js";
 import { sweepRenderWorkdirs } from "./video-edit/workdir.js";
 import { createRenderExecutor } from "./video-edit/render-pipeline.js";
+import { createMatteExecutor } from "./video-edit/matte-compose.js";
+import { createMatteTicker, processQueueJob, renderClaimAllowed } from "./video-edit/matte-tick.js";
 import { createRenderRunner } from "./video-edit/runner.js";
 import { isVideoEditTool, runVideoEditTool } from "./video-edit/tools.js";
 import { musicAction } from "./video-edit/music.js";
@@ -599,6 +601,25 @@ const plugin = definePlugin({
       const { me, p } = await editor(context, params, openEdit, "editId");
       return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
     });
+    // Background removal (PAR-10126 T13): the job's client is checked against the person, and a cut-out only goes into an
+    // edit of its own client. Each person action takes the video editor's role.
+    action("video-edit-remove-background", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      // No reach callback: the new job takes the edit's client, and `editor` has already checked the edit for this person.
+      return removeBackgroundAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-use-cut-out", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return useCutOutAction(ctx, me.companyId, p, { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-change-background", async (params, context) => {
+      const me = await videoEditor(context);
+      return changeBackgroundAction(ctx, me.companyId, objectParams(params), { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-cancel-matte", async (params, context) => {
+      const me = await videoEditor(context);
+      return cancelMatteAction(ctx, me.companyId, objectParams(params), (scope) => assertOpenToPerson(scope, me.restriction));
+    });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");
       return detectBeatsAction(ctx, me.companyId, p);
@@ -725,17 +746,16 @@ const plugin = definePlugin({
     const publishShares = () => refreshShares(ctx).catch((error) => ctx.logger.warn("Studio share pages not refreshed", { error: errorText(error) }));
     runDetached(() => void publishShares());
 
-    // The one-minute job also keeps share pages fresh (new preview links) and deletes revoked or expired ones.
-    ctx.jobs.register("process-queue", async () => {
-      try {
-        await processQueue(ctx);
-      } finally {
-        await publishShares();
-      }
-    });
+    // Background removal (PAR-10126 D5b): the matte tick recovers and starts at most one job; it never waits for it.
+    // The executor (matte-compose.ts) runs the runner, stores the archived matte and composites the cut-out.
+    const mattes = createMatteTicker(ctx, { executor: createMatteExecutor() });
+    // The one-minute job also runs the matte tick (its own try/catch) and keeps share pages fresh (new preview links)
+    // and deletes revoked or expired ones.
+    ctx.jobs.register("process-queue", () => processQueueJob({ processQueue: () => processQueue(ctx), matteTick: () => mattes.tick(), publishShares, logger: ctx.logger }));
     // Video renders (PAR-8276 A7a/A7b): one runner per worker. It recovers renders a dead worker left behind now and on
     // every tick, then claims the oldest queued render and runs the pipeline (download, compile, run, verify, upload).
-    const renders = createRenderRunner(ctx, { executor: createRenderExecutor() });
+    // No claim while a background removal runs (host CPU gate, matte-tick.ts); recovery still runs.
+    const renders = createRenderRunner(ctx, { executor: createRenderExecutor(), claimAllowed: renderClaimAllowed(ctx) });
     runDetached(() => void renders.recover().catch((error) => ctx.logger.warn("Studio render recovery failed", { error: errorText(error) })));
     ctx.jobs.register("process-renders", async () => {
       await renders.tick();
