@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOOK_PACKS, fakeReframeTrack, musicFor, reframeFor, yunetReady, providerOptions, providerStatus, resolveLookPack, resolveProvider, sttFor } from "../src/providers/registry.js";
+import { copyFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { instanceConfigSchema } from "../src/config.js";
+import { LOOK_PACKS, PROVIDERS, fakeReframeTrack, matteModelReady, musicFor, reframeFor, yunetReady, providerOptions, providerStatus, resolveLookPack, resolveProvider, sttFor } from "../src/providers/registry.js";
 
 const cfg = (def: Record<string, string | undefined>, key: string | null) =>
   ({
@@ -34,8 +37,9 @@ describe("providers registry", () => {
       { capability: "tts", provider: "xai", label: "xAI (Grok)", configured: true },
       { capability: "music", provider: "stability", label: "Stability AI (Stable Audio)", configured: true },
       expect.objectContaining({ capability: "reframe", provider: "local-face" }),
+      expect.objectContaining({ capability: "matting", provider: "local-fast" }),
     ]);
-    expect((await providerStatus(cfg({}, null))).filter((p) => p.capability !== "reframe").every((p) => !p.configured)).toBe(true);
+    expect((await providerStatus(cfg({}, null))).filter((p) => p.capability !== "reframe" && p.capability !== "matting").every((p) => !p.configured)).toBe(true);
   });
 
   it("sttFor: bad provider and missing key fail; fake switch never needs a key", async () => {
@@ -138,5 +142,32 @@ describe("reframe capability (PAR-10270)", () => {
       delete process.env.PIB_STUDIO_FAKE_PROVIDER;
     }
     expect((await (await reframeFor("centre", config)).track(input)).samples).toEqual([]);
+  });
+});
+
+describe("matting capability (PAR-10126 T17)", () => {
+  it("ships one engine, local-fast, free and for people's upper body; unknown key refused", async () => {
+    expect(PROVIDERS.matting.map((p) => p.key)).toEqual(["local-fast"]);
+    expect(resolveProvider("matting").key).toBe("local-fast");
+    expect(resolveProvider("matting", undefined, "local-fast").key).toBe("local-fast");
+    expect(() => resolveProvider("matting", "chroma")).toThrow(/Unknown provider/);
+    const opts = await providerOptions({ providerDefault: async () => undefined } as never);
+    expect(opts.matting).toEqual([expect.objectContaining({ key: "local-fast", price: "free, runs on our server", qualityNote: "people, upper body", isDefault: true })]);
+  });
+  it("the providers.matting setting is an enum of the registry keys", () => {
+    const providers = (instanceConfigSchema().properties as Record<string, { properties: Record<string, { enum?: string[]; default?: string }> }>).providers;
+    expect(providers.properties.matting).toMatchObject({ enum: PROVIDERS.matting.map((p) => p.key), default: "local-fast" });
+  });
+  it("local-fast is configured only with the pinned selfie-segmentation.onnx", () => {
+    const dir = mkdtempSync(join(tmpdir(), "matte-model-"));
+    try {
+      expect(matteModelReady(dir)).toBe(false);
+      writeFileSync(join(dir, "selfie-segmentation.onnx"), "not the model");
+      expect(matteModelReady(dir)).toBe(false);
+      copyFileSync(fileURLToPath(new URL("../ml-models/selfie-segmentation.onnx", import.meta.url)), join(dir, "selfie-segmentation.onnx"));
+      expect(matteModelReady(dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
