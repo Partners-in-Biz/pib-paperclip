@@ -198,6 +198,10 @@ describe("workspace fault detection (public.heartbeat_runs)", () => {
     expect(numbers).toMatchObject({ stuck: 1, stuckRuns: 1, runsProjectIds: ["site-proj"] });
     const paused = overviewFor({ ...sprint, status: "paused" } as db.Sprint, { today: "2026-09-21", openTasks: open, agent: { status: "active" } }).numbers;
     expect(paused).toMatchObject({ stuck: 0, stuckRuns: 0, runsProjectIds: [] });
+    // Waiting for launch is a gate-held pause: the same, and it is not counted as an active sprint (so never overdue/stuck in the totals).
+    const held = { ...sprint, status: "paused", seededAt: "2026-09-01", verification: { launch: { pausedByGate: true } } } as unknown as db.Sprint;
+    expect(overviewFor(held, { today: "2026-09-21", openTasks: open, agent: { status: "active" } }).numbers).toMatchObject({ stuck: 0, stuckRuns: 0, runsProjectIds: [] });
+    expect(activeTotals([held], new Map([[held.id, overviewFor(held, { today: "2026-09-21", openTasks: open, agent: { status: "active" } })]]))).toMatchObject({ active: 0, stuck: 0, overdue: 0 });
   });
 
   it("puts the fault on System health with the fix and the project link", () => {
