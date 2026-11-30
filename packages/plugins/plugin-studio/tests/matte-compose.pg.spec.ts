@@ -148,6 +148,13 @@ describe.skipIf(!available)("matte execution against real Postgres", () => {
     }
   });
 
+  it("a second cut-out of the same clip succeeds (the matte's source ref is per job)", async () => {
+    const first = await runJob(fakes().deps, "#112233");
+    const second = await runJob(fakes().deps, "#112233");
+    expect(await gen(first)).toMatchObject({ status: "succeeded" });
+    expect(await gen(second)).toMatchObject({ status: "succeeded", error_code: null });
+  });
+
   it("runs the runner for the clip's range (600 s), archives the matte and stores the cut-out as the row's asset", async () => {
     const { deps, calls } = fakes();
     const id = await runJob(deps, "#112233");
@@ -160,7 +167,7 @@ describe.skipIf(!available)("matte execution against real Postgres", () => {
     expect(calls.runner[0]!.args.slice(5, 9)).toEqual(["--from", "2.000", "--to", "6.000"]);
     expect(calls.run).toHaveLength(1);
     expect(calls.run[0]!.join(" ")).toContain("color=0x112233:t=fill");
-    expect(await asset(matteId)).toMatchObject({ status: "archived", kind: "video", source: "edit", source_ref: "matte:video-1@1" });
+    expect(await asset(matteId)).toMatchObject({ status: "archived", kind: "video", source: "edit", source_ref: `matte:video-1@1#${id}` });
     expect(await asset(id)).toMatchObject({ kind: "video", source: "generated", generation_id: id, source_ref: `cutout:${matteId}`, name: "video-1 file (cut-out)" });
     // The matte stays out of the library list but a recompose's assertAssets still takes it.
     const listed = (await listAssets(ctx, CO, {})).map((a) => a.id);
@@ -203,7 +210,7 @@ describe.skipIf(!available)("matte execution against real Postgres", () => {
     });
     const id = await runJob(deps);
     expect(await gen(id)).toMatchObject({ status: "failed", error_code: "too_large", error_message: TOO_LARGE });
-    expect(calls.stored.map((s) => s.sourceRef)).toEqual(["matte:video-1@1"]);
+    expect(calls.stored.map((s) => s.sourceRef)).toEqual([`matte:video-1@1#${id}`]);
   });
 
   it("maps a runner timeout to the too-long message", async () => {

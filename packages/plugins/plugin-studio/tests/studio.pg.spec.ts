@@ -626,8 +626,8 @@ describe.skipIf(!available)("Studio against real Postgres", () => {
       await requestGeneration(world.ctx, CO, REQUEST, acmeWork(), failing);
       await processQueue(world.ctx, failing);
       for (let i = 0; i < 12; i += 1) await processQueue(world.ctx, failing);
-      const [row] = await rows(world, `SELECT status, error_code, output_url FROM ${T("generations")}`);
-      expect(row).toEqual({ status: "failed", error_code: "store_failed", output_url: "https://cdn.example.com/out.png" });
+      const [row] = await rows(world, `SELECT status, error_code, error_message, output_url FROM ${T("generations")}`);
+      expect(row).toEqual({ status: "failed", error_code: "store_failed", error_message: "The file was made but couldn't be saved. Its credits stay spent.", output_url: "https://cdn.example.com/out.png" });
       expect(await usage(world.ctx, CO, currentPeriod())).toBe(0.5);
     });
 

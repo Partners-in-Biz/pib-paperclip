@@ -5,7 +5,7 @@
  *     the row's own scope.
  *  2. Runner `matte` through `slots.ts` for the clip's in-to-out range (600 s), in a render work folder. Its pid and
  *     folder go on the row (recovery kills the group only when `/proc/<pid>/cmdline` names that folder).
- *  3. The runner's colour-over-matte MP4 is stored with `storeAsset` (`sourceRef` `matte:<assetId>@<version>`), set to
+ *  3. The runner's colour-over-matte MP4 is stored with `storeAsset` (`sourceRef` `matte:<assetId>@<version>#<jobId>`; one per job, the unique source index allows a second cut-out of a clip), set to
  *     `archived` (out of the library, still accepted by `assertAssets` for a recompose) and noted on the row.
  *  4. A second contained ffmpeg lays the cut-out over the colour or picture: the cut-out MP4 asset, whose id is the
  *     job id (as a render's), so a requeued job writes the same rows.
@@ -182,7 +182,7 @@ export function createMatteExecutor(deps: MatteDeps = {}): MatteExecutor {
 
         matteAssetId = derivedAssetId(job.id, "matte");
         const matteBytes = new Uint8Array(await readFile(mattePath)) as Uint8Array<ArrayBuffer>;
-        await d.store(ctx, { ...meta, id: matteAssetId, name: `${src.name} (matte)`.slice(0, 200), source: "edit", sourceRef: `matte:${p.assetId}@${p.version}`, bytes: matteBytes });
+        await d.store(ctx, { ...meta, id: matteAssetId, name: `${src.name} (matte)`.slice(0, 200), source: "edit", sourceRef: `matte:${p.assetId}@${p.version}#${job.id}`, bytes: matteBytes });
         await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE id = $1 AND company_id = $2`, [matteAssetId, job.companyId]);
         if (!(await setMatteAsset(ctx, job.id, job.token, matteAssetId))) throw new MatteFailure("cancelled", "The background removal was stopped.");
       }
