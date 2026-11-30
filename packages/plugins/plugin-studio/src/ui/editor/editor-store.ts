@@ -23,7 +23,7 @@ export interface EditorApi {
   caption?(params: { editId: string; baseRevision: number; clipId: string; style?: string }): Promise<unknown>;
   reframe?(params: { editId: string; baseRevision: number; clipId: string; provider?: string }): Promise<unknown>;
   /** Background removal (PAR-10126 T14): the four `video-edit-*` calls of the cut-out panel. */
-  removeBackground?(params: { editId: string; clipId: string; background?: string }): Promise<unknown>;
+  removeBackground?(params: { editId: string; clipId: string; background?: string; provider?: string }): Promise<unknown>;
   useCutOut?(params: { editId: string; baseRevision: number; clipId: string; generationId: string }): Promise<unknown>;
   changeBackground?(params: { generationId: string; background: string }): Promise<unknown>;
   cancelMatte?(params: { generationId: string }): Promise<unknown>;
@@ -104,7 +104,7 @@ export interface EditorStore {
   /** `video-edit-reframe` (PAR-10126 T7): the clip fills the edit's frame and follows the face. `message` is the server's line for the result. */
   reframe(params: { clipId: string; provider?: string }): Promise<{ ok: boolean; message: string | null }>;
   /** `video-edit-remove-background` (T14): queues the cut-out of a clip; the edit is not changed. The job id, or null (the toast says why). */
-  startCutOut(params: { clipId: string; background: string }): Promise<string | null>;
+  startCutOut(params: { clipId: string; background: string; provider?: string }): Promise<string | null>;
   /** `video-edit-use-cut-out`: puts the finished cut-out on the clip; saved like any edit (undo is Versions). */
   useCutOut(params: { clipId: string; generationId: string }): Promise<boolean>;
   /** `video-edit-change-background`: composes the stored cut-out over another colour or picture. */
@@ -234,7 +234,7 @@ export function createEditorStore(api: EditorApi): EditorStore {
       return { ok: false, out: null };
     }
   };
-  const startCutOut = async (params: { clipId: string; background: string }): Promise<string | null> => {
+  const startCutOut = async (params: { clipId: string; background: string; provider?: string }): Promise<string | null> => {
     const id = editId;
     const r = await side(id && api.removeBackground ? () => api.removeBackground!({ editId: id, ...params }) : null);
     return r.ok && typeof r.out?.generationId === "string" ? r.out.generationId : null;

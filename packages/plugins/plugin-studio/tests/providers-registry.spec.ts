@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { instanceConfigSchema } from "../src/config.js";
-import { LOOK_PACKS, PROVIDERS, fakeReframeTrack, matteModelReady, musicFor, reframeFor, yunetReady, providerOptions, providerStatus, resolveLookPack, resolveProvider, sttFor } from "../src/providers/registry.js";
+import { LOOK_PACKS, PROVIDERS, fakeReframeTrack, fineModelReady, matteModelReady, musicFor, reframeFor, yunetReady, providerOptions, providerStatus, resolveLookPack, resolveProvider, sttFor } from "../src/providers/registry.js";
 
 const cfg = (def: Record<string, string | undefined>, key: string | null) =>
   ({
@@ -146,13 +146,17 @@ describe("reframe capability (PAR-10270)", () => {
 });
 
 describe("matting capability (PAR-10126 T17)", () => {
-  it("ships one engine, local-fast, free and for people's upper body; unknown key refused", async () => {
-    expect(PROVIDERS.matting.map((p) => p.key)).toEqual(["local-fast"]);
+  it("has local-fast (the default) and local-fine (PAR-15819), both free; unknown key refused", async () => {
+    expect(PROVIDERS.matting.map((p) => p.key)).toEqual(["local-fast", "local-fine"]);
     expect(resolveProvider("matting").key).toBe("local-fast");
-    expect(resolveProvider("matting", undefined, "local-fast").key).toBe("local-fast");
+    expect(resolveProvider("matting", undefined, "local-fine").key).toBe("local-fine");
+    expect(resolveProvider("matting", "local-fast", "local-fine").key).toBe("local-fast");
     expect(() => resolveProvider("matting", "chroma")).toThrow(/Unknown provider/);
     const opts = await providerOptions({ providerDefault: async () => undefined } as never);
-    expect(opts.matting).toEqual([expect.objectContaining({ key: "local-fast", price: "free, runs on our server", qualityNote: "people, upper body", isDefault: true })]);
+    expect(opts.matting).toEqual([
+      expect.objectContaining({ key: "local-fast", price: "free, runs on our server", qualityNote: expect.stringContaining("plain background"), isDefault: true }),
+      expect.objectContaining({ key: "local-fine", price: "free, runs on our server", qualityNote: expect.stringContaining("busy background"), isDefault: false, configured: expect.any(Boolean) }),
+    ]);
   });
   it("the providers.matting setting is an enum of the registry keys", () => {
     const providers = (instanceConfigSchema().properties as Record<string, { properties: Record<string, { enum?: string[]; default?: string }> }>).providers;
@@ -168,6 +172,25 @@ describe("matting capability (PAR-10126 T17)", () => {
       expect(matteModelReady(dir)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("local-fine is configured only with the pinned MODNet, never from a folder inside studio-files", () => {
+    const root = mkdtempSync(join(tmpdir(), "fine-model-"));
+    const saved = { files: process.env.PIB_STUDIO_WORKDIR };
+    try {
+      process.env.PIB_STUDIO_WORKDIR = join(root, "studio-files");
+      const dir = join(root, "studio-models");
+      expect(fineModelReady(dir)).toBe(false);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "modnet.onnx"), "not the model");
+      expect(fineModelReady(dir)).toBe(false);
+      // A file inside the swept folder is never ready, whatever it holds.
+      mkdirSync(join(root, "studio-files", "models"), { recursive: true });
+      expect(fineModelReady(join(root, "studio-files", "models"))).toBe(false);
+    } finally {
+      if (saved.files === undefined) delete process.env.PIB_STUDIO_WORKDIR;
+      else process.env.PIB_STUDIO_WORKDIR = saved.files;
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

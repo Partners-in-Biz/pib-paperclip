@@ -4,8 +4,9 @@
  * override. Order: override, then company default, then the first entry. xAI is first, so it stays the default.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { externalModelDir, modelDirProblem, MODNET } from "../ml/external-models.js";
 import type { Track } from "../ml/track.js";
 import type { ProviderSetting, StudioConfig } from "../config.js";
 import { StudioError } from "../errors.js";
@@ -36,10 +37,11 @@ const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stabl
 
 const LOCAL_FACE: ProviderEntry = { key: "local-face", label: "Follow the face (on our server)" };
 const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };
-/** Background removal (PAR-10126 D5b): launch ships one engine; later engines are additions to this list. */
-const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Cut out people (on our server)" };
+/** Background removal (PAR-10126 D5b): `local-fast` stays first (the default); `local-fine` is MODNet (PAR-15819). */
+const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Fast cut-out" };
+const LOCAL_FINE: ProviderEntry = { key: "local-fine", label: "Fine cut-out (slower)" };
 
-export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST] };
+export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
 
 /** SHA-256 of the shipped YuNet model (ml-models/SHA256SUMS); `local-face` is configured only when dist/ml/models holds exactly this file. */
 export const YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
@@ -62,8 +64,27 @@ function modelReady(dir: string, name: string, sha256: string): boolean {
 
 export const yunetReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "yunet.onnx", YUNET_SHA256);
 export const matteModelReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "selfie-segmentation.onnx", SELFIE_SEGMENTATION_SHA256);
+
+/** Last MODNet check per file: hashing 26 MB on every settings read is waste, so a file with the same size and mtime is not re-read. */
+const fineChecked = new Map<string, { size: number; mtimeMs: number; ok: boolean }>();
+/** `local-fine` is configured when MODNet sits in the models folder (outside `localRoot`) with the pinned SHA-256. */
+export function fineModelReady(dir: string = externalModelDir()): boolean {
+  if (modelDirProblem(dir)) return false;
+  const file = `${dir.replace(/\/+$/, "")}/${MODNET.file}`;
+  try {
+    const st = statSync(file);
+    const seen = fineChecked.get(file);
+    if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen.ok;
+    const ok = st.size === MODNET.bytes && modelReady(dir, MODNET.file, MODNET.sha256);
+    fineChecked.set(file, { size: st.size, mtimeMs: st.mtimeMs, ok });
+    return ok;
+  } catch {
+    return false;
+  }
+}
 /** Engines that run on our server are configured when their model file is in place. */
-const localReady = (key: string): boolean | undefined => (key === "local-face" ? yunetReady() : key === "local-fast" ? matteModelReady() : undefined);
+const localReady = (key: string): boolean | undefined =>
+  key === "local-face" ? yunetReady() : key === "local-fast" ? matteModelReady() : key === "local-fine" ? fineModelReady() : undefined;
 
 const clean = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -193,7 +214,10 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
     "local-face": { price: "free, runs on our server", qualityNote: "Follows the main face and keeps it in frame; needs a clear, front-facing face." },
     centre: { price: "free, runs on our server", qualityNote: "Always crops the middle of the picture; steady, but ignores where people are." },
   },
-  matting: { "local-fast": { price: "free, runs on our server", qualityNote: "people, upper body" } },
+  matting: {
+    "local-fast": { price: "free, runs on our server", qualityNote: "People on a plain background; best for a close-up of hands. About 20-30 s per video minute." },
+    "local-fine": { price: "free, runs on our server", qualityNote: "MODNet: keeps the whole subject on a busy background, softer hair edges. About 60-70 s per video minute." },
+  },
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
   },

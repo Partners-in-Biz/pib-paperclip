@@ -3,7 +3,8 @@
  *
  *  1. The background is checked again (`resolveBackground`) before any argv exists, and the source version is read in
  *     the row's own scope.
- *  2. Runner `matte` through `slots.ts` for the clip's in-to-out range (600 s), in a render work folder. Its pid and
+ *  2. Runner `matte` through `slots.ts` for the clip's in-to-out range (600 s; `local-fine` 1200 s with `--model`, the
+ *     MODNet file outside the repo, external-models.ts), in a render work folder. Its pid and
  *     folder go on the row (recovery kills the group only when `/proc/<pid>/cmdline` names that folder).
  *  3. The runner's colour-over-matte MP4 is stored with `storeAsset` (`sourceRef` `matte:<assetId>@<version>#<jobId>`; one per job, the unique source index allows a second cut-out of a clip), set to
  *     `archived` (out of the library, still accepted by `assertAssets` for a recompose) and noted on the row.
@@ -19,6 +20,7 @@ import { sameClient, scopeOfRow, type ClientScope } from "@partnersinbiz/pib-plu
 import { storeAsset, type StoreInput } from "../assets.js";
 import { StudioConfig } from "../config.js";
 import { num, table } from "../db.js";
+import { externalModelPath, MODNET } from "../ml/external-models.js";
 import { startRunner, type StartRunnerOptions } from "../ml/slots.js";
 import { assertOwnKey, extFor, MAX_ASSET_BYTES } from "../storage.js";
 import { runContained, type RunHandle, type RunOptions, type RunResult } from "./ffmpeg.js";
@@ -28,6 +30,13 @@ import { probeMedia, type ProbeResult } from "./probe.js";
 import { downloadObjectToWorkdir, withRenderWorkdir } from "./workdir.js";
 
 export const MATTE_TIMEOUT_SEC = 600;
+/** MODNet: about 60-70 s per video minute (PAR-15819), so 180 s of clip is ~3.5 min; ffmpeg.ts's cap leaves room for a busy host. */
+export const FINE_TIMEOUT_SEC = 1200;
+
+/** The runner's engine flags: `local-fine` also names its model file. */
+export function engineArgs(engine: string, modelPath: () => string = () => externalModelPath(MODNET)): string[] {
+  return engine === "local-fine" ? ["--engine", engine, "--model", modelPath()] : ["--engine", engine];
+}
 export const COMPOSE_TIMEOUT_SEC = 600;
 export const MATTE_FILE = "matte.mp4";
 export const CUTOUT_FILE = "cutout.mp4";
@@ -173,7 +182,7 @@ export function createMatteExecutor(deps: MatteDeps = {}): MatteExecutor {
       } else {
         const source = await d.download(ctx, job.companyId, src.r2_key, dir, "source.bin");
         checkpoint();
-        const runner = await d.startRunner(["matte", "--engine", p.engine, "--in", source.path, "--from", secs(p.in), "--to", secs(p.out), "--out", mattePath], { cwd: dir, timeoutSec: MATTE_TIMEOUT_SEC, captureStdout: true, signal: control.signal });
+        const runner = await d.startRunner(["matte", ...engineArgs(p.engine), "--in", source.path, "--from", secs(p.in), "--to", secs(p.out), "--out", mattePath], { cwd: dir, timeoutSec: p.engine === "local-fine" ? FINE_TIMEOUT_SEC : MATTE_TIMEOUT_SEC, captureStdout: true, signal: control.signal });
         const result = await runStep(runner, control.signal, started);
         await assertSize(mattePath);
         const failed = failureFromRun(result);

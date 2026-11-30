@@ -78,7 +78,7 @@ export function instanceConfigSchema(): JsonSchema {
           // Reframe keys: src/providers/registry.ts PROVIDERS.reframe (literal, same reason).
           reframe: { type: "string", title: "Reframe for other shapes", enum: ["local-face", "centre"], default: "local-face" },
           // Matting keys: src/providers/registry.ts PROVIDERS.matting (literal, same reason).
-          matting: { type: "string", title: "Background removal", enum: ["local-fast"], default: "local-fast" },
+          matting: { type: "string", title: "Background removal", enum: ["local-fast", "local-fine"], default: "local-fast" },
         },
       },
     },

@@ -12,6 +12,7 @@ import {
   claimNextMatte,
   failMatte,
   failureFromRun,
+  FINE_NOT_SET_UP,
   heartbeatMatte,
   recoverMattes,
   requestMatte,
@@ -19,6 +20,10 @@ import {
   TOO_LONG,
 } from "../src/video-edit/matte-jobs.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
+
+// MODNet sits outside the repo (PAR-15819): whether it is in place is the test's choice.
+const fine = vi.hoisted(() => ({ on: false }));
+vi.mock("../src/providers/registry.js", async (orig) => ({ ...(await orig<typeof import("../src/providers/registry.js")>()), fineModelReady: () => fine.on }));
 
 const CO = "11111111-1111-4111-8111-111111111111";
 const CO2 = "22222222-2222-4222-8222-222222222222";
@@ -52,7 +57,8 @@ describe("failureFromRun", () => {
 
 describe.skipIf(!available)("matte jobs against real Postgres", () => {
   const T = (name: string) => `${pg.db.namespace}.${name}`;
-  const ctx = { db: undefined as unknown, logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } } as unknown as PluginContext;
+  let settings: Record<string, unknown> = {};
+  const ctx = { db: undefined as unknown, config: { get: async () => settings }, logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } } as unknown as PluginContext;
   type GenRow = Record<string, unknown> & { status: string; params: Record<string, unknown> & { run?: unknown } };
   const rows = async (sql: string, params: unknown[] = []) => (await pg.db.query(sql, params)) as GenRow[];
   const row = async (id: string) => (await rows(`SELECT * FROM ${T("generations")} WHERE id = $1`, [id]))[0]!;
@@ -73,6 +79,8 @@ describe.skipIf(!available)("matte jobs against real Postgres", () => {
   }
 
   beforeEach(async () => {
+    settings = {};
+    fine.on = false;
     await pg.reset();
     (ctx as { db: unknown }).db = pg.db;
     for (const company of [CO, CO2]) {
@@ -98,6 +106,20 @@ describe.skipIf(!available)("matte jobs against real Postgres", () => {
     expect(Number(r.estimated_credits)).toBe(0);
     expect(r.params).toMatchObject({ job: "matte", engine: "local-fast", editId: "e-acme", clipId: "c1", assetId: VIDEO, version: 1, in: 2, out: 6 });
     expect(await rows(`SELECT * FROM ${T("credit_ledger")}`)).toEqual([]);
+  });
+
+  it("picks the engine: the job's provider, then the company setting, then local-fast; local-fine only when MODNet is in place", async () => {
+    const fineJob = () => requestMatte(ctx, CO, { editId: "e1", clipId: "c1", provider: "local-fine" }, { runId: "run-f" });
+    await expect(fineJob()).rejects.toMatchObject({ code: "not_configured", message: FINE_NOT_SET_UP });
+    expect(await rows(`SELECT id FROM ${T("generations")}`)).toEqual([]);
+    fine.on = true;
+    const a = await row((await fineJob()).generationId);
+    expect(a).toMatchObject({ provider: "local", model: "local-fine", params: expect.objectContaining({ engine: "local-fine" }) });
+    settings = { providers: { matting: "local-fine" } };
+    expect((await row((await ask("run-s")).generationId)).model).toBe("local-fine");
+    const fast = await requestMatte(ctx, CO, { editId: "e1", clipId: "c1", provider: "local-fast" }, { runId: "run-o" });
+    expect((await row(fast.generationId)).params).toMatchObject({ engine: "local-fast" });
+    await expect(requestMatte(ctx, CO, { editId: "e1", clipId: "c1", provider: "chroma" }, {})).rejects.toMatchObject({ code: "bad_request" });
   });
 
   it("refuses a sound clip and a clip that is not in the edit", async () => {
