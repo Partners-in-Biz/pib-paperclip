@@ -150,4 +150,21 @@ describe.skipIf(!available)("Voiceover against real Postgres", () => {
     expect(byId.stale).toMatchObject({ status: "failed", error_code: "lost_submission" });
     expect(await ledger()).toEqual([{ kind: "reserve", credits: 0.5 }]); // no refund
   });
+
+  it("the synthesizing sweep leaves stale matte rows (PAR-10126 D5b) alone", async () => {
+    for (const status of ["matte_queued", "matte_running"]) {
+      await pg.db.execute(
+        `INSERT INTO ${T("generations")} (id, group_id, company_id, provider, model, prompt, params, status, period, estimated_credits, updated_at)
+         VALUES ($1, $1, $2, 'local', 'local-fast', 'Background removal of x', '{"job":"matte"}', $3, '2026-11', 0, now() - interval '1 hour')`,
+        [status, CO, status],
+      );
+    }
+    const provider = fakeProvider();
+    const totals = await processQueue(ctx, { provider: async () => provider, download: async () => new Uint8Array(), now: () => Date.now() });
+    expect(totals).toMatchObject({ submitted: 0, failed: 0 });
+    expect(await rows(`SELECT id, status, error_code FROM ${T("generations")} ORDER BY id`)).toEqual([
+      { id: "matte_queued", status: "matte_queued", error_code: null },
+      { id: "matte_running", status: "matte_running", error_code: null },
+    ]);
+  });
 });

@@ -72,4 +72,19 @@ describe.skipIf(!available)("client summaries against real Postgres", () => {
     expect(globex.capSource).toBe("company");
     expect(globex.recentApproved).toEqual([]);
   });
+
+  it("a queued and a succeeded matte row (PAR-10126 D5b) are neutral in use; the cut-out counts as an ordinary asset", async () => {
+    await spend("s1", "acme", 3);
+    await asset("cut", "acme", "draft");
+    for (const [id, status, assetId] of [["m1", "matte_queued", null], ["m2", "succeeded", "cut"]]) {
+      await pg.client.query(
+        `INSERT INTO ${T("generations")} (id, group_id, company_id, client_kind, client_ref, provider, model, prompt, status, period, estimated_credits, actual_credits, asset_id)
+         VALUES ($1, $1, $2, 'company', 'acme', 'local', 'local-fast', 'Background removal of x', $3, $4, 0, 0, $5)`,
+        [id, CO, status, currentPeriod(), assetId],
+      );
+    }
+    const acme = (await clientSummaries(ctx(), CO, "unrestricted")).clients.find((c) => c.scopeKey === "company:acme")!;
+    expect(acme.used).toBe(3);
+    expect(acme.counts).toEqual({ draft: 1, approved: 0, rejected: 0 });
+  });
 });
