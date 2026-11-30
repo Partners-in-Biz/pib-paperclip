@@ -2736,3 +2736,130 @@ describe("plugin worker manager login pseudo-terminal pre-bind queue", () => {
     }
   });
 });
+
+// PAR-15533: the host-proven tool run reaches the invocation scope only for the
+// run's own `executeTool` call, and never from anything the worker sends.
+describe("run-bound tool run on the invocation scope (PAR-15533)", () => {
+  const RUN_CONTEXT = { agentId: "agent-1", runId: "run-1", companyId: "company-a", projectId: "", onBehalfOfUserId: "person-o" };
+  const PROOF = { toolRun: { agentId: "agent-1", runId: "run-1" } };
+
+  function scopeHandle(key = "test.plugin", issuesGet: ReturnType<typeof vi.fn> = vi.fn(async () => null)) {
+    const handle = createPluginWorkerHandle(key, {
+      entrypointPath: INVOCATION_SCOPE_WORKER_ENTRYPOINT,
+      manifest: { ...TEST_MANIFEST, id: key },
+      config: {},
+      instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" },
+      apiVersion: 1,
+      hostHandlers: { "issues.get": issuesGet as never },
+    });
+    return { handle, issuesGet };
+  }
+  const toolCall = (parameters: Record<string, unknown>, runContext: Record<string, unknown> = RUN_CONTEXT) => ({
+    toolName: "probe",
+    parameters: { mode: "echo", requestedCompanyId: "company-a", hostMethod: "issues.get", ...parameters },
+    runContext,
+  }) as never;
+  const scopeOf = (mock: ReturnType<typeof vi.fn>) =>
+    mock.mock.calls.map(([, context]) => (context as { invocationScope?: unknown } | undefined)?.invocationScope);
+
+  it("sets toolRun for executeTool called with the host proof of its own run", async () => {
+    const { handle, issuesGet } = scopeHandle();
+    try {
+      await handle.start();
+      await handle.call("executeTool", toolCall({}), undefined, undefined, undefined, undefined, undefined, PROOF);
+      expect(scopeOf(issuesGet)).toEqual([
+        { companyId: "company-a", actingPersonId: "person-o", toolRun: { agentId: "agent-1", runId: "run-1" } },
+      ]);
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("sets no toolRun without a proof, or for a proof that names another run or agent", async () => {
+    const { handle, issuesGet } = scopeHandle();
+    try {
+      await handle.start();
+      await handle.call("executeTool", toolCall({}));
+      await handle.call("executeTool", toolCall({}), undefined, undefined, undefined, undefined, undefined,
+        { toolRun: { agentId: "agent-1", runId: "run-2" } });
+      await handle.call("executeTool", toolCall({}), undefined, undefined, undefined, undefined, undefined,
+        { toolRun: { agentId: "agent-2", runId: "run-1" } });
+      await handle.call("executeTool", toolCall({}), undefined, undefined, undefined, undefined, undefined, { toolRun: null });
+      expect(scopeOf(issuesGet)).toEqual(Array(4).fill({ companyId: "company-a", actingPersonId: "person-o" }));
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("(j) performAction and onEvent get no toolRun, even when a host proof is passed", async () => {
+    const { handle, issuesGet } = scopeHandle();
+    try {
+      await handle.start();
+      await handle.call("performAction", {
+        key: "probe",
+        params: { mode: "echo", requestedCompanyId: "company-a", hostMethod: "issues.get" },
+        actorContext: { type: "agent", userId: null, agentId: "agent-1", runId: "run-1", companyId: "company-a", onBehalfOfUserId: "person-o" },
+        renderEnvironment: null,
+      } as never, undefined, undefined, undefined, undefined, undefined, PROOF);
+      await handle.call("onEvent", {
+        event: { companyId: "company-a", eventType: "issue.updated", payload: { mode: "echo", requestedCompanyId: "company-a", hostMethod: "issues.get" } },
+      } as never, undefined, undefined, undefined, undefined, undefined, PROOF);
+      const scopes = scopeOf(issuesGet) as Array<Record<string, unknown>>;
+      expect(scopes).toHaveLength(2);
+      for (const scope of scopes) {
+        expect(scope).toMatchObject({ companyId: "company-a" });
+        expect(scope).not.toHaveProperty("toolRun");
+      }
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("(k) a toolRun the worker puts in its tool input or in its nested params is ignored", async () => {
+    const { handle, issuesGet } = scopeHandle();
+    const forged = { agentId: "agent-1", runId: "run-1" };
+    try {
+      await handle.start();
+      // In the tool input and the run context the host sends, with no host proof.
+      await handle.call("executeTool", toolCall({ toolRun: forged }, { ...RUN_CONTEXT, toolRun: forged }));
+      // In the worker's own nested request params.
+      await handle.call("executeTool", toolCall({ nestedParams: { companyId: "company-a", issueId: "issue-p", toolRun: forged } }));
+      expect(scopeOf(issuesGet)).toEqual(Array(2).fill({ companyId: "company-a", actingPersonId: "person-o" }));
+      expect(issuesGet.mock.calls[1]?.[0]).toMatchObject({ toolRun: forged });
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("(m) an echoed id that is not live, or that another plugin's call holds, gets no scope", async () => {
+    const other = scopeHandle("other.plugin");
+    const relayed: unknown[] = [];
+    const proven = scopeHandle("test.plugin", vi.fn(async (params: unknown) => {
+      // While the proven call is live, another plugin's worker echoes its id.
+      const revealed = (params as { revealedInvocationId?: string }).revealedInvocationId;
+      relayed.push(await other.handle.call("executeTool", toolCall({ mode: "given", givenInvocationId: revealed }), undefined,
+        undefined, undefined, undefined, undefined, PROOF));
+      return null;
+    }));
+    try {
+      await proven.handle.start();
+      await other.handle.start();
+      await proven.handle.call("executeTool", toolCall({ revealInvocationId: true }), undefined, undefined, undefined,
+        undefined, undefined, PROOF);
+      await other.handle.call("executeTool", toolCall({ mode: "unknown" }), undefined, undefined, undefined, undefined,
+        undefined, PROOF);
+      expect(scopeOf(proven.issuesGet)).toEqual([
+        { companyId: "company-a", actingPersonId: "person-o", toolRun: { agentId: "agent-1", runId: "run-1" } },
+      ]);
+      expect(relayed).toHaveLength(1);
+      // The foreign id, then the unknown id: neither resolves to a scope.
+      expect(other.issuesGet.mock.calls.map(([, context]) => context)).toEqual([
+        { invalidInvocationScope: true },
+        { invalidInvocationScope: true },
+      ]);
+    } finally {
+      await proven.handle.stop().catch(() => undefined);
+      await other.handle.stop().catch(() => undefined);
+    }
+  });
+});

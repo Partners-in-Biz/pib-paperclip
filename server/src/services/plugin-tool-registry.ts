@@ -25,6 +25,16 @@ import type {
 } from "@paperclipai/shared";
 import type { ToolRunContext, ToolResult, ExecuteToolParams } from "@paperclipai/plugin-sdk";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
+
+/**
+ * Host-only options for one tool call (PAR-15533). `runProven` is true only
+ * when the host proved the caller is the run in `runContext` (a run JWT for
+ * it, directly or as the creator of the gateway session). Never sent to the
+ * worker and never read from a request body.
+ */
+export interface PluginToolExecuteOptions {
+  runProven?: boolean;
+}
 import { logger } from "../middleware/logger.js";
 
 // ---------------------------------------------------------------------------
@@ -186,6 +196,7 @@ export interface PluginToolRegistry {
     namespacedName: string,
     parameters: unknown,
     runContext: ToolRunContext,
+    options?: PluginToolExecuteOptions,
   ): Promise<ToolExecutionResult>;
 
   /**
@@ -392,6 +403,7 @@ export function createPluginToolRegistry(
       namespacedName: string,
       parameters: unknown,
       runContext: ToolRunContext,
+      options?: PluginToolExecuteOptions,
     ): Promise<ToolExecutionResult> {
       // 1. Resolve the namespaced name
       const parsed = parseName(namespacedName);
@@ -441,7 +453,12 @@ export function createPluginToolRegistry(
         runContext,
       };
 
-      const result = await workerManager.call(dbId, "executeTool", rpcParams, tool.timeoutMs);
+      // PAR-15533: the run proof stays host-side; the worker gets only `rpcParams`.
+      const hostProof = options?.runProven === true
+        ? { toolRun: { agentId: runContext.agentId, runId: runContext.runId } }
+        : undefined;
+      const result = await workerManager.call(dbId, "executeTool", rpcParams, tool.timeoutMs,
+        undefined, undefined, undefined, undefined, hostProof);
 
       log.debug(
         {

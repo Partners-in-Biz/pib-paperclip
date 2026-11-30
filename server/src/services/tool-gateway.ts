@@ -392,6 +392,11 @@ export interface ToolGatewaySession {
   approvedSlackInvocationId?: string;
   /** Set only after the signed review is verified. */
   approvedInvocationId?: string;
+  /**
+   * PAR-15533: true only when a run JWT for this session's own run created it
+   * (`tool_gateway_sessions.run_proven`). Old rows and every other session read false.
+   */
+  runProven?: boolean;
   createdAt: Date;
   expiresAt: Date;
 }
@@ -481,6 +486,8 @@ interface ExecutePluginToolInput {
   tool: string;
   parameters: unknown;
   runContext: ToolRunContext;
+  /** PAR-15533: the route proved the caller is `runContext.runId` (a run JWT for it). Host-only. */
+  runProven?: boolean;
 }
 
 type HeaderPolicyConfig = {
@@ -823,6 +830,7 @@ function gatewaySessionFromRow(
     runId: row.runId,
     issueId: row.issueId,
     projectId: row.projectId,
+    runProven: row.runProven === true,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
   };
@@ -9589,6 +9597,8 @@ export function createToolGatewayService(
       ttlMs?: number;
       actorType?: LogActivityInput["actorType"];
       actorId?: string;
+      /** PAR-15533: set by the route only for a run JWT of `runId`; never from a request body. */
+      runProven?: boolean;
     }): Promise<ToolGatewaySession> {
       await assertAgentInCompany(input.companyId, input.agentId);
       const { issueId, projectId } = await resolveRunContext(input);
@@ -9603,6 +9613,7 @@ export function createToolGatewayService(
         runId: input.runId,
         issueId,
         projectId,
+        runProven: input.runProven === true,
         createdAt: now,
         expiresAt: new Date(now.getTime() + sessionTtlMs(input.ttlMs)),
       };
@@ -9617,6 +9628,7 @@ export function createToolGatewayService(
           issueId: session.issueId,
           projectId: session.projectId,
           tokenHash: hashGatewayToken(token),
+          runProven: session.runProven === true,
           expiresAt: session.expiresAt,
           createdAt: session.createdAt,
           updatedAt: session.createdAt,
@@ -11437,6 +11449,7 @@ export function createToolGatewayService(
                     projectId: session.projectId ?? "",
                     ...await pluginActingPersonForSession(session),
                   },
+                  { runProven: session.runProven === true },
                 ),
                 executionTimeoutMs,
               )
@@ -11857,6 +11870,7 @@ export function createToolGatewayService(
           input.tool,
           requestedParameters,
           input.runContext,
+          { runProven: input.runProven === true },
         );
         const resultValidation = await validateToolContent({
           value: result,

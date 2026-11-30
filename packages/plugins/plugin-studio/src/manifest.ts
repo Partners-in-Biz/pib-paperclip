@@ -21,6 +21,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "projects.read",
     "issues.read",
+    // PAR-15533: read the private board-chat thread this tool call's own run is bound to.
+    "issues.read.run-bound-private",
     "issue.attachments.read",
     "issue.comments.create",
     "issues.wakeup",

@@ -36,6 +36,7 @@ import {
   type RegisteredTool,
   type ToolListFilter,
   type ToolExecutionResult,
+  type PluginToolExecuteOptions,
 } from "./plugin-tool-registry.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import { logger } from "../middleware/logger.js";
@@ -156,6 +157,7 @@ export interface PluginToolDispatcher {
     namespacedName: string,
     parameters: unknown,
     runContext: ToolRunContext,
+    options?: PluginToolExecuteOptions,
   ): Promise<ToolExecutionResult>;
 
   /**
@@ -419,6 +421,7 @@ export function createPluginToolDispatcher(
       namespacedName: string,
       parameters: unknown,
       runContext: ToolRunContext,
+      options?: PluginToolExecuteOptions,
     ): Promise<ToolExecutionResult> {
       log.debug(
         {
@@ -439,6 +442,7 @@ export function createPluginToolDispatcher(
         namespacedName,
         parameters,
         runContext,
+        options,
       );
 
       log.debug(
