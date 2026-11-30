@@ -158,6 +158,9 @@ function listWhere(ctx: PluginContext, companyId: string, filter: ListFilter): {
   if (filter.status) {
     params.push(filter.status);
     where += ` AND a.status = $${params.length}`;
+  } else {
+    // Archived files (a cut-out's matte, PAR-10126 D5b) stay out of the library unless asked for by status.
+    where += " AND a.status <> 'archived'";
   }
   if (filter.targetType && filter.targetId) {
     params.push(filter.targetType, filter.targetId);
