@@ -47,7 +47,7 @@ export async function runOpsTool(env: Env, name: string, raw: unknown, run: Tool
       const clients = wanted?.includes("clients") ? await clientEffortReport(env, companyId) : null;
       const c = report.company;
       return ok(
-        `Last ${report.windowHours} h: ${c.runs} runs (${c.failed} failed, ${c.cancelled} cancelled), notional spend ${formatUsd(c.notionalUsd ?? 0)}${c.usdPerDone !== null ? `, ${formatUsd(c.usdPerDone)} per finished issue` : ""}${report.reviewCoverage?.coverage != null ? `; ${Math.round(report.reviewCoverage.coverage * 100)}% of finished code work reviewed` : ""}${report.limitFailures.total ? `; ${report.limitFailures.total} runs hit the plan limit` : ""}.`,
+        `Last ${report.windowHours} h: ${c.runs} runs (${c.failed} failed, ${c.cancelled} cancelled${c.modelFallbacks ? `, ${c.modelFallbacks} model fallbacks` : ""}), notional spend ${formatUsd(c.notionalUsd ?? 0)}${c.usdPerDone !== null ? `, ${formatUsd(c.usdPerDone)} per finished issue` : ""}${report.reviewCoverage?.coverage != null ? `; ${Math.round(report.reviewCoverage.coverage * 100)}% of finished code work reviewed` : ""}${report.firstPassReview?.rate != null ? `; ${Math.round(report.firstPassReview.rate * 100)}% first-pass approval (${report.firstPassReview.firstPassApproved}/${report.firstPassReview.reviewed})` : ""}${report.limitFailures.total ? `; ${report.limitFailures.total} runs hit the plan limit` : ""}.`,
         { ...report, ...(clients ? { clients: effortBrief(clients.rows, clients.settings.usdRate), clientNotes: `Notional spend over 30 days against what each client paid in 30 days (Billing publishes no retainer amounts). Rate used: ${clients.settings.usdRate} ZAR per USD.` } : {}) },
       );
     }
