@@ -47,7 +47,7 @@ import { createRunLogWriterAuthority } from "./heartbeat/run-log-authority.js";
 import { createHeartbeatRunOutput } from "./heartbeat/run-output.js";
 import { readRecoverableRunLog } from "./native-runtime/native-run-log-recovery.js";
 import { observabilitySecretValues } from "@paperclipai/adapter-utils/agent-observability";
-import { prepareHeartbeatSession, resolveHeartbeatAdapterSession, type EarlySessionCheckpoint } from "./heartbeat/session-preparation.js";
+import { prepareHeartbeatSession, releaseWarmSessionForRun, resolveHeartbeatAdapterSession, type EarlySessionCheckpoint } from "./heartbeat/session-preparation.js";
 export {
   applyCheckpointResumeContext,
   buildEarlySessionCheckpoint,
@@ -2144,6 +2144,8 @@ export function heartbeatService(
       const preparedConversation = await timePreparation("conversation", () => prepareConversationTurn(db, run));
       run = { ...run, contextSnapshot: preparedConversation.context };
       if (preparedConversation.reset) {
+        // Voice M4g: a reset stops the chat's warm host before the new session starts.
+        await releaseWarmSessionForRun({ runId: run.id, agent, taskKey: dispatchIssueId, warmVoiceTurn: false, sessionReset: true });
         const contextSnapshot = { ...preparedConversation.context, conversationReset: true };
         await setRunStatus(run.id, "succeeded", { finishedAt: new Date(), contextSnapshot, resultJson: { conversationReset: true }, issueCommentStatus: "not_applicable" });
         await setWakeupStatus(run.wakeupRequestId, "completed", { finishedAt: new Date() });

@@ -3,7 +3,14 @@
  */
 
 export { execute, prewarmHermesVoiceCall } from "./execute.js";
-export { setVoiceSessionHost, voiceSessionHost, VOICE_WARM_CONTEXT_KEY, voiceWarmFingerprint } from "./voice/warm-session.js";
+export {
+  releaseWarmVoiceSession,
+  setVoiceSessionHost,
+  stopVoiceWarmChats,
+  voiceSessionHost,
+  VOICE_WARM_CONTEXT_KEY,
+  voiceWarmFingerprint,
+} from "./voice/warm-session.js";
 export type { VoicePrewarmResult } from "./voice/warm-session.js";
 export { testEnvironment } from "./test.js";
 export { detectModel, parseModelFromConfig, resolveProvider, inferProviderFromModel } from "./detect-model.js";

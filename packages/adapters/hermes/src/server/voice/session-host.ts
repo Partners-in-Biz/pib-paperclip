@@ -109,7 +109,11 @@ export type VoiceHostStopReason =
   | "start_failed"
   | "host_closed"
   | "no_prompt_support"
-  | "prompt_unavailable";
+  | "prompt_unavailable"
+  /** M4g: another run on the chat (typed, cold voice, retry, recovery) takes the session. */
+  | "session_released"
+  /** M4g: the chat's session was reset. */
+  | "session_reset";
 /** What ended a cancelled warm prompt (M4f turns the first two into proof for Stop). */
 export type VoiceCancelResult =
   | { outcome: "prompt_ended"; stopReason: string }
@@ -372,6 +376,11 @@ export interface VoiceSessionHost {
   acquire(input: VoiceAcquireInput): Promise<VoiceAcquireResult>;
   /** Stop every process of a scope (switch-off, agent pause). Resolves with the number stopped. */
   stopWhere(scope: { companyId: string; agentId?: string; chatId?: string }, reason: VoiceHostStopReason): Promise<number>;
+  /**
+   * M4g: stop the one chat's process, starting, running or already stopping, and wait for its exit.
+   * `confirmed` is false when a process group was not seen to exit.
+   */
+  stopChat(scope: { companyId: string; agentId: string; chatId: string }, reason: VoiceHostStopReason): Promise<{ stopped: number; confirmed: boolean }>;
   /** Stop the agent's processes that were started for another config. */
   stopStaleConfig(scope: { companyId: string; agentId: string }, fingerprint: string): Promise<number>;
   /** Instance flag off. */
@@ -783,6 +792,13 @@ export function createVoiceSessionHost(options: VoiceSessionHostOptions): VoiceS
           (scope.chatId === undefined || e.key.chatId === scope.chatId),
         reason,
       ),
+    async stopChat(scope, reason) {
+      const inScope = (e: Entry) => e.key.companyId === scope.companyId && e.key.agentId === scope.agentId && e.key.chatId === scope.chatId;
+      // A process whose stop has begun (idle, crash) may still hold the session: wait for it too.
+      const targets = [...new Set([...entries.values(), ...dying])].filter(inScope);
+      const gone = await Promise.all(targets.map((entry) => stopEntry(entry, reason)));
+      return { stopped: targets.length, confirmed: gone.every(Boolean) };
+    },
     stopStaleConfig: (scope, fingerprint) =>
       stopMatching((e) => e.key.companyId === scope.companyId && e.key.agentId === scope.agentId && e.fingerprint !== fingerprint, "config_changed"),
     stopAll: (reason) => stopMatching(() => true, reason),

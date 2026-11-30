@@ -20,6 +20,8 @@ if (!support.supported) console.warn(`Skipping session preparation tests: ${supp
 describePostgres("heartbeat session preparation through adapter dispatch", () => {
   const adapterType = "session_preparation_test";
   const captured = new Map<string, AdapterExecutionContext>();
+  /** Voice M4g: the order of warm-session releases and adapter executions. */
+  const order: string[] = [];
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
   let heartbeat: ReturnType<typeof heartbeatService>;
@@ -31,7 +33,12 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
     registerServerAdapter({
       type: adapterType,
       supportsLocalAgentJwt: false,
+      releaseWarmSession: async (input) => {
+        order.push(`release ${input.companyId} ${input.agentId} ${input.taskKey} ${input.reason}`);
+        return { outcome: "released" };
+      },
       execute: async (input) => {
+        order.push(`execute ${input.runId}`);
         captured.set(input.runId, input);
         // Settle the fixture's work so no automatic unfinished-task retry
         // competes with the next explicit session-continuation wake.
@@ -188,6 +195,29 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
     expect(next.input.runtime.sessionParams).toBeNull();
     expect(next.finished.sessionIdBefore).toBeNull();
     expect(next.finished.resultJson).toMatchObject({ configFreshness: { session: { reset: true, taskSessionAvailable: true, taskSessionReused: false } } });
+  });
+
+  // Voice M4g (PAR-15341): one session owner at a time between the warm host and other runs.
+  it("releases the task's warm session before the adapter runs, also when the wake carries a warm marker it was not claimed with", async () => {
+    const f = await seed();
+    order.length = 0;
+    const typed = await execute(f);
+    expect(order).toEqual([`release ${f.companyId} ${f.agentId} ${f.issueId} other_run`, `execute ${typed.finished.id}`]);
+    order.length = 0;
+    // The marker is server-owned: an unclaimed run never keeps it, so it releases like any other run.
+    const forged = await execute(f, { paperclipVoiceWarm: { chatId: f.issueId, personUserId: "someone" } });
+    expect(forged.input.context.paperclipVoiceWarm).toBeUndefined();
+    expect(order).toEqual([`release ${f.companyId} ${f.agentId} ${f.issueId} other_run`, `execute ${forged.finished.id}`]);
+  });
+
+  it("a run that resets the task session releases it as a session reset", async () => {
+    const f = await seed();
+    await execute(f);
+    order.length = 0;
+    await db.update(agents).set({ adapterConfig: { model: "model-b" } }).where(eq(agents.id, f.agentId));
+    const next = await execute(f);
+    expect(next.finished.resultJson).toMatchObject({ configFreshness: { session: { reset: true } } });
+    expect(order).toEqual([`release ${f.companyId} ${f.agentId} ${f.issueId} session_reset`, `execute ${next.finished.id}`]);
   });
 
   it("refreshes tools with a fresh session when the selected adapter cannot refresh on resume", async () => {
