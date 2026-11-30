@@ -12,7 +12,7 @@ import type { PrivateBucket } from "./storage.js";
 export const DEFAULT_BOARD_DAILY_LIMIT = 20;
 
 /** Keys under `providers` in the plugin settings: one default per capability, two for lip-sync (audio, typed line). */
-export type ProviderSetting = "stt" | "tts" | "lipsync" | "lipsyncLine" | "looks" | "reframe";
+export type ProviderSetting = "stt" | "tts" | "lipsync" | "lipsyncLine" | "looks" | "reframe" | "matting";
 
 export function instanceConfigSchema(): JsonSchema {
   return {
@@ -77,6 +77,8 @@ export function instanceConfigSchema(): JsonSchema {
           looks: { type: "string", title: "Look pack for video clips", enum: ["pib-basic"], default: "pib-basic" },
           // Reframe keys: src/providers/registry.ts PROVIDERS.reframe (literal, same reason).
           reframe: { type: "string", title: "Reframe for other shapes", enum: ["local-face", "centre"], default: "local-face" },
+          // Matting keys: src/providers/registry.ts PROVIDERS.matting (literal, same reason).
+          matting: { type: "string", title: "Background removal", enum: ["local-fast"], default: "local-fast" },
         },
       },
     },

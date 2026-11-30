@@ -537,6 +537,24 @@ describe.skipIf(!available)("Studio against real Postgres", () => {
     });
   });
 
+  describe("matte rows (PAR-10126 D5b)", () => {
+    it("never sends a matte_queued or matte_running row to the provider, and they use no credits", async () => {
+      for (const [id, status] of [["m-queued", "matte_queued"], ["m-running", "matte_running"]]) {
+        await pg.client.query(
+          `INSERT INTO ${T("generations")} (id, group_id, company_id, agent_id, run_id, provider, model, prompt, params, status, period, estimated_credits, updated_at)
+           VALUES ($1, $1, $2, 'agent-1', 'run-1', 'local', 'local-fast', 'Background removal of x', '{"job":"matte"}', $3, $4, 0, now() - interval '30 minutes')`,
+          [id, CO, status, currentPeriod()],
+        );
+      }
+      await processQueue(world.ctx, runtime);
+      await processQueue(world.ctx, runtime);
+      expect(provider.submits).toHaveLength(0);
+      expect(await rows(world, `SELECT id, status FROM ${T("generations")} ORDER BY id`)).toEqual([{ id: "m-queued", status: "matte_queued" }, { id: "m-running", status: "matte_running" }]);
+      expect(await usage(world.ctx, CO, currentPeriod())).toBe(0);
+      expect(await runUsage(world.ctx, CO, "run-1")).toBe(0);
+    });
+  });
+
   describe("no double spend", () => {
     beforeEach(() => setCap(world.ctx, CO, "company", 100, "owner-1"));
 
