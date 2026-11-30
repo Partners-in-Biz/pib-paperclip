@@ -38,6 +38,8 @@ export interface GenerateCardViewProps {
   onGenerate: () => void;
   onConfirm: () => void;
   onCancel: () => void;
+  /** Removes this card from the board. */
+  onClose?: () => void;
 }
 
 /** The card for one state. Exported for the render harness and tests. */
@@ -54,7 +56,12 @@ export function GenerateCardView(v: GenerateCardViewProps) {
   };
   return (
     <section aria-label="Studio generate" style={frame} data-studio-generate={step.step} className="nodrag nopan nowheel" onPointerDown={stop}>
-      <strong style={{ fontSize: 13, fontWeight: 600 }}>Generate with Studio</strong>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <strong style={{ fontSize: 13, fontWeight: 600 }}>Generate with Studio</strong>
+        {v.onClose && canEdit ? (
+          <button type="button" aria-label="Close Studio generate card" title="Close (removes this card)" disabled={busy} onClick={v.onClose} style={{ ...button(false, busy, false), padding: "0 8px", lineHeight: "22px", fontSize: 16 }}>×</button>
+        ) : null}
+      </div>
       <div role="radiogroup" aria-label="Kind" style={{ display: "flex", gap: 6 }}>
         {(["image", "video"] as const).map((kind) => (
           <button key={kind} type="button" role="radio" aria-checked={s.kind === kind} disabled={!canEdit || busy} onClick={() => setKind(kind)} style={button(s.kind === kind, !canEdit || busy)}>
@@ -227,6 +234,6 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
   }, [last, companyId, props.boardProjectId, props.boardId, status]);
 
   return (
-    <GenerateCardView settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onCancel={() => setStep({ step: "idle" })} />
+    <GenerateCardView settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onCancel={() => setStep({ step: "idle" })} onClose={() => void props.applyOps([{ op: "delete", key: props.nodeKey }]).catch(() => setStep({ step: "message", text: "The card couldn't be closed.", tone: "error" }))} />
   );
 }
