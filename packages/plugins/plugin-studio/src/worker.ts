@@ -45,6 +45,7 @@ import { canGenerate, isCompanyOwner, isOwnerOrAdmin, memberRole, overview, usag
 import { sweepLocalCopies } from "./storage.js";
 import { sweepRenderWorkdirs } from "./video-edit/workdir.js";
 import { createRenderExecutor } from "./video-edit/render-pipeline.js";
+import { createMatteExecutor } from "./video-edit/matte-compose.js";
 import { createMatteTicker, processQueueJob, renderClaimAllowed } from "./video-edit/matte-tick.js";
 import { createRenderRunner } from "./video-edit/runner.js";
 import { isVideoEditTool, runVideoEditTool } from "./video-edit/tools.js";
@@ -727,8 +728,8 @@ const plugin = definePlugin({
     runDetached(() => void publishShares());
 
     // Background removal (PAR-10126 D5b): the matte tick recovers and starts at most one job; it never waits for it.
-    // T12 supplies the executor; until then the tick only recovers.
-    const mattes = createMatteTicker(ctx);
+    // The executor (matte-compose.ts) runs the runner, stores the archived matte and composites the cut-out.
+    const mattes = createMatteTicker(ctx, { executor: createMatteExecutor() });
     // The one-minute job also runs the matte tick (its own try/catch) and keeps share pages fresh (new preview links)
     // and deletes revoked or expired ones.
     ctx.jobs.register("process-queue", () => processQueueJob({ processQueue: () => processQueue(ctx), matteTick: () => mattes.tick(), publishShares, logger: ctx.logger }));
