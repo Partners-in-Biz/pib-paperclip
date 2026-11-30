@@ -308,6 +308,11 @@ describe("page words (ui/words.ts)", () => {
     expect(sprintBadge({ ...base, tasks: { ...base.tasks, stuck: 0 } })).toEqual({ label: "Needs you", tone: "warn" });
     expect(sprintBadge({ ...base, tasks: { due: 1, overdue: 0, stuck: 0, waitingOnYou: 0 } })).toEqual({ label: "On track", tone: "ok" });
     expect(sprintBadge({ ...base, status: "paused" }).label).toBe("Paused");
+    const held = { ...base, status: "paused", launch: { pausedByGate: true } };
+    expect(sprintBadge(held)).toEqual({ label: "Waiting for launch", tone: "warn" });
+    expect(sprintStatusText(held)).toBe("Waiting for launch");
+    expect(sprintStatusText({ ...base, status: "paused", launch: { pausedByGate: false } })).toBe("Paused");
+    expect(sprintBadge({ ...held, launch: { pausedByGate: true }, status: "active" }).label).not.toBe("Waiting for launch");
     expect(tasksLine(base.tasks)).toBe("13 due · 2 need you");
     expect(tasksLine({ due: 0, overdue: 0, waitingOnYou: 1 })).toBe("1 needs you");
     expect(tasksLine(null)).toBe("Nothing due");

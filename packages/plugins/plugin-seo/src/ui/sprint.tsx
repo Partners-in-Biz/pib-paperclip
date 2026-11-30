@@ -65,7 +65,7 @@ import { PreviewsTab, awaitingCount } from "./previews.js";
 import { TEAM_SETUP_HREF } from "./role-skills.js";
 import { CHIP_LABEL, CHIP_ORDER, CHIP_TONE, changeText, healthTone, statusTone, taskSegments, trafficSeries } from "./series.js";
 import type { AgentState, CallFn, LoadResult, PreviewFilter, SprintBundle, SprintSummary, TabId, Task } from "./types.js";
-import { STATE_LABEL, STATE_ORDER, STATE_SHORT, STATE_TONE, sprintStatusText, tabsForPhone } from "./words.js";
+import { STATE_LABEL, STATE_ORDER, STATE_SHORT, STATE_TONE, isWaitingForLaunch, sprintStatusText, tabsForPhone } from "./words.js";
 import { useSeoAction, useSeoCall } from "./actions.js";
 
 const TABS: Array<{ id: TabId; label: string; icon: LucideIcon }> = [
@@ -284,6 +284,22 @@ export function SprintCockpit({
         <MoreMenu items={items} label="Sprint actions" />
       </div>
       <StuckBanner stuck={tally.stuck} stuckRuns={tally.stuckRuns} runsProjectIds={runsProjectIds(bundle.tasks)} agent={load.agent} />
+      {isWaitingForLaunch(s) ? (
+        <Banner tone="warn">
+          <span style={breakAnywhere}>
+            Waiting for launch: {s.launch?.reason ?? "the site is not live yet"}.
+            {s.launch?.checkedAt ? ` Last checked ${formatShortDate(s.launch.checkedAt.slice(0, 10))}.` : ""} Nothing runs until the site is live.
+          </span>
+          <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <Button type="button" variant="secondary" style={{ ...small, minHeight: 40 }} disabled={Boolean(working)} onClick={() => void call("check-site-live", { sprintId }, "Checked the site.").then(() => onChanged())}>
+              {working === "check-site-live" ? "Checking…" : "Check now"}
+            </Button>
+            <Button type="button" variant="secondary" style={{ ...small, minHeight: 40 }} disabled={Boolean(working)} onClick={() => void call("mark-site-live", { sprintId }, "Marked live: the plan starts today.").then(() => onChanged())}>
+              The site is live
+            </Button>
+          </span>
+        </Banner>
+      ) : null}
       {!scope && s.legacyClientName ? (
         <Banner tone="warn" action={<Button type="button" variant="secondary" style={small} onClick={() => setDialog("link")}>Link to CRM client</Button>}>
           <span>This sprint names a client (“{s.legacyClientName}”) but is not linked to a CRM record, so it shows under our own sites.</span>

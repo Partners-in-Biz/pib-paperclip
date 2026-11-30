@@ -313,6 +313,7 @@ describe("client-summary route", () => {
     expect(sprintHeadline(0, 0, "pre_launch")).toBe("Day 0/90 · Pre-launch");
     expect(sprintHeadline(120, 4, "compounding")).toBe("Day 120 · Compounding");
     expect(sprintHeadline(40, 2, "paused")).toBe("Paused · Day 40/90 · Content engine");
+    expect(sprintHeadline(40, 2, "paused", true)).toBe("Waiting for launch · Day 40/90 · Content engine");
     expect(summaryClient({ kind: ["contact"], id: "ct-1" })).toEqual({ kind: "contact", id: "ct-1" });
     expect(summaryClient({ kind: "company", id: "bad id!" })).toBeNull();
   });
