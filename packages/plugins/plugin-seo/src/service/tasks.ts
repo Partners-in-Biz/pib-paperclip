@@ -266,7 +266,8 @@ export async function restoreParkedTasks(env: Env, sprint: db.Sprint, opts: { ag
         continue;
       }
       const flag = task.evidence?.parked as Partial<ParkedFlag> | undefined;
-      // Blocked stays blocked either way: it waits on a person, and resolving that Needs you line hands it to the agent (continueTasks).
+      // Blocked stays blocked either way, also unassigned: it waits on a person, and resolving that Needs you line hands it to the
+      // agent (needs-you.ts continueTasks). Not a bug: a todo here would let adopt wake the agent on a task still waiting (plan F3).
       const target = flag?.issueStatus === "blocked" ? "blocked" : "todo";
       await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: toAgent ? "agent" : "unassigned", issue_status: target, evidence: rest });
       const patched = await patchIssue(env, sprint.companyId, issueId, { assigneeAgentId: toAgent ? toAgent.id : null, status: target });

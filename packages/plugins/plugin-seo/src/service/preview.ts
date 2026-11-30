@@ -1043,6 +1043,10 @@ export async function handStuckPreviewsToSenior(env: Env): Promise<number> {
   for (const c of companies) {
     const companyId = String(c.company_id);
     for (const digest of await db.openNeedsYouDigests(env.ctx.db, companyId)) {
+      if (!digest.items.some((i) => i.status === "open" && i.key.startsWith("preview-stuck:"))) continue;
+      // A paused sprint's stuck pages wait unchanged (no hand-over, no drop) and are handled after resume (PAR-15785).
+      const owner = await db.getSprint(env.ctx.db, companyId, digest.sprintId).catch(() => null);
+      if (owner && isFrozenSprint(owner)) continue;
       for (const item of digest.items) {
         if (item.status !== "open" || !item.key.startsWith("preview-stuck:")) continue;
         const taskId = (item.taskIds ?? [])[0];

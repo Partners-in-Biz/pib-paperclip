@@ -1,7 +1,7 @@
 /**
  * PAR-15785 plan T1 test 8: every seo-previews sweep that could hand work back skips a paused sprint's row unchanged and processes it after resume.
  *
- * The five sweeps: openNextGroup (5-minute job, page groups), startPreviewFix (through handStuckPreviewsToSenior), deliverPreviewAnswers,
+ * The five sweeps: openNextGroup (5-minute job, page groups), startPreviewFix and dropFailingPage (both through handStuckPreviewsToSenior), deliverPreviewAnswers,
  * handleCancelledPreviews and retryHandovers. Each runs once with the sprint paused (nothing is created, woken, commented or written),
  * then with the same row after the sprint is active again (the sweep processes it). The three sweeps whose SELECT carries the frozen filter
  * also assert that the executed SQL contains it. The fake host does not evaluate that SQL, so the JS skip is what the paused case exercises.
@@ -89,6 +89,39 @@ describe("the sweeps leave a paused sprint's row unchanged and process it after 
     expect(w.created.some((c) => c.input.assigneeAgentId === "sen-1")).toBe(true);
     expect(w.comments.some((c) => /Senior Developer\) is fixing it/.test(c.body))).toBe(true);
     expect(JSON.stringify(w.needsYou.at(-1)!.items)).toContain('"status":"done"');
+  });
+
+  it("handStuckPreviewsToSenior (dropFailingPage): a paused sprint's page the Senior already tried is not dropped, and is after resume", async () => {
+    const sprint = sprintFor("real", { root_issue_id: "root-1", site_access: "wordpress", site_id: "site-1", change_policy: "pr_only", client_signoff: "auto", status: "paused" });
+    const page = "https://agristudies.co.za/";
+    const stuck = {
+      key: `preview-stuck:t1:${page}`, kind: "task", title: `Preview of ${page} keeps failing the check`, why: "The Reviewer has sent the preview back 3 times.",
+      steps: [], links: [], after: "", check: "manual", taskIds: ["t1"], status: "open", addedAt: "2026-10-05T13:19:00Z",
+    };
+    const routes: Route[] = [
+      [/FROM plugin_seo_8099f8879a\.needs_you n JOIN/, () => [{ sprint_id: "sp-real", items: [stuck] }]],
+      [/FROM plugin_seo_8099f8879a\.previews WHERE company_id = \$1 AND task_id = \$2 AND page_url LIKE \$3/, () => [{ id: "p3", page_url: page, changes: { title: "T" }, review_note: "Still broken", review_key: "rk" }]],
+      [/SELECT DISTINCT company_id FROM plugin_seo_8099f8879a\.sprints WHERE status = 'active'/, () => [{ company_id: "co-1" }]],
+    ];
+    // The Senior Developer already had its go on this page: on an automatic sign-off sprint the sweep would drop the page.
+    const evidence = { builds: [{ kind: "preview-fix", level: "senior", pageUrl: page, issueId: "fix-1" }] };
+    const w = world({
+      sprints: [sprint],
+      tasks: [taskRow({ id: "t1", sprint_id: "sp-real", template_key: "w3-cat-pages", week: 3, status: "in_progress", issue_id: "iss-1", assignee_kind: "reviewer", due_day: 20, evidence })],
+      needsYouRecent: [{ id: "ny-1", company_id: "co-1", sprint_id: "sp-real", week_start: "2026-09-28", issue_id: "ny-issue", issue_identifier: "PAR-1", items: [stuck], status: "open" }],
+      routes,
+      agent: { id: "agent-1", status: "idle" },
+    });
+
+    expect(await handStuckPreviewsToSenior(w.env)).toBe(0);
+    expect(w.comments).toEqual([]);
+    expect(w.updates).toEqual([]);
+    expect(writes(w.executes)).toEqual([]);
+    expect(w.store.tasks[0].evidence).toEqual(evidence);
+
+    w.sprintRow("sp-real").status = "active";
+    expect(await handStuckPreviewsToSenior(w.env)).toBe(1);
+    expect((w.store.tasks[0].evidence as { droppedPages?: unknown[] }).droppedPages).toHaveLength(1);
   });
 
   it("deliverPreviewAnswers: a paused sprint's answer is not delivered (no notified_at), and is delivered after resume", async () => {

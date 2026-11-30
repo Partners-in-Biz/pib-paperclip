@@ -206,6 +206,16 @@ describe("pausing a sprint parks every agent task issue (PAR-15785 T1)", () => {
     expect(issues.get("issue-22")).toMatchObject({ status: "backlog", assigneeAgentId: null });
   });
 
+  it("5: dryRun without parkIssues refuses and changes nothing (it never falls through to a real pause)", async () => {
+    const { w, issues } = mixed();
+    await expect(pause(w, { dryRun: true })).rejects.toThrow(/dryRun works only with parkIssues/);
+    expect(w.sprintRow("sp-real").status).toBe("active");
+    expect(w.updates).toEqual([]);
+    expect(w.comments).toEqual([]);
+    expect(w.executes.filter((e) => /^\s*UPDATE/.test(e.sql))).toEqual([]);
+    expect(issues.get("issue-1")).toMatchObject({ status: "todo", assigneeAgentId: "agent-1" });
+  });
+
   it("5: parkIssues is refused on a running sprint and above 50 identifiers", async () => {
     const { w } = mixed();
     await expect(pause(w, { parkIssues: ["PIB-1"] })).rejects.toThrow(/already paused/);
@@ -216,7 +226,7 @@ describe("pausing a sprint parks every agent task issue (PAR-15785 T1)", () => {
   it.each([
     ["autopilot off", { sprint: { autopilot_mode: "off" } }],
     ["the agent paused", { agent: { id: "agent-1", status: "paused" } }],
-  ])("6: %s: resume leaves the issues unassigned (blocked stays blocked), wakes nobody, and adopt takes the todo ones", async (_label, extra) => {
+  ])("6: %s: resume leaves the issues unassigned (blocked stays blocked until its Needs you resolve, continueTasks, hands it back), wakes nobody, and adopt takes the todo ones", async (_label, extra) => {
     const { w, issues } = mixed(extra as Parameters<typeof mixed>[0]);
     await pause(w);
     await resume(w);

@@ -64,6 +64,35 @@ describe("an agent's tool call on a paused sprint", () => {
     expect(await heldSprintRefusal(active.env, "co-1", "gsc-pull", { sprintId: "sp-1" })).toBeNull();
   });
 
+  it.each([
+    ["update-keyword", { keywordId: "row-1" }],
+    ["retire-keyword", { keywordId: "row-1" }],
+    ["update-backlink", { backlinkId: "row-1" }],
+    ["update-content", { contentId: "row-1" }],
+    ["link-social-post", { contentId: "row-1", socialPostId: "post-1" }],
+    ["resolve-finding", { findingId: "row-1" }],
+    ["approve-optimization", { optimizationId: "row-1" }],
+    ["reject-optimization", { optimizationId: "row-1", reason: "r" }],
+    ["decide-playbook-change", { changeId: "row-1", decision: "approve" }],
+  ])("%s names no sprintId: the guard finds the sprint from the row and holds it", async (tool, params) => {
+    const rowRoute = (sprintId: string | null) => [/FROM plugin_seo_8099f8879a\.(keywords|backlinks|content|optimizations|playbook_changes|audits) WHERE id = \$1/, () => [{ id: "row-1", company_id: "co-1", sprint_id: sprintId }]] as const;
+    const paused = host(PAUSED);
+    paused.routes.unshift(rowRoute("sp-1") as never);
+    expect(HELD_TOOLS[tool]).toBe("refused");
+    expect(await heldSprintRefusal(paused.env, "co-1", tool, params)).toMatch(/^This sprint is paused/);
+    const active = host(SPRINT);
+    active.routes.unshift(rowRoute("sp-1") as never);
+    expect(await heldSprintRefusal(active.env, "co-1", tool, params)).toBeNull();
+    // An unknown id is not held (dispatch refuses it on its own).
+    expect(await heldSprintRefusal(host(PAUSED).env, "co-1", tool, params)).toBeNull();
+    // A playbook change with no sprint is company-wide: not held.
+    if (tool === "decide-playbook-change") {
+      const companyWide = host(PAUSED);
+      companyWide.routes.unshift(rowRoute(null) as never);
+      expect(await heldSprintRefusal(companyWide.env, "co-1", tool, params)).toBeNull();
+    }
+  });
+
   it("is refused by the worker's tool runner before anything runs", async () => {
     const harness = createTestHarness({ manifest, config: { timezone: "Africa/Johannesburg" } });
     harness.seed({ companies: [{ id: "co-1", issuePrefix: "PIB", name: "PiB" } as never] });

@@ -1,7 +1,8 @@
 /**
  * What an agent may still call on a paused or archived sprint (PAR-15785, plan F6). A paused sprint goes fully still: an agent's
- * tool call that names it (by `sprintId`, or by a `taskId` of one of its tasks) is refused unless the tool only reads, or changes
- * the sprint's status. Every tool in SEO_TOOL_DECLARATIONS is classified here; tests/held-tools.spec.ts fails on a tool that is
+ * tool call that names it (by `sprintId`, or by the id of one of its rows: task, keyword, backlink, content, finding, optimization,
+ * playbook change) is refused unless the tool only reads, or changes the sprint's status. A call that names no sprint (a site check
+ * by url only, a company-wide playbook change) is not held. Every tool in SEO_TOOL_DECLARATIONS is classified here; tests/held-tools.spec.ts fails on a tool that is
  * missing, so a new tool has to be placed on one side on purpose.
  */
 import * as db from "./db.js";
@@ -122,14 +123,39 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "decide-playbook-change": "refused",
 };
 
-/** The sprint a tool call names: `sprintId`, else the sprint of `taskId`. Null when it names none (or the id is unknown). */
+const idParam = (params: Params, key: string): string => (typeof params[key] === "string" ? String(params[key]).trim() : "");
+
+/**
+ * Where a row id param leads to its sprint, for tools that name no sprintId (update-keyword, resolve-finding, ...). A playbook change
+ * with no sprint is company-wide and is not held.
+ */
+const ROW_SPRINT: ReadonlyArray<[string, (env: Env, companyId: string, id: string) => Promise<string | null>]> = [
+  ["taskId", async (env, c, id) => (await db.getTask(env.ctx.db, c, id))?.sprintId ?? null],
+  ["keywordId", async (env, c, id) => (await db.getKeyword(env.ctx.db, c, id))?.sprintId ?? null],
+  ["backlinkId", async (env, c, id) => (await db.getBacklink(env.ctx.db, c, id))?.sprintId ?? null],
+  ["contentId", async (env, c, id) => (await db.getContent(env.ctx.db, c, id))?.sprintId ?? null],
+  ["optimizationId", async (env, c, id) => (await db.getOptimization(env.ctx.db, c, id))?.sprintId ?? null],
+  ["changeId", async (env, c, id) => (await db.getPlaybookChange(env.ctx.db, c, id))?.sprintId ?? null],
+  [
+    "findingId",
+    async (env, c, id) => {
+      const rows = await env.ctx.db.query(`SELECT sprint_id FROM ${db.t("audits")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, c]);
+      return rows[0]?.sprint_id ? String(rows[0].sprint_id) : null;
+    },
+  ],
+];
+
+/** The sprint a tool call names: `sprintId`, else the sprint of the first row id it carries. Null when it names none (or the id is unknown). */
 async function namedSprint(env: Env, companyId: string, params: Params): Promise<db.Sprint | null> {
-  const sprintId = typeof params.sprintId === "string" ? params.sprintId.trim() : "";
+  const sprintId = idParam(params, "sprintId");
   if (sprintId) return db.getSprint(env.ctx.db, companyId, sprintId);
-  const taskId = typeof params.taskId === "string" ? params.taskId.trim() : "";
-  if (!taskId) return null;
-  const task = await db.getTask(env.ctx.db, companyId, taskId);
-  return task ? db.getSprint(env.ctx.db, companyId, task.sprintId) : null;
+  for (const [key, sprintOf] of ROW_SPRINT) {
+    const id = idParam(params, key);
+    if (!id) continue;
+    const owner = await sprintOf(env, companyId, id);
+    return owner ? db.getSprint(env.ctx.db, companyId, owner) : null;
+  }
+  return null;
 }
 
 /**

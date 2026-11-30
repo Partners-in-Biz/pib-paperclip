@@ -676,6 +676,8 @@ export async function setSprintStatus(env: Env, companyId: string, actor: Actor,
   // A paused sprint's rows a person parked by hand are flagged by issue identifier, so a later resume hands them back. Nothing else
   // changes: the sprint stays paused, nothing is parked or restored, no comment is posted.
   const parkIssues = target === "paused" ? strList(params, "parkIssues", { itemMax: 40 }) : [];
+  // dryRun only previews parkIssues: alone it must never fall through to a real pause (Vera, PAR-15785).
+  if (bool(params, "dryRun") === true && parkIssues.length === 0) throw new SeoError("dryRun works only with parkIssues: nothing was changed.");
   if (parkIssues.length > 0) {
     if (sprint.status !== "paused") throw new SeoError("parkIssues is for a sprint that is already paused: pause it first.");
     if (parkIssues.length > PARK_ISSUES_MAX) throw new SeoError(`parkIssues takes at most ${PARK_ISSUES_MAX} issue identifiers`);
