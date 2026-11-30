@@ -45,6 +45,7 @@ import { publishSetupStatuses, seoCompanies, seoOn } from "./setup-status.js";
 import { publishCockpitSnapshots } from "../cockpit.js";
 import { scheduledSnapshots } from "./snapshots.js";
 import { healTasks, materialiseDueTasks, relocateCodeTasks, restoreParkedTasks } from "./tasks.js";
+import { checkLaunch, checkWaitingLaunches, launchOf, WAITING_FOR_LAUNCH } from "./launch.js";
 import { guardTaskThreads } from "./thread.js";
 import { sprintWordPressSite, wpConnectorItemFor } from "./wordpress.js";
 
@@ -225,6 +226,25 @@ export async function runDailyForSprint(
     sprint = await ensureRootIssue(env, info, sprint, sprint.projectId);
   } catch (error) {
     warnings.push(`Root issue: ${errorMessage(error)}`);
+  }
+
+  // The site-live gate, until the site is first seen live (PAR-15787): under enforce a site that is not live holds the sprint as
+  // Waiting for launch before anything else runs (no Google, PageSpeed or Bing call, no task issue).
+  if (!launchOf(sprint)?.liveAt) {
+    try {
+      const gate = await checkLaunch(env, info, sprint);
+      if (gate.warning) warnings.push(gate.warning);
+      if (gate.held) {
+        await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, {
+          today: { asOf: new Date().toISOString(), day: clock.day, week: clock.week, phase: clock.phase, due: 0, inProgress: 0, blocked: 0, proposals: 0, next: [`${WAITING_FOR_LAUNCH}: ${gate.reason}. Nothing runs until the site is live; it is checked daily.`], warnings: warnings.slice(0, 10) },
+          last_daily_on: info.today,
+        });
+        return { sprintId: sprint.id, status: "paused", day: clock.day, issuesOpened: 0, planUpgraded: false, needsYouResolved: 0, snapshotDay: null, measured: 0, healed: 0, warnings };
+      }
+      if (gate.checked || gate.raced) sprint = { ...sprint, verification: { ...sprint.verification, launch: gate.launch ?? undefined } };
+    } catch (error) {
+      warnings.push(`Site-live check: ${errorMessage(error)}`);
+    }
   }
 
   // Just linked to the client's project: open tasks that were created in the shared SEO project move over.
@@ -415,10 +435,20 @@ export async function runDailyJob(env: Env, opts: { force?: boolean } = {}): Pro
     env.ctx.logger.info("SEO hire check failed", { error: errorMessage(error) });
     return 0;
   });
+  const errors: string[] = [];
+  // Sprints held as Waiting for launch are paused, so the loop below does not select them: re-check them first (once a day each,
+  // after the company's daily hour), so one that went live runs its first daily run in this same tick.
+  const launches = await checkWaitingLaunches(env, async (companyId) => {
+    const info = await companyReady(env, companyId);
+    return info && (opts.force || info.hour >= info.loaded.config.dailyHourLocal) ? info : null;
+  }).catch((error: unknown) => {
+    env.ctx.logger.info("SEO site-live re-check failed", { error: errorMessage(error) });
+    return { checked: 0, released: 0, errors: [] as string[] };
+  });
+  errors.push(...launches.errors);
   const sprints = await db.listRunnableSprints(env.ctx.db);
   let processed = 0;
   let skipped = 0;
-  const errors: string[] = [];
   for (const [companyId, list] of groupByCompany(sprints)) {
     const info = await companyReady(env, companyId);
     if (!info) {

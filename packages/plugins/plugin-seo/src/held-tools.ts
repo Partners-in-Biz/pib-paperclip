@@ -25,6 +25,9 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "resume-sprint": "allowed",
   "archive-sprint": "allowed",
   "post-digest": "refused",
+  // The site-live gate: a held sprint must stay checkable; marking live is a person's call (the tool refuses an agent itself).
+  "check-site-live": "allowed",
+  "mark-site-live": "allowed",
   // Tasks
   "list-tasks": "allowed",
   "start-task": "refused",

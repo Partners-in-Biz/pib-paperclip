@@ -8,6 +8,7 @@ import { asParams, SeoError, type Actor, type Env, type Params } from "./service
 import * as data from "./service/data.js";
 import * as gsc from "./service/gsc.js";
 import * as indexing from "./service/indexing.js";
+import * as launch from "./service/launch.js";
 import * as needsYou from "./service/needs-you.js";
 import * as pageApply from "./service/page-apply.js";
 import * as pageTools from "./service/page-tools.js";
@@ -50,6 +51,9 @@ export const HANDLERS: Record<string, Handler> = {
   "resume-sprint": (env, c, a, p) => sprints.setSprintStatus(env, c, a, p, "resume"),
   "archive-sprint": (env, c, a, p) => sprints.setSprintStatus(env, c, a, p, "archived"),
   "post-digest": (env, c, a, p) => sprints.postDigest(env, c, a, p),
+  // The site-live gate (PAR-15787): check now (person or agent), mark live (a person only).
+  "check-site-live": (env, c, a, p) => launch.checkSiteLiveTool(env, c, a, p),
+  "mark-site-live": (env, c, a, p) => launch.markSiteLive(env, c, a, p),
   // Tasks
   "list-tasks": (env, c, _a, p) => tasks.listTasksTool(env, c, p),
   "start-task": (env, c, a, p) => tasks.startTask(env, c, a, p),

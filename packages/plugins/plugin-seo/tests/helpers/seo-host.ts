@@ -134,7 +134,12 @@ export function seoHost(options: HostOptions = {}) {
     if (url.includes("oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "sa-token", expires_in: 3600 }), { status: 200 });
     throw new Error(`unexpected Google call ${url}`);
   });
-  const site = options.site ?? ((async () => { throw new Error("unexpected site fetch"); }) as SiteFetcher);
+  // The site-live check (service/launch.ts) GETs a sprint's root URL: by default that answers as a live home page. Any other
+  // site fetch a test did not ask for still fails.
+  const site = options.site ?? ((async (url: string) => {
+    if (/^https?:\/\/[^/]+\/?$/.test(url)) return { status: 200, url, redirects: [], headers: {}, text: "<html><head><title>Home</title></head><body></body></html>", ms: 1 };
+    throw new Error("unexpected site fetch");
+  }) as SiteFetcher);
   const env: Env = createEnv(ctx, { now: () => new Date(options.now ?? "2026-10-03T08:00:00Z"), fetch: fetchImpl as never, site: site as never });
   return { env, ctx, executes, queries, created, updates, comments, wakeups, state, googleCalls, fetchImpl, routes };
 }
