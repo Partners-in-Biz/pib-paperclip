@@ -605,6 +605,7 @@ const plugin = definePlugin({
     // edit of its own client. Each person action takes the video editor's role.
     action("video-edit-remove-background", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
+      // No reach callback: the new job takes the edit's client, and `editor` has already checked the edit for this person.
       return removeBackgroundAction(ctx, me.companyId, p, { userId: me.userId });
     });
     action("video-edit-use-cut-out", async (params, context) => {
