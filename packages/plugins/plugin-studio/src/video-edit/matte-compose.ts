@@ -148,38 +148,52 @@ export function createMatteExecutor(deps: MatteDeps = {}): MatteExecutor {
     if (!row) throw new MatteFailure("lost_job", "The background removal row is gone.");
     const scope: ClientScope = scopeOfRow(row);
     const background = await resolveBackground(ctx, job.companyId, scope, p.background);
+    // A stored matte (a background change, or a job requeued after its matte was saved) is composed again without the
+    // runner; else the clip's source version is cut out.
+    const stored = p.matteAssetId;
     const [src] = await ctx.db.query<{ name: string; kind: string; client_kind: string | null; client_ref: string | null; r2_key: string; bytes: unknown }>(
       `SELECT a.name, a.kind, a.client_kind, a.client_ref, v.r2_key, v.bytes FROM ${table(ctx, "assets")} a
        JOIN ${table(ctx, "asset_versions")} v ON v.asset_id = a.id AND v.company_id = a.company_id
-       WHERE a.company_id = $1 AND a.id = $2 AND v.version = $3`,
-      [job.companyId, p.assetId, p.version],
+       WHERE a.company_id = $1 AND a.id = $2 AND v.version = ${stored ? "a.current_version" : "$3"}`,
+      stored ? [job.companyId, stored] : [job.companyId, p.assetId, p.version],
     );
-    if (!src || src.kind !== "video" || !sameClient(scopeOfRow(src), scope)) throw new MatteFailure("bad_input", `The clip's video ${p.assetId} version ${p.version} is not in this edit's library.`);
+    if (!src || src.kind !== "video" || !sameClient(scopeOfRow(src), scope)) {
+      throw new MatteFailure("bad_input", stored ? `The stored matte ${stored} is gone; remove the background again.` : `The clip's video ${p.assetId} version ${p.version} is not in this edit's library.`);
+    }
     assertOwnKey(job.companyId, src.r2_key);
     const meta = { companyId: job.companyId, scope, clientName: row.client_name, projectId: row.project_id, issueId: row.issue_id, agentId: row.agent_id, userId: row.user_id, mime: MP4 };
 
     return d.workdir(`matte-${job.id}`.slice(0, 64), num(src.bytes), async (dir) => {
-      const source = await d.download(ctx, job.companyId, src.r2_key, dir, "source.bin");
-      checkpoint();
-      const mattePath = join(dir, MATTE_FILE);
-      const runner = await d.startRunner(["matte", "--engine", p.engine, "--in", source.path, "--from", secs(p.in), "--to", secs(p.out), "--out", mattePath], { cwd: dir, timeoutSec: MATTE_TIMEOUT_SEC, captureStdout: true, signal: control.signal });
       const started = (pgid: number) => control.started({ pid: pgid, workdir: dir });
-      const result = await runStep(runner, control.signal, started);
-      await assertSize(mattePath);
-      const failed = failureFromRun(result);
-      if (failed) throw failed;
-      checkpoint();
+      let mattePath = join(dir, MATTE_FILE);
+      let matteAssetId: string;
+      if (stored) {
+        mattePath = (await d.download(ctx, job.companyId, src.r2_key, dir, MATTE_FILE)).path;
+        matteAssetId = stored;
+      } else {
+        const source = await d.download(ctx, job.companyId, src.r2_key, dir, "source.bin");
+        checkpoint();
+        const runner = await d.startRunner(["matte", "--engine", p.engine, "--in", source.path, "--from", secs(p.in), "--to", secs(p.out), "--out", mattePath], { cwd: dir, timeoutSec: MATTE_TIMEOUT_SEC, captureStdout: true, signal: control.signal });
+        const result = await runStep(runner, control.signal, started);
+        await assertSize(mattePath);
+        const failed = failureFromRun(result);
+        if (failed) throw failed;
+        checkpoint();
 
-      const matteAssetId = derivedAssetId(job.id, "matte");
-      const matteBytes = new Uint8Array(await readFile(mattePath)) as Uint8Array<ArrayBuffer>;
-      await d.store(ctx, { ...meta, id: matteAssetId, name: `${src.name} (matte)`.slice(0, 200), source: "edit", sourceRef: `matte:${p.assetId}@${p.version}`, bytes: matteBytes });
-      await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE id = $1 AND company_id = $2`, [matteAssetId, job.companyId]);
-      if (!(await setMatteAsset(ctx, job.id, job.token, matteAssetId))) throw new MatteFailure("cancelled", "The background removal was stopped.");
+        matteAssetId = derivedAssetId(job.id, "matte");
+        const matteBytes = new Uint8Array(await readFile(mattePath)) as Uint8Array<ArrayBuffer>;
+        await d.store(ctx, { ...meta, id: matteAssetId, name: `${src.name} (matte)`.slice(0, 200), source: "edit", sourceRef: `matte:${p.assetId}@${p.version}`, bytes: matteBytes });
+        await ctx.db.execute(`UPDATE ${table(ctx, "assets")} SET status = 'archived', updated_at = now() WHERE id = $1 AND company_id = $2`, [matteAssetId, job.companyId]);
+        if (!(await setMatteAsset(ctx, job.id, job.token, matteAssetId))) throw new MatteFailure("cancelled", "The background removal was stopped.");
+      }
+      checkpoint();
 
       const cutPath = await composeCutOut(ctx, { companyId: job.companyId, dir, mattePath, background, signal: control.signal, onStart: started }, d);
       checkpoint();
       const bytes = new Uint8Array(await readFile(cutPath)) as Uint8Array<ArrayBuffer>;
-      const assetId = await d.store(ctx, { ...meta, id: job.id, name: (row.name ?? `${src.name} (cut-out)`).slice(0, 200), source: "generated", sourceRef: `cutout:${matteAssetId}`, generationId: job.id, bytes });
+      // Change n is its own asset (own id and source ref): edits that use an earlier cut-out keep it as it was.
+      const id = p.recompose ? derivedAssetId(job.id, `cutout-${p.recompose}`) : job.id;
+      const assetId = await d.store(ctx, { ...meta, id, name: (row.name ?? `${src.name} (cut-out)`).slice(0, 200), source: "generated", sourceRef: `cutout:${matteAssetId}${p.recompose ? `#${p.recompose}` : ""}`, generationId: job.id, bytes });
       return { assetId };
     });
   };

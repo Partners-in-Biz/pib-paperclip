@@ -6,8 +6,8 @@
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import type { BrandKitReader } from "../brand-kit.js";
 import { StudioError } from "../errors.js";
-import { scopeForWork, scopeInput } from "../scope.js";
-import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
+import { assertReachable, scopeForWork, scopeInput } from "../scope.js";
+import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, removeBackgroundAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
 import { applyBrandKitAction } from "./apply-brand-kit.js";
 import { brandKitAction } from "./brand-kits.js";
 import { saveEditTemplateAction } from "./edit-templates.js";
@@ -27,6 +27,7 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-apply-ops",
   "video-edit-caption",
   "video-edit-reframe",
+  "video-edit-remove-background",
   "video-edit-render",
   "video-edit-render-status",
   "video-edit-cancel-render",
@@ -71,6 +72,9 @@ export async function runVideoEditTool(
       return captionClipAction(ctx, companyId, params, actor, deps);
     case "video-edit-reframe":
       return reframeClipAction(ctx, companyId, params, actor, deps.reframe);
+    case "video-edit-remove-background":
+      // The run's project sets whose clips it may cut out; the run id applies the one-job-per-run brake.
+      return removeBackgroundAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId ?? null, issueId: work.issueId ?? null }, (scope) => assertReachable(ctx, companyId, scope, work.projectId));
     case "video-edit-render":
       return renderAction(ctx, companyId, params, actor);
     case "video-edit-render-status":

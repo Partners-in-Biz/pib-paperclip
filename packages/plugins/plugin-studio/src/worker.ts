@@ -11,7 +11,7 @@ import { getRender } from "./video-edit/render-queue.js";
 import { videoEditScope } from "./video-edit/store.js";
 import { addComment, listComments, listVersions, restoreVersion, saveVersion } from "./canvas-versions.js";
 import { briefDoc } from "./canvas-brief.js";
-import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
+import { applyOpsAction, cancelMatteAction, cancelRenderAction, changeBackgroundAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, removeBackgroundAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction, useCutOutAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
 import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
@@ -600,6 +600,24 @@ const plugin = definePlugin({
     action("video-edit-reframe", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Background removal (PAR-10126 T13): the job's client is checked against the person, and a cut-out only goes into an
+    // edit of its own client. Each person action takes the video editor's role.
+    action("video-edit-remove-background", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return removeBackgroundAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-use-cut-out", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return useCutOutAction(ctx, me.companyId, p, { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-change-background", async (params, context) => {
+      const me = await videoEditor(context);
+      return changeBackgroundAction(ctx, me.companyId, objectParams(params), { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-cancel-matte", async (params, context) => {
+      const me = await videoEditor(context);
+      return cancelMatteAction(ctx, me.companyId, objectParams(params), (scope) => assertOpenToPerson(scope, me.restriction));
     });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");

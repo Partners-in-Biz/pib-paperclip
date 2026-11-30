@@ -65,6 +65,8 @@ export interface MatteParams {
   background?: string;
   /** The archived matte asset, written once the runner's output is stored; a recompose reuses it. */
   matteAssetId?: string;
+  /** Background changes so far (T13): change n composes from `matteAssetId` again into cut-out asset `cutout-n`. */
+  recompose?: number;
   run?: { token: string; pid: number | null; workdir: string | null };
 }
 
@@ -144,17 +146,61 @@ export async function requestMatte(ctx: PluginContext, companyId: string, params
   const id = randomUUID();
   const job: MatteParams = { job: "matte", engine: MATTE_ENGINE, editId: edit.id, clipId, assetId: clip.assetId, version: clip.version, in: clip.in, out: clip.out, background };
   await withCompanyLock(companyId, async () => {
-    const [open] = await ctx.db.query<{ company: unknown; run: unknown }>(
-      `SELECT count(*) AS company, count(*) FILTER (WHERE run_id = $2) AS run FROM ${t} WHERE company_id = $1 AND ${OPEN}`,
-      [companyId, actor.runId ?? ""],
-    );
-    if (num(open?.company) >= MATTE_PER_COMPANY) bad(`Studio is already cutting out ${MATTE_PER_COMPANY} clips for this company. Try again when one is done.`, "busy");
-    if (actor.runId && num(open?.run) >= MATTE_PER_RUN) bad("This run already has a background removal going. Wait for it (studio-generation-status) before starting another.", "busy");
+    await assertMatteRoom(ctx, companyId, actor.runId);
     await ctx.db.execute(
       `INSERT INTO ${t} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits)
        VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'local', $11, $12, $13::jsonb, $14, 'matte_queued', $15, 0)`,
       [id, companyId, edit.client?.kind ?? null, edit.client?.id ?? null, edit.client?.name ?? null, edit.projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, MATTE_ENGINE, `Background removal of ${asset!.name}`.slice(0, 500), JSON.stringify(job), `${asset!.name} (cut-out)`.slice(0, 200), currentPeriod()],
     );
+  });
+  return { generationId: id, status: "matte_queued" as const };
+}
+
+/** The brake (call inside the company lock): `busy` at 3 open jobs in the company or 1 for this run. */
+async function assertMatteRoom(ctx: PluginContext, companyId: string, runId: string | null | undefined): Promise<void> {
+  const [open] = await ctx.db.query<{ company: unknown; run: unknown }>(
+    `SELECT count(*) AS company, count(*) FILTER (WHERE run_id = $2) AS run FROM ${table(ctx, "generations")} WHERE company_id = $1 AND ${OPEN}`,
+    [companyId, runId ?? ""],
+  );
+  if (num(open?.company) >= MATTE_PER_COMPANY) bad(`Studio is already cutting out ${MATTE_PER_COMPANY} clips for this company. Try again when one is done.`, "busy");
+  if (runId && num(open?.run) >= MATTE_PER_RUN) bad("This run already has a background removal going. Wait for it (studio-generation-status) before starting another.", "busy");
+}
+
+export interface MatteJob {
+  id: string;
+  status: string;
+  /** The cut-out to use, once one is stored (it stays while a background change runs). */
+  assetId: string | null;
+  scope: ClientScope;
+  params: MatteParams;
+}
+
+/** One background removal of this company. Any other id (another company's, or not a matte job) is `unknown_generation`. */
+export async function getMatteJob(ctx: PluginContext, companyId: string, id: unknown): Promise<MatteJob> {
+  const gid = String(id ?? "").trim();
+  if (!gid) bad("generationId is required: the background removal to work on.");
+  const [row] = await ctx.db.query<{ id: string; status: string; asset_id: string | null; client_kind: string | null; client_ref: string | null; params: MatteParams | string }>(
+    `SELECT id, status, asset_id, client_kind, client_ref, params FROM ${table(ctx, "generations")} WHERE company_id = $1 AND id = $2 AND ${MATTE}`,
+    [companyId, gid],
+  );
+  if (!row) return bad(`Background removal ${gid} was not found in this company.`, "unknown_generation");
+  return { id: row.id, status: row.status, assetId: row.asset_id, scope: scopeOfRow(row), params: parse(row.params) };
+}
+
+/**
+ * Queues a finished (or failed, or stopped) job again with another, already checked background: the executor sees
+ * `matteAssetId` and composes from the stored matte, without the runner. Same brake as a new job; `attempts` restarts.
+ */
+export async function recomposeMatte(ctx: PluginContext, companyId: string, id: string, background: string, actor: MatteActor) {
+  await withCompanyLock(companyId, async () => {
+    await assertMatteRoom(ctx, companyId, actor.runId);
+    const { rowCount } = await ctx.db.execute(
+      `UPDATE ${table(ctx, "generations")} SET status = 'matte_queued', attempts = 0, error_code = NULL, error_message = NULL, finished_at = NULL, updated_at = now(),
+         params = (params - 'run') || jsonb_build_object('background', $3::text, 'recompose', COALESCE((params->>'recompose')::int, 0) + 1)
+       WHERE id = $1 AND company_id = $2 AND ${MATTE} AND status IN ('succeeded', 'failed', 'cancelled') AND params->>'matteAssetId' IS NOT NULL`,
+      [id, companyId, background],
+    );
+    if (rowCount !== 1) bad("This background removal has no finished cut-out to change yet. Wait until it is done.", "not_ready");
   });
   return { generationId: id, status: "matte_queued" as const };
 }
