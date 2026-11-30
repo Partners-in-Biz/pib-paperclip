@@ -193,42 +193,6 @@ export function computeConnectorPath(
   return { path, midX, midY, startX, startY, endX, endY };
 }
 
-/**
- * Bundles a frame's child stickies/notes/shapes into a single structured agent brief.
- */
-export function buildFrameAgentBrief(
-  frame: CanvasNode,
-  allNodes: CanvasNode[],
-  notesById: Map<string, PersonalNote>,
-): { title: string; description: string } {
-  const children = getNodesInsideFrame(frame, allNodes);
-  const title = frame.title.trim() || "Canvas Plan";
-  const lines: string[] = [
-    `## Goal`,
-    `Execute the planned items grouped inside the **${title}** frame on the Planning Canvas.`,
-    "",
-    `## Items in this Frame`,
-  ];
-
-  if (children.length === 0) {
-    lines.push("- _(No cards inside this frame yet)_");
-  } else {
-    for (const child of children) {
-      if (child.kind === "note" && child.noteId) {
-        const linkedNote = notesById.get(child.noteId);
-        const heading = linkedNote?.title ?? child.title ?? "Personal Note";
-        const body = linkedNote?.body?.trim() || child.content.trim();
-        lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
-      } else {
-        const text = [child.title, child.content].filter(Boolean).join(" — ").trim();
-        if (text) lines.push(`- [ ] ${text}`);
-      }
-    }
-  }
-
-  return { title, description: lines.join("\n") };
-}
-
 export interface WorldRect {
   x: number;
   y: number;
@@ -293,37 +257,6 @@ export function alignSelectedNodes(
     const pos = updates.get(n.id);
     return pos ? { ...n, x: pos.x, y: pos.y } : n;
   });
-}
-
-export function buildSelectionAgentBrief(
-  selectedNodes: CanvasNode[],
-  notesById: Map<string, PersonalNote>,
-): { title: string; description: string } {
-  const title =
-    selectedNodes.length === 1
-      ? selectedNodes[0]!.title.trim() || "Canvas Plan"
-      : `Canvas Plan (${selectedNodes.length} items)`;
-
-  const lines: string[] = [
-    "## Goal",
-    `Execute the ${selectedNodes.length} selected items from the Planning Canvas.`,
-    "",
-    "## Selected Items",
-  ];
-
-  for (const node of selectedNodes) {
-    if (node.kind === "note" && node.noteId) {
-      const linked = notesById.get(node.noteId);
-      const heading = linked?.title ?? node.title ?? "Personal Note";
-      const body = linked?.body?.trim() || node.content.trim();
-      lines.push(`- [ ] **${heading}**${body ? `\n  ${body.replace(/\n/g, "\n  ")}` : ""}`);
-    } else {
-      const text = [node.title, node.content].filter(Boolean).join(" — ").trim();
-      if (text) lines.push(`- [ ] ${text}`);
-    }
-  }
-
-  return { title, description: lines.join("\n") };
 }
 
 export function strokePointsToSvgPath(points: Array<{ x: number; y: number }>): string {

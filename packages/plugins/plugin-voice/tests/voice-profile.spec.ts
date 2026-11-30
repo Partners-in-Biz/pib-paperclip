@@ -113,7 +113,7 @@ describe("my voice mode", () => {
     const h = await setup();
     await act(h, "set-my-voice-mode", { mode: "classic" }, user(OWNER));
     expect(await act(h, "get-my-voice-mode", {}, user(OWNER))).toMatchObject({ mode: "classic" });
-    expect(await act(h, "get-my-voice-mode", {}, user(GRANTED))).toMatchObject({ mode: "direct", provider: "grok" });
+    expect(await act(h, "get-my-voice-mode", {}, user(GRANTED))).toMatchObject({ mode: "direct", provider: "gemini" });
     // A userId param is ignored: only the actor counts.
     await act(h, "set-my-voice-mode", { mode: "direct", provider: "gemini", userId: OWNER }, user(GRANTED));
     expect(h.getState(modeScope(OWNER))).toEqual({ mode: "classic" });
@@ -138,15 +138,16 @@ describe("my voice mode", () => {
       return realGet(scope as never);
     }) as never;
     const set = vi.spyOn(h.ctx.state, "set");
-    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "gemini" });
     expect(set).not.toHaveBeenCalled();
   });
 
-  it("default: grok with no key, still grok with a key and no defaultProvider, gemini only when set and configured", async () => {
+  it("default: grok with no key, DIRECT_DEFAULT_ENGINE (gemini) with a key and no defaultProvider, grok when set to grok", async () => {
     const get = async (config: Record<string, unknown>) => act(await setup(config), "get-my-voice-mode");
     expect(await get({ defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: false });
-    expect(await get({ geminiApiKey: REF("g") })).toMatchObject({ mode: "direct", provider: "grok", geminiConfigured: true });
+    expect(await get({ geminiApiKey: REF("g") })).toMatchObject({ mode: "direct", provider: "gemini", geminiConfigured: true });
     expect(await get({ geminiApiKey: REF("g"), defaultProvider: "gemini" })).toMatchObject({ mode: "direct", provider: "gemini" });
+    expect(await get({ geminiApiKey: REF("g"), defaultProvider: "grok" })).toMatchObject({ mode: "direct", provider: "grok" });
   });
 
   it("a saved gemini choice falls back to grok if the key is later removed", async () => {

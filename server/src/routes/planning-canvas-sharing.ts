@@ -1,11 +1,17 @@
 import { Router, type Request } from "express";
 import { and, eq } from "drizzle-orm";
 import { projects, type Db } from "@paperclipai/db";
-import { updatePlanningCanvasSharingSchema, type UpdatePlanningCanvasSharing } from "@paperclipai/shared";
-import { badRequest, forbidden, notFound, unprocessable } from "../errors.js";
+import {
+  PLANNING_CANVAS_AGENT_GRANT_ERROR_CODES,
+  updatePlanningCanvasSharingSchema,
+  type UpdatePlanningCanvasSharing,
+} from "@paperclipai/shared";
+import { HttpError, badRequest, forbidden, notFound, unprocessable } from "../errors.js";
 import { authorizationService } from "../services/authorization.js";
 import {
+  allowPlanningCanvasAgentGrant,
   listPlanningCanvasAgentGrants,
+  planningCanvasAgentGrantEligible,
   planningCanvasAgentGrantsOn,
   planningCanvasMemberAccessRank,
   revokePlanningCanvasAgentGrant,
@@ -24,6 +30,8 @@ import { logPlanningCanvasActivity, planningCanvasForRequest } from "./planning-
  *   and restore: owner or company admin (the resolver's `admin`).
  * - Leaving `personal` needs an explicit `memberAccess` (validator, Q15).
  * - Grants: list and revoke for the board's admins. No route writes a grant.
+ *   "Allow again" (A3, PAR-15441, Q12) clears `revoked_at` of an existing
+ *   grant, for the owner in a session only (the grant writer's predicate).
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -122,6 +130,26 @@ export function planningCanvasSharingRoutes(db: Db) {
       issueId: grant.issueId,
     });
     publishPlanningCanvasEvent({ type: "access.changed", companyId: board.companyId, boardId: board.id, reason: "grant_revoked" });
+    res.json(grant);
+  });
+
+  router.post("/companies/:companyId/planning-canvases/:boardId/agent-grants/:grantId/allow", async (req, res) => {
+    const { board } = await planningCanvasForRequest(db, req, "admin");
+    // The same predicate as the grant writer: switch on, personal board, its owner signed in as himself.
+    if (!planningCanvasAgentGrantEligible(req.actor, board)) {
+      throw new HttpError(403, "Only the board owner, signed in, can allow an agent again", {
+        code: PLANNING_CANVAS_AGENT_GRANT_ERROR_CODES.ownerSessionOnly,
+      });
+    }
+    const grantId = req.params.grantId as string;
+    const grant = UUID.test(grantId) ? await allowPlanningCanvasAgentGrant(db, board, grantId) : null;
+    if (!grant) throw notFound("Planning canvas agent grant not found");
+    await logPlanningCanvasActivity(db, req, board, "planning_canvas.agent_grant_allowed", {
+      grantId: grant.id,
+      agentId: grant.agentId,
+      issueId: grant.issueId,
+    });
+    publishPlanningCanvasEvent({ type: "access.changed", companyId: board.companyId, boardId: board.id, reason: "grant_allowed" });
     res.json(grant);
   });
 

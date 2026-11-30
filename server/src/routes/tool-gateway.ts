@@ -544,6 +544,15 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
           : null);
       if (restrictionError) throw restrictionError;
 
+      // PAR-15533: only a run JWT for this very run proves the creator is the run.
+      // A board user, a long-lived key (with or without a run header) and a body
+      // `runId` never do.
+      const runProven = req.actor.type === "agent"
+        && req.actor.source === "agent_jwt"
+        && Boolean(req.actor.runId)
+        && req.actor.runId === runId
+        && req.actor.agentId === agentId
+        && req.actor.companyId === companyId;
       const session = await toolGateway.createSession({
         companyId,
         agentId,
@@ -553,6 +562,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         ttlMs: body.ttlMs,
         actorType: actor.actorType,
         actorId: actor.actorId,
+        runProven,
       });
 
       res.status(201).json({

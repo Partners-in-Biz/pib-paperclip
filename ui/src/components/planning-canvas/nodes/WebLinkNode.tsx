@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { ExternalLink, Globe, Play } from "lucide-react";
-import { isPlanningCanvasWebLinkUrl, parseYouTubeUrl, type PlanningCanvasWebLinkData } from "@paperclipai/shared";
+import { formatYouTubeStart, isPlanningCanvasWebLinkUrl, parseYouTubeStartSeconds, parseYouTubeUrl, type PlanningCanvasWebLinkData } from "@paperclipai/shared";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
 import { useWebLinkPreview, WebLinkPreviewButton } from "@/components/planning-canvas/nodes/WebLinkPreviewButton";
 
@@ -13,7 +13,9 @@ const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
  */
 export function youTubeEmbedSrc(url: string): string | null {
   const id = parseYouTubeUrl(url);
-  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? `https://www.youtube-nocookie.com/embed/${id}` : null;
+  if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+  const start = parseYouTubeStartSeconds(url);
+  return `https://www.youtube-nocookie.com/embed/${id}${start ? `?start=${start}` : ""}`;
 }
 
 /** The real host of a stored url, or null when the url is not one a card may hold. */
@@ -65,6 +67,7 @@ function OpenLink({ url }: { url: string }) {
 export const WebLinkNode = memo(function WebLinkNode({ data, nodeKey }: { data: PlanningCanvasWebLinkData; nodeKey?: string }) {
   const host = webLinkHost(data.url);
   const embedSrc = host ? youTubeEmbedSrc(data.url) : null;
+  const startSeconds = embedSrc ? parseYouTubeStartSeconds(data.url) : null;
   const [playing, setPlaying] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
   useInView(boxRef, playing && !!embedSrc, () => setPlaying(false));
@@ -109,6 +112,7 @@ export const WebLinkNode = memo(function WebLinkNode({ data, nodeKey }: { data: 
             >
               <Play className="size-6" />
               <span className="text-xs font-medium">Play video</span>
+              {startSeconds ? <span className="text-xs">from {formatYouTubeStart(startSeconds)}</span> : null}
             </button>
           )}
         </div>

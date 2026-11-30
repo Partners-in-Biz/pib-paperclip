@@ -6,7 +6,7 @@ import { STUDIO_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.76",
+  version: "0.1.81",
   displayName: "Studio",
   description: "Creative assets and image and video generation for people and agents. Every file is saved to private storage and tied to a company, client, project and task. Credits are tracked per client, under monthly caps a company owner sets.",
   author: "Partners in Biz",
@@ -21,6 +21,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "projects.read",
     "issues.read",
+    // PAR-15533: read the private board-chat thread this tool call's own run is bound to.
+    "issues.read.run-bound-private",
     "issue.attachments.read",
     "issue.comments.create",
     "issues.wakeup",

@@ -1359,6 +1359,11 @@ export const PLUGIN_CAPABILITIES = [
   "execution.workspaces.read",
   "workspaces.manage",
   "issues.read",
+  // Opt-in (PAR-15533): `issues.get` may also return a private issue, but only
+  // the one a proven agent run is bound to, during that run's own tool call,
+  // and only when the run's agent may read it for the run's person. Every
+  // other plugin read stays public-only.
+  "issues.read.run-bound-private",
   "issue.relations.read",
   "issue.subtree.read",
   "issue.comments.read",

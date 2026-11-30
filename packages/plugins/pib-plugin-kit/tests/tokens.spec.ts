@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { TOKEN_DEFAULTS, companySetupIssueText, findBrandLeaks, hireTaskDraft, isOwnerCompany, renderTokens, withFrontmatter } from "../src/index.js";
@@ -128,5 +130,25 @@ describe("findBrandLeaks", () => {
 
   it("reports every term on a line", () => {
     expect(findBrandLeaks("Peet at Partners in Biz").map((l) => l.term)).toEqual(["Peet", "Partners in Biz"]);
+  });
+
+  it("finds no owner-company brand leaks in shared plugin SKILL.md files", () => {
+    const pluginsRoot = resolve(import.meta.dirname, "../..");
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir)) {
+        if (entry === "node_modules" || entry === "dist" || entry === "plugin-llm-wiki") continue;
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) walk(full);
+        else if (entry === "SKILL.md" && full.includes(`${join("skills", "")}`)) found.push(full);
+      }
+    };
+    walk(pluginsRoot);
+    expect(found.length).toBeGreaterThan(0);
+    for (const file of found) {
+      const leaks = findBrandLeaks(readFileSync(file, "utf8"));
+      expect(leaks, `Brand leak in ${file}`).toEqual([]);
+    }
   });
 });

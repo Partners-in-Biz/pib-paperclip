@@ -135,6 +135,33 @@ export async function readSessionLineage(
   }
 }
 
+/**
+ * Who created a session: `sessions.source` ("acp" for a session an ACP client opened, "tool" for
+ * `hermes chat --source tool`). null when the store cannot be read or has no such row.
+ */
+export async function readSessionSource(env: Record<string, string | undefined>, sessionId: string): Promise<string | null> {
+  let db: import("node:sqlite").DatabaseSync | undefined;
+  try {
+    const home =
+      (typeof env.HERMES_HOME === "string" && env.HERMES_HOME) || path.join(env.HOME || os.homedir(), ".hermes");
+    const file = path.join(home, "state.db");
+    await fsp.access(file);
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(file, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 1000");
+    const row = db.prepare("SELECT source FROM sessions WHERE id = ?").get(sessionId) as { source?: unknown } | undefined;
+    return typeof row?.source === "string" ? row.source : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // nothing to close
+    }
+  }
+}
+
 const count = (value: unknown): number => {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : 0;

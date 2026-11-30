@@ -127,6 +127,15 @@ node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html 
 
 Migrations 001–019 are applied on installed instances; 0.23.0 adds `020_seo.sql` and 0.23.1 adds `021_seo.sql`. Never edit an applied one — add `022_seo.sql` and up. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
 
+## 0.54.2: a limited person's SEO page opens his first company (PAR-15401)
+
+- Fix: under `enforce`, the SEO page with no client in its address showed only "Your access is limited to your own companies: name one of them as the client", with no picker. The page sends `client: null` (our own sites) and the own-company check refused it. For a limited person, a load with `client` null or blank now opens his first company, as Social does; an explicit `"own"` is still refused. Nothing changed for anyone else. src-only, no migration.
+
+## 0.54.1: a limited person's SEO opens live (PAR-15245)
+
+- Fix: under `enforce`, every SEO call of a limited person failed with "Failed query" (his own companies too), because the own-company check sent id lists as JS arrays and the host binds an array as a list of params, not a `text[]`. The lists now go as JSON with the kit's `textArrayParam`. Nothing changed for anyone while the switch is `off`.
+- Guardrail: the Postgres test helper (`tests/helpers/pg.ts`) refuses an array param the way the host does, so a `*.pg.spec.ts` fails on it.
+
 ## 0.54.0: the client picker for a limited person (stage B2-5, PAR-15212)
 
 - src-only (UI kit 0.6.0). A limited person's page follows the client the load opened (`?client=` is set to his first company when the address names none), and a picker under the client header lists his companies (`limitedTo`); a pick opens that company's workspace. The "Our own ..." back link is left out for him (the company-wide page refuses him). Without `limitedTo` (switch off, or a person who is not limited) the page is as before. No migration, no capability change.

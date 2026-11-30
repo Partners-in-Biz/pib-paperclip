@@ -350,16 +350,19 @@ describe("planning canvas chat wake database support", () => {
         .send({ agentId, body: "Sort my notes", clientRequestId: randomUUID(), context: { itemKeys: ["p1"] } });
     }
 
+    // Quinn condition 2 (PAR-15440): the run's acting person under each member-restriction mode, through the real middleware.
+    describe.each(["off", "report", "enforce"] as const)("member restriction %s", (mode) => {
     it.each([
-      ["with a live board grant: reads the board", true, 200],
-      ["with no board grant: the run still starts; the board stays closed", false, 404],
+      ["with a live hand-off grant: the owner's run reads the board", true, 200],
+      // A3 (PAR-15441, plan G): the first message writes the thread's chat grant, and the run gets edit.
+      ["with no earlier grant: the message writes a chat grant; the owner's run reads the board", false, 200],
     ] as const)("%s; the run works for the asker; nobody joins the private project", async (_label, granted, boardStatus) => {
-      await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, companyId));
+      await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, companyId));
       await db.update(issues).set({ hiddenAt: new Date() })
         .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
       await db.delete(planningCanvasAgentGrants).where(eq(planningCanvasAgentGrants.boardId, personalBoardId));
       if (granted) {
-        // The agent's live grant on the asker's board (written by a mention or handoff of the owner; plan: no chat source).
+        // The agent's live grant on the asker's board, written by a hand-off of the owner.
         const [grantIssue] = await db.insert(issues).values({ companyId, title: "Owner handoff", status: "todo", priority: "medium",
           assigneeAgentId: otherAgentId, createdByUserId: ASKER }).returning();
         await db.insert(planningCanvasAgentGrants).values({ companyId, boardId: personalBoardId, agentId, issueId: grantIssue!.id,
@@ -371,6 +374,10 @@ describe("planning canvas chat wake database support", () => {
       expect(res.status, res.text).toBe(201);
       const [thread] = await db.select().from(issues).where(eq(issues.id, res.body.threadIssueId));
       expect(thread!.visibility).toBe("private");
+      const chatGrants = await db.select().from(planningCanvasAgentGrants)
+        .where(and(eq(planningCanvasAgentGrants.boardId, personalBoardId), eq(planningCanvasAgentGrants.source, "chat")));
+      expect(chatGrants.map((g) => ({ issueId: g.issueId, agentId: g.agentId, grantedByUserId: g.grantedByUserId, revokedAt: g.revokedAt })))
+        .toEqual([{ issueId: thread!.id, agentId, grantedByUserId: ASKER, revokedAt: null }]);
       const runs = await runsFor(res.body.threadIssueId, started);
       expect(runs.length).toBeGreaterThan(0);
       expect(runs.map((run) => ({ status: run.status, errorCode: run.errorCode, error: run.error })))
@@ -384,6 +391,60 @@ describe("planning canvas chat wake database support", () => {
       // Another member still cannot read the thread.
       const other = await request(seen.app!).get(`/api/issues/${thread!.id}`).set({ "x-test-session": SECOND, origin: "http://localhost" });
       expect(other.status).toBe(404);
+    });
+    });
+
+    it.each([
+      ["switched off", "off"],
+      ["unreadable", "throws"],
+    ] as const)("agent grants %s: the owner's message is refused before a thread, a grant or a run exists", async (_label, how) => {
+      await db.update(companies).set({ memberRestrictionMode: "off" }).where(eq(companies.id, companyId));
+      await db.update(issues).set({ hiddenAt: new Date() })
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      await db.delete(planningCanvasAgentGrants).where(eq(planningCanvasAgentGrants.boardId, personalBoardId));
+      const started = new Date();
+      const original = process.env;
+      if (how === "off") vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "off");
+      else {
+        process.env = new Proxy({ ...original }, {
+          get(target, prop) {
+            if (prop === PLANNING_CANVAS_AGENT_GRANTS_ENV) throw new Error("fixture: env unreadable");
+            return Reflect.get(target, prop);
+          },
+        });
+      }
+      let res: Awaited<ReturnType<typeof sendPersonal>>;
+      try {
+        res = await sendPersonal();
+      } finally {
+        process.env = original;
+      }
+      expect(res.status, res.text).toBe(403);
+      expect(res.body.code).toBe("canvas_agent_no_access");
+      const threads = await db.select().from(issues)
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      expect(threads.filter((t) => t.hiddenAt === null)).toEqual([]);
+      expect(await db.select().from(planningCanvasAgentGrants).where(eq(planningCanvasAgentGrants.boardId, personalBoardId))).toEqual([]);
+      await drainHeartbeatRunsToQuiescence(db, heartbeat);
+      const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
+      expect(runs.filter((run) => run.createdAt >= started)).toEqual([]);
+    });
+
+    it.each(["off", "report", "enforce"] as const)("member restriction %s, the mode read throws: the owner's message fails closed, no thread, no run", async (mode) => {
+      await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, companyId));
+      await db.update(issues).set({ hiddenAt: new Date() })
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      const started = new Date();
+      honestRead.fails = true;
+      const res = await sendPersonal();
+      honestRead.fails = false;
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      const threads = await db.select().from(issues)
+        .where(and(eq(issues.companyId, companyId), eq(issues.originId, `${personalBoardId}:chat`)));
+      expect(threads.filter((t) => t.hiddenAt === null)).toEqual([]);
+      await drainHeartbeatRunsToQuiescence(db, heartbeat);
+      const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
+      expect(runs.filter((run) => run.createdAt >= started)).toEqual([]);
     });
   });
 

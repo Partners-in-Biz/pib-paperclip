@@ -26,6 +26,7 @@ import {
   registerDriveReplies,
   registerHireWatch,
   registerModuleWatch,
+  registerMonthlyFocusReplies,
   registerRoleWatch,
   SETUP_STATUS_ROUTE,
   rememberPluginUiBase,
@@ -108,6 +109,7 @@ const plugin = definePlugin({
     const e = createEnv(ctx);
     env = e;
     registerDriveReplies(ctx);
+    registerMonthlyFocusReplies(ctx);
     // Every action, tool and API route goes through the access guard (PAR-12676). With the switch off it is a pass-through.
     // A limited person's own companies come from the CRM copy (stage B2-4): the ones he owns or manages.
     const g = createAccessGuard(ctx, {

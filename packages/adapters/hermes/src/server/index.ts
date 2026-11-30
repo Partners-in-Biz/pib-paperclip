@@ -2,7 +2,9 @@
  * Server-side adapter module exports.
  */
 
-export { execute } from "./execute.js";
+export { execute, prewarmHermesVoiceCall } from "./execute.js";
+export { setVoiceSessionHost, voiceSessionHost, VOICE_WARM_CONTEXT_KEY, voiceWarmFingerprint } from "./voice/warm-session.js";
+export type { VoicePrewarmResult } from "./voice/warm-session.js";
 export { testEnvironment } from "./test.js";
 export { detectModel, parseModelFromConfig, resolveProvider, inferProviderFromModel } from "./detect-model.js";
 export { getConfigSchema } from "./config-schema.js";
@@ -20,6 +22,8 @@ export {
   voiceHostFingerprint,
   VOICE_HOST_LIMITS,
 } from "./voice/session-host.js";
+export { voiceCredentialPromptLine, VOICE_STRIPPED_ENV_KEYS } from "./voice/credential-file.js";
+export { supportsPerSessionPrompt, VoiceInstructionsError } from "./voice/session-instructions.js";
 export type {
   VoiceSessionHost,
   VoiceSessionHostOptions,

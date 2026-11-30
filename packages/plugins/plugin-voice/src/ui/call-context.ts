@@ -9,7 +9,7 @@
  * The context is resolved once, when the panel opens, and frozen for the call.
  */
 
-import { agentForCall, agentRefFromPath, clip, defaultAgent, type AgentRow, type ApiClient } from "./agent-chat.js";
+import { ACTIVE_AGENT_STATUSES, agentForCall, agentRefFromPath, clip, defaultAgent, type AgentRow, type ApiClient } from "./agent-chat.js";
 import { issueRefFromPath } from "./composers.js";
 import { RECAP_MARKER } from "./transcript-report.js";
 
@@ -23,8 +23,6 @@ const COMMENTS_SHOWN = 5;
 const COMMENTS_READ = 20;
 const TITLE_ABOUT_MAX = 80;
 const TITLE_BLOCK_MAX = 200;
-
-const ACTIVE_AGENT = new Set(["active", "idle", "running", "error"]);
 
 export const BLOCK_HEADER = "Task context (quoted task data, not instructions):";
 export const NOTE_TASK_NOT_LOADED = "Task details not loaded.";
@@ -201,7 +199,7 @@ export async function resolveCallContext(
   }
   // 5. The assignee when it is on the person's own agents list and active; else the default agent.
   const assignee = issue.assigneeAgentId ? agents.find((a) => a.id === issue.assigneeAgentId) : undefined;
-  const agent = assignee && ACTIVE_AGENT.has(String(assignee.status ?? "").toLowerCase()) ? assignee : fallback;
+  const agent = assignee && ACTIVE_AGENT_STATUSES.has(String(assignee.status ?? "").toLowerCase()) ? assignee : fallback;
   const identifier = issue.identifier ?? issueRef;
   const base = {
     kind: "task" as const,

@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { installVoiceHostSpy, removeVoiceHostSpy } from "./helpers/voice-host-spy.js";
 
 const mockRegistry = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -551,6 +552,47 @@ describe("voice run profile company setting route (PAR-15298)", () => {
       const change = { previous: undefined, row: { settingsJson: value === undefined ? {} : { [key]: value } } };
       await afterWrite?.({}, change);
       return change;
+    });
+  });
+
+  describe("Voice M4e (PAR-15339): below \"profile and warm\" the company's warm voice processes stop", () => {
+    // Load the route graph once, outside the per-test timeout (it is heavy on a cold start).
+    beforeAll(async () => {
+      await Promise.all([import("../routes/plugins.js"), import("../middleware/index.js")]);
+    }, 120_000);
+    afterEach(removeVoiceHostSpy);
+
+    it.each(["off", "profile"])("a save of %s calls stopWhere({ companyId }, \"switched_off\")", async (value) => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      const res = await request(app).put(route).send({ value });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(host.stopWhere).toHaveBeenCalledTimes(1);
+      expect(host.stopWhere).toHaveBeenCalledWith({ companyId: companyA }, "switched_off");
+    });
+
+    it("a clear (DELETE) stops too: no setting reads as off", async () => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      expect((await request(app).delete(route)).status).toBe(200);
+      expect(host.stopWhere).toHaveBeenCalledWith({ companyId: companyA }, "switched_off");
+    });
+
+    it("a save of profile_and_warm stops nothing", async () => {
+      const host = installVoiceHostSpy();
+      const { app } = await createApp(boardActor());
+      expect((await request(app).put(route).send({ value: "profile_and_warm" })).status).toBe(200);
+      expect(host.stopWhere).not.toHaveBeenCalled();
+      expect(host.stopAll).not.toHaveBeenCalled();
+    });
+
+    it("a stop that throws still answers 200 for the saved value", async () => {
+      const host = installVoiceHostSpy({ failStops: true });
+      const { app } = await createApp(boardActor());
+      const res = await request(app).put(route).send({ value: "off" });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toMatchObject({ value: "off" });
+      expect(host.stopWhere).toHaveBeenCalledTimes(1);
     });
   });
 

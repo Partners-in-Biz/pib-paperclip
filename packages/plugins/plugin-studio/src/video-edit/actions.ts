@@ -51,7 +51,7 @@ function id(value: unknown): string {
   return String(value ?? "").trim();
 }
 
-function defaultProbe(ctx: PluginContext, companyId: string): (asset: StartAsset) => Promise<ProbeResult> {
+export function defaultProbe(ctx: PluginContext, companyId: string): (asset: StartAsset) => Promise<ProbeResult> {
   const config = new StudioConfig(ctx, companyId); // one per request: each costs a secret lookup
   return async (asset) => probeMedia(objectUrl(await config.bucket(), companyId, "GET", asset.r2Key, PROBE_URL_SECONDS));
 }

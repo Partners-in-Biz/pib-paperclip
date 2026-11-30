@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import { PLANNING_CANVAS_LIMITS, type PlanningCanvasHandoff } from "@paperclipai/shared";
+import { personalNotesApi } from "@/api/personalNotes";
 import { planningCanvasesApi } from "@/api/planningCanvases";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/components/ui/select";
 import { createCanvasId } from "@/lib/planning-canvas-helpers";
 import { queryKeys } from "@/lib/queryKeys";
@@ -29,11 +31,12 @@ const MODES: Array<{ mode: Mode; title: string; hint: (count: number) => string 
  * `idempotencyKey` creates nothing, so a double click or a retry is safe.
  */
 export function HandoffDialog({ c }: { c: CanvasController }) {
-  const { handoffOpen, setHandoffOpen, selectedNodeIds, selectedCompanyId, activeBoard, agents, opStore, pushToast, queryClient } = c;
+  const { handoffOpen, setHandoffOpen, selectedNodeIds, selectedCompanyId, activeBoard, agents, opStore, pushToast, queryClient, nodes } = c;
   const count = selectedNodeIds.length;
   const max = PLANNING_CANVAS_LIMITS.handoffKeysMax;
   const [mode, setMode] = useState<Mode>("one_per_node");
   const [assigneeAgentId, setAssigneeAgentId] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey());
 
   const handoff = useMutation({
@@ -44,6 +47,7 @@ export function HandoffDialog({ c }: { c: CanvasController }) {
         mode,
         idempotencyKey,
         ...(assigneeAgentId ? { assigneeAgentId } : {}),
+        ...(instruction.trim() ? { instruction: instruction.trim() } : {}),
       });
     },
     onSuccess: async (result) => {
@@ -53,6 +57,19 @@ export function HandoffDialog({ c }: { c: CanvasController }) {
         body: result.issues.map((issue) => ("identifier" in issue && issue.identifier) || "").filter(Boolean).join(", ") || undefined,
         tone: "success",
       });
+      // A note-linked node marks its personal note as handed off (as the old New Issue path did).
+      const noteIdByKey = new Map(nodes.filter((n) => n.kind === "note" && n.noteId).map((n) => [n.id, n.noteId!]));
+      for (const issue of result.issues) {
+        for (const key of issue.itemKeys) {
+          const noteId = noteIdByKey.get(key);
+          if (noteId) {
+            void personalNotesApi
+              .recordHandoff(selectedCompanyId!, noteId, issue.id, null)
+              .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.personalNotes.list(selectedCompanyId!) }))
+              .catch(() => undefined);
+          }
+        }
+      }
       setHandoffOpen(false);
       await opStore.catchUp();
       void queryClient.invalidateQueries({ queryKey: queryKeys.planningCanvasRefs.all(selectedCompanyId!) });
@@ -64,14 +81,17 @@ export function HandoffDialog({ c }: { c: CanvasController }) {
       handoff.reset();
       setMode(count > 1 ? "one_per_node" : "single");
       setAssigneeAgentId("");
+      setInstruction("");
       setIdempotencyKey(newIdempotencyKey());
     }
     // Reset only when the dialog opens, not as the selection is edited behind it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoffOpen]);
 
+  const instructionMax = PLANNING_CANVAS_LIMITS.handoffInstructionMaxLength;
+  const tooLong = instruction.trim().length > instructionMax;
   const tooMany = count > max;
-  const disabled = handoff.isPending || count === 0 || tooMany || !activeBoard;
+  const disabled = handoff.isPending || count === 0 || tooMany || tooLong || !activeBoard;
   const activeAgents = agents.filter((agent) => agent.status !== "terminated");
 
   return (
@@ -112,6 +132,21 @@ export function HandoffDialog({ c }: { c: CanvasController }) {
                 </option>
               ))}
             </NativeSelect>
+          </label>
+          <label className="flex flex-col gap-1 text-xs font-medium text-foreground">
+            Instruction (optional)
+            <Textarea
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              rows={4}
+              maxLength={instructionMax}
+              placeholder="What should the agent do with this?"
+              aria-label="Instruction for the agent"
+              className="max-h-48 overflow-y-auto font-normal"
+            />
+            <span className={cn("self-end font-normal", tooLong ? "text-destructive" : "text-muted-foreground")}>
+              {instruction.trim().length} / {instructionMax}
+            </span>
           </label>
           {tooMany ? <p className="text-xs text-destructive">At most {max} nodes per handoff; you selected {count}.</p> : null}
           {handoff.error ? (

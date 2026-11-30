@@ -127,7 +127,7 @@ function webLinkUrl(node: PlanningCanvasNodeFields): string {
  * Never the stored title or preview text: any editor can write those, and text
  * from an outside page must not enter an agent's context.
  */
-function webLinkExportLabel(node: PlanningCanvasNodeFields): string {
+export function webLinkExportLabel(node: PlanningCanvasNodeFields): string {
   return webLinkUrl(node) || "(no url)";
 }
 

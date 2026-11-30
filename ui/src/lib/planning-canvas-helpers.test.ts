@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { CanvasNode } from "@paperclipai/shared";
 import {
   alignSelectedNodes,
-  buildFrameAgentBrief,
-  buildSelectionAgentBrief,
   CANVAS_BOARD_TEMPLATES,
   computeConnectorPath,
   exportBoardToMarkdown,
@@ -19,7 +17,7 @@ describe("planning-canvas-helpers", () => {
     expect(snapToGrid(31, 20)).toBe(40);
   });
 
-  it("finds nodes inside a frame and bundles them into an agent brief", () => {
+  it("finds nodes inside a frame", () => {
     const frame: CanvasNode = {
       id: "f1",
       kind: "frame",
@@ -60,11 +58,6 @@ describe("planning-canvas-helpers", () => {
     const children = getNodesInsideFrame(frame, [frame, inside, outside]);
     expect(children.map((n) => n.id)).toEqual(["s1"]);
 
-    const brief = buildFrameAgentBrief(frame, [frame, inside, outside], new Map());
-    expect(brief.title).toBe("Now");
-    expect(brief.description).toContain("Ship onboarding");
-    expect(brief.description).toContain("Polish step 2");
-    expect(brief.description).not.toContain("Later item");
   });
 
   it("computes smooth SVG Bezier connector paths between nodes", () => {
@@ -108,7 +101,7 @@ describe("planning-canvas-helpers", () => {
     }
   });
 
-  it("selects nodes inside a marquee rect, aligns them, and builds a multi-selection brief", () => {
+  it("selects nodes inside a marquee rect, and aligns them", () => {
     const n1: CanvasNode = {
       id: "n1",
       kind: "sticky",
@@ -142,11 +135,6 @@ describe("planning-canvas-helpers", () => {
 
     const distributed = alignSelectedNodes([n1, n2], ["n1", "n2"], "distribute-h");
     expect(distributed[1]!.x).toBe(40 + 200 + 28);
-
-    const brief = buildSelectionAgentBrief([n1, n2], new Map());
-    expect(brief.title).toContain("2 items");
-    expect(brief.description).toContain("Draft deck");
-    expect(brief.description).toContain("Book demo calls");
 
     const svgPath = strokePointsToSvgPath([
       { x: 0, y: 0 },

@@ -6,6 +6,8 @@ import {
   AUTHOR_AGENT,
   BUDGET_MEANING,
   breakdowns,
+  classifyModelTier,
+  classifyReviewVerdict,
   COVERAGE_MIN_DONE,
   cycleHours,
   emptyAggregate,
@@ -22,6 +24,8 @@ import {
   SPEND_ANOMALY,
   spendChecks,
   splitAuthorsReviewers,
+  summarizeFirstPassReviews,
+  summarizeModelTiers,
   type DoneIssueReview,
 } from "../src/measure-model.js";
 
@@ -242,5 +246,120 @@ describe("cycle hours", () => {
 
   it("skips untimed rows and keeps a real zero", () => {
     expect(cycleHours([at("2026-10-01T10:00:00.000Z", null), at("2026-10-01T10:00:00.000Z", "2026-10-01T10:00:00.000Z")])).toBe(0);
+  });
+});
+
+describe("model fallback, first-pass approval and model-tier telemetry (PAR-15472)", () => {
+  it("classifies model tiers cleanly without false OpenAI substring matches", () => {
+    expect(classifyModelTier("claude-opus-5-5")).toBe("opus");
+    expect(classifyModelTier("claude-sonnet-5-5")).toBe("sonnet");
+    expect(classifyModelTier("claude-haiku-5-5")).toBe("haiku");
+    expect(classifyModelTier("claude-fable-5-2")).toBe("fable");
+    expect(classifyModelTier("tencent/hy4-flash:free")).toBe("free");
+    expect(classifyModelTier("gemini-3.5-flash-lite")).toBe("gemini");
+    expect(classifyModelTier("openai/o3-mini")).toBe("openai");
+    expect(classifyModelTier("o1")).toBe("openai");
+    expect(classifyModelTier("custom-pro1-model")).toBe("custom-pro1-model");
+    expect(classifyModelTier(null)).toBe("unspecified");
+  });
+
+  it("classifies real reviewer contract first-line markers and ignores hostile prose", () => {
+    expect(classifyReviewVerdict("CHANGES NEEDED: missing test on edge case")).toBe("rework");
+    expect(classifyReviewVerdict("Changes requested: exact findings")).toBe("rework");
+    expect(classifyReviewVerdict("REQUEST_CHANGES: missing test")).toBe("rework");
+    expect(classifyReviewVerdict("FAIL: visual gate failed")).toBe("rework");
+    expect(classifyReviewVerdict("DOGFOOD: FAIL (404 on asset)")).toBe("rework");
+    expect(classifyReviewVerdict("PASS: verified; no FAIL findings, CI not failing")).toBe("pass");
+    expect(classifyReviewVerdict("DOGFOOD: PASS — all checks green")).toBe("pass");
+    expect(classifyReviewVerdict("Approved: ready to merge")).toBe("pass");
+    expect(classifyReviewVerdict("\n\n  PASS — clean diff\nNotes mentioning FAIL cases")).toBe("pass");
+    // Neutral / hostile prose containing verdict words mid-sentence MUST return null
+    expect(classifyReviewVerdict("Picking this up now; will check that the tests pass and report.")).toBeNull();
+    expect(classifyReviewVerdict("Review started. If CI will fail I will say so.")).toBeNull();
+    expect(classifyReviewVerdict("Looks interesting, checking the diff now.")).toBeNull();
+  });
+
+  it("computes first-pass approval rate from each issue's chronologically first verdict", () => {
+    const summary = summarizeFirstPassReviews(
+      [
+        // Issue 1: neutral note mentioning 'pass' first, then real PASS: marker -> first-pass approved
+        { issueId: "i1", authorAgentId: "dev1", reviewerAgentId: "rev1", createdAt: "2026-11-28T10:00:00Z", body: "Picking this up now; will check that the tests pass and report." },
+        { issueId: "i1", authorAgentId: "dev1", reviewerAgentId: "rev1", createdAt: "2026-11-28T10:05:00Z", body: "PASS: verified; no FAIL findings" },
+        // Issue 2: CHANGES NEEDED first, later PASS -> counts as rework (not first-pass)
+        { issueId: "i2", authorAgentId: "dev1", reviewerAgentId: "rev1", createdAt: "2026-11-28T12:00:00Z", body: "PASS: after fix" },
+        { issueId: "i2", authorAgentId: "dev1", reviewerAgentId: "rev1", createdAt: "2026-11-28T11:00:00Z", body: "CHANGES NEEDED: fix edge case" },
+        // Issue 3: Approved on first try by rev2 for dev2
+        { issueId: "i3", authorAgentId: "dev2", reviewerAgentId: "rev2", createdAt: "2026-11-28T13:00:00Z", body: "Approved: looks good" },
+      ],
+      new Map([["rev1", "Code Reviewer"], ["rev2", "Reviewer"]]),
+    );
+    expect(summary).toMatchObject({ reviewed: 3, firstPassApproved: 2, rework: 1, rate: 0.667 });
+    expect(summary.byAuthor.dev1).toEqual({ reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 });
+    expect(summary.byAuthor.dev2).toEqual({ reviewed: 1, firstPassApproved: 1, rework: 0, rate: 1 });
+    expect(summary.byReviewer).toEqual([
+      { reviewerAgentId: "rev1", name: "Code Reviewer", reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
+      { reviewerAgentId: "rev2", name: "Reviewer", reviewed: 1, firstPassApproved: 1, rework: 0, rate: 1 },
+    ]);
+  });
+
+  it("rolls up fallback turns, runs per done, and first-pass approval rate per model tier", () => {
+    const models = new Map<string, string | null>([
+      ["dev1", "claude-sonnet-5-5"],
+      ["dev2", "claude-sonnet-5-5"],
+      ["lead", "claude-opus-5-5"],
+    ]);
+    const list = agentMeasures({
+      aggregates: new Map([
+        ["dev1", { ...emptyAggregate(), runs: 10, succeeded: 8, failed: 2, modelFallbacks: 1, usd: 20 }],
+        ["dev2", { ...emptyAggregate(), runs: 6, succeeded: 6, failed: 0, modelFallbacks: 0, usd: 10 }],
+        ["lead", { ...emptyAggregate(), runs: 4, succeeded: 4, failed: 0, modelFallbacks: 3, usd: 40 }],
+      ]),
+      reasons: [],
+      done: new Map([["dev1", 2], ["dev2", 2], ["lead", 1]]),
+      names: new Map([["dev1", "Dev 1"], ["dev2", "Dev 2"], ["lead", "Lead"]]),
+      models,
+      firstPassByAuthor: new Map([
+        ["dev1", { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 }],
+        ["dev2", { reviewed: 2, firstPassApproved: 2, rework: 0, rate: 1 }],
+      ]),
+    });
+    const tiers = summarizeModelTiers(list, models);
+    expect(tiers).toEqual([
+      {
+        tier: "opus",
+        models: ["claude-opus-5-5"],
+        seats: 1,
+        runs: 4,
+        failed: 0,
+        modelFallbacks: 3,
+        notionalUsd: 40,
+        doneIssues: 1,
+        runsPerDone: 4,
+        usdPerDone: 40,
+        failRate: 0,
+        firstPassReview: { reviewed: 0, firstPassApproved: 0, rework: 0, rate: null },
+      },
+      {
+        tier: "sonnet",
+        models: ["claude-sonnet-5-5"],
+        seats: 2,
+        runs: 16,
+        failed: 2,
+        modelFallbacks: 1,
+        notionalUsd: 30,
+        doneIssues: 4,
+        runsPerDone: 4,
+        usdPerDone: 7.5,
+        failRate: 0.125,
+        firstPassReview: { reviewed: 4, firstPassApproved: 3, rework: 1, rate: 0.75 },
+      },
+    ]);
+    const compact = compactMeasure(list.find((a) => a.agentId === "dev1")!, 168);
+    expect(compact).toMatchObject({
+      model: "claude-sonnet-5-5",
+      modelTier: "sonnet",
+      modelFallbacks: 1,
+      firstPassReview: { reviewed: 2, firstPassApproved: 1, rework: 1, rate: 0.5 },
+    });
   });
 });

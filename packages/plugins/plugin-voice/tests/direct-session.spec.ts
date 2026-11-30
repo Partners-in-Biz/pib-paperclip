@@ -66,7 +66,7 @@ interface Row {
   hidden?: boolean;
 }
 
-function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren" }) {
+function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren" }, callStart: "ok" | "404" = "ok") {
   const rows: Row[] = [];
   let n = 0;
   const get = vi.fn(async (path: string) => {
@@ -84,6 +84,11 @@ function fakeApi(chatIssue: Record<string, unknown> = { assigneeAgentId: "a-ren"
   });
   const post = vi.fn(async (path: string, body: { body: string; clientRequestId: string }) => {
     if (path === "/companies/c1/chats/a-ren") return { id: "chat-1", identifier: "PAR-1", ...chatIssue };
+    if (path === "/companies/c1/chats/a-ren/voice-call") {
+      // An older server has no such route.
+      if (callStart === "404") throw Object.assign(new Error("Paperclip answered 404"), { status: 404 });
+      return null;
+    }
     if (path === "/issues/chat-1/comments") {
       const row: Row = { id: `u${++n}`, body: body.body, authorAgentId: null, authorUserId: "u1", origin: "comment", deletedAt: null, createdAt: new Date().toISOString() };
       rows.push(row);
@@ -134,9 +139,10 @@ async function make(
     transcribe?: (p: { audio: string; mimeType: string }) => Promise<unknown>;
     onTarget?: (t: unknown) => void;
     onVoicing?: (since: number | null) => void;
+    callStart?: "ok" | "404";
   } = {},
 ) {
-  const fake = fakeApi(opts.chatIssue);
+  const fake = fakeApi(opts.chatIssue, opts.callStart);
   const feed = fakeFeed();
   const speak = vi.fn(opts.speak ?? okSpeak);
   const transcribe = vi.fn(opts.transcribe ?? (async (_p: { audio: string; mimeType: string }) => ({ text: "What is the status?" })));
@@ -228,6 +234,19 @@ describe("DirectSession", () => {
     expect(ctx.fake.comments()).toHaveLength(1);
     expect(ctx.fake.comments()[0]!.body).toBe("What is the status?\n\n_Sent by voice: reply in short spoken sentences._");
     expect(ctx.feed.watch).toHaveBeenCalledWith("chat-1");
+  });
+
+  it.each(["ok", "404"] as const)("tells the server the call started right after opening the chat (%s), and the call goes on", async (callStart) => {
+    const ctx = await make({ callStart });
+    await vi.advanceTimersByTimeAsync(0);
+    const paths = ctx.fake.api.post.mock.calls.map(([p]) => p);
+    expect(paths.slice(0, 2)).toEqual(["/companies/c1/chats/a-ren", "/companies/c1/chats/a-ren/voice-call"]);
+    expect(paths.filter((p) => p.endsWith("/voice-call"))).toHaveLength(1);
+    // A 404 from an older server is ignored: the turn is still posted and nothing is shown as an error.
+    await turn(ctx);
+    expect(ctx.fake.comments()).toHaveLength(1);
+    expect(ctx.onNotice).not.toHaveBeenCalled();
+    expect(ctx.session.currentProvider).toBe("grok");
   });
 
   it("speaks the agent's reply word for word, chunk by chunk in order, at 24 kHz", async () => {
@@ -921,6 +940,191 @@ describe("DirectSession", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       expect(fillers(ctx.player)).toBe(0);
       expect(notes(ctx).filter((e) => e.text === FILLER_UNAVAILABLE_NOTICE)).toHaveLength(1);
+    });
+  });
+  describe("task target (PAR-15051 T1b)", () => {
+    const AGENTS = [
+      { id: "a-ren", name: "Ren", role: "ceo", status: "idle" },
+      { id: "a-kai", name: "Kai", role: "engineer", status: "idle" },
+    ];
+    interface TRow extends Row {
+      createdByRunId?: string | null;
+    }
+
+    /** The task i9 (PAR-9) and the chat with Ren, with runs keyed by id. */
+    function taskApi() {
+      const task = { status: "todo", assigneeAgentId: "a-ren", assigneeUserId: null as string | null };
+      const rows: Record<string, TRow[]> = { i9: [], "chat-1": [] };
+      const runs: Record<string, string[]> = {};
+      let n = 0;
+      let failTaskPost: number | null = null;
+      const page = (list: TRow[], q: URLSearchParams) => {
+        const after = q.get("after");
+        if (after) return list.slice(list.findIndex((r) => r.id === after) + 1).map((r) => ({ ...r }));
+        return [...list].reverse().map((r) => ({ ...r }));
+      };
+      const get = vi.fn(async (path: string) => {
+        if (path === "/companies/c1/agents") return AGENTS;
+        if (path === "/health") return { status: "ok" };
+        if (path === "/issues/i9") return { ...task };
+        const runQ = /^\/issues\/i9\/runs\?runIds=(.+)$/.exec(path);
+        if (runQ) return runs[runQ[1]!] ? [{ runId: runQ[1], wakeCommentIds: runs[runQ[1]!] }] : [];
+        const m = /^\/issues\/(i9|chat-1)\/comments\?(.*)$/.exec(path);
+        if (m) return page(rows[m[1]!]!, new URLSearchParams(m[2]));
+        throw new Error(`unexpected GET ${path}`);
+      });
+      const post = vi.fn(async (path: string, body: { body: string }) => {
+        if (path === "/companies/c1/chats/a-ren") return { id: "chat-1", identifier: "PAR-1", assigneeAgentId: "a-ren" };
+        if (path.endsWith("/voice-call")) return null;
+        const m = /^\/issues\/(i9|chat-1)\/comments$/.exec(path);
+        if (m) {
+          if (m[1] === "i9" && failTaskPost !== null) throw Object.assign(new Error("refused"), { status: failTaskPost });
+          const row: TRow = { id: `u${++n}`, body: body.body, authorAgentId: null, authorUserId: "u1", origin: "comment", deletedAt: null, createdAt: new Date().toISOString() };
+          rows[m[1]!]!.push(row);
+          return row;
+        }
+        throw new Error(`unexpected POST ${path}`);
+      });
+      const add = (issue: "i9" | "chat-1", body: string, over: Partial<TRow> = {}) => {
+        const row: TRow = { id: `r${++n}`, body, authorAgentId: "a-ren", origin: "comment", deletedAt: null, createdAt: new Date(Date.now() + 5).toISOString(), createdByRunId: null, ...over };
+        rows[issue]!.push(row);
+        return row;
+      };
+      const posted = (issue: string) => post.mock.calls.filter(([p]) => p === `/issues/${issue}/comments`).map(([, b]) => b.body);
+      return { api: { get, post }, task, rows, runs, add, posted, failPost: (code: number | null) => (failTaskPost = code) };
+    }
+
+    const taskContext = () => ({
+      kind: "task" as const,
+      agentId: "a-ren",
+      agentRef: "a-ren",
+      blockSent: false,
+      notes: [],
+      issueRef: "PAR-9",
+      issueId: "i9",
+      aboutLine: 'about PAR-9: "Proof"',
+      block: "BLOCK",
+      saveRef: "PAR-9",
+    });
+
+    async function makeTask(fake = taskApi()) {
+      const feed = fakeFeed();
+      const speak = vi.fn(okSpeak);
+      const onTranscript = vi.fn();
+      const onEnd = vi.fn();
+      const onAgentChange = vi.fn();
+      const onTarget = vi.fn();
+      const session = new DirectSession({
+        api: fake.api as never,
+        companyId: "c1",
+        context: taskContext(),
+        agentRef: "a-ren",
+        provider: "grok",
+        audioContext: { close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined), currentTime: 0, outputLatency: 0, decodeAudioData: decodeOk() } as never,
+        speak,
+        transcribe: vi.fn(async () => ({ text: "What is the code word?" })),
+        onState: vi.fn(),
+        onTranscript,
+        onLevel: vi.fn(),
+        onError: vi.fn(),
+        onEnd,
+        onAgentChange,
+        onTarget,
+        feed,
+      });
+      await session.start();
+      const mic = h.mics[h.mics.length - 1]!;
+      const player = h.players[h.players.length - 1]!;
+      player.enqueue.mockImplementation(() => ({ startAt: 0.1, endAt: 1 }));
+      return { session, fake, feed, speak, onTranscript, onEnd, onAgentChange, onTarget, mic, player };
+    }
+    const say = async (ctx: { mic: Parameters<typeof talk>[0] }) => {
+      talk(ctx.mic);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const end = (ctx: Awaited<ReturnType<typeof makeTask>>) => {
+      ctx.session.stop();
+      return ctx.onEnd.mock.calls[0]![0] as CallRecord;
+    };
+
+    it("posts on the task with the spoken footer, prepares no chat, and speaks only the reply from the run its turn woke", async () => {
+      const ctx = await makeTask();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.onTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: "task", issueId: "i9" }));
+      await say(ctx);
+      expect(ctx.fake.posted("i9")).toEqual(["What is the code word?\n\n_Sent by voice: reply in short spoken sentences._"]);
+      expect(ctx.fake.api.post.mock.calls.some(([p]) => String(p).includes("/chats/"))).toBe(false);
+      expect(ctx.feed.watch).toHaveBeenCalledWith("i9");
+      ctx.fake.runs["run-other"] = ["someone-else"];
+      ctx.fake.runs["run-1"] = ["u1"];
+      ctx.fake.add("i9", "PR opened, moving on.", { createdByRunId: "run-other" });
+      ctx.fake.add("i9", "No run id.", { createdByRunId: null });
+      ctx.fake.add("i9", "Got it.", { createdByRunId: "run-1", origin: "fast_response" });
+      ctx.fake.add("i9", "Gone.", { createdByRunId: "run-1", deletedAt: new Date().toISOString() });
+      ctx.fake.add("i9", "**Live chat recap**\nold call", { createdByRunId: "run-1", authorAgentId: null });
+      ctx.fake.add("i9", "Another agent answers.", { createdByRunId: "run-1", authorAgentId: "a-kai" });
+      ctx.feed.emit("i9");
+      await vi.advanceTimersByTimeAsync(5_000);
+      // Not the author check: a run the turn woke counts whoever wrote it.
+      expect(spokenTexts(ctx.speak)).toEqual(["grok:Another agent answers."]);
+      const runReads = ctx.fake.api.get.mock.calls.filter(([p]) => String(p).includes("/runs?"));
+      expect(runReads.map(([p]) => p)).toEqual(["/issues/i9/runs?runIds=run-other", "/issues/i9/runs?runIds=run-1"]);
+      const call = end(ctx);
+      expect(call.turns![0]!.outcome).toBe("voiced");
+    });
+
+    it("a run woken by two turns answers the last; the first is answered_together with one note", async () => {
+      const ctx = await makeTask();
+      await say(ctx);
+      await say(ctx);
+      expect(ctx.fake.posted("i9")).toHaveLength(2);
+      ctx.fake.runs["run-1"] = ["u1", "u2"];
+      ctx.fake.add("i9", "Both answered.", { createdByRunId: "run-1" });
+      ctx.fake.add("i9", "And one more line.", { createdByRunId: "run-1" });
+      ctx.feed.emit("i9");
+      await vi.advanceTimersByTimeAsync(5_000);
+      const call = end(ctx);
+      expect(call.turns!.map((t) => t.outcome)).toEqual(["answered_together", "voiced"]);
+      expect(call.turns![1]!.replyComments).toBe(2);
+      expect(notes(ctx).map((e) => e.text).filter((t) => t.startsWith("Turns"))).toEqual(["Turns 1-2 were answered in one reply."]);
+    });
+
+    it("a task closed mid-call sends the next turn to the chat, with a note, the block once and the header agent", async () => {
+      const ctx = await makeTask();
+      await say(ctx);
+      ctx.fake.task.status = "done";
+      await say(ctx);
+      await say(ctx);
+      expect(ctx.fake.posted("i9")).toHaveLength(1);
+      expect(ctx.fake.posted("chat-1")).toEqual([
+        'What is the code word?\n\nBLOCK\n\n_Sent by voice about PAR-9: "Proof": reply in short spoken sentences._',
+        '(About PAR-9.)\n\nWhat is the code word?\n\n_Sent by voice about PAR-9: "Proof": reply in short spoken sentences._',
+      ]);
+      expect(notes(ctx).map((e) => e.text)).toContain("Turn 2: PAR-9 is now done, so this turn went to your chat with Ren.");
+      // The chat reply is still read by author, and the earlier task turn is still watched.
+      ctx.fake.add("chat-1", "Heron.");
+      ctx.fake.runs["run-1"] = ["u1"];
+      ctx.fake.add("i9", "Answer on the task.", { createdByRunId: "run-1" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(spokenTexts(ctx.speak).sort()).toEqual(["grok:Answer on the task.", "grok:Heron."]);
+    });
+
+    it("a reassignment moves the turn and the header to the new agent", async () => {
+      const ctx = await makeTask();
+      await say(ctx);
+      ctx.fake.task.assigneeAgentId = "a-kai";
+      await say(ctx);
+      expect(ctx.fake.posted("i9")).toHaveLength(2);
+      expect(ctx.onAgentChange).toHaveBeenCalledWith({ id: "a-kai", name: "Kai" });
+    });
+
+    it("a task POST 409 posts the turn once on the chat with a note", async () => {
+      const fake = taskApi();
+      fake.failPost(409);
+      const ctx = await makeTask(fake);
+      await say(ctx);
+      expect(ctx.fake.posted("chat-1")).toHaveLength(1);
+      expect(notes(ctx).map((e) => e.text)).toContain("Turn 1: could not post on PAR-9 (409); sent to your chat with Ren.");
     });
   });
 });

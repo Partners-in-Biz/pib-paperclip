@@ -3200,6 +3200,20 @@
       "when": 1795280000000,
       "tag": "0458_summary_slot_terminal_run_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 459,
+      "version": "7",
+      "when": 1795285000000,
+      "tag": "0459_planning_canvas_chat_grant_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 460,
+      "version": "7",
+      "when": 1795290000000,
+      "tag": "0460_tool_gateway_session_run_proven",
+      "breakpoints": true
     }
   ]
 }

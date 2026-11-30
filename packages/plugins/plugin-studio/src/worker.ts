@@ -13,9 +13,14 @@ import { addComment, listComments, listVersions, restoreVersion, saveVersion } f
 import { briefDoc } from "./canvas-brief.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
+import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
+import { brandKitAction } from "./video-edit/brand-kits.js";
+import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
+import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
+import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/from-template.js";
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
@@ -590,6 +595,10 @@ const plugin = definePlugin({
       const { me, p } = await editor(context, params, openEdit, "editId");
       return captionClipAction(ctx, me.companyId, p, { userId: me.userId });
     });
+    action("video-edit-reframe", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
+    });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");
       return detectBeatsAction(ctx, me.companyId, p);
@@ -601,6 +610,41 @@ const plugin = definePlugin({
     action("video-edit-cut-silences", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return cutSilencesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
+    const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
+      const where = await resolveScope(ctx, companyId, scopeInput({ client: p.client ?? null }) ?? null);
+      assertOpenToPerson(where.scope, restriction);
+      return where;
+    };
+    action("video-edit-brand-kit-get", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "get" }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    action("video-edit-brand-kit-save", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      return brandKitAction(ctx, me.companyId, { action: "save", kit: p.kit }, await kitScope(me.companyId, p, me.restriction), { userId: me.userId });
+    });
+    // The kit of the edit's own scope; openEdit refuses a restricted member another client's edit (PAR-10186).
+    action("video-edit-apply-brand-kit", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return applyBrandKitAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Save as template (PAR-10187): openEdit refuses a restricted member another client's edit.
+    action("video-edit-template-save", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return saveEditTemplateAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    // Templates a new edit in `client` may use, and a new edit from one (PAR-10188): a restricted member gets own work only.
+    action("video-edit-template-list", async (params, context) => {
+      const me = await person(context);
+      return listEditTemplatesAction(ctx, me.companyId, (await kitScope(me.companyId, objectParams(params), me.restriction)).scope);
+    });
+    action("video-edit-from-template", async (params, context) => {
+      const me = await videoEditor(context);
+      return createFromTemplateAction(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     action("video-edit-voiceover", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");

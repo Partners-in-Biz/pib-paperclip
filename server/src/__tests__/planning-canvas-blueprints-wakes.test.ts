@@ -17,6 +17,9 @@ import { runningProcesses } from "../adapters/index.ts";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-blueprints.js";
+import { planningCanvasRoutes } from "../routes/planning-canvases.js";
+import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
+import { planningCanvasBlueprintBoardId } from "../services/planning-canvas-blueprints.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -29,10 +32,20 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  * `onBehalfOfUserId` = the caller. Site: blueprint apply (`issue_assigned`).
  */
 
-const seen = vi.hoisted(() => ({ app: null as null | express.Express, persons: new Map<string, string | null>() }));
+const seen = vi.hoisted(() => ({
+  app: null as null | express.Express,
+  persons: new Map<string, string | null>(),
+  boardPath: null as null | string,
+  levels: new Map<string, string>(),
+}));
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async (ctx: { runId: string; authToken?: string }) => {
   const res = await request(seen.app!).get("/api/probe").set("authorization", `Bearer ${ctx.authToken}`);
   seen.persons.set(ctx.runId, res.status === 200 ? res.body.onBehalfOfUserId : `status ${res.status}`);
+  if (seen.boardPath) {
+    // A2 (PAR-15440): the level this run gets on the board, through the real middleware.
+    const board = await request(seen.app!).get(seen.boardPath).set("authorization", `Bearer ${ctx.authToken}`);
+    seen.levels.set(ctx.runId, board.status === 200 ? board.body.access : `status ${board.status}`);
+  }
   return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "Canvas blueprint wake test run.", provider: "test", model: "test-model" };
 }));
 
@@ -62,6 +75,8 @@ describe("planning canvas blueprint wake database support", () => {
   beforeEach(() => {
     vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "planning-canvas-blueprints-wakes");
     seen.persons.clear();
+    seen.levels.clear();
+    seen.boardPath = null;
     mockAdapterExecute.mockClear();
   });
 
@@ -82,6 +97,7 @@ describe("planning canvas blueprint wake database support", () => {
     api.get("/probe", (req, res) => {
       res.json({ type: req.actor.type, onBehalfOfUserId: req.actor.type === "agent" ? req.actor.onBehalfOfUserId ?? null : null });
     });
+    api.use(planningCanvasRoutes(db));
     api.use(planningCanvasBlueprintRoutes(db, { heartbeat }));
     app.use("/api", api);
     app.use(errorHandler);
@@ -137,5 +153,26 @@ describe("planning canvas blueprint wake database support", () => {
     const executed = runs.filter((run) => seen.persons.has(run.id));
     expect(executed.length).toBeGreaterThan(0);
     expect(executed.map((run) => seen.persons.get(run.id))).toEqual(executed.map(() => MEMBER));
+  });
+
+  it("A2 (PAR-15440): the applier owns the new personal board, and each issue_assigned run gets edit on it", async () => {
+    vi.stubEnv(PLANNING_CANVAS_AGENT_GRANTS_ENV, "on");
+    const idempotencyKey = "wake-blueprint-owner";
+    seen.boardPath = `/api/companies/${companyId}/planning-canvases/${planningCanvasBlueprintBoardId(companyId, MEMBER, idempotencyKey)}`;
+    const started = new Date();
+    const res = await apply({
+      blueprintId: "agent_workflow_map",
+      idempotencyKey,
+      parentIssue: true,
+      issues: [{ key: "step-research", assigneeAgentId: agentId }, { key: "step-build", assigneeAgentId: agentId }],
+    });
+    expect(res.status, res.text).toBe(201);
+    expect(res.body.board).toMatchObject({ scope: "personal" });
+    expect(seen.boardPath).toContain(res.body.board.id);
+    const runs = await runsFor(res.body.issues.map((issue: { id: string }) => issue.id), started);
+    const executed = runs.filter((run) => seen.levels.has(run.id));
+    expect(executed.length).toBeGreaterThan(0);
+    expect(executed.map((run) => [run.responsibleUserId, seen.persons.get(run.id), seen.levels.get(run.id)]))
+      .toEqual(executed.map(() => [MEMBER, MEMBER, "edit"]));
   });
 });

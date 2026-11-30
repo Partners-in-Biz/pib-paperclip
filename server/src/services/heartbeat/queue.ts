@@ -102,6 +102,12 @@ import {
 import {
   escalateStuckOwnerExitWait, isEscalatedOwnerExitWait, ownerExitEscalatedSql, ownerExitRetryExhausted,
 } from "./owner-exit-retry.js";
+import {
+  ORPHAN_DEFERRED_MAX_ATTEMPTS,
+  ORPHAN_DEFERRED_RETRY_COOLDOWN_MS,
+  orphanDeferredLiveCandidateSql,
+  orphanDeferredStaleCandidateSql,
+} from "./orphan-deferred-wakeup.js";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -2270,6 +2276,188 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
   }
 
+  /**
+   * PAR-15471: reclaim or clean up orphaned `deferred_issue_execution` wakes
+   * left parked with `run_id IS NULL` and no active execution lock or live run.
+   *
+   * 1. Stale rows (>= 24 h) on finished, reassigned, or deleted tasks are
+   *    cancelled cleanly so they do not sit in `deferred_issue_execution`
+   *    forever.
+   * 2. Live rows (>= 10 min, <= 7 d) on open tasks assigned to an invokable
+   *    agent with no execution blocker are replayed through ordinary
+   *    `enqueueWakeup` (bounded by `ORPHAN_DEFERRED_MAX_ATTEMPTS` and a retry
+   *    cooldown), or cancelled if the agent already ran on the task after the
+   *    wake was created.
+   */
+  async function reclaimOrphanedDeferredWakeups(scope: DeferredReceiptRecoveryOptions = {}) {
+    const now = new Date();
+    const cutoff = await getWorktreeExecutionCutoff();
+
+    // Pass 1: cancel stale deferred wakes on terminal, reassigned, or deleted tasks.
+    const staleRows = await db.select({ id: agentWakeupRequests.id })
+      .from(agentWakeupRequests)
+      .where(and(
+        scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
+        scope.requestId ? eq(agentWakeupRequests.id, scope.requestId) : undefined,
+        orphanDeferredStaleCandidateSql(now),
+        cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
+      ))
+      .orderBy(asc(agentWakeupRequests.createdAt))
+      .limit(50);
+    if (staleRows.length > 0) {
+      await db.update(agentWakeupRequests)
+        .set({
+          status: "cancelled",
+          finishedAt: now,
+          updatedAt: now,
+          error: "Deferred execution wake no longer applies: task finished, reassigned, or deleted",
+        })
+        .where(and(
+          inArray(agentWakeupRequests.id, staleRows.map(row => row.id)),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+        ));
+    }
+
+    // Pass 2: reclaim orphaned live deferred wakes with no active execution lock.
+    const candidates = await db.select({ wake: agentWakeupRequests })
+      .from(agentWakeupRequests)
+      .where(and(
+        scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
+        scope.requestId ? eq(agentWakeupRequests.id, scope.requestId) : undefined,
+        orphanDeferredLiveCandidateSql(now),
+        cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
+      ))
+      .orderBy(desc(agentWakeupRequests.createdAt), desc(agentWakeupRequests.id))
+      .limit(50);
+
+    const cancelOrphan = async (wakeId: string, error: string) => {
+      await db.update(agentWakeupRequests)
+        .set({ status: "cancelled", finishedAt: now, updatedAt: now, error })
+        .where(and(
+          eq(agentWakeupRequests.id, wakeId),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+        ));
+    };
+
+    const seen = new Set<string>();
+    for (const { wake } of candidates) {
+      const issueId = readNonEmptyString(wake.payload?.issueId);
+      if (!issueId) continue;
+      const key = `${wake.agentId}:${issueId}`;
+      if (seen.has(key)) {
+        await cancelOrphan(wake.id, "Superseded by newer orphaned deferred wake");
+        continue;
+      }
+
+      const [laterRun] = await db.select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(and(
+          eq(heartbeatRuns.companyId, wake.companyId),
+          eq(heartbeatRuns.agentId, wake.agentId),
+          sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`,
+          gt(heartbeatRuns.createdAt, wake.createdAt),
+        ))
+        .limit(1);
+      // Candidates are newest first: claim the key before any skip branch so an
+      // older sibling is never replayed while the newest wake is parked.
+      seen.add(key);
+      if (laterRun) {
+        await cancelOrphan(wake.id, "Superseded by later run for this agent on this task");
+        continue;
+      }
+
+      if (await getExecutionBlocker(db, wake.companyId, issueId)) continue;
+
+      const existingPayload = parseObject(wake.payload);
+      const reclaim = parseObject(existingPayload.orphanDeferredReclaim);
+      const lastAttemptMs = typeof reclaim.lastAttemptAt === "string"
+        ? Date.parse(reclaim.lastAttemptAt)
+        : Number.NaN;
+      if (Number.isFinite(lastAttemptMs) && now.getTime() - lastAttemptMs < ORPHAN_DEFERRED_RETRY_COOLDOWN_MS) {
+        continue;
+      }
+
+      const prevAttempt = Number(reclaim.attempt ?? 0);
+      const attempt = prevAttempt + 1;
+      if (attempt > ORPHAN_DEFERRED_MAX_ATTEMPTS) {
+        logger.warn({ wakeId: wake.id, issueId, agentId: wake.agentId }, "orphaned deferred wake exceeded reclaim retry limit");
+        await cancelOrphan(wake.id, "Orphaned deferred wake exceeded reclaim retry limit");
+        continue;
+      }
+
+      const nextReclaim = {
+        attempt,
+        lastAttemptAt: now.toISOString(),
+      };
+      const [claimed] = await db.update(agentWakeupRequests)
+        .set({
+          payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{orphanDeferredReclaim}', ${JSON.stringify(nextReclaim)}::jsonb)`,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(agentWakeupRequests.id, wake.id),
+          eq(agentWakeupRequests.status, "deferred_issue_execution"),
+          isNull(agentWakeupRequests.runId),
+          sql`coalesce((${agentWakeupRequests.payload}->'orphanDeferredReclaim'->>'attempt')::int, 0) = ${prevAttempt}`,
+        ))
+        .returning({ id: agentWakeupRequests.id });
+      if (!claimed) continue;
+
+      const context = parseObject(existingPayload[DEFERRED_WAKE_CONTEXT_KEY]);
+      const {
+        executionWait: _wait,
+        interruptedRunId: _interruptedRunId,
+        [DEFERRED_WAKE_CONTEXT_KEY]: _context,
+        ...cleanPayload
+      } = existingPayload;
+      cleanPayload.orphanDeferredReclaim = { sourceWakeId: wake.id, attempt };
+
+      const source = (["timer", "assignment", "on_demand", "automation"] as const)
+        .find(s => s === wake.source) ?? "automation";
+      const triggerDetail = (["manual", "ping", "callback", "system"] as const)
+        .find(t => t === wake.triggerDetail);
+      const actorType = (["user", "agent", "system"] as const)
+        .find(t => t === wake.requestedByActorType) ?? "system";
+      const replayReason = readNonEmptyString(context.wakeReason)
+        ?? (wake.reason && wake.reason !== "issue_execution_deferred" ? wake.reason : "deferred_redeliver");
+
+      try {
+        const run = await enqueueWakeup(wake.agentId, {
+          causingActor: wakeCausingActorFromStoredWake(wake, context),
+          source,
+          triggerDetail,
+          reason: replayReason,
+          payload: cleanPayload,
+          contextSnapshot: context,
+          requestedByActorType: actorType,
+          requestedByActorId: wake.requestedByActorId ?? null,
+          idempotencyKey: `orphan-deferred-reclaim:${wake.id}:${attempt}`,
+        });
+        if (run) {
+          await db.update(agentWakeupRequests)
+            .set({
+              status: "coalesced",
+              runId: run.id,
+              finishedAt: new Date(),
+              updatedAt: new Date(),
+              error: "Reclaimed orphaned deferred wake",
+            })
+            .where(and(
+              eq(agentWakeupRequests.id, wake.id),
+              eq(agentWakeupRequests.status, "deferred_issue_execution"),
+              isNull(agentWakeupRequests.runId),
+            ));
+        }
+      } catch (err) {
+        if (err instanceof PersistedExecutionWaitRefusal) continue;
+        scope.onError?.(err);
+        logger.warn({ err, wakeId: wake.id, issueId }, "failed to reclaim orphaned deferred wake");
+      }
+    }
+  }
+
   async function resumeDeferredExecutionReceipts(scope: DeferredReceiptRecoveryOptions = {}) {
     if ((await getSchedulingSuppression()).suppressed) return;
     await resumeExecutionWaitComments(scope);
@@ -2485,6 +2673,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
     }
 
+    await reclaimOrphanedDeferredWakeups(scope).catch((err) => {
+      scope.onError?.(err);
+      logger.warn({ err }, "orphaned deferred wakeup reclaim sweep failed");
+    });
   }
 
   async function resumeQueuedRuns() {

@@ -421,6 +421,7 @@ const BOARD_AND_EDIT_WORK: Array<[string, Record<string, unknown>]> = [
   ["video-edit-create", { assetIds: [CLIENT_ASSET] }],
   ["video-edit-apply-ops", { editId: CLIENT_EDIT, baseRevision: 1, ops: [] }],
   ["video-edit-caption", { editId: CLIENT_EDIT, clipId: "c1" }],
+  ["video-edit-reframe", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-detect-beats", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-to-beat", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-silences", { editId: CLIENT_EDIT, clipId: "c1" }],
@@ -432,6 +433,12 @@ const BOARD_AND_EDIT_WORK: Array<[string, Record<string, unknown>]> = [
   ["video-edit-version-save", { editId: CLIENT_EDIT, name: "First" }],
   ["video-edit-restore", { editId: CLIENT_EDIT, versionId: "v1", baseRevision: 1 }],
   ["video-edit-delete", { editId: CLIENT_EDIT }],
+  ["video-edit-brand-kit-get", { client: `company:${CLIENT}` }],
+  ["video-edit-brand-kit-save", { client: `company:${CLIENT}`, kit: { handle: "@acme" } }],
+  ["video-edit-apply-brand-kit", { editId: CLIENT_EDIT, baseRevision: 1 }],
+  ["video-edit-template-save", { editId: CLIENT_EDIT, name: "Promo" }],
+  ["video-edit-template-list", { client: `company:${CLIENT}` }],
+  ["video-edit-from-template", { templateId: "t1", client: `company:${CLIENT}`, slots: { 1: CLIENT_ASSET } }],
 ];
 
 describe("Studio person path: client boards and video edits are closed to restricted members (PAR-14298)", () => {
@@ -441,7 +448,9 @@ describe("Studio person path: client boards and video edits are closed to restri
   it.each(BOARD_AND_EDIT_WORK)("%s: refused for a restricted member, nothing sent or written", async (key, params) => {
     const { harness, writes, configReads, emits } = await studio();
     const stateWrites = vi.spyOn(harness.ctx.state, "set");
+    const entityWrites = vi.spyOn(harness.ctx.entities, "upsert");
     expect(await harness.performAction(key, params, { companyId: CO, actor: restricted })).toEqual(refused(MEMBER_RESTRICTED));
+    expect(entityWrites).not.toHaveBeenCalled();
     expect(configReads).not.toHaveBeenCalled();
     expect(emits()).toEqual([]);
     expect(writes).toEqual([]);
@@ -464,6 +473,9 @@ describe("Studio person path: client boards and video edits are closed to restri
     expect(ids(((await harness.performAction("video-edit-list", {}, as)) as { edits: Array<{ id: string }> }).edits)).toEqual([OWN_EDIT]);
     expect(await harness.performAction("video-edit-render-status", { renderId: OWN_RENDER }, as)).toMatchObject({ id: OWN_RENDER });
     expect(await harness.performAction("video-edit-versions-list", { editId: OWN_EDIT }, as)).toEqual({ versions: [] });
+    // Own work's video brand kit (PAR-10185): a restricted member reads and saves it.
+    expect(await harness.performAction("video-edit-brand-kit-save", { kit: { handle: "@us" } }, as)).toMatchObject({ scope: "own", stored: { handle: "@us" } });
+    expect(await harness.performAction("video-edit-brand-kit-get", {}, as)).toMatchObject({ scope: "own", crm: "none", stored: { handle: "@us" } });
   });
 
   it("core's answer missing: the video edit list is refused when a client's edit is in it, own work still lists", async () => {

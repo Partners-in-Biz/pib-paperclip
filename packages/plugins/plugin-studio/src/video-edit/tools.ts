@@ -4,12 +4,19 @@
  * issue of the run unless the call names one.
  */
 import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
+import type { BrandKitReader } from "../brand-kit.js";
 import { StudioError } from "../errors.js";
+import { scopeForWork, scopeInput } from "../scope.js";
 import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
+import { applyBrandKitAction } from "./apply-brand-kit.js";
+import { brandKitAction } from "./brand-kits.js";
+import { saveEditTemplateAction } from "./edit-templates.js";
+import { createFromTemplateAction, listEditTemplatesAction } from "./from-template.js";
 import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
 import { cutToBeatAction } from "./cut-to-beat.js";
 import { musicAction, type MusicDeps } from "./music.js";
+import { reframeClipAction, type ReframeDeps } from "./reframe.js";
 import { cutSilencesAction, type SilenceDeps } from "./silence.js";
 import { voiceoverAction, type VoiceoverDeps } from "./voiceover.js";
 
@@ -19,6 +26,7 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-list",
   "video-edit-apply-ops",
   "video-edit-caption",
+  "video-edit-reframe",
   "video-edit-render",
   "video-edit-render-status",
   "video-edit-cancel-render",
@@ -28,6 +36,11 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-detect-beats",
   "video-edit-cut-to-beat",
   "video-edit-cut-silences",
+  "video-edit-brand-kit",
+  "video-edit-apply-brand-kit",
+  "video-edit-template-save",
+  "video-edit-template-list",
+  "video-edit-from-template",
 ] as const;
 
 export const isVideoEditTool = (name: string): boolean => (VIDEO_EDIT_TOOL_NAMES as readonly string[]).includes(name);
@@ -39,7 +52,7 @@ export async function runVideoEditTool(
   params: Record<string, unknown>,
   run: Pick<ToolRunContext, "companyId" | "agentId"> & { runId?: string },
   work: { projectId: string | null; issueId?: string | null },
-  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps } = {},
+  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader; reframe?: ReframeDeps } = {},
 ): Promise<unknown> {
   const companyId = run.companyId;
   const actor = { agentId: run.agentId };
@@ -56,6 +69,8 @@ export async function runVideoEditTool(
       return applyOpsAction(ctx, companyId, params, actor);
     case "video-edit-caption":
       return captionClipAction(ctx, companyId, params, actor, deps);
+    case "video-edit-reframe":
+      return reframeClipAction(ctx, companyId, params, actor, deps.reframe);
     case "video-edit-render":
       return renderAction(ctx, companyId, params, actor);
     case "video-edit-render-status":
@@ -75,6 +90,26 @@ export async function runVideoEditTool(
       return cutToBeatAction(ctx, companyId, params, actor, deps.beats);
     case "video-edit-cut-silences":
       return cutSilencesAction(ctx, companyId, params, actor, deps.silence);
+    case "video-edit-brand-kit": {
+      // The scope is the issue's project's client unless the call names one; naming another client is refused.
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return brandKitAction(ctx, companyId, params, where, actor, deps.brandKit);
+    }
+    case "video-edit-apply-brand-kit":
+      // The kit is the edit's own scope's: the edit names it, not the run's project (another client's kit is refused).
+      return applyBrandKitAction(ctx, companyId, params, actor, { probe: deps.probe, brandKit: deps.brandKit });
+    case "video-edit-template-save":
+      // Filed under the edit's own scope or own work; the edit names the scope, not the run's project.
+      return saveEditTemplateAction(ctx, companyId, params, actor);
+    case "video-edit-template-list": {
+      // The templates a new edit in this scope may use: the issue's project's client unless the call names one.
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return listEditTemplatesAction(ctx, companyId, where.scope);
+    }
+    case "video-edit-from-template": {
+      const projectId = (typeof params.projectId === "string" && params.projectId.trim()) || work.projectId;
+      return createFromTemplateAction(ctx, companyId, { ...params, projectId }, actor);
+    }
     default:
       throw new StudioError(`Unknown tool ${name}`);
   }

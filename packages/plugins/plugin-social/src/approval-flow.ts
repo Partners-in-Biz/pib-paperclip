@@ -33,6 +33,7 @@ import { closeWeeklyReviewItem } from "./weekly-review.js";
 import { validatePostRow } from "./validate.js";
 import { growthEnv, type GrowthEnv } from "./growth/host.js";
 import { effectiveMediaRule } from "./growth/service.js";
+import { readClientBrandKit } from "./brand-kit.js";
 import type { Experiment } from "./growth/store.js";
 import type { MediaExperiment } from "@partnersinbiz/pib-plugin-kit";
 
@@ -589,6 +590,10 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
     // Load experiment if tagged (for control arm exemption)
     const { experiment: mediaExperiment, arm: experimentArmName } = await mediaExperimentForPost(env, companyId, post);
 
+    // Auto-read the client's CRM brand kit so banned words act as hard blockers during review
+    const brandKit = await readClientBrandKit(ctx, companyId, scope);
+    const bannedWords = brandKit?.kit.bannedWords ?? [];
+
     // Score the post for each platform and aggregate all blockers
     let minScore = 100;
     let allBlockers: Map<string, string> = new Map(); // blocker text -> platform list
@@ -605,6 +610,7 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
         experimentId: post.experiment_id ?? null,
         arm: experimentArmName ?? null,
         experiment: mediaExperiment,
+        bannedWords,
         tone: input.toneScore != null && input.toneReason?.trim() ? { score: input.toneScore, source: "reviewer", reason: input.toneReason } : (input.toneScore != null ? { score: input.toneScore, source: "reviewer" } : null),
       });
 

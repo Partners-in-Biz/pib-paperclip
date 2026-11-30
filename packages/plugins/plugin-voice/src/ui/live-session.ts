@@ -159,7 +159,7 @@ export class LiveSession {
     this.openSocket(this.info);
     // Warm the chat issue so the first turn goes out at once; a failure is retried on that send.
     for (const note of this.opts.context.notes) this.addNote(note);
-    void this.chat.resolve().then((target) => this.announceTarget(target), () => undefined);
+    void this.chat.begin().then((target) => this.announceTarget(target), () => undefined);
     if (this.opts.refreshInfo) document.addEventListener("visibilitychange", this.onVisibility);
 
     try {
@@ -565,7 +565,8 @@ export class LiveSession {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
       try {
-        const target = await this.chat.submit(text, requestId);
+        const { target, note } = await this.chat.post(text, requestId);
+        if (note) this.addNote(`${note.charAt(0).toUpperCase()}${note.slice(1)}`);
         this.announceTarget(target);
         this.chatIssues.add(target.issueId);
         this.watch(target.issueId, target.ref);

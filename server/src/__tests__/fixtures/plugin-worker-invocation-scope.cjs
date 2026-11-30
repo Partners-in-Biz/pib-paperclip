@@ -9,7 +9,9 @@ function send(message) {
 
 function sendNestedHostRequest(originalRequest, invocationId) {
   const nestedId = `nested-${nextRequestId++}`;
-  const params = originalRequest.params?.params ?? {};
+  // `executeTool` carries its input in `parameters`, `onEvent` in the event payload.
+  const params = originalRequest.params?.params ?? originalRequest.params?.parameters
+    ?? originalRequest.params?.event?.payload ?? {};
   const mode = params.mode;
   const requestedCompanyId = params.requestedCompanyId;
   const hostMethod = params.hostMethod || "companies.get";
@@ -28,7 +30,7 @@ function sendNestedHostRequest(originalRequest, invocationId) {
   }
   // `nestedParams` sends exactly these params, for shapes the switch below
   // does not build (instance state, wildcard key, unfiltered subscribe, ...).
-  const nestedParams = params.nestedParams ? params.nestedParams : hostMethod === "secrets.resolve"
+  const builtParams = params.nestedParams ? params.nestedParams : hostMethod === "secrets.resolve"
     ? {
         companyId: requestedCompanyId,
         secretRef: {
@@ -59,6 +61,11 @@ function sendNestedHostRequest(originalRequest, invocationId) {
     : {
         companyId: requestedCompanyId,
       };
+  // `revealInvocationId` puts the live invocation id in the nested params, so a
+  // test can make another worker echo it (PAR-15533, a foreign id).
+  const nestedParams = params.revealInvocationId
+    ? { ...builtParams, revealedInvocationId: invocationId }
+    : builtParams;
   const nestedRequest = {
     jsonrpc: "2.0",
     id: nestedId,
@@ -70,9 +77,11 @@ function sendNestedHostRequest(originalRequest, invocationId) {
     nestedRequest.paperclipInvocationId = invocationId;
   } else if (mode === "unknown") {
     nestedRequest.paperclipInvocationId = "unknown-invocation";
+  } else if (mode === "given") {
+    nestedRequest.paperclipInvocationId = params.givenInvocationId;
   }
 
-  pendingNested.set(nestedId, originalRequest.id);
+  pendingNested.set(nestedId, { originalId: originalRequest.id, asToolResult: params.asToolResult === true });
   send(nestedRequest);
 }
 
@@ -86,7 +95,7 @@ rl.on("line", (line) => {
   const message = JSON.parse(line);
 
   if (message.id && pendingNested.has(message.id)) {
-    const originalId = pendingNested.get(message.id);
+    const { originalId, asToolResult } = pendingNested.get(message.id);
     pendingNested.delete(message.id);
     if (message.error) {
       send({
@@ -100,7 +109,8 @@ rl.on("line", (line) => {
     send({
       jsonrpc: "2.0",
       id: originalId,
-      result: message.result,
+      // `asToolResult` answers an `executeTool` call in the tool result shape.
+      result: asToolResult ? { content: JSON.stringify(message.result ?? null) } : message.result,
     });
     return;
   }
@@ -113,13 +123,13 @@ rl.on("line", (line) => {
       id: message.id,
       result: {
         ok: true,
-        supportedMethods: ["getData", "performAction", "resourceLifecycle", "workspaceOperation"],
+        supportedMethods: ["getData", "performAction", "resourceLifecycle", "workspaceOperation", "executeTool", "onEvent"],
       },
     });
     return;
   }
 
-  if (["getData", "performAction", "resourceLifecycle", "workspaceOperation"].includes(method)) {
+  if (["getData", "performAction", "resourceLifecycle", "workspaceOperation", "executeTool", "onEvent"].includes(method)) {
     sendNestedHostRequest(message, message.paperclipInvocation?.id);
     return;
   }

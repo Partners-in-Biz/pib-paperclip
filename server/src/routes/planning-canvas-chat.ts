@@ -57,6 +57,7 @@ export function planningCanvasChatRoutes(db: Db, deps: PlanningCanvasCommentsDep
       {
         board,
         askerUserId,
+        asker: req.actor,
         issuePrefix: company.issuePrefix,
         // The guards of `POST /companies/:companyId/issues` on the thread body (as the mention path).
         guard: async (body) => {

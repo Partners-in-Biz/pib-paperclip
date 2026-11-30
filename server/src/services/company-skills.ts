@@ -2414,6 +2414,31 @@ async function resolveExistingSkillDirectory(skillDir: string | null) {
   return dirStat?.isDirectory() && skillFileStat?.isFile() ? skillDir : null;
 }
 
+/** Sorted path, mode and content hash of an installed skill folder; null for links or a folder over the bounds. */
+async function hashSkillFolderForReuse(root: string): Promise<string | null> {
+  const lines: string[] = [];
+  let bytes = 0;
+  const walk = async (relative: string): Promise<boolean> => {
+    for (const name of (await fs.readdir(path.join(root, relative))).sort()) {
+      if (name === ".git") continue;
+      const rel = relative ? `${relative}/${name}` : name;
+      const stat = await fs.lstat(path.join(root, rel));
+      if (stat.isSymbolicLink() || lines.length >= 2_000) return false;
+      if (stat.isDirectory()) { lines.push(`d ${rel}`); if (!await walk(rel)) return false; continue; }
+      if (!stat.isFile()) return false;
+      bytes += stat.size;
+      if (bytes > 32 * 1024 * 1024) return false;
+      lines.push(`f ${rel} ${(stat.mode & 0o777).toString(8)} ${createHash("sha256").update(await fs.readFile(path.join(root, rel))).digest("hex")}`);
+    }
+    return true;
+  };
+  try {
+    return await walk("") ? createHash("sha256").update(lines.join("\n")).digest("hex") : null;
+  } catch {
+    return null;
+  }
+}
+
 function buildMissingRuntimeSourceDetail(skill: Pick<CompanySkill, "name" | "sourceLocator" | "metadata">) {
   const marker = getMissingSourceMarker(skill.metadata);
   const sourcePath = asString(marker?.sourcePath) ?? normalizeSourceLocatorDirectory(skill.sourceLocator);
@@ -6168,6 +6193,32 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     }));
   }
 
+  /**
+   * Voice light preparation (PAR-15303): one fingerprint per readable skill key, from its row (id, versions,
+   * access, update time) and, for an installed local folder, the folder's bytes. A key the actor cannot read
+   * has no entry, so a revoked or removed skill never matches a reused selection.
+   */
+  async function runtimeSkillReuseFingerprints(companyId: string, keys: string[]): Promise<Map<string, string>> {
+    const fingerprints = new Map<string, string>();
+    if (keys.length === 0 || !visibility().canReadCompany(companyId)) return fingerprints;
+    const rows = await db.select({ id: companySkills.id, key: companySkills.key, sourceType: companySkills.sourceType,
+      sourceLocator: companySkills.sourceLocator, metadata: companySkills.metadata, currentVersionId: companySkills.currentVersionId,
+      accessSourceId: companySkills.accessSourceId, updatedAt: companySkills.updatedAt })
+      .from(companySkills)
+      .where(and(eq(companySkills.companyId, companyId), inArray(companySkills.key, [...new Set(keys)]), await visibility().condition(companyId)));
+    for (const row of rows) {
+      const local = row.sourceType === "local_path" && (row.metadata as Record<string, unknown> | null)?.sourceKind !== "paperclip_bundled"
+        ? await resolveExistingSkillDirectory(normalizeSkillDirectory({ sourceType: row.sourceType, sourceLocator: row.sourceLocator } as SkillSourceInfoTarget))
+        : null;
+      const folder = local ? await hashSkillFolderForReuse(local) : null;
+      if (local && !folder) continue;
+      // Row part, then folder part: a reconcile may snapshot a version (the row part moves), never the folder part.
+      fingerprints.set(row.key, `${createHash("sha256").update(JSON.stringify([row.id, row.currentVersionId, row.accessSourceId,
+        row.updatedAt?.toISOString() ?? null, row.sourceType, row.sourceLocator])).digest("hex")}:${folder ?? "-"}`);
+    }
+    return fingerprints;
+  }
+
   async function listRuntimeSkillEntriesLocked(
     companyId: string,
     options: RuntimeSkillEntryOptions,
@@ -7590,5 +7641,6 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     resetSkill,
     listRuntimeSkillEntries,
     withRuntimeSkillEntries,
+    runtimeSkillReuseFingerprints,
   };
 }
