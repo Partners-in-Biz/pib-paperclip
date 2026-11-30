@@ -621,7 +621,7 @@ export async function gscVerificationToken(env: Env, companyId: string, params: 
   const change = verificationChange(result.method, result.token);
   const wp = await sprintVerifyRoute(env, sprint);
   const google = { ...((sprint.verification.google as Record<string, unknown>) ?? {}), method: result.method, token: result.token, site, property: propertyFor(site), requestedAt: env.now().toISOString(), serviceAccountEmail: sa.email };
-  await db.updateSprint(env.ctx.db, companyId, sprint.id, { verification: { ...sprint.verification, google } });
+  await db.setVerificationKey(env.ctx.db, companyId, sprint.id, "google", google);
   if (change.kind === "dns") {
     await addNeedsYou(env, info, sprint, dnsTxtItem(sprint, result.token, taskId ? [taskId] : []));
   }
@@ -679,7 +679,7 @@ export async function gscVerifySite(env: Env, companyId: string, actor: Actor, p
     settings: { ...integration.settings, auth: "service_account", serviceAccountEmail: sa.email },
   });
   const google = { ...((sprint.verification.google as Record<string, unknown>) ?? {}), method, site, property, verifiedAt: env.now().toISOString(), owners: owners.slice(0, 10), addedToSearchConsole: added };
-  await db.updateSprint(env.ctx.db, companyId, sprint.id, { verification: { ...sprint.verification, google } });
+  await db.setVerificationKey(env.ctx.db, companyId, sprint.id, "google", google);
   for (const key of ["gsc_access", "gsc_dns", "gsc_reconnect"]) await resolveNeedsYou(env, info, sprint, key, "the service account").catch(() => undefined);
   await setVerifyFailure(env, (await db.getSprint(env.ctx.db, companyId, sprint.id)) ?? sprint, "google", null).catch(() => undefined);
   let sitemap: { submitted: boolean; sitemapUrl: string; error?: string } | null = null;
