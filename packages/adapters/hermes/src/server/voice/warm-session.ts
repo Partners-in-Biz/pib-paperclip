@@ -318,12 +318,19 @@ export async function stopVoiceWarmChats(
  * Call start at "profile and warm": the process, then the session when no run is active on the chat.
  * `recheck` runs after `acquire` answered warm (a pause or switch-off can land in between); a reason,
  * or a recheck that fails, stops the process.
+ *
+ * `readRunActive` (PAR-15806) reads "run active" again after the process is up, just before the session
+ * is opened: `runActive` was read before the instructions, the provider lookup, the wait on an earlier
+ * start and the process start, and a run that started (and released the chat) in that time must not
+ * find the session loaded beside it. A run that exists by then keeps the process (`kept / run_active`);
+ * a read that fails counts as a run. A run that starts after this read is caught by the release counter.
  */
 export async function prewarmVoiceChat(
   target: VoiceWarmTarget,
   input: {
     savedSessionId: string | null;
     runActive: boolean;
+    readRunActive?: () => Promise<boolean>;
     recheck?: () => Promise<VoiceHostStopReason | null>;
     callStartedAt?: number;
   },
@@ -358,6 +365,9 @@ export async function prewarmVoiceChat(
       stopped = stop;
       return;
     }
+    const runActive = input.runActive
+      || (input.readRunActive ? await input.readRunActive().catch(() => true) : false);
+    // After every await above: a release during the reads is caught here.
     if (state.releases !== releases || chats.get(id) !== state) {
       // M4g: a run on the chat (or a switch-off) took the session while the process started.
       await acquired.process.stop("session_released");
@@ -367,7 +377,7 @@ export async function prewarmVoiceChat(
     state.process = acquired.process;
     // A new process: the session it may load comes from the store, after any run that released it.
     state.released = false;
-    if (input.runActive || state.coldRunPending) {
+    if (runActive || state.coldRunPending) {
       // Loaded only when no run is active on the chat; `reloadAfterColdRun` loads it after that run.
       state.coldReason = "run_active";
       state.coldRunPending = true;

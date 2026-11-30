@@ -23,7 +23,8 @@ import { readVoiceRunProfileSetting } from "./voice-run-setting.js";
  *   its sweep then removes what an earlier server left.
  * - The call-start route pre-warms a chat at "profile and warm" only ({@link prewarmVoiceCall}). Every input
  *   comes from server records: the agent, the chat's saved session, whether a run is active on the chat, the
- *   chat's last workspace, the voice instruction copy. After the process is up the switches are read again.
+ *   chat's last workspace, the voice instruction copy. After the process is up the switches and "run active"
+ *   are read again (PAR-15806).
  * - Stops the host cannot see: the company setting below "profile and warm", the instance flag off, the board's
  *   agent pause ({@link stopVoiceWarm}). Other pauses (plugin, managed agent, import, the budget hard-stop of the
  *   company) start no run, so no turn reaches the process and the host's idle stop ends it. A changed config part,
@@ -132,10 +133,12 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
     eq(agentTaskSessions.adapterType, agent.adapterType), eq(agentTaskSessions.taskKey, input.chatId)));
   const savedSessionId = typeof session?.params?.sessionId === "string" && session.params.sessionId.trim()
     ? session.params.sessionId.trim() : null;
-  const runs = await db.select({ status: heartbeatRuns.status, context: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+  const readRuns = () => db.select({ status: heartbeatRuns.status, context: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
     .where(and(eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId), eq(heartbeatRuns.issueId, input.chatId)))
     .orderBy(desc(heartbeatRuns.createdAt)).limit(20);
-  const runActive = runs.some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
+  const anyActive = (rows: Array<{ status: string }>) => rows.some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
+  const runs = await readRuns();
+  const runActive = anyActive(runs);
   // The cwd the chat's next run gets: its last run's workspace, else the agent's default workspace.
   const lastCwd = runs.map((run) => (run.context as { paperclipWorkspace?: { cwd?: unknown } } | null)?.paperclipWorkspace?.cwd)
     .find((cwd): cwd is string => typeof cwd === "string" && path.isAbsolute(cwd));
@@ -156,6 +159,9 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
     cwd: lastCwd ?? resolveDefaultAgentWorkspaceDir(agent.id),
     savedSessionId,
     runActive,
+    // PAR-15806: a run that started during the reads and the process start must not find the session
+    // loaded beside it, so "run active" is read again just before the session opens.
+    readRunActive: async () => anyActive(await readRuns()),
     callStartedAt: input.callStartedAt,
     // A pause or switch-off can land between the checks above and the process start.
     recheck: async () => {

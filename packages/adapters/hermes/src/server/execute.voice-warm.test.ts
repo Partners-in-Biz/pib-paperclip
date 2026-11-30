@@ -125,10 +125,16 @@ async function coldRuns(): Promise<Array<{ args: string[]; resumeRoute: string |
   return (await fs.readFile(capturePath, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
-function prewarm(savedSessionId: string | null, runActive = false, recheck?: () => Promise<"agent_paused" | null>, cfg = config()) {
+function prewarm(
+  savedSessionId: string | null,
+  runActive = false,
+  recheck?: () => Promise<"agent_paused" | null>,
+  cfg = config(),
+  readRunActive?: () => Promise<boolean>,
+) {
   return prewarmHermesVoiceCall({
     key: KEY, config: cfg, agent: { id: KEY.agentId, companyId: KEY.companyId, name: "Fixture" },
-    instructionsFilePath, cwd: dir, savedSessionId, runActive, recheck,
+    instructionsFilePath, cwd: dir, savedSessionId, runActive, readRunActive, recheck,
   });
 }
 
@@ -721,6 +727,56 @@ describe("Voice M4g: one session owner at a time between the warm host and other
     await new Promise((r) => setTimeout(r, 250));
     expect(hasVoiceWarmChatForTest(CHAT)).toBe(true);
     expect((await execute(voiceContext({ runId: "run-voice-2" }, "sess-acp"))).resultJson).toMatchObject({ voiceWarm: true });
+  });
+
+  // PAR-15806: "run active" was read once before the process start; a run that starts (and releases the
+  // chat) in that time must not find the session loaded beside it. The call start reads it again.
+  it("a second call start while a run starts during the first one's process start: kept, never loaded beside the run", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = storeBacked({ acquireMs: 600 });
+    let active = false;
+    const readRunActive = async () => active;
+    const first = prewarm("sess-acp", false, undefined, config(), readRunActive);
+    await new Promise((r) => setTimeout(r, 50));
+    const second = prewarm("sess-acp", false, undefined, config(), readRunActive);
+    await new Promise((r) => setTimeout(r, 50));
+    // A typed run starts on the chat and releases it; both starts read "no run active" before it.
+    active = true;
+    await releaseWarmVoiceSession(CHAT, "other_run");
+    expect(await first).toEqual({ kind: "cold", reason: "released" });
+    expect(await second).toEqual({ kind: "kept", reason: "run_active" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.ops()).not.toContain("loadSession");
+  }, 15_000);
+
+  it("a release before the call start reaches the chat, then a run active on the second read: no load", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    // No record yet: the release has nothing to stop.
+    expect(await releaseWarmVoiceSession(CHAT, "other_run")).toEqual({ outcome: "none" });
+    const reads: boolean[] = [];
+    // The first read (the caller's) said no run; the second read sees the run that released the chat.
+    expect(await prewarm("sess-acp", false, undefined, config(), async () => { reads.push(true); return true; }))
+      .toEqual({ kind: "kept", reason: "run_active" });
+    expect(reads).toHaveLength(1);
+    expect(fake.acquires).toHaveLength(1);
+    expect(fake.ops()).not.toContain("loadSession");
+    expect(fake.process.stopped).toBe(false);
+  });
+
+  it("a second read that fails counts as a run active: the session is not opened", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    expect(await prewarm("sess-acp", false, undefined, config(), async () => { throw new Error("db down"); }))
+      .toEqual({ kind: "kept", reason: "run_active" });
+    expect(fake.ops()).not.toContain("loadSession");
+  });
+
+  it("a second read that finds no run opens the session as before", async () => {
+    writeStore([{ id: "sess-acp", source: "acp" }]);
+    const fake = install();
+    expect(await prewarm("sess-acp", false, undefined, config(), async () => false)).toEqual({ kind: "loaded", sessionId: "sess-acp" });
+    expect(fake.calls.filter((c) => c.op === "loadSession")).toHaveLength(1);
   });
 
   it("nothing warm for the chat: the release reports none and stops nothing", async () => {
