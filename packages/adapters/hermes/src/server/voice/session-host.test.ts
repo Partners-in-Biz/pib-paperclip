@@ -333,8 +333,11 @@ describe("voice session host: stops", () => {
     const other = await warm(host, key({ chatId: "y", personUserId: "p2" }));
     const child = childOf("acp", released.pid);
     expect(await host.stopChat({ companyId: "c1", agentId: "a1", chatId: "x" }, "session_released")).toEqual({ stopped: 1, confirmed: true });
-    expect([released.pid, child].every((pid) => !alive(pid as number))).toBe(true);
+    // `confirmed` is the process's own exit (reaped by this server process): gone at once.
+    expect(alive(released.pid)).toBe(false);
     expect(released.stopped).toBe(true);
+    // Its child got the same group SIGKILL; once reparented it is reaped later, so wait for it.
+    await until(() => !alive(child));
     expect(alive(other.pid)).toBe(true);
     // Nothing left for that chat: a second release stops nothing; a new acquire starts a new process.
     expect(await host.stopChat({ companyId: "c1", agentId: "a1", chatId: "x" }, "session_released")).toEqual({ stopped: 0, confirmed: true });
