@@ -17,15 +17,18 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { sameClient, scopeOfRow, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { StudioConfig } from "../config.js";
 import { num, table } from "../db.js";
 import { errorText, StudioError } from "../errors.js";
 import { currentPeriod, withCompanyLock } from "../ledger.js";
 import { EXIT } from "../ml/errors.js";
+import { fineModelReady, resolveProvider } from "../providers/registry.js";
 import { assertOwnKey, kindFor } from "../storage.js";
 import { killIfOurs, type RunResult } from "./ffmpeg.js";
 import { getVideoEdit } from "./store.js";
 import type { EditDoc, MediaClip } from "./timeline.js";
 
+/** The default engine; `local-fine` (MODNet, PAR-15819) is chosen per job (`provider`) or as the company setting. */
 export const MATTE_ENGINE = "local-fast";
 export const MATTE_PER_COMPANY = 3;
 export const MATTE_PER_RUN = 1;
@@ -36,6 +39,7 @@ export const MATTE_MAX_ATTEMPTS = 2;
 export const TOO_LONG = "Took too long; try a shorter part of the clip.";
 /** Longest source range one job cuts out (the runner's measured budget, breakdown rev 2 section 2 item 3). */
 export const MATTE_MAX_SEC = 180;
+export const FINE_NOT_SET_UP = "Fine cut-out is not set up on this server yet (its model file is missing). Use Fast for now; support can install it.";
 /** A cut-out with no `background` lands on this green, which D3c's chroma key can lift in the edit. */
 export const DEFAULT_BACKGROUND = "#00FF00";
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -131,9 +135,13 @@ function videoClip(doc: EditDoc, clipId: string): MediaClip {
 }
 
 /** Queues a background removal of clip `clipId` of edit `editId`. Returns the generation id the agent polls. */
-export async function requestMatte(ctx: PluginContext, companyId: string, params: { editId?: unknown; clipId?: unknown; background?: unknown }, actor: MatteActor) {
+export async function requestMatte(ctx: PluginContext, companyId: string, params: { editId?: unknown; clipId?: unknown; background?: unknown; provider?: unknown }, actor: MatteActor) {
   const clipId = String(params.clipId ?? "").trim();
   if (!clipId) bad("clipId is required: the video clip to cut out.");
+  // Order: this job's `provider`, then the company setting, then local-fast. A broken settings read falls back to the default.
+  const engine = resolveProvider("matting", params.provider, await new StudioConfig(ctx, companyId).providerDefault("matting").catch(() => undefined)).key;
+  // local-fast ships in dist/ml/models (checked at build); MODNet is placed per host, so it is checked here.
+  if (engine === "local-fine" && !fineModelReady()) bad(FINE_NOT_SET_UP, "not_configured");
   const edit = await getVideoEdit(ctx, companyId, String(params.editId ?? "").trim());
   const clip = videoClip(edit.doc, clipId);
   const [asset] = await ctx.db.query<{ name: string; kind: string }>(`SELECT name, kind FROM ${table(ctx, "assets")} WHERE id = $1 AND company_id = $2`, [clip.assetId, companyId]);
@@ -144,13 +152,13 @@ export async function requestMatte(ctx: PluginContext, companyId: string, params
   const background = backgroundRef(await resolveBackground(ctx, companyId, scope, params.background));
   const t = table(ctx, "generations");
   const id = randomUUID();
-  const job: MatteParams = { job: "matte", engine: MATTE_ENGINE, editId: edit.id, clipId, assetId: clip.assetId, version: clip.version, in: clip.in, out: clip.out, background };
+  const job: MatteParams = { job: "matte", engine, editId: edit.id, clipId, assetId: clip.assetId, version: clip.version, in: clip.in, out: clip.out, background };
   await withCompanyLock(companyId, async () => {
     await assertMatteRoom(ctx, companyId, actor.runId);
     await ctx.db.execute(
       `INSERT INTO ${t} (id, group_id, company_id, client_kind, client_ref, client_name, project_id, issue_id, agent_id, run_id, user_id, provider, model, prompt, params, name, status, period, estimated_credits)
        VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'local', $11, $12, $13::jsonb, $14, 'matte_queued', $15, 0)`,
-      [id, companyId, edit.client?.kind ?? null, edit.client?.id ?? null, edit.client?.name ?? null, edit.projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, MATTE_ENGINE, `Background removal of ${asset!.name}`.slice(0, 500), JSON.stringify(job), `${asset!.name} (cut-out)`.slice(0, 200), currentPeriod()],
+      [id, companyId, edit.client?.kind ?? null, edit.client?.id ?? null, edit.client?.name ?? null, edit.projectId, actor.issueId ?? null, actor.agentId ?? null, actor.runId ?? null, actor.userId ?? null, engine, `Background removal of ${asset!.name}`.slice(0, 500), JSON.stringify(job), `${asset!.name} (cut-out)`.slice(0, 200), currentPeriod()],
     );
   });
   return { generationId: id, status: "matte_queued" as const };

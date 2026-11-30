@@ -133,11 +133,11 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     name: "video-edit-remove-background",
     displayName: "Remove the background of a video clip",
     description:
-      `Cut the person out of one video clip of the edit (at most ${MATTE_MAX_SEC} s of it) and put them on a solid colour or a picture. The result is a new video clip on that colour or picture, not a transparent layer. Returns a generationId at once: the work runs in the background (a few minutes), so poll studio-generation-status with that id until it says succeeded; its assetId is the cut-out, a new video in the edit's library. Put it on the clip with video-edit-apply-ops setProps {assetId, version: 1, in: 0, out: <the clip's out minus in>}. The edit is not changed until you do. Free: runs on our server. One at a time per run, ${MATTE_PER_COMPANY} per company; more answers busy.`,
+      `Cut the person out of one video clip of the edit (at most ${MATTE_MAX_SEC} s of it) and put them on a solid colour or a picture. The result is a new video clip on that colour or picture, not a transparent layer. Returns a generationId at once: the work runs in the background (a few minutes), so poll studio-generation-status with that id until it says succeeded; its assetId is the cut-out, a new video in the edit's library. Put it on the clip with video-edit-apply-ops setProps {assetId, version: 1, in: 0, out: <the clip's out minus in>}. The edit is not changed until you do. Engines: local-fast (default; plain backgrounds, and close-ups of hands) or local-fine (MODNet: keeps the whole subject on a busy background, softer hair edges; about 1 min of work per video minute). Free: runs on our server. One at a time per run, ${MATTE_PER_COMPANY} per company; more answers busy.`,
     parametersSchema: schema(["editId", "clipId"], {
       editId: EDIT_ID,
       clipId: text("The video clip to cut out"),
-      provider: { type: "string", enum: PROVIDERS.matting.map((p) => p.key), description: "Optional engine; default: the company's setting" } as JsonSchema,
+      provider: { type: "string", enum: PROVIDERS.matting.map((p) => p.key), description: "Optional engine: local-fast, or local-fine for a busy background or hair; default: the company's setting" } as JsonSchema,
       background: text(`Optional: a colour as #RRGGBB, or the asset id of a picture in the edit's library; default ${DEFAULT_BACKGROUND} (green, which chroma key can lift later)`),
     }),
   },

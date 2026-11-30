@@ -14,11 +14,15 @@ import { listAssets, recordStoredAsset, type StoreInput } from "../src/assets.js
 import { Semaphore } from "../src/ml/slots.js";
 import { assetKey, MAX_ASSET_BYTES } from "../src/storage.js";
 import type { RunHandle, RunResult } from "../src/video-edit/ffmpeg.js";
-import { composeArgs, composeCutOut, createMatteExecutor, derivedAssetId, TOO_LARGE, type MatteDeps } from "../src/video-edit/matte-compose.js";
+import { externalModelPath, MODNET } from "../src/ml/external-models.js";
+import { composeArgs, composeCutOut, createMatteExecutor, derivedAssetId, engineArgs, TOO_LARGE, type MatteDeps } from "../src/video-edit/matte-compose.js";
 import { requestMatte } from "../src/video-edit/matte-jobs.js";
 import { createMatteTicker } from "../src/video-edit/matte-tick.js";
 import { assertAssets } from "../src/video-edit/store.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
+
+// MODNet sits outside the repo (PAR-15819): these tests place it by saying so.
+vi.mock("../src/providers/registry.js", async (orig) => ({ ...(await orig<typeof import("../src/providers/registry.js")>()), fineModelReady: () => true }));
 
 const CO = "11111111-1111-4111-8111-111111111111";
 const ACME = { kind: "company", id: "acme" } as const;
@@ -116,8 +120,8 @@ describe.skipIf(!available)("matte execution against real Postgres", () => {
     return { deps, calls };
   }
 
-  async function runJob(deps: MatteDeps, background?: string) {
-    const { generationId } = await requestMatte(ctx, CO, { editId: "e1", clipId: "c1", background }, { agentId: "agent-1", runId: "run-1" });
+  async function runJob(deps: MatteDeps, background?: string, provider?: string) {
+    const { generationId } = await requestMatte(ctx, CO, { editId: "e1", clipId: "c1", background, provider }, { agentId: "agent-1", runId: "run-1" });
     const ticker = createMatteTicker(ctx, { executor: createMatteExecutor(deps), slot: new Semaphore(1) });
     expect((await ticker.tick()).claimed).toBe(generationId);
     await ticker.settled();
@@ -146,6 +150,16 @@ describe.skipIf(!available)("matte execution against real Postgres", () => {
       expect(await gen(generationId)).toMatchObject({ status: "failed", error_code: "bad_request" });
       expect(calls).toEqual({ runner: [], run: [], download: [], stored: [] });
     }
+  });
+
+  it("local-fine runs the runner with the pinned MODNet path outside the repo and 1200 s (PAR-15819)", async () => {
+    const { deps, calls } = fakes();
+    const id = await runJob(deps, "#112233", "local-fine");
+    expect(await gen(id)).toMatchObject({ status: "succeeded", model: "local-fine" });
+    expect(calls.runner[0]!.timeoutSec).toBe(1200);
+    expect(calls.runner[0]!.args.slice(0, 5)).toEqual(["matte", "--engine", "local-fine", "--model", externalModelPath(MODNET)]);
+    expect(engineArgs("local-fast")).toEqual(["--engine", "local-fast"]);
+    expect(engineArgs("local-fine", () => "/m/modnet.onnx")).toEqual(["--engine", "local-fine", "--model", "/m/modnet.onnx"]);
   });
 
   it("a second cut-out of the same clip succeeds (the matte's source ref is per job)", async () => {
