@@ -30,6 +30,7 @@ import { plural } from "../engine/plain.js";
 import {
   actorLabel,
   assignableUser,
+  bool,
   canonicalSiteUrl,
   cockpitPath,
   companyInfo,
@@ -40,6 +41,7 @@ import {
   reqStr,
   SeoError,
   str,
+  strList,
   type Actor,
   type CompanyInfo,
   type Env,
@@ -49,7 +51,7 @@ import { assertWritable, clockFor, loadSprintContext, requireSprint, sprintCopy 
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { requireClient, scopeParam } from "./scope.js";
 import { cancelRehearsalIssues } from "./rehearsal.js";
-import { materialiseDueTasks, parkSprintTasks, startTasksNow, unparkSprintTasks } from "./tasks.js";
+import { flagHandParkedTasks, materialiseDueTasks, PARK_ISSUES_MAX, parkSprintTasks, restoreParkedTasks, startTasksNow } from "./tasks.js";
 import { nextWeekToRelease } from "../engine/pacing.js";
 import { groupViews } from "./chunks.js";
 import { geoSummary } from "./geo.js";
@@ -671,6 +673,17 @@ export async function setAutopilot(env: Env, companyId: string, actor: Actor, pa
 
 export async function setSprintStatus(env: Env, companyId: string, actor: Actor, params: Params, target: "paused" | "resume" | "archived") {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  // A paused sprint's rows a person parked by hand are flagged by issue identifier, so a later resume hands them back. Nothing else
+  // changes: the sprint stays paused, nothing is parked or restored, no comment is posted.
+  const parkIssues = target === "paused" ? strList(params, "parkIssues", { itemMax: 40 }) : [];
+  // dryRun only previews parkIssues: alone it must never fall through to a real pause (Vera, PAR-15785).
+  if (bool(params, "dryRun") === true && parkIssues.length === 0) throw new SeoError("dryRun works only with parkIssues: nothing was changed.");
+  if (parkIssues.length > 0) {
+    if (sprint.status !== "paused") throw new SeoError("parkIssues is for a sprint that is already paused: pause it first.");
+    if (parkIssues.length > PARK_ISSUES_MAX) throw new SeoError(`parkIssues takes at most ${PARK_ISSUES_MAX} issue identifiers`);
+    const result = await flagHandParkedTasks(env, sprint, parkIssues, bool(params, "dryRun") === true);
+    return { sprintId: sprint.id, status: sprint.status, ...result };
+  }
   const reason = str(params, "reason", { max: 1000 }) ?? null;
   const info = await companyInfo(env, companyId);
   let status: SprintStatus;
@@ -687,14 +700,26 @@ export async function setSprintStatus(env: Env, companyId: string, actor: Actor,
     const closed = await cancelRehearsalIssues(env, sprint);
     return { sprintId: sprint.id, status, previous: sprint.status, rehearsal: true, issuesCancelled: closed.cancelled };
   }
-  // Pause stops the host waking the agent on the sprint's untouched task issues; resume puts them back (PAR-14132).
+  // Pause takes every agent task issue away from the agent (unassigned, backlog); resume hands the flagged ones back, as many as
+  // the sprint has room for, and the daily run restores the rest (PAR-14132, PAR-15785). Archive parks nothing new.
   let parked = 0;
-  if (!rehearsal && target === "paused") parked = await parkSprintTasks(env, sprint);
-  if (!rehearsal && target === "resume") await unparkSprintTasks(env, sprint);
+  let restored: { restored: number; remaining: number } | null = null;
+  if (!rehearsal && target === "paused") parked = await parkSprintTasks(env, sprint, "pause");
+  if (!rehearsal && target === "resume") restored = await restoreParkedTasks(env, { ...sprint, status });
   if (sprint.rootIssueId) {
-    await commentOn(env, companyId, sprint.rootIssueId, `Sprint ${target === "resume" ? `resumed (${status})` : status} by ${actorLabel(actor)}${reason ? `: ${reason}` : ""}.`);
+    const parkedNote = parked ? ` ${parked} task issue${parked === 1 ? "" : "s"} parked (unassigned, backlog).` : "";
+    const restoredNote = restored?.restored ? ` ${restored.restored} parked task issue${restored.restored === 1 ? "" : "s"} handed back${restored.remaining ? `; ${restored.remaining} more follow with the daily run` : ""}.` : "";
+    await commentOn(env, companyId, sprint.rootIssueId, `Sprint ${target === "resume" ? `resumed (${status})` : status} by ${actorLabel(actor)}${reason ? `: ${reason}` : ""}.${parkedNote}${restoredNote}`);
   }
-  return { sprintId: sprint.id, status, previous: sprint.status, ...(parked ? { tasksParked: parked } : {}), ...(rehearsal ? { rehearsal: true } : {}) };
+  return {
+    sprintId: sprint.id,
+    status,
+    previous: sprint.status,
+    ...(parked ? { tasksParked: parked } : {}),
+    ...(restored?.restored ? { tasksRestored: restored.restored } : {}),
+    ...(restored?.remaining ? { tasksStillParked: restored.remaining } : {}),
+    ...(rehearsal ? { rehearsal: true } : {}),
+  };
 }
 
 export async function updateSprintTool(env: Env, companyId: string, actor: Actor, params: Params) {

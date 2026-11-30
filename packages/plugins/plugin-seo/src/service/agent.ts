@@ -12,7 +12,7 @@
  * agent and `grants.set` replaces the whole set, so the existing tools grant
  * is widened (never a second one added) and every other grant is kept.
  */
-import { isFrozenSprint } from "./tasks.js";
+import { isFrozenSprint, isParkedTask } from "./tasks.js";
 import {
   COMPANY_OS_HIRE_SKILL,
   hireStatus,
@@ -379,7 +379,8 @@ export async function adoptUnassignedAgentTasks(env: Env, companyId: string, age
     if (sprint.autopilotMode === "off" || isFrozenSprint(sprint) || isRehearsalSprint(sprint)) continue;
     const tasks = await db.listTasks(env.ctx.db, companyId, sprint.id, { status: ["not_started", "in_progress"], owner: "agent" });
     for (const task of tasks) {
-      if (!task.issueId || task.assigneeKind !== "unassigned") continue;
+      // A parked row is restore's (restoreParkedTasks), which hands it back within the sprint's in-flight cap.
+      if (!task.issueId || task.assigneeKind !== "unassigned" || isParkedTask(task)) continue;
       const issue = await getIssue(env, companyId, task.issueId);
       if (!issue || issue.assigneeAgentId || issue.assigneeUserId || !["todo", "backlog"].includes(String(issue.status))) continue;
       const updated = await patchIssue(env, companyId, task.issueId, { assigneeAgentId: agent.id, status: "todo" });
