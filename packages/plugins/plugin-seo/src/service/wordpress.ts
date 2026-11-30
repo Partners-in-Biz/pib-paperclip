@@ -160,6 +160,7 @@ export async function setVerifyFailure(env: Env, sprint: db.Sprint, kind: Verify
   } else {
     all[kind] = { at: env.now().toISOString(), error: error.slice(0, 500) };
   }
+  // A view for the caller only: the key was merged in SQL below.
   const verification = { ...sprint.verification, wpVerifyFailures: all };
   await db.setVerificationKey(env.ctx.db, sprint.companyId, sprint.id, "wpVerifyFailures", all);
   return { ...sprint, verification };

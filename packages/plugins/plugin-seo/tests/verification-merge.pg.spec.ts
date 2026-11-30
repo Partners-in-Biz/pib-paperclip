@@ -5,6 +5,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as db from "../src/db.js";
 import { NAMESPACE } from "../src/namespace.js";
+import { createEnv } from "../src/service/common.js";
+import { setVerifyFailure } from "../src/service/wordpress.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -44,6 +46,16 @@ describe.skipIf(!available)("verification key merge on Postgres", () => {
     await db.setVerificationKey(pg.ctx.db, "co-1", "sp-1", "launch", { liveAt: "2026-11-02" });
     await db.setVerificationKey(pg.ctx.db, "co-1", "sp-1", "google", { verifiedAt: "2026-11-03" });
     expect(await verification()).toEqual({ launch: { liveAt: "2026-11-02" }, google: { verifiedAt: "2026-11-03" } });
+  });
+
+  it("a shipped writer (setVerifyFailure) from a stale read keeps a key written after the read", async () => {
+    const env = createEnv(pg.ctx);
+    const stale = (await db.getSprint(pg.ctx.db, "co-1", "sp-1"))!;
+    await db.setVerificationKey(pg.ctx.db, "co-1", "sp-1", "launch", { liveAt: "2026-11-02" });
+    await setVerifyFailure(env, stale, "google", "boom");
+    const v = await verification();
+    expect(v.launch).toEqual({ liveAt: "2026-11-02" });
+    expect((v.wpVerifyFailures as Record<string, { error: string }>).google.error).toBe("boom");
   });
 
   it("updateSprint refuses a verification key", async () => {
