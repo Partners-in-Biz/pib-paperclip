@@ -33,7 +33,7 @@ import {
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { branchFor, isCodeTask } from "../engine/site-change.js";
 import { offMessage } from "../engine/switches.js";
-import { decideAssignee, TERMINAL_TASK_STATUSES, type AgentAvailability } from "../engine/sprint.js";
+import { decideAssignee, isFrozenSprint, TERMINAL_TASK_STATUSES, type AgentAvailability } from "../engine/sprint.js";
 import { addDays } from "../engine/time.js";
 import { resolveAgent } from "./agent.js";
 import { assignableUser, bool, cockpitPath, companyInfo, errorMessage, num, reqStr, SeoError, strList, urlParam, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
@@ -174,6 +174,9 @@ export async function openNextGroup(env: Env, companyId: string, taskId: string,
   if (chunks.some((c) => c.status === "open")) return null;
   const next = chunks.find((c) => c.status === "queued");
   if (!next) return null;
+  // A paused or archived sprint opens no group: the row stays queued and the same sweep opens it after resume (PAR-15785).
+  const owning = await db.getSprint(env.ctx.db, companyId, task.sprintId);
+  if (owning && isFrozenSprint(owning)) return null;
   if (!(await db.claimChunk(env.ctx.db, companyId, next.id))) return null;
   try {
     const { sprint, info } = await loadSprintContext(env, companyId, task.sprintId, ctx?.info);

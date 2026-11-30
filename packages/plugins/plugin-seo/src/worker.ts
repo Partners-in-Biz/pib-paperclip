@@ -93,6 +93,7 @@ import { siteLinkView, siteProjectOptions, wordPressSiteOptions } from "./servic
 import { sprintWordPressSite } from "./service/wordpress.js";
 import { loadServiceAccount } from "./service/google-access.js";
 import { SEO_TOOLS, GROWTH_TOOLS } from "./tools.js";
+import { heldSprintRefusal } from "./held-tools.js";
 import { registerSeoTools } from "./growth-host.js";
 
 let env: Env | null = null;
@@ -334,6 +335,9 @@ async function runTool(e: Env, name: string, params: unknown, run: ToolRunContex
       if ("refused" in limited) return toolFail(`Access refused: ${limited.refused}.`);
       params = limited.params;
     }
+    // A paused or archived sprint goes fully still: an agent's call that would do work on it is refused (PAR-15785).
+    const held = await heldSprintRefusal(e, run.companyId, name, asParams(params));
+    if (held) return toolFail(held);
     const data = await dispatch(e, run.companyId, await toolActor(e.ctx, run), name, params);
     // MCP clients need structuredContent to be an object: never return null, arrays or bare values.
     return toolOk(toolSummary(name, data), data);

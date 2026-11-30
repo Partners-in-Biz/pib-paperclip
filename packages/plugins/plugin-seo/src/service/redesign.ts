@@ -10,7 +10,7 @@ import * as db from "../db.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
 import { findBuilders } from "./build.js";
 import { actorLabel, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { assertNotFrozen, loadSprintContext } from "./context.js";
 import { openIssue } from "./issues.js";
 import { taskProjectId } from "./tasks.js";
 import { PREVIEW_BASE } from "./preview-links.js";
@@ -50,7 +50,7 @@ export async function addRedesign(env: Env, companyId: string, actor: Actor, par
   if (actor.kind !== "user") throw new SeoError("A redesign is asked for by a person.");
   const sprintId = reqStr(params, "sprintId");
   const { sprint, clock } = await loadSprintContext(env, companyId, sprintId);
-  assertWritable(sprint);
+  assertNotFrozen(sprint);
   if (isRehearsalSprint(sprint)) throw new SeoError(REHEARSAL_REFUSAL);
   if (!sprint.rootIssueId) throw new SeoError("The sprint has no root issue yet.");
   const rawUrl = reqStr(params, "pageUrl", { max: 2000 });

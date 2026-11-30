@@ -25,9 +25,9 @@ import type { PreviewChanges } from "../engine/preview.js";
 import { whyOf } from "../engine/why.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { companyDisplayName } from "../preferences.js";
-import { SIGNOFF_MODES, type SignoffMode } from "../engine/sprint.js";
+import { isFrozenSprint, SIGNOFF_MODES, type SignoffMode } from "../engine/sprint.js";
 import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { commentOn, patchIssue } from "./issues.js";
 import { closeNeedsYouItems, addNeedsYou } from "./needs-you.js";
 import { previewLink } from "./preview-links.js";
@@ -384,6 +384,8 @@ export async function recheckTaskAnswers(env: Env, sprint: db.Sprint, taskId: st
 }
 
 async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promise<HandoverOutcome> {
+  // A paused sprint hands nothing back: nothing is claimed, and the hand-over sweep picks it up after resume (PAR-15785).
+  if (isFrozenSprint(sprint)) return "waiting";
   const task = await db.getTask(env.ctx.db, sprint.companyId, taskId);
   if (!task || !task.issueId) return "nothing";
   const auto = isAutoSignoff(sprint);
@@ -431,6 +433,8 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
  */
 async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, stamp: string): Promise<boolean> {
   if (!task.issueId) throw new Error("the task has no issue");
+  // A claim on a paused sprint stays open (no handover_done_at) and the sweep finishes it after resume (PAR-15785).
+  if (isFrozenSprint(sprint)) return false;
   const rows = await env.ctx.db.query(
     `SELECT id, page_url, title, status, decision_note, apply_until, changes FROM ${t("previews")}
       WHERE company_id = $1 AND task_id = $2 AND handed_at = $3::timestamptz AND handover_done_at IS NULL ORDER BY page_url, id`,
@@ -508,6 +512,7 @@ export async function retryHandovers(env: Env): Promise<number> {
   const rows = await env.ctx.db.query(
     `SELECT p.id, p.company_id, p.sprint_id, p.task_id, p.page_url, p.handed_at::text AS claim FROM ${t("previews")} p
       WHERE p.task_id IS NOT NULL AND p.handover_done_at IS NULL AND p.handover_attempts < $1 AND p.status IN ('approved', 'declined', 'changes_requested')
+        AND ${notFrozenSql("p.sprint_id")}
         AND ((p.handed_at IS NOT NULL AND p.handed_at < now() - make_interval(mins => $2::int))
           OR (p.handed_at IS NULL AND p.decided_at < now() - make_interval(mins => $2::int) AND (p.decision_source IN ('cockpit', 'api') OR p.confirmed_at IS NOT NULL OR EXISTS (${AUTO_SPRINT_SQL}))
             AND ${PREVIEW_LIVE_SQL}
@@ -530,9 +535,11 @@ export async function retryHandovers(env: Env): Promise<number> {
   for (const g of groups.values()) {
     const ids = JSON.stringify(g.ids);
     try {
+      const sprint = await db.getSprint(env.ctx.db, g.companyId, g.sprintId);
+      // A paused sprint's hand-over waits, unchanged (no attempt counted), and is finished after resume (PAR-15785).
+      if (sprint && isFrozenSprint(sprint)) continue;
       // Counted before the try, so a try that crashes the worker still counts.
       await env.ctx.db.execute(`UPDATE ${t("previews")} SET handover_attempts = handover_attempts + 1 WHERE company_id = $1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb))`, [g.companyId, ids]);
-      const sprint = await db.getSprint(env.ctx.db, g.companyId, g.sprintId);
       if (!sprint) throw new Error("the sprint is gone");
       if (g.claim) {
         const task = await db.getTask(env.ctx.db, g.companyId, g.taskId);

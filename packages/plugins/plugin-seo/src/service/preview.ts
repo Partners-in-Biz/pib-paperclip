@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { reviewerAgentId, wakeIssue, type SafeFetchResult } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../db.js";
 import { t } from "../db.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { checkClaims } from "../engine/claims.js";
 import { checkWhy } from "../engine/why.js";
 import { rubricLines, scorePreviewCopy, type PreviewRubric } from "../engine/rubric.js";
@@ -17,7 +18,7 @@ import { ORIGIN } from "../constants.js";
 import { IN_FLIGHT_MAX_MS, previewRequestKey, REUSE_RECHECK_MS, REUSE_WINDOW_MINUTES } from "../engine/request-key.js";
 import { capComment, commentFingerprint } from "../engine/thread.js";
 import { actorId, assignableUser, bool, errorMessage, num, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { companyInfo } from "./common.js";
 import { seniorTried, startPreviewFix } from "./build.js";
 import { addNeedsYou, closeNeedsYouItems, closeSignoffItems } from "./needs-you.js";
@@ -549,7 +550,7 @@ export async function deliverPreviewAnswers(env: Env): Promise<number> {
   const rows = await env.ctx.db.query(
     `SELECT id, company_id, sprint_id, task_id, issue_id, page_url, title, status, decision_note, draft_key FROM ${t("previews")}
       WHERE decided_at IS NOT NULL AND notified_at IS NULL AND status IN ('approved', 'changes_requested')
-        AND (decision_source = 'email' OR decision_source IS NULL) ORDER BY decided_at LIMIT 25`,
+        AND (decision_source = 'email' OR decision_source IS NULL) AND ${notFrozenSql("sprint_id")} ORDER BY decided_at LIMIT 25`,
   );
   let sent = 0;
   for (const row of rows) {
@@ -560,6 +561,8 @@ export async function deliverPreviewAnswers(env: Env): Promise<number> {
     try {
       // A sprint on automatic sign-off: the plugin takes the answer from here (service/client-signoff.ts).
       const sprint = await db.getSprint(env.ctx.db, companyId, String(row.sprint_id));
+      // A paused sprint's answer waits, unchanged (no notified_at), and is delivered after resume (PAR-15785).
+      if (sprint && isFrozenSprint(sprint)) continue;
       if (sprint && isAutoSignoff(sprint)) {
         if (issueId) {
           const note = row.decision_note ? `\n\n> ${String(row.decision_note).replace(/\n/g, "\n> ")}` : "";

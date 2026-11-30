@@ -2946,6 +2946,7 @@ export async function tasksWithIdleChunks(db: SeoDb, companyId: string): Promise
     `SELECT DISTINCT q.task_id FROM ${t("task_chunks")} q
       WHERE q.company_id = $1 AND q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM ${t("task_chunks")} o WHERE o.task_id = q.task_id AND o.parent_issue_id = q.parent_issue_id AND o.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM ${t("sprints")} fz WHERE fz.id = q.sprint_id AND fz.status IN ('paused', 'archived'))
       LIMIT 50`,
     [companyId],
   );

@@ -22,7 +22,7 @@ import type { AiBotKind } from "../checks/geo.js";
 import { probeKind } from "../engine/geo.js";
 import { sprintLabel } from "../engine/copy.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
-import { TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
+import { isFrozenSprint, TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
 import { verificationKindOf, verifyInstruction } from "../engine/verify-route.js";
 import { resolveAgent } from "./agent.js";
 import { assertPreviewLinksChecked } from "./preview.js";
@@ -43,7 +43,7 @@ import {
   type Env,
   type Params,
 } from "./common.js";
-import { requireSprint, sprintCopy } from "./context.js";
+import { assertNotFrozen, PAUSED_SPRINT_REFUSAL, requireSprint, sprintCopy } from "./context.js";
 import { loadServiceAccount } from "./google-access.js";
 import { bingKeyItem, githubTokenItem, linkSiteItem, serviceAccountItem } from "../engine/items.js";
 import { settingsPath } from "./settings-path.js";
@@ -516,6 +516,8 @@ export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sp
   const item = digest.items.find((i) => i.key === key && i.status === "open");
   if (!item) return { resolved: false, stillOpen: null, tasksContinued: 0 };
   const fresh = (await db.getSprint(env.ctx.db, sprint.companyId, sprint.id)) ?? sprint;
+  // Resolving would hand the waiting task back to the agent: not on a paused sprint, before anything is written (PAR-15785).
+  if ((item.taskIds?.length || key.startsWith("chunk:")) && isFrozenSprint(fresh)) return { resolved: false, stillOpen: PAUSED_SPRINT_REFUSAL, tasksContinued: 0 };
   // A person's word beats the AI-bot probe: it cannot tell a real block from a CDN that lets the real bots in by address.
   const seen = item.check === "geo_firewall" && opts.person ? true : await checkNeedsYouItem(env, info, fresh, item);
   if (seen === false) {
@@ -809,6 +811,7 @@ export async function needsYouResolveTool(env: Env, companyId: string, actor: Ac
     return { ...grant, sprintId: sprint.id, key, resolved: grant.needsYouResolved, applyWindow: "opened" as const };
   }
   const result = await resolveNeedsYou(env, info, sprint, key, actorLabel(actor), note, { person: actor.kind === "user" });
+  if (result.stillOpen === PAUSED_SPRINT_REFUSAL) throw new SeoError(PAUSED_SPRINT_REFUSAL);
   if (!result.resolved && !result.stillOpen) throw new SeoError(`No open Needs you item ${key} on this sprint`);
   // Any caller: a person may also resolve a page change set without knowing the agent still may not write it.
   if (result.resolved && item && needsPageWindow(sprint) && isPageChangeTitle(item.title)) {
@@ -843,6 +846,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
   if (actor.kind !== "user") throw new SeoError("Give to agent is a button for people on the SEO page.");
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   if (isRehearsalSprint(sprint)) throw new SeoError("A rehearsal sprint hands nothing to anybody.");
+  assertNotFrozen(sprint);
   const info = await companyInfo(env, companyId);
   const digest = await currentDigest(env, info, sprint, "read");
   const key = str(params, "key", { max: 200 });
