@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentApiKeys, agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns, instanceUserRoles, issueComments,
@@ -14,7 +14,7 @@ import { approvalRoutes } from "../routes/approvals.js";
 import { decisionRoutes } from "../routes/decisions.js";
 import { issueRoutes } from "../routes/issues.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
-import { assertRestrictedActorMayCloseCard } from "../services/member-restriction/hard-stop-cards.js";
+import { assertRestrictedActorMayCloseCard, hardStopCardAddressee } from "../services/member-restriction/hard-stop-cards.js";
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -300,6 +300,64 @@ describe("hard-stop cards database support", () => {
         .rejects.toMatchObject({ status: 503 });
       resolverFails.on = false;
       expect(await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, w.taskId))).toHaveLength(0);
+    });
+
+    /**
+     * The database the service gets, with one read inside `hardStopCardAddressee`
+     * failing as a dropped connection does (a plain Error, not a typed one). The
+     * read is picked by the keys it selects, which only that helper uses.
+     */
+    const failingRead = (keys: string) => new Proxy(db, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        if (prop !== "select") return value;
+        return (fields?: Record<string, unknown>) => {
+          if (fields && Object.keys(fields).sort().join(",") === keys) {
+            const chain: unknown = new Proxy(() => undefined, {
+              get: (_t, step) => step === "then"
+                ? (_ok: unknown, fail: (error: unknown) => void) => fail(new Error("connection reset"))
+                : () => chain,
+            });
+            return chain;
+          }
+          return (target.select as (f?: Record<string, unknown>) => unknown).call(target, fields);
+        };
+      },
+    }) as typeof db;
+    const unavailable = { status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } };
+
+    it.each([
+      { read: "the run's person", keys: "personId", chat: false },
+      { read: "the company's default person", keys: "defaultUserId", chat: false },
+      { read: "the owners", keys: "userId", chat: false },
+      { read: "the chat check", keys: "chatAgentId", chat: true },
+    ])("AC-X1: a plain database error on $read is 503, nothing written (never an unaddressed card)", async ({ keys, chat }) => {
+      const w = await world("enforce");
+      const issueId = chat ? w.chatId : w.taskId;
+      await expect(issueThreadInteractionService(failingRead(keys)).create({ id: issueId, companyId: w.companyId },
+        { ...CONFIRM, sourceRunId: chat ? w.chatRun : w.taskRun } as never, { agentId: w.agentA }))
+        .rejects.toMatchObject(unavailable);
+      expect(await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, issueId))).toHaveLength(0);
+    });
+
+    it("AC-X1: an unknown company mode is 503, nothing written (never read as `off`)", async () => {
+      const w = await world("enforce");
+      // The check constraint keeps such a value out; drop it to stand for schema drift.
+      await db.execute(sql`ALTER TABLE companies DROP CONSTRAINT companies_member_restriction_mode_check`);
+      try {
+        await db.execute(sql`UPDATE companies SET member_restriction_mode = 'audit' WHERE id = ${w.companyId}`);
+        await expect(issueThreadInteractionService(db).create({ id: w.taskId, companyId: w.companyId },
+          { ...CONFIRM, sourceRunId: w.taskRun } as never, { agentId: w.agentA }))
+          .rejects.toMatchObject(unavailable);
+      } finally {
+        await db.execute(sql`UPDATE companies SET member_restriction_mode = 'enforce' WHERE id = ${w.companyId}`);
+        await db.execute(sql`ALTER TABLE companies ADD CONSTRAINT companies_member_restriction_mode_check
+          CHECK (member_restriction_mode IN ('off', 'report', 'enforce'))`);
+      }
+      expect(await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, w.taskId))).toHaveLength(0);
+      await expect(hardStopCardAddressee(db, { companyId: w.companyId, issueId: w.taskId, kind: "request_confirmation",
+        sourceRunId: w.taskRun, actorUserId: null, addresseeUserId: null, addresseeAgentId: null, knownMode: "audit" }))
+        .rejects.toMatchObject(unavailable);
     });
 
     it("AC-X1: the restriction cannot be read: 503, nothing written", async () => {
