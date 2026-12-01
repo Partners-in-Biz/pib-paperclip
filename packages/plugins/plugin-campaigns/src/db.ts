@@ -1849,3 +1849,91 @@ export async function enrolledContactIds(ctx: PluginContext, campaignId: string)
   const rows = await ctx.db.query<{ contact_id: string }>(`SELECT DISTINCT contact_id FROM ${table(ctx, "campaign_enrollments")} WHERE campaign_id = $1`, [campaignId]);
   return new Set(rows.map((row) => row.contact_id));
 }
+
+/** The enrollments of one campaign with one status (`running`: who may still be sent a step). */
+export async function enrollmentsWithStatus(ctx: PluginContext, campaignId: string, status: EnrollmentDraft["status"]): Promise<EnrollmentDraft[]> {
+  const rows = await ctx.db.query<EnrollmentRow>(
+    `SELECT ${ENROLLMENT_COLUMNS} FROM ${table(ctx, "campaign_enrollments")} WHERE campaign_id = $1 AND status = $2`,
+    [campaignId, status],
+  );
+  return rows.map(mapEnrollment);
+}
+
+export function runningEnrollments(ctx: PluginContext, campaignId: string): Promise<EnrollmentDraft[]> {
+  return enrollmentsWithStatus(ctx, campaignId, "running");
+}
+
+// ---------------------------------------------------------------------------
+// A campaign's own merge fields (`campaign_merge_values`, migration 024)
+// ---------------------------------------------------------------------------
+
+export interface MergeValueRow {
+  field_key: string;
+  email: string;
+  value: string;
+}
+
+/** The values of one campaign (one field, or every field), sorted by field and email. */
+export async function mergeValueRows(ctx: PluginContext, companyId: string, campaignId: string, field?: string): Promise<MergeValueRow[]> {
+  const rows = field
+    ? await ctx.db.query<MergeValueRow>(
+      `SELECT field_key, email, value FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND campaign_id = $2 AND field_key = $3 ORDER BY field_key, email`,
+      [companyId, campaignId, field],
+    )
+    : await ctx.db.query<MergeValueRow>(
+      `SELECT field_key, email, value FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND campaign_id = $2 ORDER BY field_key, email`,
+      [companyId, campaignId],
+    );
+  return [...rows].sort((a, b) => a.field_key.localeCompare(b.field_key) || a.email.localeCompare(b.email));
+}
+
+/** field -> email -> value for one campaign. */
+export async function campaignMergeValues(ctx: PluginContext, companyId: string, campaignId: string): Promise<Map<string, Map<string, string>>> {
+  const values = new Map<string, Map<string, string>>();
+  for (const row of await mergeValueRows(ctx, companyId, campaignId)) {
+    if (!values.has(row.field_key)) values.set(row.field_key, new Map());
+    values.get(row.field_key)!.set(row.email, row.value);
+  }
+  return values;
+}
+
+/** One contact's values in one campaign, by their (lower-cased) address. */
+export async function mergeValuesForEmail(ctx: PluginContext, companyId: string, campaignId: string, email: string): Promise<Record<string, string>> {
+  const rows = await ctx.db.query<{ field_key: string; value: string }>(
+    `SELECT field_key, value FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND campaign_id = $2 AND email = $3`,
+    [companyId, campaignId, email.trim().toLowerCase()],
+  );
+  return Object.fromEntries(rows.map((row) => [row.field_key, row.value]));
+}
+
+/** One statement for every row: insert, or change the value when it differs. Returns how many rows were written. */
+export async function upsertMergeValues(ctx: PluginContext, input: { companyId: string; campaignId: string; field: string; rows: Array<{ email: string; value: string }>; setBy: string | null }): Promise<number> {
+  if (input.rows.length === 0) return 0;
+  const res = await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "campaign_merge_values")} AS m (company_id, campaign_id, field_key, email, value, set_by)
+     SELECT $1, $2, $3, r.email, r.value, $4 FROM jsonb_to_recordset($5::jsonb) AS r(email text, value text)
+     ON CONFLICT (campaign_id, field_key, email) DO UPDATE SET value = EXCLUDED.value, set_by = EXCLUDED.set_by, updated_at = now()
+     WHERE m.value <> EXCLUDED.value`,
+    [input.companyId, input.campaignId, input.field, input.setBy, JSON.stringify(input.rows)],
+  );
+  return res.rowCount;
+}
+
+/** Removes the named emails' values of one field. */
+export async function deleteMergeValues(ctx: PluginContext, companyId: string, campaignId: string, field: string, emails: string[]): Promise<number> {
+  if (emails.length === 0) return 0;
+  const res = await ctx.db.execute(
+    `DELETE FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND campaign_id = $2 AND field_key = $3 AND email = ANY(${textArrayParam(4)})`,
+    [companyId, campaignId, field, JSON.stringify(emails)],
+  );
+  return res.rowCount;
+}
+
+/** `replace`: after the upsert, removes the field's values whose email is not in the set (never delete first: no transaction). */
+export async function deleteMergeValuesNotIn(ctx: PluginContext, companyId: string, campaignId: string, field: string, keep: string[]): Promise<number> {
+  const res = await ctx.db.execute(
+    `DELETE FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND campaign_id = $2 AND field_key = $3 AND email <> ALL(${textArrayParam(4)})`,
+    [companyId, campaignId, field, JSON.stringify(keep)],
+  );
+  return res.rowCount;
+}

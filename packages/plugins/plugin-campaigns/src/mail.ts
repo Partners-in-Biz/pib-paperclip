@@ -49,6 +49,7 @@ import {
   isSuppressed,
   latestSends,
   listSteps,
+  mergeValuesForEmail,
   sendsToAddress,
   markDecisionActed,
   noteOutboxError,
@@ -84,6 +85,7 @@ import {
 import { CHANNEL_LABELS } from "./channels.js";
 import { jevConfigFor, REPLY_QUESTIONS, replyState } from "./jev.js";
 import { appendHtmlFooter, emailFooter, unsubscribeLinks } from "./links.js";
+import { renderGaps } from "./merge.js";
 import { firstHeldLog } from "./messaging.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { replyOrigin, sendFailedOrigin } from "./origins.js";
@@ -145,17 +147,30 @@ export async function openIssueOnce(
 // Sending
 // ---------------------------------------------------------------------------
 
-/** Merge values for a contact: name, first and last name, email, and their company (or the client company). */
+/**
+ * Merge values for a contact: name, first and last name, email, their company (or the client company), and the
+ * campaign's own fields for their address (`custom`). A values read that fails leaves `custom` out, so the tokens stay
+ * as typed and the send guard holds the message.
+ */
 export async function personalVars(
   ctx: PluginContext,
   companyId: string,
-  campaign: Pick<CampaignDraft, "clientKind" | "clientName"> | null,
+  campaign: (Pick<CampaignDraft, "clientKind" | "clientName"> & { id?: string }) | null,
   contact: { name: string; emails?: string[] | null; account_ids?: string[] | null } | null,
 ): Promise<PersonalVars> {
   if (!contact) return { name: "" };
   const accountId = contact.account_ids?.[0];
   const company = accountId ? (await getCrmCompany(ctx, ctx.db.namespace, companyId, accountId).catch(() => null))?.name ?? null : null;
-  return { name: contact.name, email: campaignAddress(contact.emails), company: company ?? (campaign?.clientKind === "company" ? campaign.clientName : null) };
+  const email = campaignAddress(contact.emails);
+  let custom: Record<string, string> | undefined;
+  if (campaign?.id && email) {
+    try {
+      custom = await mergeValuesForEmail(ctx, companyId, campaign.id, email);
+    } catch (error) {
+      ctx.logger.warn("Campaign merge values could not be read; messages that use them are held", { campaignId: campaign.id, error: message(error) });
+    }
+  }
+  return { name: contact.name, email, company: company ?? (campaign?.clientKind === "company" ? campaign.clientName : null), ...(custom ? { custom } : {}) };
 }
 
 /** A step with its subject and body filled in for one contact. */
@@ -171,6 +186,8 @@ export interface ComposedEmail {
   landing: string | null;
   /** The RFC 8058 address, or null while no front-door rule is saved. */
   oneClick: string | null;
+  /** What could not be filled in for this contact (`renderGaps`): never send it while this is not empty. */
+  gaps: string[];
 }
 
 /**
@@ -191,7 +208,8 @@ export async function composeEmail(
   const html = step.htmlBody
     ? appendHtmlFooter(personalize(step.htmlBody, vars), footer.html)
     : `${textToHtml(bodyText)}\n${footer.html}`;
-  return { subject: personalize(step.subject, vars), text, html, landing: links.landing, oneClick: links.oneClick };
+  const subject = personalize(step.subject, vars);
+  return { subject, text, html, landing: links.landing, oneClick: links.oneClick, gaps: renderGaps([subject, text, html], step, vars.custom) };
 }
 
 export interface HandSentEmail {
@@ -200,6 +218,8 @@ export interface HandSentEmail {
   text: string;
   /** This person's unsubscribe link, or null when none can be built (the footer then says reply STOP only). */
   link: string | null;
+  /** What could not be filled in (`renderGaps`). Not empty: the text still has a {{token}}, so nobody may send it. */
+  gaps: string[];
 }
 
 /**
@@ -219,13 +239,26 @@ export async function handSentEmail(
   if (campaign && to) {
     try {
       const composed = await composeEmail(ctx, { companyId, step, contact, email: to, senderKey: campaignSenderKey(campaign), senderName, campaign });
-      return { subject: composed.subject, text: composed.text, link: composed.landing };
+      return { subject: composed.subject, text: composed.text, link: composed.landing, gaps: composed.gaps };
     } catch (error) {
       ctx.logger.info("The unsubscribe link could not be built for a hand-sent email; the footer says reply STOP only", { error: message(error) });
     }
   }
-  const vars = await personalVars(ctx, companyId, campaign, contact);
-  return { subject: personalize(step.subject, vars), text: `${personalize(step.body, vars)}${emailFooter({ senderName, link: null }).text}`, link: null };
+  try {
+    const vars = await personalVars(ctx, companyId, campaign, contact);
+    const subject = personalize(step.subject, vars);
+    const text = `${personalize(step.body, vars)}${emailFooter({ senderName, link: null }).text}`;
+    return { subject, text, link: null, gaps: renderGaps([subject, text, step.htmlBody ? personalize(step.htmlBody, vars) : ""], step, vars.custom) };
+  } catch (error) {
+    // Never throws: a failure is a gap, so nobody is handed a text with a token in it.
+    return { subject: step.subject, text: step.body, link: null, gaps: [`the message could not be filled in (${message(error)})`] };
+  }
+}
+
+/** The line a person reads instead of a message that cannot be filled in for this contact. */
+export function mergeGapNote(gaps: string[]): string {
+  const fields = gaps.map((gap) => gap.replace(/\{\{|\}\}/g, ""));
+  return `The value of the merge field ${fields.join(", ")} is missing for this contact (or cannot go in a link), so the text is not shown: add it with \`partnersinbiz.campaigns:set-campaign-merge-values\`. Never send the step with the field unfilled.`;
 }
 
 /**
@@ -255,6 +288,11 @@ export async function sendCampaignStep(
     return "stopped";
   }
   const composed = await composeEmail(ctx, { companyId: enrollment.companyId, step, contact, email: to, senderKey: sender.senderKey, senderName: sender.fromName, campaign });
+  if (composed.gaps.length > 0) {
+    // A value is missing for this contact: nothing goes to the Mailbox, the step stays due and goes out once the value is added.
+    if (firstHeldLog(`${campaign.id}:merge:${composed.gaps[0]}`)) ctx.logger.warn("Campaign email held: a merge field has no value for a contact", { campaignId: campaign.id, gaps: composed.gaps });
+    return "held";
+  }
   const key = campaignMailKey(enrollment.id, step.position);
   const payload: MailSendRequested = {
     key,
@@ -421,11 +459,15 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
     resolveRecipient(ctx, enrollment.companyId, enrollment.contactId).catch(() => null),
   ]);
   const raw = stepFor(steps, enrollment.stepPosition, enrollment.variant);
-  const step = raw ? personalStep(raw, await personalVars(ctx, enrollment.companyId, campaign, contact)) : null;
+  const vars = raw ? await personalVars(ctx, enrollment.companyId, campaign, contact) : null;
+  const filled = raw && vars ? personalStep(raw, vars) : null;
   const name = contact?.name ?? enrollment.contactId;
   const channel = raw ? stepChannel(raw) : "email";
   // The email a person will send by hand carries the footer and this contact's unsubscribe link, like an automatic one.
   const hand = raw && channel === "email" ? await handSentEmail(ctx, { companyId: enrollment.companyId, campaign, step: raw, contact }) : null;
+  // A value missing for this contact: the issue never shows the literal token, it says what to add.
+  const gaps = hand ? hand.gaps : raw && filled ? renderGaps([filled.subject, filled.body], raw, vars?.custom) : [];
+  const step = filled && gaps.length > 0 ? { ...filled, subject: "", body: mergeGapNote(gaps) } : filled;
   const to = channel === "email"
     ? (contact?.emails?.[0] ? `\n\nSend to: ${name} <${contact.emails[0]}>` : "")
     : `\n\nContact: ${name}`;
@@ -440,9 +482,9 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
         "",
         "Fix the cause if you can (reconnect Gmail on the Mailbox page, check the client's sending domain with list-sending-domains, or correct the address on the contact in the CRM), then send it: draft it with `partnersinbiz.mailbox:create-draft` and send it with `send-draft`, or send it from Gmail. Send the text below as written, including the last lines that say who we are and how to unsubscribe: never cut them. Mark this issue **done** to move the contact to the next step, or **cancelled** to stop the campaign for them.",
         "",
-        `**Subject:** ${hand?.subject ?? step?.subject ?? ""}`,
-        "",
-        hand?.text ?? step?.body ?? "",
+        ...(gaps.length > 0
+          ? [mergeGapNote(gaps)]
+          : [`**Subject:** ${hand?.subject ?? step?.subject ?? ""}`, "", hand?.text ?? step?.body ?? ""]),
       ]
       : [
         `The ${what} message of this campaign step could not be sent to \`contact:${enrollment.contactId}\`: ${error}`,

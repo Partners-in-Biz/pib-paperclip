@@ -25,9 +25,10 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { CLAIM_TERMS, isModuleEnabled, PIB_PLUGINS, safeFetch, scoreCreative, CREATIVE_PASS_SCORE } from "@partnersinbiz/pib-plugin-kit";
 import { CHANNEL_LABELS, isMessagingChannel, smsLength, SMS_MAX_CHARS, SMS_SEGMENT_WARN, hasOptOutInstruction, withOptOutLine, WHATSAPP_SESSION_MAX, WHATSAPP_TEMPLATE_MAX, type Channel, type MessagingChannel } from "./channels.js";
 import { launchAudience, channelsUsed, type LaunchAudience } from "./audience.js";
-import { listSenderIdentityRows } from "./db.js";
-import { CLIENT_LIST_NOT_SENDABLE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
+import { campaignMergeValues, listSenderIdentityRows } from "./db.js";
+import { BUILT_IN_MERGE_KEYS, CLIENT_LIST_NOT_SENDABLE, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 import { extractLinks, linkConfig, unsubscribeLinkProblem } from "./links.js";
+import { mergeGaps, namesLine, normalizeTokens, type MergeValues } from "./merge.js";
 import { messagingSetup, readinessOf } from "./messaging.js";
 import { resolveEmailSender, resolveMessageSender, type EmailSender } from "./sender.js";
 
@@ -75,6 +76,11 @@ export interface PreflightFacts {
   channels: Partial<Record<MessagingChannel, { ready: boolean; reason: string | null; sentFrom: string | null; senderError: string | null }>>;
   audience: Pick<LaunchAudience, "contacts" | "reach"> | null;
   liveLinks: LinkCheck[] | null;
+  /**
+   * The campaign's own merge fields: its values, and the people they are checked against (the eligible audience), or null
+   * when the audience was not loaded (then only the declared keys, fallbacks and shared values are checked).
+   */
+  merge?: { values: MergeValues; contacts: Array<{ id: string; name: string; emails?: string[] | null }> | null };
   /** The brand profile's banned words and the client's approved wordings, for the creative rubric. Missing means none. */
   bannedWords?: string[];
   approvedFacts?: string[];
@@ -83,17 +89,20 @@ export interface PreflightFacts {
 /** Text that means a step was left unfinished. Whole words, upper case, so ordinary prose ("todo list") is not caught. */
 export const PLACEHOLDER_MARKERS = ["NOT-ISSUED-YET", "TODO", "TBC"] as const;
 
-const KNOWN_TOKENS = new Set(["first_name", "last_name", "name", "company", "email", "unsubscribe_url"]);
+const KNOWN_TOKENS = new Set<string>(BUILT_IN_MERGE_KEYS);
 
 /**
- * What was never filled in, in the subject and body (text and html) of one step or A/B version: an unknown
- * merge field such as `{{code}}`, or a leftover marker such as NOT-ISSUED-YET. Empty when the text is ready.
+ * What was never filled in, in the subject, body (text and html) and WhatsApp template variables of one step or
+ * A/B version: an unknown merge field such as `{{code}}` or `{{code1}}`, or a leftover marker such as NOT-ISSUED-YET.
+ * `declared` are the campaign's own fields (they have values). Empty when the text is ready.
  */
-export function unfilledPlaceholders(step: { subject: string; body: string; htmlBody?: string | null }): string[] {
-  const text = `${step.subject} ${step.body} ${step.htmlBody ?? ""}`;
+export function unfilledPlaceholders(step: { subject: string; body: string; htmlBody?: string | null; templateVars?: string[] }, declared: Iterable<string> = []): string[] {
+  const text = `${step.subject} ${step.body} ${step.htmlBody ?? ""} ${(step.templateVars ?? []).join(" ")}`;
+  const known = new Set([...KNOWN_TOKENS, ...declared]);
   const unfilled: string[] = [];
-  for (const match of text.matchAll(/\{\{\s*([a-z_]+)\s*(?:\|[^}]*)?\}\}/gi)) {
-    if (!KNOWN_TOKENS.has(match[1]!.toLowerCase()) && !unfilled.includes(`{{${match[1]}}}`)) unfilled.push(`{{${match[1]}}}`);
+  for (const match of text.matchAll(new RegExp(MERGE_TOKEN_SOURCE, "gi"))) {
+    const key = match[1]!.toLowerCase();
+    if (!known.has(key) && !unfilled.includes(`{{${key}}}`)) unfilled.push(`{{${key}}}`);
   }
   for (const marker of PLACEHOLDER_MARKERS) {
     if (new RegExp(`(?<![A-Za-z0-9-])${marker}(?![A-Za-z0-9-])`).test(text)) unfilled.push(marker);
@@ -138,6 +147,8 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
   const add = (level: FindingLevel, code: string, message: string, fix?: string) => (level === "error" ? errors : warnings).push({ level, code, message, ...(fix ? { fix } : {}) });
   const { campaign, steps } = facts;
   const isClient = Boolean(campaign.clientRef);
+  const declared = new Set(facts.merge?.values.keys() ?? []);
+  const known = new Set([...KNOWN_TOKENS, ...declared]);
   const used = channelsUsed(steps);
   // A campaign that opens an issue per step has an agent send each email by hand: there is no automatic sender to check.
   const automatic = campaign.delivery !== "issue";
@@ -163,9 +174,12 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
       for (const blocker of rubric.blockers) add("warning", `creative-${blocker.rule}`, `${where}: ${blocker.text}`);
       if (rubric.score < CREATIVE_PASS_SCORE) add("warning", "creative-score", `${where} scores ${rubric.score} of 100 on the creative rubric (it passes at ${CREATIVE_PASS_SCORE}). ${rubric.notes.filter((n) => !n.startsWith("Tone is not scored")).slice(0, 3).join(" ")}`.trim());
     }
-    const unfilled = unfilledPlaceholders(step);
-    if (unfilled.length > 0) add("error", "unfilled-placeholder", `${where} still has a placeholder that was never filled in: ${unfilled.join(", ")}. Known merge fields: first_name, last_name, name, company, email, unsubscribe_url.`, "update-campaign-step with the real text");
-    for (const url of extractLinks(`${step.body} ${step.htmlBody ?? ""}`)) {
+    const unfilled = unfilledPlaceholders(step, declared);
+    if (unfilled.length > 0) add("error", "unfilled-placeholder", `${where} still has a placeholder that was never filled in: ${unfilled.join(", ")}. Known merge fields: ${[...known].join(", ")}. A campaign's own field (like offer_code) is known once it has values (set-campaign-merge-values).`, "edit-campaign-step with the real text, or set-campaign-merge-values");
+    for (const raw of extractLinks(normalizeTokens(`${step.body} ${step.htmlBody ?? ""}`))) {
+      // A link whose tokens are all known merge fields is checked as it will be sent (the token stands in for a value).
+      const tokens = [...raw.matchAll(new RegExp(MERGE_TOKEN_SOURCE, "gi"))].map((match) => match[1]!.toLowerCase());
+      const url = tokens.length > 0 && tokens.every((key) => known.has(key)) ? raw.replace(new RegExp(MERGE_TOKEN_SOURCE, "gi"), "x") : raw;
       const problem = linkProblem(url);
       if (problem) add(problem.level, "link", `${where}: ${problem.message}`);
     }
@@ -184,6 +198,18 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
       }
       if (!step.templateRef && text.length > WHATSAPP_SESSION_MAX) add("error", "whatsapp-too-long", `${where} is over the ${WHATSAPP_SESSION_MAX} character limit.`);
     }
+  }
+
+  // The campaign's own merge fields, per contact (plan PAR-15826 Q3, Q4, Q7, Q9).
+  if (facts.merge && declared.size > 0) {
+    const contacts = facts.merge.contacts;
+    const gaps = mergeGaps(steps, contacts ?? [], facts.merge.values);
+    const fix = "set-campaign-merge-values, or launch-campaign with contactIds of the contacts that have values";
+    for (const gap of gaps.missing) add("error", "merge-missing", `{{${gap.field}}} has no value for ${gap.contacts.length} contact${gap.contacts.length === 1 ? "" : "s"} in the audience: ${namesLine(gap.contacts)}. Nobody is sent a blank or the token.`, fix);
+    for (const gap of gaps.unsafeInLink) add("error", "merge-unsafe-in-link", `{{${gap.field}}} sits in a link, and the value of ${gap.contacts.length} contact${gap.contacts.length === 1 ? "" : "s"} has characters a link cannot carry (only letters, digits and . _ ~ -): ${namesLine(gap.contacts)}.`, "set-campaign-merge-values with a corrected value");
+    for (const field of gaps.fallback) add("error", "merge-fallback", `{{${field}|...}} has a fallback. A campaign's own field takes a real value per contact or nothing goes out: write {{${field}}}.`, "edit-campaign-step");
+    if (contacts) for (const gap of gaps.unmatched) add("warning", "merge-unmatched", `${gap.count} value${gap.count === 1 ? "" : "s"} of {{${gap.field}}} belong${gap.count === 1 ? "s" : ""} to an email that is nobody in the audience; they are kept and not used.`);
+    for (const gap of gaps.duplicates) add("warning", "merge-duplicate-value", `{{${gap.field}}}: ${gap.emails} emails share a value with another email. An offer code can be redeemed once: check the values.`);
   }
 
   // Channels
@@ -348,7 +374,8 @@ async function checkOne(ctx: PluginContext, url: string): Promise<LinkCheck> {
 
 /** Asks each link whether it answers (up to 12 distinct links, four at a time). Never throws. */
 export async function checkLinks(ctx: PluginContext, urls: string[]): Promise<LinkCheck[]> {
-  const list = [...new Set(urls)].filter((url) => !linkProblem(url)).slice(0, MAX_LINKS);
+  // A link with a {{token}} is never fetched: it differs per contact (the approver sees one filled in).
+  const list = [...new Set(urls)].filter((url) => !/\{\{|\}\}|%7b%7b/i.test(url) && !linkProblem(url)).slice(0, MAX_LINKS);
   const out: LinkCheck[] = [];
   for (let i = 0; i < list.length; i += 4) out.push(...(await Promise.all(list.slice(i, i + 4).map((url) => checkOne(ctx, url)))));
   return out;
@@ -374,6 +401,7 @@ export async function gatherPreflight(ctx: PluginContext, companyId: string, cam
   }
   const automatic = campaign.delivery !== "issue";
   const email = automatic && used.includes("email") ? await resolveEmailSender(ctx, companyId, campaign, identityRows) : null;
+  const audience = options.audience === false ? null : await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry).catch(() => null);
   const facts: PreflightFacts = {
     campaign,
     steps,
@@ -383,7 +411,8 @@ export async function gatherPreflight(ctx: PluginContext, companyId: string, cam
     linkProblem: used.includes("email") ? await unsubscribeLinkProblem(ctx, companyId) : null,
     oneClick: Boolean((await linkConfig(ctx, companyId)).oneClick),
     channels,
-    audience: options.audience === false ? null : await launchAudience(ctx, companyId, campaign, steps, [], setup.config.defaultCountry).catch(() => null),
+    audience,
+    merge: { values: await campaignMergeValues(ctx, companyId, campaign.id), contacts: audience ? audience.eligible : null },
     liveLinks: options.network ? await checkLinks(ctx, steps.flatMap((step) => extractLinks(`${step.body} ${step.htmlBody ?? ""}`))) : null,
   };
   const result = evaluatePreflight(facts);

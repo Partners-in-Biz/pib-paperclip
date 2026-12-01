@@ -87,6 +87,7 @@ import {
   enrollmentStart,
   isAutomatic,
   isEveryContact,
+  personalize,
   pickVariant,
   stepChannel,
   stepFor,
@@ -125,7 +126,7 @@ import { audienceChangedMessage, audienceFingerprint, CLIENT_YES_MISSING, custom
 import { approveAction, reviewApprovalTool, sendBackAction, type ApprovalPaths } from "./approve.js";
 import { CHANNEL_LABELS, describeWindows, isMessagingChannel, smsLength } from "./channels.js";
 import { pollMessaging } from "./inbound.js";
-import { forgetMessagingSetup, messagingSetup } from "./messaging.js";
+import { firstHeldLog, forgetMessagingSetup, messagingSetup } from "./messaging.js";
 import { objectParams, optionalString, requiredString, stringList, integer } from "./params.js";
 import { DOMAIN_HEALTH_EVENT, gatherPreflight, preflightLines, rememberDomainHealth, rememberSenderHealth, SENDER_HEALTH_EVENT, unfilledPlaceholders } from "./preflight.js";
 import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFacts } from "./attention.js";
@@ -180,11 +181,13 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import { onMailDelivery } from "./delivery.js";
-import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSendResult, openIssueOnce, redeliverMail, sendCampaignStep } from "./mail.js";
+import { abSuggestionFor, campaignAssignee, handSentEmail, onMailReceived, onSendResult, openIssueOnce, personalVars, redeliverMail, sendCampaignStep } from "./mail.js";
+import { customKeysOf, gapSentences, hasBlockingGap, mergeGaps } from "./merge.js";
+import { listMergeValuesTool, setMergeValuesTool } from "./merge-values.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
-import { enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays } from "./db.js";
+import { campaignMergeValues, enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -487,6 +490,10 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "seed-canary-results-fixture") return seedCanaryResultsFixture(ctx, companyId, { client: requiredString(body, "client") });
   if (name === "set-step-html") return setStepHtmlAction(ctx, companyId, body, toolActor(run));
   if (name === "edit-campaign-step") return editCampaignStepAction(ctx, companyId, body, toolActor(run));
+  if (name === "set-campaign-merge-values") {
+    return setMergeValuesTool(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(body, "campaignId")), body, toolActor(run), (campaign, what) => invalidateApproval(ctx, companyId, campaign, what));
+  }
+  if (name === "list-campaign-merge-values") return listMergeValuesTool(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(body, "campaignId")), body, toolActor(run));
   if (name === "create-campaign-template") return createTemplateAction(ctx, companyId, body);
   if (name === "list-campaign-templates") return listTemplatesAction(ctx, companyId);
   if (name === "create-campaign-from-template") return createFromTemplate(ctx, companyId, body, { agentId: run.agentId }, toolActor(run));
@@ -529,7 +536,9 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
       const steps = await listSteps(ctx, campaign.id);
       const stats = await campaignStats(ctx, campaign.id);
       const approval = campaign.approvalIssueId ? await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null;
-      const state = campaignState(stateFacts(campaign, steps, stats, approval, counts ? totals[campaign.id]?.sent ?? 0 : null, attention), now);
+      // A running campaign's own merge fields are not leftover placeholders.
+      const declared = campaign.status === "active" ? [...(await campaignMergeValues(ctx, companyId, campaign.id).catch(() => new Map())).keys()] : [];
+      const state = campaignState(stateFacts(campaign, steps, stats, approval, counts ? totals[campaign.id]?.sent ?? 0 : null, attention, declared), now);
       result.push({ ...publicCampaign(campaign), steps, stats, approvalStatus: approval?.status ?? null, state, ownBrand: isOwnBrandCampaign(brands, campaign) });
     }
     return result;
@@ -584,6 +593,9 @@ function stateFacts(
   /** Emails sent so far, or null when they could not be counted. */
   sent: number | null,
   attention: AttentionFacts,
+  /** The campaign's own merge fields (they have values), and lines such as "{{offer_code}} missing for 3 enrolled contacts". */
+  declared: Iterable<string> = [],
+  mergeMissing: CampaignFacts["placeholders"] = [],
 ): CampaignFacts {
   const numbers = stepNumbers(steps);
   return {
@@ -600,10 +612,54 @@ function stateFacts(
     sendsChecked: Boolean(attention.tasks && attention.failed),
     // Only a running campaign is judged on leftover placeholders here: a draft's are caught by the check before approval.
     placeholders: campaign.status === "active"
-      ? steps.map((step) => ({ number: numbers.get(step.position) ?? step.position, items: unfilledPlaceholders(step) })).filter((entry) => entry.items.length > 0)
+      ? [...steps.map((step) => ({ number: numbers.get(step.position) ?? step.position, items: unfilledPlaceholders(step, declared) })).filter((entry) => entry.items.length > 0), ...mergeMissing]
       : [],
     reviseOpen: attention.revise?.has(campaign.id) ?? false,
   };
+}
+
+/**
+ * The approver's sample (plan PAR-15826): for each step that uses a campaign's own field, the step filled in for the first
+ * person who will get it and has every value: the subject and the lines with links, so the final link is seen before approval.
+ */
+async function mergeSamples(ctx: PluginContext, companyId: string, campaign: CampaignDraft, steps: CampaignStepDraft[], eligible: Array<{ id: string; name: string; emails: string[] }>): Promise<string[]> {
+  const values = await campaignMergeValues(ctx, companyId, campaign.id);
+  if (values.size === 0) return [];
+  const samples: string[] = [];
+  for (const step of steps) {
+    const keys = customKeysOf(step).filter((key) => values.has(key));
+    if (keys.length === 0) continue;
+    const person = eligible.find((contact) => {
+      const email = campaignAddress(contact.emails);
+      return email && keys.every((key) => values.get(key)!.has(email));
+    });
+    if (!person) continue;
+    const vars = await personalVars(ctx, companyId, campaign, person);
+    const body = personalize(step.body, vars);
+    const lines = body.split("\n").filter((line) => /https?:\/\//i.test(line));
+    const vars1 = (step.templateVars ?? []).map((token, index) => `{{${index + 1}}} = ${personalize(token, vars)}`);
+    samples.push([
+      `${step.position}${step.variant === "b" ? "B" : ""}. For ${person.name}:${stepChannel(step) === "email" ? ` **${personalize(step.subject, vars)}**` : ""}`,
+      ...(lines.length ? lines : [body.slice(0, 300)]),
+      ...(vars1.length ? [`Template variables: ${vars1.join(", ")}`] : []),
+    ].join("\n"));
+  }
+  return samples;
+}
+
+/** A running campaign's own merge fields, and per field the running enrollments held because their contact has no value. */
+async function mergeMissingLines(ctx: PluginContext, companyId: string, campaign: CampaignDraft, steps: CampaignStepDraft[]) {
+  const values = await campaignMergeValues(ctx, companyId, campaign.id);
+  if (campaign.status !== "active" || values.size === 0) return { declared: [...values.keys()], missing: [], lines: [] };
+  const running = await runningEnrollments(ctx, campaign.id);
+  const contacts = await crmContactsByIds(ctx, companyId, [...new Set(running.map((row) => row.contactId))]);
+  const numbers = stepNumbers(steps);
+  const missing = mergeGaps(steps, contacts, values).missing.map((gap) => ({ field: gap.field, count: gap.contacts.length }));
+  const lines = missing.map((gap) => {
+    const first = steps.find((step) => customKeysOf(step).includes(gap.field));
+    return { number: first ? numbers.get(first.position) ?? first.position : 1, items: [`{{${gap.field}}} missing for ${gap.count} enrolled contact${gap.count === 1 ? "" : "s"}`] };
+  });
+  return { declared: [...values.keys()], missing, lines };
 }
 
 /** The workspace header's client. `found: false` when the CRM projection does not know it (yet). */
@@ -655,6 +711,7 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
   // One of our own brands is decided like an own campaign, so its bar shows the current clients too.
   const forClient = await isClientCampaign(ctx, companyId, campaign);
   const customers = deciding && fingerprint && !forClient ? await customerCount(ctx, companyId, fingerprint.contactIds).catch(() => null) : null;
+  const merge = await mergeMissingLines(ctx, companyId, campaign, steps).catch(() => null);
   return {
     campaign: {
       ...publicCampaign(campaign),
@@ -692,7 +749,9 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
       sample: enrollments.slice(0, 5).map((row) => ({ name: row.name, status: row.status, stepPosition: row.stepPosition, nextDueAt: row.nextDueAt, waiting: row.waiting })),
     },
     next: nextSend(running),
-    state: campaignState(stateFacts(campaign, steps, stats, approval, results ? results.filter((row) => row.eventType === "sent").reduce((total, row) => total + row.count, 0) : null, attention), now),
+    state: campaignState(stateFacts(campaign, steps, stats, approval, results ? results.filter((row) => row.eventType === "sent").reduce((total, row) => total + row.count, 0) : null, attention, merge?.declared ?? [], merge?.lines ?? []), now),
+    /** A running campaign: per own merge field, how many enrolled contacts have no value (their steps are held). Null when not read. */
+    mergeMissing: merge ? merge.missing : null,
     people: peopleRows ? peopleView(peopleRows, steps, now) : null,
     peopleCapped: (peopleRows?.length ?? 0) < stats.enrolled,
     // Before launch nobody is enrolled: the People tab lists who would get it (the same audience the approver sees).
@@ -1062,6 +1121,14 @@ async function launchCampaign(
   if (explicitIds.length === 0 && campaign.audienceMode === "client_contact" && contacts.length === 0) {
     throw new CampaignError(`The client contact ${campaign.clientName ?? campaign.clientRef} is not in the Campaigns contact list yet. The CRM shares it within 15 minutes; approve again after that.`);
   }
+  // The campaign's own merge fields, on the people it really enrolls: nobody is sent a blank or the token (plan PAR-15826 Q3).
+  const mergeValues = await campaignMergeValues(ctx, companyId, campaign.id);
+  if (mergeValues.size > 0) {
+    const gaps = mergeGaps(steps, eligible, mergeValues);
+    if (hasBlockingGap(gaps)) {
+      throw new CampaignError(`It cannot launch: ${gapSentences(gaps).join(" ")} Add the missing values with set-campaign-merge-values, or launch with contactIds of the contacts that have values (launch-campaign contactIds) to leave the others out.`);
+    }
+  }
   if (isEveryContact(campaign, explicitIds)) {
     // Empty tags means every CRM contact: only when the approval said so and a person approved it.
     const approval = campaign.approvalIssueId ? await ctx.issues.get(campaign.approvalIssueId, companyId).catch(() => null) : null;
@@ -1328,6 +1395,12 @@ async function enroll(ctx: PluginContext, companyId: string, params: Record<stri
   if (address && (await isSuppressed(ctx, companyId, address, campaignSenderKey(campaign)))) {
     throw new CampaignError(`${address} unsubscribed or bounced, so it may not get campaigns.`);
   }
+  if (campaign.status !== "draft") {
+    // Late enrollment: the campaign's own merge fields must have a value for this contact before anything can go out.
+    const mergeValues = await campaignMergeValues(ctx, companyId, campaign.id);
+    const gaps = mergeValues.size > 0 ? mergeGaps(steps, [contact], mergeValues) : null;
+    if (gaps && hasBlockingGap(gaps)) throw new CampaignError(`${contact.name} cannot be enrolled yet: ${gapSentences(gaps).join(" ")} Add the value with set-campaign-merge-values first.`);
+  }
   if (isMessagingChannel(firstChannel(steps))) {
     // A text campaign enrolls only people with a mobile number, an opt-in on record for this sender and no block.
     const reach = await launchAudience(ctx, companyId, campaign, steps, [contactId]);
@@ -1367,6 +1440,11 @@ async function openDueSteps(ctx: PluginContext) {
         // The subject and body with this contact's name and company filled in, and the footer that says who we
         // are and how to opt out (with this contact's own unsubscribe link): an email sent by hand carries it too.
         const email = await handSentEmail(ctx, { companyId: enrollment.companyId, campaign, step, contact });
+        if (email.gaps.length > 0) {
+          // A value is missing for this contact: no step issue (it would carry the token), the step stays due and opens once the value is added.
+          if (firstHeldLog(`${enrollment.campaignId}:merge:${email.gaps[0]}`)) ctx.logger.warn("Campaign step issue held: a merge field has no value for a contact", { campaignId: enrollment.campaignId, gaps: email.gaps });
+          return;
+        }
         const copy = stepIssueCopy(contact?.name ?? enrollment.contactId, { ...step, subject: email.subject, body: email.text }, campaign?.clientRef ? campaign.clientName : null);
         const to = contact?.emails?.[0] ? `\n\nSend to: ${contact.name} <${contact.emails[0]}>` : "";
         const how = [
@@ -1539,6 +1617,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
       return `${step.position}${step.variant === "b" ? "B" : ""}. **${CHANNEL_LABELS[channel]}** (${after}${parts})\n${text}`;
     })
     .join("\n\n");
+  const samples = await mergeSamples(ctx, companyId, campaign, steps, eligible);
   const used = channelsUsed(steps);
   const channelLines = used.filter(isMessagingChannel).map((channel) => {
     const info = preflight.channels.find((entry) => entry.channel === channel);
@@ -1568,6 +1647,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     ...(preflight.warnings.length ? ["", "**Check before approving:**", ...preflightLines({ ...preflight, errors: [] })] : []),
     "",
     preview,
+    ...(samples.length ? ["", "**Filled in for one person** (each person gets their own value of the campaign's own fields):", "", ...samples] : []),
   ].join("\n");
   // A launch is outward-facing: the Reviewer checks it first when the company has one, then a person decides; it never opens unassigned.
   const approval = await openApprovalIssue(ctx, {
