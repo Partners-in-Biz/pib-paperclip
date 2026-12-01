@@ -210,7 +210,7 @@ export interface ClientApproverInput {
   kind: string;
   classes: ApprovalClasses;
   /** The CRM companies the approval is about (a company, or the companies a contact belongs to). */
-  crmCompanyIds: readonly string[];
+  crmCompanyIds: readonly string[] | (() => Promise<readonly string[]>);
   /** The person who asked, when a person did (a session user, or the person an agent's run works for). Tried first. */
   requesterUserId?: string | null;
   /** Who manages one CRM company, owner first. */
@@ -227,22 +227,25 @@ export interface ClientApproverInput {
  * Plugins differ only in the kind table and in how they read the CRM's managers; the rule is this one. Never throws.
  */
 export async function clientApproverUserId(ctx: PluginContext, input: ClientApproverInput): Promise<string | null> {
-  if (approvalClassOf(input.kind, input.classes) !== "his" || input.crmCompanyIds.length === 0) return null;
+  if (approvalClassOf(input.kind, input.classes) !== "his") return null;
   try {
     // A plain read of the stored switch: routing never asks Setup for a fresh copy (the guard does that on calls).
     const row = parseAccessRow(await ctx.state.get(accessCompanyScope(input.companyId)));
     if (row === null || row === "invalid" || row.mode !== "enforce") return null;
+    // Read lazily: under off and report the CRM tables are never touched.
+    const crmCompanyIds = typeof input.crmCompanyIds === "function" ? await input.crmCompanyIds() : input.crmCompanyIds;
+    if (crmCompanyIds.length === 0) return null;
     const candidates: string[] = [];
     const add = (id: string | null | undefined) => {
       if (id && id !== "local-board" && !candidates.includes(id)) candidates.push(id);
     };
     add(input.requesterUserId);
-    for (const crmCompanyId of input.crmCompanyIds) for (const id of await input.managersOf(crmCompanyId)) add(id);
+    for (const crmCompanyId of crmCompanyIds) for (const id of await input.managersOf(crmCompanyId)) add(id);
     for (const userId of candidates) {
       const person = await cachedAccessFor(ctx, input.companyId, userId);
       if (person.bypass || person.reason || !person.grant) continue;
       const own = new Set(await input.managedBy(userId));
-      if (input.crmCompanyIds.some((id) => own.has(id))) return userId;
+      if (crmCompanyIds.some((id) => own.has(id))) return userId;
     }
   } catch (error) {
     ctx.logger?.info("Client approver not read; the approval keeps the company route", { kind: input.kind, error: error instanceof Error ? error.message : String(error) });

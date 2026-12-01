@@ -52,3 +52,41 @@ export function clientApproverCtx(options: { mode?: Mode; jan?: { role?: string;
     },
   } as unknown as PluginContext;
 }
+
+export const ROLES = { companyId: CO, operatorAgentId: null, reviewerAgentId: null, ownerUserId: OWNER, reviewOutward: false, operatorStatus: null, reviewerStatus: null, updatedAt: "2026-12-01T08:00:00.000Z" };
+
+/**
+ * The host side of an approval: a base context (a fake db or a real Postgres) plus the access switch, members, the
+ * Cockpit's roles copy (owner `OWNER`), and `issues.create` recorded in `created`. `refuse` lists users the host refuses.
+ */
+export function approvalHost(base: object, options: { mode?: Mode; jan?: { role?: string; grant?: boolean }; refuse?: string[] } = {}) {
+  const created: Array<Record<string, unknown>> = [];
+  const view = clientApproverCtx({ mode: options.mode, jan: options.jan }) as unknown as { state: { get: (k: never) => Promise<unknown> }; access: unknown; logger: unknown };
+  const issues = new Map<string, Record<string, unknown>>();
+  const ctx = {
+    ...base,
+    logger: view.logger,
+    access: view.access,
+    state: {
+      get: async (key: { namespace?: string; stateKey: string }) => (key.namespace === "pib-cockpit" && key.stateKey === "roles" ? ROLES : view.state.get(key as never)),
+      set: async () => undefined,
+      delete: async () => undefined,
+    },
+    companies: { get: async () => ({ id: CO, name: "Test Co", issuePrefix: "TST", defaultResponsibleUserId: OWNER }) },
+    events: { emit: async () => undefined },
+    issues: {
+      create: async (input: Record<string, unknown>) => {
+        if (typeof input.assigneeUserId === "string" && options.refuse?.includes(input.assigneeUserId)) throw new Error("Assignee user not found");
+        created.push(input);
+        const issue = { id: `iss-${created.length}`, status: String(input.status ?? "todo"), ...input };
+        issues.set(issue.id, issue);
+        return issue;
+      },
+      get: async (id: string) => issues.get(id) ?? null,
+      update: async () => undefined,
+      createComment: async () => undefined,
+      requestWakeup: async () => ({ queued: true }),
+    },
+  } as unknown as PluginContext;
+  return { ctx, created };
+}

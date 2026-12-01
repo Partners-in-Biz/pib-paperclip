@@ -131,10 +131,9 @@ export const CRM_APPROVAL_CLASSES: ApprovalClasses = { his: MANAGER_APPROVAL_KIN
  * route: the kit's `clientApproverUserId` (switch on `enforce`, a `his` kind, an active limited member whose own
  * company it is; owner first, then the "Managed by" list), read from the CRM's own tables. Never throws.
  */
-export async function clientManagerApprover(ctx: PluginContext, companyId: string, kind: ApprovalKind, client: ClientKey | null, requesterUserId: string | null = null): Promise<string | null> {
+export async function clientManagerApprover(ctx: PluginContext, companyId: string, kind: ApprovalKind, client: ClientKey | null): Promise<string | null> {
   if (!client || approvalClassOf(kind, CRM_APPROVAL_CLASSES) !== "his") return null;
   try {
-    const crmCompanyIds = await clientAccountIds(ctx, companyId, client);
     const managersOf = async (accountId: string): Promise<string[]> => {
       const rows = await ctx.db.query<{ owner_user_id: string | null; manager_user_ids: unknown }>(
         `SELECT owner_user_id, manager_user_ids FROM ${table(ctx, "companies")} WHERE company_id = $1 AND id = $2`,
@@ -146,13 +145,12 @@ export async function clientManagerApprover(ctx: PluginContext, companyId: strin
       companyId,
       kind,
       classes: CRM_APPROVAL_CLASSES,
-      crmCompanyIds,
-      requesterUserId,
+      crmCompanyIds: () => clientAccountIds(ctx, companyId, client),
       managersOf,
       // His own companies, among this client's: the ones whose owner or "Managed by" list names him.
       managedBy: async (userId) => {
         const own: string[] = [];
-        for (const accountId of crmCompanyIds) if ((await managersOf(accountId)).includes(userId)) own.push(accountId);
+        for (const accountId of await clientAccountIds(ctx, companyId, client)) if ((await managersOf(accountId)).includes(userId)) own.push(accountId);
         return own;
       },
     });

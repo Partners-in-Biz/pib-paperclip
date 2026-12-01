@@ -144,15 +144,20 @@ describe("the shared kit rule (G11): his company only, hard stops and unlisted k
     expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
   });
 
+  it("off and report never read the CRM tables (byte-identical to today)", async () => {
+    for (const mode of ["off", "report"] as const) {
+      const { harness } = await world({ mode });
+      const seen: string[] = [];
+      const query = harness.ctx.db.query.bind(harness.ctx.db);
+      harness.ctx.db.query = (async (sql: string, params?: unknown[]) => (seen.push(sql), query(sql, params))) as never;
+      expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
+      expect(seen).toEqual([]);
+    }
+  });
+
   it("a hard stop about his company, and a kind the table does not list, go to the owner", async () => {
     const { harness } = await world();
     for (const kind of [...HARD_STOP_APPROVAL_KINDS, "not-a-kind" as ApprovalKind]) expect(await clientManagerApprover(harness.ctx, CO, kind, ACME)).toBeNull();
-  });
-
-  it("the person who asked is only used when the company is his", async () => {
-    const { harness } = await world();
-    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME, JAN)).toBe(JAN);
-    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME, ADMIN)).toBe(JAN);
   });
 });
 

@@ -6,6 +6,7 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import type { ApprovalIssuePort, ScopeResolver } from "@partnersinbiz/pib-plugin-kit";
 import { formatClientParam, scopeFromParams, type ResolvedScope } from "../clients.js";
+import { createWorkIssue } from "@partnersinbiz/pib-plugin-kit";
 import { createIssueSafely } from "../issues.js";
 
 const OPEN_ISSUE = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
@@ -17,7 +18,17 @@ export type SocialScopeResolver = ScopeResolver<Record<string, unknown>, Resolve
 
 export function socialApprovalIssues(ctx: PluginContext): SocialApprovalIssuePort {
   return {
-    createApproval: (input) => createIssueSafely(ctx, input),
+    // A named approver the host refuses (a person who left) falls back to the usual person, never to nobody.
+    createApproval: async (input) => {
+      const { fallbackAssigneeUserId, ...issue } = input as CreateApproval & { fallbackAssigneeUserId?: string };
+      if (!fallbackAssigneeUserId || fallbackAssigneeUserId === issue.assigneeUserId) return createIssueSafely(ctx, issue);
+      try {
+        return await createWorkIssue(ctx, issue);
+      } catch (error) {
+        ctx.logger.info("Named approver refused; the approval goes to the usual person", { title: issue.title, error: error instanceof Error ? error.message : String(error) });
+        return createIssueSafely(ctx, { ...issue, assigneeUserId: fallbackAssigneeUserId });
+      }
+    },
     async isOpen(companyId, issueId) {
       try {
         const issue = await ctx.issues.get(issueId, companyId);

@@ -40,6 +40,16 @@ export async function growthApprover(ctx: PluginContext, companyId: string, prog
   return (await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId, kind: "growth_review", classes: SOCIAL_APPROVAL_CLASSES, scope, requesterUserId: program.ownerUserId })) ?? undefined;
 }
 
+/**
+ * The assignee fields of the weekly growth approval: the limited person whose company it is, with the usual person
+ * (program owner, default person, Cockpit owner) as the fallback when the host refuses him; else the usual person.
+ */
+export async function growthApprovalAssignee(ctx: PluginContext, companyId: string, program: { clientKind?: string | null; clientRef?: string | null; ownerUserId?: string | null }): Promise<{ assigneeUserId: string | undefined; fallbackAssigneeUserId?: string }> {
+  const usual = await personAssignee(ctx, companyId, program.ownerUserId);
+  const his = await growthApprover(ctx, companyId, program);
+  return his ? { assigneeUserId: his, ...(usual ? { fallbackAssigneeUserId: usual } : {}) } : { assigneeUserId: usual };
+}
+
 export interface GrowthEnv {
   ctx: PluginContext;
   store: GrowthStore;
@@ -180,7 +190,7 @@ function wrapKitEnv(env: GrowthEnv, ownName = "Your company"): any {
         priority: "medium",
         originKind: ORIGIN_KIND,
         originId: `${SOCIAL_ORIGINS.growth}${program.id}:${week}`,
-        assigneeUserId: (await growthApprover(env.ctx, program.companyId, program)) ?? (await personAssignee(env.ctx, program.companyId, program.ownerUserId)),
+        ...(await growthApprovalAssignee(env.ctx, program.companyId, program)),
         wake: false,
       };
     },
