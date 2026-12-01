@@ -274,10 +274,10 @@ describe("logs and lists", () => {
     expect(validVoice("kore")).toBeNull();
     expect(validGeminiVoice("kore")).toBe("Kore");
     expect(validGeminiVoice("voice_abc")).toBeNull();
-    expect(settingsFrom({})).toMatchObject({ geminiVoice: "Kore", defaultProvider: "gemini" });
+    expect(settingsFrom({})).toMatchObject({ geminiVoice: "Kore", defaultProvider: "grok" });
     expect(settingsFrom({ defaultProvider: "grok" })).toMatchObject({ defaultProvider: "grok" });
     expect(settingsFrom({ geminiVoice: "puck", defaultProvider: "gemini" })).toMatchObject({ geminiVoice: "Puck", defaultProvider: "gemini" });
-    expect(settingsFrom({ geminiVoice: "nope", defaultProvider: "x" })).toMatchObject({ geminiVoice: "Kore", defaultProvider: "gemini" });
+    expect(settingsFrom({ geminiVoice: "nope", defaultProvider: "x" })).toMatchObject({ geminiVoice: "Kore", defaultProvider: "grok" });
   });
   it("geminiSpeak reports a thrown fetch as provider_error", async () => {
     expect(await geminiSpeak({ apiKey: "k", text: "t", voice: "Kore" }, (async () => { throw new Error("dns"); }) as never)).toEqual({ outcome: "provider_error" });

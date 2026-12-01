@@ -70,8 +70,8 @@ export const FILLER_AFTER_MS = 4_000;
 
 /**
  * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the
- * lower `tts` p50 in the T3a table, or Gemini when the two are within 1 s. T3a (PAR-15051, 29 Nov) has Gemini
- * tts p50 4.29 s (n=1) and no Grok run, so Grok is not shown faster and Gemini stays. Gemini still needs its key;
- * without one the call starts on Grok. Revert alone by setting "grok".
+ * lower `tts` p50, or Gemini when the two are within 1 s. The T3b after-run on live 0.2.9 (PAR-15103, n=16 per
+ * engine) has Gemini `tts` p50 4.50 s and Grok 1.01 s. The gap is 3.49 s, over 1 s, so Grok is the default.
+ * Gemini is still used when a person or company saves it (and needs its key). Revert alone by setting "gemini".
  */
-export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "gemini";
+export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "grok";
