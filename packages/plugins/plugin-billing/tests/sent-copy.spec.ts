@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { sentCopyName, saveSentCopy } from "../src/sent-copy.js";
+import { actingCallerNow } from "@partnersinbiz/pib-plugin-kit";
+import { runAsGuardedAction } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const { fakeDriveSave } = vi.hoisted(() => ({ fakeDriveSave: vi.fn() }));
 vi.mock("@partnersinbiz/pib-plugin-kit", async (orig) => {
@@ -69,5 +71,29 @@ describe("saveSentCopy", () => {
     const result = await saveSentCopy(ctx, { companyId: "co-1", kind: "invoice", number: "INV-0042", seq: 1, bytes: input, customerKind: "contact", customerRef: "ct-lumen" });
     expect(result).toBeNull();
     expect(ctx.logger.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("saveSentCopy carries the acting person (PAR-16004, G12)", () => {
+  /** The real kit's acting person at the moment the producer calls driveSave. */
+  function capture() {
+    const seen: unknown[] = [];
+    fakeDriveSave.mockImplementation(async () => (seen.push(actingCallerNow()), { status: "saved", requestId: "r", driveFileId: "f", url: "https://drive.example/f" }));
+    return seen;
+  }
+
+  it("started fire-and-forget inside a guarded call: driveSave runs as that call's person", async () => {
+    const seen = capture();
+    const ctx = { logger: { warn: vi.fn(), info: vi.fn() } } as unknown as PluginContext;
+    await runAsGuardedAction("co-1", { type: "agent", agentId: "agent-1", runId: "run-1", onBehalfOfUserId: "user-r", onBehalfOfRestricted: true }, async () => void saveSentCopy(ctx, { companyId: "co-1", kind: "invoice", number: "INV-1", seq: 1, bytes: new Uint8Array([1]), customerKind: "company", customerRef: "co-r" }));
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]).toMatchObject({ type: "agent", agentId: "agent-1", runId: "run-1", onBehalfOf: { userId: "user-r", restricted: true } });
+  });
+
+  it("outside a guarded call (a job, a catch-up): no person", async () => {
+    const seen = capture();
+    const ctx = { logger: { warn: vi.fn(), info: vi.fn() } } as unknown as PluginContext;
+    await saveSentCopy(ctx, { companyId: "co-1", kind: "invoice", number: "INV-1", seq: 1, bytes: new Uint8Array([1]), customerKind: "company", customerRef: "co-r" });
+    expect(seen).toEqual([null]);
   });
 });

@@ -5,6 +5,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
+import { currentAccessCheck, type AccessCaller } from "./access/guard.js";
 import { CRM_PLUGIN_ID } from "./crm-projection.js";
 import { DRIVE_INLINE_MAX_BYTES, DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, isSha256Hex } from "./drive-transfer.js";
 
@@ -47,6 +48,24 @@ export function knownProducerOf(event: Pick<PluginEvent, "eventType">, name: str
   if (!type.startsWith("plugin.") || !type.endsWith(suffix)) return null;
   const id = type.slice("plugin.".length, type.length - suffix.length);
   return producers.includes(id) ? id : null;
+}
+
+/**
+ * The person a save works for (PAR-16004, G12), sent as `actingCaller`: the caller of the producer's guarded call in
+ * progress, in the guard's form. The CRM decides it as if he had called `drive_file_save`, so a limited person's save
+ * lands only in a project of one of his companies. A save outside a guarded call (a job, a catch-up, an approval event)
+ * and a host (`system`) call carry none and keep today's answer. A producer could leave it out, so it only ever narrows.
+ */
+export function actingCallerNow(): AccessCaller | null {
+  const caller = currentAccessCheck()?.caller;
+  if (!caller || caller.type === "system") return null;
+  return {
+    type: caller.type,
+    userId: caller.userId,
+    agentId: caller.agentId,
+    runId: caller.runId,
+    ...(caller.onBehalfOf ? { onBehalfOf: { userId: caller.onBehalfOf.userId, restricted: caller.onBehalfOf.restricted } } : {}),
+  };
 }
 
 export const DRIVE_SUBFOLDERS = ["01 Briefs", "02 Assets", "03 Deliverables", "04 Reports", "05 Evidence", "99 Archive"] as const;
@@ -251,6 +270,8 @@ export async function driveSave(ctx: Pick<PluginContext, "events">, opts: DriveS
     }
     if (opts.ownWork === true) payload.ownWork = true;
     if (opts.projectId) payload.projectId = opts.projectId.trim();
+    const actingCaller = actingCallerNow();
+    if (actingCaller) payload.actingCaller = actingCaller;
 
     // Setup promise and handlers
     const tm = timeoutMs ?? DEFAULT_TIMEOUT_MS;

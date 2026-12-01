@@ -631,8 +631,9 @@ const plugin = definePlugin({
     // Emit client projects for all companies at startup (never blocks start).
     void startupClientProjectsEmit(ctx).catch((error) => ctx.logger.info("CRM client projects startup emit failed", { error: error instanceof Error ? error.message : String(error) }));
 
-    // Drive save requests from known producer plugins (kit's driveSave), PAR-8114
-    registerDriveSaveRoute(ctx);
+    // Drive save requests from known producer plugins (kit's driveSave), PAR-8114. A save made in a person's guarded
+    // call is decided for him as a drive_file_save call (PAR-16004, G12).
+    registerDriveSaveRoute(ctx, { decide: (companyId, caller) => guard.decide(companyId, "tool:drive_file_save", caller) });
 
     // Drive reads for producer plugins (kit's driveList / driveRead, PAR-8107): only the client's own assets folders.
     registerDriveReadRoutes(ctx);

@@ -46,6 +46,7 @@
  * a 404). The guard also registers `access.me` (4.6, `./me.ts`) and, in every
  * plugin but Setup, the receiver of Setup's `access.updated` (4.2, `./receiver.ts`).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPerformActionContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
@@ -93,6 +94,16 @@ export interface AccessCheck {
   decision: AccessAllowed;
 }
 
+/**
+ * The check of the guarded call in progress (PAR-16004, G12). Every guarded action, tool and API route handler runs
+ * inside it, so code the handler starts (awaited or not) can tell whom the call works for: the kit `driveSave` sends
+ * that person to the CRM. Outside a guarded call (events, jobs, `runDetached` work) there is none.
+ */
+const currentCheck = new AsyncLocalStorage<AccessCheck>();
+export function currentAccessCheck(): AccessCheck | undefined {
+  return currentCheck.getStore();
+}
+
 type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null } | { ok: false; reason: string; userId: string | null; code?: string };
 
 export type GuardedAction = (params: Record<string, unknown>, context: PluginPerformActionContext, check: AccessCheck) => Promise<unknown>;
@@ -111,6 +122,11 @@ export interface AccessGuard {
    * (today's behaviour, Billing's grant route); without one such a key answers 404.
    */
   handleApiRequest(input: PluginApiRequestInput, fallback?: GuardedApiRoute): Promise<PluginApiResponse>;
+  /**
+   * The guard's decision for `caller` on `key`, as if he had made that call (PAR-16004: the CRM's producer Drive save
+   * route decides a producer's acting person as a `tool:drive_file_save` call). Refusals are reported like any other.
+   */
+  decide(companyId: string, key: string, caller: AccessCaller): Promise<{ check: AccessCheck } | { refused: string }>;
   /**
    * Keys registered through this guard (action keys, `api:<routeKey>`, `tool:<name>`),
    * for the registration check. The guard's own `access.me` is not one of them.
@@ -357,7 +373,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
           const r = await check(companyId, key, actionCaller(context));
           if ("refused" in r) return r.code ? refusalOf({ code: r.code, message: r.refused }) : permissionRefusal(r.refused);
           const p = probe();
-          return p ? p.reached(key, r.check) : handler(params, context, r.check);
+          return p ? p.reached(key, r.check) : currentCheck.run(r.check, () => handler(params, context, r.check));
         }),
       );
     },
@@ -373,7 +389,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
             return normalizeToolResult({ error: `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.` });
           }
           const p = probe();
-          return p ? (p.reached(key, r.check) as ToolResult) : handler(params, run, r.check);
+          return p ? (p.reached(key, r.check) as ToolResult) : currentCheck.run(r.check, () => handler(params, run, r.check));
         }),
       );
     },
@@ -390,8 +406,9 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       const handler = routes.get(input.routeKey) ?? fallback;
       const p = probe();
       if (p && handler) return p.reached(`api:${input.routeKey}`, r.check) as PluginApiResponse;
-      return handler ? handler(input, r.check) : { status: 404, body: { error: "Unknown route" } };
+      return handler ? currentCheck.run(r.check, () => handler(input, r.check)) : { status: 404, body: { error: "Unknown route" } };
     },
+    decide: (companyId, key, caller) => check(companyId, key, caller),
     keys: () => [...registered],
   };
 }
