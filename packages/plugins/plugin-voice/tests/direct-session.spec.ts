@@ -47,7 +47,7 @@ vi.mock("../src/ui/audio.js", () => ({
   },
 }));
 
-import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, type SpeakProvider } from "../src/ui/direct-session.js";
+import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, isPhantom, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, type SpeakProvider } from "../src/ui/direct-session.js";
 import { thinkingLabel } from "../src/ui/panel-label.js";
 import type { CallRecord } from "../src/ui/transcript-report.js";
 import { rowSteps } from "../src/ui/turn-timing.js";
@@ -597,7 +597,7 @@ describe("DirectSession", () => {
       expect(row.speakStartAt!).toBeGreaterThanOrEqual(row.seenAt!);
       // playAt = now + (startAt - currentTime + outputLatency) = audioAt + 450 ms.
       expect(row.playAt! - row.audioAt!).toBe(450);
-      expect(call.timingStamp).toMatch(/^plugin-voice \d+\.\d+\.\d+, quiet 900 ms, first chunk 90 chars, await poll 2000 ms, fast window 90000 ms, Gemini prefetch on, min speech 400 ms, noise bursts dropped: 0$/);
+      expect(call.timingStamp).toMatch(/^plugin-voice \d+\.\d+\.\d+, quiet 900 ms, first chunk 90 chars, await poll 2000 ms, fast window 90000 ms, Gemini prefetch on, min speech 400 ms, noise bursts dropped: 0, phantom texts dropped: 0$/);
       const buffered = readBuffer(call.startedAt)!;
       expect(buffered.turns).toHaveLength(1);
       expect(buffered.timingStamp).toBe(call.timingStamp);
@@ -1197,6 +1197,30 @@ describe("DirectSession", () => {
       expect(typeof call.turns![0]!.startLevel).toBe("number");
       expect(call.timingStamp).toContain("noise bursts dropped: 1");
       expect(notes(ctx).filter((e) => e.text.startsWith("Turn "))).toHaveLength(1);
+    });
+
+    it("phantom text: \"Thank you.\" alone is dropped (no post, no row, counted); \"Thank you, what is the status?\" is posted", async () => {
+      const onEnd = vi.fn();
+      const said = ["Thank you.", "Thank you, what is the status?"];
+      const ctx = await make({ onEnd, transcribe: async () => ({ text: said.shift() ?? "" }) });
+      await turn(ctx);
+      expect(ctx.fake.comments()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // The dropped turn's filler time passed: it is no turn, so nothing plays for it.
+      expect(fillers(ctx.player)).toBe(0);
+      await turn(ctx);
+      expect(ctx.fake.comments().map((c) => c.body.split("\n")[0])).toEqual(["Thank you, what is the status?"]);
+      const call = endRows(onEnd, ctx.session);
+      expect(call.turns!.map((t) => t.n)).toEqual([1]);
+      expect(call.turns![0]!.textAt).toBeTypeOf("number");
+      expect(call.timingStamp).toContain("phantom texts dropped: 1");
+      expect(notes(ctx).filter((e) => e.text.startsWith("Turn ")).map((e) => e.text)).toEqual(["Turn 1: no reply before the call ended."]);
+      expect(call.entries.some((e) => e.text === "Thank you.")).toBe(false);
+    });
+
+    it("the phantom list ignores case and punctuation and matches only the whole transcript", () => {
+      for (const t of ["Thank you.", "thank you!", "THANKS FOR WATCHING", "Subscribe!", "You.", "Bye.", ".", "…"]) expect(isPhantom(t), t).toBe(true);
+      for (const t of ["Thank you, what is the status?", "you there?", "bye for now", "Thanks.", "Yes."]) expect(isPhantom(t), t).toBe(false);
     });
 
     it("a 0.03 hum does not start a turn once the floor is known, while 0.2 speech over it still does", async () => {

@@ -36,6 +36,7 @@ import {
   ENDPOINT_PREROLL_MS,
   FILLER_AFTER_MS,
   MIN_SPEECH_MS,
+  PHANTOM_TRANSCRIPTS,
   SPEECH_FIRST_CHUNK_CHARS,
   STT_SAMPLE_RATE,
   TTS_SAMPLE_RATE,
@@ -165,6 +166,18 @@ const MAX_PAGES = 10;
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
+const PHANTOMS = new Set(PHANTOM_TRANSCRIPTS);
+
+/** The whole transcript, case and punctuation ignored, is one of the STT phantom phrases (PAR-15051 M1 item 8). */
+export function isPhantom(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return PHANTOMS.has(words);
+}
+
 function bytesToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = "";
@@ -193,6 +206,8 @@ export class DirectSession {
   private pendingSends = 0;
   /** Utterances dropped as noise (under MIN_SPEECH_MS of speech): no row, counted in the stamp only. */
   private noiseDropped = 0;
+  /** Transcripts dropped as speech-to-text phantom phrases ("Thank you."): no post, no row, counted in the stamp. */
+  private phantomDropped = 0;
   /** The transcribe calls run one at a time, in the order the turns ended (PAR-15051 M1). */
   private sttLine: Promise<unknown> = Promise.resolve();
   /** Turns whose filler time came; each gets the filler at most once, when nothing blocks it. */
@@ -412,6 +427,13 @@ export class DirectSession {
       if (this.closed) return;
       if (!text) {
         this.miss(turn, "not_heard", failure ? `not heard (${failure}).` : "not heard, nothing was transcribed.");
+        return;
+      }
+      if (isPhantom(text)) {
+        this.phantomDropped += 1;
+        this.fillerDue.delete(turn);
+        this.clock.drop(turn);
+        this.changed();
         return;
       }
       turn.textAt = Date.now();
@@ -772,7 +794,7 @@ export class DirectSession {
     const rows = this.clock.rows();
     for (const turn of [...this.fillerDue].sort((a, b) => a.n - b.n)) {
       this.fillerDue.delete(turn);
-      if (turn.fillerAt !== undefined || turn.outcome || rows[turn.n - 1]?.playAt !== undefined) continue;
+      if (!this.clock.has(turn) || turn.fillerAt !== undefined || turn.outcome || rows[turn.n - 1]?.playAt !== undefined) continue;
       this.replyQueue.push({ kind: "filler", turn });
       void this.runSpeaker();
       return;
@@ -934,7 +956,7 @@ export class DirectSession {
   /** The turn rows and their stamp for a saved record; nothing when the call had no turn. */
   private timing(): { turns?: TurnRow[]; timingStamp?: string } {
     if (this.clock.size === 0) return {};
-    return { turns: this.clock.rows(), timingStamp: timingStamp(PLUGIN_VERSION, TIMING_CONSTANTS, { noiseDropped: this.noiseDropped }) };
+    return { turns: this.clock.rows(), timingStamp: timingStamp(PLUGIN_VERSION, TIMING_CONSTANTS, { noiseDropped: this.noiseDropped, phantomDropped: this.phantomDropped }) };
   }
 
   private autosave(): void {

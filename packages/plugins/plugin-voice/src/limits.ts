@@ -61,6 +61,12 @@ export const ENDPOINT_MAX_START_LEVEL = 0.12;
  * no transcribe call, no turn row and no note, only a count in the timing stamp. Revert alone by setting 0.
  */
 export const MIN_SPEECH_MS = 400;
+/**
+ * PAR-15051 M1 item 8: speech-to-text "phantom" phrases that noise turns into. A transcript that is only one of these
+ * (case and punctuation ignored; "" stands for punctuation only, such as ".") is dropped: no post and no turn row,
+ * only a count in the timing stamp. Revert alone with an empty list.
+ */
+export const PHANTOM_TRANSCRIPTS: readonly string[] = ["thank you", "thanks for watching", "subscribe", "you", "bye", ""];
 /** PAR-15051 M1: Direct turns are sent to speech-to-text as 16 kHz mono WAV (a third smaller than 24 kHz). */
 export const STT_SAMPLE_RATE = 16_000;
 

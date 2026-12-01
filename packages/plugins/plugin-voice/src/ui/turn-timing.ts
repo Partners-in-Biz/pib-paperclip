@@ -259,9 +259,10 @@ export interface TimingConstants {
 
 /**
  * `plugin-voice <version>` plus the constants in force, so two calls can be compared. `noiseDropped` (0.2.11+) is
- * the count of noise bursts the call dropped: they have no row, so the stamp is where they show.
+ * the count of noise bursts the call dropped, `phantomDropped` the transcripts dropped as STT phantom phrases: they
+ * have no row, so the stamp is where they show.
  */
-export function timingStamp(version: string, c: TimingConstants, counts: { noiseDropped?: number } = {}): string {
+export function timingStamp(version: string, c: TimingConstants, counts: { noiseDropped?: number; phantomDropped?: number } = {}): string {
   return [
     `plugin-voice ${version}`,
     `quiet ${c.quietMs} ms`,
@@ -271,6 +272,7 @@ export function timingStamp(version: string, c: TimingConstants, counts: { noise
     `Gemini prefetch ${c.geminiPrefetch ? "on" : "off"}`,
     ...(c.minSpeechMs !== undefined ? [`min speech ${c.minSpeechMs} ms`] : []),
     ...(counts.noiseDropped !== undefined ? [`noise bursts dropped: ${counts.noiseDropped}`] : []),
+    ...(counts.phantomDropped !== undefined ? [`phantom texts dropped: ${counts.phantomDropped}`] : []),
   ].join(", ");
 }
 
@@ -326,6 +328,22 @@ export class TurnClock {
 
   get size(): number {
     return this.turns.length;
+  }
+
+  /** Whether this live row is still one of the call's turns (a dropped one is not). */
+  has(row: TurnRow): boolean {
+    return this.turns.includes(row);
+  }
+
+  /**
+   * Removes a turn that turned out to be no turn (a phantom transcript). Later turns move up one number. Speech-to-
+   * text runs in order and a turn's notes come after its own transcript, so no later turn has a note yet.
+   */
+  drop(row: TurnRow): void {
+    const i = this.turns.indexOf(row);
+    if (i < 0) return;
+    this.turns.splice(i, 1);
+    for (let j = i; j < this.turns.length; j += 1) this.turns[j]!.n = j + 1;
   }
 
   /** The live row of turn `n` (1-based). */
