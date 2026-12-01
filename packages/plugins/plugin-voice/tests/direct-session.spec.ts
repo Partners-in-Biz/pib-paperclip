@@ -47,7 +47,7 @@ vi.mock("../src/ui/audio.js", () => ({
   },
 }));
 
-import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, type SpeakProvider } from "../src/ui/direct-session.js";
+import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, thinkingLabel, type SpeakProvider } from "../src/ui/direct-session.js";
 import type { CallRecord } from "../src/ui/transcript-report.js";
 import { rowSteps } from "../src/ui/turn-timing.js";
 import { readBuffer } from "../src/ui/transcript-buffer.js";
@@ -139,6 +139,8 @@ async function make(
     transcribe?: (p: { audio: string; mimeType: string }) => Promise<unknown>;
     onTarget?: (t: unknown) => void;
     onVoicing?: (since: number | null) => void;
+    onWaiting?: (since: number | null) => void;
+    onState?: (state: string) => void;
     callStart?: "ok" | "404";
   } = {},
 ) {
@@ -158,7 +160,7 @@ async function make(
     speak,
     transcribe,
     interruptByTalking: opts.interrupt,
-    onState: vi.fn(),
+    onState: opts.onState ?? vi.fn(),
     onTranscript,
     onLevel: vi.fn(),
     onError: vi.fn(),
@@ -167,6 +169,7 @@ async function make(
     onAutosave: opts.onAutosave,
     onTarget: opts.onTarget,
     onVoicing: opts.onVoicing,
+    onWaiting: opts.onWaiting,
     autosaveMs: 1_000,
     feed,
   });
@@ -593,7 +596,7 @@ describe("DirectSession", () => {
       expect(row.speakStartAt!).toBeGreaterThanOrEqual(row.seenAt!);
       // playAt = now + (startAt - currentTime + outputLatency) = audioAt + 450 ms.
       expect(row.playAt! - row.audioAt!).toBe(450);
-      expect(call.timingStamp).toMatch(/^plugin-voice \d+\.\d+\.\d+, quiet 900 ms, first chunk 90 chars, await poll 2000 ms, fast window 90000 ms, Gemini prefetch on$/);
+      expect(call.timingStamp).toMatch(/^plugin-voice \d+\.\d+\.\d+, quiet 900 ms, first chunk 90 chars, await poll 2000 ms, fast window 90000 ms, Gemini prefetch on, min speech 400 ms, noise bursts dropped: 0$/);
       const buffered = readBuffer(call.startedAt)!;
       expect(buffered.turns).toHaveLength(1);
       expect(buffered.timingStamp).toBe(call.timingStamp);
@@ -1125,6 +1128,198 @@ describe("DirectSession", () => {
       await say(ctx);
       expect(ctx.fake.posted("chat-1")).toHaveLength(1);
       expect(notes(ctx).map((e) => e.text)).toContain("Turn 1: could not post on PAR-9 (409); sent to your chat with Ren.");
+    });
+  });
+  describe("mobile turn path (PAR-15051 M1)", () => {
+    const endRows = (onEnd: ReturnType<typeof vi.fn>, session: { stop(): void }) => {
+      session.stop();
+      return onEnd.mock.calls[0]![0] as CallRecord;
+    };
+    /** A transcribe call the test settles by hand, and how many ran at once at most. */
+    function heldTranscribe() {
+      const pending: Array<(v: unknown) => void> = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const fn = (_p: { audio: string; mimeType: string }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<unknown>((resolve) => {
+          pending.push((v) => {
+            inFlight -= 1;
+            resolve(v);
+          });
+        });
+      };
+      return { fn, pending, max: () => maxInFlight };
+    }
+
+    it("a bridge-shaped { code, message } error yields its text in the note, not unknown error", async () => {
+      const onEnd = vi.fn();
+      const ctx = await make({
+        onEnd,
+        transcribe: async () => {
+          // The host bridge rejects with a plain object, not an Error (ui/src/plugins/bridge.ts extractBridgeError).
+          throw { code: "WORKER_ERROR", message: "Transcription failed: xAI answered 413" };
+        },
+      });
+      await turn(ctx);
+      const call = endRows(onEnd, ctx.session);
+      expect(call.turns![0]!.outcome).toBe("not_heard");
+      const texts = notes(ctx).map((e) => e.text);
+      expect(texts).toContain("Turn 1: not heard (WORKER_ERROR: Transcription failed: xAI answered 413).");
+      expect(texts.some((t) => t.includes("unknown error"))).toBe(false);
+    });
+
+    it("a bridge-shaped error on every post is named in the not-sent note", async () => {
+      const ctx = await make();
+      const original = ctx.fake.api.post.getMockImplementation()!;
+      ctx.fake.api.post.mockImplementation(async (path: string, body: { body: string; clientRequestId: string }) => {
+        if (path === "/issues/chat-1/comments") throw { code: "UNKNOWN", message: "Paperclip answered 502" };
+        return original(path, body);
+      });
+      await turn(ctx);
+      expect(notes(ctx).map((e) => e.text)).toContain("Turn 1: not sent (UNKNOWN: Paperclip answered 502).");
+    });
+
+    it("a 300 ms burst is dropped: no transcribe call, no row, no note, and the stamp counts it", async () => {
+      const onEnd = vi.fn();
+      const ctx = await make({ onEnd });
+      talk(ctx.mic, 300);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.transcribe).not.toHaveBeenCalled();
+      // A real turn after it still goes through, and its row carries speechMs and peakLevel.
+      await turn(ctx);
+      expect(ctx.transcribe).toHaveBeenCalledTimes(1);
+      const call = endRows(onEnd, ctx.session);
+      expect(call.turns).toHaveLength(1);
+      expect(call.turns![0]).toMatchObject({ n: 1, speechMs: 600, peakLevel: 0.5 });
+      expect(typeof call.turns![0]!.startLevel).toBe("number");
+      expect(call.timingStamp).toContain("noise bursts dropped: 1");
+      expect(notes(ctx).filter((e) => e.text.startsWith("Turn "))).toHaveLength(1);
+    });
+
+    it("a 0.03 hum does not start a turn once the floor is known, while 0.2 speech over it still does", async () => {
+      const ctx = await make();
+      for (let t = 0; t < 5_000; t += 100) ctx.mic.onFrame(new ArrayBuffer(4_800), 0.03);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.transcribe).not.toHaveBeenCalled();
+      for (let t = 0; t < 800; t += 100) ctx.mic.onFrame(new ArrayBuffer(4_800), 0.2);
+      for (let t = 0; t < 1_000; t += 100) ctx.mic.onFrame(new ArrayBuffer(4_800), 0.03);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.transcribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("two utterances: at most one transcribe call in flight, in order", async () => {
+      const held = heldTranscribe();
+      const ctx = await make({ transcribe: held.fn });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(500);
+      await turn(ctx);
+      expect(held.pending).toHaveLength(1);
+      held.pending[0]!({ text: "first" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.pending).toHaveLength(2);
+      held.pending[1]!({ text: "second" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.max()).toBe(1);
+      expect(ctx.fake.comments().map((c) => c.body.split("\n")[0])).toEqual(["first", "second"]);
+    });
+
+    it("sends 16 kHz mono WAV to speech-to-text, a third smaller than the 24 kHz capture", async () => {
+      const ctx = await make();
+      await turn(ctx);
+      const wav = Uint8Array.from(atob(ctx.transcribe.mock.calls[0]![0].audio), (c) => c.charCodeAt(0));
+      const view = new DataView(wav.buffer);
+      expect(view.getUint16(22, true)).toBe(1); // mono
+      expect(view.getUint32(24, true)).toBe(16_000);
+      expect(view.getUint32(28, true)).toBe(32_000);
+      // 15 frames of 100 ms (2 preroll, 4 more of speech, 9 of quiet tail): 36 000 samples at 24 kHz, 24 000 at 16 kHz.
+      expect(view.getUint32(40, true)).toBe(24_000 * 2);
+    });
+
+    it("posts carry post.route, post.resolve and post.comment rows and the attempt count", async () => {
+      const onEnd = vi.fn();
+      const ctx = await make({ onEnd });
+      const original = ctx.fake.api.post.getMockImplementation()!;
+      let fails = 1;
+      ctx.fake.api.post.mockImplementation(async (path: string, body: { body: string; clientRequestId: string }) => {
+        if (path === "/issues/chat-1/comments") {
+          await new Promise((r) => setTimeout(r, 250));
+          if (fails-- > 0) throw new Error("Paperclip answered 503");
+        }
+        return original(path, body);
+      });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const row = endRows(onEnd, ctx.session).turns![0]!;
+      expect(row.postAttempts).toBe(2);
+      expect(row.postCommentMs).toBe(250);
+      expect(row.postResolveMs).toBeTypeOf("number");
+      // A chat call has no task to route: that part is absent, not zero.
+      expect(row.postRouteMs).toBeUndefined();
+      expect(rowSteps(row, 0)).toMatchObject({ postComment: 250 });
+    });
+
+    it("the thinking wait starts at the post and clears before the reply plays", async () => {
+      const onWaiting = vi.fn();
+      const states: string[] = [];
+      const ctx = await make({ onWaiting, onState: (s) => states.push(s) });
+      await turn(ctx);
+      const since = onWaiting.mock.calls.at(-1)![0] as number;
+      expect(since).toBeTypeOf("number");
+      expect(states.at(-1)).toBe("working");
+      expect(thinkingLabel("PiB", since, since + 3_400)).toBe("PiB is thinking… 3 s");
+      ctx.fake.add("Done.");
+      ctx.feed.emit("chat-1");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onWaiting.mock.calls.at(-1)![0]).toBeNull();
+      expect(played(ctx.player)).toEqual(["grok:Done."]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(states.at(-1)).toBe("listening");
+      // "Sending…" only while the transcribe or the post was in flight: never after the post landed.
+      expect(states.slice(states.indexOf("working"))).not.toContain("sending");
+    });
+
+    it("the filler plays for posted turn 1 while turn 2 is still in speech-to-text", async () => {
+      const onEnd = vi.fn();
+      let calls = 0;
+      const ctx = await make({
+        onEnd,
+        transcribe: (async () => {
+          calls += 1;
+          if (calls === 1) return { text: "First question." };
+          return new Promise(() => undefined);
+        }) as never,
+      });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(fillers(ctx.player)).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fillers(ctx.player)).toBe(1);
+      const rows = endRows(onEnd, ctx.session).turns!;
+      expect(rows[0]!.fillerAt).toBeTypeOf("number");
+      expect(rows[0]!.postedAt).toBeTypeOf("number");
+    });
+
+    it("a filler blocked by the person speaking plays when they stop, once", async () => {
+      const ctx = await make();
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(3_500);
+      // Speaking across the 4 s mark: nothing plays while they talk.
+      for (let t = 0; t < 1_000; t += 100) {
+        ctx.mic.onFrame(new ArrayBuffer(4_800), 0.5);
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(fillers(ctx.player)).toBe(0);
+      // Their turn ending clears the block: turn 1's due filler plays then.
+      for (let t = 0; t < 900; t += 100) ctx.mic.onFrame(new ArrayBuffer(4_800), 0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fillers(ctx.player)).toBe(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      // Turn 2's own filler is its own; turn 1 never gets a second one.
+      expect(fillers(ctx.player)).toBe(2);
     });
   });
 });

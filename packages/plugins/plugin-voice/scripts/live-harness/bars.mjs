@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 const QUIET_MS = 900; // ENDPOINT_END_QUIET_MS, src/limits.ts
 const OUTCOMES = new Set(["voiced", "answered_together", "no_reply", "voice_failed", "sound_blocked", "hung_up_voicing", "talked_over", "not_sent", "not_heard"]);
 const GOOD = new Set(["voiced", "answered_together"]);
-export const STEPS = ["stt", "stt.provider", "stt.rest", "post", "agent", "detect", "queue", "tts", "tts.provider", "start", "silence", "filler"];
+export const STEPS = ["stt", "stt.provider", "stt.rest", "post", "post.route", "post.resolve", "post.comment", "agent", "detect", "queue", "tts", "tts.provider", "start", "silence", "filler"];
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const diff = (a, b) => (num(a) !== undefined && num(b) !== undefined ? a - b : undefined);
@@ -34,6 +34,10 @@ export function rowSteps(r, skew) {
     "stt.provider": num(r.sttProviderMs),
     "stt.rest": diff(stt, r.sttProviderMs),
     post: diff(r.postedAt, r.textAt),
+    // 0.2.11+ (PAR-15051 M1): the parts of the post; absent on older rows.
+    "post.route": num(r.postRouteMs),
+    "post.resolve": num(r.postResolveMs),
+    "post.comment": num(r.postCommentMs),
     agent: diff(r.replyServerAt, r.serverPostedAt),
     detect: num(r.seenAt) !== undefined && num(r.replyServerAt) !== undefined ? Math.max(0, r.seenAt - (r.replyServerAt - skew)) : undefined,
     queue: diff(r.speakStartAt, r.seenAt),

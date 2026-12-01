@@ -20,7 +20,8 @@ import { buildInstructions } from "./live-instructions.js";
 import { startWakeLock, type WakeGuard } from "./wake-lock.js";
 import { agentForCall, type AgentRow, type ChatTarget } from "./agent-chat.js";
 import { CALL_CONTEXT_TIMEOUT_MS, plainChatContext, resolveCallContext, type CallContext } from "./call-context.js";
-import { DirectSession, type DirectState } from "./direct-session.js";
+import { DirectSession, thinkingLabel, type DirectState } from "./direct-session.js";
+import { readInterrupt, saveInterrupt } from "./interrupt-pref.js";
 import { LiveSession, type LiveSessionInfo, type LiveState, type TranscriptEntry } from "./live-session.js";
 import type { ApiClient } from "./agent-chat.js";
 import { failureMessage, showSaveNotice } from "./save-notice.js";
@@ -398,16 +399,6 @@ function choiceFrom(answer: VoiceModeAnswer | null): ModeChoice {
   return answer?.mode === "direct" && answer.provider === "gemini" ? "direct-gemini" : "direct-grok";
 }
 
-const INTERRUPT_KEY = "pib-voice:interrupt-by-talking";
-
-function readInterrupt(): boolean {
-  try {
-    return localStorage.getItem(INTERRUPT_KEY) !== "off";
-  } catch {
-    return true;
-  }
-}
-
 /** Must run synchronously inside the tap, or iOS keeps the audio silent. */
 function createAudioContext(): AudioContext {
   const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -488,6 +479,8 @@ export function LivePanel({
   // While a reply's first chunk is being voiced: when that began; a 1 s tick keeps the seconds on screen current.
   const [voicingSince, setVoicingSince] = useState<number | null>(null);
   const [, setVoicingTick] = useState(0);
+  // Direct: when the latest turn was posted and the reply began to be awaited (PAR-15051 M1 thinking label).
+  const [waitingSince, setWaitingSince] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [levels, setLevels] = useState({ mic: 0, voice: 0 });
   const [interrupt, setInterrupt] = useState(readInterrupt);
@@ -508,10 +501,10 @@ export function LivePanel({
   const [postTarget, setPostTarget] = useState<ChatTarget | null>(null);
 
   useEffect(() => {
-    if (voicingSince === null) return;
+    if (voicingSince === null && waitingSince === null) return;
     const id = window.setInterval(() => setVoicingTick((t) => t + 1), 1_000);
     return () => window.clearInterval(id);
-  }, [voicingSince]);
+  }, [voicingSince, waitingSince]);
 
   // Who the call is with (it decides the voice) and how this person talks. Either lookup may fail: company voice, Direct – Grok.
   useEffect(() => {
@@ -558,6 +551,7 @@ export function LivePanel({
     setError(null);
     setNotice(null);
     setVoicingSince(null);
+    setWaitingSince(null);
     setMuted(false);
     setState(choice === "classic" ? "connecting" : "starting");
     const shared = {
@@ -600,6 +594,7 @@ export function LivePanel({
             interruptByTalking: () => interruptRef.current,
             onNotice: setNotice,
             onVoicing: setVoicingSince,
+            onWaiting: setWaitingSince,
           });
           session.current = direct;
           await direct.start();
@@ -661,11 +656,7 @@ export function LivePanel({
 
   const toggleInterrupt = (on: boolean) => {
     setInterrupt(on);
-    try {
-      localStorage.setItem(INTERRUPT_KEY, on ? "on" : "off");
-    } catch {
-      // Storage blocked: the choice lasts this call only.
-    }
+    saveInterrupt(on);
   };
 
   // Escape hangs up; focus goes back to where it was when the panel closes.
@@ -691,7 +682,7 @@ export function LivePanel({
   const live = state !== "ended" && state !== "error";
   const agentName = callAgent?.name ?? "The agent";
   const voicingLabel = state === "speaking" && voicingSince !== null ? `Voicing the reply… ${Math.max(0, Math.floor((Date.now() - voicingSince) / 1000))} s` : null;
-  const label = muted && live ? "Muted" : state === "working" ? `${agentName} is working…` : (voicingLabel ?? STATE_LABEL[state]);
+  const label = muted && live ? "Muted" : state === "working" ? thinkingLabel(agentName, waitingSince) : (voicingLabel ?? STATE_LABEL[state]);
   // Tap barge-in: anywhere on the panel except its controls.
   const onPanelTap = (event: { target: EventTarget | null }) => {
     if (!direct || state !== "speaking") return;

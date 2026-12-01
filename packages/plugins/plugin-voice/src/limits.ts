@@ -46,6 +46,24 @@ export const BARGE_IN_MS = 300;
 /** Audio kept from before speech was detected, so the first syllable is not cut off. */
 export const ENDPOINT_PREROLL_MS = 300;
 
+/**
+ * PAR-15051 M1 noise filter. A turn starts at a level of max(ENDPOINT_SPEECH_LEVEL, NOISE_FLOOR_FACTOR x noise
+ * floor), where the noise floor is the NOISE_FLOOR_PERCENTILE-th percentile of the levels heard outside speech in
+ * the last NOISE_WINDOW_MS. ENDPOINT_MAX_START_LEVEL caps it, so a person who talks from the first moment (their
+ * own voice fills the window) is still heard. Revert alone by setting NOISE_FLOOR_FACTOR to 0.
+ */
+export const NOISE_FLOOR_FACTOR = 3;
+export const NOISE_FLOOR_PERCENTILE = 20;
+export const NOISE_WINDOW_MS = 3_000;
+export const ENDPOINT_MAX_START_LEVEL = 0.12;
+/**
+ * PAR-15051 M1: an utterance with less speech than this (end minus start, minus the quiet tail) is a noise burst:
+ * no transcribe call, no turn row and no note, only a count in the timing stamp. Revert alone by setting 0.
+ */
+export const MIN_SPEECH_MS = 400;
+/** PAR-15051 M1: Direct turns are sent to speech-to-text as 16 kHz mono WAV (a third smaller than 24 kHz). */
+export const STT_SAMPLE_RATE = 16_000;
+
 /** Direct session (T4): the always-on reply poll, the re-reads after a live event, and retries. */
 export const DIRECT_REPLY_POLL_MS = 10_000;
 /** After a live event finds nothing yet (the row can land after the event): read again at +1 s and +3 s. */
