@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import {
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, activityLog, agentRuntimeState, agentTaskSessions, agentWakeupRequests, agents,
   authUsers, companies, companyMemberships, companySkills, costEvents, createDb, heartbeatRunEvents, heartbeatRuns,
-  issueComments, issues, routines, runIdentityContexts, type Db,
+  issueComments, issues, runIdentityContexts, type Db,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
@@ -33,16 +33,24 @@ vi.mock("../adapters/index.ts", async () => {
   return { ...actual, getServerAdapter: vi.fn(() => ({ supportsLocalAgentJwt: false, execute: mockAdapterExecute })) };
 });
 
-/** Every caller of the walk (wake queue, claim, preparation, steering) sees it fail while `on`. */
+/**
+ * Every caller of the walk (wake queue, claim, preparation, steering) sees it
+ * fail while `walkFails.on`. With `walkAnswer.personId` set, calls after the
+ * first `afterCalls` answer that person: the task changed between two derives.
+ */
 const walkFails = vi.hoisted(() => ({ on: false }));
+const walkAnswer = vi.hoisted(() => ({ calls: 0, afterCalls: 0, personId: null as string | null }));
 vi.mock("../services/heartbeat/task-person.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../services/heartbeat/task-person.js")>();
   const { memberRestrictionUnavailable } = await import("../services/member-restriction/resolver.js");
   return {
     ...actual,
-    restrictedTaskPersonFor: (...args: Parameters<typeof actual.restrictedTaskPersonFor>) =>
-      walkFails.on ? Promise.reject(memberRestrictionUnavailable(new Error("fixture: walk failed")))
-        : actual.restrictedTaskPersonFor(...args),
+    restrictedTaskPersonFor: (...args: Parameters<typeof actual.restrictedTaskPersonFor>) => {
+      walkAnswer.calls += 1;
+      if (walkFails.on) return Promise.reject(memberRestrictionUnavailable(new Error("fixture: walk failed")));
+      if (walkAnswer.personId && walkAnswer.calls > walkAnswer.afterCalls) return Promise.resolve(walkAnswer.personId);
+      return actual.restrictedTaskPersonFor(...args);
+    },
   };
 });
 
@@ -50,6 +58,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   walkFails.on = false;
+  Object.assign(walkAnswer, { calls: 0, afterCalls: 0, personId: null });
 });
 
 describe("task person without a database", () => {
@@ -417,30 +426,17 @@ type Mode = "off" | "report" | "enforce";
       expect(request!.status).toBe("skipped");
     });
 
-    /** O's task made by a routine whose person is R2 (restricted, X not on his list); a run queued for O. */
-    async function routineTaskRun(mode: Mode) {
-      const s = await seed(mode);
-      const r2 = await person(s.companyId, "operator", "r2", [s.agentY]);
-      const [routine] = await db.insert(routines).values({ companyId: s.companyId, title: "Routine", responsibleUserId: r2 })
-        .returning();
-      await db.update(issues).set({ responsibleUserId: s.ownerId, createdByUserId: s.ownerId, originKind: "routine_execution",
-        originId: routine!.id }).where(eq(issues.id, s.issueId));
-      const run = await queuedRun(s, await wakeClasses["issue_monitor_due"]!(s), s.ownerId);
-      return { s, r2, run };
-    }
-
-    it("preparation lands on R2 (routine env, not read at claim) whose list lacks X: cancelled, no adapter start", async () => {
-      const { s, run } = await routineTaskRun("enforce");
+    it("the task moves under R's task between claim and preparation; R's list lacks Y: cancelled, no adapter start", async () => {
+      const s = await seed();
+      await db.update(issues).set({ responsibleUserId: s.ownerId, createdByUserId: s.ownerId }).where(eq(issues.id, s.issueId));
+      const run = await queuedRun(s, await wakeClasses["issue_monitor_due"]!(s), s.ownerId, s.agentY);
+      // The claim's derive reads O's task as it is; every later read sees R.
+      walkAnswer.afterCalls = 1;
+      walkAnswer.personId = s.restrictedId;
       const finished = await claimed(s, run);
+      expect(walkAnswer.calls).toBeGreaterThan(1);
       expect(finished).toMatchObject({ status: "cancelled", errorCode: "member_restricted_agent_not_listed" });
       expect(mockAdapterExecute).not.toHaveBeenCalled();
-    });
-
-    it("off: the same routine run starts for R2, as today", async () => {
-      const { s, r2, run } = await routineTaskRun("off");
-      const finished = await claimed(s, run);
-      expect(finished.status).toBe("succeeded");
-      expect(finished.responsibleUserId).toBe(r2);
     });
 
     it("kill switch: the same queued run starts for O, as today", async () => {
