@@ -374,7 +374,7 @@ describe("the sender's name", () => {
     await tool(booted.harness, "build-client-report", { client: "company:acme", period: PERIOD });
     await tool(booted.harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary: "A good month: more people found you on Google and every support request was answered the same day." });
     const sent = await tool<Record<string, any>>(booted.harness, "send-client-report", { client: "company:acme", period: PERIOD });
-    expect(sent.approvalIssueId).toBeNull();
+    expect(sent.approvalIssueId).toEqual(expect.any(String));
     const draft = JSON.stringify(booted.store.care_approvals![0]!.payload);
     expect(draft).toContain(`Your ${periodLabel(PERIOD)} report from Dune Digital`);
     expect(draft).not.toMatch(/Partners in (Biz|Apps)/);
@@ -414,7 +414,8 @@ describe("writing and sending the report", () => {
     expect(sent).toMatchObject({ status: "awaiting_approval", to: "Ada Lovelace <ada@acme.co.za>" });
     expect(store.client_reports![0]).toMatchObject({ status: "awaiting_approval" });
     // No per-client issue: the report joins the month's one card.
-    expect(sent.approvalIssueId).toBeNull();
+    expect(sent.approvalIssueId).toEqual(expect.any(String));
+    expect(sent.approvalIssueId).toBe((await issuesWith(harness, "crm:report-batch:"))[0]!.id);
     expect(await issuesWith(harness, "crm:approval:")).toHaveLength(0);
     const draft = JSON.stringify(store.care_approvals![0]!.payload);
     expect(draft).toContain("Hi Ada,");
@@ -496,8 +497,8 @@ describe("writing and sending the report", () => {
     expect(store.client_reports![0]!.status).toBe("awaiting_approval");
     await tool(harness, "skip-client-report", { client: "company:acme", period: PERIOD, reason: "The client paused the service this month." });
     expect(store.care_approvals![0]).toMatchObject({ status: "refused", decided_by: "system:report-skipped" });
-    // Nothing waits any more, so no card is opened for it.
-    await expect(reportCard(harness)).rejects.toThrow(/no report card/);
+    // Nothing waits any more: the card it joined holds no open approval.
+    expect(store.care_approvals!.some((a) => a.status === "open")).toBe(false);
     expect(sentMail(emit)).toHaveLength(0);
     expect(store.outbox).toHaveLength(0);
     expect(store.client_reports![0]!.status).toBe("skipped");
