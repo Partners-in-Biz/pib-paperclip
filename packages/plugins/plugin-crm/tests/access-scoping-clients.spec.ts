@@ -173,6 +173,35 @@ describe("stage B-3: a limited person on enforce works only on his companies' cl
     expect(await refused("crm.unlink-client-project", { client: "company:globex", projectId: "p-globex" })).toBe(true);
   });
 
+  it("new project link (PAR-15265): his company and his project is accepted; the other three combinations are refused", async () => {
+    const { harness, asJan, act } = await world("enforce");
+    harness.seed({
+      projects: [
+        { id: "p-mine", companyId: CO, name: "Jan's project", privacyOwnerUserId: JAN },
+        { id: "p-mine-2", companyId: CO, name: "Jan's second project", privacyOwnerUserId: JAN },
+        { id: "p-owner", companyId: CO, name: "Owner's project", privacyOwnerUserId: BOARD.userId },
+        { id: "p-none", companyId: CO, name: "No creator" },
+      ] as never,
+    });
+    const link = (client: string, projectId: string) => asJan("link-client-project", { client, projectId });
+    // his company + his project
+    const ok = (await link("company:acme", "p-mine")).data!;
+    expect(ok.linked).toBe(true);
+    // his company + another person's (or an unowned) project
+    for (const projectId of ["p-owner", "p-none"]) expect((await link("company:acme", projectId)).error, projectId).toMatch(/full CRM access/);
+    // another company + his project: same answer as a guessed company
+    expect((await link("company:globex", "p-mine-2")).error).toMatch(NOT_HIS);
+    // a project another client already holds stays refused
+    expect((await link("company:acme", "p-globex")).error).toMatch(/already belongs to/);
+    // no acting person: refused
+    const agent = await harness.executeTool<{ error?: string }>("link-client-project", { client: "company:acme", projectId: "p-mine-2" }, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: null, onBehalfOfRestricted: false });
+    expect(agent.error).toBeTruthy();
+    // the page action takes the same path, and the link shows for him
+    expect((await act("crm.link-client-project", { client: "company:acme", projectId: "p-owner" }).then((v) => v, (e: Error) => ({ error: e.message }))) as { error?: string }).toHaveProperty("error");
+    const shown = (await asJan("list-client-projects", { client: "company:acme" })).data!;
+    expect(shown.projects.map((row: { projectId: string }) => row.projectId).sort()).toEqual(["p-acme", "p-mine"]);
+  });
+
   it("Drive: the page actions and tools open his client's project and company only; another client's, ours and a guessed id are refused", async () => {
     const { act, asJan, refused } = await world("enforce");
     const files = await act<{ groups: Array<{ files: Array<{ name: string }> }> }>("crm.drive-files", { projectId: "p-acme" });
