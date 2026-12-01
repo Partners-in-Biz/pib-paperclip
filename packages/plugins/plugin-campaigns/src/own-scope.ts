@@ -45,7 +45,7 @@ const CAMPAIGN_KEYS = [
   "tool:update-campaign", "tool:add-campaign-step", "tool:launch-campaign", "tool:pause-campaign", "tool:set-campaign-mode",
   "tool:resume-campaign", "tool:complete-campaign", "tool:campaign-stats", "tool:enroll-contact", "tool:preflight-campaign",
   "tool:request-campaign-approval", "tool:review-campaign-approval", "tool:create-ab-variant", "tool:campaign-funnel",
-  "tool:campaign-step-analytics", "tool:campaign-results", "tool:set-step-html", "tool:edit-campaign-step",
+  "tool:campaign-step-analytics", "tool:campaign-results", "tool:get-campaign-steps", "tool:set-step-html", "tool:edit-campaign-step",
   "tool:declare-ab-winner", "tool:suggest-ab-winner",
 ];
 

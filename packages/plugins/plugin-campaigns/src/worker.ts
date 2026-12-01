@@ -482,6 +482,7 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "campaign-funnel") return funnel(ctx, companyId, body, toolActor(run));
   if (name === "record-step-event") return recordStepEvent(ctx, companyId, body);
   if (name === "campaign-step-analytics") return stepAnalytics(ctx, companyId, body, toolActor(run));
+  if (name === "get-campaign-steps") return getCampaignSteps(ctx, companyId, body, toolActor(run));
   if (name === "campaign-results") return campaignResults(ctx, companyId, body, toolActor(run));
   if (name === "seed-canary-results-fixture") return seedCanaryResultsFixture(ctx, companyId, { client: requiredString(body, "client") });
   if (name === "set-step-html") return setStepHtmlAction(ctx, companyId, body, toolActor(run));
@@ -1693,6 +1694,24 @@ async function stepAnalytics(ctx: PluginContext, companyId: string, params: Reco
   await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
   const byStep = await stepEventStats(ctx, campaign.id);
   return { campaignId: campaign.id, byStep };
+}
+
+/** Read-only: every step row of a campaign (all versions) with its text and html. Not for an agent in Off. */
+async function getCampaignSteps(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
+  const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
+  await assertAgentMay(ctx, companyId, campaign, actor, "read-results");
+  const steps = (await listSteps(ctx, campaign.id)).map((step) => ({
+    step: step.position,
+    variant: step.variant,
+    channel: stepChannel(step),
+    delayDays: step.delayDays,
+    subject: step.subject,
+    body: step.body,
+    html: step.htmlBody,
+    templateRef: step.templateRef ?? null,
+    templateVars: step.templateVars ?? [],
+  }));
+  return { campaignId: campaign.id, name: campaign.name, status: campaign.status, steps };
 }
 
 /** Results read: per step and version counts for a date range. Reads existing events only. Not for an agent in Off. */
