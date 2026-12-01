@@ -394,6 +394,18 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "POST", path: "/api/approvals/:id/comments", class: "closed" },
   { method: "POST", path: "/api/issues/:id/approvals", class: "closed" },
   { method: "DELETE", path: "/api/issues/:id/approvals/:approvalId", class: "closed" },
+  // PAR-15262 (PAR-15255 3.3, G5): the standalone decision queue is the
+  // owner's; hard stops reach him there. Closed to R, his runs and his keys
+  // (`member-restriction-hard-stop-cards.test.ts`).
+  { method: "POST", path: "/api/companies/:companyId/decision-archive-proposals", class: "closed" },
+  { method: "POST", path: "/api/companies/:companyId/decisions", class: "closed" },
+  { method: "POST", path: "/api/companies/:companyId/decision-bundles", class: "closed" },
+  { method: "GET", path: "/api/companies/:companyId/decisions", class: "closed" },
+  { method: "GET", path: "/api/companies/:companyId/decisions/stats", class: "closed" },
+  { method: "GET", path: "/api/decisions/:id", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/decide", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/dismiss", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/cancel", class: "closed" },
   // C4c-1 (PAR-12736): agents, runs, chat and agent keys. The agent list
   // holds only the agents on his list, each with id, name, title, icon and
   // status; any other agent by id is "not found" (AC-G4). One run's detail,

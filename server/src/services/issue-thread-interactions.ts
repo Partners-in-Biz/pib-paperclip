@@ -139,6 +139,7 @@ import {
   runWorkspaceIsFinalized,
 } from "./issues.js";
 import { questionResponseDeliveryValues } from "./question-response-delivery.js";
+import { hardStopCardAddressee } from "./member-restriction/hard-stop-cards.js";
 import { lockAcceptedChatHandoffSource } from "./chat-completion-delivery.js";
 import {
   cancelPendingIssueInteractionChatPublications,
@@ -3764,14 +3765,29 @@ export function issueThreadInteractionService(
       const usedDeprecatedResolverPolicyAlias =
         data.resolverPolicy === "board_or_agents" ||
         data.resolverPolicy === "board_only";
-      const governance = await db
+      const companySettings = await db
         .select({
           interactionResolverGovernance:
             companies.interactionResolverGovernance,
+          memberRestrictionMode: companies.memberRestrictionMode,
         })
         .from(companies)
         .where(eq(companies.id, issue.companyId))
-        .then((rows) => rows[0]?.interactionResolverGovernance ?? {});
+        .then((rows) => rows[0]);
+      const governance = companySettings?.interactionResolverGovernance ?? {};
+      // PAR-15255 3.3 (G5): a decision card from a run working for a
+      // restricted member goes to the owner under `enforce`; server-set.
+      const hardStopAddressee = await hardStopCardAddressee(db, {
+        companyId: issue.companyId,
+        issueId: issue.id,
+        kind: data.kind,
+        sourceRunId: data.sourceRunId,
+        actorUserId: actor.userId,
+        addresseeUserId: data.addresseeUserId,
+        addresseeAgentId: data.addresseeAgentId,
+        knownMode: companySettings?.memberRestrictionMode,
+      });
+      if (hardStopAddressee) data.addresseeUserId = hardStopAddressee;
       const policy = resolveInteractionPolicy({
         kind: data.kind,
         requested: data.resolverPolicy,
