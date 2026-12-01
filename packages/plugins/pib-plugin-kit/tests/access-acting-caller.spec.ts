@@ -20,7 +20,7 @@ function fake(mode: "off" | "enforce" = "off") {
   const tools = new Map<string, (p: unknown, r: unknown) => Promise<ToolResult>>();
   const ctx = {
     state: { get: async (s: { stateKey: string }) => (s.stateKey === "company" ? row : null) },
-    access: { members: { list: async () => [{ principalType: "user", principalId: "owner-1", status: "active", membershipRole: "owner" }] } },
+    access: { members: { list: async () => ["owner-1", "r-1"].map((principalId) => ({ principalType: "user", principalId, status: "active", membershipRole: "owner" })) } },
     db: { query: async () => [] },
     events: { on: () => undefined, emit: async (name: string, _c: string, payload: Record<string, unknown>) => void emitted.push({ name, payload }) },
     actions: { register: (k: string, h: (p: Record<string, unknown>, c: unknown) => Promise<unknown>) => void actions.set(k, h) },

@@ -415,9 +415,13 @@ export interface GuardedActionActor {
 export async function runAsGuardedAction<T>(companyId: string, actor: GuardedActionActor, work: () => Promise<T> | T): Promise<T> {
   let handler: ((params: Record<string, unknown>, context: unknown) => Promise<unknown>) | null = null;
   const row = { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() };
+  // A person core restricts is decided by his membership whatever the switch says (PAR-15263): he is an owner here,
+  // so the call passes and only the caller it carries matters.
+  const person = actor.onBehalfOfUserId ?? actor.userId ?? null;
+  const members = person ? [{ principalType: "user", principalId: person, status: "active", membershipRole: "owner" }] : [];
   const ctx = {
-    state: { get: async () => row, set: async () => undefined },
-    access: { members: { list: async () => [] } },
+    state: { get: async (scope: { stateKey?: string }) => (scope?.stateKey === "company" ? row : null), set: async () => undefined },
+    access: { members: { list: async () => members } },
     db: { query: async () => [] },
     events: { on: () => () => undefined, emit: async () => undefined },
     actions: { register: (_key: string, h: typeof handler) => void (handler = h) },

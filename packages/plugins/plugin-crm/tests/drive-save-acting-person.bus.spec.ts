@@ -188,8 +188,13 @@ describe("with the CRM's real guard (decided as tool:drive_file_save)", () => {
     return { result, saves: deps.save.mock.calls.length };
   };
 
-  it.each(["off", "report"] as const)("%s: R's run for company C keeps today's answer (saved)", async (mode) => {
-    expect(await run(mode, rsRun, "co-c")).toMatchObject({ result: { status: "saved" }, saves: 1 });
+  it.each(["off", "report"] as const)("%s: R not restricted by core, for company C: today's answer (saved)", async (mode) => {
+    expect(await run(mode, { type: "user", userId: R }, "co-c")).toMatchObject({ result: { status: "saved" }, saves: 1 });
+  });
+
+  it.each(["off", "report"] as const)("%s: R's run restricted by core is decided as under enforce (PAR-15263): company C refused, his own saves", async (mode) => {
+    expect(await run(mode, rsRun, "co-c")).toMatchObject({ result: { status: "failed", reason: "no_project" }, saves: 0 });
+    expect(await run(mode, rsRun, "co-r")).toMatchObject({ result: { status: "saved" }, saves: 1 });
   });
 
   it("enforce: R's run for company C is refused as an unknown project; his own company saves", async () => {
