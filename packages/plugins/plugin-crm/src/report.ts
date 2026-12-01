@@ -475,7 +475,8 @@ export async function sendClientReportTool(ctx: PluginContext, viewer: Viewer, p
   if (open) {
     if (!open.issueId && open.status === "open") await openReportCards(ctx, viewer.companyId, period);
     const cardId = (await getApproval(ctx, viewer.companyId, open.id))?.issueId ?? open.issueId;
-    return { reportId: built.record.id, status: built.record.status, approvalIssueId: cardId, approvalLink: cardId ? await approvalLink(ctx, viewer.companyId, cardId) : null, note: "This report is already waiting for approval." };
+    if (!cardId) throw new CrmError("This report is waiting for approval but has no approval card. Ask a person to check it; it needs a card before it can be approved.");
+    return { reportId: built.record.id, status: built.record.status, approvalIssueId: cardId, approvalLink: await approvalLink(ctx, viewer.companyId, cardId), note: "This report is already waiting for approval." };
   }
   const { contact, email } = await pickRecipient(ctx, viewer.companyId, client, {
     contactId: typeof params.contactId === "string" ? params.contactId : null,

@@ -479,6 +479,15 @@ describe("writing and sending the report", () => {
     expect(booted.store.client_reports![0]).toMatchObject({ status: "dry_run" });
   });
 
+  it("asking again for a report that waits with no card errors instead of returning a null card", async () => {
+    const booted = await ready();
+    const { harness, store } = booted;
+    await tool(harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary });
+    await tool(harness, "send-client-report", { client: "company:acme", period: PERIOD });
+    Object.assign(store.care_approvals![0]!, { status: "approved", issue_id: null });
+    expect((await toolRaw(harness, "send-client-report", { client: "company:acme", period: PERIOD })).error).toMatch(/no approval card/);
+  });
+
   it("can be skipped with a reason, which the timeline keeps", async () => {
     const booted = await ready();
     expect((await toolRaw(booted.harness, "skip-client-report", { client: "company:acme", period: PERIOD, reason: "no" })).error).toMatch(/at least a sentence/);
