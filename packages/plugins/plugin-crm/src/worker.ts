@@ -116,6 +116,10 @@ import {
   companiesByDomainOrName,
   contactsByEmail,
   contactsByPhone,
+  ALL_MATCHES,
+  insertContacts,
+  insertLinks,
+  removeContacts,
   saveDeal,
   saveEnrollment,
   stageKind,
@@ -148,6 +152,7 @@ import {
   fillContact,
   duplicateGroups,
   type ContactFill,
+  type LinkDraft,
   parseCsv,
   personalize,
   toCsv,
@@ -250,6 +255,7 @@ import {
   visibleCrmRecords,
 } from "./lookup.js";
 import { actingUserIdNow, linkedCompanyIdsNow, withAccessCheck } from "./access-scope.js";
+import { refuseOwnColumns, refuseOwnFields } from "./own-fields.js";
 import { companyPrefix, crmLink, refOf } from "./refs.js";
 import { contactAssignee } from "./mail.js";
 import { onNewsletterSendResult, purgeSettledSignupMails } from "./newsletter-send-result.js";
@@ -1416,6 +1422,10 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
   const sourceIdx = headers.indexOf("source");
   const basisIdx = headers.indexOf("lawful_basis");
   if (nameIdx < 0) throw new CrmError("CSV needs a name column");
+  // A limited person (linked decision): every row is checked first and one multi-row insert writes them (PAR-15264).
+  if (viewer.linkedCompanyIds) {
+    return importOwnContacts(ctx, viewer, parsed, headers, { nameIdx, emailIdx, phoneIdx, lifecycleIdx, tagsIdx, sourceIdx, basisIdx });
+  }
   let created = 0;
   let updated = 0;
   for (let i = 1; i < parsed.length; i++) {
@@ -1448,6 +1458,226 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
     created += 1;
   }
   return { created, updated };
+}
+
+const MATCH_REFUSAL = "A person with this email or phone is already in the CRM. Ask an owner or admin to give you access to them.";
+const OWN_IMPORT_MAX = 500;
+
+/** A limited person's write needs a verified person: it becomes the row's owner, and nothing is written without one. */
+function requireOwnPerson(viewer: Viewer, what: string): string {
+  if (!viewer.userId) throw new CrmError(`Could not verify who is creating this ${what}, so nothing was created. Sign in and try again.`);
+  return viewer.userId;
+}
+
+/** The host audit entry for a refused match (no address or phone in it). Failing to write it never changes the answer. */
+async function auditRefusedMatch(ctx: PluginContext, viewer: Viewer, metadata: Record<string, unknown>): Promise<void> {
+  try {
+    await ctx.activity.log({
+      companyId: viewer.companyId,
+      message: "A limited person's contact create or import matched a person who is not theirs",
+      entityType: "crm_contact",
+      metadata: { userId: viewer.userId, agentId: viewer.agentId, runId: viewer.runId ?? null, ...metadata },
+    });
+  } catch (error) {
+    ctx.logger.info("Could not write the refused-match audit entry", { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Every contact in the workspace that shares an email, then a phone (oldest first, none cut off): the dedupe reads all matches. */
+async function allContactMatches(ctx: PluginContext, companyId: string, emails: string[], phones: string[]): Promise<Array<{ contact: ContactDraft; on: string }>> {
+  const found = new Map<string, { contact: ContactDraft; on: string }>();
+  for (const email of emails) {
+    for (const hit of await contactsByEmail(ctx, companyId, email, ALL_MATCHES)) if (!found.has(hit.id)) found.set(hit.id, { contact: hit, on: `email ${email}` });
+  }
+  for (const phone of phones) {
+    const key = phoneMatchKey(phone);
+    if (!key) continue;
+    for (const hit of await contactsByPhone(ctx, companyId, key, ALL_MATCHES)) if (!found.has(hit.id)) found.set(hit.id, { contact: hit, on: `phone ${phone}` });
+  }
+  return [...found.values()];
+}
+
+/** The companies a call names (`companyRecordId`, `companyRecordIds`; ids or `company:<id>`), each once. */
+function namedCompanyIds(params: Record<string, unknown>): string[] {
+  const one = optionalString(params, "companyRecordId");
+  const ids = [...(one ? [one] : []), ...(stringList(params, "companyRecordIds") ?? [])].map((id) => idOf(id.trim(), "company")).filter(Boolean);
+  return [...new Set(ids)];
+}
+
+/** Links a contact to companies it is not yet linked to; returns what it added. */
+async function linkMissing(ctx: PluginContext, viewer: Viewer, contactId: string, accountIds: readonly string[]): Promise<void> {
+  const have = new Set((await listLinks(ctx, viewer.companyId)).filter((link) => link.contactId === contactId).map((link) => link.accountId));
+  await insertLinks(ctx, accountIds.filter((id) => !have.has(id)).map((accountId) => linkContact({ companyId: viewer.companyId, contactId, accountId })));
+}
+
+/**
+ * `create-contact` for a limited person: the contact names at least one company and every one is his (else the same
+ * answer as a guessed id); the field allowlist; the dedupe reads all matches and takes his, and when every match is
+ * someone else's it refuses with one fixed answer that names no one.
+ */
+async function createOwnContact(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  requireOwnPerson(viewer, "contact");
+  refuseOwnFields(params);
+  refuseCanaryFlag(params);
+  const name = requiredString(params, "name");
+  const companyIds = namedCompanyIds(params);
+  if (companyIds.length === 0) throw new CrmError("Name the company this person works at (companyRecordId): you work only on your own companies' records.");
+  const mine = new Set((await visibleCrmRecords(ctx, viewer)).accounts.map((row) => row.id));
+  if (companyIds.some((id) => !mine.has(id))) throw new CrmError("Company was not found");
+  const emails = normalizeEmails(stringList(params, "emails") ?? []);
+  const phones = stringList(params, "phones") ?? [];
+  const matches = await allContactMatches(ctx, viewer.companyId, emails, phones);
+  if (matches.length) {
+    const visible = new Set((await visibleCrmRecords(ctx, viewer)).contacts.map((row) => row.id));
+    const existing = matches.find((match) => visible.has(match.contact.id));
+    if (!existing) {
+      await auditRefusedMatch(ctx, viewer, { attemptedName: name });
+      throw new CrmError(MATCH_REFUSAL);
+    }
+    const folded = await foldIntoExisting(ctx, existing, {
+      name,
+      emails,
+      phones,
+      tags: stringList(params, "tags"),
+      custom: customOf(params),
+      nextActionKind: params.nextActionKind === undefined || params.nextActionKind === null ? null : assertNextAction(params.nextActionKind),
+      nextActionDueAt: optionalString(params, "nextActionDueAt") ?? null,
+    }, "Creating a contact");
+    await linkMissing(ctx, viewer, folded.id, companyIds);
+    return folded;
+  }
+  const contact = createContact({
+    companyId: viewer.companyId,
+    name,
+    emails,
+    phones,
+    lifecycle: optionalString(params, "lifecycle"),
+    tags: stringList(params, "tags"),
+    custom: customOf(params),
+    nextActionKind: params.nextActionKind,
+    nextActionDueAt: optionalString(params, "nextActionDueAt") ?? null,
+    ownerUserId: viewer.userId,
+    assigneeAgentId: viewer.agentId,
+  });
+  await insertContact(ctx, contact);
+  try {
+    await insertLinks(ctx, companyIds.map((accountId) => linkContact({ companyId: viewer.companyId, contactId: contact.id, accountId })));
+  } catch (error) {
+    await removeContacts(ctx, viewer.companyId, [contact.id]).catch(() => undefined);
+    throw error;
+  }
+  scoreLeadLater(ctx, viewer.companyId, contact.id);
+  return contact;
+}
+
+/**
+ * `import-contacts` for a limited person. Every row is checked before anything is written (a `companies` column naming
+ * his companies, no refused column or canary tag, no match that is someone else's): one bad row refuses the whole import
+ * and names the rows. Then the new people go in with one multi-row insert and their links with another (a failed link
+ * insert deletes the people again); his own matches are filled in, as `create-contact` does.
+ */
+async function importOwnContacts(
+  ctx: PluginContext,
+  viewer: Viewer,
+  parsed: string[][],
+  headers: string[],
+  cols: { nameIdx: number; emailIdx: number; phoneIdx: number; lifecycleIdx: number; tagsIdx: number; sourceIdx: number; basisIdx: number },
+) {
+  requireOwnPerson(viewer, "import");
+  refuseOwnColumns(headers);
+  const companiesIdx = headers.indexOf("companies");
+  if (companiesIdx < 0) throw new CrmError("CSV needs a companies column naming your company on every row (company:<id> or the id; separate several with ;). Nothing was imported.");
+  if (parsed.length - 1 > OWN_IMPORT_MAX) throw new CrmError(`Import at most ${OWN_IMPORT_MAX} people at a time. Nothing was imported.`);
+  const sets = await visibleCrmRecords(ctx, viewer);
+  const mine = new Set(sets.accounts.map((row) => row.id));
+  const visible = new Set(sets.contacts.map((row) => row.id));
+  const errors: string[] = [];
+  const refusedRows: number[] = [];
+  const fresh: ContactDraft[] = [];
+  const freshCompanies = new Map<string, Set<string>>();
+  const pendingBy = new Map<string, ContactDraft>();
+  const cached = new Map<string, ContactDraft>();
+  const folds: Array<{ contact: ContactDraft; on: string; fill: ContactFill; via: string; companies: string[] }> = [];
+  let foldedIntoNew = 0;
+  const keysOf = (emails: string[], phones: string[]) => [...emails.map((email) => `e:${email}`), ...phones.map((phone) => phoneMatchKey(phone)).filter((key): key is string => Boolean(key)).map((key) => `p:${key}`)];
+  for (let i = 1; i < parsed.length; i++) {
+    const row = parsed[i]!;
+    const no = i + 1;
+    const name = (row[cols.nameIdx] ?? "").trim();
+    if (!name) continue;
+    try {
+      const emails = normalizeEmails(splitList(row[cols.emailIdx]));
+      const phones = splitList(row[cols.phoneIdx]);
+      const tags = splitList(row[cols.tagsIdx]);
+      const custom = importProvenance(row[cols.sourceIdx], row[cols.basisIdx]);
+      refuseCanaryFlag({ tags, custom });
+      const named = [...new Set(splitList(row[companiesIdx]).map((id) => idOf(id, "company")))];
+      if (named.length === 0) throw new CrmError("names no company");
+      if (named.some((id) => !mine.has(id))) throw new CrmError("names a company that was not found");
+      const keys = keysOf(emails, phones);
+      const pending = keys.map((key) => pendingBy.get(key)).find(Boolean);
+      if (pending) {
+        fillContact(pending, { name, emails, phones, tags, custom });
+        for (const id of named) freshCompanies.get(pending.id)!.add(id);
+        for (const key of keysOf(pending.emails, pending.phones)) pendingBy.set(key, pending);
+        foldedIntoNew += 1;
+        continue;
+      }
+      const matches = await allContactMatches(ctx, viewer.companyId, emails, phones);
+      if (matches.length) {
+        const hit = matches.find((match) => visible.has(match.contact.id));
+        if (!hit) {
+          refusedRows.push(no);
+          throw new CrmError("matches a person who is already in the CRM");
+        }
+        const contact = cached.get(hit.contact.id) ?? hit.contact;
+        cached.set(contact.id, contact);
+        folds.push({ contact, on: hit.on, fill: { name, emails, phones, tags, custom }, via: `Import row ${no}`, companies: named });
+        continue;
+      }
+      const draft = createContact({
+        companyId: viewer.companyId,
+        name,
+        emails,
+        phones,
+        lifecycle: cols.lifecycleIdx >= 0 ? row[cols.lifecycleIdx] : undefined,
+        tags,
+        custom,
+        ownerUserId: viewer.userId,
+        assigneeAgentId: viewer.agentId,
+      });
+      fresh.push(draft);
+      freshCompanies.set(draft.id, new Set(named));
+      for (const key of keysOf(draft.emails, draft.phones)) pendingBy.set(key, draft);
+    } catch (error) {
+      if (!(error instanceof CrmError)) throw error;
+      errors.push(`row ${no} ${error.message.replace(/^(?=[A-Z])/, (c) => c.toLowerCase())}`);
+    }
+  }
+  if (errors.length) {
+    if (refusedRows.length) await auditRefusedMatch(ctx, viewer, { importRows: refusedRows.slice(0, 50) });
+    const shown = errors.slice(0, 20).join("; ");
+    throw new CrmError(`Nothing was imported: ${errors.length} ${errors.length === 1 ? "row was" : "rows were"} refused (${shown}${errors.length > 20 ? `; and ${errors.length - 20} more` : ""}).`);
+  }
+  await insertContacts(ctx, fresh);
+  try {
+    await insertLinks(ctx, fresh.flatMap((contact) => [...freshCompanies.get(contact.id)!].map((accountId) => linkContact({ companyId: viewer.companyId, contactId: contact.id, accountId }))));
+  } catch (error) {
+    await removeContacts(ctx, viewer.companyId, fresh.map((contact) => contact.id)).catch(() => undefined);
+    throw error;
+  }
+  const haveLinks = new Set((await listLinks(ctx, viewer.companyId)).map((link) => `${link.contactId}|${link.accountId}`));
+  const addLinks: LinkDraft[] = [];
+  for (const fold of folds) {
+    await foldIntoExisting(ctx, { contact: fold.contact, on: fold.on }, fold.fill, fold.via);
+    for (const accountId of fold.companies) {
+      if (haveLinks.has(`${fold.contact.id}|${accountId}`)) continue;
+      haveLinks.add(`${fold.contact.id}|${accountId}`);
+      addLinks.push(linkContact({ companyId: viewer.companyId, contactId: fold.contact.id, accountId }));
+    }
+  }
+  await insertLinks(ctx, addLinks);
+  return { created: fresh.length, updated: folds.length + foldedIntoNew };
 }
 
 const LAWFUL_BASES = new Set(["consent", "contract", "legitimate_interest", "legal_obligation"]);
@@ -1775,6 +2005,7 @@ async function foldIntoExisting(
 }
 
 async function createContactRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  if (viewer.linkedCompanyIds) return createOwnContact(ctx, viewer, params);
   const emails = normalizeEmails(stringList(params, "emails") ?? []);
   const phones = stringList(params, "phones") ?? [];
   const existing = await findExistingContact(ctx, viewer.companyId, emails, phones);
@@ -1923,6 +2154,16 @@ export async function createPipeline(ctx: PluginContext, viewer: Viewer, params:
 }
 
 async function createDeal(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  // A limited person (linked decision): the deal is for one of his companies, and nothing is read or written before that is checked.
+  if (viewer.linkedCompanyIds) {
+    requireOwnPerson(viewer, "deal");
+    refuseOwnFields(params);
+    const own = optionalId(params, "companyRecordId", "company");
+    if (!own) throw new CrmError("Name the company this deal is for (companyRecordId): you work only on your own companies' records.");
+    await requireAccount(ctx, viewer, own);
+    const ownContact = optionalId(params, "contactId", "contact");
+    if (ownContact) await requireContact(ctx, viewer, ownContact);
+  }
   const pipeline = await ensurePipeline(ctx, viewer.companyId);
   // `pipeline` (id or name) puts the deal in that pipeline's first open stage; omitted: the default pipeline's.
   const picked = await pipelineParam(ctx, viewer.companyId, params.pipeline);

@@ -64,7 +64,7 @@ describe("CRM access guard", () => {
       ...both([
         "find-records", "bulk-tag-contacts", "update-company", "update-client-profile", "log-activity", "update-contact", "link-contact",
         "set-email-status", "score-contact", "export-person-data", "request-erasure", "move-deal", "update-deal", "call-list", "log-outcome",
-        "set-next-action", "create-company",
+        "set-next-action", "create-company", "create-contact", "import-contacts", "create-deal",
       ]),
       "crm.load", "crm.client-workspace", "crm.activities", "canvas.cards.resolve", "canvas.cards.search", "canvas.cards.related",
       "crm.set-human-owned", "crm.desk",
