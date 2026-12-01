@@ -250,12 +250,15 @@ const passed = (res: request.Response, status: number) => expect(res.status, JSO
     const comment = async (who: Actor, issueId: string) =>
       as(who).post(`/api/issues/${issueId}/comments`).send({ body: `note ${randomUUID().slice(0, 6)}` });
 
-    it("R's comment on his task assigned to Z carries wakeSkipped; O's does not; with X assigned, none", async () => {
+    it("R's comment on his task assigned to Z carries wakeSkipped; O's on O's own task does not; with X assigned, none", async () => {
       const onZ = await task(Z);
       const mine = await comment(await board(R), onZ);
       passed(mine, 201);
       expect(mine.body.wakeSkipped).toBe("agent_not_listed");
-      const owners = await comment(await board(O), onZ);
+      // PAR-15255 3.2: on R's task O's comment also wakes Z for R (tested below).
+      const [ownTask] = await db.insert(issues).values({ companyId: Y, title: "O's task", status: "todo",
+        createdByUserId: O, responsibleUserId: O, assigneeAgentId: Z }).returning();
+      const owners = await comment(await board(O), ownTask!.id);
       passed(owners, 201);
       expect(owners.body).not.toHaveProperty("wakeSkipped");
       const onX = await comment(await board(R), await task(X));
@@ -271,6 +274,51 @@ const passed = (res: request.Response, status: number) => expect(res.status, JSO
       const other = await task(Z);
       unavailable(await failingRead(async () => comment(await board(R), other)));
       expect(await db.select().from(issueComments).where(eq(issueComments.issueId, other))).toHaveLength(0);
+    });
+
+    it("PAR-15255 3.2: O's comment on R's task answers runWorksFor R; on Z also wakeSkipped; R's own has no runWorksFor", async () => {
+      const onX = await comment(await board(O), await task(X));
+      passed(onX, 201);
+      expect(onX.body.runWorksFor).toBe(R);
+      expect(onX.body).not.toHaveProperty("wakeSkipped");
+      const onZ = await comment(await board(O), await task(Z));
+      passed(onZ, 201);
+      expect(onZ.body).toMatchObject({ runWorksFor: R, wakeSkipped: "agent_not_listed" });
+      const mine = await comment(await board(R), await task(X));
+      passed(mine, 201);
+      expect(mine.body).not.toHaveProperty("runWorksFor");
+    });
+
+    it("PAR-15255 3.2: kill switch `off`, O's comment answers as today; a failed read is 503 and nothing is saved", async () => {
+      const now = await today(async () => comment(await board(O), await task(X)));
+      passed(now, 201);
+      expect(now.body).not.toHaveProperty("runWorksFor");
+      const other = await task(X);
+      unavailable(await failingRead(async () => comment(await board(O), other)));
+      expect(await db.select().from(issueComments).where(eq(issueComments.issueId, other))).toHaveLength(0);
+    });
+  });
+
+  describe("the assign answer (PAR-15255 3.2)", () => {
+    it("O assigns R's task to X: runWorksFor R; to Z: also wakeSkipped; kill switch `off`: today's answer", async () => {
+      const toX = await as(await board(O)).patch(`/api/issues/${await task()}`).send({ assigneeAgentId: X });
+      passed(toX, 200);
+      expect(toX.body.runWorksFor).toBe(R);
+      expect(toX.body).not.toHaveProperty("wakeSkipped");
+      const toZ = await as(await board(O)).patch(`/api/issues/${await task()}`).send({ assigneeAgentId: Z });
+      passed(toZ, 200);
+      expect(toZ.body).toMatchObject({ runWorksFor: R, wakeSkipped: "agent_not_listed" });
+      const now = await today(async () => as(await board(O)).patch(`/api/issues/${await task()}`).send({ assigneeAgentId: X }));
+      passed(now, 200);
+      expect(now.body).not.toHaveProperty("runWorksFor");
+    });
+
+    it("a task O owns and created answers without runWorksFor", async () => {
+      const [own] = await db.insert(issues).values({ companyId: Y, title: "O's task", status: "todo",
+        createdByUserId: O, responsibleUserId: O }).returning();
+      const res = await as(await board(O)).patch(`/api/issues/${own!.id}`).send({ assigneeAgentId: X });
+      passed(res, 200);
+      expect(res.body).not.toHaveProperty("runWorksFor");
     });
   });
 });

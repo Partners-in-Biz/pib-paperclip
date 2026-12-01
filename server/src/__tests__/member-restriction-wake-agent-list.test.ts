@@ -181,8 +181,19 @@ describe("agent list database support", () => {
     expect(await denials(s.companyId)).toEqual([]);
   });
 
-  it("enforce: O's comment on R's task starts Y's run, which works for O (AC-A5)", async () => {
+  // PAR-15255 3.2 (G3) replaces AC-A5's "works for O": the run on R's task
+  // works for R, so it needs R's list; with X it starts for R.
+  it("enforce: O's comment on R's task starts no run of unlisted Y; X's run works for R", async () => {
     const s = await seed("enforce");
+    expect(await heartbeat.wakeup(s.agentY, await commentWake(s, s.ownerId))).toBeNull();
+    expect(await runsOf(s.agentY)).toEqual([]);
+    const run = await heartbeat.wakeup(s.agentX, await commentWake(s, s.ownerId));
+    expect(run).toBeTruthy();
+    expect((await finishedRun(run!.id)).responsibleUserId).toBe(s.restrictedId);
+  });
+
+  it("off: O's comment on R's task starts Y's run, which works for O, as today", async () => {
+    const s = await seed("off");
     const run = await heartbeat.wakeup(s.agentY, await commentWake(s, s.ownerId));
     expect(run).toBeTruthy();
     expect((await finishedRun(run!.id)).responsibleUserId).toBe(s.ownerId);

@@ -93,7 +93,8 @@ describe("heartbeat run preparation module", () => {
   });
 
   it("uses the latest wake comment's author even when query rows arrive out of order", async () => {
-    const database = databaseWithResults([
+    // First read: the company's restriction mode for the task person (PAR-15255 3.2); `off` walks nothing.
+    const database = databaseWithResults([{ mode: "off" }], [
       { id: "comment-two", authorUserId: "latest-author" },
       { id: "comment-one", authorUserId: "older-author" },
     ]);
@@ -109,8 +110,9 @@ describe("heartbeat run preparation module", () => {
     });
     expect(owner).toBe("latest-author");
     expect(contextSnapshot).not.toHaveProperty("executionIdentityCause");
-    expect(database.scopes[0]).toEqual(expect.arrayContaining(["company-one", "issue-one"]));
-    expect(database.select).toHaveBeenCalledTimes(1);
+    expect(database.scopes[0]).toContain("company-one");
+    expect(database.scopes[1]).toEqual(expect.arrayContaining(["company-one", "issue-one"]));
+    expect(database.select).toHaveBeenCalledTimes(2);
   });
 
   it("resolves a system wake through the same company's active owner", async () => {
