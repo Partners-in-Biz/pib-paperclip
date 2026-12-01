@@ -1,6 +1,7 @@
 import { confirmMcpAttachmentCleanup, recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "../services/public-mcp/upload-cleanup.js";
 import { SYSTEM_CAUSING_ACTOR, wakeCausingActorFromActor, wakeCausingActorFromActorRef } from "../services/heartbeat/causing-actor.js";
 import { actingPersonBoundByH, assertNamesOnlyHimself } from "../services/member-restriction/acting-person.js";
+import { assertRestrictedActorMayCloseCard } from "../services/member-restriction/hard-stop-cards.js";
 import { refusedOnlyByMemberRestriction } from "../services/member-restriction/action-list.js";
 import { restrictedTaskBody } from "../services/member-restriction/body-allowlist.js";
 import { assertCanAssignTasks as assertCanAssignTasksFor, type TaskAssignmentAuthorizationScope } from "./task-assignment-guard.js";
@@ -19095,6 +19096,10 @@ export function issueRoutes(
         ))
       )
         return;
+      // PAR-15255 3.3: nobody working for a restricted member closes another user's card (its creator may withdraw).
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId, async () => current, {
+        creatingAgentMayClose: true,
+      });
       await assertPendingReviewInteractionVerdictAllowed(req, issue, current);
 
       const actor = getActorInfo(req);
@@ -19221,6 +19226,8 @@ export function issueRoutes(
         return;
       }
       assertBoard(req);
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId,
+        () => issueThreadInteractionService(db).getForIssue(issue, interactionId));
 
       const actor = getActorInfo(req);
       const interaction = await issueThreadInteractionService(
@@ -19281,6 +19288,8 @@ export function issueRoutes(
         return;
       }
       assertBoard(req);
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId,
+        () => issueThreadInteractionService(db).getForIssue(issue, interactionId));
 
       const actor = getActorInfo(req);
       let nativeRunId: string | null = null;
