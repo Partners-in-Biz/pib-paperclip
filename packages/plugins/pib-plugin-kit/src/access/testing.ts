@@ -44,7 +44,7 @@ import type { PluginApiRequestInput, PluginApiResponse, PluginContext } from "@p
 import type { TestHarness } from "@paperclipai/plugin-sdk/testing";
 import { accessGrantScope, permissionKey } from "../permissions.js";
 import { ACTING_PERSON_SQL } from "./acting-person.js";
-import { ADMIN_ONLY, GUARDED_HANDLER, guardProbes, type AccessTable, type GuardProbe } from "./guard.js";
+import { ADMIN_ONLY, GUARDED_HANDLER, createAccessGuard, guardProbes, type AccessTable, type GuardProbe } from "./guard.js";
 import { ACCESS_ME_ACTION } from "./me.js";
 import { ACCESS_UPDATED_EVENT } from "./receiver.js";
 import { SETUP_PLUGIN } from "../setup.js";
@@ -395,4 +395,38 @@ async function receiveProblems(harness: TestHarness, pluginKey: string): Promise
 export async function assertPluginAccess(input: PluginAccessCheckInput): Promise<void> {
   const problems = await checkPluginAccess(input);
   if (problems.length) throw new Error(`Access check failed for ${input.manifest.id}:\n- ${problems.join("\n- ")}`);
+}
+
+/** The caller of `runAsGuardedAction`, as the host sends an action's actor (H3 acting-person fields included). */
+export interface GuardedActionActor {
+  type: "user" | "agent";
+  userId?: string | null;
+  agentId?: string | null;
+  runId?: string | null;
+  onBehalfOfUserId?: string | null;
+  onBehalfOfRestricted?: boolean;
+}
+
+/**
+ * Runs `work` as the handler of a real guarded action for `actor` (switch `off`, so the call passes), returning what
+ * it returns (PAR-16004). A producer's tests use it to prove that its Drive save, started inside a guarded call
+ * (awaited or fire-and-forget), carries the acting person (`actingCaller`) to the CRM.
+ */
+export async function runAsGuardedAction<T>(companyId: string, actor: GuardedActionActor, work: () => Promise<T> | T): Promise<T> {
+  let handler: ((params: Record<string, unknown>, context: unknown) => Promise<unknown>) | null = null;
+  const row = { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() };
+  const ctx = {
+    state: { get: async () => row, set: async () => undefined },
+    access: { members: { list: async () => [] } },
+    db: { query: async () => [] },
+    events: { on: () => () => undefined, emit: async () => undefined },
+    actions: { register: (_key: string, h: typeof handler) => void (handler = h) },
+    tools: { register: () => undefined },
+    logger: { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined },
+  } as unknown as PluginContext;
+  const guard = createAccessGuard(ctx, { pluginKey: "partnersinbiz.access-testing", table: { run: ADMIN_ONLY } });
+  guard.action("run", async () => ({ value: await work() }));
+  const result = (await handler!({}, { companyId, actor: { companyId, ...actor } })) as { value: T } | unknown;
+  if (!result || typeof result !== "object" || !("value" in result)) throw new Error(`runAsGuardedAction: the guard refused the call (${JSON.stringify(result)})`);
+  return (result as { value: T }).value;
 }

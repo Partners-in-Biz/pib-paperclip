@@ -6,10 +6,16 @@
  * only a trailing wildcard), accepts only those producers, and replies with the bare `drive.file.saved` /
  * `drive.file.failed`, which the host delivers as `plugin.partnersinbiz.crm.drive.file.*` (what the kit listens on).
  * The company comes from the event, which the host checks against the producer, and decides which Drive is written.
+ *
+ * The acting person (PAR-16004, G12): a save made inside a producer's guarded call carries `actingCaller` (kit
+ * `driveSave`). The route decides him as if he had called `drive_file_save`; under a `linked` decision the resolved
+ * project must be one of his companies' projects, else the answer is the same as for an unknown project. A save with
+ * no `actingCaller` (a job, a catch-up) keeps today's answer; a malformed one is refused.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_EVENTS, DRIVE_PRODUCER_PLUGINS } from "@partnersinbiz/pib-plugin-kit";
-import { resolveProducerSaveProject } from "./tools.js";
+import { DRIVE_EVENTS, DRIVE_PRODUCER_PLUGINS, type AccessCaller, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
+import type { Viewer } from "../domain.js";
+import { requireDriveEntity, resolveProducerSaveProject } from "./tools.js";
 import { saveDriveFile } from "./save.js";
 import { registerProducerRoute, type ProducerRequest } from "./producer-route.js";
 
@@ -20,18 +26,69 @@ export interface DriveSaveRouteDeps {
   save: (ctx: any, viewer: Parameters<typeof saveDriveFile>[1], input: Parameters<typeof saveDriveFile>[2]) => Promise<{ status: string; driveFileId?: string; url?: string; hint?: string }>;
   /** Clock for the timing logs; tests pin it. */
   now?: () => number;
+  /**
+   * The CRM guard's decision for the save's acting person, as a `tool:drive_file_save` call (the worker wires
+   * `guard.decide`). Unset: a save that names a person is refused (fail closed).
+   */
+  decide?: (companyId: string, caller: AccessCaller) => Promise<{ check: AccessCheck } | { refused: string }>;
+  /** Throws when the project is not one of the viewer's companies' projects (default `requireDriveEntity`). */
+  requireProject?: (ctx: unknown, viewer: Viewer, projectId: string) => Promise<void>;
 }
 
 const DEFAULT_DEPS: DriveSaveRouteDeps = {
   resolveProject: resolveProducerSaveProject as DriveSaveRouteDeps["resolveProject"],
   save: saveDriveFile as unknown as DriveSaveRouteDeps["save"],
+  requireProject: (ctx, viewer, projectId) => requireDriveEntity(ctx as PluginContext, viewer, "project", projectId),
 };
 
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+const idOrNull = (value: unknown): string | null | false => (value === null ? null : typeof value === "string" && value.trim() ? value.trim() : false);
 
-export function registerDriveSaveRoute(ctx: RouteCtx, deps: DriveSaveRouteDeps = DEFAULT_DEPS, producers: readonly string[] = DRIVE_PRODUCER_PLUGINS): void {
+/**
+ * `actingCaller` from a producer's save in the guard's form: `undefined` when absent, `null` when malformed. Only a
+ * person or an agent: the kit never sends the host (`system`), so one that says so is malformed.
+ */
+export function parseActingCaller(raw: unknown): AccessCaller | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (r.type !== "user" && r.type !== "agent") return null;
+  const userId = idOrNull(r.userId);
+  const agentId = idOrNull(r.agentId);
+  const runId = idOrNull(r.runId);
+  if (userId === false || agentId === false || runId === false) return null;
+  const caller: AccessCaller = { type: r.type, userId, agentId, runId };
+  if (r.onBehalfOf !== undefined) {
+    const o = r.onBehalfOf as Record<string, unknown> | null;
+    if (!o || typeof o !== "object" || Array.isArray(o) || typeof o.restricted !== "boolean") return null;
+    const onBehalfOfUserId = idOrNull(o.userId);
+    if (onBehalfOfUserId === false) return null;
+    caller.onBehalfOf = { userId: onBehalfOfUserId, restricted: o.restricted };
+  }
+  return caller;
+}
+
+/** The person this save works for: refused (with why), or his viewer limit (`undefined`: scope `all`, today's path). */
+type ActingLimit = { refused: string } | { viewer: Viewer | undefined };
+
+export function registerDriveSaveRoute(ctx: RouteCtx, partialDeps: Partial<DriveSaveRouteDeps> = {}, producers: readonly string[] = DRIVE_PRODUCER_PLUGINS): void {
   // Producer allowlist, host-set company and bare reply names all live in registerProducerRoute.
+  const deps: DriveSaveRouteDeps = { ...DEFAULT_DEPS, ...partialDeps };
   const now = deps.now ?? Date.now;
+  const requireProject = deps.requireProject ?? DEFAULT_DEPS.requireProject!;
+  const actingLimit = async (companyId: string, raw: unknown): Promise<ActingLimit> => {
+    const caller = parseActingCaller(raw);
+    if (caller === undefined) return { viewer: undefined };
+    if (caller === null) return { refused: "The save names its person in a form the CRM does not accept" };
+    if (!deps.decide) return { refused: "The CRM cannot check the person this save works for" };
+    const r = await deps.decide(companyId, caller);
+    if ("refused" in r) return r;
+    const { decision } = r.check;
+    if (decision.scope !== "linked") return { viewer: undefined };
+    // As the tool's viewer judges him (`actingUserIdNow`). No role: a `linked` decision is never an owner's or admin's.
+    const userId = caller.onBehalfOf?.userId ?? caller.userId;
+    return { viewer: { companyId, userId, agentId: caller.agentId, role: null, runId: caller.runId, linkedCompanyIds: decision.companyIds } };
+  };
   const handle = async ({ producer, companyId, requestId, payload, reply: send }: ProducerRequest) => {
     // Timing logs (PAR-10212): one line when the request arrives and one when it ends, each with elapsed ms, so a slow
     // save (project lookup, folder ensure, upload) can be told from a hung one in the journal. Ids, sizes and steps only:
@@ -65,8 +122,17 @@ export function registerDriveSaveRoute(ctx: RouteCtx, deps: DriveSaveRouteDeps =
         finish("no_client");
         return;
       }
+      const limit = await actingLimit(companyId, payload.actingCaller);
+      if ("refused" in limit) {
+        await reply(DRIVE_EVENTS.failed, companyId, { requestId, reason: "access_refused", hint: `Access refused: the person this save works for may not save here (${limit.refused}).` });
+        finish("access_refused");
+        return;
+      }
       const resolveStartedAt = now();
-      const projectId = await deps.resolveProject(ctx, companyId, { kind: str(kind), clientKind: str(clientKind), clientRef: str(clientRef), ...(ownWork ? { ownWork } : {}), ...(workProjectId ? { projectId: workProjectId } : {}) });
+      const resolved = await deps.resolveProject(ctx, companyId, { kind: str(kind), clientKind: str(clientKind), clientRef: str(clientRef), ...(ownWork ? { ownWork } : {}),        ...(workProjectId ? { projectId: workProjectId } : {}) });
+      // A limited person reaches only his companies' projects; any other (a client of another person, our own work)
+      // gets the unknown-project answer below, so the reply does not tell it exists.
+      const projectId = resolved && limit.viewer ? await requireProject(ctx, limit.viewer, resolved).then(() => resolved, () => null) : resolved;
       if (!projectId) {
         const hint = workProjectId
           ? "This work's project is not linked to a client in the CRM and is not the company's own Drive project. Link it (client projects) and retry."
