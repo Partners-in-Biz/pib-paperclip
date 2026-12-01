@@ -194,6 +194,7 @@ const READS: Array<{ via: Via; name: string }> = [
   { via: "tool", name: "campaign-results" },
   { via: "tool", name: "campaign-funnel" },
   { via: "tool", name: "campaign-step-analytics" },
+  { via: "tool", name: "get-campaign-steps" },
   { via: "tool", name: "campaign-stats" },
   { via: "tool", name: "suggest-ab-winner" },
   { via: "page", name: "campaigns.results" },
