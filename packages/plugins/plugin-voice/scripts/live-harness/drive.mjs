@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // Drives one scripted Direct voice call on the test task through a logged-in Chrome (see README.md).
-// Env: HARNESS_CDP_URL, HARNESS_BASE_URL, HARNESS_TASK (e.g. PAR-123), HARNESS_ENGINE (gemini|grok),
-// optional HARNESS_QUESTIONS (count), HARNESS_CHAT_ISSUE (chat issue id for bar 6), HARNESS_CLIPS_DIR, HARNESS_OUT.
+// Env: HARNESS_CDP_URL (Chrome) or HARNESS_DRIVER=webkit (iOS Safari through Appium, see webkit.mjs), HARNESS_BASE_URL,
+// HARNESS_TASK (e.g. PAR-123), HARNESS_ENGINE (gemini|grok), optional HARNESS_QUESTIONS (count), HARNESS_CHAT_ISSUE
+// (chat issue id for bar 6), HARNESS_CLIPS_DIR, HARNESS_OUT, HARNESS_NOISE (1/0: noise clips between questions, default
+// 1 on webkit), HARNESS_QA_LOGIN (JSON file {email,password}: webkit signs in when the board shows the sign-in page),
+// HARNESS_DEVICE and HARNESS_NETWORK (free text copied to meta: name the device and the network profile).
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluate as bars, markdown } from "./bars.mjs";
 import { connectPage, sleep, waitFor } from "./cdp.mjs";
+import { connectWebKit } from "./webkit.mjs";
 import { decodePcm16, encodePcm16, normalise } from "./clips.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,11 +30,22 @@ const PLUGIN = "partnersinbiz.voice";
 const PREFIX = "pib-voice:transcript:";
 const PANEL = '[role="dialog"][aria-label="Live voice"]';
 
-const page = await connectPage(env("HARNESS_CDP_URL"));
-await page.send("Page.enable");
-await page.send("Runtime.enable");
-await page.send("Page.addScriptToEvaluateOnNewDocument", { source: readFileSync(join(here, "fake-mic.js"), "utf8") });
-await page.send("Page.navigate", { url: `${BASE}/${TASK.split("-")[0]}/issues/${TASK}` });
+const WEBKIT = (process.env.HARNESS_DRIVER ?? "cdp") === "webkit";
+const NOISE = (process.env.HARNESS_NOISE ?? (WEBKIT ? "1" : "0")) === "1" ? JSON.parse(readFileSync(join(here, "noise.json"), "utf8")) : [];
+const NOISE_WAIT_MS = 12_000;
+const page = WEBKIT ? await connectWebKit({ startUrl: `${BASE}/auth` }) : await connectPage(env("HARNESS_CDP_URL"));
+await page.prepare?.();
+await page.inject(readFileSync(join(here, "fake-mic.js"), "utf8"));
+await page.navigate(`${BASE}/${TASK.split("-")[0]}/issues/${TASK}`);
+if (WEBKIT && (await page.evaluate("location.pathname")).startsWith("/auth")) {
+  // Safari keeps no Chrome profile to borrow: sign in once with the QA login file (never printed, never in the record).
+  const login = JSON.parse(readFileSync(env("HARNESS_QA_LOGIN"), "utf8"));
+  await page.type("input#email", login.email);
+  await page.type("input#password", login.password);
+  await page.click('button[type="submit"]');
+  await waitFor(async () => !(await page.evaluate("location.pathname")).startsWith("/auth"), 60_000);
+  await page.navigate(`${BASE}/${TASK.split("-")[0]}/issues/${TASK}`);
+}
 if (!(await waitFor(() => page.evaluate(`!!document.querySelector('[data-pib-voice="live"]')`), 60_000))) throw new Error("no live voice button on the task page");
 
 const api = (method, path, body) =>
@@ -83,9 +98,27 @@ await page.click('[data-pib-voice="live"]'); // a trusted click: the plugin's Au
 if ((await waitFor(async () => (await label()) === "Listening", 60_000)) === null) throw new Error(`panel never listened (label ${await label()})`);
 
 const questions = [];
+const noise = [];
 let lastN = 0;
 for (const [i, text] of QUESTIONS.entries()) {
   await waitFor(async () => (await label()) === "Listening", TURN_CAP_MS);
+  if (i > 0 && NOISE.length > 0) {
+    // A noise clip between questions, then up to NOISE_WAIT_MS for the turn it may start; the turn ends on its outcome.
+    const spec = NOISE[(i - 1) % NOISE.length];
+    const noiseAt = await now();
+    await page.evaluate(`window.__voiceHarness.noise(${JSON.stringify(spec)})`);
+    let nrow = null;
+    await waitFor(async () => {
+      nrow = (await buffer())?.turns?.find((r) => r.n > lastN) ?? null;
+      if (nrow?.outcome) return true;
+      return !nrow && (await now()) - noiseAt > NOISE_WAIT_MS;
+    }, TURN_CAP_MS + NOISE_WAIT_MS, 500);
+    if (nrow) lastN = nrow.n;
+    const heard = (await buffer())?.entries?.filter((e) => e.who === "you" && e.at >= noiseAt).map((e) => e.text).join(" ") ?? "";
+    noise.push({ before: i + 1, name: spec.name, kind: spec.kind, level: spec.level, ms: spec.ms, at: noiseAt, turnN: nrow?.n ?? null, outcome: nrow?.outcome ?? null, heard });
+    console.error(`noise before Q${i + 1} (${spec.name}): ${nrow ? `turn ${nrow.n} ${nrow.outcome ?? "no outcome"}${heard ? ` heard "${heard}"` : ""}` : "no turn"}`);
+    await waitFor(async () => (await label()) === "Listening", TURN_CAP_MS);
+  }
   const playedBefore = await played();
   const sayAt = await now();
   await page.evaluate(`window.__voiceHarness.say(${i})`);
@@ -125,8 +158,11 @@ const comments = (await ok("GET", `/issues/${issue.id}/comments?order=asc&limit=
 const runIds = [...new Set(comments.filter((c) => c.authorAgentId && c.createdByRunId).map((c) => c.createdByRunId))].slice(0, 100);
 const runs = runIds.length ? await ok("GET", `/issues/${issue.id}/runs?runIds=${runIds.join(",")}`) : [];
 const run = {
-  meta: { engine: ENGINE, task: TASK, boardAccount, documentKey: last?.key ?? null, timingStamp: last?.timingStamp ?? null, rowsFrom: saved ? "document" : "buffer" },
+  meta: { engine: ENGINE, task: TASK, boardAccount, driver: WEBKIT ? "webkit" : "cdp", device: process.env.HARNESS_DEVICE ?? null, network: process.env.HARNESS_NETWORK ?? null,
+    userAgent: await page.evaluate("navigator.userAgent"),
+    documentKey: last?.key ?? null, timingStamp: last?.timingStamp ?? null, rowsFrom: saved ? "document" : "buffer" },
   rows: saved ? JSON.parse(saved) : last?.turns ?? [],
+  noise,
   notes: (last?.entries ?? []).filter((e) => e.who === "note").map((e) => e.text),
   questions,
   api: {

@@ -1,7 +1,7 @@
 // node --test packages/plugins/plugin-voice/scripts/live-harness/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluate, markdown } from "./bars.mjs";
+import { evaluate, markdown, reproduction } from "./bars.mjs";
 import { MIN_LEVEL, normalise, speechLevels } from "./clips.mjs";
 
 const T0 = 1_800_000_000_000;
@@ -104,4 +104,26 @@ test("normalise lifts a quiet clip above level 0.2 in every speech frame", () =>
   const out = normalise(quiet);
   assert.ok(out.p10 > MIN_LEVEL, `p10 ${out.p10}`);
   assert.ok(Math.max(...out.samples) <= 0.98);
+});
+
+test("reproduction: a noise turn that came back not_heard with no text reproduces the failure", () => {
+  const run = {
+    rows: [{ n: 1, endAt: T0, endKind: "end", outcome: "not_heard", textAt: T0 + 900 }, { n: 2, endAt: T0 + 20_000, endKind: "end", outcome: "voiced", textAt: T0 + 21_000, postedAt: T0 + 22_000 }],
+    noise: [{ before: 2, name: "room hum", turnN: 1, outcome: "not_heard", heard: "" }, { before: 3, name: "cough", turnN: null, outcome: null, heard: "" }],
+  };
+  const r = reproduction(run);
+  assert.equal(r.reproduced, true);
+  assert.deepEqual(r.notHeardEmpty, [1]);
+  assert.match(markdown(evaluate(run)), /Reproduces Peet's failure: \*\*YES\*\*/);
+});
+
+test("reproduction: slow stt.rest and slow post each reproduce; a fast clean run does not", () => {
+  const row = (n, extra) => ({ n, endAt: T0 + n * 60_000, endKind: "end", outcome: "voiced", ...extra });
+  const slowStt = row(1, { textAt: T0 + 60_000 + 4000, sttProviderMs: 1500, postStartAt: T0 + 60_000 + 4100, postedAt: T0 + 60_000 + 4500 });
+  const slowPost = row(2, { textAt: T0 + 120_000 + 1000, sttProviderMs: 800, postedAt: T0 + 120_000 + 4500 });
+  const fast = row(3, { textAt: T0 + 180_000 + 1000, sttProviderMs: 800, postedAt: T0 + 180_000 + 1500 });
+  assert.deepEqual(reproduction({ rows: [slowStt] }).sttRestOver1500, [1]);
+  assert.deepEqual(reproduction({ rows: [slowPost] }).postOver3000, [2]);
+  const clean = reproduction({ rows: [fast], noise: [{ turnN: null, heard: "" }] });
+  assert.equal(clean.reproduced, false);
 });

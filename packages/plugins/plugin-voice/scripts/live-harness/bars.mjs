@@ -3,6 +3,7 @@
 // reads only the run record drive.mjs writes (saved "Turn timing" rows, notes, per-question `played` deltas and
 // reply text, API checks). CLI: node bars.mjs <run.json> [--before <run.json>] [--md]
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const QUIET_MS = 900; // ENDPOINT_END_QUIET_MS, src/limits.ts
 const OUTCOMES = new Set(["voiced", "answered_together", "no_reply", "voice_failed", "sound_blocked", "hung_up_voicing", "talked_over", "not_sent", "not_heard"]);
@@ -64,6 +65,31 @@ export function table(rows) {
 export function pluginP50(t) {
   const parts = ["stt", "post", "detect", "tts"].map((s) => t[s].p50);
   return parts.some((p) => p === null) ? null : parts.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * M2 (PAR-16011): did the run reproduce Peet's iPhone failure? At least one of: a not_heard turn from a noise clip
+ * (no text), stt.rest above 1.5 s, post above 3 s. Without one, the run cannot judge a fix.
+ */
+export const REPRO = { sttRestMs: 1500, postMs: 3000 };
+export function reproduction(run) {
+  const rows = run.rows ?? [];
+  const skew = clockSkew(rows);
+  const steps = rows.map((r) => ({ n: r.n, ...rowSteps(r, skew), outcome: r.outcome }));
+  const noiseTurns = (run.noise ?? []).filter((x) => x.turnN !== null);
+  const notHeard = rows.filter((r) => r.outcome === "not_heard");
+  const notHeardEmpty = notHeard.filter((r) => noiseTurns.some((x) => x.turnN === r.n) && !(noiseTurns.find((x) => x.turnN === r.n)?.heard ?? "").trim());
+  const sttRest = steps.filter((x) => (x["stt.rest"] ?? 0) > REPRO.sttRestMs).map((x) => x.n);
+  const post = steps.filter((x) => (x.post ?? 0) > REPRO.postMs).map((x) => x.n);
+  return {
+    reproduced: notHeardEmpty.length > 0 || sttRest.length > 0 || post.length > 0,
+    noiseClips: (run.noise ?? []).length,
+    noiseTurns: noiseTurns.map((x) => ({ turn: x.turnN, clip: x.name, outcome: x.outcome, heard: x.heard })),
+    notHeardEmpty: notHeardEmpty.map((r) => r.n),
+    notHeardOther: notHeard.filter((r) => !notHeardEmpty.includes(r)).map((r) => r.n),
+    sttRestOver1500: sttRest,
+    postOver3000: post,
+  };
 }
 
 const STATUS_WORDS = { todo: /\bto ?do\b/i, in_progress: /\bin progress\b/i, in_review: /\bin review\b/i, blocked: /\bblocked\b/i, done: /\bdone\b/i, backlog: /\bbacklog\b/i, cancelled: /\bcancell?ed\b/i };
@@ -161,7 +187,7 @@ export function evaluate(run, before = null) {
   else if (!status.test(reply(2).replace(/_/g, " "))) r7.push(`reply to Q2 does not name ${api.taskStatus}`);
   bar(7, "Right topic", r7);
 
-  return { pass: bars.every((b) => b.pass !== false), engine: run.meta?.engine ?? null, turns: rows.length, pluginP50: after, bars, table: t };
+  return { pass: bars.every((b) => b.pass !== false), engine: run.meta?.engine ?? null, turns: rows.length, pluginP50: after, bars, table: t, reproduction: reproduction(run) };
 }
 
 export function markdown(result) {
@@ -170,10 +196,14 @@ export function markdown(result) {
   for (const [k, v] of Object.entries(result.table)) lines.push(`| ${k} | ${v.n} | ${s(v.p50)} | ${s(v.p95)} |`);
   lines.push("", "| Bar | Result | Why |", "|---|---|---|");
   for (const b of result.bars) lines.push(`| ${b.bar}. ${b.name} | ${b.pass === null ? "n/a" : b.pass ? "PASS" : "FAIL"} | ${b.reasons.join("; ").replace(/\|/g, "/")} |`);
+  const rp = result.reproduction;
+  if (rp) {
+    lines.push("", `Reproduces Peet's failure: **${rp.reproduced ? "YES" : "NO"}** (noise clips ${rp.noiseClips}; not_heard empty from noise: ${rp.notHeardEmpty.length}; stt.rest > 1.5 s on turns ${rp.sttRestOver1500.join(", ") || "none"}; post > 3 s on turns ${rp.postOver3000.join(", ") || "none"})`);
+  }
   return lines.join("\n");
 }
 
-if (import.meta.main) {
+if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const file = args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--before");
   if (!file) {

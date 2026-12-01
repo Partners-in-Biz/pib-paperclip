@@ -1,0 +1,6 @@
+[
+  { "name": "room hum", "kind": "hum", "level": 0.04, "ms": 4000, "seed": 11 },
+  { "name": "cough", "kind": "cough", "level": 0.3, "ms": 900, "seed": 22 },
+  { "name": "door click", "kind": "click", "level": 0.5, "ms": 400, "seed": 33 },
+  { "name": "room hum", "kind": "hum", "level": 0.03, "ms": 3000, "seed": 44 }
+]
