@@ -26,15 +26,21 @@ const stats = { connections: 0, up: 0, down: 0, profile: { upKbps: UP_KBPS, down
 /** Bandwidth cap plus fixed delay: a chunk leaves when the link has sent the ones before it, and not before arrival + delay. */
 function shape(kbps, delayMs, count) {
   let linkFree = 0;
+  let lastPushAt = 0; // wall-clock time of the last scheduled push: flush must wait for it, or a backlog is cut off
+  let closed = false;
   return new Transform({
     transform(chunk, _enc, cb) {
       const now = Date.now();
       linkFree = Math.max(linkFree, now) + (chunk.length * 8) / kbps; // bits / (kbit/s) = ms
       count(chunk.length);
-      setTimeout(() => this.push(chunk), Math.max(0, linkFree - now) + delayMs);
+      const wait = Math.max(0, linkFree - now) + delayMs;
+      lastPushAt = Math.max(lastPushAt, now + wait);
+      setTimeout(() => { if (!closed) this.push(chunk); }, wait);
       cb();
     },
-    flush(cb) { setTimeout(cb, delayMs + 200); },
+    // Source ended (the server closed with data still queued): end the client only after every delayed chunk is out.
+    flush(cb) { setTimeout(() => { closed = true; cb(); }, Math.max(0, lastPushAt - Date.now()) + 20); },
+    destroy(err, cb) { closed = true; cb(err); },
   });
 }
 
@@ -52,7 +58,7 @@ function tunnel(client, host, port, head) {
     }, RTT_MS);
   });
   const end = () => { client.destroy(); server.destroy(); };
-  server.on("error", end); client.on("error", end); server.on("close", () => client.end());
+  server.on("error", end); client.on("error", end); // no client.end() on server close: the downstream shaper ends the client once it has drained (pipe end).
 }
 
 const pac = `function FindProxyForURL(url, host) { return host === "${HOST}" ? "PROXY 127.0.0.1:${PORT}; DIRECT" : "DIRECT"; }\n`;
@@ -76,6 +82,9 @@ const stop = () => {
   done = true;
   if (SERVICE) { try { execFileSync("networksetup", ["-setautoproxystate", SERVICE, "off"]); } catch {} }
   console.error(JSON.stringify(stats));
-  process.exit(0);
+  process.exit(process.exitCode ?? 0);
 };
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
+// A throw in the listen callback (networksetup failing) or EADDRINUSE must not leave the Mac pointed at a dead proxy.
+process.on("uncaughtException", (e) => { console.error(e); process.exitCode = 1; stop(); });
+process.on("exit", () => { if (!done && SERVICE) { try { execFileSync("networksetup", ["-setautoproxystate", SERVICE, "off"]); } catch {} } });

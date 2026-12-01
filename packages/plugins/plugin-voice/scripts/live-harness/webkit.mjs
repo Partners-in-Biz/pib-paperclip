@@ -73,7 +73,8 @@ export async function connectWebKit({ server = process.env.HARNESS_WD_URL ?? "ht
   const type = async (selector, text) => {
     const id = await find(selector);
     await wd("POST", `/element/${id}/clear`, {});
-    await wd("POST", `/element/${id}/value`, { text });
+    try { await wd("POST", `/element/${id}/value`, { text }); }
+    catch (e) { throw new Error(String(e.message).split(text).join("<typed text>")); } // the QA password must never reach a log
   };
   const screenshot = async () => Buffer.from(await wd("GET", "/screenshot"), "base64");
   const close = async () => {

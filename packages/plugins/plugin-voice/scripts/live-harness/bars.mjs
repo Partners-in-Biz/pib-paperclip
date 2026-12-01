@@ -77,8 +77,9 @@ export function reproduction(run) {
   const skew = clockSkew(rows);
   const steps = rows.map((r) => ({ n: r.n, ...rowSteps(r, skew), outcome: r.outcome }));
   const noiseTurns = (run.noise ?? []).filter((x) => x.turnN !== null);
+  const noiseByTurn = new Map(noiseTurns.map((x) => [x.turnN, x]));
   const notHeard = rows.filter((r) => r.outcome === "not_heard");
-  const notHeardEmpty = notHeard.filter((r) => noiseTurns.some((x) => x.turnN === r.n) && !(noiseTurns.find((x) => x.turnN === r.n)?.heard ?? "").trim());
+  const notHeardEmpty = notHeard.filter((r) => noiseByTurn.has(r.n) && !(noiseByTurn.get(r.n).heard ?? "").trim());
   const sttRest = steps.filter((x) => (x["stt.rest"] ?? 0) > REPRO.sttRestMs).map((x) => x.n);
   const post = steps.filter((x) => (x.post ?? 0) > REPRO.postMs).map((x) => x.n);
   return {
@@ -94,8 +95,14 @@ export function reproduction(run) {
 
 const STATUS_WORDS = { todo: /\bto ?do\b/i, in_progress: /\bin progress\b/i, in_review: /\bin review\b/i, blocked: /\bblocked\b/i, done: /\bdone\b/i, backlog: /\bbacklog\b/i, cancelled: /\bcancell?ed\b/i };
 
+/** Rows of the turns the questions started: a turn a noise clip started is not a question (drive.mjs moves lastN past it). */
+const withoutNoise = (run) => {
+  const noise = new Set((run.noise ?? []).map((x) => x.turnN).filter((n) => n !== null && n !== undefined));
+  return (run.rows ?? []).filter((r) => !noise.has(r.n));
+};
+
 export function evaluate(run, before = null) {
-  const rows = run.rows ?? [];
+  const rows = withoutNoise(run);
   const questions = run.questions ?? [];
   const notes = (run.notes ?? []).map((n) => (typeof n === "string" ? n : n.text ?? ""));
   const api = run.api ?? {};
@@ -147,7 +154,7 @@ export function evaluate(run, before = null) {
   const after = pluginP50(t);
   if (!before) bar(4, "Speed", ["no before run given"], null);
   else {
-    const was = pluginP50(table(before.rows ?? []));
+    const was = pluginP50(table(withoutNoise(before)));
     const r4 = [];
     if ((before.meta?.engine ?? null) !== (run.meta?.engine ?? null)) r4.push("before and after engines differ");
     if (after === null || was === null) r4.push("plugin-side p50 missing a step");

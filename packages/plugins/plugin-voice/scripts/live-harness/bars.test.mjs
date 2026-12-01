@@ -127,3 +127,17 @@ test("reproduction: slow stt.rest and slow post each reproduce; a fast clean run
   const clean = reproduction({ rows: [fast], noise: [{ turnN: null, heard: "" }] });
   assert.equal(clean.reproduced, false);
 });
+
+test("evaluate ignores noise turns: a voiced noise turn and a missed question do not pass bar 1 or fail bar 2", () => {
+  const run = fixture();
+  // Q2 and Q4 got no turn of their own; the clips started turns 2 and 4 (drive.mjs moves lastN past them).
+  run.noise = [{ name: "clip-a", turnN: 2, outcome: "voiced", heard: "x" }, { name: "clip-b", turnN: 4, outcome: "voiced", heard: "y" }];
+  run.rows = run.rows.filter((r) => r.n <= 4);
+  run.questions = [{ q: 1, turnN: 1, played: 2, replyText: "heron" }, { q: 2, turnN: null, replyText: "" }, { q: 3, turnN: 3, played: 2, replyText: "" }, { q: 4, turnN: null, replyText: "" }];
+  const result = evaluate(run);
+  const b = byBar(result);
+  assert.equal(b[1], false, "bar 1 counts only question turns: 2 good of 4 questions, need 3");
+  assert.equal(b[2], true, "bar 2 does not look for a played delta on a noise turn");
+  assert.equal(result.turns, 2, "noise rows are out of the turn count and the table");
+  assert.equal(result.reproduction.noiseTurns.length, 2, "reproduction() still sees the noise turns");
+});
