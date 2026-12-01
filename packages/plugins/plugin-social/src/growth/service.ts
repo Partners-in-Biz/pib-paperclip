@@ -31,7 +31,7 @@ import { sqlGrowthStore } from "./sql.js";
 import type { Experiment, ExperimentPost, GrowthStore, PlaybookChange, Program, ProgramConstraints } from "./store.js";
 import {
   type GrowthEnv, type GrowthActor, growthEnv, programOut, experimentOut, changeOut,
-  wrapKitEnvWithConfig, wrapKitEnvForMeasure, socialKitEnv, issuePort,
+  wrapKitEnvWithConfig, wrapKitEnvForMeasure, socialKitEnv, issuePort, growthApprover,
 } from "./host.js";
 import { ownSocialName } from "../preferences.js";
 import { focusOut, monthIn, setFocusRecord } from "../focus.js";
@@ -144,7 +144,7 @@ async function announce(env: GrowthEnv, config: SocialConfig, program: Program, 
       originKind: ORIGIN_KIND,
       originId: `${SOCIAL_ORIGINS.growth}${program.id}:${week}`,
       // A person decides experiments and playbook changes: the program owner, else the default person or the Cockpit owner.
-      assigneeUserId: await personAssignee(env.ctx, companyId, program.ownerUserId),
+      assigneeUserId: (await growthApprover(env.ctx, companyId, program)) ?? (await personAssignee(env.ctx, companyId, program.ownerUserId)),
       wake: false,
     });
     await env.store.updateProgram(companyId, program.id, { approvalIssueId: issue.id, approvalWeek: week });

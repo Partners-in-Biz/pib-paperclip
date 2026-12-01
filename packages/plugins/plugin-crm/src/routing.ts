@@ -10,7 +10,7 @@
  *   is one, else the company owner.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { accessCompanyScope, cachedAccessFor, companyRoles, parseAccessRow, readConfig, reviewerAgentId, roleAgentUsable, routeWork, teamRoleChain } from "@partnersinbiz/pib-plugin-kit";
+import { approvalClassOf, clientApproverUserId, companyRoles, readConfig, reviewerAgentId, roleAgentUsable, routeWork, teamRoleChain, type ApprovalClasses } from "@partnersinbiz/pib-plugin-kit";
 import { CRM_HIRE_ROLES, isCrmRoleKey, roleAgent, type CrmRoleKey } from "./agent.js";
 import type { ApprovalKind, ClientKey } from "./care-store.js";
 import { table } from "./db.js";
@@ -123,35 +123,43 @@ async function clientAccountIds(ctx: PluginContext, companyId: string, client: C
   return rows.map((row) => row.account_id);
 }
 
+/** The kit's kind classes for the CRM: manager kinds are `his`, hard stops (and anything unlisted) are `owner`. */
+export const CRM_APPROVAL_CLASSES: ApprovalClasses = { his: MANAGER_APPROVAL_KINDS, owner: HARD_STOP_APPROVAL_KINDS };
+
 /**
  * The person who decides an approval about this client instead of the company owner, or null for today's
- * route. Only while the company's access switch is on `enforce`, only for `MANAGER_APPROVAL_KINDS`, and only
- * a manager (owner first, then the "Managed by" list) who is an active limited member with a grant: an owner
- * or admin, or someone with no access, keeps today's route. Any failed read is today's route. Never throws.
+ * route: the kit's `clientApproverUserId` (switch on `enforce`, a `his` kind, an active limited member whose own
+ * company it is; owner first, then the "Managed by" list), read from the CRM's own tables. Never throws.
  */
-export async function clientManagerApprover(ctx: PluginContext, companyId: string, kind: ApprovalKind, client: ClientKey | null): Promise<string | null> {
-  if (!client || !(MANAGER_APPROVAL_KINDS as readonly string[]).includes(kind)) return null;
+export async function clientManagerApprover(ctx: PluginContext, companyId: string, kind: ApprovalKind, client: ClientKey | null, requesterUserId: string | null = null): Promise<string | null> {
+  if (!client || approvalClassOf(kind, CRM_APPROVAL_CLASSES) !== "his") return null;
   try {
-    // A plain read of the stored switch: routing never asks Setup for a fresh copy (the guard does that on calls).
-    const row = parseAccessRow(await ctx.state.get(accessCompanyScope(companyId)));
-    if (row === null || row === "invalid" || row.mode !== "enforce") return null;
-    for (const accountId of await clientAccountIds(ctx, companyId, client)) {
+    const crmCompanyIds = await clientAccountIds(ctx, companyId, client);
+    const managersOf = async (accountId: string): Promise<string[]> => {
       const rows = await ctx.db.query<{ owner_user_id: string | null; manager_user_ids: unknown }>(
         `SELECT owner_user_id, manager_user_ids FROM ${table(ctx, "companies")} WHERE company_id = $1 AND id = $2`,
         [companyId, accountId],
       );
-      const row = rows[0];
-      if (!row) continue;
-      for (const userId of [row.owner_user_id, ...managerIdsOf(row.manager_user_ids)]) {
-        if (!userId || userId === LOCAL_BOARD_USER_ID) continue;
-        const person = await cachedAccessFor(ctx, companyId, userId);
-        if (!person.bypass && !person.reason && person.grant) return userId;
-      }
-    }
+      return rows[0] ? [rows[0].owner_user_id ?? "", ...managerIdsOf(rows[0].manager_user_ids)].filter(Boolean) : [];
+    };
+    return await clientApproverUserId(ctx, {
+      companyId,
+      kind,
+      classes: CRM_APPROVAL_CLASSES,
+      crmCompanyIds,
+      requesterUserId,
+      managersOf,
+      // His own companies, among this client's: the ones whose owner or "Managed by" list names him.
+      managedBy: async (userId) => {
+        const own: string[] = [];
+        for (const accountId of crmCompanyIds) if ((await managersOf(accountId)).includes(userId)) own.push(accountId);
+        return own;
+      },
+    });
   } catch (error) {
     ctx.logger.info("Client manager not read; the approval keeps the company route", { kind, error: error instanceof Error ? error.message : String(error) });
+    return null;
   }
-  return null;
 }
 
 /** An approval: the Reviewer first (when the company reviews outward work), else the company owner. */

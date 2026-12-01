@@ -13,6 +13,7 @@ import {
   isClientKind,
   isModuleEnabled,
   listExperimentsRecord,
+  copyClientApproverUserId,
   openApprovalIssue,
   proposeExperiment,
   approveExperiment,
@@ -29,6 +30,7 @@ import {
   normalizeToolResult,
   type AccessCheck,
   type AccessGuard,
+  type ApprovalClasses,
   type ApprovalIssuePort,
   type Autopilot,
   type ClientScope,
@@ -103,6 +105,16 @@ export function seoScopes(
     toParam: (scope) => (scope ? formatClientParam(scope) : "own"),
   };
 }
+
+/**
+ * Who decides an SEO approval about one client's company (G11): the weekly growth review, experiments and
+ * playbook changes go to the limited person whose company it is; what reaches a live client site stays with the owner.
+ * A kind not listed here is the owner's.
+ */
+export const SEO_APPROVAL_CLASSES: ApprovalClasses = {
+  his: ["growth_review", "approve-optimization", "reject-optimization"],
+  owner: ["approve-page-apply", "approve-site-writes", "decide-preview", "confirm-preview-approval"],
+};
 
 export function seoApprovalIssues(ctx: PluginContext): ApprovalIssuePort {
   return {
@@ -329,6 +341,7 @@ export function seoGrowthEnv(ctx: PluginContext, companyId: string, store: Growt
         originId: `growth:${program.id}:${week}`,
         outward: false,
         actorUserId: program.ownerUserId,
+        approverUserId: await copyClientApproverUserId(ctx, NAMESPACE, { companyId: program.companyId, kind: "growth_review", classes: SEO_APPROVAL_CLASSES, scope: program.clientRef ? { kind: program.clientKind ?? "company", id: program.clientRef } : null, requesterUserId: program.ownerUserId }),
       };
     },
   } as SeoGrowthEnv;

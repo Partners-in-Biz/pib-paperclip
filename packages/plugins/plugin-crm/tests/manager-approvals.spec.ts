@@ -137,6 +137,25 @@ describe("an agent close is reopened for the owner when his access cannot be rea
   });
 });
 
+describe("the shared kit rule (G11): his company only, hard stops and unlisted kinds stay with the owner", () => {
+  it("a manager kind about another company's client goes to the owner", async () => {
+    const { harness, store } = await world();
+    store.companies!.find((row) => row.id === "acme")!.owner_user_id = OWNER;
+    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
+  });
+
+  it("a hard stop about his company, and a kind the table does not list, go to the owner", async () => {
+    const { harness } = await world();
+    for (const kind of [...HARD_STOP_APPROVAL_KINDS, "not-a-kind" as ApprovalKind]) expect(await clientManagerApprover(harness.ctx, CO, kind, ACME)).toBeNull();
+  });
+
+  it("the person who asked is only used when the company is his", async () => {
+    const { harness } = await world();
+    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME, JAN)).toBe(JAN);
+    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME, ADMIN)).toBe(JAN);
+  });
+});
+
 describe("today's route is kept", () => {
   it.each([["off"], ["report"], [null]] as const)("switch %s (parity): every kind goes to the owner", async (mode) => {
     const { harness } = await world({ mode });
