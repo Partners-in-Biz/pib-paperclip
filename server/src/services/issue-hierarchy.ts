@@ -115,6 +115,52 @@ export async function loadParentChain(
   }));
 }
 
+export interface IssuePeopleChainRow {
+  id: string;
+  responsibleUserId: string | null;
+  createdByUserId: string | null;
+}
+
+/**
+ * The people of an issue and its ancestors, nearest first, in one recursive
+ * query (PAR-15255 3.2). Same company only; stops at a missing row, at a cycle
+ * and after `maxNodes` rows (the issue itself counts). Archived or hidden rows
+ * count like any other.
+ */
+export async function loadIssuePeopleChain(
+  db: Pick<Db, "execute">,
+  companyId: string,
+  issueId: string,
+  maxNodes: number,
+): Promise<IssuePeopleChainRow[]> {
+  const result = await db.execute(sql`
+    WITH RECURSIVE chain AS (
+      SELECT ${issues.id} AS id, ${issues.parentId} AS parent_id,
+        ${issues.responsibleUserId} AS responsible_user_id, ${issues.createdByUserId} AS created_by_user_id,
+        1 AS depth, ARRAY[${issues.id}] AS path
+      FROM ${issues}
+      WHERE ${issues.companyId} = ${companyId} AND ${issues.id} = ${issueId}
+      UNION ALL
+      SELECT parent.id, parent.parent_id, parent.responsible_user_id, parent.created_by_user_id,
+        chain.depth + 1, chain.path || parent.id
+      FROM ${issues} AS parent
+      JOIN chain ON parent.id = chain.parent_id
+      WHERE parent.company_id = ${companyId}
+        AND NOT parent.id = ANY(chain.path)
+        AND chain.depth < ${maxNodes}
+    )
+    SELECT id, responsible_user_id, created_by_user_id FROM chain ORDER BY depth
+  `);
+  const rows = (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{
+    id: string; responsible_user_id: string | null; created_by_user_id: string | null;
+  }>;
+  return rows.map((row) => ({
+    id: row.id,
+    responsibleUserId: row.responsible_user_id,
+    createdByUserId: row.created_by_user_id,
+  }));
+}
+
 /** Loads an ancestor chain one issue at a time through a caller-supplied, company-scoped reader. */
 export async function loadParentChainWith(
   load: (id: string) => Promise<ParentChainRow | null>,

@@ -12,6 +12,7 @@ import {
   restrictedAgentIdsForActor,
 } from "../services/member-restriction/agent-read.js";
 import { actorPersonMembership, memberRestrictionForActor } from "../services/member-restriction/actor-memberships.js";
+import { taskRunAnswerFields, type TaskRunAnswerFields } from "../services/heartbeat/task-person.js";
 import {
   memberRestrictionOrUnavailable,
   memberRestrictionResolver,
@@ -3528,6 +3529,12 @@ function logIssueListRequest(input: {
 const ISSUE_UPDATE_WAKE_FIELDS = [
   "assigneeAgentId", "assigneeUserId", "status", "parentId", "responsibleUserId", "comment", "blockedByIssueIds",
 ] as const;
+
+/** The signed-in person behind a request, for `runWorksFor` (PAR-15255 3.2); null for an agent. */
+function taskRunCallerUserId(req: Request): string | null {
+  const actor = getActorInfo(req);
+  return actor.actorType === "user" ? actor.actorId : null;
+}
 
 export function issueRoutes(
   db: Db,
@@ -17249,6 +17256,18 @@ export function issueRoutes(
 
       await queueTaskWatchdogEvaluation(issue, actor.runId);
       const changes = issueResponse.changes ?? {};
+      // PAR-15255 3.2: an assignment on a restricted member's task says whose
+      // access the run uses. The change is saved: an unreadable answer is left out.
+      let taskRunFields: TaskRunAnswerFields = {};
+      if (req.body.assigneeAgentId !== undefined && issue.assigneeAgentId) {
+        taskRunFields = await taskRunAnswerFields(db, {
+          companyId: issue.companyId, issueId: issue.id, conversationAgentId: issue.conversationAgentId,
+          callerUserId: taskRunCallerUserId(req), assigneeAgentId: issue.assigneeAgentId,
+        }).catch((err) => {
+          logger.warn({ err, issueId: issue.id }, "could not read the task person for the assign answer");
+          return {};
+        });
+      }
       if (prefersMinimalIssueUpdateResponse(req)) {
         res.setHeader("Preference-Applied", "return=minimal");
         res.json({
@@ -17258,10 +17277,11 @@ export function issueRoutes(
           changes,
           comment,
           ...(parentAdjusted ? { parentAdjusted } : {}),
+          ...taskRunFields,
         });
         return;
       }
-      res.json({ ...issueResponse, changes, comment, ...(parentAdjusted ? { parentAdjusted } : {}) });
+      res.json({ ...issueResponse, changes, comment, ...(parentAdjusted ? { parentAdjusted } : {}), ...taskRunFields });
     },
   );
 
@@ -19899,6 +19919,13 @@ export function issueRoutes(
       // PAR-12608 4.7 (AC-A5): read before the comment is saved, so a failed
       // read is a 503 with nothing written. Not bound: null.
       const commenterAgentList = await restrictedAgentIdsForActor(db, req.actor, issue.companyId);
+      // PAR-15255 3.2: on a restricted member's task the assignee's run works
+      // for him; read before the save as well, so a failed read writes nothing.
+      const taskRunFields = await taskRunAnswerFields(db, {
+        companyId: issue.companyId, issueId: issue.id, conversationAgentId: issue.conversationAgentId,
+        callerUserId: taskRunCallerUserId(req),
+        assigneeAgentId: issue.assigneeAgentId,
+      });
       const closedExecutionWorkspace =
         await getClosedIssueExecutionWorkspace(issue);
 
@@ -20893,7 +20920,10 @@ export function issueRoutes(
       // comment; the answer says so, so the screen can tell him (AC-A5).
       const assigneeNotListed = Boolean(commenterAgentList && currentIssue.assigneeAgentId
         && !commenterAgentList.has(currentIssue.assigneeAgentId));
-      res.status(201).json(assigneeNotListed ? { ...comment, wakeSkipped: "agent_not_listed" } : comment);
+      const taskPersonFields = currentIssue.assigneeAgentId === issue.assigneeAgentId ? taskRunFields : {};
+      res.status(201).json(assigneeNotListed
+        ? { ...comment, ...taskPersonFields, wakeSkipped: "agent_not_listed" }
+        : { ...comment, ...taskPersonFields });
     },
   );
 
