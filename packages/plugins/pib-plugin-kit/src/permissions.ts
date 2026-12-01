@@ -217,18 +217,37 @@ export type Access = {
 };
 
 export type Decision =
-  | { allowed: false; reason: string }
+  | { allowed: false; reason: string; code?: string }
   | { allowed: true; scope: "all" }
   | { allowed: true; scope: "linked"; companyIds: string[] };
 
 export const BYPASS: Access = { userId: null, bypass: true, grant: null };
 
-function effectiveScope(grant: AccessGrant, resource: PermissionResource): ScopeMode {
-  if (!resource.scopable) return "all";
+/** Refusal code and message for a non-scopable item under scope `linked` (PAR-15255 3.4, G7). */
+export const NOT_SCOPABLE_CODE = "access_scope_not_scopable";
+export const NOT_SCOPABLE_MESSAGE = "This item is company-wide and is not open under own companies";
+
+/** The scope a grant gives one resource, whether or not the resource can be scoped. */
+function grantScope(grant: AccessGrant, resource: PermissionResource): ScopeMode {
   const own = grant.scopeOverrides[resource.id] ?? grant.scopeOverrides[resource.area];
   if (own) return own;
   // No preset and no override: fail closed. An admin must say `all` explicitly.
   return grant.preset ? PRESETS[grant.preset].scope : "linked";
+}
+
+const grantHas = (grant: AccessGrant, key: string) => {
+  const fromPreset = grant.preset ? PRESETS[grant.preset].permissions.includes(key) : false;
+  return !grant.deny.includes(key) && (fromPreset || grant.allow.includes(key));
+};
+
+/**
+ * Keys a grant holds under scope `linked` on a resource that has no company to limit by (mailbox, accounting,
+ * payroll, reports, settings ...). The guard refuses them and `saveGrant` will not store them (PAR-15255 3.4).
+ */
+export function nonScopableLinkedKeys(grant: AccessGrant): string[] {
+  return PERMISSION_CATALOG.filter((r) => !r.scopable && grantScope(grant, r) === "linked").flatMap((r) =>
+    r.actions.map((a) => permissionKey(r.id, a)).filter((k) => grantHas(grant, k)),
+  );
 }
 
 /** The single decision point. Unknown resources or actions are denied. */
@@ -238,14 +257,13 @@ export function decideAccess(access: Access, resourceId: string, action: Permiss
   if (access.bypass) return { allowed: true, scope: "all" };
   const grant = access.grant;
   if (!grant) return { allowed: false, reason: access.reason ?? "No access has been granted to you" };
-  const key = permissionKey(resourceId, action);
-  const fromPreset = grant.preset ? PRESETS[grant.preset].permissions.includes(key) : false;
-  if (grant.deny.includes(key) || !(fromPreset || grant.allow.includes(key))) {
+  if (!grantHas(grant, permissionKey(resourceId, action))) {
     return { allowed: false, reason: `You do not have permission to ${action} ${resource.label.toLowerCase()}` };
   }
-  return effectiveScope(grant, resource) === "linked"
-    ? { allowed: true, scope: "linked", companyIds: grant.linkedCompanyIds }
-    : { allowed: true, scope: "all" };
+  if (grantScope(grant, resource) !== "linked") return { allowed: true, scope: "all" };
+  // Under `linked` a resource with no company to limit by would open the whole company: refuse it.
+  if (!resource.scopable) return { allowed: false, reason: NOT_SCOPABLE_MESSAGE, code: NOT_SCOPABLE_CODE };
+  return { allowed: true, scope: "linked", companyIds: grant.linkedCompanyIds };
 }
 
 export const can = (access: Access, resourceId: string, action: PermissionAction) => decideAccess(access, resourceId, action).allowed;
@@ -355,7 +373,7 @@ export type SaveGrantInput = {
   linkedCompanyIds?: string[];
   scopeOverrides?: Record<string, ScopeMode>;
 };
-export type SaveGrantResult = { ok: true; grant: AccessGrant } | { ok: false; error: string };
+export type SaveGrantResult = { ok: true; grant: AccessGrant } | { ok: false; error: string; status?: 422; code?: string; keys?: string[] };
 
 async function requireAdmin(ctx: PluginContext, companyId: string, actor: ActorInput): Promise<{ userId: string } | { error: string }> {
   const access = await resolveAccess(ctx, companyId, actor?.type === "user" ? actor : null);
@@ -395,6 +413,11 @@ export async function saveGrant(
     if (!RESOURCES.has(k) && !PERMISSION_CATALOG.some((x) => x.area === k)) return { ok: false, error: `Unknown area "${k}"` };
     if (!SCOPE_MODES.includes(v)) return { ok: false, error: `Scope for "${k}" must be all or linked` };
     overrides[k] = v;
+  }
+
+  const notScopable = nonScopableLinkedKeys({ userId, preset: input.preset ?? null, allow, deny, linkedCompanyIds: linked, scopeOverrides: overrides, updatedBy: null, updatedAt: "" });
+  if (notScopable.length) {
+    return { ok: false, status: 422, code: NOT_SCOPABLE_CODE, keys: notScopable, error: `${NOT_SCOPABLE_MESSAGE}: ${notScopable.join(", ")}. Remove them, or set their scope to all` };
   }
 
   let target: string | null;

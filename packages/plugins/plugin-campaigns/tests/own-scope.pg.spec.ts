@@ -79,8 +79,8 @@ type ToolData = {
 };
 type ToolOut = { data?: ToolData; error?: string };
 /** An agent's run for MEMBER, as core sends it (the host names the person the run works for). */
-const tool = (w: World, name: string, params: Record<string, unknown> = {}, forUser = MEMBER) =>
-  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", onBehalfOfUserId: forUser, onBehalfOfRestricted: forUser === MEMBER } as never);
+const tool = (w: World, name: string, params: Record<string, unknown> = {}, forUser = MEMBER, restricted = forUser === MEMBER) =>
+  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", onBehalfOfUserId: forUser, onBehalfOfRestricted: restricted } as never);
 const act = <T = Load>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 const route = (userId: string, query: Record<string, string>) =>
@@ -278,7 +278,17 @@ describe.skipIf(!available)("the same person with the switch off", () => {
     const load = await act(w, "campaigns.load", {});
     expect(load.limitedTo).toBeUndefined();
     expect(load.campaigns.map((c) => c.id)).toEqual(["c-own"]);
-    expect((await tool(w, "list-campaigns", { client: "company:other" })).data?.campaigns?.map((c) => c.id)).toEqual(["c-other"]);
-    expect((await tool(w, "campaign-stats", { campaignId: "c-other" })).error).toBeUndefined();
+    // Core marks him unrestricted here (core off, report or the kill switch): nothing changes.
+    expect((await tool(w, "list-campaigns", { client: "company:other" }, MEMBER, false)).data?.campaigns?.map((c) => c.id)).toEqual(["c-other"]);
+    expect((await tool(w, "campaign-stats", { campaignId: "c-other" }, MEMBER, false)).error).toBeUndefined();
+  });
+
+  it("core restricted (PAR-15255 3.4): the grant decides whatever Setup's switch says, so another company's campaign is refused", async () => {
+    await pg.reset();
+    const w = await world();
+    await crmCompany(w, "other", "Other Co", { ownerUserId: OWNER, managerUserIds: [] });
+    await insertCampaign(pg.ctx, draft("c-other", { kind: "company", id: "other", name: "Other Co" }));
+    limit(w, "off");
+    expect((await tool(w, "campaign-stats", { campaignId: "c-other" })).error).toBeDefined();
   });
 });

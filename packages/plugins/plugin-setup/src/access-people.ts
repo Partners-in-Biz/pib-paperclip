@@ -4,7 +4,7 @@
  * members route in the browser, so the worker never holds them.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { PERMISSION_CATALOG, PRESETS, listAccess, type AccessRow, type ActorInput, type SaveGrantInput } from "@partnersinbiz/pib-plugin-kit";
+import { PERMISSION_CATALOG, PRESETS, listAccess, nonScopableLinkedKeys, type AccessRow, type ActorInput, type SaveGrantInput } from "@partnersinbiz/pib-plugin-kit";
 import { getAccessLost, getAccessSettings, listAccessRefusals, type AccessRefusal } from "./access-store.js";
 import { accessPluginStatus, type AccessPluginStatus } from "./access-sync.js";
 import { NAMESPACE } from "./namespace.js";
@@ -24,7 +24,8 @@ export type AccessPeopleView = {
   plugins: AccessPluginStatus[];
   /** True when Setup has no settings row but a plugin reported a `rev`: the owner chooses the switch again. */
   switchLost: boolean;
-  people: AccessRow[];
+  /** `notScopable`: keys a stored grant holds under own companies that the guard now refuses (PAR-15255 3.4). */
+  people: Array<AccessRow & { notScopable: string[] }>;
   refusals: AccessRefusal[];
   areas: AccessArea[];
   presets: Array<{ id: string; label: string }>;
@@ -94,7 +95,9 @@ export async function accessPeople(ctx: PluginContext, companyId: string, actor:
   if (!list.ok) return list;
   const settings = await getAccessSettings(ctx, companyId);
   const lost = settings ? null : await getAccessLost(ctx, companyId);
-  const people = list.rows.filter((row) => row.role !== "owner" && row.role !== "admin");
+  const people = list.rows
+    .filter((row) => row.role !== "owner" && row.role !== "admin")
+    .map((row) => ({ ...row, notScopable: row.grant ? nonScopableLinkedKeys(row.grant) : [] }));
   return {
     ok: true,
     mode: settings?.mode ?? "off",

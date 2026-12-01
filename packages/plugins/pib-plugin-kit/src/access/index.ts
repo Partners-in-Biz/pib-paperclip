@@ -7,3 +7,4 @@ export * from "./refusal.js";
 export * from "./guard.js";
 export * from "./me.js";
 export * from "./own-clients.js";
+export * from "./grant-changes.js";

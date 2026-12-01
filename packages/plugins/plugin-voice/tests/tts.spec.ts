@@ -45,7 +45,7 @@ async function setup(config: Record<string, unknown> = { geminiApiKey: REF("g"),
   if (mode) {
     await harness.ctx.state.set(accessCompanyScope(COMPANY), { mode, rev: 1, userIds: [], receivedAt: at });
     await harness.ctx.state.set(accessGrantScope(COMPANY, OPERATOR), { preset: "manager", allow: [] });
-    await harness.ctx.state.set(accessGrantScope(COMPANY, GRANTED), { allow: ["voice.use:create", "voice.use:view"] });
+    await harness.ctx.state.set(accessGrantScope(COMPANY, GRANTED), { allow: ["voice.use:create", "voice.use:view"], scopeOverrides: { voice: "all" } });
   }
   return harness;
 }

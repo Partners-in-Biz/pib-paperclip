@@ -14,7 +14,7 @@ const view = (over: Partial<AccessPeopleView> = {}): AccessPeopleView => ({
   rev: 7,
   plugins: GUARDED_PLUGINS.map((pluginKey, i) => ({ pluginKey, rev: i === 1 ? 6 : 7, syncedAt: null, confirmed: i !== 1, red: i === 1 })),
   switchLost: false,
-  people: [{ userId: "u1", role: "member", grant: { userId: "u1", preset: "viewer", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} } as never }],
+  people: [{ userId: "u1", role: "member", notScopable: [], grant: { userId: "u1", preset: "viewer", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} } as never }],
   refusals: [{ companyId: "co", pluginKey: "partnersinbiz.billing", userId: "u1", key: "billing.list", permission: "billing.invoices:view", viaAgentId: "a1", createdAt: "2026-11-17T10:00:00.000Z" }],
   areas: accessAreas(),
   presets: [{ id: "viewer", label: "Viewer" }],
@@ -44,6 +44,12 @@ describe("People tab", () => {
     expect(setupTabs({ firstVisit: false, showTeam: true, showPeople: isAccessAdminRole(null), requested: null }).ids).not.toContain("people");
   });
 
+  it("marks a stored grant that holds company-wide items under own companies, and only that one (PAR-15255 3.4)", () => {
+    const marked = html(props({ view: view({ people: [{ userId: "u1", role: "member", notScopable: ["mailbox.mail:view", "billing.reports:view"], grant: { userId: "u1", preset: "clientManager", allow: ["mailbox.mail:view", "billing.reports:view"], deny: [], linkedCompanyIds: [], scopeOverrides: {} } as never }] }) }));
+    expect(marked).toContain("Refused: company-wide items held under own companies (mailbox.mail:view, billing.reports:view)");
+    expect(html(props())).not.toContain("Refused: company-wide items");
+  });
+
   it("draws the switch, the 15 plugins with the one behind, the rows, the report list and the invite link", () => {
     const out = html(props());
     expect(out).toContain("Revision 7");
@@ -67,7 +73,7 @@ describe("People tab", () => {
     expect(managed).toContain('href="/PAR/crm?client=company%3Aglobex"');
     expect(managed).toContain("Managed by");
     // The old grant list is not shown or offered any more.
-    const linked = view({ people: [{ userId: "u1", role: "member", grant: { userId: "u1", preset: "viewer", allow: [], deny: [], linkedCompanyIds: ["client-1"], scopeOverrides: {} } as never }] });
+    const linked = view({ people: [{ userId: "u1", role: "member", notScopable: [], grant: { userId: "u1", preset: "viewer", allow: [], deny: [], linkedCompanyIds: ["client-1"], scopeOverrides: {} } as never }] });
     expect(html(props({ view: linked }))).not.toContain("client-1");
     expect(crmCompanyPath("a b")).toBe("/crm?client=company%3Aa+b");
   });
