@@ -2997,6 +2997,9 @@ export function createHeartbeatRunPreparation(db: Db) {
         conversationState: issues.conversationState,
         conversationSessionGeneration: issues.conversationSessionGeneration,
         conversationBoundaryCommentId: issues.conversationBoundaryCommentId,
+        // Read with the task, so the task-person checks (PAR-15255 3.2) add no
+        // read for a company on `off` or `report`. Null: no company row.
+        memberRestrictionMode: sql<string | null>`(select ${companies.memberRestrictionMode} from ${companies} where ${companies.id} = ${issues.companyId})`,
         id: issues.id,
         identifier: issues.identifier,
         title: issues.title,
@@ -3263,6 +3266,8 @@ export function createHeartbeatRunPreparation(db: Db) {
       parentId: string | null;
       conversationAgentId?: string | null;
       conversationUserId?: string | null;
+      /** The company's mode read with the task; absent when the caller did not read it. */
+      memberRestrictionMode?: string | null;
     } | null;
     routineEnvContext: Awaited<
       ReturnType<typeof getRoutineEnvForExecutionIssue>
@@ -3295,7 +3300,7 @@ export function createHeartbeatRunPreparation(db: Db) {
     issueContext: RunSeedInput["issueContext"],
   ) {
     if (!issueContext || chatRunPerson(issueContext)) return null;
-    return restrictedTaskPersonFor(db, companyId, issueContext.id);
+    return restrictedTaskPersonFor(db, companyId, issueContext.id, issueContext.memberRestrictionMode);
   }
 
   /**

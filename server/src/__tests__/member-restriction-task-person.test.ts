@@ -11,7 +11,7 @@ import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.j
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { createHeartbeatRunPreparation, type WakeupOptions } from "../services/heartbeat/run-preparation.js";
-import { restrictedTaskPersonFor } from "../services/heartbeat/task-person.js";
+import { restrictedTaskPersonFor, taskSessionPersonChanged } from "../services/heartbeat/task-person.js";
 import { initializeRunIdentity, reserveSteeredIdentity } from "../services/run-identity.js";
 
 /**
@@ -66,6 +66,30 @@ describe("task person without a database", () => {
     const failing = { select: vi.fn(() => { throw new Error("connection lost"); }), execute: vi.fn() } as unknown as Db;
     await expect(restrictedTaskPersonFor(failing, "company-1", "issue-1"))
       .rejects.toMatchObject({ status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } });
+  });
+
+  it.each(["off", "report", null] as const)("reads nothing when the caller knows the mode is %s", async (knownMode) => {
+    const select = vi.fn();
+    const execute = vi.fn();
+    const db = { select, execute } as unknown as Db;
+    await expect(restrictedTaskPersonFor(db, "company-1", "issue-1", knownMode)).resolves.toBeNull();
+    await expect(taskSessionPersonChanged(db, { companyId: "company-1", agentId: "agent-1", adapterType: "codex_local",
+      taskKey: "issue-1", personId: "user-1", knownMode })).resolves.toBe(false);
+    expect(select).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("a known mode the resolver would refuse is 503 MEMBER_RESTRICTION_UNAVAILABLE", async () => {
+    const db = { select: vi.fn(), execute: vi.fn() } as unknown as Db;
+    await expect(restrictedTaskPersonFor(db, "company-1", "issue-1", "broken"))
+      .rejects.toMatchObject({ status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } });
+  });
+
+  it("the kill switch wins over a known `enforce`", async () => {
+    vi.stubEnv("PAPERCLIP_MEMBER_RESTRICTION", "off");
+    const db = { select: vi.fn(), execute: vi.fn() } as unknown as Db;
+    await expect(restrictedTaskPersonFor(db, "company-1", "issue-1", "enforce")).resolves.toBeNull();
+    expect(db.execute).not.toHaveBeenCalled();
   });
 
   it("reads nothing with the kill switch `off`", async () => {

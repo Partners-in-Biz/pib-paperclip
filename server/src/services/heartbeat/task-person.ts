@@ -1,7 +1,9 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { agentTaskSessions, companyMemberships, heartbeatRuns, type Db } from "@paperclipai/db";
 import { loadIssuePeopleChain } from "../issue-hierarchy.js";
+import { MEMBER_RESTRICTION_MODES } from "@paperclipai/shared";
 import {
+  MemberRestrictionReadError,
   memberRestrictionFor,
   memberRestrictionKillSwitchOn,
   memberRestrictionModeFor,
@@ -21,20 +23,35 @@ import { LOW_TRUST_ISSUE_ANCESTRY_MAX_DEPTH } from "../trust-preset-resolver.js"
 export const TASK_PERSON_IDENTITY_CAUSE = "task_person";
 
 /**
+ * The company's mode when the caller already read it with the task, without a
+ * second read: `undefined` means not known. A value the resolver would refuse
+ * throws, as a read would. The kill switch wins as in `memberRestrictionModeFor`.
+ */
+async function enforced(db: Pick<Db, "select">, companyId: string, knownMode: unknown): Promise<boolean> {
+  if (knownMode === undefined) return (await memberRestrictionModeFor(db as Db, companyId)) === "enforce";
+  if (knownMode === null) return false; // the company row is gone: `off`, as the resolver answers
+  if (typeof knownMode !== "string" || !(MEMBER_RESTRICTION_MODES as readonly string[]).includes(knownMode)) {
+    throw new MemberRestrictionReadError("companies.member_restriction_mode has an unknown value");
+  }
+  return knownMode === "enforce";
+}
+
+/**
  * The restricted person a run on `issueId` must work for, or null. Kill switch,
- * company mode `off` or `report`, or no issue: null, and only the mode is read.
- * A failed read throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`; the caller never
- * starts the run.
+ * company mode `off` or `report`, or no issue: null. Only the mode is read, and
+ * not even that when the caller passes `knownMode` (the mode it read with the
+ * task, `getIssueExecutionContext().memberRestrictionMode`). A failed read
+ * throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`; the caller never starts the run.
  */
 export async function restrictedTaskPersonFor(
   db: Pick<Db, "select" | "execute">,
   companyId: string,
   issueId: string | null | undefined,
+  knownMode?: unknown,
 ): Promise<string | null> {
   if (!issueId || memberRestrictionKillSwitchOn()) return null;
   try {
-    const mode = await memberRestrictionModeFor(db as Db, companyId);
-    if (mode !== "enforce") return null;
+    if (!(await enforced(db, companyId, knownMode))) return null;
     const chain = await loadIssuePeopleChain(db, companyId, issueId, LOW_TRUST_ISSUE_ANCESTRY_MAX_DEPTH);
     const candidates = chain.flatMap((row) => [row.responsibleUserId, row.createdByUserId])
       .filter((id): id is string => typeof id === "string" && id.length > 0);
@@ -97,16 +114,17 @@ export async function taskRunAnswerFields(
  * Whether the agent's saved session on this task was last used by a run for
  * another person (PAR-15255 3.2). Such a session holds context loaded under
  * that person's access, so it is not resumed. Only under `enforce`; kill
- * switch, `off` and `report` answer false after the mode read. A failed read
- * throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`.
+ * switch, `off` and `report` answer false after the mode read, or with no read
+ * when the caller passes `knownMode`. A failed read throws 503
+ * `MEMBER_RESTRICTION_UNAVAILABLE`.
  */
 export async function taskSessionPersonChanged(
   db: Pick<Db, "select">,
-  input: { companyId: string; agentId: string; adapterType: string; taskKey: string; personId: string },
+  input: { companyId: string; agentId: string; adapterType: string; taskKey: string; personId: string; knownMode?: unknown },
 ): Promise<boolean> {
   if (memberRestrictionKillSwitchOn()) return false;
   try {
-    if ((await memberRestrictionModeFor(db as Db, input.companyId)) !== "enforce") return false;
+    if (!(await enforced(db, input.companyId, input.knownMode))) return false;
     const [last] = await db
       .select({ personId: heartbeatRuns.responsibleUserId })
       .from(agentTaskSessions)

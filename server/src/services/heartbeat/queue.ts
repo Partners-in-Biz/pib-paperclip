@@ -3570,7 +3570,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             ? await getIssueExecutionContext(agent.companyId, issueId)
             : null;
           const taskPerson = operatorIssueContext && !operatorIssueContext.conversationAgentId
-            ? await restrictedTaskPersonFor(db, agent.companyId, operatorIssueContext.id)
+            ? await restrictedTaskPersonFor(db, agent.companyId, operatorIssueContext.id,
+              operatorIssueContext.memberRestrictionMode)
             : null;
           return taskPerson ?? operatorId;
         })();
