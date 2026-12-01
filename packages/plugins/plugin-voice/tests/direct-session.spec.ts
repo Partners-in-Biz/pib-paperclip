@@ -47,7 +47,8 @@ vi.mock("../src/ui/audio.js", () => ({
   },
 }));
 
-import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, thinkingLabel, type SpeakProvider } from "../src/ui/direct-session.js";
+import { DirectSession, FILLER_UNAVAILABLE_NOTICE, GEMINI_FALLBACK_NOTICE, READ_FAILED_NOTICE, SOUND_BLOCKED_NOTICE, type SpeakProvider } from "../src/ui/direct-session.js";
+import { thinkingLabel } from "../src/ui/panel-label.js";
 import type { CallRecord } from "../src/ui/transcript-report.js";
 import { rowSteps } from "../src/ui/turn-timing.js";
 import { readBuffer } from "../src/ui/transcript-buffer.js";

@@ -135,6 +135,27 @@ describe("LivePanel call context", () => {
     expect(document.body.textContent).not.toContain("Voicing the reply");
   });
 
+  it("after the post the panel says the agent is thinking and counts the seconds; it clears for the reply (PAR-15051 M1)", async () => {
+    await mount();
+    await flush();
+    const opts = h.started[0]! as Record<string, (...args: unknown[]) => unknown>;
+    await act(async () => {
+      opts.onState!("sending");
+    });
+    expect(document.body.textContent).toContain("Sending…");
+    await act(async () => {
+      opts.onState!("working");
+      opts.onWaiting!(Date.now() - 5_200);
+    });
+    expect(document.body.textContent).toContain("Sam is thinking… 5 s");
+    expect(document.body.textContent).not.toContain("Sending…");
+    await act(async () => {
+      opts.onWaiting!(null);
+      opts.onState!("speaking");
+    });
+    expect(document.body.textContent).not.toContain("is thinking");
+  });
+
   it("a task-target call says the words post on the task, and its hang-up save is the document only (PAR-15051 T1b)", async () => {
     await mount();
     await flush();

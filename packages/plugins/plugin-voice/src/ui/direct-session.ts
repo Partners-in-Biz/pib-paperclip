@@ -52,11 +52,6 @@ export const GEMINI_FALLBACK_NOTICE = "Gemini voice unavailable, using Grok.";
 export const SOUND_BLOCKED_NOTICE = "Your browser is blocking sound. Tap the screen once, then ask again.";
 export const READ_FAILED_NOTICE = "Cannot read the agent's reply right now. It will show in the chat.";
 export const FILLER_UNAVAILABLE_NOTICE = "One moment line unavailable";
-/** Direct, after a turn is posted and before its reply is read: `<agent> is thinking… N s`, counting up. */
-export function thinkingLabel(agentName: string, since: number | null, now = Date.now()): string {
-  return since === null ? `${agentName} is thinking…` : `${agentName} is thinking… ${Math.max(0, Math.floor((now - since) / 1000))} s`;
-}
-
 /** Reads of the chat that fail this many times in a row are shown to the person, not just retried. */
 const READ_FAILS_BEFORE_NOTICE = 3;
 const RESUME_WAIT_MS = 1_500;
