@@ -1,4 +1,5 @@
 import { clip, type ApiClient } from "./agent-chat.js";
+import { errorMessage, errorText } from "./error-text.js";
 import { STEP_NAMES, TURN_OUTCOMES, turnStats, type StepName, type TurnRow } from "./turn-timing.js";
 import { newUuid } from "./uuid.js";
 
@@ -67,6 +68,9 @@ const STEP_LABELS: Record<StepName, string> = {
   sttProvider: "stt.provider (xAI speech-to-text call)",
   sttRest: "stt.rest (stt minus stt.provider: encode, upload, bridge)",
   post: "post (text to comment posted)",
+  postRoute: "post.route (task re-read and route)",
+  postResolve: "post.resolve (chat resolve)",
+  postComment: "post.comment (the comment POST)",
   agent: "agent (first reply, server clock)",
   agentFinal: "agentFinal (last reply, server clock)",
   detect: "detect (reply posted to reply seen)",
@@ -96,7 +100,7 @@ function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
   const out = ["", "## Turn timing", ""];
   if (stamp) out.push(`Stamp: ${stamp}`, "");
   out.push(
-    `${stats.turns} turns, ${stats.answered} answered. Voiced by Gemini: ${stats.gemini}, by Grok: ${stats.grok}. Split turns: ${stats.splits}. Clock skew: ${stats.skewMs} ms.`,
+    `${stats.turns} turns, ${stats.answered} answered. Voiced by Gemini: ${stats.gemini}, by Grok: ${stats.grok}. Split turns: ${stats.splits}. Posts retried: ${stats.retriedPosts}. Clock skew: ${stats.skewMs} ms.`,
     "",
     ...outcomeLine(turns),
     "| Step | n | p50 (s) | p95 (s) |",
@@ -169,7 +173,7 @@ async function latestRevisionId(api: ReportApi, path: string): Promise<string | 
     return doc.latestRevisionId ?? null;
   } catch (err) {
     // Only "not found" means a first save; a 401, 500 or dropped network must reach the person.
-    if (err instanceof Error && /\b404\b/.test(err.message)) return null;
+    if ((err as { status?: unknown } | null)?.status === 404 || /\b404\b/.test(errorMessage(err) ?? "")) return null;
     throw err;
   }
 }
@@ -220,7 +224,7 @@ export async function saveLiveTranscript(
       }
       result.saved.push(target.ref);
     } catch (err) {
-      result.failed.push({ ref: target.ref, error: err instanceof Error ? clip(err.message, 160) : "unknown error" });
+      result.failed.push({ ref: target.ref, error: errorText(err) });
     }
   }
   return result;

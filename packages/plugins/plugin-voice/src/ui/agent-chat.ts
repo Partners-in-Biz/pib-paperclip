@@ -42,6 +42,17 @@ export interface PostedTurn {
   createdAt: string | null;
   /** Why this turn did not go where the last one went (`PAR-x is now done, so …`); the session adds `Turn <n>: `. */
   note?: string | null;
+  /** How long each part of this post took, in ms; a part that did not run is absent (PAR-15051 M1). */
+  timing?: PostTiming;
+}
+
+export interface PostTiming {
+  /** The task re-read and route (`GET /issues/:id`), task calls only, first try of a turn only. */
+  routeMs?: number;
+  /** The chat resolve (cached after the first turn, so near 0 then). */
+  resolveMs?: number;
+  /** The comment POST itself. */
+  commentMs?: number;
 }
 
 export interface AgentRow {
@@ -293,32 +304,38 @@ export class AgentChat {
    * re-read first (the time counts in the post step) and the turn posts on it while the gate holds.
    */
   async post(text: string, clientRequestId: string): Promise<PostedTurn> {
+    const timing: PostTiming = {};
     const task = this.taskOf();
-    if (!task) return this.postChat(text, clientRequestId, null);
+    if (!task) return this.postChat(text, clientRequestId, null, timing);
     let route = this.routes.get(clientRequestId);
     if (!route) {
+      const routeStart = Date.now();
       route = await this.route(task);
+      timing.routeMs = Date.now() - routeStart;
       this.routes.set(clientRequestId, route);
     }
-    if (route.kind === "chat") return this.postChat(text, clientRequestId, route.note);
+    if (route.kind === "chat") return this.postChat(text, clientRequestId, route.note, timing);
     const target = route.target;
     let row: { id?: unknown; createdAt?: unknown } | null;
     try {
+      const metadata = await this.voiceMetadata();
+      const commentStart = Date.now();
       // The agent wakes on the task itself, so no block and no "about" line.
       row = await this.ctx.api.post<{ id?: unknown; createdAt?: unknown } | null>(`/issues/${target.issueId}/comments`, {
         body: chatBody(text, { about: null, direct: this.ctx.direct ?? false, block: null }),
         clientRequestId,
-        ...(await this.voiceMetadata()),
+        ...metadata,
       });
+      timing.commentMs = Date.now() - commentStart;
     } catch (err) {
       const code = statusOf(err);
       if (code === null || !TASK_POST_FALLBACK_CODES.has(code)) throw err;
       const fallback: Route = { kind: "chat", note: (name) => `could not post on ${task.issueRef} (${code}); sent to your chat with ${name}.` };
       this.routes.set(clientRequestId, fallback);
-      return this.postChat(text, clientRequestId, fallback.note);
+      return this.postChat(text, clientRequestId, fallback.note, timing);
     }
     this.lastKind = "task";
-    return { target, ...rowFields(row), note: null };
+    return { target, ...rowFields(row), note: null, timing };
   }
 
   /** Only a Direct spoken turn is marked; typed chat and the classic voice path never carry the field. */
@@ -331,11 +348,15 @@ export class AgentChat {
    * A turn on the agent's chat. On a task call the first sent turn carries the block (once per panel life);
    * every later one starts with `(About PAR-x.)`, so an old chat topic does not win over the task.
    */
-  private async postChat(text: string, clientRequestId: string, note: ((agentName: string) => string) | null): Promise<PostedTurn> {
+  private async postChat(text: string, clientRequestId: string, note: ((agentName: string) => string) | null, timing: PostTiming = {}): Promise<PostedTurn> {
+    const resolveStart = Date.now();
     const target = await this.resolve();
+    timing.resolveMs = Date.now() - resolveStart;
     const { context } = this.ctx;
     const task = context.kind === "task" ? context : null;
     const words = task && context.blockSent ? `(About ${task.issueRef}.)\n\n${text.trim()}` : text;
+    const metadata = await this.voiceMetadata();
+    const commentStart = Date.now();
     const row = await this.ctx.api.post<{ id?: unknown; createdAt?: unknown } | null>(`/issues/${target.issueId}/comments`, {
       body: chatBody(words, {
         about: task?.aboutLine ?? null,
@@ -344,10 +365,11 @@ export class AgentChat {
         block: context.blockSent ? null : (task?.block ?? null),
       }),
       clientRequestId,
-      ...(await this.voiceMetadata()),
+      ...metadata,
     });
+    timing.commentMs = Date.now() - commentStart;
     if (row && typeof row === "object") context.blockSent = true;
     this.lastKind = "chat";
-    return { target, ...rowFields(row), note: note ? note(target.agentName) : null };
+    return { target, ...rowFields(row), note: note ? note(target.agentName) : null, timing };
   }
 }

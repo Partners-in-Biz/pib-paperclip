@@ -1,5 +1,6 @@
 import { base64ToArrayBuffer, LIVE_SAMPLE_RATE, MicCapture, Player } from "./audio.js";
 import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
+import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
 import type { CallRecord, LogEntry, SaveTarget } from "./transcript-report.js";
@@ -299,7 +300,7 @@ export class LiveSession {
       this.reconnecting = false;
       if (this.closed) return;
       this.setState("disconnected");
-      this.opts.onError(err instanceof Error && err.message ? `Could not reconnect: ${clip(err.message, 160)}` : "Could not reconnect.");
+      this.opts.onError(errorMessage(err) ? `Could not reconnect: ${errorText(err)}` : "Could not reconnect.");
     }
   }
 
@@ -580,7 +581,7 @@ export class LiveSession {
         lastError = err;
       }
     }
-    const reason = lastError instanceof Error && lastError.message ? clip(lastError.message, 160) : "unknown error";
+    const reason = errorText(lastError);
     this.addNote(`Not sent: ${reason}`);
     if (this.closed) return;
     this.queuedUpdates.push(`[Status] That last request did not reach the agent (${reason}). Tell the person in one sentence and ask them to say it again.`);

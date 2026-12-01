@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { usePluginData, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 import { useVoiceAction } from "./actions.js";
 import { base64ToArrayBuffer, Player } from "./audio.js";
+import { errorMessage } from "./error-text.js";
 
 /** What the worker's `agent-voice` data answers (src/actions.ts `agentVoiceData`). */
 interface AgentVoiceData {
@@ -31,7 +32,7 @@ const SPEAK_ERRORS: Record<string, string> = {
 };
 
 function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : "Something went wrong. Try again.";
+  return errorMessage(error, false) ?? "Something went wrong. Try again.";
 }
 
 function createAudioContext(): AudioContext {

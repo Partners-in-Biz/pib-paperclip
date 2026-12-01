@@ -118,6 +118,10 @@ describe("timingStamp", () => {
     const s = timingStamp("0.2.3", { quietMs: 1200, firstChunkChars: 160, awaitPollMs: 10_000, fastWindowMs: 0, geminiPrefetch: false });
     expect(s).toBe("plugin-voice 0.2.3, quiet 1200 ms, first chunk 160 chars, await poll 10000 ms, fast window 0 ms, Gemini prefetch off");
   });
+  it("0.2.11+: the minimum speech and the noise bursts dropped", () => {
+    const s = timingStamp("0.2.11", { quietMs: 900, firstChunkChars: 90, awaitPollMs: 2_000, fastWindowMs: 90_000, geminiPrefetch: true, minSpeechMs: 400 }, { noiseDropped: 3 });
+    expect(s).toMatch(/, min speech 400 ms, noise bursts dropped: 3$/);
+  });
 });
 
 describe("assignReplies, the plan's cases", () => {

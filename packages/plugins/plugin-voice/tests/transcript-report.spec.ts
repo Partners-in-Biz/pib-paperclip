@@ -66,6 +66,19 @@ describe("transcript report", () => {
     expect(old).toContain("| stt.provider (xAI speech-to-text call) | 0 | - | - |");
   });
 
+  it("adds the post split rows and the retried-post count (0.2.11)", () => {
+    const turns = [
+      { n: 1, endAt: 0, endKind: "end" as const, textAt: 500, postedAt: 2_500, postRouteMs: 300, postResolveMs: 0, postCommentMs: 1_700, postAttempts: 2 },
+      { n: 2, endAt: 9_000, endKind: "end" as const, speechMs: 1_200, peakLevel: 0.31 },
+    ];
+    const doc = buildTranscriptDocument({ ...CALL, turns });
+    expect(doc).toContain("| post.route (task re-read and route) | 1 | 0.3 | 0.3 |");
+    expect(doc).toContain("| post.resolve (chat resolve) | 1 | 0.0 | 0.0 |");
+    expect(doc).toContain("| post.comment (the comment POST) | 1 | 1.7 | 1.7 |");
+    expect(doc).toContain("Posts retried: 1.");
+    expect(doc).toContain('"speechMs":1200,"peakLevel":0.31');
+  });
+
   it("recaps topics and actions and names the document", () => {
     const recap = buildRecap(CALL, documentKey(START));
     expect(recap).toContain("1 turns from you and 2 from the voice");
