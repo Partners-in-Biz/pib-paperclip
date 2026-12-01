@@ -82,6 +82,8 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
     "tool:stop-enrollment", "tool:suppress-address", "tool:suppress-phone", "tool:record-channel-consent", "tool:log-reply",
     "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
     "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:propose-playbook-change",
+    // A campaign's own merge fields (PAR-15826): the values tie a code to a person, so reading them is `edit` too. Not scoped.
+    "tool:set-campaign-merge-values", "tool:list-campaign-merge-values",
   ]),
   ...rows(APPROVE, [
     "tool:launch-campaign", "tool:resume-campaign", "tool:review-campaign-approval", "tool:set-campaign-mode",

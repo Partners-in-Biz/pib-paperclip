@@ -17,6 +17,8 @@ export interface FakeDbOptions {
   namespace: string;
   coreReadTables?: string[];
   routes?: Route[];
+  /** Statements `execute` cannot run generically (INSERT ... SELECT): the handler changes the store and returns the row count. */
+  executeRoutes?: Array<[RegExp, (params: unknown[], store: Store, sql: string) => number]>;
   /** Column defaults per table, applied on INSERT. */
   defaults?: Record<string, Row>;
 }
@@ -106,6 +108,11 @@ function matches(row: Row, where: string | undefined, params: unknown[]): boolea
     if ((m = /^(?:\w+\.)?(\w+)\s*=\s*ANY\((ARRAY\(.+\))\)$/i.exec(cond))) {
       const list = evalExpr(m[2]!, params) as unknown[];
       if (!list.includes(row[m[1]!])) return false;
+      continue;
+    }
+    if ((m = /^(?:\w+\.)?(\w+)\s*<>\s*ALL\((ARRAY\(.+\))\)$/i.exec(cond))) {
+      const list = evalExpr(m[2]!, params) as unknown[];
+      if (list.includes(row[m[1]!])) return false;
       continue;
     }
     if ((m = /^\$(\d+)\s*=\s*ANY\((\w+)\)$/i.exec(cond))) {
@@ -237,6 +244,7 @@ export function createFakeDb(store: Store, options: FakeDbOptions) {
       validateRuntimeExecute(sql, ns);
       validateParams(sql, params);
       log.executes.push({ sql, params });
+      for (const [pattern, handler] of options.executeRoutes ?? []) if (pattern.test(sql)) return { rowCount: handler(params, store, sql) };
       const head = sql.trim().slice(0, 6).toUpperCase();
       if (head === "INSERT") return insert(sql, params);
       if (head === "UPDATE") return update(sql, params);

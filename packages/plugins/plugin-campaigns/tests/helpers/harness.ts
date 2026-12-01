@@ -129,6 +129,22 @@ export const ROUTES: Route[] = [
   ...SWEEP_ROUTES,
 ];
 
+/** The merge values upsert (`INSERT ... SELECT FROM jsonb_to_recordset`): the SQL itself runs in merge-values.pg.spec.ts. */
+export const EXECUTE_ROUTES: Array<[RegExp, (params: unknown[], store: Store) => number]> = [
+  [/INTO \S+\.campaign_merge_values AS m/, (p, s) => {
+    const rows = (s.campaign_merge_values ??= []);
+    let written = 0;
+    for (const r of JSON.parse(String(p[4])) as Array<{ email: string; value: string }>) {
+      const existing = rows.find((row) => row.campaign_id === p[1] && row.field_key === p[2] && row.email === r.email);
+      if (existing && existing.value === r.value) continue;
+      if (existing) Object.assign(existing, { value: r.value, set_by: p[3], updated_at: new Date().toISOString() });
+      else rows.push({ company_id: p[0], campaign_id: p[1], field_key: p[2], email: r.email, value: r.value, set_by: p[3], created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+      written += 1;
+    }
+    return written;
+  }],
+];
+
 export function contact(id: string, name: string, emails: string[], extra: Row = {}): Row {
   return { id, company_id: CO, name, emails, phones: [], lifecycle: "lead", tags: [], account_ids: [], updated_at: "2026-01-01T00:00:00Z", deleted: false, ...extra };
 }
@@ -199,6 +215,7 @@ export async function boot(options: BootOptions = {}) {
     namespace: NAMESPACE,
     coreReadTables: ["heartbeat_runs", "issues"],
     routes: ROUTES,
+    executeRoutes: EXECUTE_ROUTES,
     defaults: {
       outbox: { status: "pending", attempts: 0, last_error: null, result: null },
       campaign_step_events: { occurred_at: new Date().toISOString() },

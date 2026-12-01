@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { checkMusicCap, musicUsage } from "../src/music/stable-audio-price.js";
+import { currentPeriod } from "../src/ledger.js";
 import { overview } from "../src/service.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
 
@@ -67,7 +68,8 @@ describe.skipIf(!available)("Stable Audio monthly cap (PAR-10255)", () => {
   });
 
   it("overview reports music usage in dollars, and unknown (with every other field) when the read throws", async () => {
-    await row("stability", CO, "reserve", 160);
+    // overview reads the current month, so the row is written for it (a fixed month broke on the next month's first day).
+    await row("stability", CO, "reserve", 160, currentPeriod());
     const ok = await overview(ctxOf(), CO, "unrestricted");
     expect(ok.musicUsage).toMatchObject({ status: "ok", provider: "stability", usedUsd: 10, capUsd: 25, remainingUsd: 15 });
     const flaky = {

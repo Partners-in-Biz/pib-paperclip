@@ -64,7 +64,7 @@ const campaignFields: Record<string, JsonSchema> = {
   experimentId: str("Growth Lab experiment this campaign tests (from propose-experiment, same client). The daily measure-experiments job judges its A/B steps. Omit when it tests nothing."),
 };
 
-const stepBody = str("Plain-text body. Merge tokens: {{first_name}}, {{last_name}}, {{name}}, {{company}}, {{email}}, {{unsubscribe_url}}; add a fallback as {{first_name|there}}. Say who we are and why they get it. A footer with the sender and how to opt out (an unsubscribe link and reply STOP) is added to every email by the plugin (with delivery issue it is already at the end of the step issue: send it whole); an SMS gets 'Reply STOP to opt out.' unless the text already tells the reader to reply STOP.");
+const stepBody = str("Plain-text body. Merge tokens: {{first_name}}, {{last_name}}, {{name}}, {{company}}, {{email}}, {{unsubscribe_url}}; add a fallback as {{first_name|there}}. A campaign's own field, such as {{offer_code}}, takes one value per contact loaded with set-campaign-merge-values (no fallback); a contact without a value is never sent it. Say who we are and why they get it. A footer with the sender and how to opt out (an unsubscribe link and reply STOP) is added to every email by the plugin (with delivery issue it is already at the end of the step issue: send it whole); an SMS gets 'Reply STOP to opt out.' unless the text already tells the reader to reply STOP.");
 const stepSubject = str("Email subject. The same merge tokens work here. Not used for SMS and WhatsApp steps.");
 
 /** Growth Lab tools come from the kit; Campaigns runs own and client scopes only (015 limits client_kind to company and contact). */
@@ -377,6 +377,25 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
       subject: str("New subject line (email steps)."),
       body: str("New plain-text body."),
     }),
+  },
+  {
+    name: "set-campaign-merge-values",
+    displayName: "Set campaign merge values",
+    description:
+      "Load the per-contact values of one of the campaign's own merge fields, such as {{offer_code}} in a redeem link. Values are keyed by the contact's email and kept for this campaign only. Every row is checked first (field like offer_code, not a built-in field; value 1-200 characters, no < > \" ' { } \\ or backtick; a value inside a link only letters, digits and . _ ~ -); one bad row writes nothing and comes back in rejected. A draft takes any change and cancels a pending approval. A running or paused campaign takes new values; a changed or removed value only for a contact not yet sent a step with the field (else stop-enrollment for that contact, set it, and a person enrolls them again). Returns counts and rowsHash (sha256 of the sorted email<TAB>value lines) to compare with your source. Load by script from the source file, never by retyping.",
+    parametersSchema: schema(["campaignId", "field"], {
+      campaignId,
+      field: str("The field, as written in the steps without braces: offer_code for {{offer_code}}. Lower case letters, digits and _."),
+      rows: { type: "array", maxItems: 1000, description: "Up to 1000 { email, value } rows. An email already set gets the new value.", items: { type: "object", required: ["email", "value"], properties: { email: str("The contact's email address."), value: str("The value for this contact.") } } },
+      remove: { type: "array", items: { type: "string" }, description: "Emails whose value of this field is removed." },
+      replace: { type: "boolean", description: "true: after setting rows, remove this field's values of every email not in rows (the rows become the whole set)." },
+    }),
+  },
+  {
+    name: "list-campaign-merge-values",
+    displayName: "List campaign merge values",
+    description: "Read back the campaign's own merge fields: per field the count, up to 1000 { email, value } rows sorted by email, and rowsHash (the same hash set-campaign-merge-values returns). Diff it against the source after a load.",
+    parametersSchema: schema(["campaignId"], { campaignId, field: str("Optional. Only this field, like offer_code.") }),
   },
   {
     name: "create-campaign-template",
