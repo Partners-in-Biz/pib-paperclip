@@ -28,6 +28,7 @@ import { clientContacts, clientInfo, clientProjectOf, customerClients, hasActive
 import {
   approvalsOfSubject,
   getHealth,
+  getApproval,
   getReport,
   getReportById,
   listActions,
@@ -43,6 +44,7 @@ import {
   type ReportRecord,
   type ReportStatus,
 } from "./care-store.js";
+import { openReportCards } from "./report-batch.js";
 import { MODULE_TITLES, MODULE_TOOLS, REPORT_MODULES, signalFor } from "./client-signals.js";
 import { table } from "./db.js";
 import { CrmError, type Viewer } from "./domain.js";
@@ -470,7 +472,12 @@ export async function sendClientReportTool(ctx: PluginContext, viewer: Viewer, p
   if (narrative.summary.trim().length < MIN_SEND_SUMMARY) throw new CrmError("The summary is not written. Write 3 to 5 plain sentences with set-report-narrative first.");
   const approvals = await approvalsOfSubject(ctx, viewer.companyId, "client_report", built.record.id);
   const open = approvals.find((a) => a.status === "open" || a.status === "approved");
-  if (open) return { reportId: built.record.id, status: built.record.status, approvalIssueId: open.issueId, approvalLink: await approvalLink(ctx, viewer.companyId, open.issueId), note: "This report is already waiting for approval." };
+  if (open) {
+    if (!open.issueId && open.status === "open") await openReportCards(ctx, viewer.companyId, period);
+    const cardId = (await getApproval(ctx, viewer.companyId, open.id))?.issueId ?? open.issueId;
+    if (!cardId) throw new CrmError("This report is waiting for approval but has no approval card. Ask a person to check it; it needs a card before it can be approved.");
+    return { reportId: built.record.id, status: built.record.status, approvalIssueId: cardId, approvalLink: await approvalLink(ctx, viewer.companyId, cardId), note: "This report is already waiting for approval." };
+  }
   const { contact, email } = await pickRecipient(ctx, viewer.companyId, client, {
     contactId: typeof params.contactId === "string" ? params.contactId : null,
     toEmail: typeof params.toEmail === "string" ? params.toEmail : null,
@@ -505,14 +512,19 @@ export async function sendClientReportTool(ctx: PluginContext, viewer: Viewer, p
     wakeReason: "A client report needs checking before it is sent",
   });
   await setReportStatus(ctx, viewer.companyId, built.record.id, { status: "awaiting_approval", approvalId: opened.approvalId });
+  // Put it on the month's open card now (or a new one), so the caller always gets a card and never a null.
+  await openReportCards(ctx, viewer.companyId, period);
+  const carded = await getApproval(ctx, viewer.companyId, opened.approvalId);
+  const cardIssueId = carded?.issueId ?? opened.issueId;
+  if (!cardIssueId) throw new CrmError("The report is waiting for approval but its card could not be opened yet. Run send-client-report again in a few minutes.");
   return {
     reportId: built.record.id,
     client: refOf(client.kind, client.id),
     period,
     status: "awaiting_approval" as const,
     to: `${contact.name} <${email}>`,
-    approvalIssueId: opened.issueId,
-    approvalLink: await approvalLink(ctx, viewer.companyId, opened.issueId),
+    approvalIssueId: cardIssueId,
+    approvalLink: await approvalLink(ctx, viewer.companyId, cardIssueId),
     next: "The report joins this month's one approval card ('Approve client reports'); a person ticks it there and the Mailbox then sends it. Leave your report issue open until it is sent: closing it earlier is reopened.",
   };
 }
