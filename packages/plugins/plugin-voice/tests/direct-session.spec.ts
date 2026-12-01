@@ -1218,6 +1218,42 @@ describe("DirectSession", () => {
       expect(call.entries.some((e) => e.text === "Thank you.")).toBe(false);
     });
 
+    it("a phantom turn 1 with turn 2 posted and turn 3 in speech-to-text: notes and fillers land on the right rows", async () => {
+      const onEnd = vi.fn();
+      const pending: Array<(v: unknown) => void> = [];
+      const ctx = await make({ onEnd, transcribe: () => new Promise((resolve) => pending.push(resolve)) });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(200);
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(200);
+      await turn(ctx);
+      // One call in flight: turn 1's. It is a phantom, so its row goes and turns 2 and 3 move up.
+      expect(pending).toHaveLength(1);
+      pending[0]!({ text: "Thank you." });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending).toHaveLength(2);
+      pending[1]!({ text: "What is the status?" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.fake.comments().map((c) => c.body.split("\n")[0])).toEqual(["What is the status?"]);
+      // The posted turn's filler is due 4 s after its end of speech; the turn in STT gets its own after it.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(fillers(ctx.player)).toBeGreaterThanOrEqual(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fillers(ctx.player)).toBe(2);
+      const call = endRows(onEnd, ctx.session);
+      const [posted, inStt] = call.turns!;
+      expect(call.turns!.map((t) => t.n)).toEqual([1, 2]);
+      expect(posted).toMatchObject({ n: 1, postAttempts: 1 });
+      expect(posted!.postedAt).toBeTypeOf("number");
+      expect(posted!.fillerAt).toBeTypeOf("number");
+      expect(inStt!.textAt).toBeUndefined();
+      expect(inStt!.fillerAt).toBeGreaterThan(posted!.fillerAt!);
+      expect(call.timingStamp).toContain("phantom texts dropped: 1");
+      // The note names the posted turn by its final number (1, not 2). The turn still in STT at hang-up gets no note.
+      expect(notes(ctx).map((e) => e.text).filter((t) => t.startsWith("Turn "))).toEqual(["Turn 1: no reply before the call ended."]);
+      expect(posted!.outcome).toBe("no_reply");
+    });
+
     it("the phantom list ignores case and punctuation and matches only the whole transcript", () => {
       for (const t of ["Thank you.", "thank you!", "THANKS FOR WATCHING", "Subscribe!", "You.", "Bye.", ".", "…"]) expect(isPhantom(t), t).toBe(true);
       for (const t of ["Thank you, what is the status?", "you there?", "bye for now", "Thanks.", "Yes."]) expect(isPhantom(t), t).toBe(false);
