@@ -1018,7 +1018,9 @@ async function quoteHtml(ctx: PluginContext, context: PluginPerformActionContext
  * at all (`requirePerson`), and with the switch off or in `report` nothing changes.
  */
 async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, check: AccessCheck, key = ""): Promise<string | null> {
-  if (check.mode !== "enforce" || check.caller.type !== "user" || !check.caller.userId) return null;
+  // The person the call works for: the host's acting person when it sent one (an agent asked by a restricted member), else the signed-in user.
+  const personId = check.caller.onBehalfOf?.userId ?? (check.caller.type === "user" ? check.caller.userId : null);
+  if (check.mode !== "enforce" || !personId) return null;
   const turnsOn = params.autoSend === true || params.autoSend === "true";
   const turnsOff = params.autoSend === false || params.autoSend === "false";
   // Repointing a schedule that already sends by itself puts another invoice out unapproved (the job copies the template and sends it).
@@ -1028,7 +1030,7 @@ async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionC
     repoints = Boolean(row && row.company_id === requiredCompany(context) && row.auto_send && row.template_invoice_id !== params.templateInvoiceId);
   }
   if (!turnsOn && !repoints) return null;
-  const verdict = judgeAccess(await cachedAccessFor(ctx, requiredCompany(context), check.caller.userId), AUTO_SEND_PERMISSION);
+  const verdict = judgeAccess(await cachedAccessFor(ctx, requiredCompany(context), personId), AUTO_SEND_PERMISSION);
   return verdict.ok ? null : `${repoints ? "Changing the invoice an automatic schedule sends" : "Turning on automatic sending"} needs billing.invoices approve: ${verdict.reason}`;
 }
 

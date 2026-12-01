@@ -79,6 +79,7 @@ export function PeopleSection(props: PeopleSectionProps) {
   const { view, members, busy } = props;
   const names = new Map(members.map((m) => [m.userId, m.name || m.email || m.userId]));
   const grants = new Map(view.people.map((row) => [row.userId, row.grant]));
+  const notScopable = new Map(view.people.map((row) => [row.userId, row.notScopable ?? []]));
   const behind = view.plugins.filter((p) => !p.confirmed).length;
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
@@ -111,7 +112,7 @@ export function PeopleSection(props: PeopleSectionProps) {
       <SectionCard title="People" icon={Users} subtitle="Owners and admins always have full access." actions={<a {...props.linkFor("/company/settings/invites")} style={{ fontSize: 13, color: tokens.primary }}>Invite people</a>}>
         {members.length ? (
           <div style={{ display: "grid", gap: 8 }}>
-            {members.map((m) => <PersonRow key={m.userId} member={m} name={names.get(m.userId)!} grant={grants.get(m.userId) ?? null} view={view} linkFor={props.linkFor} busy={busy} onSave={props.onSave} onClear={props.onClear} />)}
+            {members.map((m) => <PersonRow key={m.userId} member={m} name={names.get(m.userId)!} grant={grants.get(m.userId) ?? null} notScopable={notScopable.get(m.userId) ?? []} view={view} linkFor={props.linkFor} busy={busy} onSave={props.onSave} onClear={props.onClear} />)}
           </div>
         ) : <EmptyState compact title="No members yet" description="Invite people first." />}
       </SectionCard>
@@ -145,7 +146,7 @@ export function PeopleSection(props: PeopleSectionProps) {
   );
 }
 
-function PersonRow({ member, name, grant, view, linkFor, busy, onSave, onClear }: { member: PeopleMember; name: string; grant: Grant | null; view: AccessPeopleView; linkFor: LinkPropsFor; busy: string | null; onSave: PeopleSectionProps["onSave"]; onClear: PeopleSectionProps["onClear"] }) {
+function PersonRow({ member, name, grant, notScopable, view, linkFor, busy, onSave, onClear }: { member: PeopleMember; name: string; grant: Grant | null; notScopable: string[]; view: AccessPeopleView; linkFor: LinkPropsFor; busy: string | null; onSave: PeopleSectionProps["onSave"]; onClear: PeopleSectionProps["onClear"] }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const admin = isAccessAdminRole(member.role);
   const preset = view.presets.find((p) => p.id === grant?.preset)?.label;
@@ -161,6 +162,11 @@ function PersonRow({ member, name, grant, view, linkFor, busy, onSave, onClear }
         <Pill size="sm" tone={admin || grant ? "ok" : "neutral"}>{admin ? "Full access" : preset ?? (grant ? "Custom" : "No access")}</Pill>
         {admin || draft ? null : <Button type="button" variant="secondary" disabled={busy !== null} onClick={() => setDraft(draftOf(grant))}>Change</Button>}
       </div>
+      {admin || !notScopable.length ? null : (
+        <p role="alert" style={{ margin: 0, fontSize: 12, color: tokens.tones.bad.fg, ...breakAnywhere }}>
+          Refused: company-wide items held under own companies ({notScopable.join(", ")}). Remove them or change the scope to all.
+        </p>
+      )}
       {admin ? null : (
         <p style={{ margin: 0, fontSize: 12, color: tokens.muted, ...breakAnywhere }}>
           Manages:{" "}

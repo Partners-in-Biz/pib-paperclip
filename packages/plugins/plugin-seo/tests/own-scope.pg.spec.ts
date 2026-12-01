@@ -78,8 +78,8 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
   const call = (tool: string, params: Record<string, unknown>, key = "seo.call") => act<unknown>(key, { tool, params });
   /** An agent's run for MEMBER, as core sends it (H3: the host names the person the run works for). */
-  const tool = (name: string, params: Record<string, unknown> = {}) =>
-    harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: SEO_AGENT, runId: "run-limited", projectId: "proj-1", onBehalfOfUserId: MEMBER, onBehalfOfRestricted: true } as never);
+  const tool = (name: string, params: Record<string, unknown> = {}, restricted = true) =>
+    harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: SEO_AGENT, runId: "run-limited", projectId: "proj-1", onBehalfOfUserId: MEMBER, onBehalfOfRestricted: restricted } as never);
   const refusedWith = (result: unknown) => (isRefusal(result) && result.code === PERMISSION_DENIED ? result.message : `not refused: ${JSON.stringify(result)?.slice(0, 300)}`);
 
   beforeEach(async () => {
@@ -222,6 +222,8 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     const load = await act("seo.load");
     expect(load.limitedTo).toBeUndefined();
     expect((await act<{ sprint: { sprintId: string } }>("seo.sprint", { sprintId: "sp-other" })).sprint.sprintId).toBe("sp-other");
-    expect((await tool("list-sprints")).data?.sprints?.map((s) => s.sprintId).sort()).toEqual(["sp-acme", "sp-jo", "sp-other", "sp-own"]);
+    // Core marks him unrestricted here (core off, report or the kill switch). A flagged person is decided by his grant whatever Setup says (PAR-15255 3.4).
+    expect((await tool("list-sprints", {}, false)).data?.sprints?.map((s) => s.sprintId).sort()).toEqual(["sp-acme", "sp-jo", "sp-other", "sp-own"]);
+    expect((await tool("list-sprints")).data?.sprints?.map((s) => s.sprintId) ?? []).not.toContain("sp-other");
   });
 });

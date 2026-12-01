@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import { PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
 import { ACCESS_TEST_IDS } from "@partnersinbiz/pib-plugin-kit/access-testing";
-import { accessCompanyScope } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, accessGrantScope, noteAccessReceived } from "@partnersinbiz/pib-plugin-kit";
 import { describe, expect, it } from "vitest";
 import { CAMPAIGN_CARD } from "../src/canvas-cards.js";
 import manifest from "../src/manifest.js";
@@ -121,6 +121,12 @@ describe("Campaigns card for callers the page closes", () => {
     expect(await harness.performAction(RESOLVE, { items: [{ type: CAMPAIGN_CARD, id: "news-1" }] }, who)).toMatchObject({ ok: false, code: PERMISSION_DENIED });
     // With Setup's row stored (off), the card helper answers hidden and empty.
     await harness.ctx.state.set(accessCompanyScope(CO), { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() });
+    // PAR-15255 3.4: core restricted means his grant decides even with Setup off: no member row, no grant, refused.
+    expect(await harness.performAction(RESOLVE, { items: [{ type: CAMPAIGN_CARD, id: "news-1" }] }, who)).toMatchObject({ ok: false, code: PERMISSION_DENIED });
+    const at = new Date().toISOString();
+    harness.seed({ accessMembers: [{ id: "m-r", companyId: CO, principalType: "user", principalId: "user-restricted", status: "active", membershipRole: "member", grants: [], createdAt: at, updatedAt: at }] as never });
+    await harness.ctx.state.set(accessGrantScope(CO, "user-restricted"), { preset: "fullAccess", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
+    noteAccessReceived(harness.ctx, CO); // drops the cached refusal
     expect(await harness.performAction(RESOLVE, { items: [{ type: CAMPAIGN_CARD, id: "news-1" }] }, who)).toEqual({ cards: [{ type: CAMPAIGN_CARD, id: "news-1", hidden: true }] });
     expect(await harness.performAction(SEARCH, { type: CAMPAIGN_CARD, q: "" }, who)).toEqual({ cards: [] });
     expect(await harness.performAction(RELATED, { of: { plugin: CRM, type: "card-company", id: "acme" } }, who)).toEqual({ groups: [] });

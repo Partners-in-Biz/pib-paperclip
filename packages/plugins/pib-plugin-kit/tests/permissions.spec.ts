@@ -13,6 +13,9 @@ import {
   isPermissionKey,
   listAccess,
   loadGrant,
+  NOT_SCOPABLE_CODE,
+  NOT_SCOPABLE_MESSAGE,
+  nonScopableLinkedKeys,
   permissionKey,
   resolveAccess,
   saveGrant,
@@ -145,8 +148,17 @@ describe("record scoping", () => {
     expect(scopeCompanyIds(assertCan(g, "crm.deals", "view"))).toEqual(["c1"]);
     expect(scopeCompanyIds(assertCan(g, "crm.contacts", "view"))).toBeNull();
     expect(scopeCompanyIds(assertCan(g, "billing.invoices", "view"))).toEqual(["c1"]);
+  });
+  it("a non-scopable resource under linked is refused, not opened company-wide (PAR-15255 G7)", () => {
     const m = grantFor({ preset: "client", linkedCompanyIds: ["c1"], allow: [permissionKey("mailbox.mail", "view")] });
-    expect(scopeCompanyIds(assertCan(m, "mailbox.mail", "view"))).toBeNull();
+    expect(decideAccess(m, "mailbox.mail", "view")).toEqual({ allowed: false, reason: NOT_SCOPABLE_MESSAGE, code: NOT_SCOPABLE_CODE });
+    expect(nonScopableLinkedKeys(m.grant!)).toEqual(["mailbox.mail:view"]);
+    // Scope all on that resource (an explicit override) opens it, as before.
+    const all = grantFor({ preset: "client", allow: [permissionKey("mailbox.mail", "view")], scopeOverrides: { mailbox: "all" } });
+    expect(decideAccess(all, "mailbox.mail", "view")).toEqual({ allowed: true, scope: "all" });
+    expect(nonScopableLinkedKeys(all.grant!)).toEqual([]);
+    // A denied key is not held, so it is not listed.
+    expect(nonScopableLinkedKeys({ ...m.grant!, deny: ["mailbox.mail:view"] })).toEqual([]);
   });
 });
 
@@ -194,6 +206,17 @@ describe("managing grants", () => {
       expect((await listAccess(ctx, { companyId: CO, actor })).ok).toBe(false);
     }
     expect(store.size).toBe(0);
+  });
+  it("save refuses a linked grant holding a non-scopable item with 422 and the keys; scope all is accepted (PAR-15255 G7)", async () => {
+    const { ctx, store } = fake(members);
+    const act = { companyId: CO, actor: user("a") };
+    const refused = await saveGrant(ctx, act, { userId: "m", preset: "clientManager", allow: ["mailbox.mail:view", "billing.reports:view"] });
+    expect(refused).toMatchObject({ ok: false, status: 422, code: NOT_SCOPABLE_CODE, keys: expect.arrayContaining(["mailbox.mail:view", "billing.reports:view"]) });
+    expect((refused as { error: string }).error).toContain(NOT_SCOPABLE_MESSAGE);
+    expect(store.size).toBe(0);
+    // No preset and no scope override is `linked` too (fail closed).
+    expect(await saveGrant(ctx, act, { userId: "m", allow: ["mailbox.mail:view"] })).toMatchObject({ ok: false, status: 422 });
+    expect((await saveGrant(ctx, act, { userId: "m", preset: "clientManager", allow: ["mailbox.mail:view"], scopeOverrides: { mailbox: "all" } })).ok).toBe(true);
   });
   it("validates input and writes nothing on a problem", async () => {
     const { ctx, store, logs } = fake(members);

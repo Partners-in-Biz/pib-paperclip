@@ -16,7 +16,7 @@ import { addGrantedUser, bumpAccessRev, removeGrantedUser } from "./access-store
 import { publishAccess } from "./access-publish.js";
 
 type ActionInput = { companyId?: string | null; actor?: ActorInput };
-export type AccessChangeResult = { ok: true; grant: AccessGrant | null; rev: number; sent: boolean } | { ok: false; error: string };
+export type AccessChangeResult = { ok: true; grant: AccessGrant | null; rev: number; sent: boolean } | { ok: false; error: string; status?: 422; code?: string; keys?: string[] };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const trimmed = (v: unknown) => (typeof v === "string" ? v.trim() : "");

@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope, MEMBER_RESTRICTED } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, accessGrantScope, MEMBER_RESTRICTED } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { STUDIO_ACCESS_TABLE } from "../src/access-table.js";
@@ -95,6 +95,8 @@ async function studio(opts: { linkDown?: boolean; links?: Link[]; generate?: boo
   await plugin.definition.setup(harness.ctx);
   // Setup's access row is stored (off): with none, the guard refuses a restricted member before Studio's own rules (H3a).
   await harness.ctx.state.set(accessCompanyScope(CO), { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() });
+  // PAR-15255 3.4: core restricted means the grant decides even with Setup off, so he holds one (Studio's own rules are under test).
+  await harness.ctx.state.set(accessGrantScope(CO, RESTRICTED), { preset: "fullAccess", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
   const as = (userId: string, restricted = false) => ({ companyId: CO, actor: { type: "user" as const, userId, onBehalfOfUserId: userId, onBehalfOfRestricted: restricted } });
   const linkWrites = () => writes.filter((w) => /board_client_links/.test(w.sql));
   const genWrites = () => writes.filter((w) => !/board_client_links/.test(w.sql));

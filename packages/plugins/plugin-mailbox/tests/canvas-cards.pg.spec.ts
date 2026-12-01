@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, accessGrantScope } from "@partnersinbiz/pib-plugin-kit";
 import { SqlStore } from "../src/db.js";
 import manifest from "../src/manifest.js";
 import { NAMESPACE } from "../src/namespace.js";
@@ -151,6 +151,10 @@ describe.skipIf(!available)("email cards (real Postgres)", () => {
     await plugin.definition.setup(harness.ctx);
     // Setup's access row is stored (off), so a restricted member reaches the card helper (H3a refuses him with no row).
     for (const co of [CO, CO2]) await harness.ctx.state.set(accessCompanyScope(co), { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() });
+    // PAR-15255 3.4: core restricted means his grant decides even with Setup off, so the refused member holds one (the card helper is under test).
+    const at = new Date().toISOString();
+    harness.seed({ accessMembers: [CO, CO2].map((co) => ({ id: `m-${co}`, companyId: co, principalType: "user", principalId: "user-refused", status: "active", membershipRole: "member", grants: [], createdAt: at, updatedAt: at })) as never });
+    for (const co of [CO, CO2]) await harness.ctx.state.set(accessGrantScope(co, "user-refused"), { preset: "fullAccess", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
     const act = <T = Record<string, unknown>>(key: string, params: Record<string, unknown>, actor: Actor = ADMIN, companyId = CO) =>
       harness.performAction<T>(key, params, { companyId, actor } as never);
     const resolve = async (ids: string[], actor: Actor = ADMIN, companyId = CO) =>
