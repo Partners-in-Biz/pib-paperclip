@@ -2,6 +2,8 @@ import { stampWakeCausingActor, wakeCausingActorFromStoredWake } from "./causing
 import {
   MEMBER_AGENT_NOT_LISTED_MESSAGE, MEMBER_RESTRICTED_AGENT_NOT_LISTED, MemberAgentNotListedError, runPersonMayUseAgent,
 } from "./member-agent-list.js";
+import { restrictedTaskPersonFor } from "./task-person.js";
+import { isMemberRestrictionUnavailable } from "../member-restriction/plugin-acting-person.js";
 import { CONTEXT_COMPACTION_WAKE_REASON, ContextCompactionError, isContextCompactionRun, readContextCompactionRequest } from "../context-compaction.js";
 import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
 import { deferredWorkIntentWait } from "../work-intent-outbox.js";
@@ -949,11 +951,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   async function runMayStartForItsPerson(
     run: typeof heartbeatRuns.$inferSelect,
     deferredPostCommitEffects?: WakeQueuePostCommitEffect[],
+    personId: string | null = run.responsibleUserId,
   ) {
     let allowed: boolean;
     try {
       allowed = await runPersonMayUseAgent(db, {
-        companyId: run.companyId, agentId: run.agentId, personId: run.responsibleUserId, target: "heartbeat.run_claim",
+        companyId: run.companyId, agentId: run.agentId, personId, target: "heartbeat.run_claim",
       });
     } catch (error) {
       logger.warn({ err: error, runId: run.id }, "member restriction unreadable at claim; run left queued");
@@ -1422,18 +1425,30 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
 
     const claimedAt = new Date();
-    const responsibleUserId = await resolveResponsibleUserIdForRun({
-      run,
-      contextSnapshot: context,
-      issueContext: issueId
-        ? await getIssueExecutionContext(run.companyId, issueId)
-        : null,
-      routineEnvContext: {
-        routineId: null,
-        env: null,
-        responsibleUserId: null,
-      },
-    });
+    let responsibleUserId: string;
+    try {
+      responsibleUserId = await resolveResponsibleUserIdForRun({
+        run,
+        contextSnapshot: context,
+        issueContext: issueId
+          ? await getIssueExecutionContext(run.companyId, issueId)
+          : null,
+        routineEnvContext: {
+          routineId: null,
+          env: null,
+          responsibleUserId: null,
+        },
+      });
+    } catch (error) {
+      // An unreadable restriction leaves the run queued and unstarted
+      // (PAR-15255 3.2, fail closed); every other error keeps today's path.
+      if (!isMemberRestrictionUnavailable(error)) throw error;
+      logger.warn({ err: error, runId: run.id }, "member restriction unreadable at claim re-derive; run left queued");
+      return null;
+    }
+    // G20: the person may change at this re-derive; check his agent list too.
+    if (responsibleUserId !== run.responsibleUserId &&
+        !(await runMayStartForItsPerson(run, deferredPostCommitEffects, responsibleUserId))) return null;
     // All ordinary and comment claims use the same company-scoped issue
     // lock. A batch may claim several runs before executeRun tracks any owner.
     async function lockIssueExecutionClaim(tx: Db) {
@@ -3547,7 +3562,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       return null;
     };
     const resolveQueuedRunPerson = () => {
-      if (operatorResponsibleUserId) return Promise.resolve(operatorResponsibleUserId);
+      if (operatorResponsibleUserId) {
+        // A restricted member's task outranks an operator's click (PAR-15255 3.2).
+        const operatorId = operatorResponsibleUserId;
+        return (async () => {
+          const operatorIssueContext = issueId
+            ? await getIssueExecutionContext(agent.companyId, issueId)
+            : null;
+          const taskPerson = operatorIssueContext && !operatorIssueContext.conversationAgentId
+            ? await restrictedTaskPersonFor(db, agent.companyId, operatorIssueContext.id)
+            : null;
+          return taskPerson ?? operatorId;
+        })();
+      }
       queuedResponsibleUserIdPromise ??= (async () => {
         const queuedIssueContext = issueId
           ? await getIssueExecutionContext(agent.companyId, issueId)

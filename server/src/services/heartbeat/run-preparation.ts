@@ -16,6 +16,7 @@ import { explicitOperatorRunIdentity } from "../run-identity.js";
 import { causingPersonFor, readStampedWakeCausingActor, type WakeCausingActor } from "./causing-actor.js";
 import { recordMemberRestrictionDenial } from "../member-restriction/admin.js";
 import { HONEST_PERSON_RUN_RULE_ID } from "../member-restriction/honest-person.js";
+import { restrictedTaskPersonFor } from "./task-person.js";
 import {
   type DurableChatWakeupRequest,
 } from "../durable-chat-wakeup.js";
@@ -3285,17 +3286,36 @@ export function createHeartbeatRunPreparation(db: Db) {
   }
 
   /**
+   * PAR-15255 3.2 (G3): under `enforce`, the restricted person of the run's
+   * task or of one of its ancestors. Null on a chat (F12), without a task, or
+   * in any other mode. A failed read throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`.
+   */
+  async function resolveTaskPersonId(
+    companyId: string,
+    issueContext: RunSeedInput["issueContext"],
+  ) {
+    if (!issueContext || chatRunPerson(issueContext)) return null;
+    return restrictedTaskPersonFor(db, companyId, issueContext.id);
+  }
+
+  /**
    * The person a run works for (C36). A chat's person comes first (F12). Then
-   * H1 (PAR-12608 4.10): when the wake's stamped causing person is bound by
-   * rule group H, the run works for him under `enforce`; under `report` the
-   * present person is kept and a "would differ" is recorded. Otherwise, and in
-   * mode `off`, the present order.
+   * the task's restricted person under `enforce` (PAR-15255 3.2), whoever
+   * caused the start. Then H1 (PAR-12608 4.10): when the wake's stamped causing
+   * person is bound by rule group H, the run works for him under `enforce`;
+   * under `report` the present person is kept and a "would differ" is
+   * recorded. Otherwise, and in mode `off`, the present order.
    */
   async function resolveResponsibleUserIdForRunSeed(input: RunSeedInput) {
     const chatPerson = chatRunPerson(input.issueContext);
     if (chatPerson) {
       delete input.contextSnapshot.executionIdentityCause;
       return chatPerson;
+    }
+    const taskPerson = await resolveTaskPersonId(input.companyId, input.issueContext);
+    if (taskPerson) {
+      delete input.contextSnapshot.executionIdentityCause;
+      return taskPerson;
     }
     const causing = await causingPersonFor(
       db, input.companyId, readStampedWakeCausingActor(input.contextSnapshot),
@@ -3419,8 +3439,13 @@ export function createHeartbeatRunPreparation(db: Db) {
     >;
   }) {
     const operatorIdentity = await explicitOperatorRunIdentity(db, input.run);
-    // The operator check above still validates; on a chat its person wins (F12).
-    const responsibleUserId = chatRunPerson(input.issueContext) ?? operatorIdentity?.actorId ?? await resolveResponsibleUserIdForRunSeed({
+    // The operator check above still validates; on a chat its person wins
+    // (F12), and on a restricted member's task under `enforce` his (3.2; the
+    // seed function applies the same rule when no operator acted).
+    const operatorPerson = operatorIdentity
+      ? (await resolveTaskPersonId(input.run.companyId, input.issueContext)) ?? operatorIdentity.actorId
+      : null;
+    const responsibleUserId = chatRunPerson(input.issueContext) ?? operatorPerson ?? await resolveResponsibleUserIdForRunSeed({
       companyId: input.run.companyId,
       contextSnapshot: input.contextSnapshot,
       issueContext: input.issueContext,
@@ -3480,5 +3505,6 @@ export function createHeartbeatRunPreparation(db: Db) {
     resolveResponsibleUserIdForRun,
     resolveResponsibleUserIdForRunContext,
     resolveEnforcedCausingPersonId,
+    resolveTaskPersonId,
   };
 }
