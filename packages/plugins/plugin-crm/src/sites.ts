@@ -458,10 +458,11 @@ function actorOf(viewer: Viewer): string | null {
   return viewer.agentId ? `agent:${viewer.agentId}` : viewer.userId ? `user:${viewer.userId}` : null;
 }
 
-async function requireProject(ctx: PluginContext, companyId: string, projectId: string): Promise<{ id: string; name: string }> {
+async function requireProject(ctx: PluginContext, companyId: string, projectId: string): Promise<{ id: string; name: string; privacyOwnerUserId: string | null }> {
   const project = await ctx.projects.get(projectId, companyId).catch(() => null);
   if (!project) throw new CrmError(`Project ${projectId} was not found in this company (list-client-projects shows the projects)`);
-  return { id: String(project.id), name: String((project as { name?: unknown }).name ?? "Project") };
+  const owner = (project as { privacyOwnerUserId?: unknown }).privacyOwnerUserId;
+  return { id: String(project.id), name: String((project as { name?: unknown }).name ?? "Project"), privacyOwnerUserId: typeof owner === "string" && owner ? owner : null };
 }
 
 /** The project must be linked to this client (`client_projects`); else the same answer as an unknown project. */
@@ -1163,9 +1164,16 @@ export async function linkClientProject(ctx: PluginContext, viewer: Viewer, para
   if (existing && (kind === undefined || kind === existing.kind)) {
     return { projectId: project.id, name: project.name, client: ref, alreadyLinked: true, kind: existing.kind };
   }
-  // Stage B-3: under a `linked` decision he may change the kind of his client's project, not link another one (the
-  // workspace's unlinked projects are not his; a link would open their Drive files to him).
-  if (!existing && viewer.linkedCompanyIds) throw new CrmError("You work only on your own companies' projects: a person with full CRM access links a new project to a client");
+  // Under a `linked` decision (PAR-15265): a NEW link is his only for his own company (requireClient above) and a project
+  // he made. The host gives a plugin no per-person project read, so the project's creator (`privacyOwnerUserId`, set
+  // from the acting person when the project is created) must be the acting person. Any other project, or no person,
+  // is refused: a link would open the project's Drive files to him.
+  if (!existing && viewer.linkedCompanyIds) {
+    const creator = project.privacyOwnerUserId;
+    if (!viewer.userId || creator !== viewer.userId) {
+      throw new CrmError("You work only on your own companies' projects: link a project you created, or ask a person with full CRM access");
+    }
+  }
 
   const kindTaken = (holder?: string) => new CrmError(`${ref} already has a ${kind} project${holder ? ` (${holder})` : ""}. Relink that one to another kind or null first.`);
   if (kind) {
