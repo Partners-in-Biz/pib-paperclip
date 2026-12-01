@@ -442,6 +442,44 @@ export async function insertContact(ctx: PluginContext, contact: ContactDraft): 
   );
 }
 
+/**
+ * Inserts several contacts in one statement (one statement is all-or-nothing; the SDK has no transaction), for a limited
+ * person's import: the rows were all checked before this runs.
+ */
+export async function insertContacts(ctx: PluginContext, contacts: readonly ContactDraft[]): Promise<void> {
+  if (contacts.length === 0) return;
+  const params: unknown[] = [];
+  const tuples = contacts.map((contact) => {
+    const at = params.length;
+    params.push(
+      contact.id, contact.companyId, contact.name, json(contact.emails), json(contact.phones), contact.lifecycle, json(contact.custom),
+      json(contact.humanOwned), contact.ownerUserId, contact.assigneeAgentId, json(contact.tags), contact.nextActionKind, contact.nextActionDueAt,
+    );
+    const n = (offset: number) => `$${at + offset}`;
+    return `(${n(1)}, ${n(2)}, ${n(3)}, ${n(4)}::jsonb, ${n(5)}::jsonb, ${n(6)}, ${n(7)}::jsonb, ${n(8)}::jsonb, ${n(9)}, ${n(10)}, ${n(11)}::jsonb, ${n(12)}, ${n(13)})`;
+  });
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "contacts")}
+      (id, company_id, name, emails, phones, lifecycle, custom, human_owned_fields, owner_user_id,
+       assignee_agent_id, tags, next_action_kind, next_action_due_at)
+     VALUES ${tuples.join(", ")}`,
+    params,
+  );
+}
+
+/** Deletes contacts (and their links) by id inside one workspace: undoes an import whose links could not be written. */
+export async function removeContacts(ctx: PluginContext, companyId: string, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await ctx.db.execute(
+    `DELETE FROM ${table(ctx, "contact_companies")} WHERE company_id = $1 AND contact_id IN (SELECT jsonb_array_elements_text($2::jsonb))`,
+    [companyId, json(ids)],
+  );
+  await ctx.db.execute(
+    `DELETE FROM ${table(ctx, "contacts")} WHERE company_id = $1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb))`,
+    [companyId, json(ids)],
+  );
+}
+
 export async function saveContact(ctx: PluginContext, contact: ContactDraft): Promise<void> {
   await ctx.db.execute(
     `UPDATE ${table(ctx, "contacts")}
@@ -516,6 +554,23 @@ export async function insertLink(ctx: PluginContext, link: LinkDraft): Promise<v
       (id, company_id, contact_id, account_id, role_label)
      VALUES ($1, $2, $3, $4, $5)`,
     [link.id, link.companyId, link.contactId, link.accountId, link.roleLabel],
+  );
+}
+
+/** Several contact-company links in one statement. */
+export async function insertLinks(ctx: PluginContext, links: readonly LinkDraft[]): Promise<void> {
+  if (links.length === 0) return;
+  const params: unknown[] = [];
+  const tuples = links.map((link) => {
+    const at = params.length;
+    params.push(link.id, link.companyId, link.contactId, link.accountId, link.roleLabel);
+    return `($${at + 1}, $${at + 2}, $${at + 3}, $${at + 4}, $${at + 5})`;
+  });
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "contact_companies")}
+      (id, company_id, contact_id, account_id, role_label)
+     VALUES ${tuples.join(", ")}`,
+    params,
   );
 }
 
@@ -1189,32 +1244,35 @@ export async function getActivityIdBySourceKey(
   return rows[0]?.id ?? null;
 }
 
+/** The most matches a dedupe read returns when it must see every one (a limited person's: his match may sit behind others'). */
+export const ALL_MATCHES = 10_000;
+
 /**
  * Contacts in this workspace with this email address (case-insensitive),
- * oldest first so the match is deterministic.
+ * oldest first so the match is deterministic. `limit` 10 unless the caller needs every match (`ALL_MATCHES`).
  */
-export async function contactsByEmail(ctx: PluginContext, companyId: string, email: string): Promise<ContactDraft[]> {
+export async function contactsByEmail(ctx: PluginContext, companyId: string, email: string, limit = 10): Promise<ContactDraft[]> {
   const rows = await ctx.db.query<ContactRow>(
     `SELECT ${CONTACT_COLUMNS}
        FROM ${table(ctx, "contacts")} c
       WHERE c.company_id = $1
         AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.emails) AS e(value) WHERE lower(trim(e.value)) = $2)
       ORDER BY c.created_at, c.id
-      LIMIT 10`,
+      LIMIT ${Math.max(1, Math.trunc(limit))}`,
     [companyId, email.trim().toLowerCase()],
   );
   return rows.map(mapContact);
 }
 
 /** Contacts with a phone whose last 9 digits match (kit-free `phoneMatchKey`), oldest first. */
-export async function contactsByPhone(ctx: PluginContext, companyId: string, phoneKey: string): Promise<ContactDraft[]> {
+export async function contactsByPhone(ctx: PluginContext, companyId: string, phoneKey: string, limit = 10): Promise<ContactDraft[]> {
   const rows = await ctx.db.query<ContactRow>(
     `SELECT ${CONTACT_COLUMNS}
        FROM ${table(ctx, "contacts")} c
       WHERE c.company_id = $1
         AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.phones) AS p(value) WHERE right(regexp_replace(p.value, '\\D', '', 'g'), 9) = $2)
       ORDER BY c.created_at, c.id
-      LIMIT 10`,
+      LIMIT ${Math.max(1, Math.trunc(limit))}`,
     [companyId, phoneKey],
   );
   return rows.map(mapContact);
