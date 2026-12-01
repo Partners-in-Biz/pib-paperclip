@@ -2539,6 +2539,7 @@ export function heartbeatService(
       // A session started under another person's access is not resumed.
       if (taskKey && responsibleUserId && await taskSessionPersonChanged(db, {
         companyId: agent.companyId, agentId: agent.id, adapterType: agent.adapterType, taskKey, personId: responsibleUserId,
+        knownMode: issueContext ? issueContext.memberRestrictionMode : undefined,
       })) {
         context.forceFreshSession = true;
       }
