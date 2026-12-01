@@ -334,6 +334,12 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["campaignId"], { campaignId }),
   },
   {
+    name: "get-campaign-steps",
+    displayName: "Get campaign steps",
+    description: "Read-only. Every step of a campaign, in order: step number, version (a or b), channel, delay in days, subject, body (text), html, and for WhatsApp the template reference and variables. Every version is returned as its own entry. Changes nothing.",
+    parametersSchema: schema(["campaignId"], { campaignId }),
+  },
+  {
     name: "seed-canary-results-fixture",
     displayName: "Seed canary results fixture",
     description: "CANARY client only (client = company:canary-<id>, as create-canary-client returned it; anything else is refused). Makes, once, a sent-looking campaign for checking the Results section: step 1 has versions A and B, with a reply (with text), a hard bounce, a complaint, delivered, opens and a click; step 2 has an opt-out. Nothing is sent and every address is at canary.invalid. Asking again changes nothing. Returns the campaign id and the per-step and per-version numbers (the same as campaign-step-analytics and campaign-results) with the hand count.",

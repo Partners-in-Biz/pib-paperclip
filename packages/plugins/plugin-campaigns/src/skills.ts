@@ -87,6 +87,7 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 
 ## Results
 - \`seed-canary-results-fixture\` (canary client only, no send: a campaign with replies, a bounce, a complaint, an opt-out and an A/B step, to check the Results numbers against).
+- \`get-campaign-steps\` (read only): every step of a campaign with its subject, text body and html, one entry per version (A and B). Read it before you edit a step.
 - \`campaign-stats\`, \`campaign-funnel\`, \`campaign-step-analytics\`, \`campaign-results\` (per step; campaign-results also splits A and B and takes a from and to date; per step: sent, delivered, replies, hard and soft bounces, complaints, unsubscribes, opens, clicks). \`record-step-event\` only for an open or click from a real report; never estimate. Replies, bounces, unsubscribes and SMS delivery are captured; for email through the email provider so are delivered, soft bounces, complaints and, only when tracking is on for the sending domain at the provider, opens and clicks (nothing here switches tracking on).
 - A/B: \`suggest-ab-winner\` (20 sends per variant, else inconclusive). A person picks the winner: ask with the suggestion, then \`declare-ab-winner\`.
 

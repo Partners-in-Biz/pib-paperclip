@@ -33,7 +33,7 @@ const SCOPED = new Set([
   "campaigns.add-step", "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner",
   "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode", "campaigns.client-summary",
   "tool:list-campaigns", "tool:campaign-stats", "tool:preflight-campaign", "tool:export-person-data", "tool:campaign-funnel",
-  "tool:campaign-step-analytics", "tool:campaign-results", "tool:suggest-ab-winner", "tool:create-campaign",
+  "tool:campaign-step-analytics", "tool:campaign-results", "tool:get-campaign-steps", "tool:suggest-ab-winner", "tool:create-campaign",
   "tool:update-campaign", "tool:add-campaign-step", "tool:pause-campaign", "tool:complete-campaign", "tool:enroll-contact",
   "tool:stop-enrollment", "tool:suppress-address", "tool:suppress-phone", "tool:record-channel-consent", "tool:log-reply",
   "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
@@ -73,7 +73,7 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
 
   // Agent tools.
   ...rows(VIEW, [
-    "tool:list-campaigns", "tool:campaign-stats", "tool:preflight-campaign", "tool:export-person-data", "tool:campaign-funnel", "tool:campaign-step-analytics", "tool:campaign-results",
+    "tool:list-campaigns", "tool:campaign-stats", "tool:preflight-campaign", "tool:export-person-data", "tool:campaign-funnel", "tool:campaign-step-analytics", "tool:campaign-results", "tool:get-campaign-steps",
     "tool:list-campaign-templates", "tool:suggest-ab-winner", "tool:performance-review", "tool:get-playbook", "tool:list-experiments",
   ]),
   ...rows(CREATE, ["tool:create-campaign", "tool:seed-canary-results-fixture", "tool:create-campaign-template", "tool:create-campaign-from-template", "tool:create-feed-digest", "tool:propose-experiment"]),

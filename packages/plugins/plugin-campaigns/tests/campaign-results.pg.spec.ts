@@ -114,6 +114,26 @@ describe.skipIf(!available)("campaign results (postgres)", () => {
       expect(JSON.stringify(bad)).toMatch(/must be a date/);
     });
 
+    it("get-campaign-steps returns every step and version with text and html, read-only", async () => {
+      const ins = (id: string, pos: number, variant: string, subject: string, body: string, html: string | null) =>
+        h.client.query(
+          `INSERT INTO ${NAMESPACE}.campaign_steps (id, company_id, campaign_id, position, delay_days, subject, body, html_body, variant) VALUES ($1, $2, 'c1', $3, 0, $4, $5, $6, $7)`,
+          [id, CO, pos, subject, body, html, variant],
+        );
+      await ins("s1a", 1, "a", "Hello", "Body EN", "<p>Body EN</p>");
+      await ins("s1b", 1, "b", "Hallo", "Body AF", null);
+      await ins("s2a", 2, "a", "Two", "Body two", null);
+      const r = await call("get-campaign-steps", { campaignId: "c1" });
+      const steps = (r.data as unknown as { steps: Array<Record<string, unknown>> }).steps;
+      expect(steps.map((s) => [s.step, s.variant, s.subject, s.body, s.html])).toEqual([
+        [1, "a", "Hello", "Body EN", "<p>Body EN</p>"],
+        [1, "b", "Hallo", "Body AF", null],
+        [2, "a", "Two", "Body two", null],
+      ]);
+      const other = await call("get-campaign-steps", { campaignId: "c1" }, "someone-else");
+      expect(other.error ?? JSON.stringify(other)).toMatch(/not found|No campaign|unknown/i);
+    });
+
     it("campaign-step-analytics keeps {campaignId, byStep} with the same step keys", async () => {
       const r = await call("campaign-step-analytics", { campaignId: "c1" });
       expect(Object.keys(r.data!).sort()).toEqual(["byStep", "campaignId"]);
