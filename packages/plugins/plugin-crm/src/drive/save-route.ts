@@ -129,7 +129,7 @@ export function registerDriveSaveRoute(ctx: RouteCtx, partialDeps: Partial<Drive
         return;
       }
       const resolveStartedAt = now();
-      const resolved = await deps.resolveProject(ctx, companyId, { kind: str(kind), clientKind: str(clientKind), clientRef: str(clientRef), ...(ownWork ? { ownWork } : {}),        ...(workProjectId ? { projectId: workProjectId } : {}) });
+      const resolved = await deps.resolveProject(ctx, companyId, { kind: str(kind), clientKind: str(clientKind), clientRef: str(clientRef), ...(ownWork ? { ownWork } : {}), ...(workProjectId ? { projectId: workProjectId } : {}) });
       // A limited person reaches only his companies' projects; any other (a client of another person, our own work)
       // gets the unknown-project answer below, so the reply does not tell it exists.
       const projectId = resolved && limit.viewer ? await requireProject(ctx, limit.viewer, resolved).then(() => resolved, () => null) : resolved;
