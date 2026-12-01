@@ -219,19 +219,20 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     const consent = { companyId: COMPANY, channel: "sms" as const, address: "+27820000001", granted: true, basis: "consent", source: "form", evidence: null, recordedAt: "2026-10-01T00:00:00Z" };
     await upsertConsent(pg.ctx, { ...consent, senderKey: "company:other" } as never);
     const owner = await tool(w, "export-person-data", { email: "ann@x.test" }, OWNER);
-    expect(owner.data?.counts).toEqual({ list_members: 2, consents: 1 });
+    expect(owner.data?.counts).toEqual({ list_members: 2, consents: 1, merge_values: 0 });
     const his = await tool(w, "export-person-data", { email: "ann@x.test" });
     expect(his.data?.listMemberships?.map((m) => m.client.id)).toEqual(["acme"]);
     expect(his.data?.consents).toEqual([]);
     expect(his.data?.person).toEqual({ emails: ["ann@x.test"], phones: [] });
-    expect(his.data?.counts).toEqual({ list_members: 1, consents: 0 });
+    expect(his.data?.counts).toEqual({ list_members: 1, consents: 0, merge_values: 0 });
   });
 
   it("templates, senders, preferences, brands, moves, Growth Lab, Cockpit and Setup stay closed; an owner is not limited", async () => {
     for (const key of ["campaigns.preferences-load", "campaigns.move", "campaigns.set-own-brand", "campaigns.growth-load", "campaigns.audience-tick", "campaigns.audience-contacts", "canvas.cards.search"]) {
       expect(isRefusal(await act(w, key, { campaignId: "c-acme" })), key).toBe(true);
     }
-    for (const name of ["list-campaign-templates", "create-campaign-from-template", "list-sender-identities", "set-sender-identity", "create-feed-digest", "get-playbook"]) {
+    // A campaign's own merge values tie a code to a person: not scoped (PAR-15826).
+    for (const name of ["list-campaign-templates", "create-campaign-from-template", "list-sender-identities", "set-sender-identity", "create-feed-digest", "get-playbook", "set-campaign-merge-values", "list-campaign-merge-values"]) {
       expect((await tool(w, name, { client: "company:acme" })).error, name).toMatch(/^Access refused/);
     }
     for (const routeKey of ["cockpit", "setup-status"]) {

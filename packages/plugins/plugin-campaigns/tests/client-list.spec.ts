@@ -63,7 +63,7 @@ describe("privacy covers list members", () => {
   it("export-person-data returns the lists a person is on and their opt-ins", async () => {
     const { harness } = await boot({ store: listStore() });
     const out = await harness.executeTool<Result>("export-person-data", { email: "ADA@expo.test" }, AGENT);
-    expect(out.data!.counts).toEqual({ list_members: 2, consents: 1 });
+    expect(out.data!.counts).toEqual({ list_members: 2, consents: 1, merge_values: 0 });
     expect(out.data!.listMemberships.map((m: { id: string }) => m.id).sort()).toEqual(["m-ada", "m-ada-beta"]);
     expect(out.data!.listMemberships[0]).toMatchObject({ listName: "Expo", source: "expo sheet", lawfulBasis: "consent" });
     expect(out.data!.consents[0]).toMatchObject({ channel: "sms", address: ADA_PHONE, senderKey: "company:acme", granted: true });

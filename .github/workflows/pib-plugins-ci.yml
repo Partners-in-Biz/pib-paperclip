@@ -213,6 +213,9 @@ jobs:
 
       - name: Test
         if: steps.scope.outputs.scope != 'none'
+        # Campaigns' merge-values.pg.spec.ts fails instead of skipping when embedded Postgres is missing here (PAR-15830).
+        env:
+          CAMPAIGNS_REQUIRE_PG: "1"
         run: |
           read -ra f <<< "$PIB_FILTERS"
           pnpm -r --workspace-concurrency=3 "${f[@]}" --if-present run test
