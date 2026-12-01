@@ -4,9 +4,8 @@
  * builds these from the plugin context.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import type { ApprovalIssuePort, ScopeResolver } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, type ApprovalIssuePort, type ScopeResolver } from "@partnersinbiz/pib-plugin-kit";
 import { formatClientParam, scopeFromParams, type ResolvedScope } from "../clients.js";
-import { createWorkIssue } from "@partnersinbiz/pib-plugin-kit";
 import { createIssueSafely } from "../issues.js";
 
 const OPEN_ISSUE = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);

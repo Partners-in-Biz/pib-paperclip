@@ -275,12 +275,12 @@ export async function copyClientApproverUserId(
 ): Promise<string | null> {
   if (!input.scope || approvalClassOf(input.kind, input.classes) !== "his") return null;
   try {
-    const crmCompanyIds = await crmCompanyIdsOfScope(ctx, namespace, input.companyId, input.scope);
     return await clientApproverUserId(ctx, {
       companyId: input.companyId,
       kind: input.kind,
       classes: input.classes,
-      crmCompanyIds,
+      // Lazy: under off, report or no row the CRM copy is never read.
+      crmCompanyIds: () => crmCompanyIdsOfScope(ctx, namespace, input.companyId, input.scope),
       requesterUserId: input.requesterUserId,
       managersOf: async (id) => {
         const rows = await ctx.db.query<{ owner: string | null; managers: unknown }>(

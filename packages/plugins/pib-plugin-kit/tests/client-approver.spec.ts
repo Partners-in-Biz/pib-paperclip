@@ -73,6 +73,26 @@ describe("switch off, report or no row: byte-identical to today (never moves an 
   });
 });
 
+describe("off, report and no row read nothing from the CRM copy (contact scope: the case that queries)", () => {
+  it.each([["off"], ["report"], [null]] as const)("mode %s", async (mode) => {
+    const ctx = clientApproverCtx({ mode });
+    const seen: string[] = [];
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = (async (sql: string, params?: unknown[]) => (seen.push(sql), query(sql, params))) as never;
+    expect(await ask(ctx, "growth_review", { kind: "contact", id: "ada" })).toBeNull();
+    expect(seen).toEqual([]);
+  });
+
+  it("enforce does read it (the spy sees the contact query)", async () => {
+    const ctx = clientApproverCtx();
+    const seen: string[] = [];
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = (async (sql: string, params?: unknown[]) => (seen.push(sql), query(sql, params))) as never;
+    expect(await ask(ctx, "growth_review", { kind: "contact", id: "ada" })).toBe(JAN);
+    expect(seen.some((s) => /crm_contacts/.test(s))).toBe(true);
+  });
+});
+
 describe("clientApproverUserId", () => {
   it("names no company: null without reading anything", async () => {
     const ctx = clientApproverCtx();

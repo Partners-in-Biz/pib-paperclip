@@ -150,7 +150,8 @@ describe("the shared kit rule (G11): his company only, hard stops and unlisted k
       const seen: string[] = [];
       const query = harness.ctx.db.query.bind(harness.ctx.db);
       harness.ctx.db.query = (async (sql: string, params?: unknown[]) => (seen.push(sql), query(sql, params))) as never;
-      expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
+      // A contact client is the case that reads `contact_companies`: a company client has no query to spy on.
+      expect(await clientManagerApprover(harness.ctx, CO, "client_action", ADA)).toBeNull();
       expect(seen).toEqual([]);
     }
   });
