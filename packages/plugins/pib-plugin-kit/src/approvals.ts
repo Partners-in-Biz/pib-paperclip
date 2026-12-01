@@ -36,6 +36,10 @@ import {
   type OwnerSource,
 } from "./cockpit.js";
 import { createWorkIssue } from "./issues.js";
+import { accessCompanyScope, parseAccessRow } from "./access/switch.js";
+import { cachedAccessFor } from "./access/cache.js";
+import { listManagedCrmCompanyIds } from "./crm-projection.js";
+import type { ClientScope } from "./client-ref.js";
 
 export type ApprovalVia = "reviewer" | "owner" | "operator" | "unrouted";
 
@@ -180,6 +184,119 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+// ---------------------------------------------------------------------------
+// An approval about one client's company goes to the limited person it is his (G11, PAR-15255 3.5)
+// ---------------------------------------------------------------------------
+
+/**
+ * `his`: the person whose own company it is decides (a care ask, a growth experiment). `owner`: a hard stop that
+ * keeps the company owner even on his company (legal text, deletes with no way back, a live client site, a send).
+ * A kind a plugin does not list is `owner`: an unclassed kind never moves to a limited person by accident.
+ */
+export type ApprovalClass = "his" | "owner";
+export interface ApprovalClasses {
+  readonly his: readonly string[];
+  readonly owner: readonly string[];
+}
+
+export function approvalClassOf(kind: string, classes: ApprovalClasses): ApprovalClass {
+  return classes.his.includes(kind) && !classes.owner.includes(kind) ? "his" : "owner";
+}
+
+export interface ClientApproverInput {
+  companyId: string;
+  kind: string;
+  classes: ApprovalClasses;
+  /** The CRM companies the approval is about (a company, or the companies a contact belongs to). */
+  crmCompanyIds: readonly string[] | (() => Promise<readonly string[]>);
+  /** The person who asked, when a person did (a session user, or the person an agent's run works for). Tried first. */
+  requesterUserId?: string | null;
+  /** Who manages one CRM company, owner first. */
+  managersOf: (crmCompanyId: string) => Promise<readonly string[]>;
+  /** The CRM companies this person manages (his own companies). */
+  managedBy: (userId: string) => Promise<readonly string[]>;
+}
+
+/**
+ * The person who decides an approval about a client's company instead of the company owner, or null for today's
+ * route (the owner chain of `openApprovalIssue`). Only for a `his` kind, only while the company's access switch is
+ * `enforce`, and only a person who is an active limited member with a grant, and whose own company it is (owner or
+ * "Managed by"). An owner or admin, someone with no grant, a kind of class `owner` or unlisted, any failed read: null.
+ * Plugins differ only in the kind table and in how they read the CRM's managers; the rule is this one. Never throws.
+ */
+export async function clientApproverUserId(ctx: PluginContext, input: ClientApproverInput): Promise<string | null> {
+  if (approvalClassOf(input.kind, input.classes) !== "his") return null;
+  try {
+    // A plain read of the stored switch: routing never asks Setup for a fresh copy (the guard does that on calls).
+    const row = parseAccessRow(await ctx.state.get(accessCompanyScope(input.companyId)));
+    if (row === null || row === "invalid" || row.mode !== "enforce") return null;
+    // Read lazily: under off and report the CRM tables are never touched.
+    const crmCompanyIds = typeof input.crmCompanyIds === "function" ? await input.crmCompanyIds() : input.crmCompanyIds;
+    if (crmCompanyIds.length === 0) return null;
+    const candidates: string[] = [];
+    const add = (id: string | null | undefined) => {
+      if (id && id !== "local-board" && !candidates.includes(id)) candidates.push(id);
+    };
+    add(input.requesterUserId);
+    for (const crmCompanyId of crmCompanyIds) for (const id of await input.managersOf(crmCompanyId)) add(id);
+    for (const userId of candidates) {
+      const person = await cachedAccessFor(ctx, input.companyId, userId);
+      if (person.bypass || person.reason || !person.grant) continue;
+      const own = new Set(await input.managedBy(userId));
+      if (crmCompanyIds.some((id) => own.has(id))) return userId;
+    }
+  } catch (error) {
+    ctx.logger?.info("Client approver not read; the approval keeps the company route", { kind: input.kind, error: error instanceof Error ? error.message : String(error) });
+  }
+  return null;
+}
+
+/** The CRM companies a client scope names, from a plugin's CRM copy (`registerCrmProjection` with contacts and managers). */
+export async function crmCompanyIdsOfScope(ctx: PluginContext, namespace: string, companyId: string, scope: ClientScope | null | undefined): Promise<string[]> {
+  if (!scope) return [];
+  if (scope.kind === "company") return [scope.id];
+  const rows = await ctx.db.query<{ account_ids: string[] | null }>(
+    `SELECT account_ids FROM ${namespace}.crm_contacts WHERE company_id = $1 AND id = $2 AND deleted = false LIMIT 1`,
+    [companyId, scope.id],
+  );
+  return rows[0]?.account_ids ?? [];
+}
+
+/**
+ * `clientApproverUserId` for a plugin that holds the CRM copy (SEO, Social, Campaigns): managers and own companies
+ * come from `crm_companies.managers`. A scope of null (the company's own work) is the owner's.
+ */
+export async function copyClientApproverUserId(
+  ctx: PluginContext,
+  namespace: string,
+  input: { companyId: string; kind: string; classes: ApprovalClasses; scope: ClientScope | null | undefined; requesterUserId?: string | null },
+): Promise<string | null> {
+  if (!input.scope || approvalClassOf(input.kind, input.classes) !== "his") return null;
+  try {
+    return await clientApproverUserId(ctx, {
+      companyId: input.companyId,
+      kind: input.kind,
+      classes: input.classes,
+      // Lazy: under off, report or no row the CRM copy is never read.
+      crmCompanyIds: () => crmCompanyIdsOfScope(ctx, namespace, input.companyId, input.scope),
+      requesterUserId: input.requesterUserId,
+      managersOf: async (id) => {
+        const rows = await ctx.db.query<{ owner: string | null; managers: unknown }>(
+          `SELECT managers->>'ownerUserId' AS owner, COALESCE(managers->'managerUserIds', '[]'::jsonb) AS managers FROM ${namespace}.crm_companies WHERE company_id = $1 AND id = $2 AND deleted = false`,
+          [input.companyId, id],
+        );
+        const row = rows[0];
+        const list = Array.isArray(row?.managers) ? (row!.managers as unknown[]).filter((x): x is string => typeof x === "string") : [];
+        return [row?.owner, ...list].filter((x): x is string => typeof x === "string" && x !== "");
+      },
+      managedBy: (userId) => listManagedCrmCompanyIds(ctx, namespace, input.companyId, userId),
+    });
+  } catch (error) {
+    ctx.logger?.info("Client approver not read; the approval keeps the company route", { kind: input.kind, error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

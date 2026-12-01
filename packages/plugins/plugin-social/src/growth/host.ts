@@ -6,7 +6,9 @@
 import { focusOf } from "../focus.js";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import {
+  copyClientApproverUserId,
   starterPlaybook,
+  type ApprovalClasses,
   type ApprovalIssuePort, type ClientScope, type ScopeResolver,
 } from "@partnersinbiz/pib-plugin-kit";
 import { formatClientParam, sameClient, scopeFromParams, scopeOfRow, type ResolvedScope } from "../clients.js";
@@ -21,6 +23,32 @@ import { socialApprovalIssues, socialScopes, type SocialApprovalIssuePort, type 
 import { sqlGrowthStore } from "./sql.js";
 import type { Experiment, GrowthStore, PlaybookChange, Program } from "./store.js";
 import { DEFAULT_OBJECTIVE } from "@partnersinbiz/pib-plugin-kit";
+
+/**
+ * Who decides a Social approval about one client's company (G11): growth experiments and playbook changes go to the
+ * limited person whose company it is; asking the client, approving as delegate and publishing to a client account stay
+ * with the owner. A kind not listed here is the owner's.
+ */
+export const SOCIAL_APPROVAL_CLASSES: ApprovalClasses = {
+  his: ["growth_review"],
+  owner: ["request-client-approval", "approve-post-as-delegate", "publish"],
+};
+
+/** The limited person who decides this program's weekly approval, or undefined for the usual person (owner chain). */
+export async function growthApprover(ctx: PluginContext, companyId: string, program: { clientKind?: string | null; clientRef?: string | null; ownerUserId?: string | null }): Promise<string | undefined> {
+  const scope = program.clientRef ? ({ kind: program.clientKind === "contact" ? "contact" : "company", id: program.clientRef } as ClientScope) : null;
+  return (await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId, kind: "growth_review", classes: SOCIAL_APPROVAL_CLASSES, scope, requesterUserId: program.ownerUserId })) ?? undefined;
+}
+
+/**
+ * The assignee fields of the weekly growth approval: the limited person whose company it is, with the usual person
+ * (program owner, default person, Cockpit owner) as the fallback when the host refuses him; else the usual person.
+ */
+export async function growthApprovalAssignee(ctx: PluginContext, companyId: string, program: { clientKind?: string | null; clientRef?: string | null; ownerUserId?: string | null }): Promise<{ assigneeUserId: string | undefined; fallbackAssigneeUserId?: string }> {
+  const usual = await personAssignee(ctx, companyId, program.ownerUserId);
+  const his = await growthApprover(ctx, companyId, program);
+  return his ? { assigneeUserId: his, ...(usual ? { fallbackAssigneeUserId: usual } : {}) } : { assigneeUserId: usual };
+}
 
 export interface GrowthEnv {
   ctx: PluginContext;
@@ -162,7 +190,7 @@ function wrapKitEnv(env: GrowthEnv, ownName = "Your company"): any {
         priority: "medium",
         originKind: ORIGIN_KIND,
         originId: `${SOCIAL_ORIGINS.growth}${program.id}:${week}`,
-        assigneeUserId: await personAssignee(env.ctx, program.companyId, program.ownerUserId),
+        ...(await growthApprovalAssignee(env.ctx, program.companyId, program)),
         wake: false,
       };
     },

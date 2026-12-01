@@ -13,6 +13,7 @@ import {
   isClientKind,
   isModuleEnabled,
   listExperimentsRecord,
+  copyClientApproverUserId,
   openApprovalIssue,
   programForParams,
   proposeExperiment,
@@ -28,6 +29,7 @@ import {
   clientScopeFromInput,
   formatClientParam,
   OPEN_EXPERIMENTS,
+  type ApprovalClasses,
   type ApprovalIssuePort,
   type Autopilot,
   type ClientScope,
@@ -92,6 +94,15 @@ export function campaignsScopes(ctx: PluginContext): CampaignsGrowthEnv["scopes"
     toParam: (scope) => (scope ? formatClientParam(scope) : "own"),
   };
 }
+
+/**
+ * Who decides a Campaigns approval about one client's company (G11): growth experiments and playbook changes go to the
+ * limited person whose company it is; a launch that sends stays with the owner. A kind not listed here is the owner's.
+ */
+export const CAMPAIGNS_APPROVAL_CLASSES: ApprovalClasses = {
+  his: ["growth_review"],
+  owner: ["campaign_launch", "request-approval", "approve", "resume"],
+};
 
 export function campaignsApprovalIssues(ctx: PluginContext): ApprovalIssuePort {
   return {
@@ -226,6 +237,7 @@ export function campaignsGrowthEnv(ctx: PluginContext, store: GrowthStore = camp
         projectId: (await campaignsProjectId(ctx, program.companyId)) ?? undefined,
         outward: false,
         actorUserId: program.ownerUserId,
+        approverUserId: await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId: program.companyId, kind: "growth_review", classes: CAMPAIGNS_APPROVAL_CLASSES, scope: program.clientRef ? { kind: program.clientKind ?? "company", id: program.clientRef } : null, requesterUserId: program.ownerUserId }),
       };
     },
   } as CampaignsGrowthEnv;

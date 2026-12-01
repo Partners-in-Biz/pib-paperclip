@@ -137,6 +137,31 @@ describe("an agent close is reopened for the owner when his access cannot be rea
   });
 });
 
+describe("the shared kit rule (G11): his company only, hard stops and unlisted kinds stay with the owner", () => {
+  it("a manager kind about another company's client goes to the owner", async () => {
+    const { harness, store } = await world();
+    store.companies!.find((row) => row.id === "acme")!.owner_user_id = OWNER;
+    expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
+  });
+
+  it("off and report never read the CRM tables (byte-identical to today)", async () => {
+    for (const mode of ["off", "report"] as const) {
+      const { harness } = await world({ mode });
+      const seen: string[] = [];
+      const query = harness.ctx.db.query.bind(harness.ctx.db);
+      harness.ctx.db.query = (async (sql: string, params?: unknown[]) => (seen.push(sql), query(sql, params))) as never;
+      // A contact client is the case that reads `contact_companies`: a company client has no query to spy on.
+      expect(await clientManagerApprover(harness.ctx, CO, "client_action", ADA)).toBeNull();
+      expect(seen).toEqual([]);
+    }
+  });
+
+  it("a hard stop about his company, and a kind the table does not list, go to the owner", async () => {
+    const { harness } = await world();
+    for (const kind of [...HARD_STOP_APPROVAL_KINDS, "not-a-kind" as ApprovalKind]) expect(await clientManagerApprover(harness.ctx, CO, kind, ACME)).toBeNull();
+  });
+});
+
 describe("today's route is kept", () => {
   it.each([["off"], ["report"], [null]] as const)("switch %s (parity): every kind goes to the owner", async (mode) => {
     const { harness } = await world({ mode });
