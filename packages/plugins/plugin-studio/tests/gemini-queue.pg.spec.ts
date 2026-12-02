@@ -42,7 +42,7 @@ afterAll(async () => {
 });
 
 const T = (name: string) => `${pg.db.namespace}.${name}`;
-const rows = async (sql: string, params: unknown[] = []) => (await pg.db.query(sql, params)) as Record<string, any>[];
+const rows = async (sql: string, params: unknown[] = []) => (await pg.db.query(sql, params)) as Array<Record<string, unknown>>;
 
 interface World {
   ctx: PluginContext;
@@ -83,7 +83,7 @@ function makeWorld(): World {
   return { ctx, stateSets, logs, r2Body };
 }
 
-type GCall = { method: string; url: string; body: Record<string, any> | null };
+type GCall = { method: string; url: string; body: Record<string, unknown> | null };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const completed = (id: string, usage: Record<string, number> = { total_input_tokens: 100, total_output_tokens: 1120 }, data = FAKE_OUTPUT_PNG_BASE64) => ({
   id,
@@ -245,6 +245,8 @@ describe.skipIf(!available)("Gemini in the generation queue against real Postgre
       expect(await gen(id)).toMatchObject({ status: "failed", error_code: "store_failed" });
       expect(await ledger(id)).toEqual([{ kind: "reserve", credits: num((await gen(id)).estimated_credits) }]);
       expect(g.downloads).toEqual([]);
+      // The failed store still removes Google's copy (best effort), once.
+      expect(g.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     });
   });
 
