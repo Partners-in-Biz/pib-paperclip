@@ -9,9 +9,9 @@ import { usePluginData, useHostContext } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Modal, PageMessage } from "@partnersinbiz/pib-plugin-ui";
 import { usePreviewUrls } from "../previews.js";
 import { clientParam } from "./AddClipDialog.js";
-import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, musicParams, musicPlan, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm } from "./audio-track.js";
+import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, musicParams, musicPlan, VOICEOVER_DEFAULT_VOICE, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES_BY_PROVIDER, voiceoverChoices, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm, type TtsChoice, type VoiceoverProvider, type VoiceoverRequest } from "./audio-track.js";
 import { BeatPanel } from "./BeatPanel.js";
-import type { EditorStore, MusicOutcome } from "./editor-store.js";
+import type { EditorStore, MusicOutcome, VoiceoverOutcome } from "./editor-store.js";
 import { formatTime } from "./timeline-view.js";
 
 interface LibraryAsset { id: string; name: string; kind: string; status?: string; version?: number }
@@ -101,23 +101,39 @@ function PickDialog({ companyId, client, busy, onPick, onClose }: {
   );
 }
 
-function VoiceoverDialog({ busy, at, onSpeak, onClose }: {
+function VoiceoverDialog({ busy, at, options, onSpeak, onClose }: {
   busy: boolean;
   at: number;
-  /** Resolves null when it saved (the dialog closes), else the message to show. */
-  onSpeak: (p: { script: string; voice: string; at: number }) => Promise<string | null>;
+  /** The overview's `providerOptions.tts`; only providers with a key are offered. */
+  options: readonly TtsChoice[] | undefined;
+  onSpeak: (p: VoiceoverRequest) => Promise<VoiceoverOutcome>;
   onClose: () => void;
 }) {
+  const choices = voiceoverChoices(options);
   const [text, setText] = useState("");
-  const [voice, setVoice] = useState<string>(VOICEOVER_VOICES[0]);
+  const [provider, setProvider] = useState<VoiceoverProvider>(choices[0]!.key);
+  const [voice, setVoice] = useState<string>(VOICEOVER_DEFAULT_VOICE[choices[0]!.key]);
   const [problem, setProblem] = useState<string | null>(null);
+  /** Set when the money may be spent or the job still runs: the form is replaced by this message, with no retry. */
+  const [final, setFinal] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
   const chars = text.trim().length;
-  const made = voiceoverParams(text, voice, at);
+  const made = voiceoverParams(text, voice, at, provider);
+  const pick = (key: string) => {
+    const next = choices.find((c) => c.key === key)?.key ?? choices[0]!.key;
+    setProvider(next);
+    setVoice(VOICEOVER_DEFAULT_VOICE[next]);
+  };
   const speak = async () => {
-    if ("error" in made || busy) return;
-    const failed = await onSpeak(made);
-    if (failed) setProblem(failed);
-    else onClose();
+    if ("error" in made || busy || working || final) return;
+    setWorking(true);
+    setProblem(null);
+    const out = await onSpeak(made);
+    setWorking(false);
+    if (out.kind === "placed") return onClose();
+    if (out.kind === "synthesizing") return setFinal(out.message);
+    if (out.retry) return setProblem(out.message);
+    setFinal(out.message);
   };
   return (
     <Modal
@@ -128,21 +144,33 @@ function VoiceoverDialog({ busy, at, onSpeak, onClose }: {
       onClose={onClose}
       footer={
         <>
-          <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button type="button" disabled={"error" in made || busy} onClick={() => void speak()}>{busy ? "Making the voiceover…" : "Make voiceover"}</Button>
+          <Button type="button" variant="secondary" disabled={busy || working} onClick={onClose}>{final ? "Close" : "Cancel"}</Button>
+          {final ? null : <Button type="button" disabled={"error" in made || busy || working} onClick={() => void speak()}>{working || busy ? "Making the voiceover…" : "Make voiceover"}</Button>}
         </>
       }
     >
-      <Field label="Script"><textarea aria-label="Voiceover script" data-voiceover-text value={text} rows={6} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
-      <span data-voiceover-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > VOICEOVER_MAX_CHARS ? "#e5484d" : undefined }}>
-        {chars} / {VOICEOVER_MAX_CHARS} characters · about {voiceoverCredits(chars)} credits
-      </span>
-      <Field label="Voice">
-        <select aria-label="Voice" value={voice} onChange={(e) => setVoice(e.target.value)} style={input}>
-          {VOICEOVER_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-      </Field>
-      {problem ? <PageMessage tone="danger" message={problem} /> : null}
+      {final ? <PageMessage tone="warning" message={final} /> : (
+        <>
+          <Field label="Script"><textarea aria-label="Voiceover script" data-voiceover-text value={text} rows={6} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
+          <span data-voiceover-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > VOICEOVER_MAX_CHARS ? "#e5484d" : undefined }}>
+            {chars} / {VOICEOVER_MAX_CHARS} characters · about {voiceoverCredits(chars, provider)} credits{provider === "gemini" ? " · counts against the USD 30 Gemini limit" : ""}
+          </span>
+          {choices.length > 1 ? (
+            <Field label="Provider">
+              <select aria-label="Voiceover provider" data-voiceover-provider value={provider} onChange={(e) => pick(e.target.value)} style={input}>
+                {choices.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+              </select>
+            </Field>
+          ) : null}
+          <Field label="Voice">
+            <select aria-label="Voice" data-voiceover-voice value={voice} onChange={(e) => setVoice(e.target.value)} style={input}>
+              {VOICEOVER_VOICES_BY_PROVIDER[provider].map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+            </select>
+          </Field>
+          {provider === "gemini" ? <span data-voiceover-note style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere" }}>A long script can take over 12 seconds; then it lands in the Library and you add it with Add audio.</span> : null}
+          {problem ? <PageMessage tone="danger" message={problem} /> : null}
+        </>
+      )}
     </Modal>
   );
 }
@@ -214,7 +242,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
   const [speaking, setSpeaking] = useState(false);
   const [composing, setComposing] = useState(false);
   // Only the music button depends on this read: Add audio and the rest work when it fails or music is off.
-  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }> }>("overview", companyId ? { companyId } : undefined);
+  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[] } }>("overview", companyId ? { companyId } : undefined);
   const musicStatus = overview.data?.providers?.find((p) => p.capability === "music" && p.configured);
   const musicOn = Boolean(musicStatus);
   useEffect(() => {
@@ -230,11 +258,10 @@ export function AudioTrack({ store }: { store: EditorStore }) {
     store.selectClip(made.clipId);
     return null;
   };
-  const speakPicked = async (p: { script: string; voice: string; at: number }) => {
-    const clipId = await store.voiceover(p);
-    if (!clipId) return store.getState().toast ?? "The voiceover wasn't added. Try again.";
-    store.selectClip(clipId);
-    return null;
+  const speakPicked = async (p: VoiceoverRequest): Promise<VoiceoverOutcome> => {
+    const out = await store.voiceover(p);
+    if (out.kind === "placed") store.selectClip(out.clipId);
+    return out;
   };
   const makePicked = async (p: { prompt: string; duration: number; at: number }): Promise<MusicOutcome> => {
     const out = await store.music(p);
@@ -278,7 +305,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
       ) : null}
       {clip ? <BeatPanel store={store} clip={clip} /> : null}
       {error ? <div role="alert" style={{ color: "#e5484d", fontSize: 12, overflowWrap: "anywhere" }}>{error}</div> : null}
-      {speaking ? <VoiceoverDialog busy={busy} at={playhead} onSpeak={speakPicked} onClose={() => setSpeaking(false)} /> : null}
+      {speaking ? <VoiceoverDialog busy={busy} at={playhead} options={overview.data?.providerOptions?.tts} onSpeak={speakPicked} onClose={() => setSpeaking(false)} /> : null}
       {composing ? <MusicDialog busy={busy} at={playhead} provider={musicStatus?.provider} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
       {adding ? <PickDialog companyId={companyId} client={client} busy={busy} onPick={addPicked} onClose={() => setAdding(false)} /> : null}
     </div>

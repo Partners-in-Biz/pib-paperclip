@@ -94,20 +94,81 @@ export const audioMute = {
   },
 };
 
-/** Voiceover from a script (PAR-8418). Mirrors video-edit/tts.ts and tts-price.ts (a test keeps them equal); not imported, they pull server code. */
+/**
+ * Voiceover from a script (PAR-8418; per-provider voices PAR-16132). Mirrors video-edit/tts.ts and tts-price.ts (a test
+ * keeps them equal); not imported, they pull server code.
+ */
 export const VOICEOVER_MAX_CHARS = 4000;
+export type VoiceoverProvider = "xai" | "elevenlabs" | "gemini";
+export const VOICEOVER_PROVIDERS: readonly VoiceoverProvider[] = ["xai", "elevenlabs", "gemini"];
+/** xAI voices (the default provider's list). */
 export const VOICEOVER_VOICES = ["eve", "ara", "rex", "sal", "leo"] as const;
+export interface VoiceOption { id: string; label: string }
+const named = (ids: readonly string[]): VoiceOption[] => ids.map((id) => ({ id, label: id }));
+/** Every provider's voices: the id the server takes and the name a person sees. ElevenLabs ids are its premade voices. */
+export const VOICEOVER_VOICES_BY_PROVIDER: Readonly<Record<VoiceoverProvider, readonly VoiceOption[]>> = {
+  xai: named(VOICEOVER_VOICES),
+  elevenlabs: [
+    { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel" },
+    { id: "pNInz6obpgDQGcFmaJgB", label: "Adam" },
+    { id: "EXAVITQu4vr4xnSDxMaL", label: "Bella" },
+    { id: "TxGEqnHWrfWFTfGW9XjX", label: "Josh" },
+    { id: "yoZ06aMxZJJ28mfd3POQ", label: "Sam" },
+  ],
+  gemini: named([
+    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe",
+    "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+  ]),
+};
+/** The voice each provider uses when none is picked. */
+export const VOICEOVER_DEFAULT_VOICE: Readonly<Record<VoiceoverProvider, string>> = { xai: "eve", elevenlabs: "21m00Tcm4TlvDq8ikWAM", gemini: "Kore" };
 export const VOICEOVER_CREDITS_PER_CHAR = 0.00024;
+export const ELEVENLABS_CREDITS_PER_CHAR = 0.00128;
+/** Gemini: chars / 12 seconds of speech at USD/s for the date, plus chars / 4 input tokens; both double on 2027-01-01. */
+export const GEMINI_TTS_PRICE_SWITCH = Date.parse("2027-01-01T00:00:00Z");
+const GEMINI_TTS = { before: { usdPerSecond: 0.000225, inputUsdPerM: 0.5 }, from: { usdPerSecond: 0.00045, inputUsdPerM: 1.0 } } as const;
 
-/** Credits for a script of `chars` characters, rounded to 4 places like the server (4,000 chars is 0.96). */
-export const voiceoverCredits = (chars: number): number => Math.round(Math.max(0, chars) * VOICEOVER_CREDITS_PER_CHAR * 1e4) / 1e4;
+export const asVoiceoverProvider = (key: string | null | undefined): VoiceoverProvider => ((VOICEOVER_PROVIDERS as readonly string[]).includes(key ?? "") ? (key as VoiceoverProvider) : "xai");
+
+/** Credits for a script of `chars` characters on `provider`, rounded to 4 places like the server (xAI 4,000 chars is 0.96). */
+export function voiceoverCredits(chars: number, provider: string = "xai", at: Date = new Date()): number {
+  const n = Math.max(0, chars);
+  const p = asVoiceoverProvider(provider);
+  if (p === "gemini") {
+    const rate = at.getTime() >= GEMINI_TTS_PRICE_SWITCH ? GEMINI_TTS.from : GEMINI_TTS.before;
+    const usd = (n / 12) * rate.usdPerSecond + (Math.ceil(n / 4) * rate.inputUsdPerM) / 1_000_000;
+    return Math.round((usd / USD_PER_CREDIT) * 1e4) / 1e4;
+  }
+  return Math.round(n * (p === "elevenlabs" ? ELEVENLABS_CREDITS_PER_CHAR : VOICEOVER_CREDITS_PER_CHAR) * 1e4) / 1e4;
+}
+
+/** One `providerOptions.tts` entry of the overview (registry.ts `providerOptions`). */
+export interface TtsChoice { key: string; label: string; isDefault?: boolean; configured?: boolean }
+
+/**
+ * The providers the voiceover dialog offers: those with a key (so Gemini shows only once its key is set, plan PAR-16114
+ * Risks), the company default first. With none, or when the overview did not load, only the default (xAI when unknown),
+ * so the server's answer names the missing key.
+ */
+export function voiceoverChoices(options: readonly TtsChoice[] | null | undefined): { key: VoiceoverProvider; label: string }[] {
+  const known = (options ?? []).filter((o) => (VOICEOVER_PROVIDERS as readonly string[]).includes(o.key));
+  const ready = known.filter((o) => o.configured === true).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  if (ready.length) return ready.map((o) => ({ key: o.key as VoiceoverProvider, label: o.label }));
+  const def = known.find((o) => o.isDefault);
+  return [{ key: def ? (def.key as VoiceoverProvider) : "xai", label: def?.label ?? "xAI (Grok)" }];
+}
+
+export interface VoiceoverRequest { script: string; voice: string; at: number; provider: VoiceoverProvider }
 
 /** The `video-edit-voiceover` arguments for the form, or the reason it can't be sent. The server trims the script, so the count does too. */
-export function voiceoverParams(text: string, voice: string, at: number): { script: string; voice: string; at: number } | { error: string } {
+export function voiceoverParams(text: string, voice: string, at: number, provider: string = "xai"): VoiceoverRequest | { error: string } {
   const script = text.trim();
   if (!script) return { error: "Type the words to speak." };
   if (script.length > VOICEOVER_MAX_CHARS) return { error: `A voiceover takes at most ${VOICEOVER_MAX_CHARS} characters; this is ${script.length}.` };
-  return { script, voice: (VOICEOVER_VOICES as readonly string[]).includes(voice) ? voice : VOICEOVER_VOICES[0], at: Math.max(0, at) };
+  const p = asVoiceoverProvider(provider);
+  const known = VOICEOVER_VOICES_BY_PROVIDER[p].some((v) => v.id === voice);
+  return { script, voice: known ? voice : VOICEOVER_DEFAULT_VOICE[p], at: Math.max(0, at), provider: p };
 }
 
 /** Music from a prompt (PAR-10257). Mirrors music/stable-audio-price.ts (a test keeps them equal); not imported, it pulls server code. */
