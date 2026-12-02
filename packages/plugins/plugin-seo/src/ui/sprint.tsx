@@ -65,7 +65,7 @@ import { PreviewsTab, awaitingCount } from "./previews.js";
 import { TEAM_SETUP_HREF } from "./role-skills.js";
 import { CHIP_LABEL, CHIP_ORDER, CHIP_TONE, changeText, healthTone, statusTone, taskSegments, trafficSeries } from "./series.js";
 import type { AgentState, CallFn, LoadResult, PreviewFilter, SprintBundle, SprintSummary, TabId, Task } from "./types.js";
-import { STATE_LABEL, STATE_ORDER, STATE_SHORT, STATE_TONE, isWaitingForLaunch, sprintStatusText, tabsForPhone } from "./words.js";
+import { STATE_LABEL, STATE_ORDER, STATE_SHORT, STATE_TONE, isWaitingForLaunch, pausedReasonLine, sprintStatusText, tabsForPhone } from "./words.js";
 import { useSeoAction, useSeoCall } from "./actions.js";
 
 const TABS: Array<{ id: TabId; label: string; icon: LucideIcon }> = [
@@ -284,6 +284,11 @@ export function SprintCockpit({
         <MoreMenu items={items} label="Sprint actions" />
       </div>
       <StuckBanner stuck={tally.stuck} stuckRuns={tally.stuckRuns} runsProjectIds={runsProjectIds(bundle.tasks)} agent={load.agent} />
+      {pausedReasonLine(s) ? (
+        <Banner tone="info">
+          <span style={breakAnywhere}>{pausedReasonLine(s)}</span>
+        </Banner>
+      ) : null}
       {isWaitingForLaunch(s) ? (
         <Banner tone="warn">
           <span style={breakAnywhere}>

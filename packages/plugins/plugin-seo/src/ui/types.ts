@@ -40,6 +40,7 @@ export type SprintSummary = {
   clientName: string | null;
   legacyClientName?: string;
   status: string;
+  pausedReason?: string | null;
   legacy: boolean;
   startDate: string;
   day: number;

@@ -33,7 +33,7 @@ import { PLAYBOOKS } from "../src/templates/playbooks.js";
 import { GEO_TASK_KEYS } from "../src/templates/geo.js";
 import { SEO_TOOLS, SEO_TOOL_DECLARATIONS } from "../src/tools.js";
 import { parseCrmWorkspace } from "../src/ui/crm-profile.js";
-import { nextLine, sprintBadge, sprintStatusText, tabsForPhone, tasksLine } from "../src/ui/words.js";
+import { nextLine, pausedReasonLine, sprintBadge, sprintStatusText, tabsForPhone, tasksLine } from "../src/ui/words.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
 type Row = Record<string, unknown>;
@@ -317,6 +317,15 @@ describe("page words (ui/words.ts)", () => {
     expect(tasksLine({ due: 0, overdue: 0, waitingOnYou: 1 })).toBe("1 needs you");
     expect(tasksLine(null)).toBe("Nothing due");
     expect(nextLine({ taskId: "t", title: "Claim the profile", state: "upcoming", week: 0, dueDay: null, dueDate: "2026-09-23", issueId: null, issueIdentifier: null })).toMatchObject({ label: "Next", tone: "neutral" });
+  });
+
+  it("says why a sprint is paused, with a fallback for old rows", () => {
+    expect(pausedReasonLine({ status: "paused", pausedReason: "Client site rebuild" })).toBe("Paused: Client site rebuild");
+    expect(pausedReasonLine({ status: "paused", pausedReason: null })).toBe("Paused, no reason recorded");
+    expect(pausedReasonLine({ status: "paused", pausedReason: "  " })).toBe("Paused, no reason recorded");
+    expect(pausedReasonLine({ status: "paused" })).toBe("Paused, no reason recorded");
+    expect(pausedReasonLine({ status: "paused", pausedReason: "x", launch: { pausedByGate: true } })).toBeNull();
+    expect(pausedReasonLine({ status: "active", pausedReason: "stale" })).toBeNull();
   });
 
   it("puts tabs that need you first on a phone, keeping the rest reachable in order", () => {
