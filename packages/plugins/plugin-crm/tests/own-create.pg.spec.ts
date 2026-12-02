@@ -28,7 +28,8 @@ const MATCH = "A person with this email or phone is already in the CRM. Ask an o
 
 describe("embedded Postgres is there when CI needs it", () => {
   it("is available (a skipped real-database spec would prove nothing)", () => {
-    if (process.env.CI) expect(available).toBe(true);
+    // Embedded Postgres initdb refuses to run as root (e.g. the VPS deploy runner); GitHub Actions runs non-root.
+    if (process.env.CI && process.getuid?.() !== 0) expect(available).toBe(true);
   });
 });
 
