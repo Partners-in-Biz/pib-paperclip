@@ -51,6 +51,8 @@ import { createRenderRunner } from "./video-edit/runner.js";
 import { isVideoEditTool, runVideoEditTool } from "./video-edit/tools.js";
 import { musicAction } from "./video-edit/music.js";
 import { voiceoverAction } from "./video-edit/voiceover.js";
+import { geminiWrite } from "./gemini/write.js";
+import { StudioConfig } from "./config.js";
 import { clientSummaries } from "./summary.js";
 import { assertOpenToPerson, assertReachable, loadIssue, resolveScope, scopeForWork, scopeInput } from "./scope.js";
 import { STUDIO_TOOLS } from "./tools.js";
@@ -131,6 +133,12 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       const out = await lipsyncAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId, issueId: work.issueId, projectId: work.projectId });
       runDetached(() => void processQueue(ctx).catch((error) => ctx.logger.info("Studio queue kick failed", { error: errorText(error) })));
       return out;
+    }
+    case "studio-write": {
+      // Same scope rules as studio-generate: the issue's project decides the client; nothing is a file.
+      const work = await workOf(ctx, run, params);
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return geminiWrite(ctx, companyId, new StudioConfig(ctx, companyId), where, params, { agentId: run.agentId, runId: run.runId, issueId: work.issueId, projectId: work.projectId });
     }
     case "studio-generation-status": {
       const work = await workOf(ctx, run, {});
@@ -512,6 +520,18 @@ const plugin = definePlugin({
       const scope = boardScopeInput(p);
       if (!scope) throw new StudioError("boardScope is required.", "bad_board_scope");
       return boardGenerationState(ctx, me.companyId, scope, String(p.generationId ?? "").trim(), me.restriction);
+    });
+
+    // Gemini writing (PAR-16134): an ad script for the voiceover dialog, or paired prompts for the paste box. People
+    // who may generate only; a restricted member writes own work only. Charged like a generation (gemini/write.ts).
+    action("gemini-write", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't write with Gemini. Ask a company owner for member access.", "forbidden");
+      const p = objectParams(params);
+      const requested = scopeInput({ client: p.client ?? null }); // absent or "own": own work
+      const where = await resolveScope(ctx, me.companyId, requested ?? null);
+      assertOpenToPerson(where.scope, me.restriction);
+      return geminiWrite(ctx, me.companyId, new StudioConfig(ctx, me.companyId), where, p, { userId: me.userId });
     });
 
     // Lip-sync on the generate page (PAR-8436): a portrait plus an audio asset or a typed line; same generate path.

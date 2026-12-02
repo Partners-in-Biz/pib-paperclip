@@ -34,7 +34,7 @@ import { assertAudioCount, assertJobCeiling, assertReferenceCount, findModel, pr
 import { assertModel, FAKE_OUTPUT_PNG_BASE64, fakeProvider, fakeProviderOn, higgsfieldProvider, ProviderError, type GenerationProvider, type InlineImage } from "./provider.js";
 import { geminiClientFor } from "./gemini/client.js";
 import { assertGeminiParams, assertInlineReferenceRows, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isProviderMarker, readReferenceImages } from "./gemini/media.js";
-import { checkGeminiCap, settleCredits } from "./gemini/price.js";
+import { checkGeminiCap, isTextRow, settleCredits } from "./gemini/price.js";
 import { assertOpenToPerson, assertReachable, scopeForWork, scopeInput, type ResolvedScope } from "./scope.js";
 import { isTablePriced, localCredits } from "./seedance-price.js";
 import { getObject, MAX_ASSET_BYTES, objectUrl, sniffMime } from "./storage.js";
@@ -480,6 +480,8 @@ function generationOut(row: GenerationRow) {
     status: row.status,
     model: row.model,
     assetId: row.asset_id,
+    // A Gemini write (gemini/write.ts) is text returned to its caller, never a file: no asset id to open.
+    output: isTextRow(row) ? ("text" as const) : ("file" as const),
     estimatedCredits: num(row.estimated_credits),
     actualCredits: row.actual_credits == null ? null : num(row.actual_credits),
     error: row.error_message,
@@ -523,7 +525,9 @@ async function reportIfGroupDone(ctx: PluginContext, row: GenerationRow): Promis
   try {
     const rows = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE group_id = $1 ORDER BY created_at`, [row.group_id]);
     if (rows.some((r) => OPEN.includes(r.status))) return;
-    const lines = rows.map((r) => (r.status === "succeeded" ? `- Asset \`${r.asset_id}\` (${r.name ?? "untitled"})` : `- Failed: ${r.error_message ?? "unknown"}`));
+    const lines = rows.map((r) =>
+      r.status !== "succeeded" ? `- Failed: ${r.error_message ?? "unknown"}` : r.asset_id ? `- Asset \`${r.asset_id}\` (${r.name ?? "untitled"})` : `- Text (${r.name ?? "untitled"}), returned when it was written; no file`,
+    );
     const done = rows.filter((r) => r.status === "succeeded").length;
     await ctx.issues.createComment(row.issue_id, `Studio finished ${done} of ${rows.length} from ${row.model}.\n${lines.join("\n")}\n\nOpen a file with \`studio-get-asset\`.`, row.company_id);
   } catch (error) {
@@ -553,9 +557,9 @@ export const SYNTH_LOST_AFTER_MS = 10 * 60 * 1000;
 async function sweepSynthesizing(ctx: PluginContext, runtime: Runtime): Promise<number> {
   const cutoff = new Date(runtime.now() - SYNTH_LOST_AFTER_MS).toISOString();
   const rows = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE status = 'synthesizing' AND updated_at < $1 ORDER BY created_at LIMIT 200`, [cutoff]);
-  const message = "Studio stopped while making this voiceover. It wasn't sent again, and its credits stay spent.";
   let failed = 0;
   for (const row of rows) {
+    const message = isTextRow(row) ? "Studio stopped while Gemini was writing this. It wasn't sent again, and its credits stay spent." : "Studio stopped while making this voiceover. It wasn't sent again, and its credits stay spent.";
     const finished = new Date(runtime.now()).toISOString();
     const moved = await ctx.db.execute(
       `UPDATE ${table(ctx, "generations")} SET status = 'failed', error_code = 'lost_submission', error_message = $2, finished_at = $3, updated_at = now() WHERE id = $1 AND status = 'synthesizing'`,

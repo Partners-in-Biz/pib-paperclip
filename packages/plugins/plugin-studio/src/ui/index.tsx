@@ -97,6 +97,8 @@ interface Overview {
   projects?: Array<{ id: string; name: string }>;
   models?: Model[];
   unavailableModels?: Array<{ id: string; label: string; note: string }>;
+  /** Studio's Gemini key is set: "Write with Gemini" shows (PAR-16134). */
+  geminiWrite?: boolean;
 }
 
 interface Me {
@@ -693,6 +695,15 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const listTemplates = useStudioAction("prompt-templates");
   const saveTemplateAction = useStudioAction("save-prompt-template");
   const deleteTemplateAction = useStudioAction("delete-prompt-template");
+  const writeAction = useStudioAction("gemini-write");
+  // Gemini writes the paired json block for the paste box; charged to the client picked in the composer.
+  const writePairs = data.geminiWrite
+    ? async (brief: string, templateId: string | null) => {
+        const out = (await writeAction({ companyId, task: "paired_prompts", brief, ...(templateId ? { templateId } : {}), ...(client && client !== "own" ? { client } : {}) })) as { text?: unknown };
+        if (typeof out?.text !== "string") throw new Error("Gemini sent back nothing to paste.");
+        return out.text;
+      }
+    : undefined;
 
   useEffect(() => {
     let live = true;
@@ -848,7 +859,7 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
     <>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start", minWidth: 0 }}>
         <div style={{ flex: "999 1 520px", minWidth: 0, maxWidth: "100%", order: narrow ? 1 : 0 }}>
-          <TemplateGallery companyId={companyId} saved={saved} selectedId={template?.id ?? ""} presetId={presetId} onPick={pickTemplate} onPickPreset={pickPreset} onUsePrompt={setPrompt} problem={savedProblem} />
+          <TemplateGallery companyId={companyId} saved={saved} selectedId={template?.id ?? ""} presetId={presetId} onPick={pickTemplate} onPickPreset={pickPreset} onUsePrompt={setPrompt} onWritePairs={writePairs} problem={savedProblem} />
         </div>
         <section
           ref={composerRef}

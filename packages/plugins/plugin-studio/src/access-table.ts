@@ -39,6 +39,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(CREATE, [
     "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
     "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
+    "gemini-write",
   ]),
   ...rows(EDIT, [
     "review", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
@@ -62,6 +63,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(CREATE, [
     "tool:studio-estimate", "tool:studio-generate", "tool:studio-lipsync", "tool:studio-import-from-attachment", "tool:canvas-create-from-brief",
     "tool:video-edit-create", "tool:video-edit-render", "tool:video-edit-template-save", "tool:video-edit-from-template",
+    "tool:studio-write",
   ]),
   ...rows(EDIT, [
     "tool:studio-review-asset", "tool:studio-link-asset", "tool:canvas-write-text",

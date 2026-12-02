@@ -92,7 +92,7 @@ describe("board generation through the worker's actions", () => {
   it("an output card sees its own generation's state and nothing of another board's", async () => {
     const own = { id: "gen-1", status: "submitted", asset_id: null, client_kind: null, client_ref: null, error_message: null, model: MODEL };
     const { harness, as } = await studio({ generate: true }, { genRow: own });
-    expect(await harness.performAction("board-generation", { boardScope: { projectId: null }, generationId: "gen-1" }, as(MEMBER))).toEqual({ id: "gen-1", status: "submitted", assetId: null, model: MODEL, error: null });
+    expect(await harness.performAction("board-generation", { boardScope: { projectId: null }, generationId: "gen-1" }, as(MEMBER))).toEqual({ id: "gen-1", status: "submitted", assetId: null, model: MODEL, output: "file", error: null });
     const client = { ...own, client_kind: "company", client_ref: "acme" };
     const other = await studio({ generate: true }, { genRow: client });
     expect(await other.harness.performAction("board-generation", { boardScope: { projectId: null }, generationId: "gen-1" }, other.as(MEMBER))).toEqual(refused("wrong_board"));

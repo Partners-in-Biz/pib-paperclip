@@ -14,6 +14,7 @@ import { StudioError } from "./errors.js";
 import { DEFAULT_PRESET_RATIO, getPhotoPreset } from "./presets.js";
 import { assertReferenceCount, isLipsyncOnly, isSelectable, MODEL_CATALOG, providerOf, referenceIds } from "./models.js";
 import type { GenerationRow } from "./generation.js";
+import { isTextRow } from "./gemini/price.js";
 import { assertListOpen, assertOpenToPerson, personFilter } from "./scope.js";
 
 export interface PageModel {
@@ -195,6 +196,8 @@ export async function pageGenerations(ctx: PluginContext, companyId: string, gro
       model: r.model,
       name: r.name,
       assetId: r.asset_id,
+      // A Gemini write is text, never a file: the page must not wait for or draw a file for it.
+      output: isTextRow(r) ? ("text" as const) : ("file" as const),
       estimatedCredits: num(r.estimated_credits),
       error: r.error_message,
       createdAt: iso(r.created_at),
