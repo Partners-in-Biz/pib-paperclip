@@ -553,3 +553,13 @@ A company owner or admin edits five settings on the **Preferences** tab of the M
 - `loadMailboxConfig` reads the five through `mailboxPrefs()` (`src/preferences.ts`), so every reader keeps using `loaded.config`.
 - Still in the host form: publicBaseUrl, encryptionKey, google.*, jev, r2, sendRatePerMinute, domainChecks, dkimSelectors, unsubscribe.secret, esp.*, `defaultDelegation` (unused).
 - Rollback to 0.7.1 removes the capability and is itself stop-first; the old code ignores the preferences row and reads the host form as before.
+
+## 0.11.0: per-mailbox visibility, sharing and auto-task controls
+
+Deploy: **stop-first** (additive migration `014_mailbox_visibility.sql`).
+
+Each mailbox can now be **Private** (visible only to its owner — hidden from both other employees and company owners/admins in Inbox, Sent, Drafts, and Threads) or **Shared** (visible to everyone with Mailbox access or to specific chosen team members). Client-bound mailboxes remain visible to owners/admins and to `linked`-scoped employees who manage that CRM company.
+
+- **Auto-start tasks per mailbox (`auto_tasks_mode`)**: `company_default` (existing behavior for owner/shared/client mailboxes), `owner` (creates reply tasks assigned to the mailbox owner), or `off` (syncs mail without auto-creating reply tasks or leads; default for new personal employee mailboxes).
+- **Employee self-connect**: Employees with Mailbox access can connect their own Gmail account; it defaults to `private`, `auto_tasks_mode: "off"`, and never overrides the company default sender or auto-delegates to company agents.
+- **Migration 014**: adds `visibility`, `shared_with_user_ids`, and `auto_tasks_mode` to `accounts`, backfills existing unowned/agent company accounts to `shared`, and adds `managers` to `crm_companies`.

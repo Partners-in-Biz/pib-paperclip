@@ -19,8 +19,9 @@
 import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
 
 const ADMIN_ONLY: typeof KIT_ADMIN_ONLY = "ADMIN_ONLY";
-const mail = (action: PermissionAction): AccessTableEntry => ({ resource: "mailbox.mail", action });
-const accounts = (action: PermissionAction): AccessTableEntry => ({ resource: "mailbox.accounts", action });
+const mail = (action: PermissionAction): AccessTableEntry => ({ resource: "mailbox.mail", action, scoped: true });
+const accounts = (action: PermissionAction, scoped = false): AccessTableEntry =>
+  scoped ? { resource: "mailbox.accounts", action, scoped: true } : { resource: "mailbox.accounts", action };
 const settings = (action: PermissionAction): AccessTableEntry => ({ resource: "mailbox.settings", action });
 const rows = (entry: AccessTableEntry, keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, entry]));
 const tools = (entry: AccessTableEntry, names: readonly string[]) => rows(entry, names.map((name) => `tool:${name}`));
@@ -41,12 +42,14 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
     "mailbox.handoff-record",
   ]),
   ...rows(mail("delete"), ["mailbox.delete-draft", "mailbox.delete-mail"]),
-  ...rows(accounts("create"), ["mailbox.create-account", "mailbox.connect-start"]),
+  "mailbox.create-account": accounts("create"),
+  "mailbox.connect-start": accounts("create", true),
   ...rows(accounts("edit"), [
-    "mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.disconnect", "mailbox.set-default",
+    "mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.set-default",
     "mailbox.set-account-client",
   ]),
-  "mailbox.delete-account": accounts("delete"),
+  ...rows(accounts("edit", true), ["mailbox.disconnect", "mailbox.set-account-sharing"]),
+  "mailbox.delete-account": accounts("delete", true),
   ...rows(settings("view"), ["mailbox.sending-domains", "mailbox.client-maps", "mailbox.check-unsubscribe-proxy"]),
   ...rows(settings("edit"), [
     "mailbox.check-domain", "mailbox.add-sending-domain", "mailbox.refresh-sending-domain", "mailbox.set-sending-domain",
@@ -66,7 +69,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   ...tools(settings("edit"), ["check-sender-domain", "add-sending-domain", "map-client-mail", "remove-client-mail-map"]),
 
   // ── API routes ──
-  "api:oauth-complete": accounts("create"),
+  "api:oauth-complete": accounts("create", true),
   "api:setup-status": settings("view"),
   "api:cockpit": mail("view"),
 });
