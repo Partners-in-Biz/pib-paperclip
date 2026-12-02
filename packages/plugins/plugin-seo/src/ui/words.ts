@@ -60,6 +60,13 @@ export function isWaitingForLaunch(s: Pick<SprintLike, "status" | "launch">): bo
   return s.status === "paused" && s.launch?.pausedByGate === true;
 }
 
+/** The line that says why a sprint is paused; null when it is not paused or the gate holds it (that banner has its own reason). */
+export function pausedReasonLine(s: { status: string; pausedReason?: string | null; launch?: { pausedByGate?: boolean } | null }): string | null {
+  if (s.status !== "paused" || s.launch?.pausedByGate === true) return null;
+  const reason = s.pausedReason?.trim();
+  return reason ? `Paused: ${reason}` : "Paused, no reason recorded";
+}
+
 /** "Day 4 of 90 · Foundation", "Starts in 3 days", "Paused", "No 90-day plan yet". */
 export function sprintStatusText(s: SprintLike): string {
   if (s.legacy) return "No 90-day plan yet";

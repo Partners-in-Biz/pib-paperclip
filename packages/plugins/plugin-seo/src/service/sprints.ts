@@ -350,6 +350,8 @@ export function sprintView(sprint: db.Sprint, today: string, overview?: SprintOv
     clientName: sprint.clientName,
     ...(sprint.legacyClientName ? { legacyClientName: sprint.legacyClientName } : {}),
     status: sprint.status,
+    /** Why the sprint is paused (the person's reason, or the gate's); null for a resumed sprint or an old paused row with none. */
+    pausedReason: sprint.pausedReason,
     legacy: !sprint.seededAt,
     startDate: sprint.startDate,
     day: clock.day,
