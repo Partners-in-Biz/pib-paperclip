@@ -91,8 +91,12 @@ async function loadBase(companyId: string, loadAction: LoadAction): Promise<Base
   const installed = await fetchInstalledPlugins();
   const report = installed ? Object.fromEntries(Object.entries(installed).map(([key, p]) => [key, { id: p.id, status: p.status }])) : undefined;
   // The page has no Team tab: the team views (`team: true`) are Setup's to load.
-  const [load, modules, approvals, myIssues, setupLoad] = await Promise.all([
-    loadAction({ ...(report ? { installed: report } : {}), uiBase: uiBase(), team: false }) as Promise<LoadResult>,
+  const load = (await loadAction({ ...(report ? { installed: report } : {}), uiBase: uiBase(), team: false })) as LoadResult;
+  if (load.scoped) {
+    const myIssues = await fetchMyIssues(companyId);
+    return { load, installed, modules: null, approvals: [], myIssues, setupLoad: null };
+  }
+  const [modules, approvals, myIssues, setupLoad] = await Promise.all([
     fetchModules(companyId),
     fetchApprovals(companyId),
     fetchMyIssues(companyId),
@@ -173,6 +177,7 @@ export async function loadRawData(companyId: string, loadAction: LoadAction, lig
     // The widget and sidebar read live snapshots too: the stored ones only move when a plugin
     // publishes an event, so a payment recorded in Billing left the Overdue tile stale (PAR-1905).
     const b = await base();
+    if (b.load.scoped) return rawFrom(b);
     const live = await shared(liveCache, companyId, BASE_TTL_MS, now, fresh, async () => {
       const keys = await livePluginKeys(b);
       return Object.fromEntries(await Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)));
@@ -181,6 +186,7 @@ export async function loadRawData(companyId: string, loadAction: LoadAction, lig
   }
   return shared(fullCache, companyId, FULL_TTL_MS, now, fresh, async () => {
     const b = await base();
+    if (b.load.scoped) return rawFrom(b);
     const keys = await livePluginKeys(b);
     const [liveList, agents, hostActivity, runs, backup] = await Promise.all([
       Promise.all(keys.map(async (key) => [key, await fetchLiveSnapshot(key, companyId)] as const)),

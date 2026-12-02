@@ -46,17 +46,18 @@ describe("Cockpit access guard (PAR-12700, PAR-12701)", () => {
     expect(Object.keys(COCKPIT_ACCESS_TABLE).filter((key) => key.startsWith("api:")).sort()).toEqual(routes);
   });
 
-  it("uses only the Cockpit's own catalog resources, none scoped, and keeps owner-only work ADMIN_ONLY", () => {
-    for (const entry of Object.values(COCKPIT_ACCESS_TABLE)) {
+  it("uses only the Cockpit's own catalog resources, scopes overview/paper page actions, and keeps owner-only work ADMIN_ONLY", () => {
+    const expectedScoped = new Set(["cockpit.load", "paper.load", "paper.month", "paper.save", "paper.reset", "paper.write-now", "paper.compile-now"]);
+    for (const [key, entry] of Object.entries(COCKPIT_ACCESS_TABLE)) {
       if (typeof entry === "object" && "resource" in entry) {
-        expect(entry.resource).toMatch(/^cockpit\.(dashboards|settings|paper)$/);
-        expect(entry.scoped).toBeUndefined();
+        expect(entry.resource, key).toMatch(/^cockpit\.(dashboards|settings|paper)$/);
+        expect(entry.scoped, key).toBe(expectedScoped.has(key) ? true : undefined);
       }
     }
     for (const key of ["cockpit.attest", "goals.confirm", "ownerDefaults.save", "ownerDigest.post", "tool:access-grant", "api:access-inventory", "api:owner-push"]) {
       expect(COCKPIT_ACCESS_TABLE[key]).toBe(ADMIN_ONLY);
     }
-    expect(COCKPIT_ACCESS_TABLE["paper.save"]).toEqual({ resource: "cockpit.paper", action: "edit" });
+    expect(COCKPIT_ACCESS_TABLE["paper.save"]).toEqual({ resource: "cockpit.paper", action: "edit", scoped: true });
   });
 
   it("only src/ui/actions.ts imports usePluginAction, and its page hook is the UI kit's withRefusal (4.6, PAR-12701)", () => {

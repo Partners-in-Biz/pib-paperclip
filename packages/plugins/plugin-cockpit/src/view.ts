@@ -44,6 +44,8 @@ export interface InstalledLite {
 }
 
 export interface LoadResult {
+  /** True when the caller has a `linked` (own-companies) grant: company-wide snapshots/health/asks are omitted. */
+  scoped?: boolean;
   roles: {
     companyId: string;
     operatorAgentId: string | null;
