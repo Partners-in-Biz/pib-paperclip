@@ -39,6 +39,38 @@ Per company, in the plugin's settings:
 
 - `r2.accountId`, `r2.bucket`, `r2.accessKeyId`, `r2.secretAccessKey`: the private bucket, and the same token as Mailbox and Billing. The `studio/` folder is fixed in code, not a setting.
 - `higgsfield.apiKey`: a secret reference.
+- `gemini.apiKey` ("Google Gemini"): a secret reference to the Paperclip Secret `GEMINI_API_KEY`. A board user binds it (agents can't read Secrets). Without it every Gemini option stays hidden and a Gemini call refuses with `not_configured`.
+
+## Gemini API terms
+
+Studio calls Google's Gemini API (Interactions API) directly with one key for every company (PAR-16114). From Google's Gemini API Additional Terms of Service (https://ai.google.dev/gemini-api/terms) and docs, read 2026-12-02:
+
+- Ownership: "Google won't claim ownership over that content. You acknowledge that Google may generate the same or similar content for others." We are responsible for lawful use of what we make. Commercial use is allowed; media output needs no attribution. Each Gemini asset records `params.licence = "gemini-api-terms"`.
+- SynthID: every generated image carries an invisible SynthID watermark (image-generation doc); Lyria music and Omni video carry SynthID too. Don't try to remove it.
+- Age: users of the API must be 18 or older.
+- Training: the key is on the paid tier, so prompts and outputs are not used to improve Google's products.
+- Retention: background jobs (images, video) need `store=true`; Google keeps stored interactions for 55 days on the paid tier. Studio deletes each interaction (`DELETE /v1beta/interactions/{id}`) once its output is stored; a failed delete is logged and does not fail the job. Music, voice and writing run with `store=false`.
+- API only: no browser automation of the Gemini app or AI Studio. Every call goes through the API key.
+- Spend: a hard USD 30 a month across all companies (`GEMINI_MONTHLY_USD_CAP` in `src/gemini/price.ts`, 480 credits), under Peet's USD 40 monthly credit. Prices are dated constants in the same file; a Google price change needs a PR.
+
+## Rolling back Gemini
+
+There is no migration, but a release with Gemini leaves rows old code mishandles: open `provider = 'gemini'` rows would be submitted to or polled on Higgsfield. Before installing a version without Gemini, in this order:
+
+1. Stop the Studio worker: disable the plugin, so nothing is mid-write.
+2. For every company whose `providers.tts` setting is `gemini`, set it back to `xai` (board settings). Old code refuses an unknown provider.
+3. Run the rollback script, one transaction, as the database owner:
+
+   ```sh
+   psql "$DATABASE_URL" -v schema=<studio plugin namespace> -f packages/plugins/plugin-studio/scripts/rollback-gemini.sql
+   ```
+
+   - `queued` Gemini rows were never sent: they become `failed` / `rolled_back`, with a `refund` ledger row of minus the reserve where a reserve exists.
+   - `submitting`, `submitted`, `storing` and `synthesizing` Gemini rows may have been charged: they become `failed` / `rolled_back`, credits kept.
+   - `succeeded` and `failed` rows, and every other provider's rows, are not touched. A second run changes nothing.
+4. Install the old version and enable it.
+
+Rolling forward again needs nothing: the cap re-reads the ledger, and kept rows still count. `tests/gemini-rollback.pg.spec.ts` covers the script.
 
 ## Host ffmpeg (video editor)
 

@@ -48,6 +48,16 @@ export function instanceConfigSchema(): JsonSchema {
         title: "ElevenLabs voice",
         properties: { apiKey: secretField("API key", "elevenlabs.io API key (optional: pick ElevenLabs for voiceover or auto-captions).") },
       },
+      gemini: {
+        type: "object",
+        title: "Google Gemini",
+        properties: {
+          apiKey: secretField(
+            "API key",
+            "Gemini API key (Paperclip Secret GEMINI_API_KEY) for Lyria music, Nano Banana images, Gemini voice, Omni video and Gemini 4 writing. Studio stops all Gemini use at USD 30 a month, across every company.",
+          ),
+        },
+      },
       boards: {
         type: "object",
         title: "Planning Canvas boards",
@@ -127,6 +137,13 @@ export class StudioConfig {
   async stabilityKey(): Promise<string> {
     const key = await (await this.secrets).get("stability.apiKey");
     if (!key) throw new StudioError("Music needs a Stability AI key: set it under \"Stability AI\" in Studio's plugin settings.", "not_configured");
+    return key;
+  }
+
+  /** Read per call and never kept in a module variable (plan PAR-16114, Risks: the key). */
+  async geminiKey(): Promise<string> {
+    const key = await (await this.secrets).get("gemini.apiKey");
+    if (!key) throw new StudioError("Gemini needs a key: set it under \"Google Gemini\" in Studio's plugin settings.", "not_configured");
     return key;
   }
 

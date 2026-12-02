@@ -7,6 +7,7 @@ import { capCheck, capHistory, currentPeriod, isAgentLimitKey, listCaps, usage }
 import { StudioConfig } from "./config.js";
 import { providerOptions, providerStatus } from "./providers/registry.js";
 import { musicCapCredits, musicUsage, STABLE_AUDIO_MONTHLY_USD_CAP } from "./music/stable-audio-price.js";
+import { GEMINI_MONTHLY_USD_CAP, geminiCapCredits, geminiUsage } from "./gemini/price.js";
 import { USD_PER_CREDIT } from "./seedance-price.js";
 import { PAGE_MODELS, UNAVAILABLE_MODELS } from "./page.js";
 import { assertListOpen } from "./scope.js";
@@ -69,6 +70,17 @@ async function musicUsageView(ctx: PluginContext, period: string) {
   }
 }
 
+/** Gemini's shared USD 30 monthly cap (PAR-16129). Same rules as music: a failed read is "unknown" and hides nothing else. */
+async function geminiUsageView(ctx: PluginContext, period: string) {
+  try {
+    const used = await geminiUsage(ctx, period);
+    const cents = (credits: number) => Math.round(credits * USD_PER_CREDIT * 100) / 100;
+    return { status: "ok" as const, provider: "gemini" as const, period, usedUsd: cents(used), capUsd: GEMINI_MONTHLY_USD_CAP, remainingUsd: Math.max(0, cents(geminiCapCredits() - used)) };
+  } catch {
+    return { status: "unknown" as const };
+  }
+}
+
 /**
  * The Studio page's data. The host checks the caller's company access (see worker.ts); the owner check is on the write
  * action. A restricted member gets no client: no client list, cap, usage or file. With core's answer missing it is
@@ -108,6 +120,7 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
     providers,
     providerOptions: providerChoices,
     musicUsage: await musicUsageView(ctx, period),
+    geminiUsage: await geminiUsageView(ctx, period),
     caps,
     clientUsage,
     history,
