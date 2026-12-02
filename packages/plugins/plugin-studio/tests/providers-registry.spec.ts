@@ -35,7 +35,7 @@ describe("providers registry", () => {
     expect(await providerStatus(cfg({}, "k"))).toEqual([
       { capability: "stt", provider: "xai", label: "xAI (Grok)", configured: true },
       { capability: "tts", provider: "xai", label: "xAI (Grok)", configured: true },
-      { capability: "music", provider: "stability", label: "Stability AI (Stable Audio)", configured: true },
+      { capability: "music", provider: "gemini", label: "Google Gemini", configured: true },
       expect.objectContaining({ capability: "reframe", provider: "local-face" }),
       expect.objectContaining({ capability: "matting", provider: "local-fast" }),
     ]);
@@ -67,18 +67,21 @@ describe("providers registry", () => {
   });
 });
 
-describe("music capability (PAR-10255)", () => {
-  it("lists music/stability in status and options without a key", async () => {
+describe("music capability (PAR-10255, PAR-16130)", () => {
+  const hasOnly = (...paths: string[]) => ({ hasSecret: async (p: string) => paths.includes(p) });
+  it("lists music in status and options: Gemini first, Stability when only its key is set", async () => {
     const status = await providerStatus(cfg({}, "secret-key"));
-    expect(status.find((p) => p.capability === "music")).toEqual({ capability: "music", provider: "stability", label: "Stability AI (Stable Audio)", configured: true });
+    expect(status.find((p) => p.capability === "music")).toMatchObject({ capability: "music", provider: "gemini", label: "Google Gemini", configured: true });
     expect(JSON.stringify(status)).not.toContain("secret-key");
     const options = await providerOptions({ providerDefault: async () => undefined });
-    expect(options.music).toEqual([
-      expect.objectContaining({ key: "stability", isDefault: true, price: "USD 0.08 (1.28 credits) per track, up to 180 s", qualityNote: "Stable Audio 2.5, instrumental music and sound beds" }),
-    ]);
+    expect(options.music.map((o) => o.key)).toEqual(["gemini", "stability"]);
+    expect(options.music[0]).toMatchObject({ isDefault: true, price: expect.stringContaining("USD 0.04") });
+    expect(options.music[1]).toMatchObject({ price: "USD 0.08 (1.28 credits) per track, up to 180 s", qualityNote: "Stable Audio 2.5, instrumental music and sound beds" });
+    const stabilityOnly = await providerOptions({ providerDefault: async () => undefined, ...hasOnly("stability.apiKey") });
+    expect(stabilityOnly.music.find((o) => o.isDefault)?.key).toBe("stability");
   });
-  it("resolveProvider only accepts stability", () => {
-    expect(resolveProvider("music").key).toBe("stability");
+  it("resolveProvider takes gemini and stability, first is gemini", () => {
+    expect(resolveProvider("music").key).toBe("gemini");
     expect(resolveProvider("music", "stability").key).toBe("stability");
     try {
       resolveProvider("music", "nope");
@@ -87,14 +90,24 @@ describe("music capability (PAR-10255)", () => {
       expect((e as { code?: string }).code).toBe("bad_request");
     }
   });
-  it("musicFor: missing key fails; the fake switch needs none", async () => {
-    const config = { stabilityKey: async () => { throw Object.assign(new Error("Music needs a Stability AI key"), { code: "not_configured" }); } } as never;
+  it("musicFor: missing key fails naming the default; the fake switch needs none; an override picks the provider", async () => {
+    const notSet = (what: string) => async () => { throw Object.assign(new Error(`Music needs a ${what} key`), { code: "not_configured" }); };
+    const config = { ...hasOnly(), stabilityKey: notSet("Stability AI"), geminiKey: notSet("Gemini") } as never;
     const prev = process.env.PIB_STUDIO_FAKE_PROVIDER;
     delete process.env.PIB_STUDIO_FAKE_PROVIDER;
-    await expect(musicFor(config)).rejects.toThrow(/Stability AI key/);
+    await expect(musicFor(config)).rejects.toThrow(/Gemini key/);
+    await expect(musicFor(config, "stability")).rejects.toThrow(/Stability AI key/);
     await expect(musicFor(config, "nope")).rejects.toThrow(/Unknown provider/);
+    const stabilityOnly = { ...hasOnly("stability.apiKey"), stabilityKey: async () => "k", geminiKey: notSet("Gemini") } as never;
+    expect((await musicFor(stabilityOnly)).key).toBe("stability");
+    const geminiSet = { ...hasOnly("gemini.apiKey", "stability.apiKey"), geminiKey: async () => "k", stabilityKey: async () => "k" } as never;
+    const g = await musicFor(geminiSet);
+    expect(g.key).toBe("gemini");
+    expect(g.plan?.(30)).toEqual({ model: "lyria-3-clip-preview", usd: 0.04 });
+    expect(g.plan?.(31)).toEqual({ model: "lyria-3.5", usd: 0.08 });
     process.env.PIB_STUDIO_FAKE_PROVIDER = "1";
-    expect((await musicFor(config)).key).toBe("fake");
+    expect((await musicFor(config)).key).toBe("gemini");
+    expect((await musicFor(config, "stability")).key).toBe("fake");
     if (prev === undefined) delete process.env.PIB_STUDIO_FAKE_PROVIDER;
     else process.env.PIB_STUDIO_FAKE_PROVIDER = prev;
   });
