@@ -73,10 +73,22 @@ export const PAIRED_SYSTEM = [
   "Write real values. Do not leave {{placeholders}} in any value.",
 ].join("\n");
 
-/** Puts a person's text inside `<tag>` after removing any copy of that tag's markers from it. */
+/** Any opening or closing marker of the three data tags, spaced or in any case. */
+const TAG_MARKER = /<\s*\/?\s*(?:brief|tone|template)\s*>/gi;
+
+/** Removes every data-tag marker until none is left: one pass can join `</bri<brief>ef>` into a new `</brief>`. */
+export function stripTagMarkers(text: string): string {
+  let current = text;
+  for (;;) {
+    const next = current.replace(TAG_MARKER, "");
+    if (next === current) return current; // each pass that changes something shortens the text, so this ends
+    current = next;
+  }
+}
+
+/** Puts a person's text inside `<tag>` after removing every data-tag marker from it, to a fixed point. */
 export function fence(tag: "brief" | "tone" | "template", text: string): string {
-  const clean = text.replace(new RegExp(`<\\s*/?\\s*${tag}\\s*>`, "gi"), "");
-  return `<${tag}>\n${clean}\n</${tag}>`;
+  return `<${tag}>\n${stripTagMarkers(text)}\n</${tag}>`;
 }
 
 const bad = (message: string, code = "bad_request"): never => {
