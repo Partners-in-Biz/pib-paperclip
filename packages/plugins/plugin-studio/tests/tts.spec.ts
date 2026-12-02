@@ -92,14 +92,14 @@ describe("ElevenLabs text to speech (fake fetch, no live call)", () => {
   });
 
   it("ttsFor: listed after xAI, xAI stays the default, no key means not_configured", async () => {
-    expect(PROVIDERS.tts.map((p) => p.key)).toEqual(["xai", "elevenlabs"]);
+    expect(PROVIDERS.tts.map((p) => p.key)).toEqual(["xai", "elevenlabs", "gemini"]);
     const noKey = { providerDefault: async () => undefined, xaiKey: async () => "k", elevenLabsKey: async () => Promise.reject(new StudioError("no key", "not_configured")) } as unknown as StudioConfig;
     expect((await ttsFor(undefined, noKey)).key).toBe("xai");
     await expect(ttsFor("elevenlabs", noKey)).rejects.toMatchObject({ code: "not_configured" });
     const keyed = { ...noKey, elevenLabsKey: async () => "k" } as unknown as StudioConfig;
     expect((await ttsFor("elevenlabs", keyed)).key).toBe("elevenlabs");
     const opts = await providerOptions({ providerDefault: async () => undefined, hasSecret: async (p: string) => p === "xai.apiKey" });
-    expect(opts.tts.map((o) => [o.key, o.configured, o.isDefault])).toEqual([["xai", true, true], ["elevenlabs", false, false]]);
+    expect(opts.tts.map((o) => [o.key, o.configured, o.isDefault])).toEqual([["xai", true, true], ["elevenlabs", false, false], ["gemini", false, false]]);
   });
 
   it("prices $0.08 per 1,000 characters and enforces its own ceiling", () => {

@@ -79,7 +79,7 @@ export function instanceConfigSchema(): JsonSchema {
         description: "Which provider each voice job uses unless the job names one.",
         properties: {
           stt: { type: "string", title: "Speech to text", enum: ["xai", "elevenlabs"], default: "xai" },
-          tts: { type: "string", title: "Text to speech", enum: ["xai", "elevenlabs"], default: "xai" },
+          tts: { type: "string", title: "Text to speech", enum: ["xai", "elevenlabs", "gemini"], default: "xai" },
           // Lip-sync keys: src/providers/registry.ts LIPSYNC (kept as literals so this file loads no registry code).
           lipsync: { type: "string", title: "Lip-sync to your audio", enum: ["wan-3.0-prime", "wan-2.7", "seedance-2.5-reference", "grok-video-1.5"], default: "wan-3.0-prime" },
           lipsyncLine: { type: "string", title: "Lip-sync a typed line", enum: ["seedance-2.5-dialogue"], default: "seedance-2.5-dialogue" },

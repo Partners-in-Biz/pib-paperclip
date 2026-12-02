@@ -94,10 +94,11 @@ describe("AC1: gemini.apiKey setting and geminiKey()", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("the registry has a Gemini entry on gemini.apiKey, listed in music only (tts/stt follow in T4)", () => {
+  it("the registry has a Gemini entry on gemini.apiKey, listed in music and tts only (T2, T4)", () => {
     expect(GEMINI).toEqual({ key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" });
     expect(PROVIDERS.music.map((p) => p.key)).toEqual(["gemini", "stability"]);
-    for (const [cap, list] of Object.entries(PROVIDERS)) if (cap !== "music") expect(list.map((p) => p.key)).not.toContain("gemini");
+    expect(PROVIDERS.tts.map((p) => p.key)).toEqual(["xai", "elevenlabs", "gemini"]);
+    for (const [cap, list] of Object.entries(PROVIDERS)) if (cap !== "music" && cap !== "tts") expect(list.map((p) => p.key)).not.toContain("gemini");
   });
 });
 
