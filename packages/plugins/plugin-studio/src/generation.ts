@@ -33,7 +33,7 @@ import { DEFAULT_PRESET_MODEL, DEFAULT_PRESET_RATIO, PHOTO_PRESETS, buildPhotoPr
 import { assertAudioCount, assertJobCeiling, assertReferenceCount, findModel, providerOf, referenceIds, type ModelProvider } from "./models.js";
 import { assertModel, FAKE_OUTPUT_PNG_BASE64, fakeProvider, fakeProviderOn, higgsfieldProvider, ProviderError, type GenerationProvider, type InlineImage } from "./provider.js";
 import { geminiClientFor } from "./gemini/client.js";
-import { assertGeminiImageParams, assertInlineReferenceRows, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isProviderMarker, readReferenceImages } from "./gemini/media.js";
+import { assertGeminiParams, assertInlineReferenceRows, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isProviderMarker, readReferenceImages } from "./gemini/media.js";
 import { checkGeminiCap, settleCredits } from "./gemini/price.js";
 import { assertOpenToPerson, assertReachable, scopeForWork, scopeInput, type ResolvedScope } from "./scope.js";
 import { isTablePriced, localCredits } from "./seedance-price.js";
@@ -369,7 +369,7 @@ export function requestBody(params: Record<string, unknown>): { model: string; p
   if (JSON.stringify(body).length > MAX_PARAMS_BYTES) throw new StudioError("The request is too long.", "bad_request");
   // Gemini's body has no free-form fields: a URL or unknown field is refused, not sent.
   if (providerOf(model) === "gemini") {
-    assertGeminiImageParams(model, body);
+    assertGeminiParams(model, body);
     Object.assign(body, GEMINI_LICENCE);
   }
   const references = referenceIds(params.referenceAssetIds);

@@ -151,12 +151,31 @@ const NANO_BANANA_21: StudioModel = {
   maxCreditsPerJob: 2,
 };
 
+/**
+ * Gemini Omni 1.2 Flash video (PAR-16133, plan PAR-16114 T5), the replacement for Veo (shut down in the Gemini API on
+ * 22 Oct 2026). Ratios, 3 to 15 s clips, 360p/720p/1080p and up to 6 inline reference images, from
+ * https://ai.google.dev/gemini-api/docs/video (read 2026-12-02). Priced locally (`gemini/price.ts`). Ceiling: 15 s at
+ * 1080p is USD 1.564 (25.02 credits) plus 6 references (about 0.16 credits), so 26 credits is a guard.
+ */
+export const OMNI_RATIOS = ["9:16", "16:9"];
+export const OMNI_RESOLUTIONS = ["360p", "720p", "1080p"];
+export const OMNI_MAX_REFS = 6;
+export const OMNI_MAX_CREDITS_PER_JOB = 26;
+const OMNI_FLASH: StudioModel = {
+  ...live("gemini-omni-1.2-flash", "gemini_omni_1_2_flash", "Gemini Omni 1.2 Flash (video with sound, up to 6 references)", "video", OMNI_RATIOS, OMNI_RESOLUTIONS, { field: "inline", max: OMNI_MAX_REFS }, { durations: range(3, 15), field: "duration", default: 10 }),
+  provider: "gemini",
+  maxCreditsPerJob: OMNI_MAX_CREDITS_PER_JOB,
+};
+
+const VEO_SHUT_DOWN = "Shut down in the Gemini API on 22 Oct 2026: use Gemini Omni Flash";
+
 export const MODEL_CATALOG: readonly StudioModel[] = [
   live("higgsfield-ai/soul/v2/standard", "text2image_soul_v2", "Soul v2 (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("higgsfield-ai/soul/cinema", "soul_cinematic", "Soul Cinema (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("z-image/turbo", "z_image", "Z-Image Turbo (image)", "image", ["1:1", "2:3", "3:2", "3:4", "4:3", "7:9", "9:7", "9:16", "16:9", "21:9"], ["1k", "2k"]),
   live("xai/grok-imagine-image-2.0", "grok_image", "Grok Image 2.0 (image, up to 10 references)", "image", ["auto", "1:1", "1:2", "2:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], ["1k", "2k"], { field: "image_urls", max: 10 }),
   NANO_BANANA_21,
+  OMNI_FLASH,
   live("recraft/v4.1/text-to-image", "recraft_v4_1", "Recraft V4.1 (image)", "image", ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16"], ["1k"]),
   live("kling-video/v3.0/std/text-to-video", "kling3_0", "Kling 3.0 (video)", "video", KLING_RATIOS, [], null, KLING_DURATION),
   live("kling-video/v3.0-turbo/text-to-video", "kling3_0_turbo", "Kling 3.0 Turbo (video)", "video", KLING_RATIOS, ["720p", "1080p"], null, KLING_DURATION),
@@ -173,8 +192,8 @@ export const MODEL_CATALOG: readonly StudioModel[] = [
   lipsync("wan/v2.7/image-to-video", "wan_2_7", "Wan 2.7 (image to video, lip-sync to your audio)", [], ["720p", "1080p"], { field: "image_url", min: 1, max: 1 }, { field: "audio_url", min: 1, max: 1 }, WAN27_DURATION),
   lipsync("bytedance/seedance-2.5/image-to-video", "seedance_2_5_dialogue", "Seedance 2.5 (image to video, says the line)", [], ["480p"], { field: "image_url", min: 1, max: 1 }, null, SEEDANCE_25_DURATION),
   unavailable("seedance1_5", "Seedance 1.5 (video)", "video", `${NOT_ON_REST} (REST has Seedance 2.0 and 2.5 only)`),
-  unavailable("veo3_1", "Veo 3.1 (video)", "video", NOT_ON_REST),
-  unavailable("veo3_1_lite", "Veo 3.1 Lite (video)", "video", NOT_ON_REST),
+  unavailable("veo3_1", "Veo 3.1 (video)", "video", VEO_SHUT_DOWN),
+  unavailable("veo3_1_lite", "Veo 3.1 Lite (video)", "video", VEO_SHUT_DOWN),
   unavailable("cinematic_studio_video_3_5", "Cinema Studio 3.5 (video)", "video", `${NOT_ON_REST} (REST has Cinema Studio 4.0 only)`),
   unavailable("marketing_studio_video", "Marketing Studio (video)", "video", NOT_ON_REST),
   unavailable("cinematic_studio_image", "Cinema Studio (image)", "image", NOT_ON_REST),
