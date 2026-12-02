@@ -226,6 +226,7 @@ export function SprintCockpit({
   const s = bundle.sprint;
   const canWork = agentCanWork(load.agent) || !["pre_launch", "active", "compounding"].includes(s.status);
   const tally = tallyTasks(bundle.tasks, s.day, canWork);
+  const pausedLine = pausedReasonLine(s);
   const selectTab = (id: TabId) => {
     setTab(id);
     onTab(id);
@@ -284,9 +285,9 @@ export function SprintCockpit({
         <MoreMenu items={items} label="Sprint actions" />
       </div>
       <StuckBanner stuck={tally.stuck} stuckRuns={tally.stuckRuns} runsProjectIds={runsProjectIds(bundle.tasks)} agent={load.agent} />
-      {pausedReasonLine(s) ? (
+      {pausedLine ? (
         <Banner tone="info">
-          <span style={breakAnywhere}>{pausedReasonLine(s)}</span>
+          <span style={breakAnywhere}>{pausedLine}</span>
         </Banner>
       ) : null}
       {isWaitingForLaunch(s) ? (
