@@ -6,7 +6,8 @@
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePluginData, useHostContext } from "@paperclipai/plugin-sdk/ui";
-import { Button, Field, Input, Modal, PageMessage } from "@partnersinbiz/pib-plugin-ui";
+import { Button, errorText, Field, Input, Modal, PageMessage } from "@partnersinbiz/pib-plugin-ui";
+import { useStudioAction } from "../action.js";
 import { usePreviewUrls } from "../previews.js";
 import { clientParam } from "./AddClipDialog.js";
 import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, musicParams, musicPlan, VOICEOVER_DEFAULT_VOICE, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES_BY_PROVIDER, voiceoverChoices, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm, type TtsChoice, type VoiceoverProvider, type VoiceoverRequest } from "./audio-track.js";
@@ -101,12 +102,59 @@ function PickDialog({ companyId, client, busy, onPick, onClose }: {
   );
 }
 
-function VoiceoverDialog({ busy, at, options, onSpeak, onClose }: {
+/** Gemini script writing (PAR-16134) bounds; the server checks them again (gemini/write.ts). */
+export const WRITE_SECONDS_RANGE = [5, 180] as const;
+export const WRITE_BRIEF_MAX_CHARS = 4000;
+
+/**
+ * "Write script" (PAR-16134): a brief and a length go to Gemini 4; its script replaces the script box for the person to
+ * read and edit before speaking it. About 0.4 credits; never retried by itself.
+ */
+function WriteScript({ onWrite, onWritten }: { onWrite: (p: { brief: string; seconds: number }) => Promise<string>; onWritten: (script: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [brief, setBrief] = useState("");
+  const [seconds, setSeconds] = useState("30");
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const n = Number(seconds);
+  const chars = brief.trim().length;
+  const ready = chars > 0 && chars <= WRITE_BRIEF_MAX_CHARS && Number.isInteger(n) && n >= WRITE_SECONDS_RANGE[0] && n <= WRITE_SECONDS_RANGE[1] && !working;
+  const write = async () => {
+    if (!ready) return;
+    setWorking(true);
+    setProblem(null);
+    try {
+      onWritten(await onWrite({ brief: brief.trim(), seconds: n }));
+      setOpen(false);
+    } catch (error) {
+      setProblem(errorText(error));
+    } finally {
+      setWorking(false);
+    }
+  };
+  if (!open) return <div><button type="button" data-write-script-open onClick={() => setOpen(true)} style={btn(true)}>Write script with Gemini</button></div>;
+  return (
+    <div data-write-script style={{ display: "grid", gap: 6, padding: 8, borderRadius: 6, border: "1px solid #8884", minWidth: 0 }}>
+      <Field label="Brief for Gemini"><textarea aria-label="Script brief" rows={3} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="Product, audience, offer, the feel you want" style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "end", minWidth: 0 }}>
+        <label style={{ ...field, width: 110 }}>Length (s)<input type="number" aria-label="Script length in seconds" min={WRITE_SECONDS_RANGE[0]} max={WRITE_SECONDS_RANGE[1]} step={1} value={seconds} onChange={(e) => setSeconds(e.target.value)} style={input} /></label>
+        <button type="button" disabled={!ready} onClick={() => void write()} style={btn(ready)}>{working ? "Writing…" : "Write script"}</button>
+        <button type="button" disabled={working} onClick={() => setOpen(false)} style={btn(!working)}>Cancel</button>
+      </div>
+      <span style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > WRITE_BRIEF_MAX_CHARS ? "#e5484d" : undefined }}>{chars} / {WRITE_BRIEF_MAX_CHARS} · about 0.4 credits, counts against the USD 30 Gemini limit · replaces the script below</span>
+      {problem ? <PageMessage tone="danger" message={problem} /> : null}
+    </div>
+  );
+}
+
+function VoiceoverDialog({ busy, at, options, onSpeak, onWrite, onClose }: {
   busy: boolean;
   at: number;
   /** The overview's `providerOptions.tts`; only providers with a key are offered. */
   options: readonly TtsChoice[] | undefined;
   onSpeak: (p: VoiceoverRequest) => Promise<VoiceoverOutcome>;
+  /** "Write script" with Gemini; absent when Studio's Gemini key is not set. */
+  onWrite?: ((p: { brief: string; seconds: number }) => Promise<string>) | undefined;
   onClose: () => void;
 }) {
   const choices = voiceoverChoices(options);
@@ -151,6 +199,7 @@ function VoiceoverDialog({ busy, at, options, onSpeak, onClose }: {
     >
       {final ? <PageMessage tone="warning" message={final} /> : (
         <>
+          {onWrite ? <WriteScript onWrite={onWrite} onWritten={setText} /> : null}
           <Field label="Script"><textarea aria-label="Voiceover script" data-voiceover-text value={text} rows={6} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
           <span data-voiceover-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > VOICEOVER_MAX_CHARS ? "#e5484d" : undefined }}>
             {chars} / {VOICEOVER_MAX_CHARS} characters · about {voiceoverCredits(chars, provider)} credits{provider === "gemini" ? " · counts against the USD 30 Gemini limit" : ""}
@@ -242,7 +291,8 @@ export function AudioTrack({ store }: { store: EditorStore }) {
   const [speaking, setSpeaking] = useState(false);
   const [composing, setComposing] = useState(false);
   // Only the music button depends on this read: Add audio and the rest work when it fails or music is off.
-  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[] } }>("overview", companyId ? { companyId } : undefined);
+  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[] }; geminiWrite?: boolean }>("overview", companyId ? { companyId } : undefined);
+  const writeAction = useStudioAction("gemini-write");
   const musicStatus = overview.data?.providers?.find((p) => p.capability === "music" && p.configured);
   const musicOn = Boolean(musicStatus);
   useEffect(() => {
@@ -263,6 +313,14 @@ export function AudioTrack({ store }: { store: EditorStore }) {
     if (out.kind === "placed") store.selectClip(out.clipId);
     return out;
   };
+  // Gemini writes a script for the voiceover box, charged to the edit's client (PAR-16134).
+  const writeScript = overview.data?.geminiWrite
+    ? async (p: { brief: string; seconds: number }) => {
+        const out = (await writeAction({ companyId, task: "script", brief: p.brief, seconds: p.seconds, client: clientParam(client) })) as { text?: unknown };
+        if (typeof out?.text !== "string") throw new Error("Gemini sent back no script.");
+        return out.text;
+      }
+    : undefined;
   const makePicked = async (p: { prompt: string; duration: number; at: number }): Promise<MusicOutcome> => {
     const out = await store.music(p);
     if (out.kind === "placed") store.selectClip(out.clipId);
@@ -305,7 +363,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
       ) : null}
       {clip ? <BeatPanel store={store} clip={clip} /> : null}
       {error ? <div role="alert" style={{ color: "#e5484d", fontSize: 12, overflowWrap: "anywhere" }}>{error}</div> : null}
-      {speaking ? <VoiceoverDialog busy={busy} at={playhead} options={overview.data?.providerOptions?.tts} onSpeak={speakPicked} onClose={() => setSpeaking(false)} /> : null}
+      {speaking ? <VoiceoverDialog busy={busy} at={playhead} options={overview.data?.providerOptions?.tts} onSpeak={speakPicked} onWrite={writeScript} onClose={() => setSpeaking(false)} /> : null}
       {composing ? <MusicDialog busy={busy} at={playhead} provider={musicStatus?.provider} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
       {adding ? <PickDialog companyId={companyId} client={client} busy={busy} onPick={addPicked} onClose={() => setAdding(false)} /> : null}
     </div>
