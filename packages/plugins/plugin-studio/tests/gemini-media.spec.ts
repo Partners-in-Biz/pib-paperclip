@@ -9,6 +9,7 @@ import {
   assertGeminiImageParams,
   decodeMedia,
   geminiImageBody,
+  assertGeminiVideoParams,
   geminiImageCredits,
   geminiProvider,
   isProviderMarker,
@@ -17,7 +18,7 @@ import {
   readReferenceImages,
 } from "../src/gemini/media.js";
 import { usageCost } from "../src/gemini/price.js";
-import { findModel, MODEL_CATALOG, NB21_RATIOS, providerOf } from "../src/models.js";
+import { findModel, MODEL_CATALOG, NB21_RATIOS, OMNI_MAX_CREDITS_PER_JOB, providerOf } from "../src/models.js";
 import { GEMINI_NOT_SET_NOTE, pageModelsFor, PAGE_MODELS } from "../src/page.js";
 import { FAKE_OUTPUT_PNG_BASE64, ProviderError } from "../src/provider.js";
 import { BOARD_MODELS, boardModels, geminiReadyFrom } from "../src/ui/board-generate.js";
@@ -52,7 +53,7 @@ describe("AC1/AC4: catalog entry and routing", () => {
   });
 
   it("every other catalog model, and any unknown id (gemini-foo included), routes to Higgsfield", () => {
-    for (const m of MODEL_CATALOG) if (m.id !== NB) expect([m.id, m.provider, providerOf(m.id)]).toEqual([m.id, "higgsfield", "higgsfield"]);
+    for (const m of MODEL_CATALOG) if (m.id !== NB && m.id !== "gemini-omni-1.2-flash") expect([m.id, m.provider, providerOf(m.id)]).toEqual([m.id, "higgsfield", "higgsfield"]);
     expect(providerOf("gemini-foo")).toBe("higgsfield");
     expect(providerOf("gemini-nano-banana-2.1/x")).toBe("higgsfield");
     expect(providerOf(NB)).toBe("gemini");
@@ -193,7 +194,7 @@ describe("AC10: pickers list NB2.1 when configured", () => {
     const off = pageModelsFor(false);
     expect(off.models.map((m) => m.id)).not.toContain(NB);
     expect(off.unavailableModels.find((m) => m.id === NB)).toMatchObject({ note: GEMINI_NOT_SET_NOTE });
-    expect(off.models).toHaveLength(PAGE_MODELS.length - 1);
+    expect(off.models).toHaveLength(PAGE_MODELS.length - 2);
   });
 
   it("the board card lists it only with the key", () => {
@@ -230,5 +231,68 @@ describe("fake mode", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect((config as { geminiKey: ReturnType<typeof vi.fn> }).geminiKey).not.toHaveBeenCalled();
     expect((await defaultRuntime.provider(config)).key).toBe("fake");
+  });
+});
+
+const OMNI = "gemini-omni-1.2-flash";
+
+describe("T5: Gemini Omni 1.2 Flash video (PAR-16133)", () => {
+  it("AC1: the catalog entry is offered and priced on gemini with Google's ratios, resolutions, 3-15 s (default 10) and 0-6 references", () => {
+    expect(findModel(OMNI)).toMatchObject({
+      provider: "gemini", kind: "video", ratios: ["9:16", "16:9"], resolutions: ["360p", "720p", "1080p"], refField: "inline", minRefs: 0, maxRefs: 6,
+      durationField: "duration", defaultDuration: 10, offered: true, priced: true, maxCreditsPerJob: 26,
+    });
+    expect(findModel(OMNI)!.durations).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(OMNI_MAX_CREDITS_PER_JOB).toBe(26);
+    expect(providerOf(OMNI)).toBe("gemini");
+  });
+
+  it("AC2: the body is pinned (duration as \"<n>s\", background true)", () => {
+    const body = geminiImageBody(OMNI, { prompt: "a dog runs", aspect_ratio: "9:16", resolution: "720p", duration: 10 }, [{ mime_type: "image/png", data: "AAAA" }]);
+    expect(JSON.stringify(body)).toBe(
+      '{"model":"gemini-omni-1.2-flash","input":[{"type":"text","text":"a dog runs"},{"type":"image","mime_type":"image/png","data":"AAAA"}],"response_format":{"type":"video","aspect_ratio":"9:16","duration":"10s","resolution":"720p"},"background":true}',
+    );
+    expect(geminiImageBody(OMNI, { prompt: "x" }).response_format).toEqual({ type: "video", duration: "10s", resolution: "720p" });
+  });
+
+  it("AC2: 10 s 720p, no references, empty prompt is 11.1206 credits; 6 references add the input", () => {
+    expect(geminiImageCredits(OMNI, { prompt: "", resolution: "720p", duration: 10 }, 0)).toBe(11.1206);
+    const six = geminiImageCredits(OMNI, { prompt: "", resolution: "720p", duration: 10 }, 6);
+    // 6 x 1,120 tokens x USD 1.50/1M = USD 0.01008 = 0.16128 credits
+    expect(six).toBeCloseTo(11.1206 + 0.1613, 3);
+    expect(six).toBeGreaterThan(11.1206);
+    expect(geminiImageCredits(OMNI, { prompt: "", resolution: "1080p", duration: 15 }, 6)).toBeLessThanOrEqual(26);
+  });
+
+  it("refuses ratios, resolutions, durations and fields Google doesn't list", () => {
+    expect(() => assertGeminiVideoParams(OMNI, { prompt: "x", aspect_ratio: "1:1" })).toThrow(/ratios/);
+    expect(() => assertGeminiVideoParams(OMNI, { prompt: "x", resolution: "4K" })).toThrow(/resolution/);
+    expect(() => assertGeminiVideoParams(OMNI, { prompt: "x", duration: 2 })).toThrow(/3 to 15/);
+    expect(() => assertGeminiVideoParams(OMNI, { prompt: "x", image_url: "https://x" })).toThrow(/takes only/);
+  });
+
+  it("AC3: Veo 3.1 and 3.1 Lite stay unavailable with the shutdown note", () => {
+    for (const id of ["veo3_1", "veo3_1_lite"]) {
+      const veo = MODEL_CATALOG.find((m) => m.id === id)!;
+      expect(veo).toMatchObject({ offered: false, priced: false, note: "Shut down in the Gemini API on 22 Oct 2026: use Gemini Omni Flash" });
+    }
+  });
+
+  it("AC4: in_progress, then completed gives a stored mp4, and cleanup sends DELETE", async () => {
+    const mp4 = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31]);
+    let reads = 0;
+    const { client, calls } = realClient((_url, init) => {
+      if (init.method === "DELETE") return new Response(null, { status: 200 });
+      reads += 1;
+      return reads === 1
+        ? json(200, { id: "v1_vid", status: "in_progress" })
+        : json(200, { id: "v1_vid", status: "completed", steps: [{ type: "model_output", content: [{ type: "video", mime_type: "video/mp4", data: mp4.toString("base64") }] }], usage: { total_input_tokens: 10, total_output_tokens: 57920 } });
+    });
+    const provider = geminiProvider(client);
+    expect(await provider.status("v1_vid", OMNI)).toEqual({ state: "pending" });
+    expect(await provider.status("v1_vid", OMNI)).toMatchObject({ state: "done", urls: ["gemini:interaction/v1_vid"] });
+    expect(Buffer.from(await provider.fetchOutput!("v1_vid", OMNI))).toEqual(mp4);
+    await provider.cleanup!("v1_vid");
+    expect(calls.map((c) => c.method)).toEqual(["GET", "GET", "GET", "DELETE"]);
   });
 });

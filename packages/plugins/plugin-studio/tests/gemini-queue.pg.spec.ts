@@ -206,6 +206,26 @@ describe.skipIf(!available)("Gemini in the generation queue against real Postgre
       expect(JSON.stringify([row, world.logs])).not.toContain(KEY);
     });
 
+    it("T5: Omni Flash video runs in_progress, then completed, stores an mp4 and DELETEs the interaction", async () => {
+      const mp4 = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31]);
+      let reads = 0;
+      const g = geminiWorld({
+        get: (id) => (++reads === 1 ? json(200, { id, status: "in_progress" }) : json(200, { id, status: "completed", steps: [{ type: "model_output", content: [{ type: "video", mime_type: "video/mp4", data: mp4.toString("base64") }] }], usage: { total_input_tokens: 10, total_output_tokens: 57920 } })),
+      });
+      const out = await requestGeneration(world.ctx, CO, { model: "gemini-omni-1.2-flash", prompt: "A dog runs", params: { aspect_ratio: "9:16", resolution: "720p", duration: 10 } }, PERSON, g.runtime);
+      const id = out.generationIds[0]!;
+      expect(out.creditsReserved).toBeCloseTo(11.1206 + 0.0004, 3);
+      await processQueue(world.ctx, g.runtime);
+      expect(JSON.stringify(g.posts()[0]!.body)).toBe('{"model":"gemini-omni-1.2-flash","input":[{"type":"text","text":"A dog runs"}],"response_format":{"type":"video","aspect_ratio":"9:16","duration":"10s","resolution":"720p"},"background":true}');
+      await processQueue(world.ctx, g.runtime);
+      expect((await gen(id)).status).toBe("submitted");
+      expect(g.calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+      await processQueue(world.ctx, g.runtime);
+      expect(await gen(id)).toMatchObject({ status: "succeeded", provider: "gemini", asset_id: id });
+      expect(g.calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["https://generativelanguage.googleapis.com/v1beta/interactions/v1_job1"]);
+      expect(await rows(`SELECT mime FROM ${T("asset_versions")} WHERE asset_id = $1`, [id])).toEqual([{ mime: "video/mp4" }]);
+    });
+
     it("a DELETE failure is logged without the key and never fails the row", async () => {
       const g = geminiWorld({ remove: () => new Response(null, { status: 500 }) });
       const out = await requestGeneration(world.ctx, CO, NB_REQUEST, acmeWork(), g.runtime);

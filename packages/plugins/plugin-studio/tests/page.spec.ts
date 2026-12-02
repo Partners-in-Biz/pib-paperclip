@@ -30,14 +30,14 @@ describe("Studio page form", () => {
     expect(PAGE_MODELS.length).toBeGreaterThan(5);
     expect(soul.id).toBe("higgsfield-ai/soul/v2/standard");
     const notes = Object.fromEntries(UNAVAILABLE_MODELS.map((m) => [m.label, m.note]));
-    expect(notes["Veo 3.1 (video)"]).toMatch(/Not on the Higgsfield REST API/);
+    expect(notes["Veo 3.1 (video)"]).toMatch(/Shut down in the Gemini API/);
     expect(notes["Seedance 2.0 (video)"]).toBeUndefined();
     expect(MODEL_CATALOG.find((m) => m.registryId === "seedance_2_0")).toMatchObject({ offered: true, priced: true });
     expect(MODEL_CATALOG.find((m) => m.registryId === "seedance_2_5")).toMatchObject({ offered: true, priced: true });
     // Every registry model is accounted for, once as offered or listed.
     const ids = new Set(MODEL_CATALOG.map((m) => m.registryId));
-    // 28 Higgsfield registry models plus Nano Banana 2.1 on Gemini (PAR-16131).
-    expect(ids.size).toBe(29);
+    // 28 Higgsfield registry models plus Nano Banana 2.1 and Omni Flash on Gemini (PAR-16131).
+    expect(ids.size).toBe(30);
   });
 
   it("writes the chosen duration to the model's own field and refuses one it lacks", () => {

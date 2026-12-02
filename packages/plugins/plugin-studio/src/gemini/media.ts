@@ -16,11 +16,11 @@
  *   base64 data.
  */
 import { StudioError } from "../errors.js";
-import { findModel, NB21_RATIOS, NB21_SIZES } from "../models.js";
+import { findModel, NB21_RATIOS, NB21_SIZES, OMNI_RATIOS, OMNI_RESOLUTIONS } from "../models.js";
 import { ProviderError, type GenerationProvider, type InlineImage, type JobState } from "../provider.js";
 import { MAX_ASSET_BYTES, sniffMime } from "../storage.js";
 import { backgroundState, GeminiReadError, type GeminiClient, type GeminiCreateBody, type GeminiOutput } from "./client.js";
-import { estimateCredits, imageUsd, usageCost, type ImageSize } from "./price.js";
+import { estimateCredits, imageUsd, omniUsd, usageCost, type ImageSize, type OmniResolution } from "./price.js";
 
 export const GEMINI_PROVIDER_KEY = "gemini";
 /** The cap lock shared by every Gemini spend path (music.ts uses the same key). */
@@ -35,6 +35,8 @@ export const REFERENCE_MIMES: readonly string[] = ["image/png", "image/jpeg", "i
  * `synthid` are Studio's own record on the row (README "Gemini API terms"); they are never sent to Google.
  */
 const IMAGE_FIELDS = new Set(["prompt", "aspect_ratio", "resolution", "licence", "synthid"]);
+/** Omni video adds `duration` (whole seconds; sent as "<n>s"). */
+const VIDEO_FIELDS = new Set([...IMAGE_FIELDS, "duration"]);
 export const GEMINI_LICENCE = { licence: "gemini-api-terms", synthid: true } as const;
 
 export const markerFor = (jobId: string): string => `${GEMINI_MARKER_PREFIX}${jobId}`;
@@ -66,15 +68,59 @@ export function assertGeminiImageParams(model: string, body: Record<string, unkn
   imageSizeOf(model, body);
 }
 
-/** Credits for one image: the size's output price plus the input (prompt and reference images). */
+const isVideo = (model: string): boolean => findModel(model)?.kind === "video";
+
+function omniResolutionOf(model: string, body: Record<string, unknown>): OmniResolution {
+  const res = body.resolution === undefined || body.resolution === null || body.resolution === "" ? "720p" : body.resolution;
+  if (typeof res !== "string" || !OMNI_RESOLUTIONS.includes(res)) throw new StudioError(`${label(model)} takes the resolution ${OMNI_RESOLUTIONS.join(", ")}.`, "bad_request");
+  return res as OmniResolution;
+}
+
+function omniSecondsOf(model: string, body: Record<string, unknown>): number {
+  const known = findModel(model);
+  const seconds = body.duration === undefined || body.duration === null ? known?.defaultDuration : body.duration;
+  if (typeof seconds !== "number" || !known?.durations.includes(seconds)) throw new StudioError(`${label(model)} takes a duration of 3 to 15 seconds (a number).`, "bad_duration");
+  return seconds;
+}
+
+/** Refuses fields the Omni video body has no place for, and ratios, resolutions or durations Google does not list. */
+export function assertGeminiVideoParams(model: string, body: Record<string, unknown>): void {
+  const extra = Object.keys(body).filter((key) => !VIDEO_FIELDS.has(key));
+  if (extra.length > 0) throw new StudioError(`${label(model)} takes only aspect_ratio, resolution, duration (3 to 15 s) in params, not ${extra.slice(0, 3).join(", ")}. Pass reference images as referenceAssetIds.`, "bad_request");
+  if (body.aspect_ratio !== undefined && (typeof body.aspect_ratio !== "string" || !OMNI_RATIOS.includes(body.aspect_ratio))) {
+    throw new StudioError(`${label(model)} takes one of these ratios: ${OMNI_RATIOS.join(", ")}.`, "bad_request");
+  }
+  omniResolutionOf(model, body);
+  omniSecondsOf(model, body);
+}
+
+/** The params check for any Gemini model, by its kind. */
+export function assertGeminiParams(model: string, body: Record<string, unknown>): void {
+  if (isVideo(model)) assertGeminiVideoParams(model, body);
+  else assertGeminiImageParams(model, body);
+}
+
+/** Credits for one image or video: the size's output price plus the input (prompt and reference images). */
 export function geminiImageCredits(model: string, body: Record<string, unknown>, references: number, at: Date = new Date()): number {
+  if (isVideo(model)) return estimateCredits(model, omniUsd(omniSecondsOf(model, body), omniResolutionOf(model, body)), String(body.prompt ?? "").length, references, at);
   return estimateCredits(model, imageUsd(imageSizeOf(model, body)), String(body.prompt ?? "").length, references, at);
 }
 
+/** What a model returns: a video for Omni, else an image. */
+const outputKind = (model: string | undefined): "image" | "video" => (model && isVideo(model) ? "video" : "image");
+
 /** The create body (plan "Request contract"), key order as in Google's sample. Background only (Q12). */
 export function geminiImageBody(model: string, body: Record<string, unknown>, images: InlineImage[] = []): GeminiCreateBody {
-  assertGeminiImageParams(model, body);
+  assertGeminiParams(model, body);
   const ratio = typeof body.aspect_ratio === "string" ? { aspect_ratio: body.aspect_ratio } : {};
+  if (isVideo(model)) {
+    return {
+      model,
+      input: [{ type: "text", text: String(body.prompt ?? "") }, ...images.map((image) => ({ type: "image", mime_type: image.mime_type, data: image.data }))],
+      response_format: { type: "video", ...ratio, duration: `${omniSecondsOf(model, body)}s`, resolution: omniResolutionOf(model, body) },
+      background: true,
+    };
+  }
   return {
     model,
     input: [{ type: "text", text: String(body.prompt ?? "") }, ...images.map((image) => ({ type: "image", mime_type: image.mime_type, data: image.data }))],
@@ -181,16 +227,16 @@ export function geminiProvider(client: GeminiClient, options: GeminiProviderOpti
     },
     async status(jobId, model): Promise<JobState> {
       const interaction = await read(jobId);
-      const state = backgroundState(interaction, "image");
+      const state = backgroundState(interaction, outputKind(model));
       if (state.state === "pending") return { state: "pending" };
       if (state.state === "failed") return { state: "failed", message: state.message, charged: "maybe" };
       const usage = (interaction.body as { usage?: unknown } | null)?.usage;
       return { state: "done", urls: [markerFor(jobId)], credits: model ? usageCost(model, usage, now()) : null };
     },
-    async fetchOutput(jobId) {
-      const state = backgroundState(await read(jobId), "image");
+    async fetchOutput(jobId, model) {
+      const state = backgroundState(await read(jobId), outputKind(model));
       if (state.state !== "done") throw new StudioError("Gemini's result is no longer there to save.", "no_output");
-      return decodeMedia(state.output, "image", options.maxBytes).bytes;
+      return decodeMedia(state.output, outputKind(model), options.maxBytes).bytes;
     },
     async cleanup(jobId) {
       const result = await client.remove(jobId);
