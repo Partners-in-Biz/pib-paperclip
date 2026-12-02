@@ -62,7 +62,9 @@ describe("canvas card model choice", () => {
     const two = modelOptions("image", 2, PAGE_MODELS, UNAVAILABLE_MODELS);
     expect(two.find((o) => o.id === "higgsfield-ai/soul/v2/standard")?.disabled).toBe("takes no reference images");
     expect(two.find((o) => o.id === "xai/grok-imagine-image-2.0")?.disabled).toBeNull();
-    expect(two.find((o) => o.label.startsWith("Nano Banana 2"))?.disabled).toMatch(/Not on the Higgsfield REST API/);
+    expect(two.find((o) => o.label === "Nano Banana 2 (image)")?.disabled).toMatch(/Not on the Higgsfield REST API/);
+    // Nano Banana 2.1 runs on Gemini (PAR-16131) and takes up to 14 references.
+    expect(two.find((o) => o.id === "gemini-nano-banana-2.1")?.disabled).toBeNull();
     const video = modelOptions("video", 0, PAGE_MODELS, UNAVAILABLE_MODELS);
     expect(video.find((o) => o.id === "kling-video/v3.0-turbo/image-to-video")?.disabled).toBe("needs 1 reference image connected");
     expect(video.find((o) => o.label.startsWith("Seedance 2.0"))?.disabled).toBeNull();
