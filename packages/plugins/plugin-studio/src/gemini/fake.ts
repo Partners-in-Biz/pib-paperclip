@@ -36,14 +36,23 @@ function fakeWav(): Uint8Array {
 /** An `ftyp` box: enough for `sniffMime` to say video/mp4. Not playable; the fake only feeds tests and local runs. */
 const FAKE_MP4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31]);
 
-type FakeKind = "image" | "video" | "wav" | "mp3" | "text";
+/** The fake's answer to a paired-prompt write: one json block that passes `parsePairedPrompts`. */
+export const FAKE_PAIRED_ANSWER = [
+  "```json",
+  JSON.stringify({ image_prompt: { shot_type: "medium close-up", subject: "fake product on a table", lighting: "soft window light" }, video_prompt: { shot_type: "slow push-in", subject: "fake product on a table", sequence: ["hold on the product", "push in"] } }, null, 2),
+  "```",
+].join("\n");
 
-const KIND_OF_ID = /^fake-(image|video|wav|mp3|text)-[0-9a-f]{12}$/;
+type FakeKind = "image" | "video" | "wav" | "mp3" | "text" | "paired";
+
+const KIND_OF_ID = /^fake-(image|video|wav|mp3|text|paired)-[0-9a-f]{12}$/;
 
 function kindFor(body: GeminiCreateBody): FakeKind {
   const type = body.response_format?.type;
   if (type === "image" || type === "video" || type === "text") return type;
   if (type === "audio") return "wav";
+  // A paired-prompt write (gemini/write.ts) asks for one json block: the fake answers with a valid one.
+  if (typeof body.system_instruction === "string" && body.system_instruction.includes("image_prompt")) return "paired";
   return body.model.startsWith("lyria-") ? "mp3" : "text";
 }
 
@@ -59,6 +68,8 @@ function outputBlock(kind: FakeKind): Record<string, unknown> {
       return { type: "audio", mime_type: "audio/mpeg", data: Buffer.from(FAKE_MUSIC_MP3).toString("base64") };
     case "text":
       return { type: "text", text: "Fake Gemini answer." };
+    case "paired":
+      return { type: "text", text: FAKE_PAIRED_ANSWER };
   }
 }
 

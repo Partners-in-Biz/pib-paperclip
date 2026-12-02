@@ -17,6 +17,7 @@ import { boardTarget, isBoardId, onBoard, WRONG_BOARD, type BoardScope } from ".
 import { StudioConfig } from "./config.js";
 import { num, table } from "./db.js";
 import { StudioError } from "./errors.js";
+import { isTextRow } from "./gemini/price.js";
 import { assertOpenToPerson, scopeInput, type ResolvedScope } from "./scope.js";
 
 export const BOARD_ORIGIN = "board";
@@ -188,8 +189,8 @@ export async function scopeForBoardRun(ctx: PluginContext, companyId: string, bo
 /** One generation's state for its output card, checked against the board like a file. */
 export async function boardGenerationState(ctx: PluginContext, companyId: string, board: BoardScope, generationId: string, restriction: ActingRestriction) {
   const target = await boardTarget(ctx, companyId, board);
-  const rows = await ctx.db.query<{ id: string; status: string; asset_id: string | null; client_kind: string | null; client_ref: string | null; error_message: string | null; model: string }>(
-    `SELECT id, status, asset_id, client_kind, client_ref, error_message, model FROM ${table(ctx, "generations")} WHERE company_id = $1 AND id = $2`,
+  const rows = await ctx.db.query<{ id: string; status: string; asset_id: string | null; client_kind: string | null; client_ref: string | null; error_message: string | null; model: string; provider: string }>(
+    `SELECT id, status, asset_id, client_kind, client_ref, error_message, model, provider FROM ${table(ctx, "generations")} WHERE company_id = $1 AND id = $2`,
     [companyId, generationId],
   );
   const row = rows[0];
@@ -197,5 +198,6 @@ export async function boardGenerationState(ctx: PluginContext, companyId: string
   const scope = (row.client_ref ? { kind: row.client_kind, id: row.client_ref } : null) as ClientScope;
   if (!onBoard(scope, target)) throw new StudioError("That generation is not this board's work.", WRONG_BOARD);
   assertOpenToPerson(scope, restriction);
-  return { id: row.id, status: row.status, assetId: row.asset_id, model: row.model, error: row.status === "failed" ? row.error_message : null };
+  // A Gemini write row (text, `asset_id` NULL) is never a file the card could show.
+  return { id: row.id, status: row.status, assetId: row.asset_id, model: row.model, output: isTextRow({ provider: row.provider, model: row.model }) ? ("text" as const) : ("file" as const), error: row.status === "failed" ? row.error_message : null };
 }

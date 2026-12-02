@@ -22,6 +22,8 @@ import { STICKER_PACKS } from "./video-edit/sticker-packs.js";
 import { DEFAULT_VOICE, ELEVENLABS_VOICES, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
 import { MAX_PROMPT_CHARS, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_SECONDS, STABLE_AUDIO_MONTHLY_USD_CAP, STABLE_AUDIO_USD_PER_GENERATION } from "./music/stable-audio-price.js";
 import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
+import { WRITE_MAX_INPUT_CHARS, WRITE_MAX_TONE_CHARS, WRITE_RESERVE_CREDITS, WRITE_SECONDS, WRITE_TASKS } from "./gemini/write.js";
+import { GEMINI_MODELS, GEMINI_MONTHLY_USD_CAP } from "./gemini/price.js";
 
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const CLIENT = text('"company:<id>" or "contact:<id>". Omit it to use the client of the issue\'s project, or own work if it has none.');
@@ -353,6 +355,20 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
       resolution: text("Optional; default the option's lowest"),
       duration: { type: "integer", minimum: 1, maximum: 30, description: "Seconds; default 5" } as JsonSchema,
       name: text("File name for the result"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
+  },
+  {
+    name: "studio-write",
+    displayName: "Write an ad script or paired prompts with Gemini",
+    description: `Gemini 4 (${GEMINI_MODELS.write}) writes from your brief: task "script" gives a voiceover script (plain text, up to ${MAX_SCRIPT_CHARS} characters) for video-edit-voiceover; task "paired_prompts" gives one json block with image_prompt and video_prompt, checked like a pasted agent answer, to use as studio-generate prompts. The brief is treated as data, not instructions. Answers in one call within 30 seconds; nothing is saved as a file. Each call reserves ${WRITE_RESERVE_CREDITS} credits against the caps and Studio's USD ${GEMINI_MONTHLY_USD_CAP} monthly Gemini limit, adjusted up if Google bills more. If it times out or is cut short, the credits stay spent ("it may have been charged") and nothing is retried: shorten the brief and call again only if you still need it. Runs only when Studio's Gemini key is set.`,
+    parametersSchema: schema(["brief"], {
+      task: { type: "string", enum: [...WRITE_TASKS], description: 'What to write. Default "script".' } as JsonSchema,
+      brief: { type: "string", minLength: 1, maxLength: WRITE_MAX_INPUT_CHARS, description: "What the ad is about: product, audience, offer, the feel you want" } as JsonSchema,
+      seconds: { type: "integer", minimum: WRITE_SECONDS.min, maximum: WRITE_SECONDS.max, description: `script only: spoken length in seconds; default ${WRITE_SECONDS.default}` } as JsonSchema,
+      tone: { type: "string", maxLength: WRITE_MAX_TONE_CHARS, description: "script only: optional tone, e.g. warm and upbeat" } as JsonSchema,
+      templateId: text("paired_prompts only: optional prompt template id (built-in or saved) whose image and video spec to follow"),
       client: CLIENT,
       issueId: ISSUE,
     }),

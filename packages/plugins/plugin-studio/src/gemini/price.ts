@@ -48,6 +48,12 @@ export const GEMINI_MODELS = {
   write: "gemini-4-hydrogen",
 } as const;
 
+/**
+ * A `generations` row that holds text Gemini wrote (gemini/write.ts), not a file: it succeeds with `asset_id` NULL.
+ * Every reader of `asset_id` checks this so a text row never shows as a missing or broken file.
+ */
+export const isTextRow = (row: { provider?: string | null; model?: string | null }): boolean => row.provider === "gemini" && row.model === GEMINI_MODELS.write;
+
 /** Flat price per request. */
 export const LYRIA_USD: Readonly<Record<string, number>> = { "lyria-3-clip-preview": 0.04, "lyria-3.5": 0.08 };
 

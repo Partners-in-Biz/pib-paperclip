@@ -68,6 +68,12 @@ Studio calls Google's Gemini API (Interactions API) directly with one key for ev
 - Money: only a refusal Google did not bill (400, 401, 403, 404, 429) is refunded. A timeout (`GEMINI_TTS_TIMEOUT_MS`, 180 s), 5xx or a body that is not WAV keeps the credits ("It may have been charged"); a store failure after a good voice keeps them too ("charged, not saved"). xAI and ElevenLabs voiceovers are unchanged.
 - A Gemini voice that takes over 12 s answers `status: "synthesizing"`; the voice lands in the Library and is added with Add audio. Probe and placement end by 27 s, else `voiceover_not_placed` (asset and charge kept).
 
+## Gemini writing (0.1.92)
+
+- Gemini 4 (`gemini-4-hydrogen`) writes an ad voiceover script (plain text, at most 4,000 characters) or a paired image + video JSON prompt (one json block, checked by the same parser as a pasted agent answer). Agents use the `studio-write` tool; people use "Write with Gemini" in the "Paste agent prompts" box and "Write script with Gemini" in the voiceover dialog. Both show only when `gemini.apiKey` resolves (or `PIB_STUDIO_FAKE_PROVIDER=1`).
+- One unary call, `store:false`, `max_output_tokens` 2048, `thinking_level` low, 20 s timeout inside the 30 s RPC. The brief (and tone and template) is fenced in tags the fixed system instruction names as quoted data; the key is only in the header. Briefs and templates over 4,000 characters are refused before anything is written.
+- Money: each call is one `generations` row (`provider = 'gemini'`, `status` `synthesizing`) with a 0.4-credit reserve (USD 0.025) under the USD 30 Gemini cap, settled `succeeded` with `asset_id` NULL (text is never a file) or `failed`. Only a refusal Google did not bill is refunded; a timeout, 5xx, `incomplete` ("cut short") or an unusable answer keeps the reserve and is never retried by Studio. Usage above the reserve adjusts up. A row left `synthesizing` (crash) is failed by the 10-minute sweeper without a refund.
+
 ## Rolling back Gemini
 
 There is no migration, but a release with Gemini leaves rows old code mishandles: open `provider = 'gemini'` rows would be submitted to or polled on Higgsfield. Before installing a version without Gemini, in this order:

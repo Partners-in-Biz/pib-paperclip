@@ -112,6 +112,7 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
   assertListOpen(clients.length > 0 || assets.some((a) => a.client) || caps.some((c) => isClientKey(c.scopeKey)) || history.some((h) => isClientKey(h.scopeKey)), restriction);
   // Every option per capability (stt, tts, lipsync) with its price, quality note and default flag (PAR-8436).
   const providerChoices = await providerOptions(new StudioConfig(ctx, companyId));
+  const gemini = await geminiReady(new StudioConfig(ctx, companyId));
   const clientUsage = await Promise.all(
     caps
       .filter((c) => isClientKey(c.scopeKey))
@@ -138,6 +139,8 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
       .filter((a) => a.status !== "terminated")
       .map((a) => ({ id: String(a.id), name: String(a.name ?? a.id), title: a.title ?? null }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    ...pageModelsFor(await geminiReady(new StudioConfig(ctx, companyId))),
+    ...pageModelsFor(gemini),
+    // "Write with Gemini" and "Write script" show only when this is true (PAR-16134).
+    geminiWrite: gemini,
   };
 }
