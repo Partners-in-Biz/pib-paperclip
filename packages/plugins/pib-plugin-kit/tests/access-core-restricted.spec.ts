@@ -12,12 +12,12 @@ import { NOT_SCOPABLE_CODE, NOT_SCOPABLE_MESSAGE } from "../src/permissions.js";
 const CO = "11111111-1111-4111-8111-111111111111";
 const TABLE: AccessTable = {
   scoped: { resource: "crm.contacts", action: "view", scoped: true },
-  mail: { resource: "mailbox.mail", action: "view" },
-  "api:mail": { resource: "mailbox.mail", action: "view" },
+  mail: { resource: "accounting.ledger", action: "view" },
+  "api:mail": { resource: "accounting.ledger", action: "view" },
 };
 type Mode = "off" | "report" | "enforce";
 const LINKED = { preset: "client", allow: ["crm.contacts:view"], deny: [], linkedCompanyIds: ["c1"], scopeOverrides: {} };
-const LINKED_MAIL = { ...LINKED, allow: ["crm.contacts:view", "mailbox.mail:view"] };
+const LINKED_MAIL = { ...LINKED, allow: ["crm.contacts:view", "accounting.ledger:view"] };
 
 function fake(pluginKey: string, mode: Mode | null) {
   const state = new Map<string, unknown>();

@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginApiRequestInput, PluginApiResponse } from "@paperclipai/plugin-sdk";
-import { pluginUiBase, requirePublicBaseUrl, TokenKeyError } from "@partnersinbiz/pib-plugin-kit";
+import { LOCAL_BOARD_USER_ID, pluginUiBase, requirePublicBaseUrl, roleOf, TokenKeyError } from "@partnersinbiz/pib-plugin-kit";
 import { gmailRedirectUri, loadMailboxConfig } from "../config.js";
 import { ensureDefaultDelegations } from "../delegations.js";
 import { MailboxError } from "../domain.js";
@@ -80,8 +80,31 @@ export async function oauthComplete(env: Env, input: PluginApiRequestInput): Pro
     const existing = await env.store.findAccountByAddress(session.companyId, profile.emailAddress);
     const accountId = existing?.id ?? randomUUID();
     if (!existing) {
+      let isAdmin = userId === LOCAL_BOARD_USER_ID;
+      if (!isAdmin && userId) {
+        if (typeof env.ctx.access?.members?.list === "function") {
+          try {
+            const role = await roleOf(env.ctx, session.companyId, userId);
+            isAdmin = role === "owner" || role === "admin";
+          } catch {
+            isAdmin = false;
+          }
+        } else {
+          isAdmin = true;
+        }
+      }
       const current = await env.store.defaultAccount(session.companyId);
-      await env.store.insertAccount({ id: accountId, companyId: session.companyId, provider: "gmail", address: profile.emailAddress, ownerUserId: userId, isDefault: !current });
+      await env.store.insertAccount({
+        id: accountId,
+        companyId: session.companyId,
+        provider: "gmail",
+        address: profile.emailAddress,
+        ownerUserId: userId,
+        isDefault: isAdmin && !current,
+        visibility: "private",
+        sharedWithUserIds: [],
+        autoTasksMode: isAdmin ? "company_default" : "off",
+      });
     }
     await env.store.updateAccount(session.companyId, accountId, {
       provider: "gmail",

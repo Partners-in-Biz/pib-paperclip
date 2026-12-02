@@ -19,6 +19,12 @@ export interface BounceInfo {
 /** `pending`: a send-only account whose domain is not verified at the provider yet. */
 export type AccountStatus = "manual" | "connected" | "needs_reconnect" | "disconnected" | "pending";
 
+/** `private`: only the mailbox owner sees it; `shared`: visible to `shared_with_user_ids` (or all members when empty). */
+export type AccountVisibility = "private" | "shared";
+
+/** Per-mailbox inbound reply-task behaviour: company triage/agent, assigned to mailbox owner only, or off. */
+export type AutoTasksMode = "company_default" | "owner" | "off";
+
 export interface AccountRow {
   id: string;
   company_id: string;
@@ -38,6 +44,12 @@ export interface AccountRow {
   is_default: boolean;
   label_ids: Record<string, string> | null;
   owner_user_id: string | null;
+  /** `private` (default for personal mailboxes) or `shared` (shared inbox / chosen people). */
+  visibility?: AccountVisibility;
+  /** User ids a `shared` mailbox is shared with; empty array on `shared` means everyone with Mailbox access. */
+  shared_with_user_ids?: string[];
+  /** Inbound reply-task mode for this mailbox (`company_default`, `owner`, or `off`). */
+  auto_tasks_mode?: AutoTasksMode;
   /** The client this mailbox belongs to (null: the company's own mailbox). It sends only that client's mail, and the leads it receives go to the CRM in the client's scope. */
   client_kind: string | null;
   client_ref: string | null;
@@ -358,6 +370,7 @@ export interface OAuthSessionRow {
 
 export interface InboxFilter {
   accountId?: string | null;
+  accountIds?: readonly string[];
   category?: string | null;
   needsReply?: boolean;
   clientKind?: string | null;

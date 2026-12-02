@@ -43,12 +43,15 @@ describe("Mailbox access guard", () => {
     expect(direct).toEqual([]);
   });
 
-  it("no entry is scoped, every row names a Mailbox resource, and the table's ADMIN_ONLY is the kit's", () => {
+  it("every row names a Mailbox resource, mail and personal account actions are scoped, settings are company-wide, and ADMIN_ONLY is the kit's", () => {
     for (const [key, entry] of Object.entries(ACCESS_TABLE)) {
       if (typeof entry !== "object" || !("resource" in entry)) continue;
       expect(entry.resource, key).toMatch(/^mailbox\.(mail|accounts|settings)$/);
-      expect(entry.scoped, key).toBeUndefined();
+      if (entry.resource === "mailbox.mail") expect(entry.scoped, key).toBe(true);
+      if (entry.resource === "mailbox.settings") expect(entry.scoped, key).toBeUndefined();
     }
+    expect(ACCESS_TABLE["mailbox.set-account-sharing"]).toEqual({ resource: "mailbox.accounts", action: "edit", scoped: true });
+    expect(ACCESS_TABLE["mailbox.set-default"]).toEqual({ resource: "mailbox.accounts", action: "edit" });
     expect(ACCESS_TABLE["mailbox.preferences-save"]).toBe(ADMIN_ONLY);
     expect(Object.values(ACCESS_TABLE).some((e) => typeof e === "object" && "anyMember" in e)).toBe(false);
   });

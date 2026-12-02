@@ -80,9 +80,16 @@ export interface EnsureResult {
 
 const lastRun = new Map<string, number>();
 
-/** Own Gmail mailboxes a default may cover: connected once (a sealed token), not disconnected, not a client's. */
+/** Own Gmail mailboxes a default may cover: connected once (a sealed token), not disconnected, not a client's, and on company triage mode. */
 export function defaultMailboxes(accounts: AccountRow[]): AccountRow[] {
-  return accounts.filter((account) => Boolean(account.token_sealed) && account.status !== "disconnected" && account.status !== "manual" && !account.client_ref);
+  return accounts.filter(
+    (account) =>
+      Boolean(account.token_sealed) &&
+      account.status !== "disconnected" &&
+      account.status !== "manual" &&
+      !account.client_ref &&
+      (account.auto_tasks_mode ?? "company_default") === "company_default",
+  );
 }
 
 /**

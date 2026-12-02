@@ -155,7 +155,7 @@ describe("catalog additions (plan 4.7)", () => {
     ["crm.esign", CRUD, true],
     ["crm.care", CRUD, true],
     ["crm.drive", ["view", "create", "delete"], true],
-    ["mailbox.accounts", CRUD, false],
+    ["mailbox.accounts", CRUD, true],
     ["cockpit.paper", ["view", "create", "edit", "approve"], false],
     ["ads.work", [...CRUD, "approve"], true],
     ["studio.work", [...CRUD, "export"], false],

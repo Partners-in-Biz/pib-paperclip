@@ -22,6 +22,8 @@ import {
   HANDOFF_EVENTS,
   installAskEffects,
   isModuleEnabled,
+  listManagedCrmCompanyIds,
+  LOCAL_BOARD_USER_ID,
   registerAskEffect,
   registerCompanyBootstrap,
   registerConsentReceiver,
@@ -30,6 +32,7 @@ import {
   registerModuleWatch,
   registerClientProjectWatch,
   registerRoleWatch,
+  roleOf,
   settleOutbox,
   syncAllCompanies,
   trackJob,
@@ -44,6 +47,7 @@ import {
   registerCrmProjection,
   rememberPluginUiBase,
   valueAtPath,
+  type AccessCheck,
   type MailAddress,
   type PreferenceValue,
   type MailSendRequested,
@@ -51,6 +55,7 @@ import {
   type RolesPayload,
 } from "@partnersinbiz/pib-plugin-kit";
 import { ACCESS_TABLE } from "./access-table.js";
+import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer } from "./mailbox-scope.js";
 import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
 import { getAttachment, listMailboxes } from "./agent-mail.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
@@ -125,7 +130,8 @@ const plugin = definePlugin({
     env = createEnv(ctx, store);
     skillSync = createSkillSyncer(ctx, SKILLS);
     // companyBilling: a client's billing email is one way to tell that a recipient belongs to a customer (PAR-12249).
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyBilling: true });
+    // companyManagers: lets linked-scope employees see client mailboxes for CRM companies they manage.
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyBilling: true, companyManagers: true });
     registerModuleWatch(ctx);
     registerRoleWatch(ctx);
     // The CRM's client-to-project links: a reply issue opens in the client's own project.
@@ -142,7 +148,11 @@ const plugin = definePlugin({
     registerConsentReceiver(ctx, { plugin: PLUGIN_ID, onConsent: (companyId, consent) => onConsentRecorded(requireEnv(), companyId, consent) });
 
     // Every action, tool and API route goes through the access guard (PAR-12682). With the switch off it is a pass-through.
-    const g = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: ACCESS_TABLE });
+    const g = createAccessGuard(ctx, {
+      pluginKey: PLUGIN_ID,
+      table: ACCESS_TABLE,
+      linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, ctx.db.namespace, companyId, userId),
+    });
     guard = g;
     for (const routeKey of API_ROUTE_KEYS) g.apiRoute(routeKey, (input) => handleApiRoute(requireEnv(), input));
 
@@ -154,22 +164,30 @@ const plugin = definePlugin({
       });
     }
 
-    const user = (key: string, fn: (companyId: string, userId: string, params: Record<string, unknown>) => Promise<unknown>) =>
-      g.action(key, (params, context) => fn(requiredCompany(context), requiredUser(context), params));
+    const user = (
+      key: string,
+      fn: (companyId: string, userId: string, params: Record<string, unknown>, check: AccessCheck) => Promise<unknown>,
+    ) => g.action(key, (params, context, check) => fn(requiredCompany(context), requiredUser(context), params, check));
 
-    g.action("mailbox.load", async (params, context) => {
+    g.action("mailbox.load", async (params, context, check) => {
       const companyId = requiredCompany(context);
       // The page never waits long for the skill sync (kit `soon`).
       await skillSync?.soon(companyId);
       await rememberCompany(ctx, companyId);
-      return load(ctx, companyId, params);
+      const viewer = await resolveViewer(ctx, companyId, context.actor.type === "user" ? context.actor.userId ?? null : null, check);
+      return load(ctx, companyId, params, viewer);
     });
     g.action("mailbox.preferences-load", (_params, context) => preferencesLoad(ctx, requiredCompany(context)));
     g.action("mailbox.preferences-save", (params, context) => preferencesSave(ctx, context, (params.patch ?? {}) as Record<string, PreferenceValue | null>));
     g.action("mailbox.sync-skills", async (_params, context) => ({ results: await skillSync?.force(requiredCompany(context)) }));
-    g.action("mailbox.create-draft", (params, context) =>
-      createDraft(requiredCompany(context), context.actor.agentId, params, context.actor.type === "agent", drafter(context)),
-    );
+    g.action("mailbox.create-draft", async (params, context, check) => {
+      const companyId = requiredCompany(context);
+      if (context.actor.type === "user") {
+        const viewer = await resolveViewer(ctx, companyId, context.actor.userId ?? null, check);
+        await assertAccountAccess(companyId, requiredString(params, "accountId"), viewer);
+      }
+      return createDraft(companyId, context.actor.agentId, params, context.actor.type === "agent", drafter(context));
+    });
     g.action("mailbox.create-email-template", (params, context) => createEmailTemplateAction(requiredCompany(context), params));
     g.action("mailbox.list-email-templates", (_params, context) => requireStore().listTemplates(requiredCompany(context)));
 
@@ -177,13 +195,34 @@ const plugin = definePlugin({
     // access or reads mail is for a signed-in person only; an agent uses the tools of the same names, which check its delegation.
     user("mailbox.create-account", (companyId, userId, params) => createAccount(companyId, userId, params));
     user("mailbox.create-delegation", (companyId, userId, params) => createDelegation(companyId, params, userId));
-    user("mailbox.list-inbox", (companyId, _userId, params) => listInbox(companyId, params));
-    user("mailbox.mark-read", (companyId, _userId, params) => markRead(companyId, params));
-    user("mailbox.list-threads", (companyId, _userId, params) => listThreads(companyId, params));
+    user("mailbox.list-inbox", async (companyId, userId, params, check) =>
+      listInbox(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.mark-read", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, requiredString(params, "messageId"), viewer);
+      return markRead(companyId, params);
+    });
+    user("mailbox.list-threads", async (companyId, userId, params, check) =>
+      listThreads(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
+    );
 
     user("mailbox.connect-start", (companyId, userId, params) => connectStart(requireEnv(), companyId, userId, params));
-    user("mailbox.disconnect", (companyId, _userId, params) => disconnect(requireEnv(), companyId, requiredString(params, "accountId")));
-    user("mailbox.delete-account", (companyId, _userId, params) => removeAccount(requireEnv(), companyId, requiredString(params, "accountId")));
+    user("mailbox.disconnect", async (companyId, userId, params, check) => {
+      const accountId = requiredString(params, "accountId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertAccountManageable(companyId, accountId, viewer);
+      return disconnect(requireEnv(), companyId, accountId);
+    });
+    user("mailbox.delete-account", async (companyId, userId, params, check) => {
+      const accountId = requiredString(params, "accountId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertAccountManageable(companyId, accountId, viewer);
+      return removeAccount(requireEnv(), companyId, accountId);
+    });
+    user("mailbox.set-account-sharing", async (companyId, userId, params, check) =>
+      setAccountSharing(ctx, companyId, userId, params, check),
+    );
     user("mailbox.set-default", async (companyId, _userId, params) => {
       const account = await requireStore().getAccount(companyId, requiredString(params, "accountId"));
       if (!account || account.status !== "connected") throw new MailboxError("Only a connected Gmail account can be the default");
@@ -254,54 +293,126 @@ const plugin = definePlugin({
     // "Check now" for the one-click unsubscribe link: the Mailbox posts to its own address and records whether the proxy passed the token on.
     user("mailbox.check-unsubscribe-proxy", (companyId) => checkUnsubscribeProxy(companyId));
     user("mailbox.client-maps", (companyId) => clientMapOverview(requireStore(), companyId));
-    user("mailbox.crm-clients", async (companyId) => ({ clients: (await requireStore().crmClients(companyId, 500)).map((c) => ({ ref: `${c.kind}:${c.id}`, name: c.name, kind: c.kind })) }));
+    user("mailbox.crm-clients", async (companyId, userId, _params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const all = await requireStore().crmClients(companyId, 500);
+      const filtered = viewer.ownCompanyIds === null ? all : all.filter((c) => c.kind === "company" && viewer.ownCompanyIds!.has(c.id));
+      return { clients: filtered.map((c) => ({ ref: `${c.kind}:${c.id}`, name: c.name, kind: c.kind })) };
+    });
     user("mailbox.add-client-map", async (companyId, userId, params) => {
       const { map, filed, rehanded } = await addClientMap(requireEnv(), companyId, clientMapInput(params), userId);
       return { id: map.id, filed, rehanded };
     });
     user("mailbox.remove-client-map", (companyId, _userId, params) => removeClientMap(requireStore(), companyId, requiredString(params, "mapId")));
-    user("mailbox.sync-now", (companyId, _userId, params) => syncNow(companyId, optionalString(params, "accountId")));
-    user("mailbox.inbox", (companyId, _userId, params) => inboxView(companyId, params));
-    user("mailbox.sent", (companyId, _userId, params) => sentView(companyId, params));
-    user("mailbox.retry-send", (companyId, _userId, params) => retrySend(requireEnv(), companyId, requiredString(params, "key")));
-    user("mailbox.correct-triage", (companyId, userId, params) => correctTriageFor(companyId, requiredString(params, "messageId"), params, userId, null));
+    user("mailbox.sync-now", async (companyId, userId, params, check) =>
+      syncNow(companyId, optionalString(params, "accountId"), await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.inbox", async (companyId, userId, params, check) =>
+      inboxView(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.sent", async (companyId, userId, params, check) =>
+      sentView(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.retry-send", async (companyId, userId, params, check) => {
+      const key = requiredString(params, "key");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const row = await requireStore().getSend(companyId, key);
+      if (row?.account_id) await assertAccountVisible(companyId, row.account_id, viewer);
+      return retrySend(requireEnv(), companyId, key);
+    });
+    user("mailbox.correct-triage", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return correctTriageFor(companyId, messageId, params, userId, null);
+    });
     user("mailbox.triage-stats", (companyId, _userId, params) => triageStats(ctx, companyId, params));
     // A person works on a draft: change it, ask its agent for a new version, or delete it (with the reason the agent learns from).
-    user("mailbox.update-draft", (companyId, userId, params) => editDraft(requireEnv(), companyId, params, { kind: "user", id: userId }));
-    user("mailbox.delete-draft", (companyId, _userId, params) => deleteDraftWithReason(requireEnv(), companyId, params));
-    user("mailbox.request-rewrite", (companyId, userId, params) => requestRewrite(requireEnv(), companyId, params, userId));
+    user("mailbox.update-draft", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const id = optionalString(params, "messageId") ?? optionalString(params, "draftId");
+      if (id) await assertMessageVisible(companyId, id, viewer);
+      return editDraft(requireEnv(), companyId, params, { kind: "user", id: userId });
+    });
+    user("mailbox.delete-draft", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const id = optionalString(params, "messageId") ?? optionalString(params, "draftId");
+      if (id) await assertMessageVisible(companyId, id, viewer);
+      return deleteDraftWithReason(requireEnv(), companyId, params);
+    });
+    user("mailbox.request-rewrite", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const id = optionalString(params, "messageId") ?? optionalString(params, "draftId");
+      if (id) await assertMessageVisible(companyId, id, viewer);
+      return requestRewrite(requireEnv(), companyId, params, userId);
+    });
     user("mailbox.contact-search", async (companyId, _userId, params) => ({ contacts: await contactSearch(companyId, optionalString(params, "q") ?? "") }));
-    user("mailbox.gmail-signature", async (companyId, _userId, params) => {
-      const account = await requireStore().getAccount(companyId, requiredString(params, "accountId"));
-      if (!account) throw new MailboxError("Mailbox not found");
+    user("mailbox.gmail-signature", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const account = await assertAccountVisible(companyId, requiredString(params, "accountId"), viewer);
       return mailboxSignature(requireEnv(), companyId, account);
     });
-    user("mailbox.send-draft", (companyId, _userId, params) => sendDraft(companyId, null, requiredString(params, "messageId")));
-    user("mailbox.delete-mail", (companyId, _userId, params) =>
-      deleteMail(requireEnv(), companyId, Array.isArray(params.messageIds) ? params.messageIds.map(String) : [requiredString(params, "messageId")]),
-    );
-    user("mailbox.start-reply", (companyId, userId, params) =>
-      startReply(requireEnv(), companyId, userId, requiredString(params, "messageId"), replyMode(params.mode), {
+    user("mailbox.send-draft", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return sendDraft(companyId, null, messageId);
+    });
+    user("mailbox.delete-mail", async (companyId, userId, params, check) => {
+      const ids = Array.isArray(params.messageIds) ? params.messageIds.map(String) : [requiredString(params, "messageId")];
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      for (const id of ids) await assertMessageVisible(companyId, id, viewer);
+      return deleteMail(requireEnv(), companyId, ids);
+    });
+    user("mailbox.start-reply", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return startReply(requireEnv(), companyId, userId, messageId, replyMode(params.mode), {
         isPrivate: (row) => isPrivateMessage(companyId, row),
         insertDraft: (row) => requireStore().insertDraft(row as Parameters<ReturnType<typeof requireStore>["insertDraft"]>[0]),
-      }),
-    );
-    user("mailbox.get-message", (companyId, _userId, params) => getMessage(companyId, requiredString(params, "messageId"), params, null));
+      });
+    });
+    user("mailbox.get-message", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      return getMessage(companyId, messageId, params, null, viewer);
+    });
     // Give to agent (PAR-8137): the New Task popup's prefill, then the link and the client re-check once the task exists.
-    user("mailbox.handoff-prepare", (companyId, _userId, params) =>
-      prepareHandoff(handoffDeps(ctx, companyId), { messageId: requiredString(params, "messageId"), scope: handoffScope(params.scope), link: optionalString(params, "link") ?? null }),
-    );
+    user("mailbox.handoff-prepare", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return prepareHandoff(handoffDeps(ctx, companyId), { messageId, scope: handoffScope(params.scope), link: optionalString(params, "link") ?? null });
+    });
     // The thread around a mail or draft and the tasks linked to it (detail view), and one line per mail (the lists).
-    user("mailbox.thread-context", (companyId, _userId, params) => threadContext(mailLinksDeps(ctx, companyId), requiredString(params, "messageId")));
-    user("mailbox.task-links", async (companyId, _userId, params) => ({
-      links: await taskLinks(mailLinksDeps(ctx, companyId), Array.isArray(params.messageIds) ? params.messageIds.filter((id): id is string => typeof id === "string") : []),
-    }));
+    user("mailbox.thread-context", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return threadContext(mailLinksDeps(ctx, companyId), messageId);
+    });
+    user("mailbox.task-links", async (companyId, userId, params, check) => {
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      const ids = Array.isArray(params.messageIds) ? params.messageIds.filter((id): id is string => typeof id === "string") : [];
+      const visible = await visibleIdsFor(companyId, viewer);
+      const allowedIds: string[] = [];
+      if (ids.length > 0 && visible.length > 0) {
+        const visibleSet = new Set(visible);
+        const rows = await requireStore().messagesByIds(companyId, ids);
+        for (const r of rows) if (visibleSet.has(r.account_id)) allowedIds.push(r.id);
+      }
+      return { links: await taskLinks(mailLinksDeps(ctx, companyId), allowedIds) };
+    });
     // Email cards on a planning canvas (PAR-14389 C.2): resolve and related only, no search. Through the guard (`g.action`, mailbox.mail view), not `user`:
     // the kit answers agents and restricted members, and who may see a card is who may open it through mailbox.get-message.
     registerCanvasCards({ register: g.action, kinds: [mailCardKind({ store: requireStore, isPrivate: isPrivateMessage })] });
-    user("mailbox.handoff-record", (companyId, _userId, params) =>
-      recordHandoff(handoffDeps(ctx, companyId), { messageId: requiredString(params, "messageId"), scope: handoffScope(params.scope), issueId: requiredString(params, "issueId") }),
-    );
+    user("mailbox.handoff-record", async (companyId, userId, params, check) => {
+      const messageId = requiredString(params, "messageId");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertMessageVisible(companyId, messageId, viewer);
+      return recordHandoff(handoffDeps(ctx, companyId), { messageId, scope: handoffScope(params.scope), issueId: requiredString(params, "issueId") });
+    });
 
     ctx.jobs.register(SYNC_JOB_KEY, async () => {
       await trackJob(ctx, SYNC_JOB_KEY, async () => {
@@ -542,7 +653,7 @@ function configured(raw: Record<string, unknown>, path: string): boolean {
   return typeof value === "string" ? value.trim().length > 0 : Boolean(value && typeof value === "object");
 }
 
-function accountView(account: AccountRow) {
+function accountView(account: AccountRow, viewer?: MailboxViewer) {
   return {
     id: account.id,
     provider: account.provider,
@@ -556,6 +667,11 @@ function accountView(account: AccountRow) {
     last_error: account.last_error,
     sync_stats: account.sync_stats,
     connected_at: account.connected_at,
+    visibility: account.visibility ?? "private",
+    shared_with_user_ids: account.shared_with_user_ids ?? [],
+    auto_tasks_mode: account.auto_tasks_mode ?? "company_default",
+    can_manage: viewer ? canManageAccount(viewer, account) : true,
+    is_owner: Boolean(viewer?.userId && account.owner_user_id === viewer.userId),
     client_kind: account.client_kind,
     client_ref: account.client_ref,
     from_name: account.from_name,
@@ -563,6 +679,87 @@ function accountView(account: AccountRow) {
     /** `gmail`, or `email-provider` for a send-only account (no inbox, no sync, no sign-in). */
     kind: isEspProvider(account.provider) ? "email-provider" : "gmail",
   };
+}
+
+async function resolveViewer(ctx: PluginContext, companyId: string, userId: string | null, check: AccessCheck): Promise<MailboxViewer> {
+  const ownCompanyIds = check.decision.scope === "linked" ? new Set(check.decision.companyIds) : null;
+  if (!userId) return { userId: null, isAdmin: true, ownCompanyIds };
+  if (userId === LOCAL_BOARD_USER_ID) return { userId, isAdmin: true, ownCompanyIds };
+  let isAdmin = check.decision.scope === "all";
+  if (typeof ctx.access?.members?.list === "function") {
+    try {
+      const role = await roleOf(ctx, companyId, userId);
+      if (role !== null) isAdmin = role === "owner" || role === "admin";
+    } catch {
+      // keep scope fallback when member directory is unavailable
+    }
+  }
+  return { userId, isAdmin, ownCompanyIds };
+}
+
+async function visibleIdsFor(companyId: string, viewer: MailboxViewer): Promise<string[]> {
+  const accounts = await requireStore().listAccounts(companyId);
+  return [...visibleAccountIds(viewer, accounts)];
+}
+
+async function assertAccountVisible(companyId: string, accountId: string, viewer: MailboxViewer): Promise<AccountRow> {
+  const account = await requireStore().getAccount(companyId, accountId);
+  if (!account || !canSeeAccount(viewer, account)) throw new MailboxError("Mailbox not found");
+  return account;
+}
+
+async function assertAccountAccess(companyId: string, accountId: string, viewer: MailboxViewer): Promise<void> {
+  const account = await requireStore().getAccount(companyId, accountId);
+  if (!account) {
+    if (viewer.isAdmin && viewer.ownCompanyIds === null) return;
+    throw new MailboxError("Mailbox not found");
+  }
+  if (!canSeeAccount(viewer, account)) throw new MailboxError("Mailbox not found");
+}
+
+async function assertAccountManageable(companyId: string, accountId: string, viewer: MailboxViewer): Promise<AccountRow> {
+  const account = await requireStore().getAccount(companyId, accountId);
+  if (!account) throw new MailboxError("Mailbox not found");
+  if (!canManageAccount(viewer, account)) throw new MailboxError("You do not have permission to manage this mailbox");
+  return account;
+}
+
+async function assertMessageVisible(companyId: string, messageId: string, viewer: MailboxViewer): Promise<MessageRow> {
+  const row = await findMessage(companyId, messageId);
+  if (!row) throw new MailboxError("Message not found");
+  await assertAccountAccess(companyId, row.account_id, viewer);
+  return row;
+}
+
+async function setAccountSharing(ctx: PluginContext, companyId: string, userId: string, params: Record<string, unknown>, check: AccessCheck) {
+  const accountId = requiredString(params, "accountId");
+  const viewer = await resolveViewer(ctx, companyId, userId, check);
+  const account = await assertAccountManageable(companyId, accountId, viewer);
+  const patch: Parameters<SqlStore["updateAccount"]>[2] = {};
+  if (params.visibility !== undefined) {
+    if (params.visibility !== "private" && params.visibility !== "shared") {
+      throw new MailboxError("visibility must be private or shared");
+    }
+    patch.visibility = params.visibility;
+  }
+  if (params.sharedWithUserIds !== undefined) {
+    if (!Array.isArray(params.sharedWithUserIds)) throw new MailboxError("sharedWithUserIds must be an array");
+    patch.shared_with_user_ids = [
+      ...new Set(params.sharedWithUserIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim())),
+    ];
+  }
+  if (params.autoTasksMode !== undefined) {
+    if (params.autoTasksMode !== "company_default" && params.autoTasksMode !== "owner" && params.autoTasksMode !== "off") {
+      throw new MailboxError("autoTasksMode must be company_default, owner, or off");
+    }
+    if (!viewer.isAdmin && params.autoTasksMode === "company_default") {
+      throw new MailboxError("Only an owner or admin can route a mailbox to the company triage agent");
+    }
+    patch.auto_tasks_mode = params.autoTasksMode;
+  }
+  await requireStore().updateAccount(companyId, account.id, patch);
+  const updated = await requireStore().getAccount(companyId, account.id);
+  return updated ? accountView(updated, viewer) : { id: account.id };
 }
 
 /** A stored domain check as the page shows it. */
@@ -585,7 +782,7 @@ function domainView(row: DomainCheckRow) {
   };
 }
 
-async function load(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+async function load(ctx: PluginContext, companyId: string, params: Record<string, unknown>, viewer: MailboxViewer) {
   const s = requireStore();
   const uiBase = (await rememberPluginUiBase(ctx, params.uiBase)) ?? (await pluginUiBase(ctx));
   const loaded = await loadMailboxConfig(ctx, companyId);
@@ -596,22 +793,30 @@ async function load(ctx: PluginContext, companyId: string, params: Record<string
   } catch {
     redirectUri = null;
   }
-  const [accounts, delegations, messages, templates, unreadCount, sendCounts, categoryCounts, dailyRows, domains, clientMaps] = await Promise.all([
-    s.listAccounts(companyId),
+  const allAccounts = await s.listAccounts(companyId);
+  const accounts = allAccounts.filter((a) => canSeeAccount(viewer, a));
+  const visibleIds = accounts.map((a) => a.id);
+  const visibleIdSet = new Set(visibleIds);
+  const [delegations, messages, templates, unreadCount, sendCounts, categoryCounts, dailyRows, domains, clientMaps] = await Promise.all([
     s.listDelegations(companyId),
-    s.recentMessages(companyId, 50),
+    s.recentMessages(companyId, 50, visibleIds),
     s.listTemplates(companyId),
-    s.unreadCount(companyId),
-    s.sendCounts(companyId),
-    s.categoryCounts(companyId),
+    s.unreadCount(companyId, visibleIds),
+    s.sendCounts(companyId, visibleIds),
+    s.categoryCounts(companyId, visibleIds),
     // Chart series; a failed read leaves the charts empty, the page still loads.
-    s.dailyCounts(companyId, DAILY_DAYS).catch(() => []),
-    s.listDomainChecks(companyId).catch(() => []),
-    clientMapOverview(s, companyId).catch(() => null),
+    s.dailyCounts(companyId, DAILY_DAYS, visibleIds).catch(() => []),
+    viewer.isAdmin ? s.listDomainChecks(companyId).catch(() => []) : Promise.resolve([]),
+    viewer.isAdmin ? clientMapOverview(s, companyId).catch(() => null) : Promise.resolve(null),
   ]);
   const raw = loaded.raw;
   const settingsLink = await settingsHref(ctx).catch(() => ({ href: "/company/settings/instance/plugins" }));
   return {
+    viewer: {
+      userId: viewer.userId,
+      isAdmin: viewer.isAdmin,
+      scoped: viewer.ownCompanyIds !== null,
+    },
     settings: {
       href: settingsLink.href,
       saved: loaded.config.saved,
@@ -629,9 +834,11 @@ async function load(ctx: PluginContext, companyId: string, params: Record<string
       domainChecks: loaded.config.domainChecks,
       unsubscribeSecret: configured(raw, "unsubscribe.secret"),
     },
-    suppressions: (await s.listSuppressions(companyId, 200).catch(() => [])).map((row) => ({ email: row.email, scope: row.scope, reason: row.reason, source: row.source, at: row.updated_at })),
-    accounts: accounts.map(accountView),
-    delegations,
+    suppressions: viewer.isAdmin
+      ? (await s.listSuppressions(companyId, 200).catch(() => [])).map((row) => ({ email: row.email, scope: row.scope, reason: row.reason, source: row.source, at: row.updated_at }))
+      : [],
+    accounts: accounts.map((a) => accountView(a, viewer)),
+    delegations: delegations.filter((d) => visibleIdSet.has(d.account_id)),
     messages: messages.map(draftView),
     templates,
     unreadCount,
@@ -641,7 +848,7 @@ async function load(ctx: PluginContext, companyId: string, params: Record<string
     daily: shapeDaily(dailyRows, DAILY_DAYS),
     domains: domains.map(domainView),
     clientMaps,
-    esp: await sendingDomainsOverview(ctx, companyId, undefined, false).catch(() => null),
+    esp: viewer.isAdmin ? await sendingDomainsOverview(ctx, companyId, undefined, false).catch(() => null) : null,
   };
 }
 
@@ -706,16 +913,19 @@ function messageView(row: MessageRow) {
   };
 }
 
-async function inboxView(companyId: string, params: Record<string, unknown>) {
+async function inboxView(companyId: string, params: Record<string, unknown>, viewer: MailboxViewer) {
   const s = requireStore();
+  const visibleIds = await visibleIdsFor(companyId, viewer);
   const category = optionalString(params, "category");
   const rows = await s.listInbox(companyId, {
     accountId: optionalString(params, "accountId") ?? null,
+    accountIds: visibleIds,
     category: category && (MAIL_CATEGORIES as readonly string[]).includes(category) ? category : null,
     needsReply: params.needsReply === true,
     limit: params.limit == null ? 100 : integer(params.limit, "limit"),
   });
-  const clients = await s.crmClients(companyId, 500);
+  const allClients = await s.crmClients(companyId, 500);
+  const clients = viewer.ownCompanyIds === null ? allClients : allClients.filter((c) => c.kind === "company" && viewer.ownCompanyIds!.has(c.id));
   return {
     messages: rows.map(messageView),
     clients: clients.map((c) => ({ ref: `${c.kind}:${c.id}`, name: c.name, kind: c.kind })),
@@ -747,11 +957,13 @@ function sendView(row: SendRow) {
   };
 }
 
-async function sentView(companyId: string, params: Record<string, unknown>) {
+async function sentView(companyId: string, params: Record<string, unknown>, viewer: MailboxViewer) {
   const status = optionalString(params, "status");
+  const visibleIds = await visibleIdsFor(companyId, viewer);
   const rows = await requireStore().listSends(companyId, {
     status: status === "sent" || status === "failed" || status === "retrying" || status === "sending" ? status : null,
     limit: params.limit == null ? 100 : integer(params.limit, "limit"),
+    accountIds: visibleIds,
   });
   return { requests: rows.map(sendView) };
 }
@@ -772,12 +984,12 @@ async function triageStats(ctx: PluginContext, companyId: string, params: Record
   };
 }
 
-async function syncNow(companyId: string, accountId: string | undefined) {
+async function syncNow(companyId: string, accountId: string | undefined, viewer: MailboxViewer) {
   const e = requireEnv();
   const s = requireStore();
   const accounts = accountId
-    ? [await s.getAccount(companyId, accountId)].filter((a): a is AccountRow => Boolean(a))
-    : (await s.listAccounts(companyId)).filter((a) => a.status === "connected" && a.token_sealed);
+    ? [await assertAccountVisible(companyId, accountId, viewer)]
+    : (await s.listAccounts(companyId)).filter((a) => a.status === "connected" && a.token_sealed && canSeeAccount(viewer, a));
   if (accounts.length === 0) throw new MailboxError("No connected Gmail account to sync");
   const loaded = await loadMailboxConfig(e.ctx, companyId);
   // Kept small so the action returns quickly; the 2-minute job does the rest.
@@ -1272,12 +1484,14 @@ async function findMessage(companyId: string, id: string): Promise<MessageRow | 
   return (await s.getMessage(companyId, id)) ?? (await s.getMessageByGmailId(companyId, id));
 }
 
-async function listInbox(companyId: string, params: Record<string, unknown>) {
+async function listInbox(companyId: string, params: Record<string, unknown>, viewer?: MailboxViewer) {
   const accountId = requiredString(params, "accountId");
+  const visibleIds = viewer ? await visibleIdsFor(companyId, viewer) : undefined;
   const limit = params.limit == null ? 50 : integer(params.limit, "limit");
   const category = optionalString(params, "category");
   const rows = await requireStore().listInbox(companyId, {
     accountId,
+    ...(visibleIds ? { accountIds: visibleIds } : {}),
     category: category ?? null,
     needsReply: params.needsReply === true,
     limit,
@@ -1306,10 +1520,11 @@ async function createEmailTemplateAction(companyId: string, params: Record<strin
   return template;
 }
 
-async function listThreads(companyId: string, params: Record<string, unknown>) {
+async function listThreads(companyId: string, params: Record<string, unknown>, viewer?: MailboxViewer) {
   const accountId = optionalString(params, "accountId") ?? null;
+  const visibleIds = viewer ? await visibleIdsFor(companyId, viewer) : undefined;
   const limit = params.limit == null ? 50 : integer(params.limit, "limit");
-  const rows = await requireStore().threadRows(companyId, accountId, limit);
+  const rows = await requireStore().threadRows(companyId, accountId, limit, visibleIds);
   const threads = new Map<string, { threadId: string | null; subject: string; items: Array<Record<string, unknown>> }>();
   for (const row of rows) {
     const subject = String(row.subject ?? "No subject").replace(/^((re|fw|fwd):\s*)+/i, "");
@@ -1337,10 +1552,11 @@ async function readableGmailAccount(companyId: string, agentId: string, accountI
   throw new MailboxError("This agent has no read delegation on a connected Gmail mailbox");
 }
 
-async function getMessage(companyId: string, messageId: string, params: Record<string, unknown>, agentId: string | null) {
+async function getMessage(companyId: string, messageId: string, params: Record<string, unknown>, agentId: string | null, viewer?: MailboxViewer) {
   const row = await findMessage(companyId, messageId);
   if (!row) throw new MailboxError("Message not found");
   if (agentId) assertMayRead(await delegationFor(row.account_id, agentId));
+  if (viewer) await assertAccountAccess(companyId, row.account_id, viewer);
   const account = await requireStore().getAccount(companyId, row.account_id);
   const base = { messageId: row.id, accountId: row.account_id, attachments: (row.attachments ?? []).map((a) => ({ attachmentId: a.attachmentId, filename: a.filename, mime: a.mime, bytes: a.bytes })) };
   // A client message may carry a private link (a signing link): nobody gets its text through the Mailbox, whatever mailbox they may read.
