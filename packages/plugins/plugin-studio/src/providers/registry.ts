@@ -16,9 +16,11 @@ import { isTablePriced, localCredits } from "../seedance-price.js";
 import { PIB_BASIC_IDS } from "../video-edit/looks.js";
 import { STICKER_PACKS, stickerIds } from "../video-edit/sticker-packs.js";
 import { elevenLabsSpeechToText, ELEVENLABS_STT_MODEL, fakeSpeechToText, xaiSpeechToText, XAI_STT_MODEL, type SpeechToText } from "../video-edit/stt.js";
-import { elevenLabsTextToSpeech, ELEVENLABS_VOICES, fakeTextToSpeech, xaiTextToSpeech, XAI_VOICES, type TextToSpeech } from "../video-edit/tts.js";
+import { elevenLabsTextToSpeech, ELEVENLABS_VOICES, fakeTextToSpeech, geminiTextToSpeech, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, xaiTextToSpeech, XAI_VOICES, type TextToSpeech } from "../video-edit/tts.js";
+import { fakeGeminiClient } from "../gemini/fake.js";
 import { GEMINI_MODELS, lyriaUsd } from "../gemini/price.js";
-import { ttsCredits } from "../video-edit/tts-price.js";
+import { geminiTtsCredits, ttsCredits } from "../video-edit/tts-price.js";
+import { TTS_PRICE_SWITCH } from "../gemini/price.js";
 import { MUSIC_MAX_SECONDS, STABLE_AUDIO_USD_PER_GENERATION, musicCredits } from "../music/stable-audio-price.js";
 import { geminiMusic, geminiMusicPlan } from "../music/gemini-music.js";
 import { fakeMusic, stabilityMusic, type MusicGenerator } from "../music/stable-audio.js";
@@ -37,8 +39,8 @@ const ELEVENLABS: ProviderEntry = { key: "elevenlabs", label: "ElevenLabs", secr
 
 const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stable Audio)", secret: "stability.apiKey" };
 /**
- * Google Gemini API (PAR-16129, plan PAR-16114 T1). Music (T2) lists it; voiceover (T4)
- * and the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
+ * Google Gemini API (PAR-16129, plan PAR-16114 T1). Music (T2) and voiceover (T4, an option; xAI stays the default)
+ * list it; the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
  */
 export const GEMINI: ProviderEntry = { key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" };
 
@@ -48,7 +50,7 @@ const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };
 const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Fast cut-out" };
 const LOCAL_FINE: ProviderEntry = { key: "local-fine", label: "Fine cut-out (slower)" };
 
-export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [GEMINI, STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
+export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS, GEMINI], music: [GEMINI, STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
 
 /** SHA-256 of the shipped YuNet model (ml-models/SHA256SUMS); `local-face` is configured only when dist/ml/models holds exactly this file. */
 export const YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
@@ -227,6 +229,7 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
   },
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
+    gemini: { price: `About ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH - 1))} credits per 1,000 characters until 2026-12-31, ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH))} from 2027-01-01; counts against the USD 30 Gemini limit`, qualityNote: `Gemini 3.8 Flash TTS, ${GEMINI_TTS_VOICES.length} voices (default ${GEMINI_DEFAULT_VOICE}); may take over 12 s, then it lands in the Library.` },
   },
   music: {
     gemini: { price: `USD ${lyriaUsd(GEMINI_MODELS.musicClip).toFixed(2)} per track up to 30 s (Lyria 3 Clip), USD ${lyriaUsd(GEMINI_MODELS.musicFull).toFixed(2)} longer (Lyria 3.5), up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Google Lyria, instrumental music; every track carries a SynthID watermark" },
@@ -282,12 +285,14 @@ export async function sttFor(override: unknown, config: StudioConfig): Promise<S
 /** Text to speech for `override` (or the company default). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
 export async function ttsFor(override: unknown, config: StudioConfig): Promise<TextToSpeech> {
   const entry = resolveProvider("tts", override, await config.providerDefault("tts"));
-  if (fakeProviderOn()) return fakeTextToSpeech();
+  if (fakeProviderOn()) return entry.key === "gemini" ? geminiTextToSpeech("", undefined, { client: fakeGeminiClient() }) : fakeTextToSpeech();
   switch (entry.key) {
     case "xai":
       return xaiTextToSpeech(await config.xaiKey());
     case "elevenlabs":
       return elevenLabsTextToSpeech(await config.elevenLabsKey());
+    case "gemini":
+      return geminiTextToSpeech(await config.geminiKey());
     default:
       throw new StudioError(`Unknown provider "${entry.key}".`, "bad_request");
   }

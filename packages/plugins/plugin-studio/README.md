@@ -61,6 +61,13 @@ Studio calls Google's Gemini API (Interactions API) directly with one key for ev
 - `output_url` holds the marker `gemini:interaction/<id>`; Studio reads the bytes back from Google, stores them and then deletes the interaction (best effort).
 - The page and board pickers offer it only when `gemini.apiKey` resolves (or `PIB_STUDIO_FAKE_PROVIDER=1`); otherwise the page lists it as unavailable with the reason.
 
+## Gemini voiceover (0.1.90)
+
+- `providers.tts` may now be `gemini` (Gemini 3.8 Flash TTS); `xai` stays the default. The voiceover dialog offers a provider only when its key is set, with that provider's voices (Gemini: 30 voices, default Kore). Agents pass `provider: "gemini"` to `video-edit-voiceover`.
+- Price: chars / 12 seconds of speech at the price of the request date (USD 0.00225 per 10 s, doubling on 2027-01-01) plus the input text; the ceiling is a full 4,000-character script on that date. It counts against the USD 30 Gemini cap, checked under the `provider:gemini` lock. Usage above the estimate adjusts the row up, never down.
+- Money: only a refusal Google did not bill (400, 401, 403, 404, 429) is refunded. A timeout (`GEMINI_TTS_TIMEOUT_MS`, 180 s), 5xx or a body that is not WAV keeps the credits ("It may have been charged"); a store failure after a good voice keeps them too ("charged, not saved"). xAI and ElevenLabs voiceovers are unchanged.
+- A Gemini voice that takes over 12 s answers `status: "synthesizing"`; the voice lands in the Library and is added with Add audio. Probe and placement end by 27 s, else `voiceover_not_placed` (asset and charge kept).
+
 ## Rolling back Gemini
 
 There is no migration, but a release with Gemini leaves rows old code mishandles: open `provider = 'gemini'` rows would be submitted to or polled on Higgsfield. Before installing a version without Gemini, in this order:

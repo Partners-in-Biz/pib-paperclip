@@ -4,6 +4,8 @@
  * reserve, no adjust (the estimate is the charge). Any failure before the asset is stored refunds and fails the row;
  * after it is stored the charge stays and the error names the asset. A `synthesizing` row is never picked by the
  * Higgsfield queue (generation.ts), and one left over 10 minutes is failed there without a refund.
+ * Gemini (PAR-16132) has its own money rules and RPC budget in gemini-voiceover.ts: only a typed "not charged" failure
+ * is refunded, and a slow voice answers `synthesizing`. The xAI and ElevenLabs path below is unchanged by it.
  * Never logs the key or the script.
  */
 import { randomUUID } from "node:crypto";
@@ -19,6 +21,7 @@ import { objectUrl } from "../storage.js";
 import { applyOpsAction } from "./actions.js";
 import { addAudioOps } from "./audio-ops.js";
 import { probeMedia, type ProbeResult } from "./probe.js";
+import { geminiVoiceover } from "./gemini-voiceover.js";
 import { getVideoEdit } from "./store.js";
 import { LIMITS } from "./timeline.js";
 import { type TextToSpeech } from "./tts.js";
@@ -35,10 +38,13 @@ export interface VoiceoverDeps {
   tts?: TextToSpeech;
   /** Stores the MP3; tests replace it. Default: storeAsset in the company's private bucket. */
   store?: (input: StoreInput) => Promise<string>;
-  /** Probes the stored file at `r2Key`; tests replace it. */
-  probe?: (r2Key: string) => Promise<ProbeResult>;
+  /** Probes the stored file at `r2Key`; tests replace it. Gemini passes `timeoutSec`, what is left of the RPC budget. */
+  probe?: (r2Key: string, timeoutSec?: number) => Promise<ProbeResult>;
   /** Tests only: a lower per-voiceover ceiling (a 4,000-character script stays under the real one). */
   ceiling?: number;
+  /** Gemini: fake clock and sleep for the wait (tests). */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const bad = (message: string): never => {
@@ -62,11 +68,13 @@ function validate(params: Record<string, unknown>) {
 
 /** `video-edit-voiceover`: speaks `script` and puts it on the audio track at `at`, at the revision you read. */
 export async function voiceoverAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: VoiceoverActor, deps: VoiceoverDeps = {}) {
+  const t0 = (deps.now ?? Date.now)();
   const v = validate(params);
   const edit = await getVideoEdit(ctx, companyId, v.editId);
   if (edit.revision !== v.base) throw new StudioError(`Someone saved this video edit since you opened it (now revision ${edit.revision}). Reload to see their changes.`, "edit_conflict");
   const config = new StudioConfig(ctx, companyId);
   const providerKey = deps.tts?.key ?? resolveProvider("tts", params.provider, await config.providerDefault("tts")).key;
+  if (providerKey === "gemini") return geminiVoiceover(ctx, companyId, params, actor, deps, { ...v, t0 }, edit, config);
   const estimate = ttsEstimate(v.script.length, deps.ceiling, providerKey); // over the ceiling: refused here, nothing reserved or sent
   const tts = deps.tts ?? (await ttsFor(params.provider, config)); // no key: refused here, nothing reserved
   const voice = v.voice ? tts.voices.find((x) => x.toLowerCase() === v.voice.toLowerCase()) : tts.voices[0];

@@ -44,6 +44,12 @@ function makeCtx(): PluginContext {
   } as unknown as PluginContext;
 }
 
+/** xAI and ElevenLabs never answer `synthesizing` (only Gemini can, PAR-16132). */
+const placed = <T,>(out: T): Exclude<T, { status: "synthesizing" }> => {
+  if ((out as { status?: unknown }).status === "synthesizing") throw new Error("unexpected synthesizing");
+  return out as Exclude<T, { status: "synthesizing" }>;
+};
+
 const sound = (durationSec: number): ProbeResult => ({ durationSec, width: null, height: null, fps: null, videoCodec: null, audioCodec: "mp3", hasVideo: false, hasAudio: true, formatName: "mp3", sizeBytes: 18 }) as unknown as ProbeResult;
 
 describe.skipIf(!available)("Voiceover against real Postgres", () => {
@@ -73,7 +79,7 @@ describe.skipIf(!available)("Voiceover against real Postgres", () => {
   it("speaks the script, stores a kind audio asset and puts it on the audio track at `at`, with one reserve row", async () => {
     const edit = await newEdit();
     const d = deps();
-    const out = await voiceoverAction(ctx, CO, { editId: edit.id, baseRevision: edit.revision, script: SCRIPT, voice: "Ara", at: 2 }, USER, d);
+    const out = placed(await voiceoverAction(ctx, CO, { editId: edit.id, baseRevision: edit.revision, script: SCRIPT, voice: "Ara", at: 2 }, USER, d));
     expect(d.tts.calls).toEqual([{ text: SCRIPT, voice: "ara", language: "en" }]);
     expect(out).toMatchObject({ revision: edit.revision + 1, start: 2, creditsCharged: C });
     const track = out.doc.tracks.find((t) => t.kind === "audio")!;

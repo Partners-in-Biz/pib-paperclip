@@ -19,7 +19,7 @@ import { MAX_OPS, OP_NAMES } from "./video-edit/ops.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS } from "./video-edit/looks.js";
 import { ADJUST_FIELDS, BLEND_MODES, CAPTION_STYLES, EASES, EFFECTS, LIMITS, SIZES, TEXT_ANIMATIONS, TRANSITIONS } from "./video-edit/timeline.js";
 import { STICKER_PACKS } from "./video-edit/sticker-packs.js";
-import { DEFAULT_VOICE, ELEVENLABS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
+import { DEFAULT_VOICE, ELEVENLABS_VOICES, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
 import { MAX_PROMPT_CHARS, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_SECONDS, STABLE_AUDIO_MONTHLY_USD_CAP, STABLE_AUDIO_USD_PER_GENERATION } from "./music/stable-audio-price.js";
 import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
 
@@ -145,16 +145,16 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     name: "video-edit-voiceover",
     displayName: "Add a voiceover to a video edit",
     description:
-      `Speak a script (up to ${MAX_SCRIPT_CHARS} characters) with the chosen text to speech provider (xAI Grok voice by default, or ElevenLabs), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Charged: ${ttsCredits(1000)} credits per 1,000 characters with xAI, ${ttsCredits(1000, "elevenlabs")} with ElevenLabs, counted against the monthly cap and your run's limit; nothing is charged if it fails before the sound is saved.`,
+      `Speak a script (up to ${MAX_SCRIPT_CHARS} characters) with the chosen text to speech provider (xAI Grok voice by default, ElevenLabs, or Google Gemini), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Charged: ${ttsCredits(1000)} credits per 1,000 characters with xAI, ${ttsCredits(1000, "elevenlabs")} with ElevenLabs, about ${ttsCredits(1000, "gemini")} with Gemini (doubles on 2027-01-01; also counts against the shared USD 30 monthly Gemini limit), counted against the monthly cap and your run's limit. xAI and ElevenLabs: nothing is charged if it fails before the sound is saved. Gemini: a refusal is not charged, but a timeout or server error may have been and is not refunded. Gemini can take over 12 seconds: then it answers status "synthesizing" and the voice lands in the Library without being added to the edit; do not start it again, add it with video-edit-apply-ops.`,
     parametersSchema: schema(["editId", "baseRevision", "script"], {
       editId: EDIT_ID,
       baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
       script: { type: "string", minLength: 1, maxLength: MAX_SCRIPT_CHARS, description: "The words to speak" } as JsonSchema,
-      voice: { type: "string", description: `Voice of the chosen provider; default is its first. xAI: ${XAI_VOICES.join(", ")}. ElevenLabs voice ids: ${ELEVENLABS_VOICES.join(", ")}.` } as JsonSchema,
+      voice: { type: "string", description: `Voice of the chosen provider; default is its first (Gemini: ${GEMINI_DEFAULT_VOICE}). xAI: ${XAI_VOICES.join(", ")}. ElevenLabs voice ids: ${ELEVENLABS_VOICES.join(", ")}. Gemini: ${GEMINI_TTS_VOICES.join(", ")}.` } as JsonSchema,
       language: text("Optional language code, e.g. en, af or pt-BR, or auto; default en"),
       at: { type: "number", minimum: 0, description: "Where on the timeline it starts, in seconds; default 0 (moved past any sound already there)" } as JsonSchema,
       name: text("Optional Library name for the sound"),
-      provider: text("Optional text to speech provider key, xai or elevenlabs; default: the company's setting"),
+      provider: text("Optional text to speech provider key, xai, elevenlabs or gemini; default: the company's setting"),
       issueId: ISSUE,
     }),
   },
