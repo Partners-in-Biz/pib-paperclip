@@ -73,6 +73,8 @@ const gem = (result: TtsResult | (() => Promise<TtsResult>)): TextToSpeech & { c
 /** The real Gemini seam over an injected fetch (the T1 outcome mapping end to end). */
 const real = (fetchImpl: (url: string, init: RequestInit) => Promise<Response>, timeoutMs?: number) => geminiTextToSpeech("test-gemini-key", fetchImpl, { timeoutMs });
 const never = () => new Promise<void>(() => undefined);
+/** The fields of a voiceover answer these tests read (placed or synthesizing). */
+type VoiceoverOut = { status: string; assetId?: string; generationId?: string; creditsCharged?: number; start?: number; revision?: number; message?: string };
 
 describe("withChargeNote", () => {
   it("says the charge once, whatever the client already said", () => {
@@ -115,7 +117,7 @@ describe.skipIf(!available)("Voiceover on Gemini against real Postgres", () => {
 
   it("speaks with Kore by default, ledger provider gemini, one reserve, placed at `at`; no script in logs", async () => {
     const edit = await newEdit();
-    const out = (await voiceoverAction(ctx, CO, p(edit), USER, deps())) as Record<string, any>;
+    const out = (await voiceoverAction(ctx, CO, p(edit), USER, deps())) as VoiceoverOut;
     expect(C).toBeGreaterThan(0);
     expect(out).toMatchObject({ status: "succeeded", creditsCharged: C, start: 2, revision: edit.revision + 1 });
     expect(await ledger()).toEqual([{ kind: "reserve", credits: C }]);
@@ -208,7 +210,7 @@ describe.skipIf(!available)("Voiceover on Gemini against real Postgres", () => {
       const edit = await newEdit();
       const d = deps();
       delete d.tts;
-      const out = (await voiceoverAction(ctx, CO, p(edit, { provider: "gemini", voice: "puck" }), USER, d)) as Record<string, any>;
+      const out = (await voiceoverAction(ctx, CO, p(edit, { provider: "gemini", voice: "puck" }), USER, d)) as VoiceoverOut;
       expect(out).toMatchObject({ status: "succeeded" });
       expect((await gens())[0]).toMatchObject({ provider: "gemini", params: expect.objectContaining({ voice: "Puck" }) });
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -244,7 +246,7 @@ describe.skipIf(!available)("Voiceover on Gemini against real Postgres", () => {
       let release!: (r: TtsResult) => void;
       const slow = gem(() => new Promise<TtsResult>((r) => (release = r)));
       let slept = -1;
-      const out = (await voiceoverAction(ctx, CO, p(edit), USER, deps(slow, { sleep: async (ms) => void (slept = ms) }))) as Record<string, any>;
+      const out = (await voiceoverAction(ctx, CO, p(edit), USER, deps(slow, { sleep: async (ms) => void (slept = ms) }))) as VoiceoverOut;
       expect(GEMINI_WAIT_MS).toBe(12_000);
       expect(slept).toBe(12_000);
       expect(out).toMatchObject({ status: "synthesizing", generationId: expect.any(String), message: expect.stringContaining("Don't start it again") });
