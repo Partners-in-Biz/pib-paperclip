@@ -168,6 +168,7 @@ export async function musicAction(ctx: PluginContext, companyId: string, params:
     const length = (await within(probe(rows[0]?.r2_key ?? "", Math.max(1, Math.floor(left() / 1000))))).durationSec;
     const made = addAudioOps(edit.doc, { id, version: 1, seconds: length }, v.at);
     if ("error" in made) throw new StudioError(made.error, "no_room");
+    // At the deadline the answer is music_not_placed, but this apply keeps running and may still place the clip.
     const saved = await within(applyOpsAction(ctx, companyId, { editId: edit.id, baseRevision: v.base, ops: made.ops }, { userId: actor.userId, agentId: actor.agentId }));
     return { ...saved, status: "succeeded" as const, assetId: id, clipId: made.clipId, start: made.start, creditsCharged: estimate, usdCharged: price.usd };
   } catch (error) {
