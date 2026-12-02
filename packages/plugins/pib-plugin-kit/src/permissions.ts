@@ -69,7 +69,7 @@ export const PERMISSION_CATALOG: readonly PermissionResource[] = [
   r("campaigns.campaigns", "Campaigns", [...CRUD, "approve"], true),
   r("campaigns.settings", "Campaign settings", ["view", "edit"]),
   r("partners.grants", "Partner links and grants", ["view", "create", "edit", "delete"]),
-  r("cockpit.dashboards", "Cockpit dashboards", ["view", "export"]),
+  r("cockpit.dashboards", "Cockpit dashboards", ["view", "export"], true),
   r("cockpit.settings", "Cockpit settings", ["view", "edit"]),
   r("setup.settings", "Setup and entitlements", ["view", "edit"]),
   // Added for per-person access (PAR-12578 plan section 4.7). A new resource is in no older preset.
@@ -87,7 +87,7 @@ export const PERMISSION_CATALOG: readonly PermissionResource[] = [
   r("crm.care", "Client care", CRUD, true),
   r("crm.drive", "Client Drive files", ["view", "create", "delete"], true),
   r("mailbox.accounts", "Mailbox accounts", CRUD, true),
-  r("cockpit.paper", "Cockpit paperwork", ["view", "create", "edit", "approve"]),
+  r("cockpit.paper", "Cockpit paperwork", ["view", "create", "edit", "approve"], true),
   r("ads.work", "Ads campaigns and reports", [...CRUD, "approve"], true),
   r("ads.settings", "Ads settings", ["view", "edit"]),
   r("studio.work", "Studio projects and media", [...CRUD, "export"]),
