@@ -5201,6 +5201,46 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(moved?.projectId).toBe(projectBId);
     expect(moved?.projectWorkspaceId).toBe(workspaceBId);
     expect(moved?.executionWorkspaceId).toBeNull();
+
+    // 5. update() moving an isolated_workspace issue to a project with no project_workspaces downgrades mode to shared_workspace
+    const projectNoWsId = randomUUID();
+    await db.insert(projects).values({
+      id: projectNoWsId,
+      companyId,
+      name: "Project Without Workspace",
+      status: "in_progress",
+    });
+    const isolatedInA = await svc.create(companyId, {
+      title: "Isolated issue in A",
+      projectId: projectAId,
+      projectWorkspaceId: workspaceAId,
+      executionWorkspaceSettings: { mode: "isolated_workspace" },
+    });
+    const movedToNoWs = await svc.update(isolatedInA.id, {
+      projectId: projectNoWsId,
+    });
+    expect(movedToNoWs?.projectId).toBe(projectNoWsId);
+    expect(movedToNoWs?.projectWorkspaceId).toBeNull();
+    expect(movedToNoWs?.executionWorkspaceId).toBeNull();
+    expect(movedToNoWs?.executionWorkspaceSettings).toEqual({
+      mode: "shared_workspace",
+    });
+
+    // 6. update() moving an isolated_workspace issue to a project that HAS a project_workspace preserves isolated_workspace
+    const isolatedInA2 = await svc.create(companyId, {
+      title: "Isolated issue in A to B",
+      projectId: projectAId,
+      projectWorkspaceId: workspaceAId,
+      executionWorkspaceSettings: { mode: "isolated_workspace" },
+    });
+    const movedToB = await svc.update(isolatedInA2.id, {
+      projectId: projectBId,
+    });
+    expect(movedToB?.projectId).toBe(projectBId);
+    expect(movedToB?.projectWorkspaceId).toBe(workspaceBId);
+    expect(movedToB?.executionWorkspaceSettings).toEqual({
+      mode: "isolated_workspace",
+    });
   });
 
   it("rejects explicitly pinned isolated git worktrees without a project or reusable workspace", async () => {
