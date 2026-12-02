@@ -34,6 +34,11 @@ const XAI: ProviderEntry = { key: "xai", label: "xAI (Grok)", secret: "xai.apiKe
 const ELEVENLABS: ProviderEntry = { key: "elevenlabs", label: "ElevenLabs", secret: "elevenlabs.apiKey" };
 
 const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stable Audio)", secret: "stability.apiKey" };
+/**
+ * Google Gemini API (PAR-16129, plan PAR-16114 T1). Entry only: no capability lists it yet. Music (T2), voiceover (T4)
+ * and the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
+ */
+export const GEMINI: ProviderEntry = { key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" };
 
 const LOCAL_FACE: ProviderEntry = { key: "local-face", label: "Follow the face (on our server)" };
 const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };

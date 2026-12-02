@@ -1,0 +1,33 @@
+{
+  "id": "v1_ChdpbnRlcmFjdGlvbi1zYW1wbGUtMDAx",
+  "object": "interaction",
+  "model": "gemini-nano-banana-2.1",
+  "status": "completed",
+  "created": "2026-12-02T10:00:00Z",
+  "updated": "2026-12-02T10:00:21Z",
+  "steps": [
+    { "type": "thought", "summary": [{ "type": "text", "text": "Planning the layout of the poster." }] },
+    {
+      "type": "model_output",
+      "content": [
+        { "type": "text", "text": "Here is a first draft." },
+        { "type": "image", "mime_type": "image/png", "data": "Rk9STUVS" }
+      ]
+    },
+    { "type": "thought", "summary": [{ "type": "text", "text": "Making the text sharper." }] },
+    {
+      "type": "model_output",
+      "content": [
+        { "type": "text", "text": "Here is the final " },
+        { "type": "text", "text": "poster." },
+        { "type": "image", "mime_type": "image/png", "data": "TEFURVNU" }
+      ]
+    }
+  ],
+  "usage": {
+    "total_input_tokens": 1520,
+    "total_output_tokens": 1680,
+    "total_thought_tokens": 210,
+    "total_tokens": 3410
+  }
+}
