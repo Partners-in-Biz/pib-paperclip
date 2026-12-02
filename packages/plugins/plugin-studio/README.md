@@ -53,6 +53,14 @@ Studio calls Google's Gemini API (Interactions API) directly with one key for ev
 - API only: no browser automation of the Gemini app or AI Studio. Every call goes through the API key.
 - Spend: a hard USD 30 a month across all companies (`GEMINI_MONTHLY_USD_CAP` in `src/gemini/price.ts`, 480 credits), under Peet's USD 40 monthly credit. Prices are dated constants in the same file; a Google price change needs a PR.
 
+## Nano Banana 2.1 images on Gemini (0.1.89)
+
+- `gemini-nano-banana-2.1` is the only catalog model with `provider: "gemini"`. A model id routes to Gemini only through that catalog entry; any other id (an unknown `gemini-*` too) stays on Higgsfield. The row's `provider` column picks the provider again in the queue.
+- Ratios from Google's Nano Banana 2.1 table (https://ai.google.dev/gemini-api/docs/image-generation#aspect-ratios-and-image-size, read 2026-12-02); sizes 1K and 2K; 0 to 14 reference images, read from the row's own company folder, png/jpeg/webp only, at most 14 MB together, sent inline. Background mode only.
+- Price: USD 0.0336 (1K) or 0.0504 (2K) plus input tokens, under the USD 30 Gemini cap (checked under the `provider:gemini` lock). Usage above the estimate adjusts the row up, never down. A 5xx or timeout on create keeps the credits and is never sent again; a 4xx or 429 is refunded; a background `failed` or `cancelled` keeps the credits. Gemini errors never pause the company or mark the Higgsfield balance empty.
+- `output_url` holds the marker `gemini:interaction/<id>`; Studio reads the bytes back from Google, stores them and then deletes the interaction (best effort).
+- The page and board pickers offer it only when `gemini.apiKey` resolves (or `PIB_STUDIO_FAKE_PROVIDER=1`); otherwise the page lists it as unavailable with the reason.
+
 ## Rolling back Gemini
 
 There is no migration, but a release with Gemini leaves rows old code mishandles: open `provider = 'gemini'` rows would be submitted to or polled on Higgsfield. Before installing a version without Gemini, in this order:

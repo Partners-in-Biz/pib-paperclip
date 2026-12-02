@@ -20,10 +20,25 @@ export interface BoardModel {
   ratios: string[];
   minRefs: number;
   maxRefs: number;
+  provider: "higgsfield" | "gemini";
 }
 
 /** The models a person can pick: Studio's page list (offered, priced, not lip-sync only). */
-export const BOARD_MODELS: readonly BoardModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, minRefs, maxRefs }) => ({ id, label, kind, ratios, minRefs, maxRefs }));
+export const BOARD_MODELS: readonly BoardModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, minRefs, maxRefs, provider }) => ({ id, label, kind, ratios, minRefs, maxRefs, provider }));
+
+/** The card's picker: Gemini models only once the company's Gemini key is set (PAR-16131). */
+export function boardModels(geminiReady: boolean): readonly BoardModel[] {
+  return geminiReady ? BOARD_MODELS : BOARD_MODELS.filter((m) => m.provider !== "gemini");
+}
+
+/**
+ * Whether the company may use Gemini models, read from Studio's `overview` model list (the server lists a Gemini
+ * model there only when its key resolves). No answer yet, or an error: not ready, so nothing Gemini is offered.
+ */
+export function geminiReadyFrom(pageModels: ReadonlyArray<{ id: string }> | null | undefined): boolean {
+  const offered = new Set((pageModels ?? []).map((m) => m.id));
+  return BOARD_MODELS.some((m) => m.provider === "gemini" && offered.has(m.id));
+}
 
 export interface CardSettings {
   prompt: string;

@@ -5,13 +5,13 @@
  * lands as its own Studio media card that shows the queue state until the file is there. Logic: board-generate.ts.
  */
 import { useCallback, useEffect, useState, type CSSProperties, type PointerEvent } from "react";
-import type { PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
+import { usePluginData, type PluginCanvasNodeProps } from "@paperclipai/plugin-sdk/ui";
 import { tokens } from "@partnersinbiz/pib-plugin-ui";
 import { useStudioAction } from "./action.js";
 import { boardScopeOf } from "./board-client.js";
 import {
-  BOARD_MODELS, estimateFromReply, inputCandidates, isClientChanged, isOpen, MAX_INPUTS, outputNodeOp, outputPlace, POLL_MS, queueLabel, queueStateFromReply,
-  refusalText, resolveInputs, saveSettingsOp, settingsFromProps, type BoardNode, type CardSettings, type GenerateStep, type InputCandidate, type QueueState,
+  boardModels, estimateFromReply, geminiReadyFrom, inputCandidates, isClientChanged, isOpen, MAX_INPUTS, outputNodeOp, outputPlace, POLL_MS, queueLabel, queueStateFromReply,
+  refusalText, resolveInputs, saveSettingsOp, settingsFromProps, type BoardModel, type BoardNode, type CardSettings, type GenerateStep, type InputCandidate, type QueueState,
 } from "./board-generate.js";
 
 const frame: CSSProperties = { display: "flex", flexDirection: "column", gap: 8, height: "100%", width: "100%", minWidth: 0, boxSizing: "border-box", padding: 12, overflowY: "auto", borderRadius: 12, background: tokens.card, color: tokens.fg, fontSize: 13 };
@@ -40,6 +40,8 @@ export interface GenerateCardViewProps {
   onCancel: () => void;
   /** Removes this card from the board. */
   onClose?: () => void;
+  /** The models to offer; default: every model but Gemini's (offered once its key is set). */
+  models?: readonly BoardModel[];
 }
 
 /** The card for one state. Exported for the render harness and tests. */
@@ -47,8 +49,9 @@ export function GenerateCardView(v: GenerateCardViewProps) {
   const { settings: s, canEdit, step } = v;
   const busy = step.step === "estimating" || step.step === "sending";
   const canGo = canEdit && !busy && Boolean(s.prompt.trim()) && Boolean(s.model);
-  const models = BOARD_MODELS.filter((m) => m.kind === s.kind);
-  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: BOARD_MODELS.find((m) => m.kind === kind)?.id ?? "" }, true);
+  const offered = v.models ?? boardModels(false);
+  const models = offered.filter((m) => m.kind === s.kind);
+  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: offered.find((m) => m.kind === kind)?.id ?? "" }, true);
   const toggle = (key: string) => {
     const has = s.inputKeys.includes(key);
     if (!has && s.inputKeys.length >= MAX_INPUTS) return;
@@ -136,6 +139,9 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
   const estimate = useStudioAction("estimate");
   const generate = useStudioAction("generate");
   const status = useStudioAction("board-generation");
+  // Studio's page data already lists a Gemini model only when its key is set; the card follows that list.
+  const overview = usePluginData<{ models?: Array<{ id: string }> }>("overview", companyId ? { companyId } : undefined);
+  const models = boardModels(geminiReadyFrom(overview.data?.models));
   const [settings, setSettings] = useState<CardSettings>(() => settingsFromProps(props.props));
   const [step, setStep] = useState<GenerateStep>({ step: "idle" });
   const [queue, setQueue] = useState<QueueState | null>(null);
@@ -234,6 +240,6 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
   }, [last, companyId, props.boardProjectId, props.boardId, status]);
 
   return (
-    <GenerateCardView settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onCancel={() => setStep({ step: "idle" })} onClose={() => void props.applyOps([{ op: "delete", key: props.nodeKey }]).catch(() => setStep({ step: "message", text: "The card couldn't be closed.", tone: "error" }))} />
+    <GenerateCardView models={models} settings={settings} canEdit={canEdit} step={step} queue={queue} inputs={inputs} pickingInputs={picking} onChange={onChange} onPickInputs={onPickInputs} onGenerate={() => void onGenerate()} onConfirm={() => void onConfirm()} onCancel={() => setStep({ step: "idle" })} onClose={() => void props.applyOps([{ op: "delete", key: props.nodeKey }]).catch(() => setStep({ step: "message", text: "The card couldn't be closed.", tone: "error" }))} />
   );
 }
