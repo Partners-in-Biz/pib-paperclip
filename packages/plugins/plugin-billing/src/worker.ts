@@ -744,6 +744,7 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
     .map((b) => ({ invoiceId: b.invoice.id, number: b.invoice.number, customerName: customerNameOf(b.invoice.customer_snapshot ?? b.invoice.customer) ?? b.invoice.customer_ref, amountMinor: b.futurePaidMinor, currency: b.invoice.currency, paidAt: b.nextFuturePaidAt, count: b.futurePayments }));
   return {
     asOf: asAtDate(),
+    scopedToOwnClients: limit !== null,
     futurePayments,
     settingsSaved: await hasSavedSettings(ctx, companyId),
     defaults: {

@@ -34,16 +34,19 @@ function useMemberOptions(companyId: string | null): MemberOption[] | null {
   return members;
 }
 
-export function ManagedByCard({ companyId, companyRecordId, managers, onSave }: {
+export function ManagedByCard({ companyId, companyRecordId, managers, linkedProjectCount = 0, onSave, onSyncProjects }: {
   companyId: string | null;
   companyRecordId: string;
   managers: ManagersData;
+  linkedProjectCount?: number;
   onSave: (params: ReturnType<typeof setManagersParams>) => Promise<boolean>;
+  onSyncProjects?: () => Promise<void>;
 }) {
   const members = useMemberOptions(companyId);
   const names = new Map((members ?? []).map((m) => [m.userId, m.label]));
   const [draft, setDraft] = useState<ManagersDraft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const problem = draft ? draftProblem(draft) : null;
   const slots = draft ? [...draft.managerUserIds, ...Array(Math.max(0, MAX_EXTRA_MANAGERS - draft.managerUserIds.length)).fill("")].slice(0, MAX_EXTRA_MANAGERS) : [];
   const choose = (value: string, index: number) => {
@@ -63,8 +66,25 @@ export function ManagedByCard({ companyId, companyRecordId, managers, onSave }: 
     <SectionCard
       title="Managed by"
       icon={Users}
-      subtitle="The owner and the people who manage this company. A person with access to his own companies only sees the companies he manages."
-      actions={managers.canChange && !draft ? <Button type="button" variant="secondary" disabled={!members} onClick={() => setDraft(draftOf(managers))}>Change</Button> : undefined}
+      subtitle="The owner and the people who manage this company. A person with access to his own companies only sees the companies he manages and their linked projects."
+      actions={managers.canChange && !draft ? (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {linkedProjectCount > 0 && onSyncProjects ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={syncing}
+              onClick={() => {
+                setSyncing(true);
+                void onSyncProjects().finally(() => setSyncing(false));
+              }}
+            >
+              {syncing ? "Syncing…" : "Sync projects"}
+            </Button>
+          ) : null}
+          <Button type="button" variant="secondary" disabled={!members} onClick={() => setDraft(draftOf(managers))}>Change</Button>
+        </div>
+      ) : undefined}
     >
       {!draft ? <p style={{ ...muted, color: tokens.fg }}>{managersLine(managers, names)}</p> : (
         <div style={{ display: "grid", gap: 8 }}>

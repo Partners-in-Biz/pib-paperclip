@@ -44,10 +44,16 @@ export interface BillingApi {
   snapshot: Snapshot;
   scope: ClientScope;
   clientName: string;
+  /** Allowed billing permission keys from `access.me`, or `null` when unavailable (fail-open UI; guard still enforces). */
+  permissions?: ReadonlySet<string> | null;
   refresh: () => Promise<void>;
   /** Run work, refresh, show the success line (or the error). Returns true on success. */
   run: (work: () => Promise<unknown>, success: string) => Promise<boolean>;
   say: (message: string) => void;
+}
+
+export function hasBillingPermission(permissions: ReadonlySet<string> | null | undefined, key: string): boolean {
+  return !permissions || permissions.has(key);
 }
 
 export const BillingContext = createContext<BillingApi | null>(null);

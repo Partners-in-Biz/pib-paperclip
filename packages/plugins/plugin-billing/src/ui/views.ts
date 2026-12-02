@@ -80,32 +80,54 @@ const TAB_OF: Record<View, TopTab> = {
   time: "time",
 };
 
+const TAB_VIEW_PERMISSIONS: Partial<Record<TopTab, readonly string[]>> = {
+  quotes: ["billing.quotes:view"],
+  recurring: ["billing.plans:view"],
+  costs: ["billing.bills:view", "billing.expenses:view"],
+  time: ["billing.time:view"],
+};
+
+const SECTION_VIEW_PERMISSIONS: Partial<Record<View, readonly string[]>> = {
+  reports: ["billing.reports:view"],
+  preferences: ["billing.settings:view"],
+  bills: ["billing.bills:view"],
+  expenses: ["billing.expenses:view"],
+};
+
+function allowsAny(permissions: ReadonlySet<string> | null | undefined, required: readonly string[] | undefined): boolean {
+  if (!permissions || !required || required.length === 0) return true;
+  return required.some((key) => permissions.has(key));
+}
+
 /**
- * Which tab and section a `?tab=` value opens. A client's workspace has no
- * reports, reminders, bills or expenses: those land on the nearest tab that
- * exists there.
+ * Which tab and section a `?tab=` value opens. A client's workspace or a
+ * limited (`linked`) member has no reports, reminders, bills or expenses:
+ * those land on the nearest allowed tab.
  */
-export function resolveView(view: View, scoped: boolean): { tab: TopTab; section: View } {
+export function resolveView(view: View, scoped: boolean, permissions?: ReadonlySet<string> | null): { tab: TopTab; section: View } {
   let tab = TAB_OF[view] ?? "overview";
   let section: View = view === "recurring" ? "retainers" : view === "costs" ? "bills" : view;
-  if (scoped) {
-    const top = TOP_TABS.find((t) => t.id === tab);
-    if (top?.ownOnly) return { tab: "overview", section: "overview" };
-    const def = TAB_SECTIONS[tab].find((s) => s.view === section);
-    if (def?.ownOnly) section = TAB_SECTIONS[tab][0]!.view;
+  const visibleTabs = tabsFor(scoped, permissions);
+  if (!visibleTabs.includes(tab)) {
+    tab = visibleTabs[0] ?? "overview";
+    const allowedSections = sectionsFor(tab, scoped, permissions);
+    return { tab, section: allowedSections[0]?.view ?? TAB_SECTIONS[tab][0]!.view };
   }
-  if (!TAB_SECTIONS[tab].some((s) => s.view === section)) section = TAB_SECTIONS[tab][0]!.view;
+  const allowedSections = sectionsFor(tab, scoped, permissions);
+  if (!allowedSections.some((s) => s.view === section)) {
+    section = allowedSections[0]?.view ?? TAB_SECTIONS[tab][0]!.view;
+  }
   return { tab, section };
 }
 
 /** The sections a tab shows in this mode. */
-export function sectionsFor(tab: TopTab, scoped: boolean): SectionDef[] {
-  return TAB_SECTIONS[tab].filter((s) => !(scoped && s.ownOnly));
+export function sectionsFor(tab: TopTab, scoped: boolean, permissions?: ReadonlySet<string> | null): SectionDef[] {
+  return TAB_SECTIONS[tab].filter((s) => !(scoped && s.ownOnly) && allowsAny(permissions, SECTION_VIEW_PERMISSIONS[s.view]));
 }
 
 /** Tabs shown in this mode. */
-export function tabsFor(scoped: boolean): TopTab[] {
-  return TOP_TABS.filter((t) => !(scoped && t.ownOnly)).map((t) => t.id);
+export function tabsFor(scoped: boolean, permissions?: ReadonlySet<string> | null): TopTab[] {
+  return TOP_TABS.filter((t) => !(scoped && t.ownOnly) && allowsAny(permissions, TAB_VIEW_PERMISSIONS[t.id])).map((t) => t.id);
 }
 
 /** `?tab=` value that opens a tab at its first section (the tab id itself). */

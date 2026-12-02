@@ -419,6 +419,8 @@ export interface Snapshot {
   payments?: { providers: ProviderInfo[] };
   /** The day every money figure is for (`YYYY-MM-DD`): nothing dated later counts. */
   asOf?: string;
+  /** True when this caller is scoped to the CRM companies they manage (`linked` access under `enforce`). */
+  scopedToOwnClients?: boolean;
   futurePayments?: FuturePayment[];
   settingsSaved?: boolean;
   defaults?: { currency: string; taxRate: number; taxCode: string | null; senderName: string; pricesIncludeVat: boolean; reportingCurrency: string; hourlyRateMinor: number };
