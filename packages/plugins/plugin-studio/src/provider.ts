@@ -24,13 +24,35 @@ export class ProviderError extends Error {
   }
 }
 
-export type JobState = { state: "pending" } | { state: "done"; urls: string[]; credits: number | null } | { state: "failed"; message: string };
+/**
+ * `failed.charged`: `"maybe"` when the provider may have billed the failed job (Gemini: background `failed`,
+ * `cancelled`, `incomplete`, a finish without output). The queue then keeps the credits. Unset or `"no"`: refunded,
+ * as for every Higgsfield failure.
+ */
+export type JobState = { state: "pending" } | { state: "done"; urls: string[]; credits: number | null } | { state: "failed"; message: string; charged?: "no" | "maybe" };
+
+/** Reference images read by the worker and sent as bytes (Gemini). Never stored or logged. */
+export interface InlineImage {
+  mime_type: string;
+  /** Base64. */
+  data: string;
+}
 
 export interface GenerationProvider {
   readonly key: string;
-  estimate(model: string, body: Record<string, unknown>): Promise<number>;
-  submit(model: string, body: Record<string, unknown>): Promise<string>;
-  status(jobId: string): Promise<JobState>;
+  /** `references`: how many reference images the job carries, for providers that price input (Gemini). */
+  estimate(model: string, body: Record<string, unknown>, references?: number): Promise<number>;
+  /** `images`: reference bytes for providers that take them inline (`refField: "inline"`). */
+  submit(model: string, body: Record<string, unknown>, images?: InlineImage[]): Promise<string>;
+  /** `model`: the row's model, for providers that price usage per model (Gemini). */
+  status(jobId: string, model?: string): Promise<JobState>;
+  /**
+   * The finished job's bytes, for providers whose output is not a URL (Gemini returns base64). When present, `store()`
+   * uses it and never downloads `output_url`, which then holds only a marker such as `gemini:interaction/<id>`.
+   */
+  fetchOutput?(jobId: string, model: string): Promise<Uint8Array<ArrayBuffer>>;
+  /** Best effort removal of the provider's copy once Studio has stored it, or after a terminal failure. */
+  cleanup?(jobId: string): Promise<void>;
 }
 
 const MODEL = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)*$/i;

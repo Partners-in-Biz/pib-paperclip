@@ -15,12 +15,17 @@
  */
 import { StudioError } from "./errors.js";
 
-export type RefField = "image_url" | "image_urls";
+/** `inline`: the worker reads the reference bytes itself and sends them in the request (Gemini); no link leaves Studio. */
+export type RefField = "image_url" | "image_urls" | "inline";
 export type AudioRefField = "audio_url" | "audio_urls";
+
+/** Who runs a model's jobs. Only a catalog entry routes to Gemini; any other id stays on Higgsfield (PAR-16131). */
+export type ModelProvider = "higgsfield" | "gemini";
 
 export interface StudioModel {
   /** The REST endpoint id when offered, else the registry id. */
   id: string;
+  provider: ModelProvider;
   registryId: string;
   label: string;
   kind: "image" | "video";
@@ -96,7 +101,7 @@ function live(
   refs: { field: RefField; min?: number; max: number } | null = null,
   duration: VideoDuration | null = null,
 ): StudioModel {
-  return { id, registryId, label, kind, ratios, resolutions, refField: refs?.field ?? null, minRefs: refs?.min ?? 0, maxRefs: refs?.max ?? 0, ...NO_AUDIO, ...durationFields(duration), offered: true, priced: true, note: null, maxCreditsPerJob: null };
+  return { id, provider: "higgsfield", registryId, label, kind, ratios, resolutions, refField: refs?.field ?? null, minRefs: refs?.min ?? 0, maxRefs: refs?.max ?? 0, ...NO_AUDIO, ...durationFields(duration), offered: true, priced: true, note: null, maxCreditsPerJob: null };
 }
 
 const NO_AUDIO = { audioRefField: null, minAudioRefs: 0, maxAudioRefs: 0, nativeDialogue: false } as const;
@@ -128,14 +133,30 @@ function seedance(id: string, registryId: string, label: string, resolutions: st
 }
 
 function unavailable(registryId: string, label: string, kind: StudioModel["kind"], note: string, rest?: string, duration: VideoDuration | null = null): StudioModel {
-  return { id: rest ?? registryId, registryId, label, kind, ratios: [], resolutions: [], refField: null, minRefs: 0, maxRefs: 0, ...durationFields(duration), ...NO_AUDIO, offered: rest !== undefined, priced: false, note, maxCreditsPerJob: null };
+  return { id: rest ?? registryId, provider: "higgsfield", registryId, label, kind, ratios: [], resolutions: [], refField: null, minRefs: 0, maxRefs: 0, ...durationFields(duration), ...NO_AUDIO, offered: rest !== undefined, priced: false, note, maxCreditsPerJob: null };
 }
+
+/**
+ * Nano Banana 2.1 on the Gemini API (PAR-16131, plan PAR-16114 T3 AC3). Ratios are the Nano Banana 2.1 table in
+ * https://ai.google.dev/gemini-api/docs/image-generation#aspect-ratios-and-image-size (read 2026-12-02). Sizes 1K and
+ * 2K only (plan Q7; 4K is left out). Up to 14 reference images, sent inline. Priced locally (`gemini/media.ts`). Its
+ * ceiling: 2K plus 14 references plus the longest prompt is about USD 0.08 (1.3 credits), so 2 credits is a guard.
+ */
+export const NB21_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
+export const NB21_SIZES = ["1K", "2K"];
+export const NB21_MAX_REFS = 14;
+const NANO_BANANA_21: StudioModel = {
+  ...live("gemini-nano-banana-2.1", "gemini_nano_banana_2_1", "Nano Banana 2.1 (Gemini image, up to 14 references)", "image", NB21_RATIOS, NB21_SIZES, { field: "inline", max: NB21_MAX_REFS }),
+  provider: "gemini",
+  maxCreditsPerJob: 2,
+};
 
 export const MODEL_CATALOG: readonly StudioModel[] = [
   live("higgsfield-ai/soul/v2/standard", "text2image_soul_v2", "Soul v2 (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("higgsfield-ai/soul/cinema", "soul_cinematic", "Soul Cinema (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("z-image/turbo", "z_image", "Z-Image Turbo (image)", "image", ["1:1", "2:3", "3:2", "3:4", "4:3", "7:9", "9:7", "9:16", "16:9", "21:9"], ["1k", "2k"]),
   live("xai/grok-imagine-image-2.0", "grok_image", "Grok Image 2.0 (image, up to 10 references)", "image", ["auto", "1:1", "1:2", "2:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], ["1k", "2k"], { field: "image_urls", max: 10 }),
+  NANO_BANANA_21,
   live("recraft/v4.1/text-to-image", "recraft_v4_1", "Recraft V4.1 (image)", "image", ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16"], ["1k"]),
   live("kling-video/v3.0/std/text-to-video", "kling3_0", "Kling 3.0 (video)", "video", KLING_RATIOS, [], null, KLING_DURATION),
   live("kling-video/v3.0-turbo/text-to-video", "kling3_0_turbo", "Kling 3.0 Turbo (video)", "video", KLING_RATIOS, ["720p", "1080p"], null, KLING_DURATION),
@@ -172,6 +193,11 @@ export function isSelectable(model: StudioModel): boolean {
 
 export function findModel(id: string): StudioModel | undefined {
   return MODEL_CATALOG.find((m) => m.offered && m.id === id);
+}
+
+/** The provider for a model id: Gemini only for a catalog entry that says so; anything else (unknown ids too) is Higgsfield. */
+export function providerOf(id: string): ModelProvider {
+  return findModel(id)?.provider === "gemini" ? "gemini" : "higgsfield";
 }
 
 /** A lip-sync entry needs our audio or speaks a typed line; the generic page form offers neither (T8 adds the mode). */

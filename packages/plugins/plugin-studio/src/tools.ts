@@ -33,7 +33,7 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 }
 
 const GENERATE_FIELDS = {
-  model: text("Provider model path, e.g. higgsfield-ai/soul/v2/standard"),
+  model: text("Model id, e.g. higgsfield-ai/soul/v2/standard, or gemini-nano-banana-2.1 (Google Gemini image, 1K or 2K, up to 14 references; runs only when Studio's Gemini key is set)"),
   prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt."),
   preset: { type: "string", enum: PHOTO_PRESETS.map((preset) => preset.id), description: "Optional Photo Studio style. It builds the prompt and sets the default model and ratio (1:1)." } as JsonSchema,
   params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"9:16"}' } as JsonSchema,
@@ -41,7 +41,7 @@ const GENERATE_FIELDS = {
   referenceAssetIds: {
     type: "array",
     items: { type: "string" },
-    maxItems: 10,
+    maxItems: 14,
     description: "Optional Studio library image asset ids to use as reference images, from the same client as the generation. Studio passes them to the model; only some models take them, and how many.",
   } as JsonSchema,
   client: CLIENT,

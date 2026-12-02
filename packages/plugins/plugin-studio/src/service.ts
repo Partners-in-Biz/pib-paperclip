@@ -9,7 +9,8 @@ import { providerOptions, providerStatus } from "./providers/registry.js";
 import { musicCapCredits, musicUsage, STABLE_AUDIO_MONTHLY_USD_CAP } from "./music/stable-audio-price.js";
 import { GEMINI_MONTHLY_USD_CAP, geminiCapCredits, geminiUsage } from "./gemini/price.js";
 import { USD_PER_CREDIT } from "./seedance-price.js";
-import { PAGE_MODELS, UNAVAILABLE_MODELS } from "./page.js";
+import { pageModelsFor } from "./page.js";
+import { fakeProviderOn } from "./provider.js";
 import { assertListOpen } from "./scope.js";
 
 /** A cap key of one client (`company:<id>`, `contact:<id>`), not the company's or an agent's. */
@@ -81,6 +82,12 @@ async function geminiUsageView(ctx: PluginContext, period: string) {
   }
 }
 
+/** Whether Gemini models may be offered: the company's Gemini key resolves, or fake mode is on. Never throws. */
+export async function geminiReady(config: Pick<StudioConfig, "hasSecret">): Promise<boolean> {
+  if (fakeProviderOn()) return true;
+  return config.hasSecret("gemini.apiKey").catch(() => false);
+}
+
 /**
  * The Studio page's data. The host checks the caller's company access (see worker.ts); the owner check is on the write
  * action. A restricted member gets no client: no client list, cap, usage or file. With core's answer missing it is
@@ -131,7 +138,6 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
       .filter((a) => a.status !== "terminated")
       .map((a) => ({ id: String(a.id), name: String(a.name ?? a.id), title: a.title ?? null }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    models: PAGE_MODELS,
-    unavailableModels: UNAVAILABLE_MODELS,
+    ...pageModelsFor(await geminiReady(new StudioConfig(ctx, companyId))),
   };
 }

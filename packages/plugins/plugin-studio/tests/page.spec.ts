@@ -21,7 +21,9 @@ describe("Studio page form", () => {
       ["bytedance/seedance-2.5/text-to-video", ["480p", "720p"], ["16:9"], 60],
     ]);
     expect(seedance.map((m) => [m.durations[0], m.durations.at(-1)])).toEqual([[4, 15], [4, 30]]);
-    for (const m of PAGE_MODELS.filter((p) => !/seedance/i.test(p.id))) expect(findModel(m.id)?.maxCreditsPerJob).toBeNull();
+    // Nano Banana 2.1 (Gemini, PAR-16131) has its own 2-credit guard.
+    for (const m of PAGE_MODELS.filter((p) => !/seedance/i.test(p.id) && findModel(p.id)?.provider !== "gemini")) expect(findModel(m.id)?.maxCreditsPerJob).toBeNull();
+    expect(findModel("gemini-nano-banana-2.1")?.maxCreditsPerJob).toBe(2);
   });
 
   it("offers more than Soul v2 and lists Veo and Seedance as not offered / not priced instead of hiding them", () => {
@@ -34,7 +36,8 @@ describe("Studio page form", () => {
     expect(MODEL_CATALOG.find((m) => m.registryId === "seedance_2_5")).toMatchObject({ offered: true, priced: true });
     // Every registry model is accounted for, once as offered or listed.
     const ids = new Set(MODEL_CATALOG.map((m) => m.registryId));
-    expect(ids.size).toBe(28);
+    // 28 Higgsfield registry models plus Nano Banana 2.1 on Gemini (PAR-16131).
+    expect(ids.size).toBe(29);
   });
 
   it("writes the chosen duration to the model's own field and refuses one it lacks", () => {
