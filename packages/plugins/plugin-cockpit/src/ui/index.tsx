@@ -168,30 +168,34 @@ function CockpitPageBody({ context }: PluginPageProps) {
   }
 
   const view = data.view;
-  const memoryTab = tab === "memory";
-  const profileTab = tab === "profile";
-  const maintenanceTab = tab === "maintenance";
-  const policyTab = tab === "policy";
-  const hostedTab = tab === "hosted";
-  const browserTab = tab === "browser";
-  const paperTab = tab === "paper";
-  const decideTab = tab === "decide";
+  const isScoped = Boolean(data.raw?.load?.scoped);
+  const effectiveTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
+  const memoryTab = effectiveTab === "memory";
+  const profileTab = effectiveTab === "profile";
+  const maintenanceTab = effectiveTab === "maintenance";
+  const policyTab = effectiveTab === "policy";
+  const hostedTab = effectiveTab === "hosted";
+  const browserTab = effectiveTab === "browser";
+  const paperTab = effectiveTab === "paper";
+  const decideTab = effectiveTab === "decide";
   const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || browserTab || paperTab;
   const settingsHref = settingsPath(data.raw?.installed?.[PLUGIN_KEY]?.id ?? installationIdFromUiBase(uiBase()));
   return (
     <Shell>
       <PageHeader
         title="Cockpit"
-        description="What needs you, what the agents did, and how the company is doing."
+        description={isScoped ? "Your tasks, your Daily Paper, and your notifications." : "What needs you, what the agents did, and how the company is doing."}
         actions={(
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {/* Setup leaves the sidebar once it is finished; it stays one click away here (the team is staffed there). */}
-            <a
-              {...linkFor("/setup")}
-              style={{ display: "inline-flex", alignItems: "center", height: 34, padding: "0 12px", borderRadius: 8, border: `1px solid ${tokens.border}`, fontSize: 13, fontWeight: 600, color: tokens.fg, textDecoration: "none" }}
-            >
-              Setup
-            </a>
+            {!isScoped ? (
+              <a
+                {...linkFor("/setup")}
+                style={{ display: "inline-flex", alignItems: "center", height: 34, padding: "0 12px", borderRadius: 8, border: `1px solid ${tokens.border}`, fontSize: 13, fontWeight: 600, color: tokens.fg, textDecoration: "none" }}
+              >
+                Setup
+              </a>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -216,7 +220,11 @@ function CockpitPageBody({ context }: PluginPageProps) {
       <PageMessage message={data.error || undefined} tone={data.error ? "bad" : undefined} />
       {moved ? <Muted>The team moved to <a {...linkFor(moved)} style={{ color: tokens.primary, fontWeight: 600 }}>Setup → Team</a>.</Muted> : null}
       <Tabs
-        tabs={[
+        tabs={isScoped ? [
+          { id: "overview", label: "Overview", icon: Activity, count: view?.waiting.filter(needsAction).length || null, countTone: "warn" },
+          { id: "paper", label: "Paper", icon: Newspaper },
+          { id: "notifications", label: "Notifications", icon: Megaphone },
+        ] : [
           { id: "overview", label: "Overview", icon: Activity, count: view?.waiting.filter(needsAction).length || null, countTone: view?.waiting.some((w) => w.kind === "money" || w.kind === "legal") ? "bad" : "warn" },
           { id: "decide", label: "Decide", icon: Scale, count: decideCount || null, countTone: "warn" },
           { id: "paper", label: "Paper", icon: Newspaper },
@@ -230,7 +238,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
           // Owner company only: other companies get no tab (a `?tab=hosted` link there shows "not available").
           ...(showHosted ? [{ id: "hosted", label: "Hosted clients", icon: Building2 }] : []),
         ]}
-        active={tab}
+        active={effectiveTab}
         onChange={(id) => selectTab(id as TabId)}
       />
       {decideTab ? (
@@ -239,7 +247,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
         <PaperPanel key={companyId} search={location.search} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} refreshKey={paperTick} />
       ) : hostedTab ? (
         <HostedView key={companyId} state={hosted.state} now={new Date()} onRetry={() => void hosted.reload()} />
-      ) : tab === "notifications" ? (
+      ) : effectiveTab === "notifications" ? (
         <NotificationsPage key={companyId} />
       ) : browserTab ? (
         <BrowserPanel key={companyId} companyId={companyId} refreshKey={browserTick} identity={new URLSearchParams(location.search).get("identity")} />
@@ -257,7 +265,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
           billingSettingsHref={settingsPath(data.raw?.installed?.[MODULES.billing.plugins[0]]?.id ?? null)}
           accountingSettingsHref={settingsPath(data.raw?.installed?.[MODULES.accounting.plugins[0]]?.id ?? null)}
         />
-      ) : view && tab === "flows" ? (
+      ) : view && effectiveTab === "flows" ? (
         <FlowsPanel view={view.flows} linkFor={linkFor} focus={location.hash} />
       ) : view ? (
         <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
@@ -310,6 +318,26 @@ export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onD
   const shownNumbers = numbers.reduce((sum, g) => sum + g.shown.length, 0);
   const quietGroups = numbers.filter((g) => g.all.length > 0 && g.shown.length === 0).map((g) => KPI_GROUP_TITLES[g.group]);
   const smallToggle = { minHeight: 40 } as const;
+  if (load.scoped) {
+    const mine = view.waiting.filter(needsAction);
+    return (
+      <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
+        <Card
+          id="waiting"
+          title={`On your desk${mine.length ? ` (${mine.length})` : ""}`}
+          icon={Inbox}
+          tone={mine.length ? "warn" : "ok"}
+          subtitle="Tasks assigned to you right now."
+        >
+          {mine.length > 0 ? (
+            <WaitingList items={mine} linkFor={linkFor} now={now} />
+          ) : (
+            <Muted>Nothing waiting on you right now.</Muted>
+          )}
+        </Card>
+      </div>
+    );
+  }
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
       <TodayHero health={view.health} today={view.today} waiting={view.waiting} problems={view.problems} warnings={warnings} agentAlerts={agentAlerts} activeAgents={activeAgents} runAlert={runLine} linkFor={linkFor}>

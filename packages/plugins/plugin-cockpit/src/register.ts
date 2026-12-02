@@ -310,10 +310,30 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     }
   });
 
-  guard.action("cockpit.load", async (params, context) => {
+  guard.action("cockpit.load", async (params, context, check) => {
     const companyId = requiredCompany(context);
     if (params.installed) await rememberInstalled(ctx, params.installed);
     if (params.uiBase) await rememberPluginUiBase(ctx, params.uiBase);
+    // Scoped (limited) member: return only their personal Cockpit shell, no company-wide snapshots, asks, health, or team.
+    if (check.decision.scope === "linked") {
+      const installed = await readInstalled(ctx);
+      return {
+        scoped: true,
+        roles: null,
+        rolesSavedAt: null,
+        settingsSaved: true,
+        snapshots: {},
+        setupStatuses: {},
+        own: null,
+        team: null,
+        healthIssueId: null,
+        installed,
+        asks: [],
+        unassigned: { count: 0, items: [] },
+        warningSince: {},
+        ownerFilter: { activeAgentIds: [], hiddenIssueIds: [], setupRouted: false },
+      };
+    }
     // The page never waits long for the skill sync (kit `soon`).
     await env.skills.soon(companyId);
     // The unassigned count leaves out the hidden issues; a failed read leaves none hidden.
