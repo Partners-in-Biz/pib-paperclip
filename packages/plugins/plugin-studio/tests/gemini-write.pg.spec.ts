@@ -150,7 +150,12 @@ describe.skipIf(!available)("Gemini write against real Postgres", () => {
       const hang = client(() => new Promise<Response>(() => undefined));
       const pending = write({ brief: BRIEF }, hang).catch((e) => e);
       await vi.waitFor(() => expect(hang.calls).toHaveLength(1));
-      await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS);
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS - 1);
+      expect(settled).toBe(false); // just before the limit: still waiting, still one call
+      expect(hang.calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
       const err = await pending;
       expect(err).toMatchObject({ code: "provider_timeout" });
       expect(hang.calls).toHaveLength(1);
@@ -204,6 +209,16 @@ describe.skipIf(!available)("Gemini write against real Postgres", () => {
     release!();
     await held;
     expect(await slow).toMatchObject({ code: "gemini_busy" });
+    expect(c.calls).toHaveLength(0);
+    expect(await gens()).toEqual([]);
+    expect(await ledger()).toEqual([]);
+  });
+
+  it("fail closed: a Gemini usage read that throws refuses the write, nothing written, no fetch", async () => {
+    const c = client(() => answer("x"));
+    const real = pg.db.query.bind(pg.db);
+    const failing = { ...makeCtx(), db: Object.assign(Object.create(pg.db), { query: async (sql: string, params?: unknown[]) => (/g\.provider = 'gemini'/.test(sql) ? Promise.reject(new Error("ledger read down")) : real(sql, params)) }) } as unknown as PluginContext;
+    await expect(geminiWrite(failing, CO, CONFIG, OWN, { brief: BRIEF }, { userId: "owner-1" }, { client: c })).rejects.toThrow(/ledger read down/);
     expect(c.calls).toHaveLength(0);
     expect(await gens()).toEqual([]);
     expect(await ledger()).toEqual([]);
