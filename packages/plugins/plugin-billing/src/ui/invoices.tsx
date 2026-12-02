@@ -19,6 +19,7 @@ import {
   Totals,
   dayInput,
   fmtDate,
+  hasBillingPermission,
   minorToInput,
   money,
   openBase64Pdf,
@@ -62,6 +63,7 @@ export function customerPayload(scope: ReturnType<typeof useBilling>["scope"], c
 export function NewDocumentModal({ kind, open, onClose, onCreated, dealId = null }: { kind: "invoice" | "quote"; open: boolean; onClose: () => void; onCreated: (id: string) => void; dealId?: string | null }) {
   const { call, snapshot, scope, clientName, run } = useBilling();
   const clients = snapshot.clients ?? [];
+  const noManagedClients = !scope && Boolean(snapshot.scopedToOwnClients) && clients.length === 0;
   const [picked, setPicked] = useState("");
   const [manual, setManual] = useState<ManualCustomer>(EMPTY_MANUAL);
   const [currency, setCurrency] = useState(snapshot.defaults?.currency ?? "ZAR");
@@ -71,7 +73,7 @@ export function NewDocumentModal({ kind, open, onClose, onCreated, dealId = null
     <Modal open={open} title={`${kind === "invoice" ? "Draft invoice" : "Draft quote"}${scope ? ` for ${clientName}` : ""}`} onClose={onClose} footer={(
       <>
         <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button type="button" onClick={() => void run(async () => {
+        <Button type="button" disabled={noManagedClients} onClick={() => void run(async () => {
           const payload = { currency, taxCode, pricesIncludeVat: inclusive, ...(dealId ? { dealId } : {}), ...customerPayload(scope, clients.length, picked, manual, snapshot.client?.name ?? null, Boolean(snapshot.client?.found)) };
           const created = await call<{ id: string }>(kind === "invoice" ? "billing.create-invoice" : "billing.create-quote", payload);
           setPicked("");
@@ -84,7 +86,9 @@ export function NewDocumentModal({ kind, open, onClose, onCreated, dealId = null
       {dealId ? <Muted>Linked to the CRM deal it was started from.</Muted> : null}
       {scope ? <Field label="Client"><Input value={clientName} readOnly disabled /></Field> : clients.length > 0
         ? <ClientSelect clients={clients} value={picked} onChange={setPicked} />
-        : <ManualCustomerFields value={manual} onChange={setManual} />}
+        : noManagedClients
+          ? <Muted>You do not manage any CRM companies yet. Create a company in CRM (or ask an owner or admin to add you under Managed by) before drafting {kind === "invoice" ? "an invoice" : "a quote"}.</Muted>
+          : <ManualCustomerFields value={manual} onChange={setManual} />}
       <Field label="Currency"><Input value={currency} maxLength={3} onChange={(event) => setCurrency(event.target.value.toUpperCase())} /></Field>
       <TaxCodeSelect label="VAT for new lines" value={taxCode} onChange={setTaxCode} />
       <Field label="Prices">
@@ -246,7 +250,9 @@ function emailTimeline(detail: InvoiceDetail): TimelineItem[] {
 type Dialog = null | "pay" | "credit" | "pop" | "writeoff" | "cancel" | "apply" | "send" | "refund";
 
 export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClose: () => void }) {
-  const { call, snapshot, run, say } = useBilling();
+  const { call, snapshot, run, say, permissions } = useBilling();
+  const canApprove = hasBillingPermission(permissions, "billing.invoices:approve");
+  const canDelete = hasBillingPermission(permissions, "billing.invoices:delete");
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [line, setLine] = useState({ description: "", quantity: "1", unit: "", taxCode: "" });
@@ -303,16 +309,16 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
         openUrl(r.sentCopyUrl);
       }).catch((e: unknown) => say(errorText(e)))}>Emailed PDF</SmallButton> : null}
       {draft && !detail.readOnly && !inv.pendingAction && inv.deliveryStatus !== "queued" ? <SmallButton variant="primary" disabled={busy || inv.totalMinor <= 0} onClick={() => { setSendTo(detail.recipients.map((r) => r.email).join(", ")); setDialog("send"); }}>Request send</SmallButton> : null}
-      {draft && !detail.readOnly && inv.deliveryStatus !== "queued" ? <SmallButton disabled={busy || inv.totalMinor <= 0} onClick={() => void act(() => call("billing.mark-sent", { invoiceId: inv.id }), "Marked sent. It is now in the books.")}>Mark sent (no email)</SmallButton> : null}
-      {inv.deliveryStatus === "failed" ? <SmallButton onClick={() => void act(() => call("billing.retry-send", { kind: "invoice", id: inv.id }), "Email queued again")}>Retry email</SmallButton> : null}
-      {!draft && inv.status !== "cancelled" && inv.deliveryStatus !== "queued" && inv.deliveryStatus !== "failed" ? <SmallButton onClick={() => void act(() => call("billing.retry-send", { kind: "invoice", id: inv.id }), "Email queued")}>Email again</SmallButton> : null}
-      {open ? <SmallButton onClick={() => { setAmount(minorToInput(inv.outstandingMinor)); setReference(inv.number ?? ""); setDialog("pay"); }}>Record payment</SmallButton> : null}
+      {canApprove && draft && !detail.readOnly && inv.deliveryStatus !== "queued" ? <SmallButton disabled={busy || inv.totalMinor <= 0} onClick={() => void act(() => call("billing.mark-sent", { invoiceId: inv.id }), "Marked sent. It is now in the books.")}>Mark sent (no email)</SmallButton> : null}
+      {canApprove && inv.deliveryStatus === "failed" ? <SmallButton onClick={() => void act(() => call("billing.retry-send", { kind: "invoice", id: inv.id }), "Email queued again")}>Retry email</SmallButton> : null}
+      {canApprove && !draft && inv.status !== "cancelled" && inv.deliveryStatus !== "queued" && inv.deliveryStatus !== "failed" ? <SmallButton onClick={() => void act(() => call("billing.retry-send", { kind: "invoice", id: inv.id }), "Email queued")}>Email again</SmallButton> : null}
+      {canApprove && open ? <SmallButton onClick={() => { setAmount(minorToInput(inv.outstandingMinor)); setReference(inv.number ?? ""); setDialog("pay"); }}>Record payment</SmallButton> : null}
       {open && snapshot.features?.r2 ? <SmallButton onClick={() => { setAmount(minorToInput(inv.outstandingMinor)); setDialog("pop"); }}>Upload proof of payment</SmallButton> : null}
       {open && !inv.pendingAction ? <SmallButton onClick={() => void act(() => call("billing.request-pay", { invoiceId: inv.id }), "Payment approval issue opened")}>Request pay approval</SmallButton> : null}
-      {!draft && inv.status !== "cancelled" ? <SmallButton onClick={() => { setAmount(""); setReason(""); setDialog("credit"); }}>Credit note</SmallButton> : null}
-      {open && detail.customerCredit.length > 0 ? <SmallButton onClick={() => { setCredit(detail.customerCredit[0] ? `${detail.customerCredit[0].sourceKind}:${detail.customerCredit[0].sourceId}` : ""); setDialog("apply"); }}>Use customer credit</SmallButton> : null}
-      {open ? <SmallButton onClick={() => { setReason(""); setDialog("writeoff"); }}>Write off</SmallButton> : null}
-      {inv.status !== "cancelled" && (inv.paidMinor ?? 0) === 0 && (inv.creditedMinor ?? 0) === 0 && !detail.readOnly ? <SmallButton onClick={() => { setReason(""); setDialog("cancel"); }}>Cancel invoice</SmallButton> : null}
+      {canApprove && !draft && inv.status !== "cancelled" ? <SmallButton onClick={() => { setAmount(""); setReason(""); setDialog("credit"); }}>Credit note</SmallButton> : null}
+      {canApprove && open && detail.customerCredit.length > 0 ? <SmallButton onClick={() => { setCredit(detail.customerCredit[0] ? `${detail.customerCredit[0].sourceKind}:${detail.customerCredit[0].sourceId}` : ""); setDialog("apply"); }}>Use customer credit</SmallButton> : null}
+      {canApprove && open ? <SmallButton onClick={() => { setReason(""); setDialog("writeoff"); }}>Write off</SmallButton> : null}
+      {canDelete && inv.status !== "cancelled" && (inv.paidMinor ?? 0) === 0 && (inv.creditedMinor ?? 0) === 0 && !detail.readOnly ? <SmallButton onClick={() => { setReason(""); setDialog("cancel"); }}>Cancel invoice</SmallButton> : null}
     </>
   );
 

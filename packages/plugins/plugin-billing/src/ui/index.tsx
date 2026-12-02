@@ -2,7 +2,7 @@ import { withHelp } from "./help-page.js";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useHostLocation, useHostNavigation, type PluginPageProps, type PluginSidebarProps } from "@paperclipai/plugin-sdk/ui";
 import { loadStatusText } from "./load-status.js";
-import { AccessGate, Button, ClientWorkspaceBar, Coins, FileText, LayoutDashboard, ModuleStateBanner, Page, PageFrame, PageMessage, Receipt, RefreshCw, Tabs, Timer, errorText, useAccess, useUrlTab, type TabItem } from "@partnersinbiz/pib-plugin-ui";
+import { AccessGate, Button, ClientWorkspaceBar, Coins, FileText, LayoutDashboard, ModuleStateBanner, Page, PageFrame, PageMessage, Receipt, RefreshCw, Tabs, Timer, errorText, useAccess, useAccessDetails, useUrlTab, type TabItem } from "@partnersinbiz/pib-plugin-ui";
 import { GetStarted, useGroupedNav, usePluginSetupStatus } from "@partnersinbiz/pib-plugin-ui";
 import { clientScopeFromSearch, formatClientParam } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { resolvePluginUiBase } from "@partnersinbiz/pib-plugin-kit/oauth-client";
@@ -11,7 +11,7 @@ import { BillsTab, ExpensesTab } from "./costs.js";
 import { InvoicesTab, NewDocumentModal } from "./invoices.js";
 import { Overview } from "./overview.js";
 import { useAccessMe } from "./actions.js";
-import { BillingContext, Muted, SectionNav, money, useCall, type BillingApi } from "./parts.js";
+import { BillingContext, Muted, SectionNav, hasBillingPermission, money, useCall, type BillingApi } from "./parts.js";
 import { CreditNotesSection, PaymentsTab } from "./payments.js";
 import { QuotesTab } from "./quotes.js";
 import { RemindersTab, ReportsTab } from "./reports.js";
@@ -58,15 +58,15 @@ export const BillingPage = withHelp(BillingPageMain);
 
 /** The page asks `access.me` first; closed shows the "no access" page (the guard still refuses every call). */
 function BillingPageMain(props: PluginPageProps) {
-  const access = useAccess(useAccessMe(), props.context.companyId);
+  const access = useAccessDetails(useAccessMe(), props.context.companyId);
   return (
-    <AccessGate state={access} kind="page" moduleName="Billing">
-      <BillingPageBody {...props} />
+    <AccessGate state={access?.state ?? null} kind="page" moduleName="Billing">
+      <BillingPageBody {...props} permissions={access?.permissions ?? null} />
     </AccessGate>
   );
 }
 
-function BillingPageBody({ context }: PluginPageProps) {
+function BillingPageBody({ context, permissions }: PluginPageProps & { permissions: ReadonlySet<string> | null }) {
   const location = useHostLocation();
   const navigation = useHostNavigation();
   // "Finish setting up Billing" on the overview until its required setup is done.
@@ -78,9 +78,10 @@ function BillingPageBody({ context }: PluginPageProps) {
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const limited = Boolean(scope) || Boolean(snapshot.scopedToOwnClients);
   // `?tab=` is a tab or a section (payments, reminders, bills…); every pre-0.4 value still opens the same place.
   const [view, setView] = useUrlTab<View>(VIEW_IDS, "overview", { path: "/billing", search: location.search, navigate: navigation.navigate });
-  const { tab, section } = resolveView(view, Boolean(scope));
+  const { tab, section } = resolveView(view, limited, permissions);
   const [openInvoice, setOpenInvoice] = useState<string | null>(null);
   const [openQuote, setOpenQuote] = useState<string | null>(null);
   const [creating, setCreating] = useState<"invoice" | "quote" | null>(null);
@@ -138,6 +139,7 @@ function BillingPageBody({ context }: PluginPageProps) {
     snapshot,
     scope,
     clientName,
+    permissions,
     refresh,
     say: setMessage,
     async run(work, success) {
@@ -181,47 +183,49 @@ function BillingPageBody({ context }: PluginPageProps) {
     costs: { count: billsDue + expensesToCheck || null, countTone: "warn" },
     time: { count: running || null, countTone: "info" },
   };
-  const tabs: TabItem[] = tabsFor(Boolean(scope)).map((id) => ({ id, label: TOP_TABS.find((t) => t.id === id)!.label, icon: TAB_ICON[id], ...counts[id] }));
+  const tabs: TabItem[] = tabsFor(limited, permissions).map((id) => ({ id, label: TOP_TABS.find((t) => t.id === id)!.label, icon: TAB_ICON[id], ...counts[id] }));
   const sectionCount: Partial<Record<View, { count: number | null; tone?: "warn" | "bad" | "info" }>> = {
     payments: { count: pending || null, tone: "warn" },
     expenses: { count: expensesToCheck || null, tone: "warn" },
     bills: { count: billsDue || null, tone: "warn" },
   };
-  const sections = sectionsFor(tab, Boolean(scope)).map((s) => ({ id: s.view, label: s.label, count: sectionCount[s.view]?.count ?? null, tone: sectionCount[s.view]?.tone }));
+  const sections = sectionsFor(tab, limited, permissions).map((s) => ({ id: s.view, label: s.label, count: sectionCount[s.view]?.count ?? null, tone: sectionCount[s.view]?.tone }));
 
   // One main action, and it follows the open tab. A list with nothing in it offers it in its empty state instead.
   const invoiceCount = snapshot.invoices.length;
   const quoteCount = (snapshot.quotes ?? []).length;
+  const canCreateInvoice = hasBillingPermission(permissions, "billing.invoices:create");
+  const canCreateQuote = hasBillingPermission(permissions, "billing.quotes:create");
   const headerAction = !loaded
     ? null
     : tab === "quotes"
-      ? (quoteCount > 0 ? <Button type="button" onClick={() => setCreating("quote")}>+ Draft quote</Button> : null)
-      : tab === "overview" || (tab === "invoices" && !(section === "invoices" && invoiceCount === 0))
+      ? (canCreateQuote && quoteCount > 0 ? <Button type="button" onClick={() => setCreating("quote")}>+ Draft quote</Button> : null)
+      : canCreateInvoice && (tab === "overview" || (tab === "invoices" && !(section === "invoices" && invoiceCount === 0)))
         ? <Button type="button" onClick={() => setCreating("invoice")}>+ Draft invoice</Button>
         : null;
   // The module already has real data: the setup card starts as one line.
   const hasData = invoiceCount + quoteCount + (snapshot.bills ?? []).length + (snapshot.expenses ?? []).length + (snapshot.time ?? []).length > 0;
   const pageMessage = message
     || (scope && loaded && client && !client.found ? `${client.name ?? "This client"} is not in Billing's client list yet. The CRM shares new clients within 15 minutes; until then new documents use the name typed on them.` : undefined)
-    || (loaded && snapshot.settingsSaved === false ? "Billing settings are not saved for this company. Open Settings → Plugins → Billing, add your business, VAT and EFT details, and click Save — they print on every invoice." : undefined);
+    || (!limited && loaded && snapshot.settingsSaved === false ? "Billing settings are not saved for this company. Open Settings → Plugins → Billing, add your business, VAT and EFT details, and click Save — they print on every invoice." : undefined);
 
   const body = (
     <BillingContext.Provider value={api}>
       <Tabs tabs={tabs} active={tab} onChange={(id) => setView(viewForTab(id as TopTab))} />
       <SectionNav items={sections} active={section} onChange={(id) => setView(id as View)} />
       {!loaded ? <Muted>{loadStatusText(loadError)}</Muted> : null}
-      {!scope && section === "overview" ? <GetStarted status={setupStatus} moduleName="Billing" hasData={hasData} linkFor={(href) => navigation.linkProps(href) as unknown as Record<string, unknown>} /> : null}
+      {!limited && section === "overview" ? <GetStarted status={setupStatus} moduleName="Billing" hasData={hasData} linkFor={(href) => navigation.linkProps(href) as unknown as Record<string, unknown>} /> : null}
       {loaded && section === "overview" ? <Overview snapshot={snapshot} scope={scope} call={call} go={setView} onOpenInvoice={openInvoiceTab} onOpenQuote={openQuoteTab} /> : null}
-      {loaded && section === "reports" && !scope ? <ReportsTab /> : null}
-      {loaded && section === "preferences" && !scope ? <PreferencesSection /> : null}
+      {loaded && section === "reports" && !limited ? <ReportsTab /> : null}
+      {loaded && section === "preferences" && !limited ? <PreferencesSection /> : null}
       {loaded && section === "invoices" ? <InvoicesTab openId={openInvoice} setOpenId={setOpenInvoice} onCreate={() => setCreating("invoice")} /> : null}
       {loaded && section === "payments" ? <PaymentsTab onOpenInvoice={openInvoiceTab} /> : null}
       {loaded && section === "credit-notes" ? <CreditNotesSection onOpenInvoice={openInvoiceTab} /> : null}
-      {loaded && section === "reminders" && !scope ? <RemindersTab /> : null}
+      {loaded && section === "reminders" && !limited ? <RemindersTab /> : null}
       {loaded && section === "quotes" ? <QuotesTab onOpenInvoice={openInvoiceTab} openId={openQuote} setOpenId={setOpenQuote} onCreate={() => setCreating("quote")} /> : null}
       {loaded && (section === "retainers" || section === "repeating") ? <RetainersTab onOpenInvoice={openInvoiceTab} part={section} /> : null}
-      {loaded && section === "bills" && !scope ? <BillsTab /> : null}
-      {loaded && section === "expenses" && !scope ? <ExpensesTab /> : null}
+      {loaded && section === "bills" && !limited ? <BillsTab /> : null}
+      {loaded && section === "expenses" && !limited ? <ExpensesTab /> : null}
       {loaded && section === "time" ? <TimeTab onOpenInvoice={openInvoiceTab} /> : null}
       <NewDocumentModal kind="invoice" open={creating === "invoice"} dealId={prefillDeal} onClose={() => { setCreating(null); setPrefillDeal(null); }} onCreated={openInvoiceTab} />
       <NewDocumentModal kind="quote" open={creating === "quote"} dealId={prefillDeal} onClose={() => { setCreating(null); setPrefillDeal(null); }} onCreated={openQuoteTab} />
@@ -251,7 +255,7 @@ function BillingPageBody({ context }: PluginPageProps) {
   return (
     <Page
       title="Billing"
-      description="Invoices, quotes, payments, retainers, bills and time. Agents draft and ask; a person approves sending and money."
+      description={snapshot.scopedToOwnClients ? "Invoices and quotes for the CRM companies you manage." : "Invoices, quotes, payments, retainers, bills and time. Agents draft and ask; a person approves sending and money."}
       message={pageMessage}
       actions={headerAction}
       accent="billing"
