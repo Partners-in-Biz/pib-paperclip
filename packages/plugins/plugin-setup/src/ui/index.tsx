@@ -7,7 +7,7 @@ import {
   type PluginSidebarProps,
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { AccessGate, Blocks, Button, EmptyState, Field, ListChecks, Modal, Page, Pill, ProgressRing, Rocket, SectionCard, Select, ShieldCheck, Tabs, Users, breakAnywhere, errorText, fluidColumns, formatDateTime, moduleAccent, tokens, tone, useAccess, useIsNarrow } from "@partnersinbiz/pib-plugin-ui";
+import { AccessGate, Blocks, Button, CreditCard, EmptyState, Field, ListChecks, Modal, Page, Pill, ProgressRing, Rocket, SectionCard, Select, ShieldCheck, Tabs, Users, breakAnywhere, errorText, fluidColumns, formatDateTime, moduleAccent, tokens, tone, useAccess, useIsNarrow } from "@partnersinbiz/pib-plugin-ui";
 import { MODULES, SETUP_PLUGIN, setupLeftLabel, type ModuleKey, type SetupItem, type SetupSummary } from "../kit-setup.js";
 import { planCopy, previewValue, type CopyPlan } from "../copy.js";
 import { finishSetupSummary } from "../finish-issue.js";
@@ -24,12 +24,13 @@ import { onSetupChanged, sharedRequest, useSetupData, viewsSummary, type LoadRes
 import { runMemorySetup } from "./memory-client.js";
 import { NewCompanySection } from "./new-company.js";
 import { isAccessAdminRole, PeopleTab } from "./people.js";
+import { PlansTab } from "./plans.js";
 import { GuideOwnerStep, GuideTeamStep, ownerStepNeeded, scrollToAnchor, TeamDialogs, TeamSection, useTeam, withTeamScroll, type TeamController } from "./team.js";
 
 export { resolveModuleViews, viewsSummary } from "./data.js";
 export { GuideOwnerStep, GuideTeamStep, TeamNote, TeamRoleRow, TeamSettings } from "./team.js";
 
-type TabId = "team" | "people" | "checklist" | "modules" | "new-company";
+type TabId = "team" | "people" | "plans" | "checklist" | "modules" | "new-company";
 
 function useLinkFor(): LinkPropsFor {
   const navigation = useHostNavigation();
@@ -70,13 +71,14 @@ export function moduleAnchor(hash: string | null | undefined): ModuleKey | null 
 
 /**
  * The tabs the page shows, and the one it opens on: Team comes first once the modules are chosen.
- * People (access) sits beside Team and only for an owner or admin (`showPeople`).
+ * People (access) sits beside Team for owners/admins (`showPeople`).
+ * Plans (entitlements across all orgs) appears only on the operator company for owners/admins (`showPlans`).
  */
-export function setupTabs(input: { firstVisit: boolean; showTeam: boolean; showPeople?: boolean; requested: string | null }): { ids: TabId[]; active: TabId } {
+export function setupTabs(input: { firstVisit: boolean; showTeam: boolean; showPeople?: boolean; showPlans?: boolean; requested: string | null }): { ids: TabId[]; active: TabId } {
   // New company is always last: it is the one-run path for a company that has nothing yet, and the home of the team template pack.
   const people: TabId[] = [...(input.showTeam ? (["team"] as TabId[]) : []), ...(input.showPeople ? (["people"] as TabId[]) : [])];
   const lead: TabId[] = input.firstVisit ? ["modules", ...people] : [...people, "checklist", "modules"];
-  const ids: TabId[] = [...lead, "new-company"];
+  const ids: TabId[] = [...lead, ...(input.showPlans ? (["plans"] as TabId[]) : []), "new-company"];
   const requested = ids.find((id) => id === input.requested);
   return { ids, active: requested ?? ids[0]! };
 }
@@ -162,7 +164,8 @@ function SetupWorkspace({ context }: PluginPageProps) {
   const showTeam = teamWanted && team.roles.length > 0;
   const members = useMembers(companyId);
   const showPeople = !!companyId && isAccessAdminRole(members?.currentUserRole);
-  const tabs = setupTabs({ firstVisit, showTeam, showPeople, requested: focus.section ?? (focusModule ? "checklist" : null) });
+  const showPlans = showPeople && data.load?.ownerCompany === true;
+  const tabs = setupTabs({ firstVisit, showTeam, showPeople, showPlans, requested: focus.section ?? (focusModule ? "checklist" : null) });
   const tab = tabs.active;
   const ownKey = useOwnKeyItem(companyId, tab === "checklist" && !firstVisit);
 
@@ -318,6 +321,8 @@ function SetupWorkspace({ context }: PluginPageProps) {
             ? { id, label: "Team", icon: Users, count: teamCount.needYou || null, countTone: "bad" }
             : id === "people"
               ? { id, label: "People", icon: ShieldCheck }
+            : id === "plans"
+              ? { id, label: "Plans", icon: CreditCard }
             : id === "checklist"
               ? { id, label: "Checklist", icon: ListChecks, count: counted?.summary.requiredLeft || null, countTone: "warn" }
               : id === "new-company"
@@ -333,6 +338,8 @@ function SetupWorkspace({ context }: PluginPageProps) {
       {tab === "team" && showTeam ? <TeamSection team={team} linkFor={linkFor} focusAnchor={focus.anchor} /> : null}
 
       {tab === "people" && showPeople && members ? <PeopleTab companyId={companyId!} members={members.members} agentNames={members.agentNames} linkFor={linkFor} /> : null}
+
+      {tab === "plans" && showPlans ? <PlansTab companyId={companyId!} onChanged={() => data.reload()} /> : null}
 
       {tab === "new-company" && data.load ? (
         <NewCompanySection data={data} team={team} companyId={companyId} linkFor={linkFor} onChanged={async () => { await data.reload(); await team.reload(); }} />

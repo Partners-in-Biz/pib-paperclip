@@ -101,7 +101,7 @@ describe("Setup access guard", () => {
     const load = await as(harness, "setup.load", T.enforce, T.operator, { installed: { "partnersinbiz.crm": { id: "p1", status: "ready", apiKey: "KEY" } } });
     expect(isRefusal(load)).toBe(false);
     expect(Object.keys(load as object).sort()).toEqual(
-      ["bootstrap", "drive", "entitled", "finishIssueId", "installed", "modules", "plan", "settingsSaved", "statuses", "summary", "updatedAt", "updatedBy"],
+      ["bootstrap", "drive", "entitled", "finishIssueId", "installed", "modules", "ownerCompany", "plan", "settingsSaved", "statuses", "summary", "updatedAt", "updatedBy"],
     );
     const text = JSON.stringify(load);
     expect(text).not.toMatch(/PRIVATE|TOKEN|KEY|secret|password|privateKey|apiKey/i);

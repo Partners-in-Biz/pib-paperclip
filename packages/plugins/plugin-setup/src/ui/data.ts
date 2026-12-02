@@ -24,6 +24,8 @@ export interface LoadResult {
   /** What the company bought; a module missing here is shown locked (older workers do not send it: nothing is locked). */
   entitled?: Partial<Record<ModuleKey, boolean>>;
   plan?: string | null;
+  /** True only on Partners in Biz's own operator company (gates the operator Plans tab). */
+  ownerCompany?: boolean;
   updatedAt: string | null;
   updatedBy: string | null;
   statuses: Record<string, { status: SetupStatus; receivedAt: string }>;

@@ -330,3 +330,48 @@ describe("hourly re-send and the job", () => {
     expect(env.store.entitlements!.length).toBeGreaterThan(0);
   });
 });
+
+describe("setup.list-entitlements and loadSetup ownerCompany", () => {
+  it("lists every company's plan and module states for an operator owner, and refuses non-operators", async () => {
+    const env = setup();
+    await backfillEntitlements(env.ctx, clock);
+    await setEntitlements(env.ctx, { companyId: CLIENT, plan: "growth", userId: "peet" }, clock);
+    const list = env.actions.get("setup.list-entitlements")!;
+
+    await expect(list({}, { companyId: CLIENT, actor: { type: "user", userId: "client-owner", agentId: null } })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/operator company/),
+    });
+    await expect(list({}, { companyId: PAR, actor: { type: "user", userId: "ops-member", agentId: null } })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/operator company/),
+    });
+    await expect(list({}, { companyId: PAR, actor: { type: "agent", userId: null, agentId: "ag" } })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/board user/),
+    });
+
+    const result = (await list({ companyIds: ["company-new"] }, { companyId: PAR, actor: { type: "user", userId: "peet", agentId: null } })) as {
+      ok: boolean;
+      ready: boolean;
+      companies: Array<{ companyId: string; isOwnerCompany: boolean; plan: string | null; entitled: Record<ModuleKey, boolean> }>;
+    };
+    expect(result.ok).toBe(true);
+    expect(result.ready).toBe(true);
+    const byId = new Map(result.companies.map((c) => [c.companyId, c]));
+    expect(byId.get(PAR)).toMatchObject({ isOwnerCompany: true, plan: "pib" });
+    expect(byId.get(CLIENT)).toMatchObject({ isOwnerCompany: false, plan: "growth" });
+    expect(on(byId.get(CLIENT)!.entitled)).toEqual(["campaigns", "cockpit", "crm", "mailbox", "memory", "seo", "social"]);
+    expect(byId.get("company-new")).toMatchObject({ isOwnerCompany: false, plan: null });
+    expect(on(byId.get("company-new")!.entitled)).toEqual(["cockpit", "memory"]);
+  });
+
+  it("reports ownerCompany on setup.load so only the operator company shows the Plans tab", async () => {
+    const env = setup();
+    const load = env.actions.get("setup.load")!;
+    const parLoad = (await load({}, { companyId: PAR, actor: { type: "user", userId: "peet", agentId: null } })) as { ownerCompany: boolean };
+    const clientLoad = (await load({}, { companyId: CLIENT, actor: { type: "user", userId: "client-owner", agentId: null } })) as { ownerCompany: boolean };
+    expect(parLoad.ownerCompany).toBe(true);
+    expect(clientLoad.ownerCompany).toBe(false);
+  });
+});
