@@ -17,8 +17,10 @@ import { PIB_BASIC_IDS } from "../video-edit/looks.js";
 import { STICKER_PACKS, stickerIds } from "../video-edit/sticker-packs.js";
 import { elevenLabsSpeechToText, ELEVENLABS_STT_MODEL, fakeSpeechToText, xaiSpeechToText, XAI_STT_MODEL, type SpeechToText } from "../video-edit/stt.js";
 import { elevenLabsTextToSpeech, ELEVENLABS_VOICES, fakeTextToSpeech, xaiTextToSpeech, XAI_VOICES, type TextToSpeech } from "../video-edit/tts.js";
+import { GEMINI_MODELS, lyriaUsd } from "../gemini/price.js";
 import { ttsCredits } from "../video-edit/tts-price.js";
 import { MUSIC_MAX_SECONDS, STABLE_AUDIO_USD_PER_GENERATION, musicCredits } from "../music/stable-audio-price.js";
+import { geminiMusic, geminiMusicPlan } from "../music/gemini-music.js";
 import { fakeMusic, stabilityMusic, type MusicGenerator } from "../music/stable-audio.js";
 
 export type Capability = "stt" | "tts" | "music" | "reframe" | "matting";
@@ -35,7 +37,7 @@ const ELEVENLABS: ProviderEntry = { key: "elevenlabs", label: "ElevenLabs", secr
 
 const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stable Audio)", secret: "stability.apiKey" };
 /**
- * Google Gemini API (PAR-16129, plan PAR-16114 T1). Entry only: no capability lists it yet. Music (T2), voiceover (T4)
+ * Google Gemini API (PAR-16129, plan PAR-16114 T1). Music (T2) lists it; voiceover (T4)
  * and the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
  */
 export const GEMINI: ProviderEntry = { key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" };
@@ -46,7 +48,7 @@ const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };
 const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Fast cut-out" };
 const LOCAL_FINE: ProviderEntry = { key: "local-fine", label: "Fine cut-out (slower)" };
 
-export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
+export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [GEMINI, STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
 
 /** SHA-256 of the shipped YuNet model (ml-models/SHA256SUMS); `local-face` is configured only when dist/ml/models holds exactly this file. */
 export const YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
@@ -113,9 +115,9 @@ export interface ProviderStatus {
 export async function providerStatus(config: StudioConfig): Promise<ProviderStatus[]> {
   const out: ProviderStatus[] = [];
   for (const capability of ["stt", "tts", "music", "reframe", "matting"] as const) {
-    // Music has one provider and no company default setting.
+    // Music has no company default setting: the first provider with a key (Gemini first).
     const configured = capability === "music" ? undefined : await config.providerDefault(capability).catch(() => undefined);
-    const entry = resolveProvider(capability, undefined, configured);
+    const entry = capability === "music" ? await musicEntry(config) : resolveProvider(capability, undefined, configured);
     const ready = entry.secret ? await config.hasSecret(entry.secret) : (localReady(entry.key) ?? true);
     out.push({ capability, provider: entry.key, label: entry.label, configured: ready });
   }
@@ -226,7 +228,10 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
   },
-  music: { stability: { price: `USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} (${musicCredits()} credits) per track, up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Stable Audio 2.5, instrumental music and sound beds" } },
+  music: {
+    gemini: { price: `USD ${lyriaUsd(GEMINI_MODELS.musicClip).toFixed(2)} per track up to 30 s (Lyria 3 Clip), USD ${lyriaUsd(GEMINI_MODELS.musicFull).toFixed(2)} longer (Lyria 3.5), up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Google Lyria, instrumental music; every track carries a SynthID watermark" },
+    stability: { price: `USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} (${musicCredits()} credits) per track, up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Stable Audio 2.5, instrumental music and sound beds" },
+  },
 };
 
 /** Every option per capability with its price, quality note and whether it is the company's default. Never a key. */
@@ -241,7 +246,8 @@ export async function providerOptions(config: Pick<StudioConfig, "providerDefaul
   };
   const voice = async (cap: Capability) => {
     const configured = cap === "music" ? undefined : await def(cap);
-    const chosen = safe(() => resolveProvider(cap, undefined, configured).key, () => PROVIDERS[cap][0].key);
+    const musicKey = cap === "music" && config.hasSecret ? (await musicEntry({ hasSecret: config.hasSecret })).key : undefined;
+    const chosen = musicKey ?? safe(() => resolveProvider(cap, undefined, configured).key, () => PROVIDERS[cap][0].key);
     return Promise.all(PROVIDERS[cap].map(async (p) => ({ key: p.key, label: p.label, ...VOICE_NOTES[cap][p.key]!, isDefault: p.key === chosen, configured: localReady(p.key) ?? (config.hasSecret && p.secret ? await config.hasSecret(p.secret) : undefined) })));
   };
   const lookDefault = await def("looks");
@@ -289,9 +295,19 @@ export async function ttsFor(override: unknown, config: StudioConfig): Promise<T
 
 /** Music generator (Stable Audio). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
 export async function musicFor(config: StudioConfig, override?: unknown): Promise<MusicGenerator> {
-  resolveProvider("music", override);
-  if (fakeProviderOn()) return fakeMusic();
-  return stabilityMusic(await config.stabilityKey());
+  const entry = await musicEntry(config, override);
+  if (fakeProviderOn()) return entry.key === "gemini" ? fakeMusic(undefined, "gemini", geminiMusicPlan) : fakeMusic();
+  return entry.key === "gemini" ? geminiMusic(await config.geminiKey()) : stabilityMusic(await config.stabilityKey());
+}
+
+/**
+ * The music provider: `override` when given; otherwise Gemini (the default) if its key is set, else Stability if only
+ * its key is set, else Gemini (so the missing-key message names the default). Music has no company default setting.
+ */
+export async function musicEntry(config: Pick<StudioConfig, "hasSecret">, override?: unknown): Promise<ProviderEntry> {
+  if (clean(override) !== undefined) return resolveProvider("music", override);
+  for (const entry of PROVIDERS.music) if (entry.secret && (await config.hasSecret(entry.secret).catch(() => false))) return entry;
+  return PROVIDERS.music[0]!;
 }
 
 /** What a reframe job gets: face boxes per sample (`centre` has none, so the crop stays in the middle). */

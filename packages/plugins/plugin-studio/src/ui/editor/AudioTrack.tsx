@@ -9,7 +9,7 @@ import { usePluginData, useHostContext } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Modal, PageMessage } from "@partnersinbiz/pib-plugin-ui";
 import { usePreviewUrls } from "../previews.js";
 import { clientParam } from "./AddClipDialog.js";
-import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, MUSIC_PRICE_LABEL, musicParams, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm } from "./audio-track.js";
+import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, musicParams, musicPlan, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm } from "./audio-track.js";
 import { BeatPanel } from "./BeatPanel.js";
 import type { EditorStore, MusicOutcome } from "./editor-store.js";
 import { formatTime } from "./timeline-view.js";
@@ -147,8 +147,9 @@ function VoiceoverDialog({ busy, at, onSpeak, onClose }: {
   );
 }
 
-function MusicDialog({ busy, at, onMake, onClose }: {
+function MusicDialog({ busy, at, provider, onMake, onClose }: {
   busy: boolean;
+  provider: string | undefined;
   at: number;
   onMake: (p: { prompt: string; duration: number; at: number }) => Promise<MusicOutcome>;
   onClose: () => void;
@@ -160,6 +161,7 @@ function MusicDialog({ busy, at, onMake, onClose }: {
   const [final, setFinal] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const made = musicParams(text, seconds, at);
+  const plan = musicPlan(provider, "error" in made ? MUSIC_DEFAULT_SECONDS : made.duration);
   const chars = text.trim().length;
   const make = async () => {
     if ("error" in made || busy || working || final) return;
@@ -177,7 +179,7 @@ function MusicDialog({ busy, at, onMake, onClose }: {
       open
       width={560}
       title="Make music"
-      description={`Describe the music; Stable Audio makes it and places it on the audio track at ${formatTime(at)}. ${MUSIC_PRICE_LABEL}.`}
+      description={`Describe the music; ${plan.modelLabel} makes it and places it on the audio track at ${formatTime(at)}. ${plan.label}.`}
       onClose={onClose}
       footer={
         <>
@@ -191,7 +193,7 @@ function MusicDialog({ busy, at, onMake, onClose }: {
           <Field label="Prompt"><textarea aria-label="Music prompt" data-music-text value={text} rows={5} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
           <span data-music-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > MUSIC_MAX_PROMPT_CHARS ? "#e5484d" : undefined }}>{chars} / {MUSIC_MAX_PROMPT_CHARS} characters</span>
           <Field label="Length (seconds)"><input aria-label="Music length in seconds" type="number" min={1} max={180} step={1} value={seconds} onChange={(e) => setSeconds(e.target.value)} style={input} /></Field>
-          <span data-music-price style={{ fontSize: 12, opacity: 0.75 }}>{MUSIC_PRICE_LABEL}</span>
+          <span data-music-price style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere" }}>{plan.label}</span>
           {"error" in made && text.trim() ? <span role="alert" style={{ fontSize: 12, color: "#e5484d", overflowWrap: "anywhere" }}>{made.error}</span> : null}
           {problem ? <PageMessage tone="danger" message={problem} /> : null}
         </>
@@ -212,8 +214,9 @@ export function AudioTrack({ store }: { store: EditorStore }) {
   const [speaking, setSpeaking] = useState(false);
   const [composing, setComposing] = useState(false);
   // Only the music button depends on this read: Add audio and the rest work when it fails or music is off.
-  const overview = usePluginData<{ providers?: Array<{ capability: string; configured: boolean }> }>("overview", companyId ? { companyId } : undefined);
-  const musicOn = Boolean(overview.data?.providers?.some((p) => p.capability === "music" && p.configured));
+  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }> }>("overview", companyId ? { companyId } : undefined);
+  const musicStatus = overview.data?.providers?.find((p) => p.capability === "music" && p.configured);
+  const musicOn = Boolean(musicStatus);
   useEffect(() => {
     setForm(clip ? formOf(clip) : null);
     setError(null);
@@ -260,7 +263,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
           {muted ? "Unmute track" : "Mute track"}
         </button>
         <button type="button" onClick={() => setSpeaking(true)} disabled={busy || !doc || !companyId} title={`Speak a script onto the audio track at ${formatTime(playhead)}`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Voiceover from script</button>
-        {musicOn ? <button type="button" onClick={() => setComposing(true)} disabled={busy || !doc || !companyId} title={`Make music onto the audio track at ${formatTime(playhead)} (${MUSIC_PRICE_LABEL})`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Make music</button> : null}
+        {musicOn ? <button type="button" onClick={() => setComposing(true)} disabled={busy || !doc || !companyId} title={`Make music onto the audio track at ${formatTime(playhead)} (${musicPlan(musicStatus?.provider, MUSIC_DEFAULT_SECONDS).label})`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Make music</button> : null}
         <button type="button" onClick={() => setAdding(true)} disabled={busy || !doc || !companyId} title={`Add audio at ${formatTime(playhead)}`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Add audio</button>
       </div>
       {clip && form ? (
@@ -276,7 +279,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
       {clip ? <BeatPanel store={store} clip={clip} /> : null}
       {error ? <div role="alert" style={{ color: "#e5484d", fontSize: 12, overflowWrap: "anywhere" }}>{error}</div> : null}
       {speaking ? <VoiceoverDialog busy={busy} at={playhead} onSpeak={speakPicked} onClose={() => setSpeaking(false)} /> : null}
-      {composing ? <MusicDialog busy={busy} at={playhead} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
+      {composing ? <MusicDialog busy={busy} at={playhead} provider={musicStatus?.provider} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
       {adding ? <PickDialog companyId={companyId} client={client} busy={busy} onPick={addPicked} onClose={() => setAdding(false)} /> : null}
     </div>
   );

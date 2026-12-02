@@ -26,8 +26,11 @@ export interface MusicInput {
 }
 
 export interface MusicGenerator {
+  /** The provider key written to `generations.provider` and the cap/lock key: "stability" or "gemini". */
   readonly key: string;
   readonly model: string;
+  /** The model and USD price for a track of `duration` seconds, when they depend on it (Gemini). Default: `model` at the Stable Audio price. */
+  plan?(duration: number): { model: string; usd: number };
   generate(input: MusicInput): Promise<MusicResult>;
 }
 
@@ -82,11 +85,12 @@ export function stabilityMusic(apiKey: string, fetchImpl: FetchLike = fetch): Mu
 }
 
 /** Tests and local runs: never calls out. */
-export function fakeMusic(audio: Uint8Array = FAKE_MUSIC_MP3): MusicGenerator & { calls: MusicInput[] } {
+export function fakeMusic(audio: Uint8Array = FAKE_MUSIC_MP3, key: "fake" | "gemini" = "fake", plan?: MusicGenerator["plan"]): MusicGenerator & { calls: MusicInput[] } {
   const calls: MusicInput[] = [];
   return {
-    key: "fake",
+    key,
     model: STABLE_AUDIO_MODEL,
+    ...(plan ? { plan } : {}),
     calls,
     async generate(input) {
       calls.push(input);

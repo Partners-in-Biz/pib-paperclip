@@ -116,6 +116,29 @@ export const MUSIC_MAX_SECONDS = 180;
 export const MUSIC_DEFAULT_SECONDS = 30;
 export const MUSIC_PRICE_LABEL = "USD 0.08 · 1.28 credits";
 
+/** Mirrors gemini/price.ts and music/gemini-music.ts (a test keeps them equal): a Lyria clip up to 30 s, the full-song model beyond. */
+export const GEMINI_CLIP_MAX_SECONDS = 30;
+const USD_PER_CREDIT = 0.0625;
+
+export interface MusicPlanView {
+  provider: "gemini" | "stability";
+  /** The model's name for a person, e.g. "Lyria 3 Clip". */
+  modelLabel: string;
+  usd: number;
+  credits: number;
+  /** "Lyria 3 Clip · USD 0.04 · 0.64 credits" */
+  label: string;
+}
+
+/** The model and price the server will use for `seconds` of music from `provider` (Gemini unless "stability"). */
+export function musicPlan(provider: string | null | undefined, seconds: number): MusicPlanView {
+  const stability = provider === "stability";
+  const modelLabel = stability ? "Stable Audio 2.5" : seconds <= GEMINI_CLIP_MAX_SECONDS ? "Lyria 3 Clip" : "Lyria 3.5";
+  const usd = stability ? 0.08 : seconds <= GEMINI_CLIP_MAX_SECONDS ? 0.04 : 0.08;
+  const credits = Math.round((usd / USD_PER_CREDIT) * 100) / 100;
+  return { provider: stability ? "stability" : "gemini", modelLabel, usd, credits, label: `${modelLabel} · USD ${usd.toFixed(2)} · ${credits} credits` };
+}
+
 /** The `video-edit-music` arguments for the form, or the reason it can't be sent. The server trims the prompt, so the count does too. */
 export function musicParams(prompt: string, duration: string | number, at: number): { prompt: string; duration: number; at: number } | { error: string } {
   const text = prompt.trim();
