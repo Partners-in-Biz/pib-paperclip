@@ -23,17 +23,17 @@ const ACRONYMS: Record<string, string> = { crm: "CRM", seo: "SEO" };
 const label = (s: string) => ACRONYMS[s] ?? s[0]!.toUpperCase() + s.slice(1);
 
 /** An area is allowed or denied when all its keys are; some of them is `mixed`, none is the preset's. */
-export function areaState(draft: Draft, keys: string[]): AreaState {
-  const count = (list: string[]) => keys.filter((key) => list.includes(key)).length;
-  const allow = count(draft.allow), deny = count(draft.deny);
-  if (allow === keys.length) return "allow";
-  if (deny === keys.length) return "deny";
-  return allow || deny ? "mixed" : "preset";
+export function areaState(draft: Draft, keys: string[], allowKeys: string[] = keys): AreaState {
+  const count = (list: string[], target: string[]) => target.filter((key) => list.includes(key)).length;
+  const allow = count(draft.allow, allowKeys), deny = count(draft.deny, keys);
+  if (allowKeys.length > 0 && allow === allowKeys.length && deny === 0) return "allow";
+  if (keys.length > 0 && deny === keys.length) return "deny";
+  return count(draft.allow, keys) || deny ? "mixed" : "preset";
 }
 
-export function setArea(draft: Draft, keys: string[], state: Exclude<AreaState, "mixed">): Draft {
+export function setArea(draft: Draft, keys: string[], state: Exclude<AreaState, "mixed">, allowKeys: string[] = keys): Draft {
   const rest = (list: string[]) => list.filter((key) => !keys.includes(key));
-  return { ...draft, allow: [...rest(draft.allow), ...(state === "allow" ? keys : [])], deny: [...rest(draft.deny), ...(state === "deny" ? keys : [])] };
+  return { ...draft, allow: [...rest(draft.allow), ...(state === "allow" ? allowKeys : [])], deny: [...rest(draft.deny), ...(state === "deny" ? keys : [])] };
 }
 
 const draftOf = (grant: Grant | null): Draft => ({ preset: grant?.preset ?? null, allow: grant?.allow ?? [], deny: grant?.deny ?? [] });
@@ -186,10 +186,13 @@ function PersonRow({ member, name, grant, notScopable, view, linkFor, busy, onSa
           </label>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 140px), 1fr))", gap: 8 }}>
             {view.areas.map((a) => {
-              const state = areaState(draft, a.keys);
+              const selectedPreset = view.presets.find((p) => p.id === draft.preset);
+              const isLinked = (selectedPreset?.scope ?? "linked") === "linked";
+              const allowKeys = isLinked && a.scopableKeys && a.scopableKeys.length > 0 ? a.scopableKeys : a.keys;
+              const state = areaState(draft, a.keys, allowKeys);
               return (
                 <label key={a.area} style={{ display: "grid", gap: 4, fontSize: 12, color: tokens.muted }}>{label(a.area)}
-                  <Select value={state} onChange={(e) => setDraft(setArea(draft, a.keys, e.target.value as Exclude<AreaState, "mixed">))}>
+                  <Select value={state} onChange={(e) => setDraft(setArea(draft, a.keys, e.target.value as Exclude<AreaState, "mixed">, allowKeys))}>
                     <option value="preset">From preset</option>
                     <option value="allow">Allow</option>
                     <option value="deny">Deny</option>

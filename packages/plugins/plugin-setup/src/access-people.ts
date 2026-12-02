@@ -15,6 +15,8 @@ export const PEOPLE_REFUSALS_SHOWN = 100;
 export interface AccessArea {
   area: string;
   keys: string[];
+  /** Subset of `keys` whose resources are scopable (`scopable: true`). Used when allowing an area under a `linked` preset. */
+  scopableKeys?: string[];
 }
 
 export type AccessPeopleView = {
@@ -28,7 +30,7 @@ export type AccessPeopleView = {
   people: Array<AccessRow & { notScopable: string[] }>;
   refusals: AccessRefusal[];
   areas: AccessArea[];
-  presets: Array<{ id: string; label: string }>;
+  presets: Array<{ id: string; label: string; scope?: "all" | "linked" }>;
   /** Per limited person, the CRM companies he owns or manages (stage B-D9), from Setup's copy of the CRM. Name order. */
   managed: Record<string, ManagedCompany[]>;
 };
@@ -64,13 +66,15 @@ export async function managedCompanies(ctx: PluginContext, companyId: string, us
 
 /** The catalog grouped by area, in catalog order. */
 export function accessAreas(): AccessArea[] {
-  const areas = new Map<string, string[]>();
+  const areas = new Map<string, { keys: string[]; scopableKeys: string[] }>();
   for (const resource of PERMISSION_CATALOG) {
-    const keys = areas.get(resource.area) ?? [];
-    keys.push(...resource.actions.map((action) => `${resource.id}:${action}`));
-    areas.set(resource.area, keys);
+    const entry = areas.get(resource.area) ?? { keys: [], scopableKeys: [] };
+    const rKeys = resource.actions.map((action) => `${resource.id}:${action}`);
+    entry.keys.push(...rKeys);
+    if (resource.scopable) entry.scopableKeys.push(...rKeys);
+    areas.set(resource.area, entry);
   }
-  return [...areas].map(([area, keys]) => ({ area, keys }));
+  return [...areas].map(([area, { keys, scopableKeys }]) => ({ area, keys, scopableKeys }));
 }
 
 /**
@@ -107,7 +111,7 @@ export async function accessPeople(ctx: PluginContext, companyId: string, actor:
     people,
     refusals: await listAccessRefusals(ctx, companyId, PEOPLE_REFUSALS_SHOWN),
     areas: accessAreas(),
-    presets: Object.values(PRESETS).map((preset) => ({ id: preset.id, label: preset.label })),
+    presets: Object.values(PRESETS).map((preset) => ({ id: preset.id, label: preset.label, scope: preset.scope })),
     managed: await managedCompanies(ctx, companyId, people.map((row) => row.userId)),
   };
 }
