@@ -132,7 +132,9 @@ describe("Shared Costs surfaces", () => {
     await act(async () => root.render(<CostByUserTable report={{ activeUserCount: 1, rows: [{
       userId: null, userName: null, userImage: null, runCount: 1, eventCount: 1, estimatedEventCount: 0, unpricedEventCount: 1,
       costCents, costCentsExact: `${costCents}.0000000`, inputTokens: 10, cachedInputTokens: 0, outputTokens: 2,
-    }] }} />));
+      notionalCents: 0, notionalUnpricedRunCount: 0, externalCostCents: 0, externalEstimatedCents: 0, externalByBiller: [],
+      totalBilledCents: costCents, shareOfBilledPct: costCents > 0 ? 100 : 0, shareOfTokensPct: 100, prevPeriodBilledCents: null,
+    }], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: costCents, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } }} />));
     expect(container.querySelector("tbody tr td:last-child")?.textContent).toContain(costCents > 0 ? "$1.25" : "—");
     expect(container.textContent).toContain("1 unpriced charge");
   });
