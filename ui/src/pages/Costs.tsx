@@ -39,6 +39,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
+import { useIsCompanyOwner } from "../hooks/useIsCompanyOwner";
 import { retainQuotaWindows } from "../lib/quota-refresh";
 import { queryKeys } from "../lib/queryKeys";
 import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
@@ -309,10 +310,12 @@ export function Costs({
     refetchInterval: 30_000,
   });
 
+  // Spend per member is owner-only (PAR-16278); other roles get no card and no request.
+  const isOwner = useIsCompanyOwner(selectedCompanyId);
   const { data: userSpendData, error: userSpendError } = useQuery({
     queryKey: [...queryKeys.costs(companyId, reportQueryFrom, reportQueryTo), "by-user"],
     queryFn: () => costsApi.byUser(companyId, from || undefined, to || undefined),
-    enabled: !!selectedCompanyId && customReady && showSummaryChrome && mainTab === "overview",
+    enabled: isOwner && !!selectedCompanyId && customReady && showSummaryChrome && mainTab === "overview",
     refetchInterval: 30_000,
   });
 
@@ -853,12 +856,12 @@ export function Costs({
                       )}
                     </CardContent>
                   </Card>
-                  {userSpendError && (
+                  {isOwner && userSpendError && (
                     <p role="status" className="text-sm text-muted-foreground">
                       {userSpendData ? "User costs could not be refreshed. Showing the last loaded data." : "User costs could not be loaded. Please try again shortly."}
                     </p>
                   )}
-                  {userSpendData && <CostByUserTable report={userSpendData} />}
+                  {isOwner && userSpendData && <CostByUserTable report={userSpendData} />}
                 </div>
 
                 <div className="space-y-4">
