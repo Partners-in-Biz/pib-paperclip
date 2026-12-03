@@ -160,6 +160,7 @@ export function fakeCtx(options: {
   const emitted: Array<{ name: string; companyId: string; payload: unknown }> = [];
   const handlers = new Map<string, Array<(event: PluginEvent) => Promise<void>>>();
   const actions = new Map<string, (params: Record<string, unknown>, context: unknown) => Promise<unknown>>();
+  const dataHandlers = new Map<string, (params: Record<string, unknown>, context: unknown) => Promise<unknown>>();
   const jobs = new Map<string, () => Promise<void>>();
   const tools = new Map<string, (params: unknown, run: unknown) => Promise<unknown>>();
   const issues = new Map<string, FakeIssue>();
@@ -200,6 +201,7 @@ export function fakeCtx(options: {
       },
     },
     actions: { register: (key: string, fn: (params: Record<string, unknown>, context: unknown) => Promise<unknown>) => actions.set(key, fn) },
+    data: { register: (key: string, fn: (params: Record<string, unknown>, context: unknown) => Promise<unknown>) => dataHandlers.set(key, fn) },
     jobs: { register: (key: string, fn: () => Promise<void>) => jobs.set(key, fn) },
     tools: { register: (name: string, _decl: unknown, fn: (params: unknown, run: unknown) => Promise<unknown>) => tools.set(name, fn) },
     config: { get: async (companyId: string) => configs[companyId] ?? {} },
@@ -392,7 +394,7 @@ export function fakeCtx(options: {
     return id;
   }
 
-  return { ctx, store, db, emitted, handlers, actions, jobs, tools, issues, comments, wakeups, wakeReasons, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
+  return { ctx, store, db, emitted, handlers, actions, dataHandlers, jobs, tools, issues, comments, wakeups, wakeReasons, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
 }
 
 export function fixedClock(iso: string) {
