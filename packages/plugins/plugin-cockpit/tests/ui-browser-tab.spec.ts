@@ -9,6 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessRefused } from "@partnersinbiz/pib-plugin-ui";
+import type { TaskBrowserState as WorkerTaskBrowserState } from "../src/browser-live.js";
 
 const h = vi.hoisted(() => ({
   calls: [] as Array<{ key: string; params: Record<string, unknown> }>,
@@ -109,6 +110,20 @@ describe("the answer and the state it picks (pure)", () => {
     const s = parseTaskBrowserState({ visible: true, setting: "view", sessions: [{ agentId: "a", identity: "pib:x" }, 3], waiting: [{ identity: "pib:y", reason: "session_expired", at: "t" }, { reason: "x" }], lease: { identity: "pib:z", state: "live", mine: true, controlConnected: true, secondsLeft: 12.7, userId: "u-1" } });
     expect(s).toEqual({ visible: true, setting: "view", sessions: [{ agentId: "a", identity: "pib:x" }], waiting: [{ identity: "pib:y", reason: "session_expired", at: "t" }], lease: { identity: "pib:z", state: "live", mine: true, controlConnected: true, secondsLeft: 12, reason: null } });
     expect(JSON.stringify(s)).not.toContain("u-1");
+  });
+
+  it("reads the worker's own TaskBrowserState (T2), null fields included", () => {
+    // Typed as the worker's answer: a change to T2's shape fails typecheck or this test.
+    const fromWorker: WorkerTaskBrowserState = {
+      visible: true,
+      setting: "takeover",
+      sessions: [{ agentId: "a", identity: "pib:x" }],
+      waiting: [{ identity: "pib:y", reason: null, at: null }],
+      lease: { identity: "pib:y", state: "ended", mine: true, controlConnected: false, secondsLeft: null, reason: "logged_in" },
+    };
+    const s = parseTaskBrowserState(fromWorker);
+    expect(s).toEqual({ visible: true, setting: "takeover", sessions: [{ agentId: "a", identity: "pib:x" }], waiting: [{ identity: "pib:y", reason: "", at: null }], lease: { identity: "pib:y", state: "ended", mine: true, controlConnected: false, secondsLeft: 0, reason: "logged_in" } });
+    expect(tabView(s)).toEqual({ kind: "confirm", identity: "pib:y", reason: "logged_in" });
   });
 
   it("orders my lease, someone else's live lease, waiting rows, then a session", () => {
