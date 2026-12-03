@@ -7,6 +7,9 @@ import { usePluginSlots, type ResolvedPluginSlot } from "@/plugins/slots";
 /** How often the host asks each plugin whether its task side-panel tab should show. */
 export const TASK_SIDE_PANEL_PLUGIN_TAB_REFRESH_MS = 10_000;
 
+/** Query-key root of the per-tab visibility queries: `[root, companyId, issueId, ...]`. */
+export const TASK_SIDE_PANEL_PLUGIN_TAB_QUERY_KEY = "task-side-panel-plugin-tab";
+
 const EMPTY_SLOTS: ResolvedPluginSlot[] = [];
 
 export function taskSidePanelPluginTabId(slot: Pick<ResolvedPluginSlot, "pluginKey" | "id">) {
@@ -26,7 +29,7 @@ export function useTaskSidePanelPluginTabs(issue: Pick<Issue, "id" | "companyId"
     [savedTask, errorMessage, slots]);
   const results = useQueries({
     queries: candidates.map((slot) => ({
-      queryKey: ["task-side-panel-plugin-tab", issue.companyId, issue.id, issue.projectId ?? null, slot.pluginId, slot.pluginVersion, slot.id, slot.sidePanelTab!.visibilityDataKey],
+      queryKey: [TASK_SIDE_PANEL_PLUGIN_TAB_QUERY_KEY, issue.companyId, issue.id, issue.projectId ?? null, slot.pluginId, slot.pluginVersion, slot.id, slot.sidePanelTab!.visibilityDataKey],
       queryFn: async () => {
         const result = await pluginsApi.bridgeGetData(slot.pluginId, slot.sidePanelTab!.visibilityDataKey, { issueId: issue.id, projectId: issue.projectId ?? null }, issue.companyId);
         const data = result?.data as { visible?: unknown } | null | undefined;
