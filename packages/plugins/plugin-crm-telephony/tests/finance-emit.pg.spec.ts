@@ -90,7 +90,7 @@ describe.skipIf(!available)("syncFinance (real Postgres)", () => {
 
   it("has a cutover row and partial indexes on unsynced rows", async () => {
     expect(await db.db.query(`SELECT cutover FROM ${NAMESPACE}.finance_emit_state WHERE id = 1`)).toHaveLength(1);
-    const idx = await (db.db as any).unguardedQuery<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE schemaname = '${NAMESPACE}' AND indexname LIKE '%finance%unsynced'`);
+    const idx = await ((db.db as unknown as { unguardedQuery: (t: string) => Promise<{ indexdef: string }[]> }).unguardedQuery)(`SELECT indexdef FROM pg_indexes WHERE schemaname = '${NAMESPACE}' AND indexname LIKE '%finance%unsynced'`);
     expect(idx).toHaveLength(3);
     for (const i of idx) expect(i.indexdef).toContain("IS NULL");
   });
