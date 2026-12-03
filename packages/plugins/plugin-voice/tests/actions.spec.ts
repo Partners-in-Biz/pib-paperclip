@@ -182,7 +182,8 @@ describe("per-agent voice", () => {
     const { ctx } = withState({ [A1]: "sal" });
     expect(await agentVoiceData(ctx, COMPANY, A1)).toEqual({
       profile: { grokVoice: "sal" },
-      company: { grokVoice: "ara", geminiVoice: "Kore" },
+      company: { grokVoice: "ara", geminiVoice: "Kore", thinkingLevel: "LOW" },
+      thinkingLevels: ["MINIMAL", "LOW", "MEDIUM", "HIGH"],
       geminiConfigured: false,
       voices: { grok: [...XAI_VOICES], gemini: [...GEMINI_VOICES] },
     });
