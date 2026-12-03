@@ -19,6 +19,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agents.read",
     "events.subscribe",
     "events.emit",
+    // PAR-16294: estimated spend rows on the finance ledger. A new capability: a stop-first deploy.
+    "finance.events.create",
     "http.outbound",
     "plugin.state.read",
     "plugin.state.write",
