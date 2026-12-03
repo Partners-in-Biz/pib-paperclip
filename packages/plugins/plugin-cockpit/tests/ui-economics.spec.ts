@@ -1,0 +1,106 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { MEMBER_ECONOMICS_KEY } from "../src/member-economics.js";
+import { revenueWindows, type Bucket, type WindowKey, type WindowResult } from "../src/member-economics-model.js";
+import { ECONOMICS_DATA_KEY, EconomicsBody, EconomicsView, economicsAllowed, isOwnerRefusal, pct, zar } from "../src/ui/economics.js";
+import { economicsView, sortRows, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
+
+const NOW = new Date("2026-10-15T12:00:00.000Z");
+const bucket = (key: string, zar: number, prior = 0, orig = { clients: 0, zarMinor: 0 }): Bucket => ({ key, zarMinor: zar * 100, priorZarMinor: prior * 100, otherCurrencies: [], clients: [], originated: { clients: orig.clients, zarMinor: orig.zarMinor * 100 } });
+const costRow = (userId: string | null, name: string | null, billed: number, over: Record<string, unknown> = {}) => ({
+  userId, userName: name, userImage: null, eventCount: 1, estimatedEventCount: 0, unpricedEventCount: 0, costCents: billed * 100, costCentsExact: String(billed * 100),
+  inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, runCount: 1, notionalCents: 5000, notionalUnpricedRunCount: 0, externalCostCents: 0, externalEstimatedCents: 0,
+  externalByBiller: [{ biller: "higgsfield", netCents: 250, estimated: false }], totalBilledCents: billed * 100 + 250, shareOfBilledPct: 0, shareOfTokensPct: 0, prevPeriodBilledCents: 1000, ...over,
+});
+function data(over: Partial<EconomicsData> = {}): EconomicsData {
+  const windows = revenueWindows(NOW).map((window): WindowResult => ({
+    window,
+    members: [bucket("u1", 10_000, 5_000, { clients: 2, zarMinor: 3_000 }), bucket("u2", 2_000, 2_000)],
+    house: bucket("house", 500),
+    totalZarMinor: 12_500 * 100,
+    priorTotalZarMinor: 7_500 * 100,
+    otherCurrencies: [{ currency: "USD", totalMinor: 12_345, invoices: 1 }],
+  }));
+  const report = { activeUserCount: 2, rows: [costRow("u1", "Peet", 100), costRow("u2", "Anna", 400), costRow(null, null, 10)], team: { avgBilledCents: 25_250, medianBilledCents: 0, avgNotionalCents: 5000, companyTotalBilledCents: 100_000, companyTotalNotionalCents: 15_000, notionalUnpricedRunCount: 3 } };
+  return { generatedAt: NOW.toISOString(), usdRate: 18, windows, cost: { "30d": report, month: report, "90d": report } as never, costError: null, ...over };
+}
+
+describe("economics view model", () => {
+  it("never adds notional or originated figures to a total and keeps net on billed cost", () => {
+    const view = economicsView(data(), "30d");
+    const u1 = view.rows.find((r) => r.key === "u1")!;
+    expect(u1.billedUsd).toBeCloseTo(102.5);
+    expect(u1.billedZar).toBeCloseTo(102.5 * 18);
+    expect(u1.netZar).toBeCloseTo(10_000 - 102.5 * 18);
+    expect(u1.notionalUsd).toBe(50);
+    expect(u1.originatedZar).toBe(3_000);
+    expect(view.kpis.totalPaidZar).toBe(12_500);
+    expect(view.kpis.totalBilledUsd).toBe(1000);
+  });
+  it("picks highest ROI, highest spend and the team average ratio from members only", () => {
+    const { kpis } = economicsView(data(), "30d");
+    expect(kpis.highestRoi?.name).toBe("Peet");
+    expect(kpis.highestSpend?.name).toBe("Anna");
+    expect(kpis.teamAvgRatio).not.toBeNull();
+  });
+  it("sorts by any column, keeps House last, and puts missing values after present ones", () => {
+    const rows = economicsView(data(), "30d").rows;
+    expect(sortRows(rows, "billed", "desc").map((r) => r.name)).toEqual(["Anna", "Peet", "Unassigned / House"]);
+    expect(sortRows(rows, "paid", "asc").map((r) => r.name)).toEqual(["Anna", "Peet", "Unassigned / House"]);
+    expect(sortRows(rows, "member", "asc")[0]!.name).toBe("Anna");
+    expect(sortRows(rows, "vsTeam", "desc").at(-1)!.house).toBe(true);
+  });
+  it("trends: none without a prior, flat under half a percent", () => {
+    expect(trendOf(10, null).direction).toBe("none");
+    expect(trendOf(10, 0).direction).toBe("none");
+    expect(trendOf(100.2, 100).direction).toBe("flat");
+    expect(trendOf(150, 100)).toEqual({ pct: 50, direction: "up" });
+    expect(trendOf(50, 100).direction).toBe("down");
+  });
+  it("a missing cost report leaves revenue and flags the cost", () => {
+    const d = data();
+    d.cost = { "30d": null, month: null, "90d": null };
+    const view = economicsView(d, "30d");
+    expect(view.costMissing).toBe(true);
+    expect(view.rows[0]!.paidZar).toBe(10_000);
+    expect(view.rows[0]!.billedZar).toBe(0);
+  });
+});
+
+describe("Member Economics page", () => {
+  const html = (d = data(), w: WindowKey = "30d") => renderToStaticMarkup(createElement(EconomicsBody, { data: d, initialWindow: w }));
+  it("uses the worker's data key", () => expect(ECONOMICS_DATA_KEY).toBe(MEMBER_ECONOMICS_KEY));
+  it("renders KPIs, bars, every column, the labelled notional and the footnotes", () => {
+    const out = html();
+    for (const text of ["Highest ROI", "Highest spend", "Team avg cost / revenue", "Billed cost", "Paid revenue", "Cost against revenue", "Paid revenue (ZAR)", "Billed cost (ZAR / USD)", "Notional, not billed", "Net contribution (ZAR)", "Cost / revenue %", "Share of team spend %", "vs team avg", "Originated by (not in totals)", "not billed", "Retainer timing", "House accounts", "Unassigned / House", "Peet", "Anna"]) expect(out).toContain(text);
+    expect(out).toContain("123.45 USD");
+    expect(out).toContain("▲");
+  });
+  it("offers the three windows", () => {
+    const out = html();
+    for (const text of ["Last 30 days", "This month (vs last month)", "Last 90 days"]) expect(out).toContain(text);
+    expect(html(data(), "month")).toContain("last month");
+  });
+  it("says so when cost could not be read", () => {
+    const d = data({ costError: "costs.by-user.read is not granted" });
+    d.cost = { "30d": null, month: null, "90d": null };
+    expect(html(d)).toContain("Cost could not be read: costs.by-user.read is not granted");
+  });
+  it("owner refusal renders only 'not available' and hides the tab", () => {
+    const out = renderToStaticMarkup(createElement(EconomicsView, { state: { status: "refused" }, onRetry: () => {} }));
+    expect(out).toContain("Not available");
+    expect(out).not.toContain("<table");
+    expect(isOwnerRefusal("Member economics is for the company owner only.")).toBe(true);
+    expect(isOwnerRefusal("network down")).toBe(false);
+    expect(economicsAllowed({ status: "refused" })).toBe(false);
+    expect(economicsAllowed({ status: "loading" })).toBe(false);
+    expect(economicsAllowed({ status: "ready", data: data() })).toBe(true);
+  });
+  it("formats money and percentages", () => {
+    expect(zar(1234.5)).toBe("R1,234.50");
+    expect(zar(-5245)).toBe("-R5,245.00");
+    expect(pct(null)).toBe("n/a");
+    expect(pct(12.345)).toBe("12.3%");
+  });
+});

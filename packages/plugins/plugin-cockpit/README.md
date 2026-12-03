@@ -406,6 +406,10 @@ Changelog: migration 017 (`crm_companies.managers`, table `client_closers`), the
 
 **Release is stop-first**: 0.36.0 adds the capability `costs.by-user.read`, so core with PAR-16298 must be live first, then stop the worker before the new version starts. After deploy run one `crm.resync`, then count the rows of `crm_companies` with null `managers` (N3).
 
+### Cockpit 0.37.0: Member Economics page (PAR-16300, PAR-16278 Stage 8)
+
+Changelog: an owner-only "Member economics" tab. The `member-economics` data key now also returns the host's per-member cost report for each window (`ctx.costs.byUser`), the ZAR rate and a `costError` when the cost read fails. The page shows a window picker with prior-period trend arrows, KPIs, cost-against-revenue bars and a sortable per-member table (billed cost expandable, notional labelled "not billed", "Originated by" never in a total). Everyone but the owner gets no tab; the worker refuses before reading. No new capability: not stop-first beyond 0.36.0.
+
 ## Develop
 
 ```bash

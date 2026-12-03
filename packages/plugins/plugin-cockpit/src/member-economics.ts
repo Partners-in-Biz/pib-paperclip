@@ -3,9 +3,10 @@
  * 30 days, the calendar month and 90 days (each with its prior window), the deal closer
  * beside it, and the owner gate every read passes first. The sums are in the pure model.
  */
-import type { PluginContext } from "@paperclipai/plugin-sdk";
+import type { PluginContext, PluginCostsByUserReport as CostByUserReport } from "@paperclipai/plugin-sdk";
 import { actingRestriction } from "@partnersinbiz/pib-plugin-kit";
 import { isCanaryClientRef } from "./acceptance-model.js";
+import { effortSettings } from "./client-cost.js";
 import { buildMemberEconomics, revenueWindows, type ClientInfo, type MemberInfo, type PaidAggregate, type WindowKey } from "./member-economics-model.js";
 import { NAMESPACE } from "./namespace.js";
 
@@ -82,5 +83,17 @@ export async function memberEconomics(ctx: PluginContext, companyId: string, now
   for (const w of revenueWindows(now)) {
     payments[w.key] = { current: await paid(ctx, companyId, w.from, w.to), prior: await paid(ctx, companyId, w.priorFrom, w.priorTo) };
   }
-  return { generatedAt: now.toISOString(), ...buildMemberEconomics({ now, members, clients, closers, payments }) };
+  const { usdRate } = await effortSettings(ctx, companyId);
+  // The cost side: the host's per-member report for each window. A failed read leaves the revenue standing and says why.
+  const cost = {} as Record<WindowKey, CostByUserReport | null>;
+  let costError: string | null = null;
+  for (const w of revenueWindows(now)) {
+    try {
+      cost[w.key] = (await ctx.costs.byUser({ companyId, from: w.from, to: w.to })) as CostByUserReport;
+    } catch (error) {
+      cost[w.key] = null;
+      costError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  return { generatedAt: now.toISOString(), usdRate, cost, costError, ...buildMemberEconomics({ now, members, clients, closers, payments }) };
 }

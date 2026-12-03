@@ -9,7 +9,7 @@ import {
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
-import { AccessGate, Activity, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
+import { AccessGate, Activity, Banknote, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
 import { MODULES } from "@partnersinbiz/pib-plugin-kit/setup";
 import { PLUGIN_KEY } from "../constants.js";
 import { KPI_GROUP_TITLES, scopedCompanyIssuesToWaiting, type IssueLite, type RunLite } from "../merge.js";
@@ -28,6 +28,7 @@ import { BrowserLiveChipBody } from "./browser-live-chip.js";
 import { BrowserLiveTabBody } from "./browser-live-tab.js";
 import { ProfilePanel } from "./profile.js";
 import { NotificationsPage } from "./NotificationsPage.js";
+import { EconomicsView, economicsAllowed, useMemberEconomics } from "./economics.js";
 import { HostedView, hostedAllowed, useHostedUsage } from "./hosted.js";
 import { PaperPanel } from "./paper.js";
 import { DecidePanel } from "./decide.js";
@@ -74,7 +75,7 @@ function Shell({ children }: { children: ReactNode }) {
   return <PageFrame accent="cockpit">{children}</PageFrame>;
 }
 
-const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted"] as const;
+const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted", "economics"] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 /** `?tab=decide`, `?tab=paper`, `?tab=flows`, `?tab=profile`, `?tab=memory`, `?tab=notifications` and `?tab=maintenance` open those tabs; anything else is the overview. */
@@ -147,6 +148,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const [decideCount, setDecideCount] = useState<number | null>(null);
   const hosted = useHostedUsage(companyId);
   const showHosted = hostedAllowed(hosted.state);
+  const economics = useMemberEconomics(companyId);
+  const showEconomics = economicsAllowed(economics.state);
   const moved = movedTabTarget(location.search);
 
   // Follow the address (a `/cockpit?tab=memory` link while the page is open).
@@ -177,10 +180,11 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const maintenanceTab = effectiveTab === "maintenance";
   const policyTab = effectiveTab === "policy";
   const hostedTab = effectiveTab === "hosted";
+  const economicsTab = effectiveTab === "economics";
   const browserTab = effectiveTab === "browser";
   const paperTab = effectiveTab === "paper";
   const decideTab = effectiveTab === "decide";
-  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || browserTab || paperTab;
+  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || economicsTab || browserTab || paperTab;
   const settingsHref = settingsPath(data.raw?.installed?.[PLUGIN_KEY]?.id ?? installationIdFromUiBase(uiBase()));
   return (
     <Shell>
@@ -210,6 +214,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
                 else if (policyTab) setPolicyTick((n) => n + 1);
                 else if (browserTab) setBrowserTick((n) => n + 1);
                 else if (hostedTab) void hosted.reload();
+                else if (economicsTab) economics.reload();
                 if (!pageTab || data.error) void data.reload();
               }}
               disabled={!pageTab && data.loading}
@@ -239,6 +244,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
           { id: "browser", label: "Browser", icon: KeyRound },
           // Owner company only: other companies get no tab (a `?tab=hosted` link there shows "not available").
           ...(showHosted ? [{ id: "hosted", label: "Hosted clients", icon: Building2 }] : []),
+          // Owner only: the worker refuses everyone else first; a refusal means no tab (a `?tab=economics` link shows "not available").
+          ...(showEconomics ? [{ id: "economics", label: "Member economics", icon: Banknote }] : []),
         ]}
         active={effectiveTab}
         onChange={(id) => selectTab(id as TabId)}
@@ -247,6 +254,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
         <DecidePanel key={companyId} refreshKey={decideTick} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} onCount={setDecideCount} />
       ) : paperTab ? (
         <PaperPanel key={companyId} search={location.search} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} refreshKey={paperTick} />
+      ) : economicsTab ? (
+        <EconomicsView key={companyId} state={economics.state} onRetry={economics.reload} />
       ) : hostedTab ? (
         <HostedView key={companyId} state={hosted.state} now={new Date()} onRetry={() => void hosted.reload()} />
       ) : effectiveTab === "notifications" ? (
