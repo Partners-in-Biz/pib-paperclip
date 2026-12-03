@@ -410,6 +410,10 @@ describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR
       }
     }
     expect(cases.length).toBeGreaterThan(200);
+    // The action runs on the worker's own env, whose clock is the system's; the status cache primed by the state
+    // call is stamped with NOW. Hold the system clock at NOW, or the action sees a stale cache once the real time
+    // passes NOW and asks a daemon that is not there.
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] }); // afterEach restores the real timers
     let visibleRows = 0;
     for (const c of cases) {
       const { env, harness, person } = await setup(c.setting, c.issue);
