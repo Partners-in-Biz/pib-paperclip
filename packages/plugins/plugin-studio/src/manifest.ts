@@ -6,7 +6,7 @@ import { STUDIO_TOOLS } from "./tools.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.93",
+  version: "0.1.94",
   displayName: "Studio",
   description: "Creative assets and image and video generation for people and agents. Every file is saved to private storage and tied to a company, client, project and task. Credits are tracked per client, under monthly caps a company owner sets.",
   author: "Partners in Biz",
@@ -35,6 +35,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     "events.subscribe",
     "events.emit",
+    // PAR-16292: report each credit ledger row to the company finance ledger.
+    "finance.events.create",
     "ui.page.register",
     "ui.sidebar.register",
   ],
@@ -56,6 +58,12 @@ const manifest: PaperclipPluginManifestV1 = {
       jobKey: "process-renders",
       displayName: "Process video renders",
       description: "Starts the next queued video render, keeps the running one alive and recovers renders a stopped worker left behind.",
+      schedule: "* * * * *",
+    },
+    {
+      jobKey: "sync-finance",
+      displayName: "Report spend to Finance",
+      description: "Sends new credit ledger rows to the company's finance ledger, oldest first, 50 at a time.",
       schedule: "* * * * *",
     },
     {
