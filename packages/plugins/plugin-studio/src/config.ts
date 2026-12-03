@@ -58,6 +58,12 @@ export function instanceConfigSchema(): JsonSchema {
           ),
         },
       },
+      financeEmit: {
+        type: "boolean",
+        title: "Report spend to Finance",
+        description: "On: each credit ledger row is sent once to the company's finance ledger, so spend shows per member. Off: nothing is sent.",
+        default: true,
+      },
       boards: {
         type: "object",
         title: "Planning Canvas boards",
@@ -165,6 +171,15 @@ export class StudioConfig {
     try {
       const boards = ((await this.raw).boards ?? {}) as Record<string, unknown>;
       return boards.cards !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Report Studio spend to the finance ledger (PAR-16292): on unless set to false; off when the settings read fails. */
+  async financeEmitOn(): Promise<boolean> {
+    try {
+      return (await this.raw).financeEmit !== false;
     } catch {
       return false;
     }

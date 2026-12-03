@@ -53,6 +53,7 @@ import { musicAction } from "./video-edit/music.js";
 import { voiceoverAction } from "./video-edit/voiceover.js";
 import { geminiWrite } from "./gemini/write.js";
 import { StudioConfig } from "./config.js";
+import { syncFinance } from "./finance-emit.js";
 import { clientSummaries } from "./summary.js";
 import { assertOpenToPerson, assertReachable, loadIssue, resolveScope, scopeForWork, scopeInput } from "./scope.js";
 import { STUDIO_TOOLS } from "./tools.js";
@@ -780,6 +781,8 @@ const plugin = definePlugin({
     ctx.jobs.register("process-renders", async () => {
       await renders.tick();
     });
+    // Spend reported to Finance (PAR-16292): its own job, so generating never waits on the host call or fails with it.
+    ctx.jobs.register("sync-finance", async () => void (await syncFinance(ctx)));
     ctx.jobs.register("sweep-local-files", async () => {
       await sweepLocalCopies();
       await sweepRenderWorkdirs();
