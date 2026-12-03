@@ -12,11 +12,13 @@ export interface LiveConfig {
  */
 export interface LiveTransportEvents {
   open(): void;
+  /** The provider accepted the session settings (Gemini `setupComplete`). Providers without a handshake skip it. */
+  ready(): void;
   close(e: { code: number; reason: string; wasClean: boolean }): void;
   /** The connection itself failed (not a provider-reported error). */
   fault(): void;
-  /** A chunk of the voice's audio, 16-bit PCM at LIVE_SAMPLE_RATE. */
-  audio(pcm: ArrayBuffer): void;
+  /** A chunk of the voice's audio, 16-bit PCM at `sampleRate` (default LIVE_SAMPLE_RATE). */
+  audio(pcm: ArrayBuffer, sampleRate?: number): void;
   /** The person's words so far (`text` is the whole utterance, `final` once it is settled). */
   transcriptIn(itemId: string, text: string, final: boolean): void;
   /** The voice's words so far (`text` is the whole reply). */

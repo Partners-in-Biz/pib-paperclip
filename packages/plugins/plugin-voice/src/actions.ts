@@ -274,6 +274,8 @@ export type LiveFallbackReason = "no_key" | "budget_day" | "budget_month" | "sta
 /**
  * Starts a Live call. Order (plan T1, A13): caller, xAI key, `liveEnabled`, then for Gemini the reservation and the
  * mint. Gemini trouble of any kind is not an error: the call gets the Grok info with a `fallbackReason`.
+ * `params.provider: "grok"` asks for Grok whatever the setting (the panel's restart after Gemini failed before
+ * its first audio, plan T3a): no reservation, no Gemini mint.
  */
 export async function liveSessionAction(
   ctx: PluginContext,
@@ -284,7 +286,7 @@ export async function liveSessionAction(
   const { companyId, userId } = requireBoardUser(context);
   const { apiKey, settings, secrets } = await requireKey(ctx, companyId);
   if (!settings.liveEnabled) throw new VoiceError("Live voice is switched off in Voice settings.");
-  if (settings.liveProvider === "gemini") {
+  if (settings.liveProvider === "gemini" && params.provider !== "grok") {
     const gemini = await geminiLiveSession(ctx, companyId, settings, secrets, params, fetchImpl);
     if (gemini.ok) {
       ctx.logger.info("live voice session started", { companyId, userId, provider: "gemini" });

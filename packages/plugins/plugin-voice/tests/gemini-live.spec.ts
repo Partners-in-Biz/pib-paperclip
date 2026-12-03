@@ -203,6 +203,18 @@ describe("order and the kill switch", () => {
     expect(out).not.toHaveProperty("fallbackReason");
     expect(h.state.get).not.toHaveBeenCalled();
   });
+
+  it("provider: grok (the panel's restart on Grok) skips the counter and the Gemini mint", async () => {
+    const h = host();
+    const f = provider();
+    const out = await liveSessionAction(h.ctx, user(), asFetch(f), { agentId: "agent-1", provider: "grok" });
+    expect(out).toMatchObject({ provider: "grok", token: "eph-grok" });
+    expect(out).not.toHaveProperty("fallbackReason");
+    // Only the agent's voice profile is read; the Live spend counter is never touched.
+    expect(h.state.get.mock.calls.every(([scope]) => scope.scopeKind !== "instance")).toBe(true);
+    expect(h.state.set).not.toHaveBeenCalled();
+    expect(geminiCalls(f)).toHaveLength(0);
+  });
 });
 
 describe("fallback to Grok", () => {
