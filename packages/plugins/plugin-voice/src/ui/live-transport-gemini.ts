@@ -108,6 +108,12 @@ export class GeminiLiveTransport implements LiveTransport {
     this.send({ realtimeInput: { audio: { data: arrayBufferToBase64(pcm), mimeType: MIC_MIME } } });
   }
 
+  /** A screen frame (plan T5): `realtimeInput.video`, JPEG. Dropped until `setupComplete`, never queued. */
+  sendVideo(jpegBase64: string): void {
+    if (!this.setupDone || !jpegBase64) return;
+    this.send({ realtimeInput: { video: { data: jpegBase64, mimeType: "image/jpeg" } } });
+  }
+
   sendUpdate(text: string): void {
     this.pendingTexts.push(text);
   }

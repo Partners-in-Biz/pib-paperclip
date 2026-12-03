@@ -312,4 +312,49 @@ describe("LiveSession on Gemini (T3a)", () => {
       session.stop();
     });
   });
+
+  describe("screen frames (T5)", () => {
+    const SHARE: LiveSessionInfo = { ...GEMINI, screenShare: true };
+    const video = (ws: FakeSocket) => ws.send.mock.calls.map(([m]) => JSON.parse(m as string) as { realtimeInput?: { video?: unknown } }).filter((m) => m.realtimeInput?.video).map((m) => m.realtimeInput!.video);
+
+    it("sends a JPEG frame as realtimeInput.video once the session is set up, and says sharing is available", async () => {
+      const onScreenShare = vi.fn();
+      const { socket, session } = await make(SHARE, { onScreenShare });
+      expect(onScreenShare).toHaveBeenLastCalledWith(true);
+      // Before setupComplete nothing goes out (and nothing is queued).
+      socket.open();
+      expect(session.sendScreenFrame("QUJD")).toBe(false);
+      say(socket, { setupComplete: {} });
+      expect(session.sendScreenFrame("QUJD")).toBe(true);
+      expect(video(socket)).toEqual([{ data: "QUJD", mimeType: "image/jpeg" }]);
+      session.stop();
+      expect(session.sendScreenFrame("QUJD")).toBe(false);
+    });
+
+    it("not allowed by the company: no toggle, and a frame is refused", async () => {
+      const onScreenShare = vi.fn();
+      const { socket, session } = await make(GEMINI, { onScreenShare });
+      expect(onScreenShare).toHaveBeenLastCalledWith(false);
+      socket.open();
+      say(socket, { setupComplete: {} });
+      expect(session.sendScreenFrame("QUJD")).toBe(false);
+      expect(video(socket)).toEqual([]);
+      session.stop();
+    });
+
+    it("the call moving to Grok turns sharing off and sends nothing to Grok", async () => {
+      const onScreenShare = vi.fn();
+      const { socket, session } = await make(SHARE, { onScreenShare });
+      socket.emit("error");
+      socket.shut(1006);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onScreenShare.mock.calls.map(([v]) => v)).toEqual([true, false]);
+      const grok = FakeSocket.all.at(-1)!;
+      expect(grok.gemini).toBe(false);
+      grok.open();
+      expect(session.sendScreenFrame("QUJD")).toBe(false);
+      expect(grok.send.mock.calls.some(([m]) => typeof m === "string" && m.includes("QUJD"))).toBe(false);
+      session.stop();
+    });
+  });
 });

@@ -23,6 +23,9 @@ Two buttons in every Paperclip chat box (board chat, task threads, task chat), o
 | Words to listen for | `PiB, Paperclip, SEO, Partners in Biz` | Agent names are added automatically. |
 | Send voice notes straight away | off | |
 | Live voice | on | Hides the waveform when off. |
+| Live voice engine | `grok` | `gemini` runs the waveform call on Gemini Live (0.3.0, below). |
+| Gemini live thinking level | `LOW` | MINIMAL, LOW, MEDIUM or HIGH. An agent's Voice tab can override it. |
+| Allow screen share in live voice | off | Gemini Live only. See the privacy note below. |
 
 ## Limits
 
@@ -51,3 +54,23 @@ Direct voice lets you talk straight to the agent: you speak, the words go to the
 - **Turn outcomes and "One moment" (0.2.5).** Each turn row in the saved "Turn timing" gets one `outcome` (`voiced` needs sound out, `playAt`). Every miss (`no_reply`, `voice_failed`, `sound_blocked`, `hung_up_voicing`, `talked_over`, `not_sent`, `not_heard`) writes one note starting `Turn <n>:`. If no reply audio has started 4 s after the end of speech, a bundled "One moment" clip plays once (no provider call, never posted). The worker returns `providerMs` from transcribe and speak, so the table splits `stt.provider`, `stt.rest` and `tts.provider`. A call opened on an agent chat page saves its transcript to that chat.
 - **Voice on a task posts on the task (0.2.9).** A call opened on a task whose status is `todo`, `in_progress` or `in_review`, and whose assignee is an active agent, posts each turn on the task as your comment (words plus `_Sent by voice: reply in short spoken sentences._`), and the header says so. Any other task (done, cancelled, blocked, backlog, a person or inactive assignee) uses your chat with the agent, as before, because a person's comment reopens a done or blocked task. The task is re-read before each turn: a status change sends the turn to the chat with a `Turn <n>:` note, a reassignment follows the new agent, and a refused post (403, 404, 409, 422) goes to the chat once. On the task, only a comment from a run that one of the call's turns woke is a reply (`GET /issues/:id/runs?runIds=`, read once per run); one run answering several turns marks the earlier ones `answered_together`. Chat turns after the first carry `(About PAR-x.)`. A task call saves only the transcript document on the task, no recap comment. With no engine saved anywhere, Direct starts on Grok (`DIRECT_DEFAULT_ENGINE`; measured faster, `tts` p50 1.01 s vs Gemini 4.50 s) unless a Gemini choice is saved.
 - **Rollback to 0.1.x.** New settings keys (`geminiApiKey`, `geminiVoice`, `defaultProvider`) are ignored by older workers; the Grok settings read the same (`tests/rollback-config.spec.ts`). The `ui.detailTab.register` capability is new in 0.2.0, so deploy it stop-first.
+
+## Gemini Live (0.3.0)
+
+The waveform call can run on Google Gemini Live (`models/gemini-4-live`) instead of Grok. Plan: PAR-16196.
+
+- **Providers.** "Live voice engine" picks the engine; it stays `grok` until set. Gemini needs the Gemini key. On any Gemini trouble (no key, budget used up, a failed mint, a socket that fails before the first audio) the call runs on Grok, with a one-line note that says why. Grok Live, Grok and Gemini voice notes, and both direct voices are unchanged.
+- **How it connects.** The worker mints a one-use Gemini token per 5-minute slice (`v1beta/auth_tokens`) that locks the model, voice, thinking level, transcription, a capped context (5,000 tokens, cut back to 2,500), proactivity and no tools. The browser sends only its system text and the resume handle. A longer call renews at the next turn boundary and resumes with the handle; the handle stays in browser memory only.
+- **Per agent.** The agent's Voice tab sets its Live voice (Google's preset list, cached 24 h) and thinking level.
+
+### Budget counter
+
+- One counter for the whole instance: USD 1 a UTC day and USD 5 a UTC month (plugin state `live-spend`). Each slice reserves its cost up front: 5 minutes at USD 0.023 audio + thinking (LOW 0.003) + a worst-case context term of USD 0.06 a minute, so USD 0.43 a slice at LOW, plus USD 0.004 a minute (0.02 a slice) when the company allows screen share. Over a cap, the call runs on Grok.
+- **Its limits.** It counts reserved slices at nominal rates; it is not a hard cap and does not read Google's bill. Someone who sends audio faster than real time, or more frames, can spend more than it counts inside one slice. Unused minutes are not refunded. The real backstops are Google's spend cap on the project and the Cloud Billing budget alert; Google's invoice is the true figure. Raising a cap is a money decision for PiB.
+
+### Screen share (privacy)
+
+- Off by default ("Allow screen share in live voice"). When on, a Gemini Live call shows a **Share screen** button next to Mute. It is off at the start of every call and stops when the call ends or moves to Grok. Screen only: no camera, no screen audio.
+- While it is on, the panel shows a **Sharing screen** pill, and at most one JPEG picture a second (longest edge 1,024 px; an unchanged screen at most every 5 s) of the screen, window or tab you picked goes to Google, so the voice can comment on what it sees without being asked. Pictures are not stored by Paperclip; they sit in the call's capped context at Google like the audio. What the voice says about them lands in the call transcript.
+- If the browser refuses or you stop sharing from the browser's own bar, sharing turns off with a note and the call goes on.
+- **Rollback.** Set "Live voice engine" to `grok` (no deploy). A 0.2.11 worker ignores the new settings keys.

@@ -432,11 +432,12 @@ async function geminiLiveSession(
   const voice = profile.liveVoice ?? profile.geminiVoice ?? settings.geminiVoice;
   const thinkingLevel = profile.thinkingLevel ?? settings.liveThinkingLevel;
 
-  const reserved = await reserveLiveSlice(ctx, liveSliceMicroUsd(thinkingLevel));
+  const screenShare = settings.liveScreenShareEnabled;
+  const reserved = await reserveLiveSlice(ctx, liveSliceMicroUsd(thinkingLevel, screenShare));
   if (!reserved.ok) return { ok: false as const, reason: reserved.reason as LiveFallbackReason };
   let minted;
   try {
-    minted = await mintGeminiLiveToken(geminiKey, { voice, language: settings.language, thinkingLevel, keyterms }, fetchImpl);
+    minted = await mintGeminiLiveToken(geminiKey, { voice, language: settings.language, thinkingLevel, keyterms, proactiveVideo: screenShare }, fetchImpl);
   } catch (err) {
     // Give the slice back only when Google said no (non-2xx) or the call itself threw. A 2xx with a bad body may
     // have minted a token, so it stays counted.
@@ -460,6 +461,8 @@ async function geminiLiveSession(
       thinkingLevel,
       language: settings.language,
       keyterms,
+      // The panel shows the Share screen toggle only for this (and only while the call is on Gemini).
+      screenShare,
     },
   };
 }
