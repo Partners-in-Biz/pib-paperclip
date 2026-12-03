@@ -127,7 +127,8 @@ function createHandoffSessions({
       try { await entry.ctx?.close(); } catch (closeErr) {}
       finish(identityStr, entry, 'open_failed');
       logError({ cmd: 'handoff-open', identity: identityStr }, 'handoff-open', e);
-      const reason = e?.code === 'NO_BROWSER' ? 'browser_launch_failed'
+      const reason = /Opening in existing browser session|ProcessSingleton/i.test(String(e?.message || '')) ? 'identity_busy'
+        : e?.code === 'NO_BROWSER' ? 'browser_launch_failed'
         : isClosedTargetError(e) ? 'browser_closed' : `internal: ${e?.name || 'Error'}`;
       return { exit: EXIT.NO_BROWSER, ok: false, reason };
     }

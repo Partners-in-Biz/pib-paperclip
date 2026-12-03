@@ -28,6 +28,9 @@ const SHOT_EXPECT_WAIT_MS = 5000;
 function classifyDriverError(e) {
   const msg = String(e?.message || '');
   const name = e?.name || '';
+  // Chromium refuses a second window on one profile directory (PAR-16262): the identity is in use, not broken.
+  if (/Opening in existing browser session|ProcessSingleton|profile (is )?already in use/i.test(msg))
+    return { exit: EXIT.NO_BROWSER, reason: 'identity_busy', drop: false };
   if (e?.code === 'NO_BROWSER') return { exit: EXIT.NO_BROWSER, reason: 'browser_launch_failed', drop: true };
   if (name === 'TargetClosedError' || /Target page, context or browser has been closed|Browser has been closed|browser has disconnected/i.test(msg))
     return { exit: EXIT.NO_BROWSER, reason: 'browser_closed', drop: true };
@@ -195,6 +198,16 @@ function createDispatcher(deps = {}) {
         if (handoffs.isOpen(identityStr)) {
           noteWaiting(identityStr, issue, 'handoff_open');
           return { exit: EXIT.NO_BROWSER, ok: false, reason: 'handoff_open' };
+        }
+
+        // Another agent's session holds this identity's profile directory: report it, do not launch (PAR-16262).
+        // Not a broken browser and not a lost login, so no status change and no waiting task.
+        for (const [key, s] of sessions) {
+          if (key !== sessionKey && key.endsWith(`|${identityStr}`)) {
+            const holder = key.slice(0, key.indexOf('|'));
+            const where = s.issue ? `, ${s.issue}` : '';
+            return { exit: EXIT.NO_BROWSER, ok: false, reason: `identity_busy: ${identityStr} is open in another session (agent ${holder}${where})` };
+          }
         }
 
         // Close existing context if one exists for same agentId|identity key
