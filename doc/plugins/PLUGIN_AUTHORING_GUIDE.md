@@ -547,7 +547,7 @@ Mount surfaces currently wired in the host include:
 Open a `taskSidePanelTab` from a link or from plugin UI. The tab id is `plugin-tab:<pluginKey>:<slotId>`:
 
 - Link: `<task url>?sidePanel=plugin-tab:<pluginKey>:<slotId>` opens the task side panel on that tab (desktop and the mobile sheet). The host removes the param from the URL. A malformed value is ignored, and so is the param in the classic task interface.
-- Event: `const detail = { tabId, accepted: false }; window.dispatchEvent(new CustomEvent("paperclip:task-side-panel:open", { detail }));`. The task chat shell sets `detail.accepted = true` synchronously; if it stays `false`, no task page is listening (for example the classic interface), so fall back to the link. The host then answers with `paperclip:task-side-panel:result` and `detail: { tabId, outcome: "opened" | "unavailable" }`. `unavailable` means the tab did not report `{ visible: true }` within 15 seconds.
+- Event: `const detail = { tabId, accepted: false }; window.dispatchEvent(new CustomEvent("paperclip:task-side-panel:open", { detail }));`. The task chat shell sets `detail.accepted = true` synchronously; if it stays `false`, no task page is listening (for example the classic interface), so fall back to the link. `accepted === false` can also mean the task page is still loading. The host then answers with `paperclip:task-side-panel:result` and `detail: { tabId, outcome: "opened" | "unavailable" }`. `unavailable` means the tab did not report `{ visible: true }` within 15 seconds.
 - A tab that is not visible yet is re-checked at once, and focused when it turns visible. A tab the user closed reopens on request. The coordinator workspace focuses it too.
 
 ### `routeSidebar` and the app sidebar

@@ -82,9 +82,10 @@ export function useTaskSidePanelOpenRequest({ issue, chatShell, ready, location,
     report(tabId, "opened");
   }, [clear]);
 
-  // Link: handled once the shell is known, and always removed from the URL.
+  // Link: handled once the shell and the task are known (stripping the param
+  // earlier would lose the request), and always removed from the URL.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !issueId) return;
     const params = new URLSearchParams(location.search);
     if (!params.has("sidePanel")) return;
     const tabId = parseTaskSidePanelPluginTabId(params.get("sidePanel"));
@@ -92,7 +93,7 @@ export function useTaskSidePanelOpenRequest({ issue, chatShell, ready, location,
     const search = params.toString();
     navigate({ pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash }, { replace: true, state: location.state });
     if (chatShell && savedTask && tabId) begin(tabId);
-  }, [ready, chatShell, savedTask, location.search, location.pathname, location.hash, location.state, navigate, begin]);
+  }, [ready, issueId, chatShell, savedTask, location.search, location.pathname, location.hash, location.state, navigate, begin]);
 
   // Event: only the chat shell listens, and it accepts synchronously.
   useEffect(() => {

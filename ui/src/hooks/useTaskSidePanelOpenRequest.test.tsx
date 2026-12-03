@@ -29,9 +29,9 @@ describe("useTaskSidePanelOpenRequest (task side-panel link and event)", () => {
   const results: Array<{ tabId: string; outcome: string }> = [];
   const onResult = (event: Event) => results.push((event as CustomEvent).detail);
 
-  function Probe(props: { search: string; chatShell?: boolean; ready?: boolean; issue?: typeof issue }) {
+  function Probe(props: { search: string; chatShell?: boolean; ready?: boolean; issue?: typeof issue | null }) {
     current = useTaskSidePanelOpenRequest({
-      issue: props.issue ?? issue,
+      issue: props.issue === undefined ? issue : props.issue,
       chatShell: props.chatShell ?? true,
       ready: props.ready ?? true,
       location: { pathname: "/issues/PAP-1", search: props.search, hash: "#c", state: locationState },
@@ -92,6 +92,16 @@ describe("useTaskSidePanelOpenRequest (task side-panel link and event)", () => {
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(current.request).toBeNull();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("keeps the param until the task is loaded, then strips it and opens the tab", async () => {
+    const search = `?sidePanel=${encodeURIComponent(TAB)}`;
+    await render({ search, issue: null });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(current.request).toBeNull();
+    await render({ search });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(current.request?.tabId).toBe(TAB);
   });
 
   it("accepts the event synchronously in the chat shell, refetches visibility, and reports opened", async () => {
