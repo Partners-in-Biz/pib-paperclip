@@ -299,7 +299,8 @@ describe("browser.live.sessions (the Watch live chip)", () => {
 });
 
 describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR-16238 T2)", () => {
-  const NOW = new Date("2026-12-03T12:00:00Z");
+  // The action reads the harness clock, not env.now: a fixed date goes stale as the real clock moves on, so anchor to now.
+  const NOW = new Date();
   const AGENT2 = "b1700000-0000-4000-8000-000000000022";
   const CHAT_AGENT = "b1700000-0000-4000-8000-000000000023";
   const sess = (over: Record<string, unknown> = {}) => ({ agentId: AGENT, identity: "pib:paperclip", companyId: OWNER_CO, issue: "PAR-7001", lastActiveAt: NOW.getTime() - 1000, ...over });

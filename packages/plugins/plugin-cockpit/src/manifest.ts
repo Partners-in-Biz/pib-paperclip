@@ -420,6 +420,12 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "*/15 * * * *",
     },
     {
+      jobKey: JOBS.browserLoginPush,
+      displayName: "Browser login push",
+      description: "Every minute, owner company with saved settings only: reads the browser daemon's waiting list and sends one critical push \"Login needed: <identity>\" per identity per episode (a reminder every 6 hours) when a task that would be woken waits on an expired login. The link opens the task's Live browser tab. Read only against the daemon: never opens a login and leaves the waiting list alone.",
+      schedule: "* * * * *",
+    },
+    {
       jobKey: JOBS.hostedUsageRollup,
       displayName: "Hosted usage roll-up",
       description: "Daily at 04:30 SAST (02:30 UTC): for the owner company only, stores one row per hosted company and month with runs, notional spend (USD), done issues and agents. Counts and cost only; recomputes this month, and last month until 3 days after it ended.",

@@ -282,7 +282,7 @@ export const LIVE_SESSIONS_CACHE_MS = 3_000;
 const STATUS_CACHE = new WeakMap<object, { at: number; read: Promise<Record<string, unknown>> }>();
 
 /** The daemon's whole `/status`, read at most once per window by every caller (the one reader). */
-function readStatusCached(env: Env, readStatus: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+export function readStatusCached(env: Env, readStatus: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
   const now = env.now().getTime();
   let cached = STATUS_CACHE.get(env.ctx);
   if (!cached || now - cached.at >= LIVE_SESSIONS_CACHE_MS) {

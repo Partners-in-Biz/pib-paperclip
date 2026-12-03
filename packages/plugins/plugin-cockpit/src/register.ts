@@ -47,6 +47,7 @@ import { ACTIVATE_GOALS_EFFECT } from "./goals-model.js";
 import { recheckImprovements } from "./improvements.js";
 import { GROWTH_VERDICT_EVENT, GROWTH_VERDICT_SOURCES, onGrowthVerdictEvent } from "./growth-ledger.js";
 import { growthReviews } from "./growth-review-run.js";
+import { browserLoginPush } from "./push/triggers-browser-login.js";
 import { GROWTH_TOOL_SET, runGrowthTool } from "./growth-tools.js";
 import { OWN_METRICS_EVENT, onOwnMetricsEvent } from "./growth-own-metrics.js";
 import { OPS_TOOL_SET, runOpsTool } from "./ops-tools.js";
@@ -628,6 +629,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
   registerJob(JOBS.governor, async () => {
     ctx.logger.info("Agent governor", await trackJob(ctx, JOBS.governor, () => governorTick(env)));
+  });
+  registerJob(JOBS.browserLoginPush, async () => {
+    ctx.logger.info("Browser login push", await trackJob(ctx, JOBS.browserLoginPush, () => browserLoginPush(env)));
   });
   registerJob(JOBS.pushDigest, async () => {
     ctx.logger.info("Push digest", await trackJob(ctx, JOBS.pushDigest, () => runPushDigest(ctx)));
