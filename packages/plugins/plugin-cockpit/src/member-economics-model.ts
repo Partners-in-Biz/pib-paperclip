@@ -109,7 +109,7 @@ export function revenueWindows(now: Date): RevenueWindow[] {
     rolling("30d", "Last 30 days", 30),
     {
       key: "month",
-      label: "This month",
+      label: "This month (vs last month)",
       from: iso(monthStart),
       to: iso(end),
       priorFrom: iso(priorMonthStart),

@@ -99,7 +99,7 @@ d("member economics (Postgres)", () => {
     expect((await read(w, OTHER_COMPANY)).windows[0].totalZarMinor).toBe(9_999);
   });
 
-  it("owner and local board pass; everyone else is refused with zero db calls", async () => {
+  it("owner passes, local-board only if the host sends that id (today it sends null); everyone else is refused with zero db calls", async () => {
     const w = await make();
     expect((await read(w)).windows).toHaveLength(3);
     expect((await read(w, A, { actor: { onBehalfOfUserId: "local-board", onBehalfOfRestricted: false } })).windows).toHaveLength(3);

@@ -34,6 +34,8 @@ export async function assertOwner(ctx: PluginContext, companyId: string, actor: 
   if (!companyId) throw new OwnerOnlyError();
   const userId = typeof actor?.onBehalfOfUserId === "string" ? actor.onBehalfOfUserId.trim() : "";
   if (actingRestriction(actor) !== "unrestricted" || !userId) throw new OwnerOnlyError();
+  // Today the host sends a null person for the local board (plugin-acting-person.ts), so a local_trusted
+  // install is refused above ("owner only"). This branch passes only if the host ever sends this id.
   if (userId === LOCAL_BOARD) return;
   const members = await ctx.access.members.list({ companyId });
   const me = members.find((m) => m.principalType === "user" && m.principalId === userId && m.status === "active");
