@@ -33,7 +33,7 @@ import {
 } from "../services/index.js";
 import { assertBoard, assertCompanyAccess, assertCompanyOwner, getAccessibleResource, getActorInfo } from "./authz.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
-import { badRequest, forbidden } from "../errors.js";
+import { badRequest, forbidden, HttpError } from "../errors.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
 const reportDateSchema = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
@@ -147,6 +147,16 @@ export function costRoutes(
       return issues.getByIdentifier(identifier);
     }
     return issues.getById(rawId);
+  }
+
+  function callerIsCompanyOwner(req: Parameters<typeof assertCompanyOwner>[0], companyId: string) {
+    try {
+      assertCompanyOwner(req, companyId);
+      return true;
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 403) return false;
+      throw err;
+    }
   }
 
   async function assertCompanyCostReadAllowed(req: Parameters<typeof assertCompanyAccess>[0], res: any, companyId: string) {
@@ -318,7 +328,12 @@ export function costRoutes(
     const range = parseCostDateRange(req.query);
     const limit = parseCostLimit(req.query);
     const rows = await finance.list(companyId, range, limit);
-    res.json(rows);
+    // Who the spend is for is owner-only, as on GET /costs/by-user (PAR-16278 D7).
+    if (callerIsCompanyOwner(req, companyId)) {
+      res.json(rows);
+      return;
+    }
+    res.json(rows.map(({ responsibleUserId: _responsibleUserId, ...row }) => row));
   });
 
   router.get("/companies/:companyId/costs/window-spend", async (req, res) => {

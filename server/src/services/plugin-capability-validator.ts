@@ -108,6 +108,7 @@ const OPERATION_CAPABILITIES: Record<string, readonly PluginCapability[]> = {
   "approvals.decide": ["approvals.respond"],
   "activity.log": ["activity.log.write"],
   "metrics.write": ["metrics.write"],
+  "finance.recordEvent": ["finance.events.create"],
   "telemetry.track": ["telemetry.track"],
   "db.migrate": ["database.namespace.migrate"],
   "db.execute": ["database.namespace.write"],

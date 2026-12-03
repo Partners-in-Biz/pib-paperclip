@@ -10,6 +10,8 @@ export const createFinanceEventSchema = z.object({
   goalId: z.string().guid().optional().nullable(),
   heartbeatRunId: z.string().guid().optional().nullable(),
   costEventId: z.string().guid().optional().nullable(),
+  // No default: an absent field stays absent, so receipt hashes of older callers do not change.
+  responsibleUserId: z.string().trim().min(1).max(200).nullable().optional(),
   billingCode: z.string().optional().nullable(),
   description: z.string().max(500).optional().nullable(),
   eventKind: z.enum(FINANCE_EVENT_KINDS),

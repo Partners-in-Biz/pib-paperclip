@@ -1427,6 +1427,9 @@ export const PLUGIN_CAPABILITIES = [
   "agent.sessions.close",
   "activity.log.write",
   "metrics.write",
+  // Write one row to the company's finance ledger (finance_events). The host
+  // namespaces the idempotency key per plugin and never sets the member.
+  "finance.events.create",
   "telemetry.track",
   "database.namespace.migrate",
   "database.namespace.write",
