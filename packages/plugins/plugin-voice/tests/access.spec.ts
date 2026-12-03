@@ -43,6 +43,7 @@ describe("Voice access guard", () => {
     expect(ACCESS_TABLE.transcribe).toEqual({ resource: "voice.use", action: "create" });
     expect(ACCESS_TABLE["live-session"]).toEqual({ resource: "voice.use", action: "create" });
     expect(ACCESS_TABLE.speak).toEqual({ resource: "voice.use", action: "create" });
+    expect(ACCESS_TABLE["list-live-voices"]).toEqual({ resource: "voice.settings", action: "view" });
     for (const preset of Object.values(PRESETS)) {
       if (preset.id === "fullAccess") continue;
       expect(preset.permissions.filter((p) => p.startsWith("voice.")), preset.id).toEqual([]);

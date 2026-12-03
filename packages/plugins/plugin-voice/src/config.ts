@@ -108,6 +108,12 @@ export function validGeminiVoice(raw: unknown): string | null {
   return GEMINI_VOICES.find((v) => v.toLowerCase() === id) ?? null;
 }
 
+/** A Live voice id as Google lists it (e.g. `Kore`): letters, digits, `_` and `-`, up to 64. Otherwise null. */
+export function validLiveVoiceId(raw: unknown): string | null {
+  const id = typeof raw === "string" ? raw.trim() : "";
+  return /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) ? id : null;
+}
+
 export interface VoiceSettings {
   voice: string;
   geminiVoice: string;

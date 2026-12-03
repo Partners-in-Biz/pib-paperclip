@@ -17,3 +17,4 @@ export const GEMINI_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com
 export const GEMINI_LIVE_WS_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 export const GEMINI_LIVE_MODEL = "models/gemini-4-live";
+export const GEMINI_VOICES_URL = "https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt";

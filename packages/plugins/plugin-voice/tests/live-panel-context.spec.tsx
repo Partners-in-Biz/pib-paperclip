@@ -8,11 +8,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const COMPANY = "11111111-1111-4111-8111-111111111111";
-const h = vi.hoisted(() => ({ started: [] as Array<Record<string, unknown>>, stopped: 0 }));
+const h = vi.hoisted(() => ({ started: [] as Array<Record<string, unknown>>, stopped: 0, liveProvider: "grok" }));
 
 vi.mock("../src/ui/actions.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ui/actions.js")>();
-  const answers: Record<string, unknown> = { "get-my-voice-mode": { mode: "direct", provider: "grok", geminiConfigured: false }, "set-my-voice-mode": {} };
+  const answers: Record<string, unknown> = { get "get-my-voice-mode"() { return { mode: "direct", provider: "grok", geminiConfigured: false, liveProvider: h.liveProvider }; }, "set-my-voice-mode": {} };
   const cache = new Map<string, (p?: unknown) => Promise<unknown>>();
   const useVoiceAction = (key: string) => {
     if (!cache.has(key)) cache.set(key, async () => answers[key] ?? {});
@@ -67,6 +67,7 @@ beforeEach(() => {
   Element.prototype.scrollTo = () => {};
   h.started.length = 0;
   h.stopped = 0;
+  h.liveProvider = "grok";
   fetched.length = 0;
   issueAnswer = "ok";
   window.history.pushState({}, "", "/PAR/issues/PAR-9");
@@ -104,6 +105,19 @@ const mount = () =>
   act(() => root.render(<LivePanel companyId={COMPANY} userId="u1" audioContext={audioContext} wakeLock={null} wakeNotice={null} onClose={() => {}} onSwitch={() => {}} />));
 
 describe("LivePanel call context", () => {
+  it("names the live mode after the company's liveProvider (PAR-16215)", async () => {
+    const label = () => document.querySelector<HTMLOptionElement>('select[data-pib-voice="mode"] option[value="classic"]')?.textContent;
+    await mount();
+    await flush();
+    expect(label()).toBe("Grok live (classic)");
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.liveProvider = "gemini";
+    await mount();
+    await flush();
+    expect(label()).toBe("Gemini Live");
+  });
+
   it("a chat-page call saves to the chat issue the session resolved, and shows the wait for chunk 0 (PAR-15051)", async () => {
     window.history.pushState({}, "", "/PAR/chats/pib");
     await mount();

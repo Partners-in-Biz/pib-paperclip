@@ -88,7 +88,8 @@ describe("voice profile", () => {
   it("agent-voice data returns profile, company voices, geminiConfigured and both lists", async () => {
     const h = await setup({ xaiApiKey: REF("x"), voice: "ara", geminiVoice: "Leda" });
     expect(await h.getData("agent-voice", { companyId: COMPANY, agentId: AGENT })).toEqual({
-      profile: {}, company: { grokVoice: "ara", geminiVoice: "Leda" }, geminiConfigured: false,
+      profile: {}, company: { grokVoice: "ara", geminiVoice: "Leda", thinkingLevel: "LOW" }, geminiConfigured: false,
+      thinkingLevels: ["MINIMAL", "LOW", "MEDIUM", "HIGH"],
       voices: { grok: [...XAI_VOICES], gemini: [...GEMINI_VOICES] },
     });
   });

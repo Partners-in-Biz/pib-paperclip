@@ -392,6 +392,7 @@ interface VoiceModeAnswer {
   mode?: unknown;
   provider?: unknown;
   geminiConfigured?: unknown;
+  liveProvider?: unknown;
 }
 
 /** The saved mode as the select shows it; nothing readable means Direct – Grok. */
@@ -473,6 +474,7 @@ export function LivePanel({
   const [callAgent, setCallAgent] = useState<{ id: string; name: string } | null>(null);
   const [choice, setChoice] = useState<ModeChoice | null>(null);
   const [geminiReady, setGeminiReady] = useState(false);
+  const [liveGemini, setLiveGemini] = useState(false);
   const [state, setState] = useState<PanelState>("connecting");
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -535,6 +537,7 @@ export function LivePanel({
       }
       setCallCtx(resolved.ctx);
       setGeminiReady(mode?.geminiConfigured === true);
+      setLiveGemini(mode?.liveProvider === "gemini");
       setChoice(choiceFrom(mode));
     })();
     return () => {
@@ -744,7 +747,7 @@ export function LivePanel({
               {geminiReady ? "Direct – Gemini" : "Direct – Gemini (needs a Gemini key)"}
             </option>
             <option value="direct-grok">Direct – Grok</option>
-            <option value="classic">Grok live (classic)</option>
+            <option value="classic">{liveGemini ? "Gemini Live" : "Grok live (classic)"}</option>
           </select>
           {callAgent && choice !== "direct-gemini" ? <AgentVoicePicker companyId={companyId} agent={callAgent} /> : null}
         </div>
