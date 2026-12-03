@@ -21,6 +21,7 @@ import { canManageIssuePrivacy } from "../lib/issuePrivacy";
 import { TextAttachmentContext } from "../context/TextAttachmentContext";
 import { useTaskPluginPanels, taskPluginPanelActivationKey } from "@/hooks/useTaskPluginPanels";
 import { useTaskBrowsers, useBrowserArrivals } from "@/hooks/useTaskBrowsers";
+import { useTaskSidePanelOpenRequest } from "@/hooks/useTaskSidePanelOpenRequest";
 import { isPreviousServerStopCause, WorkspaceExportRecovery } from "../components/WorkspaceExportRecovery";
 import { DispositionRecoveryProvider } from "../components/DispositionRecoveryNotice";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -4116,6 +4117,19 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     openTaskSidePanel();
     if (isMobile) setMobilePropsOpen(true);
   }, [openBrowserId, openTaskSidePanel, isMobile]);
+  const openPluginTabPanel = useCallback(() => {
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [openTaskSidePanel, isMobile]);
+  const { request: pluginTabRequest, acknowledge: handlePluginTabOpened } = useTaskSidePanelOpenRequest({
+    issue,
+    chatShell: taskChatShellEnabled,
+    ready: taskInterfaceSettingsLoaded,
+    location,
+    navigate,
+    onOpen: openPluginTabPanel,
+  });
+  const openPluginTabId = pluginTabRequest?.tabId ?? null;
   const handleOpenSkill = useCallback((skillId: string, name: string) => {
     const next = openSkillPanelState(
       { panelBeforePlanOverrideIssueId },
@@ -6302,6 +6316,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
             openBrowserId={openBrowserId}
             onBrowserOpened={handleBrowserOpened}
+            openPluginTabId={openPluginTabId}
+            onPluginTabOpened={handlePluginTabOpened}
             key={panelIssue.id}
             {...sharedProps}
             accountScope={taskPanelAccountScope}
@@ -6330,6 +6346,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     taskPanelAccountScope,
     openBrowserId,
     handleBrowserOpened,
+    openPluginTabId,
+    handlePluginTabOpened,
     closePanel,
     openIssueGallery,
     handleIssuePropertiesUpdate,
@@ -8942,6 +8960,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
                     openBrowserId={openBrowserId}
                     onBrowserOpened={handleBrowserOpened}
+                    openPluginTabId={openPluginTabId}
+                    onPluginTabOpened={handlePluginTabOpened}
                     key={`${issue.id}:mobile`}
                     issue={issue}
                     accountScope={taskPanelAccountScope}

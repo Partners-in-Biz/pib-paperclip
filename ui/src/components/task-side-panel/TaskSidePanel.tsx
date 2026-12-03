@@ -112,6 +112,9 @@ export interface TaskSidePanelProps {
   dismissedPluginPanelKeys?: Set<string>;
   openBrowserId?: string | null;
   onBrowserOpened?: () => void;
+  /** Plugin tab (`plugin-tab:<pluginKey>:<slotId>`) to focus once the plugin reports it visible. */
+  openPluginTabId?: string | null;
+  onPluginTabOpened?: (tabId: string) => void;
   accountScope: string;
   childIssues?: Issue[];
   issueLinkState?: unknown;
@@ -270,6 +273,8 @@ function TaskSidePanelForScope({
   dismissedPluginPanelKeys,
   openBrowserId,
   onBrowserOpened,
+  openPluginTabId,
+  onPluginTabOpened,
   issue,
   documentEditor,
   accountScope,
@@ -416,6 +421,20 @@ function TaskSidePanelForScope({
       controller.openTab(taskPanelPluginSideTab(slot), false);
     }
   }, [pluginSideTabs, controller.tabs, controller.closeTab, controller.openTab, coordinatorWorkspaceEnabled]);
+  // A requested plugin tab is focused as soon as the plugin reports it visible,
+  // including one the user closed and the coordinator workspace.
+  useEffect(() => {
+    if (!openPluginTabId) return;
+    const slot = pluginSideTabs.find((candidate) => taskSidePanelPluginTabId(candidate) === openPluginTabId);
+    if (!slot) return;
+    dismissedPluginSideTabs.current.delete(openPluginTabId);
+    if (coordinatorWorkspaceEnabled) userInteractedRef.current = true;
+    setLauncherOpen(false);
+    controller.openTab(taskPanelPluginSideTab(slot));
+  }, [openPluginTabId, pluginSideTabs, controller.openTab]);
+  useEffect(() => {
+    if (openPluginTabId && controller.activeTabId === openPluginTabId) onPluginTabOpened?.(openPluginTabId);
+  }, [openPluginTabId, controller.activeTabId, onPluginTabOpened]);
   const browsersQuery = useTaskBrowsers(issue.id, issue.companyId);
   const newestLiveBrowser = browsersQuery.data?.findLast((browser) => browser.status === "running" || browser.status === "idle");
   useEffect(() => {
