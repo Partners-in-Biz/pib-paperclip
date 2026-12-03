@@ -55,6 +55,9 @@ import type {
   PrincipalPermissionGrant,
   PrincipalType,
   EnvSecretRefBinding,
+  FinanceEventKind,
+  FinanceDirection,
+  FinanceUnit,
 } from "@paperclipai/shared";
 import type { PluginDataContext, PluginPerformActionContext } from "./protocol.js";
 
@@ -1181,6 +1184,77 @@ export interface PluginMetricsClient {
    * @param tags - Optional key-value tags for filtering
    */
   write(name: string, value: number, tags?: Record<string, string>): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Plugin finance events
+// ---------------------------------------------------------------------------
+
+/**
+ * One money row for the company's finance ledger (`finance_events`).
+ *
+ * Build it only from stored values that never change: replaying the same
+ * `idempotencyKey` with the same payload answers `created: false`; the same key
+ * with any other field changed is refused with HTTP 409 (`error.data.httpStatus`).
+ */
+export interface PluginFinanceEventInput {
+  /** Company the money belongs to. Must be the invocation's company. */
+  companyId: string;
+  /**
+   * Required. Unique per plugin and company. The host stores it as
+   * `plugin:<plugin key>:<idempotencyKey>` (at most 200 characters in total).
+   */
+  idempotencyKey: string;
+  eventKind: FinanceEventKind;
+  /** Default `debit`. */
+  direction?: FinanceDirection;
+  biller: string;
+  /** Non-negative cents; a decimal string keeps sub-cent precision. */
+  amountCents: number | string;
+  /** ISO 4217 code, default `USD`. */
+  currency?: string;
+  estimated?: boolean;
+  /** ISO timestamp of when the spend happened (from the stored row, never `now()`). */
+  occurredAt: string;
+  /** Member the spend is for; null or absent falls back to the run's person on read. */
+  responsibleUserId?: string | null;
+  agentId?: string | null;
+  issueId?: string | null;
+  projectId?: string | null;
+  goalId?: string | null;
+  heartbeatRunId?: string | null;
+  costEventId?: string | null;
+  billingCode?: string | null;
+  description?: string | null;
+  provider?: string | null;
+  pricingTier?: string | null;
+  region?: string | null;
+  model?: string | null;
+  quantity?: number | null;
+  unit?: FinanceUnit | null;
+  externalInvoiceId?: string | null;
+  /** `source: "provider_cost_report"` is reserved for the host and refused (422). */
+  metadataJson?: Record<string, unknown> | null;
+}
+
+/** Result of `ctx.finance.recordEvent`. */
+export interface PluginFinanceEventResult {
+  id: string;
+  /** False when the same key and payload were already recorded. */
+  created: boolean;
+}
+
+/**
+ * `ctx.finance` — write rows to the company's finance ledger.
+ *
+ * Requires `finance.events.create` capability.
+ */
+export interface PluginFinanceClient {
+  /**
+   * Record one finance event. The host writes it with `actor_type = plugin`
+   * and never fills in the member itself.
+   */
+  recordEvent(input: PluginFinanceEventInput): Promise<PluginFinanceEventResult>;
 }
 
 /**
@@ -2344,6 +2418,9 @@ export interface PluginContext {
 
   /** Write plugin metrics. Requires `metrics.write`. */
   metrics: PluginMetricsClient;
+
+  /** Write finance ledger events. Requires `finance.events.create`. */
+  finance: PluginFinanceClient;
 
   /** Emit plugin-scoped external telemetry. Requires `telemetry.track`. */
   telemetry: PluginTelemetryClient;

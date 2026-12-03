@@ -77,7 +77,8 @@ import {
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
-import { badRequest } from "../errors.js";
+import { badRequest, unprocessable } from "../errors.js";
+import { financeService } from "./finance.js";
 import type { PluginEventBus } from "./plugin-event-bus.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -751,6 +752,17 @@ function assertPluginWakeSourceAllowed(contextSource: unknown): void {
     throw badRequest(`Plugin wakeups may not use the server-reserved context source "${String(contextSource)}"`);
   }
 }
+
+/** Totals skip this source (finance.ts); only the host's provider import may write it. */
+const RESERVED_FINANCE_SOURCE = "provider_cost_report";
+
+/** Receipt fields a plugin may set on a finance event; companyId and the key are handled apart. */
+const PLUGIN_FINANCE_EVENT_FIELDS = [
+  "eventKind", "direction", "biller", "amountCents", "currency", "estimated", "responsibleUserId",
+  "agentId", "issueId", "projectId", "goalId", "heartbeatRunId", "costEventId",
+  "billingCode", "description", "provider", "pricingTier", "region", "model",
+  "quantity", "unit", "externalInvoiceId", "metadataJson",
+] as const;
 
 export function buildHostServices(
   db: Db,
@@ -1911,6 +1923,39 @@ export function buildHostServices(
             console.error("[plugin-host-services] Triggered metric flush failed:", err);
           });
         }
+      },
+    },
+
+    finance: {
+      async recordEvent(params) {
+        const input = (params ?? {}) as unknown as Record<string, unknown>;
+        const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
+        if (!companyId) throw unprocessable("companyId is required");
+        const rawKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
+        if (!rawKey) throw unprocessable("idempotencyKey is required");
+        const metadata = input.metadataJson;
+        if (metadata && typeof metadata === "object" && (metadata as Record<string, unknown>).source === RESERVED_FINANCE_SOURCE) {
+          throw unprocessable(`metadataJson.source "${RESERVED_FINANCE_SOURCE}" is reserved for the host`);
+        }
+        const occurredAt = typeof input.occurredAt === "string" ? new Date(input.occurredAt) : null;
+        if (!occurredAt || Number.isNaN(occurredAt.getTime())) throw unprocessable("occurredAt must be an ISO timestamp");
+        await ensurePluginAvailableForCompany(companyId);
+        // Only the listed receipt fields reach the ledger: no row id, no adapter type, and the
+        // member is what the plugin sent; the run's person is never copied in (plan PAR-16281 D2).
+        const data: Record<string, unknown> = {};
+        for (const field of PLUGIN_FINANCE_EVENT_FIELDS) {
+          if (input[field] !== undefined) data[field] = input[field];
+        }
+        const { event, created } = await financeService(db).recordEvent(
+          companyId,
+          {
+            ...(data as Omit<Parameters<ReturnType<typeof financeService>["recordEvent"]>[1], "occurredAt">),
+            idempotencyKey: `plugin:${pluginKey}:${rawKey}`,
+            occurredAt,
+          },
+          { actorType: "plugin", actorId: pluginId },
+        );
+        return { id: event.id, created };
       },
     },
 

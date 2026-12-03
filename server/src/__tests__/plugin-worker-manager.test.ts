@@ -29,6 +29,7 @@ vi.mock("../middleware/logger.js", () => {
 import { logger } from "../middleware/logger.js";
 import { PluginWorkerUnavailableError, PLUGIN_WORKER_UNAVAILABLE_CODE } from "../services/plugin-worker-unavailable-error.js";
 import { withRunExecutionTiming } from "../services/execution-preparation-timing.js";
+import { HttpError } from "../errors.js";
 import {
   appendStderrExcerpt,
   createDuplexRouteSlotController,
@@ -551,6 +552,29 @@ describe("plugin-worker-manager stderr failure context", () => {
         message: expect.stringContaining("unknown invocation scope"),
       });
       expect(companiesGet).not.toHaveBeenCalled();
+    } finally {
+      await handle.stop().catch(() => undefined);
+    }
+  });
+
+  it("passes the HTTP status of a host refusal to the worker, and nothing for other errors (PAR-16288)", async () => {
+    const failures: Error[] = [new HttpError(409, "Idempotency key already used for a different finance receipt"), new Error("boom")];
+    const handle = createPluginWorkerHandle("test.plugin", {
+      entrypointPath: INVOCATION_SCOPE_WORKER_ENTRYPOINT, manifest: TEST_MANIFEST, config: {},
+      instanceInfo: { instanceId: "instance-1", hostVersion: "1.0.0" }, apiVersion: 1,
+      hostHandlers: { "companies.get": (async () => { throw failures.shift(); }) as never },
+    });
+    const call = () => handle.call("performAction", {
+      key: "probe", params: { mode: "echo", requestedCompanyId: "company-a" },
+      actorContext: { type: "agent", userId: null, agentId: "agent-1", runId: "run-1", companyId: "company-a" },
+      renderEnvironment: null,
+    });
+    try {
+      await handle.start();
+      await expect(call()).rejects.toMatchObject({ message: expect.stringContaining("Idempotency key"), data: { httpStatus: 409 } });
+      const plain = await call().then(() => null, (err: unknown) => err as { data?: unknown; message: string });
+      expect(plain?.message).toContain("boom");
+      expect(plain?.data).toBeUndefined();
     } finally {
       await handle.stop().catch(() => undefined);
     }

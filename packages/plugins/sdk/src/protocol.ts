@@ -82,6 +82,8 @@ import type {
   PluginAuthorizationDecisionResult,
   PluginAuthorizationPolicyRecord,
   PluginAuthorizationPolicySummary,
+  PluginFinanceEventInput,
+  PluginFinanceEventResult,
 } from "./types.js";
 import type {
   PluginHealthDiagnostics,
@@ -1814,6 +1816,12 @@ export interface WorkerToHostMethods {
       companyId?: string | null;
     },
     result: void,
+  ];
+
+  // Finance (PAR-16288): one ledger row; the host prefixes the key per plugin.
+  "finance.recordEvent": [
+    params: PluginFinanceEventInput,
+    result: PluginFinanceEventResult,
   ];
 
   // Telemetry

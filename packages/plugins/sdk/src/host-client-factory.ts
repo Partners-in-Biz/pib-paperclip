@@ -204,6 +204,13 @@ export interface HostServices {
     write(params: WorkerToHostMethods["metrics.write"][0]): Promise<void>;
   };
 
+  /** Provides `finance.recordEvent`. */
+  finance: {
+    recordEvent(
+      params: WorkerToHostMethods["finance.recordEvent"][0],
+    ): Promise<WorkerToHostMethods["finance.recordEvent"][1]>;
+  };
+
   /** Provides `telemetry.track`. */
   telemetry: {
     track(params: WorkerToHostMethods["telemetry.track"][0]): Promise<void>;
@@ -463,6 +470,9 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Metrics
   "metrics.write": "metrics.write",
+
+  // Finance
+  "finance.recordEvent": "finance.events.create",
 
   // Telemetry
   "telemetry.track": "telemetry.track",
@@ -858,6 +868,11 @@ export function createHostClientHandlers(
     // Metrics
     "metrics.write": gated("metrics.write", async (params) => {
       return services.metrics.write(params);
+    }),
+
+    // Finance: gated() refuses a missing capability and a companyId outside the invocation's company.
+    "finance.recordEvent": gated("finance.recordEvent", async (params) => {
+      return services.finance.recordEvent(params);
     }),
 
     // Telemetry

@@ -68,6 +68,7 @@ import {
   type LoginCommandKey,
 } from "./login-command.js";
 import { logger } from "../middleware/logger.js";
+import { HttpError } from "../errors.js";
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { context as otelContext } from "@opentelemetry/api";
 import { traceparentFromContextToken } from "../instrumentation.js";
@@ -1173,6 +1174,11 @@ export function createPluginWorkerHandle(
     return typeof code === "number" && pluginErrorCodes.includes(code)
       ? code
       : JSONRPC_ERROR_CODES.INTERNAL_ERROR;
+  }
+
+  /** The HTTP status of a host refusal (e.g. 409, 422) so a worker can tell a final answer from a fault. */
+  function errorDataForWorkerHostError(err: unknown): { httpStatus: number } | undefined {
+    return err instanceof HttpError && err.status >= 400 && err.status <= 599 ? { httpStatus: err.status } : undefined;
   }
 
   // -----------------------------------------------------------------------
@@ -3021,6 +3027,7 @@ export function createPluginWorkerHandle(
             request.id,
             errorCodeForWorkerHostError(err),
             errorMessage,
+            errorDataForWorkerHostError(err),
           ),
         );
       } catch {

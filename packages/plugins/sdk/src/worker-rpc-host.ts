@@ -1529,6 +1529,12 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      finance: {
+        async recordEvent(input) {
+          return callHost("finance.recordEvent", input);
+        },
+      },
+
       telemetry: {
         async track(
           eventName: string,

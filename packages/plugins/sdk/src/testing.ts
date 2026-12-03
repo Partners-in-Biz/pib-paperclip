@@ -45,6 +45,7 @@ import type {
   PrincipalPermissionGrant,
   PermissionKey,
   PrincipalType,
+  PluginFinanceEventInput,
 } from "./types.js";
 import { NOOP_PLUGIN_TRACER } from "./types.js";
 import type {
@@ -170,6 +171,8 @@ export interface TestHarness {
   activity: Array<{ message: string; entityType?: string; entityId?: string; metadata?: Record<string, unknown> }>;
   metrics: Array<{ name: string; value: number; tags?: Record<string, string> }>;
   telemetry: Array<{ eventName: string; dimensions?: Record<string, string | number | boolean> }>;
+  /** Rows written by `ctx.finance.recordEvent`, one per distinct company and key. */
+  financeEvents: Array<PluginFinanceEventInput & { id: string }>;
   dbQueries: Array<{ sql: string; params?: unknown[] }>;
   dbExecutes: Array<{ sql: string; params?: unknown[] }>;
 }
@@ -491,6 +494,17 @@ function requireCapability(manifest: PaperclipPluginManifestV1, allowed: Set<Plu
   throw new Error(`Plugin '${manifest.id}' is missing required capability '${capability}' in test harness`);
 }
 
+function stableJson(value: unknown): string {
+  const canonical = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(canonical);
+    if (item && typeof item === "object") {
+      return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)).map(([key, inner]) => [key, canonical(inner)]));
+    }
+    return item;
+  };
+  return JSON.stringify(canonical(value));
+}
+
 function requireCompanyId(companyId?: string): string {
   if (!companyId) throw new Error("companyId is required for this operation");
   return companyId;
@@ -518,6 +532,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const activity: TestHarness["activity"] = [];
   const metrics: TestHarness["metrics"] = [];
   const telemetry: TestHarness["telemetry"] = [];
+  const financeEvents: TestHarness["financeEvents"] = [];
   const dbQueries: TestHarness["dbQueries"] = [];
   const dbExecutes: TestHarness["dbExecutes"] = [];
 
@@ -2607,6 +2622,27 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         metrics.push({ name, value, tags });
       },
     },
+    finance: {
+      async recordEvent(input) {
+        requireCapability(manifest, capabilitySet, "finance.events.create");
+        const companyId = requireCompanyId(input.companyId);
+        const fail = (httpStatus: number, message: string) => Object.assign(new Error(message), { data: { httpStatus } });
+        if (!input.idempotencyKey?.trim()) throw fail(422, "idempotencyKey is required");
+        if (input.metadataJson?.source === "provider_cost_report") throw fail(422, "metadataJson.source \"provider_cost_report\" is reserved");
+        const key = input.idempotencyKey.trim();
+        const existing = financeEvents.find((row) => row.companyId === companyId && row.idempotencyKey === key);
+        if (existing) {
+          const { id, ...stored } = existing;
+          if (stableJson(stored) !== stableJson({ ...input, idempotencyKey: key })) {
+            throw fail(409, "Idempotency key already used for a different finance receipt");
+          }
+          return { id, created: false };
+        }
+        const id = randomUUID();
+        financeEvents.push({ ...input, idempotencyKey: key, id });
+        return { id, created: true };
+      },
+    },
     telemetry: {
       async track(eventName, dimensions) {
         requireCapability(manifest, capabilitySet, "telemetry.track");
@@ -2760,6 +2796,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     activity,
     metrics,
     telemetry,
+    financeEvents,
     dbQueries,
     dbExecutes,
   };

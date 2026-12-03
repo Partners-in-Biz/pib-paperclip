@@ -896,6 +896,7 @@ The host enforces capabilities in the SDK layer and refuses calls outside the gr
 - `issues.wakeup`
 - `activity.log.write`
 - `metrics.write`
+- `finance.events.create` (`ctx.finance.recordEvent`: one `finance_events` row for the invocation's company; `idempotencyKey` is required and stored as `plugin:<plugin key>:<key>`; same key and payload answers `created: false`, same key and another payload 409; `metadataJson.source = "provider_cost_report"` 422; returns `{ id, created }`)
 - `telemetry.track`
 - `assets.read`
 - `assets.write`
