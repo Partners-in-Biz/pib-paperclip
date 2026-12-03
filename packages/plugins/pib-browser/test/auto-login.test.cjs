@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   AUTO_LOGIN_DENY, OUTCOMES, HOUR_MS, WEEK_MS, AUDIT_MAX_BYTES,
-  checkDeny, validateEntry, loadAutoLogin, classifyOutcome, createAutoLoginState, createAuditLog
+  checkDeny, validateEntry, loadAutoLogin, classifyOutcome, privilegeMatches, createAutoLoginState, createAuditLog
 } = require('../src/auto-login.cjs');
 
 const ORIGIN = 'https://paperclip.partnersinbiz.online';
@@ -376,6 +376,37 @@ test('outcome table: each row sets or leaves the stop mark as listed', () => {
   assert.deepEqual(Object.keys(OUTCOMES).sort(), rows.map((r) => r[1]).filter((v, i, a) => a.indexOf(v) === i).sort());
   const { st } = mkState(memFs());
   assert.deepEqual(st.recordOutcome(ID, 'whatever'), { ok: false, reason: 'unknown_outcome' });
+});
+
+test('privilege check: only the exact configured answer passes', () => {
+  const probe = goodEntry().privilegeProbe;
+  const exact = JSON.stringify(probe.bodyEquals);
+  assert.equal(privilegeMatches({ status: 403, body: exact }, probe), true);
+  assert.equal(privilegeMatches({ status: 403, body: { ...probe.bodyEquals } }, probe), true);
+  assert.equal(privilegeMatches({ status: 403, body: JSON.stringify({ code: 'MEMBER_RESTRICTED', error: 'Not available for your access level' }) }, probe), true);
+  const fails = [
+    { status: 200, body: exact },
+    { status: 500, body: exact },
+    { status: 302, body: '' },
+    { status: 200, body: '<html>login</html>' },
+    { status: 403, body: '' },
+    { status: 403, body: '{not json' },
+    { status: 403, body: 'null' },
+    { status: 403, body: '[]' },
+    { status: 403, body: JSON.stringify({ ...probe.bodyEquals, code: 'FORBIDDEN' }) },
+    { status: 403, body: JSON.stringify({ code: 'MEMBER_RESTRICTED' }) },
+    { status: 403, body: JSON.stringify({ ...probe.bodyEquals, admin: true }) },
+    { status: 403, body: ' '.repeat(9000) + exact },
+    { status: '403', body: exact },
+    { status: 403 },
+    null,
+    undefined
+  ];
+  for (const a of fails) assert.equal(privilegeMatches(a, probe), false, JSON.stringify(a));
+  assert.equal(privilegeMatches({ status: 403, body: exact }, { status: 403, bodyEquals: {} }), false);
+  assert.equal(privilegeMatches({ status: 403, body: exact }, null), false);
+  // Feeds the classifier: a timed-out probe (no answer) is privilege_unconfirmed.
+  assert.equal(classifyOutcome({ signInStatus: 200, loggedIn: true, privilegeOk: privilegeMatches(null, probe) }), 'privilege_unconfirmed');
 });
 
 // ------------------------------------------------------------------------------------------------- audit

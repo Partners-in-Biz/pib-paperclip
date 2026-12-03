@@ -178,6 +178,30 @@ const OUTCOMES = Object.freeze({
 });
 const REJECTED_STATUS = new Set([401, 403, 429]);
 
+// Privilege check, fails closed: true only when the answer's status equals `probe.status` and its body,
+// parsed as JSON, is an object with exactly the configured keys and values. Anything else (another status,
+// a redirect, an empty or unparseable body, an extra or missing key, no answer) is false.
+// `answer` is `{ status, body }` with `body` a string (as fetched) or an already-parsed object.
+const MAX_PROBE_BODY = 8 * 1024;
+function privilegeMatches(answer, probe) {
+  try {
+    if (!isPlain(answer) || !isPlain(probe) || !isPlain(probe.bodyEquals)) return false;
+    if (!Number.isInteger(answer.status) || answer.status !== probe.status) return false;
+    let body = answer.body;
+    if (typeof body === 'string') {
+      if (body.length === 0 || body.length > MAX_PROBE_BODY) return false;
+      body = JSON.parse(body);
+    }
+    if (!isPlain(body)) return false;
+    const want = Object.keys(probe.bodyEquals);
+    const got = Object.keys(body);
+    if (want.length === 0 || got.length !== want.length) return false;
+    return want.every((k) => own(body, k) && body[k] === probe.bodyEquals[k]);
+  } catch (e) {
+    return false;
+  }
+}
+
 // Classifies what happened after submit. Inputs are facts the login step collected; every error has already
 // been mapped to a flag, so no message reaches here.
 //   challenge     a one-time-code field or CAPTCHA frame showed after submit
@@ -403,6 +427,7 @@ module.exports = {
   loadAutoLogin,
   checkEntryAllowed,
   classifyOutcome,
+  privilegeMatches,
   createAutoLoginState,
   createAuditLog
 };
