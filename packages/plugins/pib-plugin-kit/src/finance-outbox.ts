@@ -47,6 +47,8 @@ export interface FinanceOutboxOptions<Row extends Record<string, unknown>> {
   toEvent: (row: Row) => PluginFinanceEventInput;
   /** Defaults to 50; never more. */
   limit?: number;
+  /** The nullable timestamptz column that marks a row sent. Default `finance_synced_at`; a second one lets one row emit two events. */
+  syncedColumn?: string;
 }
 
 export interface FinanceOutboxResult {
@@ -78,15 +80,16 @@ export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx:
   running.add(options.name);
   try {
     const a = options.alias ? `${options.alias}.` : "";
+    const col = options.syncedColumn ?? "finance_synced_at";
     const limit = Math.max(1, Math.min(options.limit ?? FINANCE_OUTBOX_LIMIT, FINANCE_OUTBOX_LIMIT));
     const order = [`${a}created_at`, ...options.keys.map((k) => `${a}${k}`)].join(", ");
     const rows = await ctx.db.query<Row>(
-      `SELECT ${options.select} FROM ${options.from} WHERE ${a}finance_synced_at IS NULL AND ${a}created_at >= $1::timestamptz${options.extraWhere ? ` AND ${options.extraWhere}` : ""} ORDER BY ${order} LIMIT ${limit}`,
+      `SELECT ${options.select} FROM ${options.from} WHERE ${a}${col} IS NULL AND ${a}created_at >= $1::timestamptz${options.extraWhere ? ` AND ${options.extraWhere}` : ""} ORDER BY ${order} LIMIT ${limit}`,
       [options.cutover, ...(options.extraParams ?? [])],
     );
     const mark = (row: Row) =>
       ctx.db.execute(
-        `UPDATE ${options.table} SET finance_synced_at = now() WHERE ${options.keys.map((k, i) => `${k} = $${i + 1}`).join(" AND ")} AND finance_synced_at IS NULL`,
+        `UPDATE ${options.table} SET ${col} = now() WHERE ${options.keys.map((k, i) => `${k} = $${i + 1}`).join(" AND ")} AND ${col} IS NULL`,
         options.keys.map((k) => row[k]),
       );
     for (const row of rows.slice(0, limit)) {
