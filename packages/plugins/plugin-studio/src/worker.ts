@@ -37,7 +37,8 @@ import { guardAction } from "@partnersinbiz/pib-plugin-kit/refusal";
 import { STUDIO_ACCESS_TABLE } from "./access-table.js";
 import { runDetached } from "./detach.js";
 import { estimateGeneration, generationStatus, processQueue, requestGeneration } from "./generation.js";
-import { agentLimitKey, isAgentLimitKey, setCap } from "./ledger.js";
+import { agentLimitKey, currentPeriod, isAgentLimitKey, setCap, usageByMember } from "./ledger.js";
+import { PERIOD_PATTERN } from "./member-usage.js";
 import { lipsyncAction } from "./lipsync.js";
 import { assetDetail, pageAssets, pageGenerations, pageRequest } from "./page.js";
 import { setBalance } from "./balance.js";
@@ -264,6 +265,20 @@ const plugin = definePlugin({
       const value = p.credits === null || p.credits === "" || p.credits === undefined ? null : Number(p.credits);
       await setCap(ctx, companyId, agentLimitKey(agentId), value, String(context.actor.userId));
       return overview(ctx, companyId, actingRestriction(context.actor));
+    });
+
+    // Spend by member (PAR-16280): owner only, and an owner the host marks restricted (or gives no answer for) is refused too.
+    // The checks run before any read; the period is validated after them.
+    action("member-usage", async (params, context) => {
+      const me = await person(context);
+      if (!(await isCompanyOwner(ctx, me.companyId, context.actor)) || me.restriction !== "unrestricted") {
+        throw new StudioError("Only a company owner can see spend by member.", "forbidden");
+      }
+      const requested = objectParams(params).period;
+      if (requested !== undefined && requested !== null && requested !== "" && !(typeof requested === "string" && PERIOD_PATTERN.test(requested))) {
+        throw new StudioError("Pick a month as YYYY-MM.", "bad_period");
+      }
+      return usageByMember(ctx, me.companyId, typeof requested === "string" && requested ? requested : currentPeriod());
     });
 
     // Page data. Same host company check as "overview"; none of these returns a link or a storage key.

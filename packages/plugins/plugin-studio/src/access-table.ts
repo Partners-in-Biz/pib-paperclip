@@ -26,8 +26,8 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   // The caller's own role, which the page reads first to lay itself out; it names no record.
   me: ANY_MEMBER("returns only the caller's own role, which every Studio page reads to lay itself out"),
 
-  // Credit caps, the Higgsfield balance and agent limits. The handlers still allow only an owner (or an admin for an agent limit).
-  ...rows(SETTINGS_EDIT, ["set-cap", "set-balance", "set-agent-limit"]),
+  // Credit caps, the Higgsfield balance, agent limits and spend by member. The handlers still allow only an owner (or an admin for an agent limit).
+  ...rows(SETTINGS_EDIT, ["set-cap", "set-balance", "set-agent-limit", "member-usage"]),
 
   // Page actions.
   ...rows(VIEW, [
