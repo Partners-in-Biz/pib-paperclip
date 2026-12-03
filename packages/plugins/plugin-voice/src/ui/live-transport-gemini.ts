@@ -19,6 +19,15 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 type Json = Record<string, unknown>;
 
+/** Transcript ids must not repeat across the sockets of one call (a resume opens a new transport). */
+let socketSeq = 0;
+
+/** Google's `goAway.timeLeft` is a protobuf duration string such as "50s" or "1.5s". */
+export function durationMs(value: unknown): number | null {
+  const m = typeof value === "string" ? /^(\d+(?:\.\d+)?)s$/.exec(value.trim()) : null;
+  return m ? Math.round(Number(m[1]) * 1000) : null;
+}
+
 const obj = (value: unknown): Json | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null);
 
 /**
@@ -44,6 +53,7 @@ export class GeminiLiveTransport implements LiveTransport {
   private lastSentAt = 0;
   private keepAlive: ReturnType<typeof setInterval> | null = null;
   private handle: string | null = null;
+  private readonly ids = `g${(socketSeq += 1)}`;
 
   get state(): LiveTransportState {
     const ready = this.ws?.readyState;
@@ -73,11 +83,16 @@ export class GeminiLiveTransport implements LiveTransport {
     });
   }
 
-  /** The setup frame, once per socket: `systemInstruction` and a fresh `sessionResumption`, nothing else. */
+  /**
+   * The setup frame, once per socket: `systemInstruction` and `sessionResumption`, nothing else. A resume sends
+   * the last handle (plan A, T0 checks 5-7); the transport keeps it until the server sends a newer one.
+   */
   configure(config: LiveConfig): void {
     if (this.setupSent || this.ws?.readyState !== WebSocket.OPEN) return;
     this.setupSent = true;
-    this.send({ setup: { systemInstruction: { parts: [{ text: config.instructions }] }, sessionResumption: {} } });
+    const handle = config.resumeHandle || null;
+    if (handle) this.handle = handle;
+    this.send({ setup: { systemInstruction: { parts: [{ text: config.instructions }] }, sessionResumption: handle ? { handle } : {} } });
   }
 
   respond(instructions?: string): void {
@@ -164,14 +179,15 @@ export class GeminiLiveTransport implements LiveTransport {
     const content = obj(msg.serverContent);
     if (content) this.onContent(content, events);
     if (activity?.type === "ACTIVITY_END") events.speechStopped();
-    // `goAway` and resume are T3b; `usageMetadata` is not used for money (plan Approach, alternative b).
+    if (msg.goAway !== undefined) events.goAway?.(durationMs(obj(msg.goAway)?.timeLeft));
+    // `usageMetadata` is not used for money (plan Approach, alternative b).
   }
 
   private onContent(content: Json, events: LiveTransportEvents): void {
     const heard = obj(content.inputTranscription);
     if (heard && typeof heard.text === "string" && heard.text) {
       this.inText += heard.text;
-      events.transcriptIn(`you-g${this.inN}`, this.inText.trim(), false);
+      events.transcriptIn(`you-${this.ids}-${this.inN}`, this.inText.trim(), false);
     }
     const turn = obj(content.modelTurn);
     const said = obj(content.outputTranscription);
@@ -189,7 +205,7 @@ export class GeminiLiveTransport implements LiveTransport {
     }
     if (said && typeof said.text === "string" && said.text) {
       this.outText += said.text;
-      events.transcriptOut(`voice-g${this.outN}`, this.outText.trim(), false);
+      events.transcriptOut(`voice-${this.ids}-${this.outN}`, this.outText.trim(), false);
     }
     if (content.interrupted === true) {
       this.settleOutput(events);
@@ -212,7 +228,7 @@ export class GeminiLiveTransport implements LiveTransport {
     const text = this.inText.trim();
     this.inText = "";
     if (!text) return;
-    events.transcriptIn(`you-g${this.inN}`, text, true);
+    events.transcriptIn(`you-${this.ids}-${this.inN}`, text, true);
     this.inN += 1;
   }
 
@@ -220,7 +236,7 @@ export class GeminiLiveTransport implements LiveTransport {
     const text = this.outText.trim();
     this.outText = "";
     if (!text) return;
-    events.transcriptOut(`voice-g${this.outN}`, text, true);
+    events.transcriptOut(`voice-${this.ids}-${this.outN}`, text, true);
     this.outN += 1;
   }
 }

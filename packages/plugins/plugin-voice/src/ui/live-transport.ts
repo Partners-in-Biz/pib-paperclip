@@ -4,6 +4,8 @@ import type { LiveSessionInfo } from "./live-session.js";
 export interface LiveConfig {
   info: LiveSessionInfo;
   instructions: string;
+  /** Resume an earlier provider session (Gemini `sessionResumption.handle`). Memory only: never logged or stored. */
+  resumeHandle?: string;
 }
 
 /**
@@ -32,12 +34,16 @@ export interface LiveTransportEvents {
   interrupted(): void;
   /** The provider reported an error; the session decides whether it is fatal. */
   error(message: string, code: string): void;
+  /** The provider will close this connection soon (Gemini `goAway`); `timeLeftMs` null when it did not say. */
+  goAway?(timeLeftMs: number | null): void;
 }
 
 export type LiveTransportState = "connecting" | "open" | "closed";
 
 export interface LiveTransport {
   readonly state: LiveTransportState;
+  /** The latest handle a later connection can resume this session with (Gemini). Memory only. */
+  readonly resumeHandle?: string | null;
   open(info: LiveSessionInfo, events: LiveTransportEvents): void;
   /** Sends the session settings; called on every open and again after a refused voice. */
   configure(config: LiveConfig): void;
