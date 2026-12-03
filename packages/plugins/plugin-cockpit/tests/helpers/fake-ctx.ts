@@ -85,7 +85,7 @@ export function fakeCtx(options: {
   coreIssues?: Row[];
   runs?: Row[];
   /** What `ctx.access.members.list` answers; omit and the capability is missing (the call throws). */
-  members?: Array<{ principalType: string; status: string; membershipRole: string | null }>;
+  members?: Array<{ principalType: string; principalId?: string; status: string; membershipRole: string | null }>;
   /** Company secrets by id, for `ctx.secrets.resolve`. */
   secrets?: Record<string, string>;
   /** `ctx.goals`: present when true (the capability granted). */

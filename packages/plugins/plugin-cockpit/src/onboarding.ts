@@ -14,6 +14,7 @@ import { formatAmount, recordActivity } from "./activity.js";
 import { isCanaryClientRef } from "./acceptance-model.js";
 import { crmClient } from "./clients.js";
 import { recordPayment } from "./client-cost.js";
+import { recordCloser } from "./member-economics.js";
 import { ORIGIN, ORIGIN_ID } from "./constants.js";
 import { message, type Env } from "./env.js";
 import { linkFor } from "./health.js";
@@ -184,6 +185,9 @@ export async function onDealWon(env: Env, event: Pick<PluginEvent, "companyId" |
     return false;
   });
   if (p.firstWin !== true) return { recorded, onboarding: null };
+  // The deal's owner closed this client (first write wins; it never changes a revenue total).
+  const closer = text(p.ownerUserId, 200);
+  if (closer) await recordCloser(env.ctx, companyId, { clientRef, closerUserId: closer, dealId: text(p.dealId, 100), wonAt }).catch((error) => env.ctx.logger.info("Deal closer not kept", { error: message(error) }));
   const onboarding = await openOnboarding(env, companyId, { key, dealId: text(p.dealId, 100), clientRef, clientName, title, valueMinor, currency, wonAt });
   if (onboarding.action === "failed") env.ctx.logger.info("Onboarding issue not opened", { companyId, clientRef, reason: onboarding.reason });
   return { recorded, onboarding };
