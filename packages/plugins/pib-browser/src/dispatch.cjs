@@ -11,6 +11,7 @@ const { parseViewport, redactUrl } = require('./netlog.cjs');
 const { checkFill: defaultCheckFill } = require('./fill-rules.cjs');
 const { createErrorLog } = require('./errlog.cjs');
 const { createHandoffSessions, DEFAULT_TIMEOUT_MS } = require('./handoff-session.cjs');
+const { COMMAND_DEADLINE_MS } = require('./auto-login.cjs');
 
 // The agent verbs. They all need an agent token and act on that agent's own session.
 const COMMANDS = Object.freeze(['open', 'goto', 'click', 'drag', 'fill', 'select', 'text', 'shot', 'net', 'close']);
@@ -87,6 +88,15 @@ function createDispatcher(deps = {}) {
     }
   };
 
+  // Automatic login (PAR-16250 M1c). `autoLogin` is the login step (auto-login.cjs createLoginStep); without
+  // it, or with no `autoLogin` key in sites.json, `open` behaves exactly as before. `loginInFlight` holds
+  // identity -> promise from step 8 of an attempt until its context is closed or handed over: while it is
+  // there, a second `open`, `handoffs.start` (handoff-open and take-over) and the live take-over refuse
+  // with `login_in_progress`, and checkSession waits for it.
+  const autoLogin = deps.autoLogin || null;
+  const loginInFlight = new Map();
+  const canStart = (identity) => !loginInFlight.has(identity);
+
   const dropSession = async (ctx, key) => {
     try { await ctx.close(); } catch (e) {}
     sessions.delete(key);
@@ -98,6 +108,7 @@ function createDispatcher(deps = {}) {
     sites: deps.sites,
     handoff,
     makeGuard,
+    canStart,
     // One Chromium per profile directory: end every agent session on the identity before the person's window opens.
     beforeOpen: async (identity) => {
       for (const [key, s] of [...sessions]) {
@@ -130,6 +141,8 @@ function createDispatcher(deps = {}) {
 
   async function dispatch(request, overrideDeps = null) {
     const { authenticate, browser, policy, sites, clock, apiBase } = overrideDeps || deps;
+    // One deadline for the whole command, under the CLI's 60 s (PAR-16250 "Time").
+    const deadline = Date.now() + COMMAND_DEADLINE_MS;
 
     try {
       const { cmd, token, issue, identity: identityStr, args = {} } = request || {};
@@ -199,6 +212,10 @@ function createDispatcher(deps = {}) {
           noteWaiting(identityStr, issue, 'handoff_open');
           return { exit: EXIT.NO_BROWSER, ok: false, reason: 'handoff_open' };
         }
+        // The daemon is logging this identity in: its profile is in use for a few seconds more.
+        if (loginInFlight.has(identityStr)) {
+          return { exit: EXIT.NO_BROWSER, ok: false, reason: 'login_in_progress' };
+        }
 
         // Another agent's session holds this identity's profile directory: report it, do not launch (PAR-16262).
         // Not a broken browser and not a lost login, so no status change and no waiting task.
@@ -219,6 +236,8 @@ function createDispatcher(deps = {}) {
           sessions.delete(sessionKey);
         }
 
+        // Observe or enforce for this identity: the login tools, and the deadline on every wait.
+        const alEntry = autoLogin ? autoLogin.entryFor(identityStr) : null;
         try {
           const origins = originsFor({ policy, sites, identity: identityStr });
           let ctx;
@@ -227,10 +246,12 @@ function createDispatcher(deps = {}) {
               origins,
               guard: makeGuard(origins),
               identity: identityStr,
-              ...(viewport ? { viewport } : {})
+              ...(viewport ? { viewport } : {}),
+              ...(alEntry ? { loginTools: true, disablePasswordSaving: alEntry.mode === 'enforce' } : {})
             });
 
-            await ctx.goto(site.loggedIn.url);
+            if (alEntry) await autoLogin.gotoBounded(ctx, site.loggedIn.url, deadline);
+            else await ctx.goto(site.loggedIn.url);
           } catch (e) {
             try { await ctx?.close(); } catch (closeErr) {}
             throw e;
@@ -240,18 +261,42 @@ function createDispatcher(deps = {}) {
           if (violation) return violation;
 
           // The logged-in text can render a moment after the document: wait for it before calling the session expired.
-          const loggedIn = await ctx.hasText(site.loggedIn.expect, { timeoutMs: OPEN_EXPECT_WAIT_MS });
+          const loggedIn = alEntry
+            ? await autoLogin.waitDecision(ctx, site, alEntry, deadline)
+            : await ctx.hasText(site.loggedIn.expect, { timeoutMs: OPEN_EXPECT_WAIT_MS });
           // The page can navigate or open a popup while we wait. Check the origin wall again before deciding
           // anything: a refused origin is reported as such, and never keeps a session or hides behind "expired".
           const lateViolation = await afterOp(ctx, sessionKey);
           if (lateViolation) return lateViolation;
+          const handOver = (c) => {
+            sessions.set(sessionKey, { ctx: c, site, auth, issue: issueOf(auth, issue), companyId: auth.companyId || null, lastActiveAt: Date.now() });
+          };
           if (!loggedIn) {
-            await ctx.close();
+            let r = { owned: false };
+            if (alEntry) {
+              r = await autoLogin.attempt({
+                identity: identityStr, ctx, site, args, auth, issue: issueOf(auth, issue), deadline, policy, sites,
+                screenHeld: () => Boolean(lease && lease.busy()) || handoffs.isOpen(identityStr),
+                loginInFlight, handOver
+              });
+              if (r.owned && r.ok) return { exit: EXIT.DONE, ok: true };
+            }
+            if (!r.owned) await ctx.close();
+            if (r.violation) {
+              let host = 'unparseable';
+              try { host = new URL(r.violation.url).host; } catch (e) {}
+              return { exit: EXIT.REFUSED_BY_POLICY, ok: false, reason: `origin_wall: ${host}` };
+            }
+            if (r.reason === 'handoff_open') {
+              noteWaiting(identityStr, issue, 'handoff_open');
+              return { exit: EXIT.NO_BROWSER, ok: false, reason: 'handoff_open' };
+            }
             noteWaiting(identityStr, issue, 'session_expired');
             return { exit: EXIT.SESSION_EXPIRED, ok: false, reason: 'session_expired' };
           }
 
-          sessions.set(sessionKey, { ctx, site, auth, issue: issueOf(auth, issue), companyId: auth.companyId || null, lastActiveAt: Date.now() });
+          if (alEntry) autoLogin.noteLoggedIn(identityStr);
+          handOver(ctx);
           return { exit: EXIT.DONE, ok: true };
         } catch (e) {
           logError(request, 'open', e);
@@ -538,6 +583,11 @@ function createDispatcher(deps = {}) {
     let url;
     try { url = new URL(site.loggedIn.url, origins[0]); } catch (e) { return { ok: false, reason: 'origin not allowed' }; }
     if (!origins.includes(url.origin)) return { ok: false, reason: 'origin not allowed' };
+    // A login attempt holds the profile until its context is closed or handed over: wait for it, so this
+    // check never opens a second Chromium on a locked profile. The attempt itself stops at its step 10
+    // because a release holds lease.busy().
+    const inFlight = loginInFlight.get(identityStr);
+    if (inFlight) await inFlight;
     // One Chromium per profile directory.
     for (const [key, s] of [...sessions]) {
       if (key.endsWith(`|${identityStr}`)) await dropSession(s.ctx, key);
@@ -556,7 +606,10 @@ function createDispatcher(deps = {}) {
       const early = wall();
       if (early) return early;
       const loggedIn = await ctx.hasText(site.loggedIn.expect, { timeoutMs: OPEN_EXPECT_WAIT_MS });
-      return wall() || (loggedIn ? { ok: true, reason: 'logged_in' } : { ok: false, reason: 'session_expired' });
+      const walled = wall();
+      if (walled) return walled;
+      if (loggedIn && autoLogin) autoLogin.noteLoggedIn(identityStr);
+      return loggedIn ? { ok: true, reason: 'logged_in' } : { ok: false, reason: 'session_expired' };
     } catch (e) {
       logError({ cmd: 'release', identity: identityStr }, 'session-check', e);
       return { ok: false, reason: classifyDriverError(e).reason };
@@ -586,7 +639,7 @@ function createDispatcher(deps = {}) {
     return p;
   }
 
-  return { dispatch, sessions, handoffs, release, checkSession, COMMANDS };
+  return { dispatch, sessions, handoffs, release, checkSession, loginInFlight, canStart, COMMANDS };
 }
 
 module.exports = { createDispatcher, classifyDriverError, COMMANDS, HANDOFF_COMMANDS };

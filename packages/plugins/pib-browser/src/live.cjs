@@ -186,7 +186,8 @@ function sendJson(res, status, body) {
 /**
  * opts: { config, apiBase, fetch, logger, agentIdentities, takeover, spawn, now,
  *         viewTtlMs, pingMs, killGraceMs } (the last four for tests).
- * takeover (S4): { lease, waiting, open(identity), release(identity) }. Without it `mode=control` gets 403.
+ * takeover (S4): { lease, waiting, open(identity), release(identity), canStart(identity)? }. Without it `mode=control`
+ * gets 403. autoLoginStatus (PAR-16250): optional getter for the /status `autoLogin` field.
  */
 function createLiveService(opts) {
   const { config } = opts;
@@ -220,8 +221,20 @@ function createLiveService(opts) {
       agentSessions: opts.agentIdentities ? opts.agentIdentities() : [],
       sessions: opts.agentSessionsDetail ? opts.agentSessionsDetail() : [],
       lease: lease ? lease.status() : null,
-      waiting: waitingList()
+      waiting: waitingList(),
+      ...autoLoginField()
     };
+  }
+
+  // PAR-16250: `autoLogin` rows from the daemon's getter; left out when no identity has an `autoLogin` entry.
+  function autoLoginField() {
+    if (typeof opts.autoLoginStatus !== 'function') return {};
+    try {
+      const rows = opts.autoLoginStatus();
+      return Array.isArray(rows) ? { autoLogin: rows } : {};
+    } catch (e) {
+      return {};
+    }
   }
 
   // POST /release {identity} | {all:true[, identity]} (unsigned): see the README, "Take-over".
@@ -312,6 +325,11 @@ function createLiveService(opts) {
     if (l && (l.userId !== userId || l.identity !== identity)) { logger('pib-browser live: stream refused (lease_held)'); return reject(socket, 409); }
     // A release's session check is running on the profile: no new take-over until it is done.
     if (!l && lease.busy()) { logger('pib-browser live: stream refused (release_running)'); return reject(socket, 409); }
+    // The daemon is logging this identity in (PAR-16250): refuse before the lease starts, so nothing is half-ended.
+    if (!l && typeof takeover.canStart === 'function' && !takeover.canStart(identity)) {
+      logger('pib-browser live: stream refused (login_in_progress)');
+      return reject(socket, 409);
+    }
     const fresh = !l;
     if (fresh) l = lease.start(identity, userId);
     const detach = lease.attach(l);
