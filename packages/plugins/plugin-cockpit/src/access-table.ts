@@ -53,7 +53,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(ADMIN_ONLY, ["decide.ask", "decide.approval", "decide.card"]),
   // Watch live and take over (PAR-14514 S3, S4): owner or admin of the owner company, a signed-in person only (the
   // handlers refuse agents too).
-  ...rows(ADMIN_ONLY, ["browser.live.ticket", "browser.live.status", "browser.live.sessions", "browser.takeover.done", "browser.takeover.stop", "browser.takeover.waiting"]),
+  ...rows(ADMIN_ONLY, ["browser.live.ticket", "browser.live.status", "browser.live.sessions", "browser.live.task", "browser.takeover.done", "browser.takeover.stop", "browser.takeover.waiting"]),
   ...rows(OWN_DEVICES, ["cockpit.push.publicKey", "cockpit.push.subscribe", "cockpit.push.devices", "cockpit.push.mute", "cockpit.push.unsubscribe", "cockpit.push.test"]),
   ...rows(paper("view", true), ["paper.load", "paper.month"]),
   ...rows(paper("edit", true), ["paper.save", "paper.reset"]),

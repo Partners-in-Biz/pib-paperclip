@@ -16,10 +16,11 @@
  * a member who is not owner or admin. The core action route has no person-only mode, so these checks live here.
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { PluginApiRequestInput, PluginApiResponse, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
+import type { Issue, PluginApiRequestInput, PluginApiResponse, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { isOwnerCompany, LOCAL_BOARD_USER_ID, roleOf, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
 import { recordActivity } from "./activity.js";
-import { BrowserDaemonError, browserLiveSocket, readBrowserDaemonStatus } from "./browser-daemon-client.js";
+import { BrowserDaemonError, browserLiveSocket, parseWaiting, readBrowserDaemonStatus } from "./browser-daemon-client.js";
+import { splitWaiting } from "./browser-takeover.js";
 import { CockpitError, message, type Env } from "./env.js";
 
 export const BROWSER_LIVE_ROUTE_KEY = "browser-live";
@@ -73,6 +74,30 @@ export async function checkPerson(env: Env, companyId: string | null, actorType:
   return { ok: true, userId: id };
 }
 
+/** Role and owner-company answers are kept this long per (company, person); a failed lookup is never kept. */
+export const PERSON_CACHE_MS = 30_000;
+const PERSON_CACHE = new WeakMap<object, Map<string, { at: number; check: PersonCheck }>>();
+
+/** `checkPerson`, but the owner-company and role answers are reused for 30 s per (companyId, userId). */
+export async function checkPersonCached(env: Env, companyId: string | null, actorType: string | null | undefined, userId: string | null | undefined): Promise<PersonCheck> {
+  const id = typeof userId === "string" ? userId.trim() : "";
+  // The cheap refusals never reach the lookups, so they need no memory.
+  if (actorType !== "user" || !id || id === LOCAL_BOARD_USER_ID || !companyId) return checkPerson(env, companyId, actorType, userId);
+  let cache = PERSON_CACHE.get(env.ctx);
+  if (!cache) PERSON_CACHE.set(env.ctx, (cache = new Map()));
+  const key = `${companyId}|${id}`;
+  const now = env.now().getTime();
+  const hit = cache.get(key);
+  if (hit && now - hit.at < PERSON_CACHE_MS) return hit.check;
+  const check = await checkPerson(env, companyId, actorType, userId);
+  // "Cannot verify your role" is a failed read, not an answer.
+  if (check.ok || check.reason !== "Cannot verify your role in this company") {
+    for (const [k, v] of cache) if (now - v.at >= PERSON_CACHE_MS) cache.delete(k);
+    cache.set(key, { at: now, check });
+  }
+  return check;
+}
+
 interface TicketEntry {
   userId: string;
   companyId: string;
@@ -108,7 +133,7 @@ function takeTicket(env: Env, ticket: string): TicketEntry | null {
 /** What the Browser tab may show this caller: the setting when they may watch, else `off`. Never throws. */
 export async function browserLiveFor(env: Env, context: PluginPerformActionContext): Promise<BrowserLiveSetting> {
   try {
-    const who = await checkPerson(env, context.companyId, context.actor?.type, context.actor?.userId);
+    const who = await checkPersonCached(env, context.companyId, context.actor?.type, context.actor?.userId);
     return who.ok ? await readBrowserLiveSetting(env, context.companyId!) : "off";
   } catch {
     return "off";
@@ -254,7 +279,21 @@ export interface LiveSession {
 export const LIVE_SESSION_STALE_MS = 90_000;
 /** Many tabs poll this; the daemon is asked at most once per window. */
 export const LIVE_SESSIONS_CACHE_MS = 3_000;
-const SESSIONS_CACHE = new WeakMap<object, { at: number; read: Promise<unknown[]> }>();
+const STATUS_CACHE = new WeakMap<object, { at: number; read: Promise<Record<string, unknown>> }>();
+
+/** The daemon's whole `/status`, read at most once per window by every caller (the one reader). */
+function readStatusCached(env: Env, readStatus: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  const now = env.now().getTime();
+  let cached = STATUS_CACHE.get(env.ctx);
+  if (!cached || now - cached.at >= LIVE_SESSIONS_CACHE_MS) {
+    const read = readStatus();
+    const entry = { at: now, read };
+    cached = entry;
+    STATUS_CACHE.set(env.ctx, entry);
+    read.catch(() => { if (STATUS_CACHE.get(env.ctx) === entry) STATUS_CACHE.delete(env.ctx); });
+  }
+  return cached.read;
+}
 
 /**
  * Who has a live browser session in this company right now. A person who may not watch, a setting of `off`, a daemon
@@ -266,14 +305,8 @@ export async function loadBrowserLiveSessions(env: Env, context: PluginPerformAc
   try {
     if ((await browserLiveFor(env, context)) === "off") return none;
     const now = env.now().getTime();
-    let cached = SESSIONS_CACHE.get(env.ctx);
-    if (!cached || now - cached.at >= LIVE_SESSIONS_CACHE_MS) {
-      const read = readStatus().then((status) => (Array.isArray(status.sessions) ? (status.sessions as unknown[]) : []));
-      cached = { at: now, read };
-      SESSIONS_CACHE.set(env.ctx, cached);
-      read.catch(() => { if (SESSIONS_CACHE.get(env.ctx) === cached) SESSIONS_CACHE.delete(env.ctx); });
-    }
-    const rows = await cached.read;
+    const status = await readStatusCached(env, readStatus);
+    const rows: unknown[] = Array.isArray(status.sessions) ? status.sessions : [];
     const sessions: LiveSession[] = [];
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
@@ -288,7 +321,106 @@ export async function loadBrowserLiveSessions(env: Env, context: PluginPerformAc
   }
 }
 
+export interface TaskBrowserLease {
+  identity: string;
+  state: "live" | "ended";
+  mine: boolean;
+  controlConnected: boolean;
+  secondsLeft: number | null;
+  reason: string | null;
+}
+export interface TaskBrowserState {
+  visible: boolean;
+  setting: BrowserLiveSetting;
+  sessions: Array<{ agentId: string; identity: string }>;
+  waiting: Array<{ identity: string; reason: string | null; at: string | null }>;
+  lease: TaskBrowserLease | null;
+}
+const hiddenTaskState = (): TaskBrowserState => ({ visible: false, setting: "off", sessions: [], waiting: [], lease: null });
+
+function leaseOf(value: unknown, userId: string): TaskBrowserLease | null {
+  if (!value || typeof value !== "object") return null;
+  const l = value as Record<string, unknown>;
+  if (!isBrowserIdentity(l.identity)) return null;
+  const mine = typeof l.userId === "string" && l.userId === userId;
+  if (l.state === "live") {
+    return { identity: l.identity, state: "live", mine, controlConnected: l.controlConnected === true, secondsLeft: typeof l.secondsLeft === "number" && Number.isFinite(l.secondsLeft) ? l.secondsLeft : null, reason: null };
+  }
+  // An ended lease stays until someone confirms it; a confirmed one is over.
+  if (l.state === "ended" && l.confirmed !== true) {
+    return { identity: l.identity, state: "ended", mine, controlConnected: false, secondsLeft: null, reason: typeof l.reason === "string" ? l.reason.slice(0, 80) : null };
+  }
+  return null;
+}
+
+/**
+ * What the task's Live browser tab and chip show for one person and one task (PAR-16238 T2). The only place that
+ * decides `visible`: the action and the tab-visibility handler both call it. Any failure answers hidden and empty.
+ * No user id, ticket or path leaves the worker; `mine` is computed here.
+ */
+export async function taskBrowserState(env: Env, input: { companyId: string; userId: string; issueId: string }, readStatus = readBrowserDaemonStatus): Promise<TaskBrowserState> {
+  try {
+    const { companyId, userId, issueId } = input;
+    if (!companyId || !userId || !issueId) return hiddenTaskState();
+    const who = await checkPersonCached(env, companyId, "user", userId);
+    if (!who.ok) return hiddenTaskState();
+    const setting = await readBrowserLiveSetting(env, companyId);
+    if (setting === "off") return hiddenTaskState();
+    const issue = (await env.ctx.issues.get(issueId, companyId)) as (Issue & { conversationAgentId?: string | null }) | null;
+    if (!issue || issue.companyId !== companyId) return hiddenTaskState();
+    const identifier = typeof issue.identifier === "string" ? issue.identifier : null;
+    const chatAgent = typeof issue.conversationAgentId === "string" && issue.conversationAgentId ? issue.conversationAgentId : null;
+    const status = await readStatusCached(env, readStatus);
+    const now = env.now().getTime();
+
+    const sessions: TaskBrowserState["sessions"] = [];
+    for (const row of Array.isArray(status.sessions) ? (status.sessions as unknown[]) : []) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      if (r.companyId !== companyId || typeof r.agentId !== "string" || !isBrowserIdentity(r.identity)) continue;
+      if (typeof r.lastActiveAt !== "number" || now - r.lastActiveAt > LIVE_SESSION_STALE_MS) continue;
+      if (!((identifier !== null && r.issue === identifier) || (chatAgent !== null && r.agentId === chatAgent))) continue;
+      sessions.push({ agentId: r.agentId, identity: r.identity });
+    }
+
+    // Only rows Done would wake for this task (the same split Done uses).
+    const waiting: TaskBrowserState["waiting"] = [];
+    const mineWaiting = identifier === null ? [] : parseWaiting(status.waiting).filter((e) => e.issue === identifier);
+    for (const identity of new Set(mineWaiting.map((e) => e.identity))) {
+      const split = await splitWaiting(env, companyId, identity, mineWaiting);
+      for (const { entry } of split.wake) if (entry.issue === identifier) waiting.push({ identity: entry.identity, reason: entry.reason, at: entry.at });
+    }
+
+    const lease = leaseOf(status.lease, userId);
+    return { visible: sessions.length > 0 || waiting.length > 0 || lease?.mine === true, setting, sessions, waiting, lease };
+  } catch {
+    return hiddenTaskState();
+  }
+}
+
+/** The tab-visibility answer: the person is positively a signed-in, unrestricted person, then the same state function. */
+export async function browserTabVisible(env: Env, params: Record<string, unknown>, context: { actor?: { onBehalfOfUserId?: string | null; onBehalfOfRestricted?: boolean } | null }): Promise<{ visible: boolean }> {
+  try {
+    const actor = context?.actor;
+    const userId = typeof actor?.onBehalfOfUserId === "string" ? actor.onBehalfOfUserId.trim() : "";
+    if (actor?.onBehalfOfRestricted !== false || !userId || userId === LOCAL_BOARD_USER_ID) return { visible: false };
+    const companyId = typeof params.companyId === "string" ? params.companyId : "";
+    const issueId = typeof params.issueId === "string" ? params.issueId : "";
+    return { visible: (await taskBrowserState(env, { companyId, userId, issueId })).visible };
+  } catch {
+    return { visible: false };
+  }
+}
+
 export function registerBrowserLive(env: Env, guard: AccessGuard): void {
+  guard.action("browser.live.task", async (params, context) => {
+    const who = await checkPersonCached(env, context.companyId, context.actor?.type, context.actor?.userId);
+    if (!who.ok) throw new CockpitError(who.reason);
+    const issueId = typeof params.issueId === "string" ? params.issueId : "";
+    if (!issueId) throw new CockpitError("issueId is required");
+    return taskBrowserState(env, { companyId: context.companyId!, userId: who.userId, issueId });
+  });
+  env.ctx.data.register("browser.live.tab-visible", (params, context) => browserTabVisible(env, params, context));
   guard.action("browser.live.ticket", async (params, context) => issueBrowserLiveTicket(env, params, context));
   guard.action("browser.live.sessions", async (_params, context) => loadBrowserLiveSessions(env, context));
   guard.action("browser.live.status", async (_params, context) => loadBrowserLiveStatus(env, context));
