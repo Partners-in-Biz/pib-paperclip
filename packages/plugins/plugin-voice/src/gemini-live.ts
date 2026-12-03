@@ -29,6 +29,8 @@ export interface GeminiLiveLock {
   language: string;
   thinkingLevel: LiveThinkingLevel;
   keyterms: string[];
+  /** `liveScreenShareEnabled`: lets the model speak up about the shared screen unasked (T5). Locked, so a client cannot turn it on. */
+  proactiveVideo: boolean;
 }
 
 /** Gemini Live wants a region-tagged code (T0 used en-US). A bare code we cannot map is left out: Gemini detects it. */
@@ -60,7 +62,8 @@ export function geminiLiveSetup(lock: GeminiLiveLock) {
       triggerTokens: String(LIVE_CONTEXT_TRIGGER_TOKENS),
       slidingWindow: { targetTokens: String(LIVE_CONTEXT_TARGET_TOKENS) },
     },
-    proactivity: { proactiveAudio: true },
+    // Inside the one top-level `proactivity` mask entry, never a nested mask path (T0 check 3).
+    proactivity: { proactiveAudio: true, proactiveVideo: lock.proactiveVideo },
     tools: [],
   };
 }

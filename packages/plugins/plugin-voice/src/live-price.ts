@@ -42,13 +42,23 @@ export const LIVE_INPUT_MICRO_USD_PER_TOKEN = 3;
 export const LIVE_CONTEXT_MICRO_USD_PER_MIN =
   LIVE_PLANNING_TURNS_PER_MIN * LIVE_CONTEXT_TRIGGER_TOKENS * LIVE_INPUT_MICRO_USD_PER_TOKEN;
 
+/**
+ * Screen share add-on per minute when the company allows sharing (plan rev 4, T5): USD 0.004. Frames also sit in the
+ * context, which the context term above already counts at its worst case.
+ */
+export const LIVE_SCREEN_MICRO_USD_PER_MIN = 4_000;
+
 /** Instance-wide caps (Q1): USD 1 per UTC day and USD 5 per UTC month. */
 export const LIVE_DAY_CAP_MICRO_USD = 1_000_000;
 export const LIVE_MONTH_CAP_MICRO_USD = 5_000_000;
 
-/** What one slice reserves: LOW is 5 x (23,000 + 3,000 + 60,000) = 430,000 micro-USD (USD 0.43). */
-export function liveSliceMicroUsd(level: LiveThinkingLevel): number {
-  return LIVE_SLICE_MINUTES * (LIVE_AUDIO_MICRO_USD_PER_MIN + LIVE_THINKING_MICRO_USD_PER_MIN[level] + LIVE_CONTEXT_MICRO_USD_PER_MIN);
+/**
+ * What one slice reserves: LOW is 5 x (23,000 + 3,000 + 60,000) = 430,000 micro-USD (USD 0.43); with screen share
+ * allowed, 5 x 4,000 more (USD 0.45). The add-on counts whenever sharing is allowed, shared or not.
+ */
+export function liveSliceMicroUsd(level: LiveThinkingLevel, screenShare = false): number {
+  const screen = screenShare ? LIVE_SCREEN_MICRO_USD_PER_MIN : 0;
+  return LIVE_SLICE_MINUTES * (LIVE_AUDIO_MICRO_USD_PER_MIN + LIVE_THINKING_MICRO_USD_PER_MIN[level] + LIVE_CONTEXT_MICRO_USD_PER_MIN + screen);
 }
 
 /** A known thinking level (case-insensitive), upper-cased; otherwise null. */

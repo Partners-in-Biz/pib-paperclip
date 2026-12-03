@@ -4,7 +4,7 @@ import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plu
 import { liveSessionAction } from "../src/actions.js";
 import { settingsFrom } from "../src/config.js";
 import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS } from "../src/gemini-live.js";
-import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
+import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_SCREEN_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
 import { reserveLiveSlice } from "../src/spend.js";
 
 const COMPANY = "11111111-1111-4111-8111-111111111111";
@@ -127,7 +127,7 @@ describe("the Gemini mint", () => {
         inputAudioTranscription: { customVocabulary: ["PiB", "Ren"] },
         outputAudioTranscription: {},
         contextWindowCompression: { triggerTokens: "5000", slidingWindow: { targetTokens: "2500" } },
-        proactivity: { proactiveAudio: true },
+        proactivity: { proactiveAudio: true, proactiveVideo: false },
         tools: [],
       },
     });
@@ -167,6 +167,49 @@ describe("the Gemini mint", () => {
     // An undetected language leaves the code out; Gemini detects it.
     expect(body.bidiGenerateContentSetup.generationConfig.speechConfig).not.toHaveProperty("languageCode");
     expect(h.store.get("day:2026-12-03")).toBe(475_000);
+  });
+});
+
+describe("screen share (T5)", () => {
+  it("is off unless the setting is exactly true", () => {
+    expect(settingsFrom({}).liveScreenShareEnabled).toBe(false);
+    expect(settingsFrom({ liveScreenShareEnabled: "true" }).liveScreenShareEnabled).toBe(false);
+    expect(settingsFrom({ liveScreenShareEnabled: true }).liveScreenShareEnabled).toBe(true);
+  });
+
+  it("prices the screen add-on at USD 0.004 a minute: LOW 0.43 becomes 0.45", () => {
+    expect(LIVE_SCREEN_MICRO_USD_PER_MIN).toBe(4_000);
+    expect(liveSliceMicroUsd("LOW", false)).toBe(LOW);
+    expect(liveSliceMicroUsd("LOW", true)).toBe(450_000);
+    expect(liveSliceMicroUsd("HIGH", true)).toBe(495_000);
+  });
+
+  it("on: proactiveVideo in the locked proactivity entry, same top-level mask, add-on reserved, toggle offered", async () => {
+    const h = host({ ...GEMINI_CFG, liveScreenShareEnabled: true });
+    const f = provider();
+    const out = await liveSessionAction(h.ctx, user(), asFetch(f), { agentId: "agent-1" });
+    const body = JSON.parse(String((geminiCalls(f)[0]![1] as RequestInit).body));
+    expect(body.bidiGenerateContentSetup.proactivity).toEqual({ proactiveAudio: true, proactiveVideo: true });
+    expect(body.fieldMask).toBe(MASK);
+    expect(body.fieldMask).not.toContain(".");
+    expect(body.bidiGenerateContentSetup.contextWindowCompression).toEqual({ triggerTokens: "5000", slidingWindow: { targetTokens: "2500" } });
+    expect(h.store.get("day:2026-12-03")).toBe(450_000);
+    expect(h.store.get("month:2026-12")).toBe(450_000);
+    expect(out).toMatchObject({ provider: "gemini", screenShare: true });
+  });
+
+  it("off: no proactive video, no add-on, no toggle", async () => {
+    const h = host();
+    const out = await liveSessionAction(h.ctx, user(), asFetch(provider()), { agentId: "agent-1" });
+    expect(h.store.get("day:2026-12-03")).toBe(LOW);
+    expect(out).toMatchObject({ provider: "gemini", screenShare: false });
+  });
+
+  it("a Grok fallback never offers the toggle", async () => {
+    const h = host({ ...GEMINI_CFG, liveScreenShareEnabled: true }, { "day:2026-12-03": 900_000 });
+    const out = await liveSessionAction(h.ctx, user(), asFetch(provider()), { agentId: "agent-1" });
+    expect(out).toMatchObject({ provider: "grok", fallbackReason: "budget_day" });
+    expect(out).not.toHaveProperty("screenShare");
   });
 });
 

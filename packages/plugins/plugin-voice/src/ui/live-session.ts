@@ -64,6 +64,8 @@ export interface LiveSessionInfo {
   keyterms: string[];
   /** The company voice: used once if the realtime socket refuses the agent's own voice id. */
   companyVoice?: string;
+  /** Gemini: the company allows screen share (`liveScreenShareEnabled`, plan T5). */
+  screenShare?: boolean;
 }
 
 export interface LiveSessionOptions {
@@ -114,6 +116,11 @@ export interface LiveSessionOptions {
   grokInfo?: () => Promise<LiveSessionInfo>;
   /** One provider connection per (re)open. Default: Gemini for `provider: "gemini"`, else xAI. */
   createTransport?: (info: LiveSessionInfo) => LiveTransport;
+  /**
+   * Whether the call can take screen frames now: on Gemini with screen share allowed (plan T5). Called on every
+   * socket the call opens; false as soon as the call moves to Grok.
+   */
+  onScreenShare?: (available: boolean) => void;
 }
 
 /** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
@@ -217,6 +224,8 @@ export class LiveSession {
   private pendingSwitch: PendingSwitch | null = null;
   /** The person is talking (speech started, not stopped): not a turn boundary. */
   private userSpeaking = false;
+  /** Last value given to `onScreenShare` (null: not told yet). */
+  private screenAvailable: boolean | null = null;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -236,6 +245,21 @@ export class LiveSession {
 
   setMuted(muted: boolean): void {
     if (this.mic) this.mic.muted = muted;
+  }
+
+  /** One JPEG frame of the shared screen (base64). Sent only on an open Gemini socket that allows it; true if sent. */
+  sendScreenFrame(jpegBase64: string): boolean {
+    if (this.closed || this.geminiOff || this.info.provider !== "gemini" || this.info.screenShare !== true) return false;
+    const transport = this.transport;
+    if (transport?.state !== "open" || !transport.sendVideo) return false;
+    transport.sendVideo(jpegBase64);
+    return true;
+  }
+
+  private setScreenAvailable(available: boolean): void {
+    if (available === this.screenAvailable) return;
+    this.screenAvailable = available;
+    this.opts.onScreenShare?.(available);
   }
 
   async start(): Promise<void> {
@@ -293,6 +317,7 @@ export class LiveSession {
   private openSocket(info: LiveSessionInfo, mode: OpenMode = "fresh"): void {
     this.noteFallback(info);
     const gemini = info.provider === "gemini" && !this.geminiOff;
+    this.setScreenAvailable(gemini && info.screenShare === true);
     this.openMode = gemini ? mode : "fresh";
     const make = this.opts.createTransport ?? ((i: LiveSessionInfo) => (i.provider === "gemini" ? new GeminiLiveTransport() : new XaiLiveTransport()));
     const transport = make(info);
@@ -461,6 +486,7 @@ export class LiveSession {
     const grok = this.opts.grokInfo;
     if (this.closed || this.geminiOff || (!info && !grok)) return;
     this.geminiOff = true;
+    this.setScreenAvailable(false);
     this.clearSetupTimer();
     this.clearRenewal();
     const old = this.transport;

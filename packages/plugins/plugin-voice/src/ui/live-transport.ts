@@ -50,6 +50,8 @@ export interface LiveTransport {
   /** Starts the voice speaking: a greeting, or the first words after a reconnect. */
   respond(instructions?: string): void;
   sendAudio(pcm: ArrayBuffer): void;
+  /** One JPEG frame of the shared screen, base64 (Gemini only; plan T5). A provider without video leaves it out. */
+  sendVideo?(jpegBase64: string): void;
   /** Puts text in front of the voice as context; `respond()` makes it speak about it. */
   sendUpdate(text: string): void;
   close(code?: number, reason?: string): void;

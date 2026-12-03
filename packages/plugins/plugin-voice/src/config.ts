@@ -75,6 +75,13 @@ export const instanceConfigSchema: JsonSchema = {
       default: "LOW",
       description: "How much Gemini thinks before it answers in a live call. Higher is slower and costs a little more.",
     },
+    liveScreenShareEnabled: {
+      type: "boolean",
+      title: "Allow screen share in live voice",
+      default: false,
+      description:
+        "Gemini Live only. Shows a Share screen button in the call; it is off at the start of every call. While it is on, at most one picture of the shared screen a second goes to Google, so the voice can comment on it. Nothing is stored. Each slice counts USD 0.02 more against the budget.",
+    },
   },
 };
 
@@ -125,6 +132,8 @@ export interface VoiceSettings {
   /** The Live (waveform) call engine; `gemini` falls back to Grok on any trouble (plan PAR-16196). */
   liveProvider: VoiceProvider;
   liveThinkingLevel: LiveThinkingLevel;
+  /** Gemini Live screen share (plan PAR-16196 T5, Q3): the toggle, `proactiveVideo` and the screen add-on. */
+  liveScreenShareEnabled: boolean;
 }
 
 export function splitKeyterms(raw: unknown): string[] {
@@ -155,6 +164,8 @@ export function settingsFrom(config: Record<string, unknown>): VoiceSettings {
     // Anything but an explicit "gemini" (a 0.2.11 config has none) is Grok.
     liveProvider: config.liveProvider === "gemini" ? "gemini" : "grok",
     liveThinkingLevel: validThinkingLevel(config.liveThinkingLevel) ?? "LOW",
+    // Only an explicit true turns it on (a 0.2.11 config has none).
+    liveScreenShareEnabled: config.liveScreenShareEnabled === true,
   };
 }
 

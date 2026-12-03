@@ -24,6 +24,7 @@ import { DirectSession, type DirectState } from "./direct-session.js";
 import { thinkingLabel } from "./panel-label.js";
 import { readInterrupt, saveInterrupt } from "./interrupt-pref.js";
 import { LiveSession, type LiveSessionInfo, type LiveState, type TranscriptEntry } from "./live-session.js";
+import { SCREEN_NOTES, ScreenShare } from "./live-screen.js";
 import type { ApiClient } from "./agent-chat.js";
 import { failureMessage, showSaveNotice } from "./save-notice.js";
 import { hasSpeech, saveLiveTranscript, type CallRecord, type ReportApi, type SaveTarget } from "./transcript-report.js";
@@ -152,6 +153,16 @@ function MicIcon() {
       <rect x="9" y="2" width="6" height="12" rx="3" />
       <path d="M5 10a7 7 0 0 0 14 0" />
       <path d="M12 19v3" />
+    </svg>
+  );
+}
+
+function ScreenIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
     </svg>
   );
 }
@@ -485,6 +496,15 @@ export function LivePanel({
   // Direct: when the latest turn was posted and the reply began to be awaited (PAR-15051 M1 thinking label).
   const [waitingSince, setWaitingSince] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
+  // Screen share (plan PAR-16196 T5): offered only while the call is on Gemini with sharing allowed; off at every call start.
+  const [screenAvailable, setScreenAvailable] = useState(false);
+  const [screen, setScreen] = useState<"off" | "asking" | "on">("off");
+  const screenShare = useRef<ScreenShare | null>(null);
+  const stopScreen = () => {
+    screenShare.current?.stop();
+    screenShare.current = null;
+    setScreen("off");
+  };
   const [levels, setLevels] = useState({ mic: 0, voice: 0 });
   const [interrupt, setInterrupt] = useState(readInterrupt);
   const interruptRef = useRef(interrupt);
@@ -557,6 +577,8 @@ export function LivePanel({
     setVoicingSince(null);
     setWaitingSince(null);
     setMuted(false);
+    stopScreen();
+    setScreenAvailable(false);
     setState(choice === "classic" ? "connecting" : "starting");
     const shared = {
       api: paperclipApi,
@@ -622,6 +644,15 @@ export function LivePanel({
           refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
           // A Gemini call that fails before its first audio restarts here, and stays on Grok.
           grokInfo: () => startLive({ agentId, provider: "grok" }) as Promise<LiveSessionInfo>,
+          onScreenShare: (available: boolean) => {
+            if (cancelled) return;
+            setScreenAvailable(available);
+            // The call left Gemini (or the setting went off at a renewal): sharing stops with it.
+            if (!available && screenShare.current) {
+              stopScreen();
+              setNotice("Screen sharing stopped: this call is no longer on Gemini Live.");
+            }
+          },
         });
         session.current = live;
         await live.start();
@@ -634,6 +665,7 @@ export function LivePanel({
     })();
     return () => {
       cancelled = true;
+      stopScreen();
       session.current?.stop();
       session.current = null;
       wakeLock?.release();
@@ -659,6 +691,34 @@ export function LivePanel({
     setChoice(next);
     const saved = next === "classic" ? { mode: "classic" } : { mode: "direct", provider: next === "direct-gemini" ? "gemini" : "grok" };
     void saveMode(saved).catch((err: unknown) => setNotice(`Mode not saved: ${errorText(err)}`));
+  };
+
+  const toggleScreen = () => {
+    if (screen !== "off") {
+      stopScreen();
+      return;
+    }
+    const current = session.current;
+    if (!(current instanceof LiveSession)) return;
+    const share = new ScreenShare({
+      sendFrame: (frame) => {
+        current.sendScreenFrame(frame);
+      },
+      onStop: (reason) => {
+        if (screenShare.current !== share) return;
+        screenShare.current = null;
+        setScreen("off");
+        setNotice(SCREEN_NOTES[reason]);
+      },
+    });
+    screenShare.current = share;
+    setScreen("asking");
+    // `start()` calls getDisplayMedia before any await, so the browser sees this tap (rule PAR-6510).
+    void share.start().then((ok) => {
+      if (!ok || screenShare.current !== share) return;
+      setScreen("on");
+      setNotice(null);
+    });
   };
 
   const toggleInterrupt = (on: boolean) => {
@@ -687,6 +747,10 @@ export function LivePanel({
   const direct = choice !== null && choice !== "classic";
   const orbScale = 1 + Math.min(0.35, (state === "speaking" ? levels.voice : levels.mic) * 0.6);
   const live = state !== "ended" && state !== "error";
+  // An ended or failed call shares nothing.
+  useEffect(() => {
+    if (!live && screenShare.current) stopScreen();
+  }, [live]);
   const agentName = callAgent?.name ?? "The agent";
   const voicingLabel = state === "speaking" && voicingSince !== null ? `Voicing the reply… ${Math.max(0, Math.floor((Date.now() - voicingSince) / 1000))} s` : null;
   const label = muted && live ? "Muted" : state === "working" ? thinkingLabel(agentName, waitingSince) : (voicingLabel ?? STATE_LABEL[state]);
@@ -770,6 +834,16 @@ export function LivePanel({
         <div style={{ marginTop: 18, fontSize: 15, fontWeight: 500, padding: "0 24px", textAlign: "center", overflowWrap: "anywhere" }} aria-live="polite">
           {label}
         </div>
+        {screen === "on" && live ? (
+          <div
+            data-pib-voice="sharing-screen"
+            role="status"
+            style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 12px", borderRadius: 999, border: "1px solid var(--destructive)", color: "var(--destructive)", fontSize: 12, fontWeight: 500 }}
+          >
+            <ScreenIcon />
+            Sharing screen
+          </div>
+        ) : null}
         {direct && state === "speaking" ? (
           <div style={{ marginTop: 4, fontSize: 12, color: "var(--muted-foreground)" }}>Tap anywhere to stop</div>
         ) : null}
@@ -850,6 +924,19 @@ export function LivePanel({
             style={{ ...iconButton, width: 60, height: 60, border: "1px solid var(--border)", color: muted ? "var(--destructive)" : "var(--foreground)" }}
           >
             <MicIcon />
+          </button>
+        ) : null}
+        {live && screenAvailable ? (
+          <button
+            type="button"
+            data-pib-voice="share-screen"
+            onClick={toggleScreen}
+            aria-pressed={screen !== "off"}
+            aria-label={screen === "off" ? "Share screen" : "Stop sharing screen"}
+            title={screen === "off" ? "Share your screen with the voice" : "Stop sharing"}
+            style={{ ...iconButton, width: 60, height: 60, border: "1px solid var(--border)", color: screen === "off" ? "var(--foreground)" : "var(--destructive)" }}
+          >
+            <ScreenIcon />
           </button>
         ) : null}
         <button
