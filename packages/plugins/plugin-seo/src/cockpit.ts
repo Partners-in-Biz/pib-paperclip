@@ -486,7 +486,7 @@ async function loadWaiting(ctx: PluginContext, companyId: string): Promise<Waiti
   const digests = await ctx.db.query<DigestRow>(
     `SELECT n.items, n.issue_id, s.id AS sprint_id, s.site_name, s.site_url, s.client_kind, s.client_ref, s.client_name
        FROM ${t("needs_you")} n JOIN ${t("sprints")} s ON s.id = n.sprint_id
-      WHERE n.company_id = $1 AND n.status = 'open' AND s.status <> 'archived' ORDER BY n.week_start DESC LIMIT 30`,
+      WHERE n.company_id = $1 AND n.status = 'open' AND s.status IN ${RUNNING} ORDER BY n.week_start DESC LIMIT 30`,
     [companyId],
   );
   const seen = new Set<string>();
@@ -527,7 +527,7 @@ async function awaitingPreviews(ctx: PluginContext, companyId: string): Promise<
        FROM (SELECT DISTINCT ON (sprint_id, task_id, page_url) sprint_id, status, review_status, expires_at, created_at, task_id
                FROM ${t("previews")} WHERE company_id = $1 AND status <> 'cancelled' ORDER BY sprint_id, task_id, page_url, created_at DESC) l
        JOIN ${t("sprints")} s ON s.id = l.sprint_id
-      WHERE l.status = 'pending' AND l.expires_at > now() AND s.status <> 'archived'
+      WHERE l.status = 'pending' AND l.expires_at > now() AND s.status IN ${RUNNING}
       GROUP BY s.id ORDER BY min(l.created_at) LIMIT 30`,
     [companyId],
   );
