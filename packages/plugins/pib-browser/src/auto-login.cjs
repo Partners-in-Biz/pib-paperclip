@@ -1,8 +1,8 @@
 'use strict';
-// Automatic login, pure parts (PAR-16250 M1a). Nothing calls this module yet; M1c wires it into `open`.
-// Holds: the `autoLogin` config validator, the deny list in code, the attempt state file with its limits
-// and stop mark, the outcome classifier, and the audit line writer. No part of this module ever sees a
-// password: it handles config, times and fixed outcome words only.
+// Automatic login (PAR-16250). M1a: the `autoLogin` config validator, the deny list in code, the attempt
+// state file with its limits and stop mark, the outcome classifier, and the audit line writer; these parts
+// handle config, times and fixed outcome words only. M1c: the login step `open` calls (createLoginStep),
+// the only part that reads a credential, once per recorded attempt.
 const { parseIdentity, originsFor } = require('./policy.cjs');
 
 const MODES = Object.freeze(['off', 'observe', 'enforce']);
@@ -413,10 +413,364 @@ function createAuditLog({ path = DEFAULT_AUDIT_LOG, fs = require('node:fs'), clo
   return { record, path };
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// The login step (PAR-16250 M1c, "Order of one attempt"). The dispatcher calls it from `open` where the
+// logged-in text did not show. It owns no session map and no lease: the dispatcher passes the guards in.
+//
+// Time ("Time"): one deadline for the whole command, 50 s from `dispatch()` entry. Every driver call gets
+// the smaller of its own budget and the time left as its Playwright timeout, and a backstop a moment later
+// in case the driver ignores it. The backstop is not a way to abandon work early: it ends only a call that
+// already overran its own timeout.
+const COMMAND_DEADLINE_MS = 50_000;
+const DECISION_GOTO_MS = 30_000; // Playwright's default navigation timeout, now capped by the time left
+const DECISION_WAIT_MS = 15_000; // the logged-in text, as `open` waits today
+const TYPE_MS = 3_000; // fill user, fill password, click submit, together
+const TEXT_MS = 15_000; // logged-in text after submit
+const PRIVILEGE_MS = 12_000; // privilege check
+const SLACK_MS = 2_000; // closing the context and answering
+const MIN_LEFT_MS = TYPE_MS + TEXT_MS + PRIVILEGE_MS + SLACK_MS; // 32 s: an attempt starts only with this left
+const BACKSTOP_GRACE_MS = 500;
+const POLL_MS = 1_000;
+const CLOSE_MS = 2_000;
+const MAX_CREDENTIAL_BYTES = 4096;
+const MAX_CREDENTIAL_VALUE = 1024;
+
+// systemd `LoadCredential=autologin:/etc/pib-browser/credentials` gives every file of that directory to the
+// service as `$CREDENTIALS_DIRECTORY/autologin_<file>`; root names the file `pib_paperclip-qa` for
+// `pib:paperclip-qa`.
+function credentialPath(dir, identity) {
+  if (typeof dir !== 'string' || !dir || typeof identity !== 'string' || !parseIdentity(identity)) return null;
+  return require('node:path').join(dir, `autologin_${identity.replace(/:/g, '_')}`);
+}
+
+// Runs one driver call and never lets its error out: the catch is attached when the promise is made, so a
+// rejection that comes after the step ended (with whatever text the driver put in it) reaches nobody. Answers
+// `{ ok: true, value }`, or `{ ok: false, timedOut }` with the original error kept only for the callers
+// before the credential is read (they rethrow it so `open` answers as it does today).
+function guarded(fn, ms) {
+  let timer;
+  let run;
+  try { run = Promise.resolve(fn()); } catch (e) { run = Promise.reject(e); }
+  const settled = run.then((value) => ({ ok: true, value }), (error) => ({ ok: false, timedOut: false, error }));
+  settled.catch(() => {});
+  const backstop = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, timedOut: true }), Math.max(1, ms));
+  });
+  return Promise.race([settled, backstop]).finally(() => clearTimeout(timer));
+}
+
+function timeoutError(what) {
+  const e = new Error(`Timeout ${what} exceeded`);
+  e.name = 'TimeoutError';
+  return e;
+}
+
+function readCredential({ dir, identity, fs }) {
+  const file = credentialPath(dir, identity);
+  if (!file) return null;
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
+  try {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_CREDENTIAL_BYTES) return null;
+    const j = JSON.parse(raw);
+    if (!isPlain(j) || Object.keys(j).length !== 2) return null;
+    const ok = (v) => typeof v === 'string' && v.length > 0 && v.length <= MAX_CREDENTIAL_VALUE;
+    return ok(j.user) && ok(j.password) ? { user: j.user, password: j.password } : null;
+  } catch (e) {
+    return null;
+  } finally {
+    raw = null;
+  }
+}
+
+function createLoginStep({
+  entries = new Map(),
+  state,
+  audit,
+  credentialsDir = null,
+  fs = require('node:fs'),
+  now = () => Date.now(),
+  logger = () => {}
+} = {}) {
+  const log = (line) => { try { logger(line); } catch (e) { /* never breaks */ } };
+  const statCredential = (identity) => {
+    const file = credentialPath(credentialsDir, identity);
+    if (!file) return false;
+    try { return fs.statSync(file).isFile(); } catch (e) { return false; }
+  };
+  // Gate 1, checked once at daemon start: root placed a credential for this exact identity. LoadCredential
+  // copies are fixed for the service's life, so a change needs a restart (as rotation does). An enforce
+  // identity without one is off.
+  const credentialAtStart = new Map();
+  for (const [identity, entry] of entries) {
+    if (entry.mode !== 'enforce') continue;
+    const has = statCredential(identity);
+    credentialAtStart.set(identity, has);
+    if (!has) log(`pib-browser: autoLogin ${identity} off: no credential`);
+  }
+
+  // The entry `open` uses, or null: mode off, no entry, or enforce with no credential behave as today.
+  function entryFor(identity) {
+    const e = entries.get(identity);
+    if (!e || e.mode === 'off') return null;
+    if (e.mode === 'enforce' && credentialAtStart.get(identity) !== true) return null;
+    return e;
+  }
+
+  const remaining = (deadline) => deadline - now();
+
+  // Before the decision: load the logged-in page with the time left. A driver error goes out unchanged
+  // (`open` sorts it as today); a driver that overran its timeout answers as a timeout.
+  async function gotoBounded(ctx, url, deadline) {
+    const ms = Math.max(1, Math.min(DECISION_GOTO_MS, remaining(deadline) - SLACK_MS));
+    const r = await guarded(() => ctx.goto(url, { timeoutMs: ms }), ms + BACKSTOP_GRACE_MS);
+    if (r.ok) return;
+    throw r.timedOut ? timeoutError(`${ms}ms`) : r.error;
+  }
+
+  // The logged-out result as soon as the login page shows its password field, instead of 15 s for a text
+  // that cannot come ("Time"). True only for `logged_in`.
+  async function waitDecision(ctx, site, entry, deadline) {
+    const ms = Math.max(1, Math.min(DECISION_WAIT_MS, remaining(deadline) - SLACK_MS));
+    const r = await guarded(() => ctx.waitLoginOrLoggedIn({
+      expect: site.loggedIn.expect, loginUrl: entry.loginUrl, passwordSelector: entry.password, timeoutMs: ms
+    }), ms + BACKSTOP_GRACE_MS);
+    if (r.ok) return r.value?.state === 'logged_in';
+    if (r.timedOut) return false;
+    throw r.error;
+  }
+
+  // A later session check found the identity logged in (a person logged in): its stop mark clears, except
+  // `privilege_unconfirmed` (root only). Attempt times stay.
+  function noteLoggedIn(identity) {
+    const e = entries.get(identity);
+    if (!e || e.mode !== 'enforce') return;
+    try {
+      const r = state.clearStop(identity, { by: 'session' });
+      if (r?.cleared) log(`pib-browser: autoLogin ${identity} stop cleared (logged in)`);
+    } catch (e2) { /* never breaks a session check */ }
+  }
+
+  // Step 5: the page the login would type into. Only counts, types and origins are read; nothing is typed.
+  async function pageChecks(ctx, entry, deadline) {
+    let url;
+    try { url = new URL(ctx.url()); } catch (e) { return false; }
+    const login = new URL(entry.loginUrl);
+    if (url.origin !== login.origin || url.pathname !== login.pathname) return false;
+    const ms = Math.max(1, Math.min(2_000, remaining(deadline) - SLACK_MS));
+    const r = await guarded(() => ctx.inspectLoginForm({ user: entry.user, password: entry.password, submit: entry.submit }, { timeoutMs: ms }), ms + BACKSTOP_GRACE_MS);
+    if (!r.ok || !isPlain(r.value)) return false;
+    const f = r.value.fields || {};
+    const one = (k) => f[k] && f[k].count === 1;
+    return one('user') && one('password') && one('submit')
+      && f.password.type === 'password' && f.user.type !== 'password'
+      && r.value.passwordFields === 1
+      && r.value.formActionSameOrigin === true
+      && r.value.oneTimeCode === false && r.value.captcha === false;
+  }
+
+  // Status of the last response to `signInPath` on the login origin, from the network log (status only).
+  // A failed request (status 0) counts as no response.
+  function signInStatus(ctx, entry) {
+    let list = [];
+    try { list = typeof ctx.net === 'function' ? ctx.net() : []; } catch (e) { list = []; }
+    let status = null;
+    for (const n of Array.isArray(list) ? list : []) {
+      try {
+        const u = new URL(n.url);
+        if (u.origin === entry.loginOrigin && u.pathname === entry.signInPath && String(n.method).toUpperCase() === 'POST') {
+          status = Number.isInteger(n.status) && n.status > 0 ? n.status : null;
+        }
+      } catch (e) { /* not a URL */ }
+    }
+    return status;
+  }
+
+  const closeCtx = (ctx) => guarded(() => ctx.close(), CLOSE_MS);
+
+  // Steps 9-14, after the guard is in the map. Every way out closes the context or hands it over.
+  async function run({ identity, entry, ctx, site, deadline, screenHeld, handOver, finish }) {
+    // 9. The attempt is on disk, or nothing happens.
+    const rec = state.recordAttempt(identity);
+    if (!rec.ok) {
+      await closeCtx(ctx);
+      finish(rec.reason, { record: false });
+      return { owned: true, ok: false };
+    }
+    // 10. A person (or an unsigned /release) took the screen after step 8: stop before the credential.
+    // Steps 8 and 9 run in one tick, so first give a request that already arrived (a /release) one turn of
+    // the event loop to start its check; its lease.runCheck makes screenHeld() true.
+    await new Promise((resolve) => setImmediate(resolve));
+    if (screenHeld()) {
+      await closeCtx(ctx);
+      finish('handoff_open');
+      return { owned: true, ok: false, reason: 'handoff_open' };
+    }
+    // 11. Credential read, fill user, fill password, click submit.
+    let cred = readCredential({ dir: credentialsDir, identity, fs });
+    if (!cred) {
+      log(`pib-browser: autoLogin ${identity} credential unreadable`);
+      await closeCtx(ctx);
+      finish('unexpected_page');
+      return { owned: true, ok: false };
+    }
+    const typeEnd = Math.min(now() + TYPE_MS, deadline - TEXT_MS - PRIVILEGE_MS - SLACK_MS);
+    const act = (fn) => {
+      const ms = Math.max(1, typeEnd - now());
+      return guarded(() => fn(ms), ms + BACKSTOP_GRACE_MS);
+    };
+    let typed = await act((ms) => ctx.fill(entry.user, cred.user, { timeoutMs: ms }));
+    if (typed.ok) typed = await act((ms) => ctx.fill(entry.password, cred.password, { timeoutMs: ms }));
+    cred = null; // the value is dropped here, whatever happened
+    if (typed.ok) typed = await act((ms) => ctx.click(entry.submit, undefined, { timeoutMs: ms }));
+    if (!typed.ok) {
+      await closeCtx(ctx);
+      finish(typed.timedOut || typed.error?.name === 'TimeoutError' ? 'timeout' : 'unexpected_page');
+      return { owned: true, ok: false };
+    }
+
+    // 12. Sign-in response and logged-in text. Ends early on a refusal, a server error or a challenge.
+    const textEnd = Math.min(now() + TEXT_MS, deadline - PRIVILEGE_MS - SLACK_MS);
+    let loggedIn = false;
+    let challenge = false;
+    let ranOut = false;
+    for (;;) {
+      const left = textEnd - now();
+      if (left <= 0) { ranOut = true; break; }
+      const ms = Math.min(POLL_MS, left);
+      const w = await guarded(() => ctx.waitLoginOrLoggedIn({ expect: site.loggedIn.expect, timeoutMs: ms }), ms + BACKSTOP_GRACE_MS);
+      if (w.ok && w.value?.state === 'logged_in') { loggedIn = true; break; }
+      if (!w.ok && !w.timedOut) break; // the page or browser went away
+      const st = signInStatus(ctx, entry);
+      if (st !== null && (REJECTED_STATUS.has(st) || st >= 500)) break;
+      const insp = await guarded(() => ctx.inspectLoginForm({}, { timeoutMs: 500 }), 500 + BACKSTOP_GRACE_MS);
+      if (insp.ok && insp.value && (insp.value.oneTimeCode === true || insp.value.captcha === true)) { challenge = true; break; }
+    }
+    const status = signInStatus(ctx, entry);
+    const violations = (() => { try { return ctx.violations(); } catch (e) { return []; } })();
+    const walled = Array.isArray(violations) && violations.length > 0;
+
+    // 13. Privilege check: an exact server answer, or nothing.
+    let privilegeOk = false;
+    if (loggedIn && !walled && status !== null && status >= 200 && status <= 299) {
+      const ms = Math.max(1, Math.min(PRIVILEGE_MS, deadline - SLACK_MS - now()));
+      const p = await guarded(() => ctx.fetchFromPage(entry.privilegeProbe.url, { timeoutMs: ms }), ms + BACKSTOP_GRACE_MS);
+      privilegeOk = p.ok && isPlain(p.value) && !p.value.error && p.value.truncated !== true
+        && privilegeMatches({ status: p.value.status, body: p.value.body }, entry.privilegeProbe);
+    }
+    let outcome = classifyOutcome({ challenge, signInStatus: status, timedOut: ranOut && status === null, loggedIn, privilegeOk });
+    if (walled) outcome = 'unexpected_page';
+
+    // 14. Network log cleared, session handed over.
+    if (outcome === 'logged_in') {
+      let cleared = false;
+      try { ctx.clearNet(); cleared = true; } catch (e) { cleared = false; }
+      if (cleared) {
+        handOver(ctx);
+        finish('logged_in');
+        return { owned: true, ok: true };
+      }
+      outcome = 'unexpected_page';
+    }
+    if (outcome === 'privilege_unconfirmed') await guarded(() => ctx.clearSiteCookies(), CLOSE_MS);
+    await closeCtx(ctx);
+    finish(outcome);
+    return { owned: true, ok: false, ...(walled ? { violation: violations[0] } : {}) };
+  }
+
+  // One attempt for an `open` whose logged-in text did not show. Answers:
+  //   { owned: false }                         nothing taken over; the caller closes ctx and answers as today
+  //   { owned: false, reason: 'handoff_open' } a person holds the screen (step 7)
+  //   { owned: true, ok: true }                logged in; ctx is in the session map (handOver was called)
+  //   { owned: true, ok: false, reason? }      ctx is closed; the caller answers session_expired (or handoff_open)
+  // `screenHeld()` reads lease.busy() and handoffs.isOpen(identity); `loginInFlight` is the dispatcher's map.
+  async function attempt({ identity, ctx, site, args, auth, issue, deadline, policy, sites, screenHeld, loginInFlight, handOver }) {
+    const started = now();
+    const entry = entryFor(identity);
+    if (!entry) return { owned: false };
+    const record = (outcome) => {
+      try { audit.record({ identity, issue, agentId: auth?.agentId, mode: entry.mode, outcome, ms: now() - started }); } catch (e) { /* never breaks */ }
+    };
+    // 1. A probe marks intent: it never uses up an attempt.
+    if (args && args.probe === true) { record('probe'); return { owned: false }; }
+    // 2. Deny list and origins, again for this attempt.
+    let allowed;
+    try { allowed = checkEntryAllowed({ identity, entry, policy, sites }); } catch (e) { allowed = { ok: false }; }
+    if (!allowed.ok) { record('denied'); return { owned: false }; }
+    // 3-4. State readable, limits and stop mark allow it, no attempt running on the daemon.
+    const chk = state.check(identity);
+    if (!chk.ok) { record(chk.reason); return { owned: false }; }
+    // 5-6. The page, then the time. Refused before typing: counts toward the limit, does not stop.
+    let refused = null;
+    if (!(await pageChecks(ctx, entry, deadline))) refused = 'form_not_found';
+    else if (remaining(deadline) < MIN_LEFT_MS) refused = 'no_time';
+    if (refused) {
+      if (entry.mode === 'enforce') {
+        const rec = state.recordAttempt(identity);
+        if (rec.ok) state.recordOutcome(identity, refused);
+      }
+      record(refused);
+      return { owned: false };
+    }
+    // 7 and 8 in one synchronous block: nothing can start a take-over between the check and the map entry.
+    if (screenHeld()) { record('screen_held'); return { owned: false, reason: 'handoff_open' }; }
+    if (entry.mode !== 'enforce') { record('would_attempt'); return { owned: false }; }
+    const release = state.acquire(identity);
+    if (!release) { record('attempt_running'); return { owned: false }; }
+    let settle;
+    const inFlight = new Promise((resolve) => { settle = resolve; });
+    loginInFlight.set(identity, inFlight);
+
+    const finish = (outcome, { record: keep = true } = {}) => {
+      if (keep) {
+        try { state.recordOutcome(identity, outcome); } catch (e) { /* the attempt time is already on disk */ }
+      }
+      record(outcome);
+    };
+    try {
+      return await run({ identity, entry, ctx, site, deadline, screenHeld, handOver, finish });
+    } catch (e) {
+      // A fault in this module: fixed word, no message. The context must not stay open.
+      await closeCtx(ctx);
+      finish('unexpected_page');
+      return { owned: true, ok: false };
+    } finally {
+      if (loginInFlight.get(identity) === inFlight) loginInFlight.delete(identity);
+      release();
+      settle();
+    }
+  }
+
+  // GET /status: one row per configured identity; null with no `autoLogin` key (the field is left out).
+  // Stats each enforce identity's credential; never reads it.
+  function status() {
+    if (entries.size === 0) return null;
+    let summary = null;
+    try { summary = state.summary(); } catch (e) { summary = null; }
+    const byId = new Map((summary || []).map((s) => [s.identity, s]));
+    return [...entries.keys()].sort().map((identity) => {
+      const e = entries.get(identity);
+      const s = byId.get(identity) || {};
+      return {
+        identity, mode: e.mode,
+        lastOutcome: s.lastOutcome || null, lastAt: s.lastAt || null, stopped: s.stopped || null,
+        ...(e.mode === 'enforce' ? { credential: statCredential(identity) } : {}),
+        ...(summary === null ? { state: 'unreadable' } : {})
+      };
+    });
+  }
+
+  return { entryFor, gotoBounded, waitDecision, attempt, noteLoggedIn, status };
+}
+
 module.exports = {
   MODES,
   AUTO_LOGIN_DENY,
   OUTCOMES,
+  COMMAND_DEADLINE_MS,
+  MIN_LEFT_MS,
+  credentialPath,
+  createLoginStep,
   DEFAULT_STATE_FILE,
   DEFAULT_AUDIT_LOG,
   AUDIT_MAX_BYTES,

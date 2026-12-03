@@ -32,6 +32,8 @@ function createHandoffSessions({
   sites,
   handoff,
   makeGuard,
+  // False while the daemon logs this identity in (PAR-16250 M1c): checked before the slot is reserved.
+  canStart = () => true,
   beforeOpen = async () => {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
   pollMs = DEFAULT_POLL_MS,
@@ -110,6 +112,7 @@ function createHandoffSessions({
       return { exit: EXIT.REFUSED_BY_POLICY, ok: false, reason: 'origin not allowed' };
     }
     if (!browser) return { exit: EXIT.NO_BROWSER, ok: false, reason: 'no_browser' };
+    if (!canStart(identityStr)) return { exit: EXIT.NO_BROWSER, ok: false, reason: 'login_in_progress' };
 
     // Reserve the identity before the first await: a second request arriving while this one launches
     // Chromium sees it and is refused, so two windows never fight over one profile directory.
