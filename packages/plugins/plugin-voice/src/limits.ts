@@ -99,3 +99,10 @@ export const FILLER_AFTER_MS = 4_000;
  * Gemini is still used when a person or company saves it (and needs its key). Revert alone by setting "gemini".
  */
 export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "grok";
+
+/**
+ * PAR-16196 T1: a Gemini Live token must open its first socket within this many seconds of the mint
+ * (`newSessionExpireTime`); a resume on the same token still works until the slice ends (T0 check 6).
+ * The slice length and money are in live-price.ts.
+ */
+export const GEMINI_LIVE_NEW_SESSION_SECONDS = 60;

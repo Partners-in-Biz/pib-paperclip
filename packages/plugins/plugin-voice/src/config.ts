@@ -1,6 +1,7 @@
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
 import { readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
 import { DIRECT_DEFAULT_ENGINE } from "./limits.js";
+import { LIVE_THINKING_LEVELS, validThinkingLevel, type LiveThinkingLevel } from "./live-price.js";
 
 export const instanceConfigSchema: JsonSchema = {
   type: "object",
@@ -59,6 +60,21 @@ export const instanceConfigSchema: JsonSchema = {
       default: true,
       description: "Show the waveform button for live two-way talk.",
     },
+    liveProvider: {
+      type: "string",
+      title: "Live voice engine",
+      enum: ["grok", "gemini"],
+      default: "grok",
+      description:
+        "The engine the waveform call runs on. Gemini needs the Gemini key and has a shared budget (USD 1 a day, USD 5 a month); past it, or on any Gemini error, the call runs on Grok.",
+    },
+    liveThinkingLevel: {
+      type: "string",
+      title: "Gemini live thinking level",
+      enum: [...LIVE_THINKING_LEVELS],
+      default: "LOW",
+      description: "How much Gemini thinks before it answers in a live call. Higher is slower and costs a little more.",
+    },
   },
 };
 
@@ -100,6 +116,9 @@ export interface VoiceSettings {
   keyterms: string[];
   voiceNoteAutoSend: boolean;
   liveEnabled: boolean;
+  /** The Live (waveform) call engine; `gemini` falls back to Grok on any trouble (plan PAR-16196). */
+  liveProvider: VoiceProvider;
+  liveThinkingLevel: LiveThinkingLevel;
 }
 
 export function splitKeyterms(raw: unknown): string[] {
@@ -127,6 +146,9 @@ export function settingsFrom(config: Record<string, unknown>): VoiceSettings {
     keyterms: splitKeyterms(config.keyterms ?? "PiB, Paperclip, SEO, Partners in Biz"),
     voiceNoteAutoSend: config.voiceNoteAutoSend === true,
     liveEnabled: config.liveEnabled !== false,
+    // Anything but an explicit "gemini" (a 0.2.11 config has none) is Grok.
+    liveProvider: config.liveProvider === "gemini" ? "gemini" : "grok",
+    liveThinkingLevel: validThinkingLevel(config.liveThinkingLevel) ?? "LOW",
   };
 }
 

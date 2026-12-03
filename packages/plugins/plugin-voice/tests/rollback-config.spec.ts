@@ -42,6 +42,18 @@ const CONFIG_0_2_0 = {
   liveEnabled: false,
 };
 
+/** A live 0.2.11 config: no Live provider fields yet (PAR-16196 T1). */
+const CONFIG_0_2_11 = { ...CONFIG_0_2_0, defaultProvider: "grok", liveEnabled: true };
+
+describe("0.2.11 config under the Gemini Live worker (PAR-16196 T1)", () => {
+  it("reads Live as Grok at LOW, and every older setting unchanged", () => {
+    const current = settingsFrom(CONFIG_0_2_11);
+    expect(current).toMatchObject({ liveProvider: "grok", liveThinkingLevel: "LOW", liveEnabled: true, voice: "rex", geminiVoice: "Puck" });
+    const old = settingsFromV0111(CONFIG_0_2_11);
+    for (const key of Object.keys(old) as Array<keyof typeof old>) expect(current[key]).toEqual(old[key]);
+  });
+});
+
 describe("rollback to 0.1.11", () => {
   it("reads the same Grok settings from a 0.2.0 config", () => {
     const old = settingsFromV0111(CONFIG_0_2_0);

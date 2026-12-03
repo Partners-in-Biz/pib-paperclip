@@ -2,7 +2,10 @@ import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plu
 import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, loadVoiceConfig, validGeminiVoice, validVoice, XAI_VOICES, type VoiceProvider, type VoiceSettings } from "./config.js";
 import { SPEAK_DAILY_CHAR_CAP, SPEAK_DEADLINE_MS, SPEAK_MAX_CHARS, SPEAK_MIN_CHARS, PROVIDER_TIMEOUT_MS, TTS_SAMPLE_RATE } from "./limits.js";
 import { cleanStyle, geminiSpeak, xaiSpeak, type TtsOutcome } from "./tts.js";
-import { XAI_REALTIME_URL, XAI_VOICE_MODEL } from "./namespace.js";
+import { GEMINI_LIVE_MODEL, GEMINI_LIVE_WS_URL, XAI_REALTIME_URL, XAI_VOICE_MODEL } from "./namespace.js";
+import { mintGeminiLiveToken } from "./gemini-live.js";
+import { LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "./live-price.js";
+import { releaseLiveSlice, reserveLiveSlice } from "./spend.js";
 import { baseMime, MAX_AUDIO_BYTES, mintLiveToken, transcribe, VoiceError } from "./xai.js";
 type FetchLike = typeof fetch;
 
@@ -19,7 +22,7 @@ async function requireKey(ctx: PluginContext, companyId: string) {
   const loaded = await loadVoiceConfig(ctx, companyId);
   const apiKey = await loaded.secrets.get("xaiApiKey");
   if (!apiKey) throw new VoiceError("Voice is not set up yet. Save the xAI key in Voice settings.");
-  return { apiKey, settings: loaded.settings };
+  return { apiKey, settings: loaded.settings, secrets: loaded.secrets };
 }
 
 /** Agent names help the transcriber spell them; failures here never block a note. */
@@ -265,6 +268,13 @@ export async function setMyVoiceModeAction(ctx: PluginContext, params: Record<st
   return next;
 }
 
+/** Why a call asked for Gemini runs on Grok (plan PAR-16196). The panel shows it as a one-line note. */
+export type LiveFallbackReason = "no_key" | "budget_day" | "budget_month" | "state_error" | "mint_failed";
+
+/**
+ * Starts a Live call. Order (plan T1, A13): caller, xAI key, `liveEnabled`, then for Gemini the reservation and the
+ * mint. Gemini trouble of any kind is not an error: the call gets the Grok info with a `fallbackReason`.
+ */
 export async function liveSessionAction(
   ctx: PluginContext,
   context: PluginPerformActionContext,
@@ -272,12 +282,85 @@ export async function liveSessionAction(
   params: Record<string, unknown> = {},
 ) {
   const { companyId, userId } = requireBoardUser(context);
-  const { apiKey, settings } = await requireKey(ctx, companyId);
+  const { apiKey, settings, secrets } = await requireKey(ctx, companyId);
   if (!settings.liveEnabled) throw new VoiceError("Live voice is switched off in Voice settings.");
+  if (settings.liveProvider === "gemini") {
+    const gemini = await geminiLiveSession(ctx, companyId, settings, secrets, params, fetchImpl);
+    if (gemini.ok) {
+      ctx.logger.info("live voice session started", { companyId, userId, provider: "gemini" });
+      return gemini.info;
+    }
+    ctx.logger.warn("gemini live fell back to grok", { companyId, reason: gemini.reason });
+    return { ...(await grokLiveSession(ctx, companyId, userId, apiKey, settings, params, fetchImpl)), fallbackReason: gemini.reason };
+  }
+  return grokLiveSession(ctx, companyId, userId, apiKey, settings, params, fetchImpl);
+}
+
+async function geminiLiveSession(
+  ctx: PluginContext,
+  companyId: string,
+  settings: VoiceSettings,
+  secrets: { get(path: string): Promise<string | undefined> },
+  params: Record<string, unknown>,
+  fetchImpl?: FetchLike,
+) {
+  let geminiKey: string | undefined;
+  try {
+    geminiKey = await secrets.get("geminiApiKey");
+  } catch {
+    geminiKey = undefined;
+  }
+  if (!geminiKey) return { ok: false as const, reason: "no_key" as LiveFallbackReason };
+  const keyterms = await keytermsFor(ctx, companyId, settings);
+  const voice = (await profileFor(ctx, companyId, params.agentId)).geminiVoice ?? settings.geminiVoice;
+  const thinkingLevel = settings.liveThinkingLevel;
+
+  const reserved = await reserveLiveSlice(ctx, liveSliceMicroUsd(thinkingLevel));
+  if (!reserved.ok) return { ok: false as const, reason: reserved.reason as LiveFallbackReason };
+  let minted;
+  try {
+    minted = await mintGeminiLiveToken(geminiKey, { voice, language: settings.language, thinkingLevel, keyterms }, fetchImpl);
+  } catch (err) {
+    // Give the slice back only when Google said no (non-2xx) or the call itself threw. A 2xx with a bad body may
+    // have minted a token, so it stays counted.
+    const refused = !(err instanceof VoiceError) || err.status !== undefined;
+    const released = refused ? await releaseLiveSlice(ctx, reserved.reservation) : false;
+    ctx.logger.warn("gemini live mint failed", { companyId, status: err instanceof VoiceError ? (err.status ?? null) : null, released });
+    return { ok: false as const, reason: "mint_failed" as LiveFallbackReason };
+  }
+  return {
+    ok: true as const,
+    info: {
+      provider: "gemini" as const,
+      token: minted.token,
+      expiresAt: minted.expiresAt,
+      newSessionExpiresAt: minted.newSessionExpiresAt,
+      sliceMinutes: LIVE_SLICE_MINUTES,
+      // The browser adds `?access_token=<token>`; the token is never put in a URL here.
+      url: GEMINI_LIVE_WS_URL,
+      model: GEMINI_LIVE_MODEL,
+      voice,
+      thinkingLevel,
+      language: settings.language,
+      keyterms,
+    },
+  };
+}
+
+async function grokLiveSession(
+  ctx: PluginContext,
+  companyId: string,
+  userId: string,
+  apiKey: string,
+  settings: VoiceSettings,
+  params: Record<string, unknown>,
+  fetchImpl?: FetchLike,
+) {
   const minted = await mintLiveToken(apiKey, LIVE_TOKEN_SECONDS, fetchImpl);
   const keyterms = await keytermsFor(ctx, companyId, settings);
-  ctx.logger.info("live voice session started", { companyId, userId });
+  ctx.logger.info("live voice session started", { companyId, userId, provider: "grok" });
   return {
+    provider: "grok" as const,
     token: minted.token,
     expiresAt: minted.expiresAt,
     url: `${XAI_REALTIME_URL}?model=${encodeURIComponent(XAI_VOICE_MODEL)}`,

@@ -11,3 +11,9 @@ export const XAI_VOICE_MODEL = "grok-voice-latest";
 /** Text-to-speech endpoints (direct voice mode, `speak` action). */
 export const GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 export const XAI_TTS_URL = "https://api.x.ai/v1/tts";
+
+/** Gemini Live (plan PAR-16196): the worker mints a locked one-use token; the browser opens the constrained socket. */
+export const GEMINI_AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
+export const GEMINI_LIVE_WS_URL =
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+export const GEMINI_LIVE_MODEL = "models/gemini-4-live";
