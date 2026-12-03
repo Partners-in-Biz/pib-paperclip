@@ -1,5 +1,5 @@
--- Studio finance emitter (PAR-16292, plan PAR-16281 Stage 4): each credit_ledger row is reported once to the company's
--- finance ledger. finance_synced_at is NULL until it is sent (or the host answered 409 for its key). Additive only; older
+-- Studio finance emitter (PAR-16292, plan PAR-16281 Stage 4): each credit_ledger row is reported once to the
+-- finance ledger of the company. finance_synced_at is NULL until it is sent (or the host answered 409 for its key). Additive only; older
 -- builds ignore the column. The cutover is the time this migration ran: rows written before it are never sent, so history
 -- is not counted twice. To backfill the current month, an operator sets finance_emit_state.cutover back (keys are
 -- deterministic, so a re-send is a no-op).
