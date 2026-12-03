@@ -31,7 +31,7 @@ import {
   heartbeatService,
   accessService,
 } from "../services/index.js";
-import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
+import { assertBoard, assertCompanyAccess, assertCompanyOwner, getAccessibleResource, getActorInfo } from "./authz.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 import { badRequest, forbidden } from "../errors.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -241,7 +241,8 @@ export function costRoutes(
 
   router.get("/companies/:companyId/costs/by-user", async (req, res) => {
     const companyId = req.params.companyId as string;
-    assertCompanyAccess(req, companyId);
+    // Spend per member is owner-only (PAR-16278); agent keys and other roles get 403.
+    assertCompanyOwner(req, companyId);
     if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
     const range = parseCostDateRange(req.query);
     res.json(await costs.byUser(companyId, range));
