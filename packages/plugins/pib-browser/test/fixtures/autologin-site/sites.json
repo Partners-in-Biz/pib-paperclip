@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "sites": {
+    "autologin-fixture": {
+      "label": "Automatic login fixture (127.0.0.1, tests only)",
+      "origins": ["__ORIGIN__"],
+      "loggedIn": { "url": "__ORIGIN__/PAR/inbox", "expect": "New task" },
+      "confirm": [],
+      "redact": ["input[type=password]"],
+      "destructive": { "selectors": [], "text": ["sign out", "log out"] }
+    }
+  },
+  "autoLogin": {
+    "pib:autologin-fixture": {
+      "mode": "enforce",
+      "loginUrl": "__ORIGIN__/auth",
+      "signInPath": "/api/auth/sign-in/email",
+      "user": "input[name=email]",
+      "password": "input[name=password]",
+      "submit": "button[type=submit]",
+      "privilegeProbe": {
+        "url": "__ORIGIN__/api/companies/c1/timeline",
+        "status": 403,
+        "bodyEquals": { "error": "Not available for your access level", "code": "MEMBER_RESTRICTED" }
+      }
+    }
+  }
+}
