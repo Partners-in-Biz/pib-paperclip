@@ -1,94 +1,107 @@
 /**
- * "Watch live" chip (PAR-14752): shown on an issue, and on an agent's chat issue, while that agent has a live browser
- * session. It polls `browser.live.sessions` every 5 s while the tab is visible. Nothing renders for a person who may
- * not watch (the action refuses or answers no sessions), so a non-admin sees no chip. It logs nothing.
+ * Browser chip on a task (PAR-14752, PAR-16247): "Watch live", "Login needed (<identity>) - Take over browser" or
+ * "Waiting for browser take-over (<identity>)". It polls `browser.live.task {issueId}` every 5 s while the tab is
+ * visible and renders only when the answer is `visible` (the same state function as the "Live browser" side-panel
+ * tab). A refused person sees nothing and polling stops. A click asks the task side panel to open the tab
+ * (`paperclip:task-side-panel:open`); when no task page takes the request, or the host then reports the tab
+ * `unavailable`, the drawer opens in place instead. One click never opens both. No timers, no URL change.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PluginWidgetProps } from "@paperclipai/plugin-sdk/ui";
-import { Button } from "@partnersinbiz/pib-plugin-ui";
+import { AccessRefused, Button } from "@partnersinbiz/pib-plugin-ui";
 import { useCockpitAction } from "./actions.js";
-import { BrowserLiveDrawer } from "./browser-live-drawer.js";
+import { BrowserLiveDrawer, type LiveMode } from "./browser-live-drawer.js";
+import { parseTaskBrowserState, tabView, type TaskBrowserState } from "./browser-live-tab.js";
 
 export const LIVE_CHIP_POLL_MS = 5_000;
+export const LIVE_TAB_ID = "plugin-tab:partnersinbiz.cockpit:cockpit-browser-live-tab";
+const OPEN_EVENT = "paperclip:task-side-panel:open";
+const RESULT_EVENT = "paperclip:task-side-panel:result";
 
-interface LiveSession { agentId: string; identity: string; issue: string | null }
-interface IssueFacts { identifier: string | null; conversationAgentId: string | null }
+export interface ChipView { label: string; identity: string; mode: LiveMode }
 
-/** Which session belongs here: the issue's own, else (an agent chat) the chat agent's. Pure, for tests. */
-export function pickSession(sessions: readonly LiveSession[], issue: IssueFacts | null): LiveSession | null {
-  if (!issue) return null;
-  return (
-    sessions.find((s) => issue.identifier !== null && s.issue === issue.identifier) ??
-    (issue.conversationAgentId ? sessions.find((s) => s.agentId === issue.conversationAgentId) : undefined) ??
-    null
-  );
+/** What the chip shows for one answer, or null for nothing. Pure, for tests. */
+export function chipView(state: TaskBrowserState | null): ChipView | null {
+  if (!state) return null;
+  const v = tabView(state);
+  if (v.kind === "session") return { label: "Watch live", identity: v.identity, mode: "view" };
+  if (v.kind !== "login") return null;
+  const mode: LiveMode = state.setting === "takeover" ? "control" : "view";
+  const expired = v.rows.find((r) => r.reason === "session_expired");
+  if (expired) return { label: `Login needed (${expired.identity}) - Take over browser`, identity: expired.identity, mode };
+  const handoff = v.rows.find((r) => r.reason === "handoff_open");
+  return handoff ? { label: `Waiting for browser take-over (${handoff.identity})`, identity: handoff.identity, mode } : null;
 }
 
-function useIssueFacts(issueId: string | null): IssueFacts | null {
-  const [facts, setFacts] = useState<IssueFacts | null>(null);
+function useChipState(issueId: string | null): TaskBrowserState | null {
+  const read = useCockpitAction("browser.live.task");
+  const readRef = useRef(read);
+  readRef.current = read;
+  const [state, setState] = useState<TaskBrowserState | null>(null);
   useEffect(() => {
     if (!issueId) return;
-    let stopped = false;
-    fetch(`/api/issues/${encodeURIComponent(issueId)}`, { credentials: "same-origin" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((issue: { identifier?: unknown; conversationAgentId?: unknown } | null) => {
-        if (stopped || !issue) return;
-        setFacts({
-          identifier: typeof issue.identifier === "string" ? issue.identifier : null,
-          conversationAgentId: typeof issue.conversationAgentId === "string" ? issue.conversationAgentId : null,
-        });
-      })
-      .catch(() => {});
-    return () => { stopped = true; };
-  }, [issueId]);
-  return facts;
-}
-
-function useLiveSessions(enabled: boolean): LiveSession[] {
-  const read = useCockpitAction("browser.live.sessions");
-  const [sessions, setSessions] = useState<LiveSession[]>([]);
-  useEffect(() => {
-    if (!enabled) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
       if (stopped) return;
       if (document.visibilityState === "visible") {
         try {
-          const result = (await read({})) as { sessions?: LiveSession[] } | null;
-          if (!stopped) setSessions(Array.isArray(result?.sessions) ? result.sessions : []);
-        } catch {
-          // Refused (not an owner or admin) or unreachable: no chip, and no more polling for a refused person.
-          if (!stopped) setSessions([]);
-          stopped = true;
-          return;
+          const out = await readRef.current({ issueId });
+          if (stopped) return;
+          setState(parseTaskBrowserState(out));
+        } catch (err) {
+          if (stopped) return;
+          // Refused: no chip and no more polling. Any other failure: keep the last answer and try again.
+          if (err instanceof AccessRefused) {
+            setState(null);
+            stopped = true;
+            return;
+          }
         }
       }
       timer = setTimeout(() => void tick(), LIVE_CHIP_POLL_MS);
     };
     void tick();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
-    // `read` changes identity every render; the loop reads it once per start.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled]);
-  return sessions;
+  }, [issueId]);
+  return state;
 }
 
 export function BrowserLiveChipBody({ context }: PluginWidgetProps) {
   const companyId = context.companyId;
-  const issue = useIssueFacts(context.entityType === "issue" ? context.entityId : null);
-  const sessions = useLiveSessions(Boolean(companyId && issue));
-  const [open, setOpen] = useState(false);
-  const match = pickSession(sessions, issue);
-  // Keep the viewer open on the identity it was opened with even if the session ends under it.
-  const [identity, setIdentity] = useState<string | null>(null);
+  const state = useChipState(companyId && context.entityType === "issue" ? context.entityId : null);
+  const view = chipView(state?.visible ? state : null);
+  const [drawer, setDrawer] = useState<ChipView | null>(null);
+  const cleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanup.current?.(), []);
   if (!companyId) return null;
+
+  const onClick = (v: ChipView) => {
+    cleanup.current?.();
+    cleanup.current = null;
+    const detail = { tabId: LIVE_TAB_ID, accepted: false };
+    // Listen before dispatching: the host answers only after an accepted request.
+    const onResult = (e: Event) => {
+      const d = (e as CustomEvent<{ tabId?: unknown; outcome?: unknown }>).detail;
+      if (d?.tabId !== LIVE_TAB_ID) return;
+      window.removeEventListener(RESULT_EVENT, onResult);
+      cleanup.current = null;
+      if (d.outcome === "unavailable") setDrawer(v);
+    };
+    window.addEventListener(RESULT_EVENT, onResult);
+    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail }));
+    if (detail.accepted !== true) {
+      window.removeEventListener(RESULT_EVENT, onResult);
+      setDrawer(v);
+      return;
+    }
+    cleanup.current = () => window.removeEventListener(RESULT_EVENT, onResult);
+  };
+
   return (
     <>
-      {match ? (
-        <Button type="button" variant="secondary" onClick={() => { setIdentity(match.identity); setOpen(true); }}>Watch live</Button>
-      ) : null}
-      <BrowserLiveDrawer open={open} companyId={companyId} identity={identity} onClose={() => setOpen(false)} />
+      {view ? <Button type="button" variant="secondary" onClick={() => onClick(view)}>{view.label}</Button> : null}
+      <BrowserLiveDrawer open={drawer !== null} companyId={companyId} identity={drawer?.identity ?? null} mode={drawer?.mode ?? "view"} defaultExpanded={drawer?.mode === "control"} onClose={() => setDrawer(null)} />
     </>
   );
 }
