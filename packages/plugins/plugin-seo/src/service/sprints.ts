@@ -244,6 +244,18 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
   // A client sprint works in the client's own project when one exists; the company SEO project is the fallback.
   // A rehearsal sprint has no issues, so it needs neither: no project is linked or created for it.
   if (!rehearsal) sprint = await autoLinkClientProject(env, sprint);
+  const requestedClientProjectId = str(params, "clientProjectId", { max: 200 });
+  if (client && !rehearsal && !sprint.clientProjectId && requestedClientProjectId) {
+    try {
+      const proj = (await env.ctx.projects.get(requestedClientProjectId, companyId)) as { archivedAt?: unknown } | null;
+      if (proj && !proj.archivedAt) {
+        await db.updateSprint(env.ctx.db, companyId, sprint.id, { client_project_id: requestedClientProjectId, project_id: requestedClientProjectId });
+        sprint = { ...sprint, clientProjectId: requestedClientProjectId, projectId: requestedClientProjectId };
+      }
+    } catch (error) {
+      env.ctx.logger.info("SEO requested clientProjectId skipped", { sprintId: sprint.id, projectId: requestedClientProjectId, error: errorMessage(error) });
+    }
+  }
   const projectId = rehearsal ? null : sprint.clientProjectId ?? (await ensureProject(env, companyId));
   const warnings: string[] = [];
   try {
