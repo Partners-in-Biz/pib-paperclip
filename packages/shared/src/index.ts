@@ -1267,6 +1267,8 @@ export type {
   IssueCostSummary,
   CostByAgent,
   CostByUser,
+  CostByUserBiller,
+  CostByUserTeamSummary,
   CostByUserReport,
   CostByProviderModel,
   CostByBiller,

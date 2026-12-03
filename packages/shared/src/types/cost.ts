@@ -101,6 +101,42 @@ export interface CostByUser {
   outputTokens: number;
   /** Distinct recorded runs with cost events in the selected period. */
   runCount: number;
+  /** Flat-plan list price of the person's subscription runs. Not billed: never part of `totalBilledCents`. */
+  notionalCents: number;
+  /** Subscription runs without a readable per-run list price (missing, malformed or session-cumulative). */
+  notionalUnpricedRunCount: number;
+  /** Net USD `finance_events` (debit minus credit), without provider cost reports. */
+  externalCostCents: number;
+  /** The part of `externalCostCents` from events marked estimated. */
+  externalEstimatedCents: number;
+  /** `externalCostCents` by biller, highest first; `estimated` when any event of the biller is. */
+  externalByBiller: CostByUserBiller[];
+  /** `costCents + externalCostCents`. */
+  totalBilledCents: number;
+  /** Unrounded 0-100 share of `team.companyTotalBilledCents`; 0 when that total is not above 0. */
+  shareOfBilledPct: number;
+  /** Unrounded 0-100 share of the company's input + cached + output tokens. */
+  shareOfTokensPct: number;
+  /** Billed total in the equal-length window just before the range; null when the range is not bounded. */
+  prevPeriodBilledCents: number | null;
+}
+
+export interface CostByUserBiller {
+  biller: string;
+  netCents: number;
+  estimated: boolean;
+}
+
+/** Peer figures. Averages and the median cover active members whose averaged
+ * amount is above 0; with no such member they are 0. Company totals include
+ * Unattributed and former members. */
+export interface CostByUserTeamSummary {
+  avgBilledCents: number;
+  medianBilledCents: number;
+  avgNotionalCents: number;
+  companyTotalBilledCents: number;
+  companyTotalNotionalCents: number;
+  notionalUnpricedRunCount: number;
 }
 
 export interface CostByUserReport {
@@ -108,6 +144,7 @@ export interface CostByUserReport {
   activeUserCount: number;
   /** Includes zero-spend active users, even in single-user companies. */
   rows: CostByUser[];
+  team: CostByUserTeamSummary;
 }
 
 export interface CostByAgent {
