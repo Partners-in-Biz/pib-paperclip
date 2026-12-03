@@ -17,12 +17,12 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { NAME_YOUR_COMPANY, NOT_AMONG_YOUR_COMPANIES, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
-import { listClients, scopeInput } from "./clients.js";
-import { getAccount, getInboxItem, getPost } from "./db.js";
+import { listClients, scopeInput, sessionScope } from "./clients.js";
+import { getAccount, getInboxItem, getPickerSession, getPost, sessionExtra } from "./db.js";
 import { ownsRow, ownsScope, type OwnClients } from "./own-clients.js";
 import { postParams } from "./service.js";
 
-type Rule = "load" | "clients" | "client" | "post" | "posts" | "account" | "inbox" | "post-or-client" | "account-or-client" | "canvas" | "client-summary";
+type Rule = "load" | "clients" | "client" | "connect" | "picker" | "oauth-complete" | "post" | "posts" | "account" | "inbox" | "post-or-client" | "account-or-client" | "canvas" | "client-summary";
 
 const rules = (rule: Rule, keys: string[]) => keys.map((key) => [key, rule] as const);
 
@@ -99,6 +99,9 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze(
       "tool:mark-inbox-read",
       "tool:reply-inbox",
     ]),
+    ...rules("connect", ["social.oauth-start", "social.connect-bluesky"]),
+    ...rules("picker", ["social.oauth-pending", "social.oauth-confirm"]),
+    ...rules("oauth-complete", ["api:oauth-complete"]),
     ...rules("canvas", ["canvas.cards.resolve", "canvas.cards.search", "canvas.cards.related"]),
     ...rules("client-summary", ["api:client-summary"]),
   ]),
@@ -155,6 +158,18 @@ export async function limitToOwnClients(ctx: PluginContext, companyId: string, o
   switch (rule) {
     case "client":
       return ok(clientRefusal(own, params, true));
+    case "connect": {
+      const reconnectId = str(params, "reconnectAccountId");
+      if (reconnectId) return account(reconnectId);
+      return ok(clientRefusal(own, params, true));
+    }
+    case "picker": {
+      const pickerId = str(params, "pickerId");
+      const session = pickerId ? await getPickerSession(ctx, companyId, pickerId) : null;
+      if (!session) return { refused: NOT_AMONG_YOUR_COMPANIES };
+      const target = sessionScope(sessionExtra(session));
+      return ownsScope(own, target.scope) ? { params } : { refused: NOT_AMONG_YOUR_COMPANIES };
+    }
     case "post":
       return post(str(params, "postId"));
     case "posts": {

@@ -51,13 +51,13 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { hireOptions, onSocialAgentLinked, resumeHint, resyncAgent, tryLinkSocialHire } from "./agent.js";
 import { clientAnswersJob } from "./client-approval.js";
-import { scopeFromParams } from "./clients.js";
+import { scopeFromParams, sessionScope } from "./clients.js";
 import { addManualAccountRecord, markDestinationPostedRecord, skipDestinationRecord } from "./manual.js";
 import { createCompanyBootstrap, type CompanyBootstrap } from "./company.js";
 import { CONNECT_EFFECT_KEY, connectEffect } from "./connect-requests.js";
 import { eraseSubject } from "./erasure.js";
 import { loadSocialConfig } from "./config.js";
-import { deleteExpiredOauthSessions } from "./db.js";
+import { deleteExpiredOauthSessions, getOauthSession, sessionExtra } from "./db.js";
 import { SocialError } from "./domain.js";
 import { cockpitSnapshot, publishCockpitSnapshots } from "./cockpit.js";
 import { registerHandoffs } from "./handoff.js";
@@ -637,6 +637,12 @@ async function handleApiRoute(ctx: PluginContext, input: PluginApiRequestInput, 
       if (typeof value === "string" && key.length <= 64) params[key] = value.slice(0, 4096);
     }
     await bootstrap?.ensure(companyId);
+    const own = await ownClientsFor(ctx, companyId, ownCompaniesOf(check));
+    if (own) {
+      const session = await getOauthSession(ctx, state);
+      const target = session && session.company_id === companyId ? sessionScope(sessionExtra(session)) : null;
+      if (!target || !ownsScope(own, target.scope)) return routeRefusal(NOT_AMONG_YOUR_COMPANIES);
+    }
     const result = await completeOAuth(ctx, { companyId, userId: input.actor.userId ?? input.actor.actorId, state, params });
     return { status: 200, body: { ok: true, ...result } };
   } catch (error) {

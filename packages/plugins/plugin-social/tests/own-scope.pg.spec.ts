@@ -265,9 +265,14 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     expect(out.data?.items).toBeUndefined();
     expect(out.error).toMatch(/read failed/);
     w.ctx.db.query = query;
-    for (const key of ["social.list-templates", "social.approval-policy", "social.oauth-start", "social.media-presign", "my-social.posts", "social.growth-load"]) {
+    for (const key of ["social.list-templates", "social.approval-policy", "social.media-presign", "my-social.posts", "social.growth-load"]) {
       expect(isRefusal(await act(w, key, { client: "company:acme" })), key).toBe(true);
     }
+    // OAuth connect is open for his own company, refused for own-brand or another company.
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook" }))).toBe(true);
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook", client: "company:other" }))).toBe(true);
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook", client: "company:acme", space: "me" }))).toBe(true);
+    await expect(act(w, "social.oauth-start", { platform: "facebook", client: "company:acme" })).rejects.toThrow(/not configured|callback address/i);
     for (const name of ["list-templates", "list-rss-feeds", "connect-account", "create-personal-draft"]) expect((await tool(w, name, { client: "company:acme" })).error, name).toMatch(/^Access refused/);
     const owner = await act<{ limitedTo?: unknown; posts: Array<{ id: string }>; templates: unknown[] }>(w, "social.load", {}, OWNER);
     expect(owner.limitedTo).toBeUndefined();

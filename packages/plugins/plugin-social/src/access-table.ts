@@ -79,10 +79,10 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.growth-approve-experiment": posts("approve"),
   "social.growth-reject-experiment": posts("approve"),
   // ── page actions: accounts ──
-  "social.oauth-start": accounts("create"),
-  "social.oauth-pending": accounts("create"),
-  "social.oauth-confirm": accounts("create"),
-  "social.connect-bluesky": accounts("create"),
+  "social.oauth-start": ownAccounts("create"),
+  "social.oauth-pending": ownAccounts("create"),
+  "social.oauth-confirm": ownAccounts("create"),
+  "social.connect-bluesky": ownAccounts("create"),
   "social.add-manual-account": ownAccounts("create"),
   "social.update-account": ownAccounts("edit"),
   "social.refresh-account": ownAccounts("edit"),
@@ -183,7 +183,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:decide-playbook-change": settings("edit"),
 
   // ── API routes ──
-  "api:oauth-complete": accounts("create"),
+  "api:oauth-complete": ownAccounts("create"),
   "api:client-summary": ownPosts("view"),
   [`api:${SETUP_STATUS_ROUTE.routeKey}`]: settings("view"),
   [`api:${COCKPIT_ROUTE.routeKey}`]: posts("view"),
