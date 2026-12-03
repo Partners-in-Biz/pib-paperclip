@@ -290,7 +290,10 @@ describe("LiveSession on Gemini (T3a)", () => {
       socket.shut(1011, "Internal error");
       await vi.advanceTimersByTimeAsync(0);
       expect(grokInfo).not.toHaveBeenCalled();
-      expect(refreshInfo).toHaveBeenCalledTimes(1);
+      // T3b: it resumes on the same token with the last handle, no new live-session.
+      expect(refreshInfo).not.toHaveBeenCalled();
+      expect(FakeSocket.all.at(-1)!).not.toBe(socket);
+      expect(FakeSocket.all.at(-1)!.gemini).toBe(true);
       session.stop();
     });
 

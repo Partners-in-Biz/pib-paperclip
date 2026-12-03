@@ -120,13 +120,15 @@ describe("GeminiLiveTransport", () => {
       expect(pcm).toBeInstanceOf(ArrayBuffer);
       expect(rate).toBe(24000);
     }
-    const heard = ev.transcriptIn.mock.calls.filter(([, , final]) => final);
+    // Ids carry the socket number (a resume opens a new transport in the same call); the rest counts turns.
+    const local = (id: unknown) => String(id).replace(/-g\d+-/, "-g");
+    const heard = ev.transcriptIn.mock.calls.filter(([, , final]) => final).map(([id, ...rest]) => [local(id), ...rest]);
     expect(heard).toEqual([
       ["you-g0", "I am curious about pelicans. Can you tell me something interesting about them?", true],
       ["you-g1", "I am curious about pelicans. Can you tell me something interesting about them?", true],
     ]);
     const said = ev.transcriptOut.mock.calls.filter(([, , final]) => final);
-    expect(said.map(([id]) => id)).toEqual(["voice-g0", "voice-g1", "voice-g2"]);
+    expect(said.map(([id]) => local(id))).toEqual(["voice-g0", "voice-g1", "voice-g2"]);
     expect(said[1]![1]).toMatch(/^Did you know/);
     // Three turns (greeting + two spoken), each busy then IDLE; voice activity drives speech start/stop.
     expect(ev.busy).toHaveBeenCalledTimes(3);
@@ -156,7 +158,7 @@ describe("GeminiLiveTransport", () => {
     say(ws, { serverContent: { outputTranscription: { text: "Pelicans can " } } });
     say(ws, { serverContent: { interrupted: true } });
     expect(ev.interrupted).toHaveBeenCalledTimes(1);
-    expect(ev.transcriptOut).toHaveBeenLastCalledWith("voice-g0", "Pelicans can", true);
+    expect(ev.transcriptOut).toHaveBeenLastCalledWith(expect.stringMatching(/^voice-g\d+-0$/), "Pelicans can", true);
   });
 
   it("keeps the latest resume handle in memory only", () => {
@@ -173,6 +175,33 @@ describe("GeminiLiveTransport", () => {
     const out = JSON.stringify([ws.send.mock.calls, log.mock.calls, warn.mock.calls]);
     expect(out).not.toContain("h-2");
     expect(out).not.toContain("HANDLE_REDACTED");
+  });
+
+  it("resumes with the handle it is given and keeps it until a newer one arrives", () => {
+    const { t, ws } = connect();
+    t.configure({ info: INFO, instructions: "x", resumeHandle: "h-old" });
+    expect(ws.sent()).toEqual([{ setup: { systemInstruction: { parts: [{ text: "x" }] }, sessionResumption: { handle: "h-old" } } }]);
+    expect(t.resumeHandle).toBe("h-old");
+    say(ws, { sessionResumptionUpdate: { newHandle: "h-new", resumable: true } });
+    expect(t.resumeHandle).toBe("h-new");
+  });
+
+  it("transcript ids do not repeat across two sockets of one call", () => {
+    const a = connect();
+    say(a.ws, { serverContent: { outputTranscription: { text: "One" }, turnComplete: true } });
+    const b = connect();
+    say(b.ws, { serverContent: { outputTranscription: { text: "Two" }, turnComplete: true } });
+    expect(a.ev.transcriptOut.mock.calls[0]![0]).not.toBe(b.ev.transcriptOut.mock.calls[0]![0]);
+  });
+
+  it("goAway reports the time left (protobuf duration), or null without one", () => {
+    const { ev, ws } = connect();
+    const goAway = vi.fn();
+    (ev as unknown as { goAway: typeof goAway }).goAway = goAway;
+    say(ws, { goAway: { timeLeft: "50s" } });
+    say(ws, { goAway: { timeLeft: "1.5s" } });
+    say(ws, { goAway: {} });
+    expect(goAway.mock.calls).toEqual([[50_000], [1_500], [null]]);
   });
 
   it("never lets an open session go 30 s without a client frame, with no mic frames at all", async () => {

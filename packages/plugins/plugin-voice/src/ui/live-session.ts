@@ -32,6 +32,21 @@ export const FALLBACK_NOTES: Record<LiveFallbackReason, string> = {
   mint_failed: "Gemini Live could not start a session; this call runs on Grok.",
 };
 
+/** The same reasons once the call has run on Gemini: a slice renewal was refused (plan PAR-16196 T3b). */
+export const SWITCH_NOTES: Record<LiveFallbackReason, string> = {
+  no_key: "Gemini Live has no key in Voice settings any more; continuing on Grok.",
+  budget_day: "Today's Gemini Live budget is used up; continuing on Grok.",
+  budget_month: "This month's Gemini Live budget is used up; continuing on Grok.",
+  state_error: "The Gemini Live budget could not be checked; continuing on Grok.",
+  mint_failed: "Gemini Live could not renew the session; continuing on Grok.",
+};
+export const RESUME_FAILED_NOTE = "Gemini Live could not resume the call; continuing on Grok.";
+
+/** The renewal `live-session` call goes out this long before the token's `expireTime` (Google cuts at -0.2 s). */
+export const GEMINI_RENEW_LEAD_MS = 30_000;
+/** The switch to the renewed token waits for a turn boundary, but no later than this before `expireTime`. */
+export const GEMINI_SWITCH_DEADLINE_MS = 10_000;
+
 /** Gemini sent `setupComplete` in 0.5-1.1 s in T0; past this the call restarts on Grok. */
 export const GEMINI_SETUP_TIMEOUT_MS = 10_000;
 
@@ -41,6 +56,8 @@ export interface LiveSessionInfo {
   /** Set when the call asked for Gemini and the worker returned Grok instead. */
   fallbackReason?: LiveFallbackReason;
   token: string;
+  /** Unix seconds when the token stops working (Gemini: the slice end, when Google cuts the socket). */
+  expiresAt?: number;
   url: string;
   voice: string;
   language: string;
@@ -99,6 +116,16 @@ export interface LiveSessionOptions {
   createTransport?: (info: LiveSessionInfo) => LiveTransport;
 }
 
+/** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
+type OpenMode = "fresh" | "resume" | "planB";
+
+/** Where a Gemini call moves at the next turn boundary: a renewed (or the same) token, or Grok. */
+interface PendingSwitch {
+  /** Null: Grok, through `grokInfo`. */
+  info: LiveSessionInfo | null;
+  note: string | null;
+}
+
 interface Turn {
   itemId: string;
   text: string;
@@ -121,6 +148,11 @@ const AUTOSAVE_MS = 30_000;
 const SEND_DELAY_MS = 1_200;
 const WORKING_NOTICE_MS = 40_000;
 const SEND_ATTEMPTS = 3;
+
+/** The token still has a moment left (no `expiresAt`: assume it does). */
+function tokenLive(info: LiveSessionInfo): boolean {
+  return !info.expiresAt || info.expiresAt * 1000 - Date.now() > 2_000;
+}
 
 export class LiveSession {
   private transport: LiveTransport | null = null;
@@ -171,6 +203,20 @@ export class LiveSession {
   private geminiHeard = false;
   private setupTimer: number | null = null;
   private readonly fallbackNoted = new Set<string>();
+  /** The latest Gemini resume handle. Memory only: never logged, stored, put in the transcript or sent to the worker. */
+  private lastHandle: string | null = null;
+  private openMode: OpenMode = "fresh";
+  /** The resume comes after a drop (the transcript says so), not a planned switch. */
+  private announceResume = false;
+  /** Plan B (a fresh Gemini session with the replay) was used after a failed resume; the next failure goes to Grok. */
+  private planBTried = false;
+  private renewTimer: number | null = null;
+  private switchTimer: number | null = null;
+  private switchDeadline = Infinity;
+  private renewing: Promise<void> | null = null;
+  private pendingSwitch: PendingSwitch | null = null;
+  /** The person is talking (speech started, not stopped): not a turn boundary. */
+  private userSpeaking = false;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -179,6 +225,7 @@ export class LiveSession {
     this.player.onLevel = (lvl) => {
       this.voiceLevel = lvl;
       if (lvl === 0 && this.state === "speaking" && !this.responseActive) this.setState("listening");
+      if (lvl === 0) this.maybeSwitch();
     };
     this.chat = new AgentChat({ api: opts.api, companyId: opts.companyId, agentRef: opts.agentRef ?? null, context: opts.context });
   }
@@ -243,9 +290,10 @@ export class LiveSession {
   }
 
   /** Handlers ignore a transport that is no longer `this.transport`, so a replaced one cannot end the call. */
-  private openSocket(info: LiveSessionInfo): void {
+  private openSocket(info: LiveSessionInfo, mode: OpenMode = "fresh"): void {
     this.noteFallback(info);
     const gemini = info.provider === "gemini" && !this.geminiOff;
+    this.openMode = gemini ? mode : "fresh";
     const make = this.opts.createTransport ?? ((i: LiveSessionInfo) => (i.provider === "gemini" ? new GeminiLiveTransport() : new XaiLiveTransport()));
     const transport = make(info);
     this.transport = transport;
@@ -256,10 +304,19 @@ export class LiveSession {
     let ready = false;
     /** Gemini has not spoken yet in this call, and Grok is there to take over. */
     const preAudio = (): boolean => gemini && !this.geminiHeard && !this.geminiOff && !!this.opts.grokInfo;
+    /** A resume or plan B socket that never got `setupComplete`: the next step of the plan, not a drop. */
+    const setupFailed = (): boolean => {
+      if (!gemini || ready || this.openMode === "fresh") return false;
+      if (this.openMode === "resume") void this.resumeFailed();
+      else void this.toGrok(RESUME_FAILED_NOTE, null, true);
+      return true;
+    };
     if (gemini) {
       this.setupTimer = window.setTimeout(() => {
         this.setupTimer = null;
-        if (live() && !ready && preAudio()) void this.fallBackToGrok("did not answer in time");
+        if (!live() || ready) return;
+        if (preAudio()) void this.fallBackToGrok("did not answer in time");
+        else setupFailed();
       }, GEMINI_SETUP_TIMEOUT_MS);
     }
     const events: LiveTransportEvents = {
@@ -274,20 +331,34 @@ export class LiveSession {
         if (transport !== this.transport) return;
         ready = true;
         this.clearSetupTimer();
+        if (!gemini) return;
+        this.scheduleRenewal();
+        // Nothing is said after a resume, so replies that came in while the socket was down go out now.
+        if (this.openMode === "resume" && this.queuedUpdates.length > 0 && !this.player.playing) this.deliverUpdates();
       },
       fault: () => {
         if (!live()) return;
+        this.keepHandle();
         if (preAudio()) void this.fallBackToGrok(opened ? "dropped before it spoke" : "could not connect");
+        else if (setupFailed()) return;
+        else if (gemini && this.pendingSwitch && !this.reconnecting) this.switchNow();
         else this.onDrop("The voice connection dropped.");
       },
       close: (e) => {
         console.warn("[pib-voice] socket closed", { code: e.code, reason: e.reason, wasClean: e.wasClean, ending: this.closed });
         if (!live()) return;
+        this.keepHandle();
         if (preAudio()) {
           const why = e.reason ? `${e.code}: ${clip(e.reason, 80)}` : String(e.code);
           void this.fallBackToGrok(
             !opened ? "could not connect" : !ready ? (e.code === 1000 ? "closed before the session was set up" : `refused the session setup (${why})`) : "closed before it spoke",
           );
+          return;
+        }
+        if (setupFailed()) return;
+        // The slice cut (Google closes at `expireTime` without a `goAway`) before the switch: switch at once.
+        if (gemini && this.pendingSwitch && !this.reconnecting) {
+          this.switchNow();
           return;
         }
         this.onDrop(e.code === 1008 || e.code === 4001 ? "The voice pass expired or was refused." : "The voice connection closed.");
@@ -303,6 +374,7 @@ export class LiveSession {
       speechStarted: () => {
         if (!live()) return;
         // Barge-in: the person talks over the voice, so it stops at once.
+        this.userSpeaking = true;
         this.player.flush();
         this.setState("listening");
         this.bumpIdle();
@@ -315,6 +387,7 @@ export class LiveSession {
       },
       speechStopped: () => {
         if (!live()) return;
+        this.userSpeaking = false;
         this.markSpeechEnd();
         this.setState("thinking");
         // Noise can start speech without a transcript; held words still go out once it is quiet again.
@@ -343,6 +416,13 @@ export class LiveSession {
       error: (text, code) => {
         if (live()) this.onProviderError(text, code);
       },
+      goAway: (timeLeftMs) => {
+        if (!live() || !gemini) return;
+        // Google will close this socket: resume (same token while it lasts) at the next turn boundary, or just before.
+        if (!this.pendingSwitch && !this.renewing) this.pendingSwitch = { info: this.info, note: null };
+        this.setSwitchDeadline(Math.max(0, (timeLeftMs ?? 5_000) - 1_000));
+        this.maybeSwitch();
+      },
     };
     transport.open(info, events);
   }
@@ -360,7 +440,9 @@ export class LiveSession {
     this.geminiOff = true;
     if (this.fallbackNoted.has(reason)) return;
     this.fallbackNoted.add(reason);
-    this.addNote(FALLBACK_NOTES[reason] ?? `Gemini Live is not available (${clip(String(reason), 40)}); this call runs on Grok.`);
+    // A call that already ran on Gemini continues on Grok (slice renewal refused); one that did not, starts there.
+    const notes = this.geminiHeard ? SWITCH_NOTES : FALLBACK_NOTES;
+    this.addNote(notes[reason] ?? `Gemini Live is not available (${clip(String(reason), 40)}); this call ${this.geminiHeard ? "continues" : "runs"} on Grok.`);
   }
 
   /**
@@ -368,30 +450,196 @@ export class LiveSession {
    * restart the same call on Grok once, with a note. Gemini is not tried again in this call. The slice stays counted.
    */
   private async fallBackToGrok(why: string): Promise<void> {
+    await this.toGrok(`Gemini Live ${why}; restarted this call on Grok.`, null, false);
+  }
+
+  /**
+   * Moves the call to Grok for good: `info` when the worker already gave Grok (a refused renewal), else `grokInfo`.
+   * `replay` puts the last turns in front of Grok (mid-call); a note says why unless `noteFallback` will.
+   */
+  private async toGrok(note: string | null, info: LiveSessionInfo | null, replay: boolean): Promise<void> {
     const grok = this.opts.grokInfo;
-    if (this.closed || this.geminiOff || !grok) return;
+    if (this.closed || this.geminiOff || (!info && !grok)) return;
     this.geminiOff = true;
     this.clearSetupTimer();
+    this.clearRenewal();
     const old = this.transport;
     this.transport = null;
     old?.close();
     this.connectedAt = 0;
     this.responseActive = false;
+    this.userSpeaking = false;
     this.player.flush();
-    this.addNote(`Gemini Live ${why}; restarted this call on Grok.`);
-    this.setState("connecting");
+    if (note) this.addNote(note);
+    this.setState(replay ? "reconnecting" : "connecting");
     try {
-      const info = await grok();
+      const next = info ?? (await grok!());
       if (this.closed) return;
-      this.info = info;
-      this.openSocket(info);
+      this.info = next;
+      this.replayOnOpen = replay;
+      this.openSocket(next);
     } catch (err) {
       if (this.closed) return;
       // Retry (or the page coming back) tries Grok again through `reconnect`.
+      this.reconnecting = false;
       this.dropped = true;
       this.setState("disconnected");
       this.opts.onError(errorMessage(err) ? `Could not start Grok: ${errorText(err)}` : "Could not start Grok.");
     }
+  }
+
+  /** Grok info the worker gave for a Gemini call: its reason goes in the note (through `noteFallback`). */
+  private grokNote(info: LiveSessionInfo): string | null {
+    return info.fallbackReason ? null : "Gemini Live is no longer the voice engine; continuing on Grok.";
+  }
+
+  /** Reads the handle off the current socket before it is replaced. */
+  private keepHandle(): void {
+    const handle = this.transport?.resumeHandle;
+    if (handle) this.lastHandle = handle;
+  }
+
+  /** A Gemini call that can pick its session up again with the last handle. */
+  private canResume(): boolean {
+    return !this.geminiOff && this.info.provider === "gemini" && this.lastHandle !== null;
+  }
+
+  /** The slice timer: `live-session` at `expireTime` -30 s (plan A renewal; T0 check 7). */
+  private scheduleRenewal(): void {
+    if (this.renewTimer !== null) window.clearTimeout(this.renewTimer);
+    this.renewTimer = null;
+    const expiresAt = this.info.expiresAt;
+    if (!expiresAt || !this.opts.refreshInfo || this.geminiOff || this.info.provider !== "gemini") return;
+    const wait = Math.max(0, expiresAt * 1000 - GEMINI_RENEW_LEAD_MS - Date.now());
+    this.renewTimer = window.setTimeout(() => {
+      this.renewTimer = null;
+      void this.renew(true);
+    }, wait);
+  }
+
+  /**
+   * Asks the worker for the next slice. Gemini: switch to the new token with the last handle at the next turn
+   * boundary, no later than `expireTime` -10 s. Grok (budget used up, state error, mint failure): the same switch
+   * goes to Grok with the replay. `withDeadline` false: the socket is already gone, the caller switches at once.
+   */
+  private renew(withDeadline: boolean): Promise<void> {
+    const refresh = this.opts.refreshInfo;
+    if (this.renewing) return this.renewing;
+    // A renewed token (or Grok) is already waiting; a `goAway` on the current token can still be renewed.
+    if (this.closed || this.geminiOff || !refresh || (this.pendingSwitch && this.pendingSwitch.info !== this.info)) return Promise.resolve();
+    const expiresAt = (this.info.expiresAt ?? 0) * 1000;
+    const run = (async () => {
+      let next: LiveSessionInfo | null = null;
+      try {
+        // No arguments from here: the resume handle can never reach the worker.
+        next = await refresh();
+      } catch {
+        next = null;
+      }
+      if (this.closed || this.geminiOff) return;
+      const note = !next ? SWITCH_NOTES.mint_failed : next.provider === "gemini" ? null : this.grokNote(next);
+      this.pendingSwitch = { info: next, note };
+      if (withDeadline) this.setSwitchDeadline(Math.max(0, expiresAt - GEMINI_SWITCH_DEADLINE_MS - Date.now()));
+      this.maybeSwitch();
+    })().finally(() => {
+      this.renewing = null;
+    });
+    this.renewing = run;
+    return run;
+  }
+
+  /** Keeps the earliest forced-switch time. */
+  private setSwitchDeadline(inMs: number): void {
+    const at = Date.now() + inMs;
+    if (this.switchTimer !== null && at >= this.switchDeadline) return;
+    if (this.switchTimer !== null) window.clearTimeout(this.switchTimer);
+    this.switchDeadline = at;
+    this.switchTimer = window.setTimeout(() => {
+      this.switchTimer = null;
+      this.switchDeadline = Infinity;
+      // While a reconnect runs it takes the pending switch itself.
+      if (!this.reconnecting && !this.dropped) this.switchNow();
+    }, inMs);
+  }
+
+  private clearRenewal(): void {
+    if (this.renewTimer !== null) window.clearTimeout(this.renewTimer);
+    if (this.switchTimer !== null) window.clearTimeout(this.switchTimer);
+    this.renewTimer = null;
+    this.switchTimer = null;
+    this.switchDeadline = Infinity;
+    this.pendingSwitch = null;
+  }
+
+  /** IDLE, nothing playing, nobody talking, and the socket up. */
+  private maybeSwitch(): void {
+    if (!this.pendingSwitch || this.closed || this.reconnecting || this.dropped) return;
+    if (this.state !== "listening" || this.userSpeaking || this.responseActive || this.player.playing) return;
+    if (this.transport?.state !== "open") return;
+    this.switchNow();
+  }
+
+  /** Leaves the current socket for the pending target: the same session on a new (or the same) token, or Grok. */
+  private switchNow(): void {
+    const target = this.pendingSwitch;
+    if (!target || this.closed) return;
+    this.keepHandle();
+    this.clearRenewal();
+    if (target.info?.provider !== "gemini") {
+      void this.toGrok(target.note, target.info, true);
+      return;
+    }
+    const old = this.transport;
+    this.transport = null;
+    old?.close();
+    this.responseActive = false;
+    this.userSpeaking = false;
+    this.info = target.info;
+    if (this.lastHandle) {
+      this.openSocket(target.info, "resume");
+    } else {
+      // No handle yet (should not happen after setup): a fresh session with the replay.
+      this.replayOnOpen = true;
+      this.openSocket(target.info, "planB");
+    }
+  }
+
+  /**
+   * A resume was refused (closed or no `setupComplete`): plan B once per call, a new `live-session` and a fresh
+   * session with the last 20 turns replayed. Plan B used up, or the worker gives Grok: Grok with the replay.
+   */
+  private async resumeFailed(): Promise<void> {
+    const refresh = this.opts.refreshInfo;
+    this.clearSetupTimer();
+    const old = this.transport;
+    this.transport = null;
+    old?.close();
+    this.clearRenewal();
+    this.responseActive = false;
+    if (this.closed) return;
+    if (this.planBTried || !refresh) {
+      await this.toGrok(RESUME_FAILED_NOTE, null, true);
+      return;
+    }
+    this.planBTried = true;
+    this.setState("reconnecting");
+    let info: LiveSessionInfo;
+    try {
+      info = await refresh();
+    } catch {
+      if (!this.closed) await this.toGrok(RESUME_FAILED_NOTE, null, true);
+      return;
+    }
+    if (this.closed) return;
+    if (info.provider !== "gemini") {
+      await this.toGrok(this.grokNote(info), info, true);
+      return;
+    }
+    this.info = info;
+    // A fresh session: the old handle belongs to the session that could not be resumed.
+    this.lastHandle = null;
+    this.replayOnOpen = true;
+    this.openSocket(info, "planB");
   }
 
   /** The person stopped talking: a turn opens (or the unanswered one is moved to this end). */
@@ -424,8 +672,10 @@ export class LiveSession {
       this.fail(`${message} Try again.`);
       return;
     }
+    this.keepHandle();
     this.dropped = true;
     this.reconnecting = false;
+    this.userSpeaking = false;
     if (this.connectedAt > 0 && Date.now() - this.connectedAt > STABLE_MS) this.autoTried = false;
     this.connectedAt = 0;
     this.droppedHidden = this.droppedHidden || document.visibilityState === "hidden";
@@ -465,7 +715,14 @@ export class LiveSession {
     if (auto) this.autoTried = true;
     this.setState("reconnecting");
     try {
-      const info = await (this.geminiOff && this.opts.grokInfo ? this.opts.grokInfo : refresh)();
+      const resume = this.canResume();
+      if (resume) {
+        // Plan A: the same session with the last handle, on the current token while it lasts (also past
+        // `newSessionExpireTime`, T0 check 6), else on the renewed one (a renewal in flight is awaited, not repeated).
+        if ((!this.pendingSwitch || this.pendingSwitch.info === this.info) && !tokenLive(this.info)) await this.renew(false);
+        if (this.closed) return;
+      }
+      const info = resume ? this.info : await (this.geminiOff && this.opts.grokInfo ? this.opts.grokInfo : refresh)();
       if (this.closed) return;
       if (this.droppedHidden) {
         // A locked phone can leave the mic track ended; start it again now that the page is back.
@@ -476,6 +733,17 @@ export class LiveSession {
         await this.mic.start();
         if (this.closed) return;
         this.droppedHidden = false;
+      }
+      if (resume) {
+        this.dropped = false;
+        this.announceResume = true;
+        if (this.pendingSwitch) {
+          this.reconnecting = false;
+          this.switchNow();
+        } else {
+          this.openSocket(this.info, "resume");
+        }
+        return;
       }
       // A voice the socket refused stays replaced after a reconnect.
       this.info = this.voiceRetried && info.companyVoice ? { ...info, voice: info.companyVoice } : info;
@@ -497,6 +765,7 @@ export class LiveSession {
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
     this.clearSetupTimer();
+    this.clearRenewal();
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
@@ -537,6 +806,7 @@ export class LiveSession {
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
     this.clearSetupTimer();
+    this.clearRenewal();
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
@@ -564,7 +834,16 @@ export class LiveSession {
   private configure(): void {
     const transport = this.transport;
     if (!transport) return;
-    transport.configure({ info: this.info, instructions: this.opts.instructions });
+    const resumeHandle = this.openMode === "resume" ? this.lastHandle : null;
+    transport.configure({ info: this.info, instructions: this.opts.instructions, ...(resumeHandle ? { resumeHandle } : {}) });
+    if (resumeHandle) {
+      // The same Gemini session goes on: no greeting and no replay; it already has the conversation.
+      this.replayOnOpen = false;
+      if (this.announceResume) this.addNote("Reconnected.");
+      this.announceResume = false;
+      this.setState(this.player.playing ? "speaking" : "listening");
+      return;
+    }
     const replay = this.replayOnOpen ? this.replayText() : null;
     this.replayOnOpen = false;
     if (replay) {
@@ -610,6 +889,7 @@ export class LiveSession {
       return;
     }
     if (!this.player.playing) this.setState("listening");
+    this.maybeSwitch();
   }
 
   /** Code, not the model, sends every finished utterance; a short quiet window joins a sentence split by a pause. */
