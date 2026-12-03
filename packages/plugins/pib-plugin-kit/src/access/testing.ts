@@ -59,7 +59,8 @@ import { ACCESS_EVENTS, accessCompanyScope, parseAccessRow } from "./switch.js";
 export const NAMED_DATA_HANDLERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "partnersinbiz.studio": ["overview", "assets", "asset", "client-summaries", "generations", "canvases", "canvas", "canvas-versions", "canvas-comments"],
   "partnersinbiz.voice": ["status", "agent-voice"],
-  "partnersinbiz.cockpit": ["browser.live.tab-visible"],
+  // `member-economics` (PAR-16299) runs its own owner gate first (`assertOwner`); it is not a table-guard row.
+  "partnersinbiz.cockpit": ["browser.live.tab-visible", "member-economics"],
 });
 
 /** Section 4.5 item 3; the `agent.tools.register` capability string is not a call. */
