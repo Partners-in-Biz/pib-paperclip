@@ -37,7 +37,7 @@ import { DUE_TERMS, projectFixPath, stuckText } from "../engine/due.js";
 import { suggestBusinessType } from "../engine/business-type.js";
 import { fixPlurals, lowerFirst, plural } from "../engine/plain.js";
 import { BUSINESS_TYPES, PLANS, type BusinessType } from "../templates/plans.js";
-import { readCrmProfile } from "./crm-profile.js";
+import { ensureClientSeoProject, readCrmProfile } from "./crm-profile.js";
 import { ExtrasChoices, ExtrasList } from "./extras.js";
 import { StatePill, quietLink, shortUrl, small, type LinkProps } from "./parts.js";
 import { TEAM_SETUP_HREF } from "./role-skills.js";
@@ -453,13 +453,16 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
   }
 
   const plan = businessType ? PLANS[businessType] : null;
+  const clientName = client?.name ?? clients?.find((c) => c.client === forClient)?.name ?? null;
   async function submit() {
     if (!businessType) return;
     setSaving(true);
     setError("");
     try {
+      const clientProjectId = chosen && clientName ? await ensureClientSeoProject(companyId, chosen, clientName) : null;
       const result = (await create({
         client: chosen ? `${chosen.kind}:${chosen.id}` : null,
+        ...(clientProjectId ? { clientProjectId } : {}),
         siteUrl,
         siteName: siteName || undefined,
         businessType,
@@ -480,7 +483,6 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
     }
   }
 
-  const clientName = client?.name ?? clients?.find((c) => c.client === forClient)?.name ?? null;
   return (
     <Modal
       open={open}
