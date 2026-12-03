@@ -602,6 +602,7 @@ export function LivePanel({
           return;
         }
         const agentId = agentIdRef.current;
+        // Gemini or Grok per the company's `liveProvider`; Grok with a `fallbackReason` when Gemini is not available.
         const info = (await startLive({ agentId })) as LiveSessionInfo;
         let companyName: string | null = null;
         try {
@@ -616,6 +617,8 @@ export function LivePanel({
           instructions: buildInstructions({ personName: null, companyName, pageIssueRef, now: new Date() }),
           userId,
           refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
+          // A Gemini call that fails before its first audio restarts here, and stays on Grok.
+          grokInfo: () => startLive({ agentId, provider: "grok" }) as Promise<LiveSessionInfo>,
         });
         session.current = live;
         await live.start();

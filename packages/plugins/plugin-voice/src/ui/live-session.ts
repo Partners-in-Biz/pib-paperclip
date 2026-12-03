@@ -4,6 +4,7 @@ import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
 import type { LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import { GeminiLiveTransport } from "./live-transport-gemini.js";
 import { XaiLiveTransport } from "./live-transport-xai.js";
 import type { CallRecord, LiveTurnRow, LogEntry, SaveTarget } from "./transcript-report.js";
 import { newUuid } from "./uuid.js";
@@ -19,7 +20,26 @@ export interface TranscriptEntry {
   final: boolean;
 }
 
+/** Why a call that asked for Gemini runs on Grok (the worker's `LiveFallbackReason`, `actions.ts`). */
+export type LiveFallbackReason = "no_key" | "budget_day" | "budget_month" | "state_error" | "mint_failed";
+
+/** One line in the transcript per reason (plan PAR-16196 T3a). */
+export const FALLBACK_NOTES: Record<LiveFallbackReason, string> = {
+  no_key: "Gemini Live has no key in Voice settings; this call runs on Grok.",
+  budget_day: "Today's Gemini Live budget is used up; this call runs on Grok.",
+  budget_month: "This month's Gemini Live budget is used up; this call runs on Grok.",
+  state_error: "The Gemini Live budget could not be checked; this call runs on Grok.",
+  mint_failed: "Gemini Live could not start a session; this call runs on Grok.",
+};
+
+/** Gemini sent `setupComplete` in 0.5-1.1 s in T0; past this the call restarts on Grok. */
+export const GEMINI_SETUP_TIMEOUT_MS = 10_000;
+
 export interface LiveSessionInfo {
+  /** Absent on an older worker: Grok. */
+  provider?: "grok" | "gemini";
+  /** Set when the call asked for Gemini and the worker returned Grok instead. */
+  fallbackReason?: LiveFallbackReason;
   token: string;
   url: string;
   voice: string;
@@ -70,8 +90,13 @@ export interface LiveSessionOptions {
    */
   onAutosave?: (call: CallRecord) => void | Promise<void>;
   autosaveMs?: number;
-  /** One provider connection per (re)open. Default: xAI. */
-  createTransport?: () => LiveTransport;
+  /**
+   * Grok info for this call whatever the company setting (`live-session` with `provider: "grok"`). Used once when
+   * Gemini fails before its first audio, and for every reconnect after that. Without it a Gemini failure is a drop.
+   */
+  grokInfo?: () => Promise<LiveSessionInfo>;
+  /** One provider connection per (re)open. Default: Gemini for `provider: "gemini"`, else xAI. */
+  createTransport?: (info: LiveSessionInfo) => LiveTransport;
 }
 
 interface Turn {
@@ -140,6 +165,12 @@ export class LiveSession {
   private readonly liveTurns: LiveTurnRow[] = [];
   /** The latest turn that has no audio yet. */
   private pendingTurn: LiveTurnRow | null = null;
+  /** The call runs on Grok from here on: no Gemini retry in this call. */
+  private geminiOff = false;
+  /** Gemini audio has played in this call: a later failure is a drop, not a pre-audio fallback. */
+  private geminiHeard = false;
+  private setupTimer: number | null = null;
+  private readonly fallbackNoted = new Set<string>();
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -213,28 +244,58 @@ export class LiveSession {
 
   /** Handlers ignore a transport that is no longer `this.transport`, so a replaced one cannot end the call. */
   private openSocket(info: LiveSessionInfo): void {
-    const transport = (this.opts.createTransport ?? (() => new XaiLiveTransport()))();
+    this.noteFallback(info);
+    const gemini = info.provider === "gemini" && !this.geminiOff;
+    const make = this.opts.createTransport ?? ((i: LiveSessionInfo) => (i.provider === "gemini" ? new GeminiLiveTransport() : new XaiLiveTransport()));
+    const transport = make(info);
     this.transport = transport;
     this.dropped = false;
+    this.clearSetupTimer();
     const live = (): boolean => transport === this.transport && !this.closed;
+    let opened = false;
+    let ready = false;
+    /** Gemini has not spoken yet in this call, and Grok is there to take over. */
+    const preAudio = (): boolean => gemini && !this.geminiHeard && !this.geminiOff && !!this.opts.grokInfo;
+    if (gemini) {
+      this.setupTimer = window.setTimeout(() => {
+        this.setupTimer = null;
+        if (live() && !ready && preAudio()) void this.fallBackToGrok("did not answer in time");
+      }, GEMINI_SETUP_TIMEOUT_MS);
+    }
     const events: LiveTransportEvents = {
       open: () => {
         if (transport !== this.transport) return;
+        opened = true;
         this.connectedAt = Date.now();
         this.reconnecting = false;
         this.configure();
       },
+      ready: () => {
+        if (transport !== this.transport) return;
+        ready = true;
+        this.clearSetupTimer();
+      },
       fault: () => {
-        if (live()) this.onDrop("The voice connection dropped.");
+        if (!live()) return;
+        if (preAudio()) void this.fallBackToGrok(opened ? "dropped before it spoke" : "could not connect");
+        else this.onDrop("The voice connection dropped.");
       },
       close: (e) => {
         console.warn("[pib-voice] socket closed", { code: e.code, reason: e.reason, wasClean: e.wasClean, ending: this.closed });
         if (!live()) return;
+        if (preAudio()) {
+          const why = e.reason ? `${e.code}: ${clip(e.reason, 80)}` : String(e.code);
+          void this.fallBackToGrok(
+            !opened ? "could not connect" : !ready ? (e.code === 1000 ? "closed before the session was set up" : `refused the session setup (${why})`) : "closed before it spoke",
+          );
+          return;
+        }
         this.onDrop(e.code === 1008 || e.code === 4001 ? "The voice pass expired or was refused." : "The voice connection closed.");
       },
-      audio: (pcm) => {
+      audio: (pcm, sampleRate) => {
         if (!live()) return;
-        this.player.enqueue(pcm);
+        if (gemini) this.geminiHeard = true;
+        this.player.enqueue(pcm, sampleRate);
         this.markFirstAudio();
         this.setState("speaking");
         this.bumpIdle();
@@ -284,6 +345,53 @@ export class LiveSession {
       },
     };
     transport.open(info, events);
+  }
+
+  private clearSetupTimer(): void {
+    if (this.setupTimer !== null) window.clearTimeout(this.setupTimer);
+    this.setupTimer = null;
+  }
+
+  /** The worker gave Grok for a call that asked for Gemini: say why once, and stay on Grok for this call. */
+  private noteFallback(info: LiveSessionInfo): void {
+    if (info.provider === "gemini") return;
+    const reason = info.fallbackReason;
+    if (!reason) return;
+    this.geminiOff = true;
+    if (this.fallbackNoted.has(reason)) return;
+    this.fallbackNoted.add(reason);
+    this.addNote(FALLBACK_NOTES[reason] ?? `Gemini Live is not available (${clip(String(reason), 40)}); this call runs on Grok.`);
+  }
+
+  /**
+   * Gemini failed before its first audio (socket refused, setup refused, closed before `setupComplete`, no answer):
+   * restart the same call on Grok once, with a note. Gemini is not tried again in this call. The slice stays counted.
+   */
+  private async fallBackToGrok(why: string): Promise<void> {
+    const grok = this.opts.grokInfo;
+    if (this.closed || this.geminiOff || !grok) return;
+    this.geminiOff = true;
+    this.clearSetupTimer();
+    const old = this.transport;
+    this.transport = null;
+    old?.close();
+    this.connectedAt = 0;
+    this.responseActive = false;
+    this.player.flush();
+    this.addNote(`Gemini Live ${why}; restarted this call on Grok.`);
+    this.setState("connecting");
+    try {
+      const info = await grok();
+      if (this.closed) return;
+      this.info = info;
+      this.openSocket(info);
+    } catch (err) {
+      if (this.closed) return;
+      // Retry (or the page coming back) tries Grok again through `reconnect`.
+      this.dropped = true;
+      this.setState("disconnected");
+      this.opts.onError(errorMessage(err) ? `Could not start Grok: ${errorText(err)}` : "Could not start Grok.");
+    }
   }
 
   /** The person stopped talking: a turn opens (or the unanswered one is moved to this end). */
@@ -357,7 +465,7 @@ export class LiveSession {
     if (auto) this.autoTried = true;
     this.setState("reconnecting");
     try {
-      const info = await refresh();
+      const info = await (this.geminiOff && this.opts.grokInfo ? this.opts.grokInfo : refresh)();
       if (this.closed) return;
       if (this.droppedHidden) {
         // A locked phone can leave the mic track ended; start it again now that the page is back.
@@ -388,6 +496,7 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearSetupTimer();
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
@@ -427,6 +536,7 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearSetupTimer();
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
