@@ -5,6 +5,7 @@ import {
   useHostNavigation,
   type PluginPageProps,
   type PluginSidebarProps,
+  type PluginTaskSidePanelTabProps,
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
@@ -24,6 +25,7 @@ import { MaintenancePanel } from "./maintenance.js";
 import { PolicyPanel } from "./policy.js";
 import { BrowserPanel } from "./browser-page.js";
 import { BrowserLiveChipBody } from "./browser-live-chip.js";
+import { BrowserLiveTabBody } from "./browser-live-tab.js";
 import { ProfilePanel } from "./profile.js";
 import { NotificationsPage } from "./NotificationsPage.js";
 import { HostedView, hostedAllowed, useHostedUsage } from "./hosted.js";
@@ -458,6 +460,19 @@ export function BrowserLiveChip(props: PluginWidgetProps) {
   return (
     <AccessGate state={access} kind="widget">
       <BrowserLiveChipBody {...props} />
+    </AccessGate>
+  );
+}
+
+/**
+ * The task side panel's "Live browser" tab (PAR-16238 T3). The host shows it only while the worker's
+ * `browser.live.tab-visible` says so; the gate still keeps a person without the Cockpit from polling anything.
+ */
+export function BrowserLiveTab(props: PluginTaskSidePanelTabProps) {
+  const access = useAccess(useAccessMe(), props.context.companyId);
+  return (
+    <AccessGate state={access} kind="widget">
+      <BrowserLiveTabBody {...props} />
     </AccessGate>
   );
 }

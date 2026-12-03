@@ -68,6 +68,8 @@ const SLOT_CAPABILITY: Record<string, string> = {
   sidebarPanel: "ui.sidebar.register",
   page: "ui.page.register",
   detailTab: "ui.detailTab.register",
+  // server/src/services/plugin-capability-validator.ts:180
+  taskSidePanelTab: "ui.detailTab.register",
   dashboardWidget: "ui.dashboardWidget.register",
   globalToolbarButton: "ui.action.register",
   toolbarButton: "ui.action.register",
