@@ -119,4 +119,21 @@ d("member economics (Postgres)", () => {
     for (const [label, ctx] of refused) await expect(read(w, A, ctx ?? null), label).rejects.toThrow(/owner only/);
     expect(calls).toBe(0);
   });
+
+  it("adds the host's cost report per window and the rate; a failed cost read keeps the revenue and says why", async () => {
+    const w = await make();
+    const calls: Array<Record<string, unknown>> = [];
+    (w.ctx as unknown as { costs: unknown }).costs = { byUser: async (p: Record<string, unknown>) => (calls.push(p), { activeUserCount: 1, rows: [], team: {} }) };
+    const ok = await read(w);
+    expect(calls.map((c) => c.companyId)).toEqual([A, A, A]);
+    expect(calls.every((c) => typeof c.from === "string" && typeof c.to === "string")).toBe(true);
+    expect(Object.keys(ok.cost).sort()).toEqual(["30d", "90d", "month"]);
+    expect(ok.usdRate).toBeGreaterThan(0);
+    expect(ok.costError).toBeNull();
+    (w.ctx as unknown as { costs: unknown }).costs = { byUser: async () => { throw new Error("costs.by-user.read is not granted"); } };
+    const failed = await read(w);
+    expect(failed.cost["30d"]).toBeNull();
+    expect(failed.costError).toMatch(/not granted/);
+    expect(failed.windows).toHaveLength(3);
+  });
 });
