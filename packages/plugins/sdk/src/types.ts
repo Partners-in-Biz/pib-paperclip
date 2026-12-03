@@ -58,6 +58,7 @@ import type {
   FinanceEventKind,
   FinanceDirection,
   FinanceUnit,
+  CostByUserReport,
 } from "@paperclipai/shared";
 import type { PluginDataContext, PluginPerformActionContext } from "./protocol.js";
 
@@ -1257,6 +1258,37 @@ export interface PluginFinanceClient {
   recordEvent(input: PluginFinanceEventInput): Promise<PluginFinanceEventResult>;
 }
 
+// ---------------------------------------------------------------------------
+// Plugin cost reads
+// ---------------------------------------------------------------------------
+
+/** Parameters of `ctx.costs.byUser`. */
+export interface PluginCostsByUserParams {
+  /** Required. Must be the invocation's company. */
+  companyId: string;
+  /** Inclusive start, ISO date or timestamp. */
+  from?: string;
+  /** Inclusive end, ISO date or timestamp. */
+  to?: string;
+}
+
+/** Same shape as `GET /companies/:companyId/costs/by-user`. */
+export type PluginCostsByUserReport = CostByUserReport;
+
+/**
+ * `ctx.costs` — read the company's cost reports.
+ *
+ * Requires `costs.by-user.read` capability.
+ */
+export interface PluginCostsClient {
+  /**
+   * Spend per member for the company. With neither `from` nor `to` the range is
+   * the current UTC month, as on the route. The host knows no person here: a
+   * plugin that shows this report must check the viewer is an owner itself.
+   */
+  byUser(params: PluginCostsByUserParams): Promise<PluginCostsByUserReport>;
+}
+
 /**
  * `ctx.telemetry` — emit plugin-scoped telemetry to the host's external
  * telemetry pipeline.
@@ -2421,6 +2453,9 @@ export interface PluginContext {
 
   /** Write finance ledger events. Requires `finance.events.create`. */
   finance: PluginFinanceClient;
+
+  /** Read the per-member cost report. Requires `costs.by-user.read`. */
+  costs: PluginCostsClient;
 
   /** Emit plugin-scoped external telemetry. Requires `telemetry.track`. */
   telemetry: PluginTelemetryClient;

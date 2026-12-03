@@ -1535,6 +1535,12 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      costs: {
+        async byUser(params) {
+          return callHost("costs.byUser", params);
+        },
+      },
+
       telemetry: {
         async track(
           eventName: string,

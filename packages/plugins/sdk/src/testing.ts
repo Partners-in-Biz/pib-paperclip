@@ -46,6 +46,7 @@ import type {
   PermissionKey,
   PrincipalType,
   PluginFinanceEventInput,
+  PluginCostsByUserReport,
 } from "./types.js";
 import { NOOP_PLUGIN_TRACER } from "./types.js";
 import type {
@@ -142,6 +143,8 @@ export interface TestHarness {
     executionWorkspaces?: PluginExecutionWorkspaceMetadata[];
     accessMembers?: PluginAccessMember[];
     principalGrants?: PrincipalPermissionGrant[];
+    /** What `ctx.costs.byUser` answers per company; an unseeded company gets an empty report. */
+    costsByUser?: Array<{ companyId: string; report: PluginCostsByUserReport }>;
   }): void;
   setConfig(config: Record<string, unknown>): void;
   /**
@@ -533,6 +536,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const metrics: TestHarness["metrics"] = [];
   const telemetry: TestHarness["telemetry"] = [];
   const financeEvents: TestHarness["financeEvents"] = [];
+  const costsByUserReports = new Map<string, PluginCostsByUserReport>();
   const dbQueries: TestHarness["dbQueries"] = [];
   const dbExecutes: TestHarness["dbExecutes"] = [];
 
@@ -2643,6 +2647,19 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         return { id, created: true };
       },
     },
+    costs: {
+      async byUser(params) {
+        requireCapability(manifest, capabilitySet, "costs.by-user.read");
+        const companyId = requireCompanyId(params?.companyId);
+        const seeded = costsByUserReports.get(companyId);
+        if (seeded) return structuredClone(seeded);
+        return {
+          activeUserCount: 0,
+          rows: [],
+          team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 },
+        };
+      },
+    },
     telemetry: {
       async track(eventName, dimensions) {
         requireCapability(manifest, capabilitySet, "telemetry.track");
@@ -2671,6 +2688,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     seed(input) {
       for (const row of input.lifecycleEvents ?? []) lifecycleEvents.set(row.id, row);
       for (const row of input.companies ?? []) companies.set(row.id, row);
+      for (const row of input.costsByUser ?? []) costsByUserReports.set(row.companyId, structuredClone(row.report));
       for (const row of input.projects ?? []) projects.set(row.id, row);
       for (const row of input.projectInstanceSecrets ?? []) projectInstanceSecrets.set(JSON.stringify([row.companyId, row.projectId]), structuredClone(row.values));
       for (const row of input.issues ?? []) {

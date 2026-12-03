@@ -204,6 +204,13 @@ export interface HostServices {
     write(params: WorkerToHostMethods["metrics.write"][0]): Promise<void>;
   };
 
+  /** Provides `costs.byUser`. */
+  costs: {
+    byUser(
+      params: WorkerToHostMethods["costs.byUser"][0],
+    ): Promise<WorkerToHostMethods["costs.byUser"][1]>;
+  };
+
   /** Provides `finance.recordEvent`. */
   finance: {
     recordEvent(
@@ -473,6 +480,9 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Finance
   "finance.recordEvent": "finance.events.create",
+
+  // Costs
+  "costs.byUser": "costs.by-user.read",
 
   // Telemetry
   "telemetry.track": "telemetry.track",
@@ -873,6 +883,16 @@ export function createHostClientHandlers(
     // Finance: gated() refuses a missing capability and a companyId outside the invocation's company.
     "finance.recordEvent": gated("finance.recordEvent", async (params) => {
       return services.finance.recordEvent(params);
+    }),
+
+    // Costs: strict company scope. The call must name the invocation's company; a call with
+    // no companyId or no invocation company is refused, never widened to another company.
+    "costs.byUser": gated("costs.byUser", async (params, context) => {
+      if (!readNonEmptyString(isRecord(params) ? params.companyId : null)) {
+        throw missingCompanyContextError("costs.byUser", null, context);
+      }
+      const companyId = resolveRequiredCompanyId("costs.byUser", params, context);
+      return services.costs.byUser({ ...params, companyId });
     }),
 
     // Telemetry

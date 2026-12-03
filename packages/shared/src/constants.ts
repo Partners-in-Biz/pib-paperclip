@@ -1383,6 +1383,11 @@ export const PLUGIN_CAPABILITIES = [
   "goals.update",
   "activity.read",
   "costs.read",
+  // Read the per-member cost report (CostByUserReport) for the invocation's
+  // company through ctx.costs.byUser. Money data per person: a fixed list in
+  // server/src/__tests__/plugin-costs-by-user-host.test.ts names the plugins
+  // allowed to declare it (Cockpit only). Not granted by costs.read.
+  "costs.by-user.read",
   "issues.orchestration.read",
   "access.members.read",
   "access.invites.read",

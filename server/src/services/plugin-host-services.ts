@@ -79,6 +79,8 @@ import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
 import { badRequest, unprocessable } from "../errors.js";
 import { financeService } from "./finance.js";
+import { costService } from "./costs.js";
+import { z } from "zod";
 import type { PluginEventBus } from "./plugin-event-bus.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -763,6 +765,16 @@ const PLUGIN_FINANCE_EVENT_FIELDS = [
   "billingCode", "description", "provider", "pricingTier", "region", "model",
   "quantity", "unit", "externalInvoiceId", "metadataJson",
 ] as const;
+
+/** Same dates the cost routes accept (routes/costs.ts reportDateSchema): ISO date, or ISO timestamp with offset. */
+const costReportDateSchema = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
+
+function parsePluginCostDate(name: "from" | "to", value: unknown): Date | undefined {
+  if (value === undefined || value === null) return undefined;
+  const date = costReportDateSchema.safeParse(value).success ? new Date(value as string) : null;
+  if (!date || Number.isNaN(date.getTime())) throw unprocessable(`invalid '${name}' date`);
+  return date;
+}
 
 export function buildHostServices(
   db: Db,
@@ -1956,6 +1968,22 @@ export function buildHostServices(
           { actorType: "plugin", actorId: pluginId },
         );
         return { id: event.id, created };
+      },
+    },
+
+    costs: {
+      // PAR-16298 (plan PAR-16281 D4): the route's own aggregation, so the report cannot drift from
+      // Costs -> By user. The SDK gate already holds the company to the invocation's; the owner
+      // check stays in the plugin, because a worker-to-host call carries no person.
+      async byUser(params) {
+        const input = (params ?? {}) as unknown as Record<string, unknown>;
+        const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
+        if (!companyId) throw unprocessable("companyId is required");
+        const from = parsePluginCostDate("from", input.from);
+        const to = parsePluginCostDate("to", input.to);
+        if (from && to && from > to) throw unprocessable("from must not be after to");
+        await ensurePluginAvailableForCompany(companyId);
+        return costService(db).byUser(companyId, from || to ? { from, to } : undefined);
       },
     },
 
