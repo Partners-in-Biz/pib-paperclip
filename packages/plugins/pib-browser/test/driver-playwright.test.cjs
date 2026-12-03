@@ -613,3 +613,304 @@ test('real Chromium through the dispatcher: timeout names the cause, session sur
     srv.close();
   }
 });
+
+test('driver-playwright automatic-login methods (PAR-16267)', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const http = require('node:http');
+  const { inPageFetch, FETCH_BODY_CAP, cookieDomainPattern, isOneTimeCodeInput, stepTimeoutMs } = require('../src/driver-playwright.cjs');
+  const closed = () => { const e = new Error('Target page, context or browser has been closed'); e.name = 'TargetClosedError'; return e; };
+  const make = (page, { env = {}, contextOver = {}, opts = {}, origins = ['https://example.com'], profileRoot = '/tmp', launched = [] } = {}) => {
+    const fakeContext = Object.assign({ pages: () => [page], route: async () => {}, on: () => {}, close: async () => {} }, contextOver);
+    const fakePw = { chromium: { launchPersistentContext: async (p, o) => { launched.push({ p, o }); return fakeContext; } } };
+    return createPlaywrightBrowser({ playwright: fakePw, profileRoot, env })
+      .newContext({ origins, guard: () => true, identity: 'pib:qa', loginTools: true, ...opts });
+  };
+  // A fake page: `dom` maps a selector to its elements ({type, action}); `inputs` is every <input>; `frames` are frame URLs.
+  const fakePage = ({ url = 'https://example.com/auth', body = '', dom = {}, inputs = [], frames = [], over = {} } = {}) => {
+    const state = { url, body, dom, inputs, frames, calls: [] };
+    const page = Object.assign({
+      url: () => state.url, on: () => {}, mainFrame: () => ({}), screenshot: async () => {},
+      goto: async () => {},
+      frames: () => state.frames.map((u) => ({ url: () => u })),
+      locator: (sel) => {
+        const els = () => (sel === 'input' ? state.inputs : state.dom[sel] || []);
+        return {
+          count: async () => { state.calls.push(['count', sel]); return els().length; },
+          innerText: async (o) => { state.calls.push(['innerText', o && o.timeout]); return typeof state.body === 'function' ? state.body() : state.body; },
+          first: () => ({
+            getAttribute: async (name, o) => {
+              state.calls.push(['getAttribute', sel, o && o.timeout]);
+              if (!els().length) throw new Error('Timeout 30000ms exceeded.');
+              return els()[0][name] ?? null;
+            },
+            evaluate: async (fn, arg, o) => {
+              state.calls.push(['evaluate', sel, o && o.timeout]);
+              const el = els()[0];
+              return fn({ form: el.action === undefined ? null : { action: el.action } });
+            }
+          }),
+          evaluateAll: async (fn) => fn(els().map((i) => ({ getAttribute: (k) => i[k] ?? null, id: i.id || '' }))),
+          click: async (o) => { state.calls.push(['click', o]); },
+          fill: async (v, o) => { state.calls.push(['fill', o]); }
+        };
+      }
+    }, over);
+    return { page, state };
+  };
+  const loginDom = {
+    'input[name=email]': [{ type: 'email' }],
+    'input[name=password]': [{ type: 'password', action: 'https://example.com/api/auth/sign-in/email' }],
+    'input[type=password]': [{ type: 'password' }],
+    'button[type=submit]': [{ type: 'submit' }]
+  };
+  const sel = { user: 'input[name=email]', password: 'input[name=password]', submit: 'button[type=submit]' };
+
+  await t.test('without loginTools the context keys are as before', () => {
+    const { page } = fakePage();
+    const ctx = make(page, { opts: { loginTools: false } });
+    assert.ok(!('fetchFromPage' in ctx) && !('waitLoginOrLoggedIn' in ctx) && !('clearSiteCookies' in ctx));
+  });
+
+  await t.test('stepTimeoutMs: unset, 0, negative and junk mean not given; the most is 60 s', () => {
+    for (const [raw, want] of [[undefined, null], [null, null], ['', null], [0, null], [-5, null], ['abc', null], [2500, 2500], [2500.7, 2500], [999999, 60000]]) {
+      assert.equal(stepTimeoutMs(raw), want, JSON.stringify(raw));
+    }
+  });
+
+  await t.test('goto passes timeoutMs to Playwright and caps the settle wait at the time left', async () => {
+    const calls = [];
+    const { page } = fakePage({ over: {
+      goto: async (url, o) => { calls.push(['goto', o]); await new Promise((r) => setTimeout(r, 120)); },
+      waitForLoadState: async (s, o) => { calls.push(['settle', o.timeout]); }
+    } });
+    const ctx = make(page);
+    await ctx.goto('https://example.com/auth', { timeoutMs: 1000 });
+    assert.deepEqual(calls[0], ['goto', { waitUntil: 'domcontentloaded', timeout: 1000 }]);
+    assert.ok(calls[1][1] > 0 && calls[1][1] <= 900, JSON.stringify(calls));
+    calls.length = 0;
+    await ctx.goto('https://example.com/auth');
+    assert.deepEqual(calls, [['goto', { waitUntil: 'domcontentloaded' }], ['settle', 8000]]);
+  });
+
+  await t.test('goto skips the settle wait when no time is left', async () => {
+    const calls = [];
+    const { page } = fakePage({ over: {
+      goto: async () => { calls.push('goto'); await new Promise((r) => setTimeout(r, 60)); },
+      waitForLoadState: async () => { calls.push('settle'); }
+    } });
+    await make(page).goto('https://example.com/auth', { timeoutMs: 20 });
+    assert.deepEqual(calls, ['goto']);
+  });
+
+  await t.test('fill and click pass timeoutMs as the action timeout; without it the old default stays', async () => {
+    const { page, state } = fakePage();
+    const ctx = make(page, { env: { PIB_BROWSER_ACTION_TIMEOUT_MS: '4000' } });
+    await ctx.fill('#u', 'x', { timeoutMs: 1500 });
+    await ctx.click('#s', undefined, { timeoutMs: 900 });
+    await ctx.fill('#u', 'x');
+    await ctx.click('#s');
+    await ctx.click('#s', undefined, { timeoutMs: 0 });
+    assert.deepEqual(state.calls.filter((c) => c[0] === 'fill' || c[0] === 'click'),
+      [['fill', { timeout: 1500 }], ['click', { timeout: 900 }], ['fill', { timeout: 4000 }], ['click', { timeout: 4000 }], ['click', { timeout: 4000 }]]);
+  });
+
+  await t.test('waitLoginOrLoggedIn answers logged_out early on loginUrl with the password field', async () => {
+    const { page, state } = fakePage({ url: 'https://example.com/auth?next=%2Finbox', dom: loginDom });
+    const ctx = make(page);
+    const t0 = Date.now();
+    const r = await ctx.waitLoginOrLoggedIn({ expect: 'Inbox', loginUrl: 'https://example.com/auth', passwordSelector: 'input[name=password]', timeoutMs: 5000 });
+    assert.deepEqual(r, { state: 'logged_out' });
+    assert.ok(Date.now() - t0 < 1000);
+    assert.ok(state.calls.some((c) => c[0] === 'innerText' && c[1] >= 1 && c[1] <= 5000));
+  });
+
+  await t.test('waitLoginOrLoggedIn waits for the text and answers logged_in', async () => {
+    let reads = 0;
+    const { page } = fakePage({ url: 'https://example.com/inbox', body: () => (++reads >= 3 ? 'Inbox New task' : 'Loading'), dom: loginDom });
+    const r = await make(page).waitLoginOrLoggedIn({ expect: 'Inbox', loginUrl: 'https://example.com/auth', passwordSelector: 'input[name=password]', timeoutMs: 3000 });
+    assert.deepEqual(r, { state: 'logged_in' });
+    assert.equal(reads, 3);
+  });
+
+  await t.test('waitLoginOrLoggedIn: on loginUrl without the field, or on another path, waits to the timeout', async () => {
+    for (const [url, dom] of [['https://example.com/auth', {}], ['https://example.com/other', loginDom], ['https://evil.example/auth', loginDom]]) {
+      const { page } = fakePage({ url, dom });
+      const t0 = Date.now();
+      const r = await make(page).waitLoginOrLoggedIn({ expect: 'Inbox', loginUrl: 'https://example.com/auth', passwordSelector: 'input[name=password]', timeoutMs: 400 });
+      const took = Date.now() - t0;
+      assert.deepEqual(r, { state: 'timeout' }, url);
+      assert.ok(took >= 350 && took < 2000, String(took));
+    }
+  });
+
+  await t.test('waitLoginOrLoggedIn lets a closed target through', async () => {
+    const { page } = fakePage({ body: () => { throw closed(); } });
+    await assert.rejects(() => make(page).waitLoginOrLoggedIn({ expect: 'x', timeoutMs: 500 }), (e) => e.name === 'TargetClosedError');
+  });
+
+  await t.test('inspectLoginForm: counts, types, same-origin action, no challenge on a plain form', async () => {
+    const { page, state } = fakePage({ dom: loginDom, inputs: [{ type: 'email', name: 'email' }, { type: 'password', name: 'password', autocomplete: 'current-password' }, { type: 'hidden', name: '__RequestVerificationToken' }] });
+    const r = await make(page).inspectLoginForm(sel);
+    assert.deepEqual(r, {
+      fields: { user: { count: 1, type: 'email' }, password: { count: 1, type: 'password' }, submit: { count: 1, type: 'submit' } },
+      passwordFields: 1, formAction: 'https://example.com/api/auth/sign-in/email', formActionSameOrigin: true, oneTimeCode: false, captcha: false
+    });
+    assert.ok(state.calls.filter((c) => c[0] === 'getAttribute').every((c) => c[2] === 2000));
+  });
+
+  await t.test('inspectLoginForm does not wait on a selector with no match', async () => {
+    const { page, state } = fakePage({ dom: { 'input[name=password]': loginDom['input[name=password]'] } });
+    const r = await make(page).inspectLoginForm(sel);
+    assert.deepEqual(r.fields.user, { count: 0, type: null });
+    assert.deepEqual(r.fields.submit, { count: 0, type: null });
+    assert.ok(!state.calls.some((c) => c[0] === 'getAttribute' && c[1] !== 'input[name=password]'));
+  });
+
+  await t.test('inspectLoginForm flags two password fields and a cross-origin form action', async () => {
+    const dom = { ...loginDom,
+      'input[name=password]': [{ type: 'password', action: 'https://collector.evil/steal' }],
+      'input[type=password]': [{ type: 'password' }, { type: 'password' }] };
+    const r = await make(fakePage({ dom }).page).inspectLoginForm(sel);
+    assert.equal(r.passwordFields, 2);
+    assert.equal(r.formActionSameOrigin, false);
+    assert.equal(r.formAction, 'https://collector.evil/steal');
+  });
+
+  await t.test('inspectLoginForm: a password field outside any form answers formAction null', async () => {
+    const dom = { ...loginDom, 'input[name=password]': [{ type: 'password' }] };
+    const r = await make(fakePage({ dom }).page).inspectLoginForm(sel);
+    assert.equal(r.formAction, null);
+    assert.equal(r.formActionSameOrigin, null);
+  });
+
+  await t.test('inspectLoginForm flags a one-time-code field by autocomplete and by name or id', async () => {
+    for (const input of [{ type: 'text', autocomplete: 'one-time-code' }, { type: 'text', name: 'totp_code' }, { type: 'tel', id: 'mfaInput' }, { type: 'text', name: 'verification_code' }, { type: 'number', id: '2fa' }, { type: 'text', name: 'otp' }]) {
+      const r = await make(fakePage({ dom: loginDom, inputs: [{ type: 'email', name: 'email' }, input] }).page).inspectLoginForm(sel);
+      assert.equal(r.oneTimeCode, true, JSON.stringify(input));
+    }
+    assert.equal(isOneTimeCodeInput({ type: 'hidden', name: 'otp_nonce' }), false);
+    assert.equal(isOneTimeCodeInput({ type: 'text', name: 'email', autocomplete: 'username' }), false);
+  });
+
+  await t.test('inspectLoginForm flags a CAPTCHA frame or widget', async () => {
+    for (const frames of [['https://www.google.com/recaptcha/api2/anchor?k=1'], ['https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x'], ['https://newassets.hcaptcha.com/captcha/v1/x']]) {
+      const r = await make(fakePage({ dom: loginDom, frames: ['https://example.com/auth', ...frames] }).page).inspectLoginForm(sel);
+      assert.equal(r.captcha, true, frames[0]);
+    }
+    const widget = await make(fakePage({ dom: { ...loginDom, '.g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]': [{}] } }).page).inspectLoginForm(sel);
+    assert.equal(widget.captcha, true);
+  });
+
+  await t.test('fetchFromPage: same-origin fetch in the page, body capped, status kept', async (tt) => {
+    const big = 'x'.repeat(FETCH_BODY_CAP * 3);
+    const srv = http.createServer((q, r) => {
+      if (q.url === '/slow') return setTimeout(() => r.end('late'), 3000);
+      r.statusCode = q.url === '/big' ? 200 : 403;
+      r.setHeader('content-type', 'application/json');
+      r.end(q.url === '/big' ? big : JSON.stringify({ error: 'Not available for your access level', code: 'MEMBER_RESTRICTED' }));
+    });
+    await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+    tt.after(() => { srv.closeAllConnections(); srv.close(); });
+    const origin = `http://127.0.0.1:${srv.address().port}`;
+    const evaluated = [];
+    const { page } = fakePage({ url: origin + '/inbox', over: { evaluate: async (fn, arg) => { evaluated.push(arg); return fn(arg); } } });
+    const ctx = make(page, { origins: [origin] });
+
+    const denied = await ctx.fetchFromPage(origin + '/api/companies/c/timeline', { timeoutMs: 2000 });
+    assert.equal(denied.status, 403);
+    assert.deepEqual(JSON.parse(denied.body), { error: 'Not available for your access level', code: 'MEMBER_RESTRICTED' });
+    assert.equal(evaluated[0].timeoutMs, 1750);
+
+    const capped = await ctx.fetchFromPage('/big');
+    assert.equal(capped.status, 200);
+    assert.equal(capped.body.length, FETCH_BODY_CAP);
+    assert.equal(capped.truncated, true);
+    assert.equal(evaluated[1].timeoutMs, 11750);
+
+    const t0 = Date.now();
+    const slow = await ctx.fetchFromPage('/slow', { timeoutMs: 400 });
+    assert.deepEqual(slow, { status: 0, body: '', truncated: false, error: 'timeout' });
+    assert.ok(Date.now() - t0 < 450, String(Date.now() - t0));
+  });
+
+  await t.test('fetchFromPage refuses another origin without running anything in the page', async () => {
+    let ran = 0;
+    const { page } = fakePage({ over: { evaluate: async () => { ran += 1; return {}; } } });
+    const ctx = make(page);
+    for (const u of ['https://other.example/api', 'https://user:pw@example.com/api', 'javascript:alert(1)']) {
+      assert.equal((await ctx.fetchFromPage(u)).error, 'cross_origin', u);
+    }
+    assert.equal(ran, 0);
+  });
+
+  await t.test('fetchFromPage honours its timeout when the page never answers', async () => {
+    const { page } = fakePage({ over: { evaluate: () => new Promise(() => {}) } });
+    const t0 = Date.now();
+    const r = await make(page).fetchFromPage('/api/x', { timeoutMs: 300 });
+    const took = Date.now() - t0;
+    assert.deepEqual(r, { status: 0, body: '', truncated: false, error: 'timeout' });
+    assert.ok(took >= 280 && took < 450, String(took));
+  });
+
+  await t.test('fetchFromPage caps a body the page returns too long, and maps a page error to network', async () => {
+    const long = await make(fakePage({ over: { evaluate: async () => ({ status: 200, body: 'y'.repeat(FETCH_BODY_CAP + 50), truncated: false }) } }).page).fetchFromPage('/a');
+    assert.equal(long.body.length, FETCH_BODY_CAP);
+    assert.equal(long.truncated, true);
+    const failed = await make(fakePage({ over: { evaluate: async () => { throw new Error('Execution context was destroyed'); } } }).page).fetchFromPage('/a');
+    assert.deepEqual(failed, { status: 0, body: '', truncated: false, error: 'network' });
+    await assert.rejects(() => make(fakePage({ over: { evaluate: async () => { throw closed(); } } }).page).fetchFromPage('/a'), (e) => e.name === 'TargetClosedError');
+  });
+
+  await t.test('inPageFetch does not follow a redirect', async (tt) => {
+    const srv = http.createServer((q, r) => { r.statusCode = 302; r.setHeader('location', '/auth'); r.end(); });
+    await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+    tt.after(() => srv.close());
+    const r = await inPageFetch({ url: `http://127.0.0.1:${srv.address().port}/api/x`, timeoutMs: 2000, cap: 100 });
+    assert.notEqual(r.status, 200);
+    assert.ok(r.status === 302 || r.error === 'redirect', JSON.stringify(r));
+  });
+
+  await t.test('clearSiteCookies clears host and parent-domain cookies of the origins only', async () => {
+    const cleared = [];
+    const { page } = fakePage();
+    const ctx = make(page, { origins: ['https://app.partnersinbiz.online', 'http://127.0.0.1:3100'], contextOver: { clearCookies: async (o) => { cleared.push(o); } } });
+    await ctx.clearSiteCookies();
+    assert.equal(cleared.length, 1);
+    const re = cleared[0].domain;
+    for (const d of ['app.partnersinbiz.online', '.app.partnersinbiz.online', '.partnersinbiz.online', '127.0.0.1']) assert.ok(re.test(d), d);
+    for (const d of ['.online', 'evil.online', 'partnersinbiz.online.evil.com', 'xapp.partnersinbiz.online', '.0.0.1']) assert.ok(!re.test(d), d);
+    assert.equal(cookieDomainPattern([]), null);
+  });
+
+  await t.test('clearNet empties the network log', async () => {
+    let onResponse = null;
+    const { page } = fakePage();
+    const ctx = make(page, { contextOver: { on: (ev, h) => { if (ev === 'response') onResponse = h; } } });
+    await ctx.goto('https://example.com/auth');
+    onResponse({ url: () => 'https://example.com/api/auth/sign-in/email', request: () => ({ method: () => 'POST' }), status: () => 200 });
+    assert.equal(ctx.net().length, 1);
+    ctx.clearNet();
+    assert.deepEqual(ctx.net(), []);
+  });
+
+  await t.test('disablePasswordSaving writes the preference off before launch, keeps other preferences, and only when asked', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pbr-pw-'));
+    const prefsFile = path.join(root, 'pib_qa', 'Default', 'Preferences');
+    const seenAtLaunch = [];
+    const launched = { push: () => { seenAtLaunch.push(fs.existsSync(prefsFile) ? JSON.parse(fs.readFileSync(prefsFile, 'utf8')) : null); } };
+    await make(fakePage().page, { profileRoot: root, launched }).goto('https://example.com');
+    assert.deepEqual(seenAtLaunch, [null]);
+
+    fs.mkdirSync(path.dirname(prefsFile), { recursive: true });
+    fs.writeFileSync(prefsFile, JSON.stringify({ profile: { name: 'Keep', password_manager_enabled: true }, other: 1 }));
+    await make(fakePage().page, { profileRoot: root, launched, opts: { disablePasswordSaving: true } }).goto('https://example.com');
+    assert.deepEqual(seenAtLaunch[1], { profile: { name: 'Keep', password_manager_enabled: false }, other: 1, credentials_enable_service: false });
+    assert.equal(fs.statSync(prefsFile).mode & 0o777, 0o600);
+
+    fs.writeFileSync(prefsFile, '{not json');
+    await assert.rejects(() => make(fakePage().page, { profileRoot: root, launched, opts: { disablePasswordSaving: true } }).goto('https://example.com'), (e) => e.code === 'PROFILE_PREFS');
+    assert.equal(seenAtLaunch.length, 2);
+  });
+});
