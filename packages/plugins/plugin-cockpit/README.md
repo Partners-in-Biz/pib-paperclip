@@ -394,6 +394,12 @@ Cockpit -> Browser shows "Watch live" instead of the SSH steps, only when `brows
 - Activity: take-over started (or stream reconnected), ended (Done / Stop / setting), session check result, each task woken. Identity, person and issue only.
 - UI: "Take over browser" per login row at `takeover`; the drawer has the countdown, names the tasks Done wakes, "Done - resume agent" ("Done - check login" when none) and "Stop". When the daemon reports the lease ended with `logged_in` the drawer shows "Logged in" and sends Done itself. Any other end shows "Login finished, not confirmed" with a Done button on the row; nothing is woken until it is pressed.
 
+### Cockpit 0.35.0: browser login push, with T2, T3, T4 and T6 of PAR-16238
+
+Changelog: the Live browser task side-panel tab (inline live view, take over and Done from the task, the browser chip), and the new job `browser-login-push` (`* * * * *`, owner company with saved settings). When a task that Done would wake waits on a `session_expired` login it sends one critical push `Login needed: <identity>` (tag `browser-login:<identity>`) per identity per episode, and one reminder per 6 h. The link is `/issues/<PAR-n>?sidePanel=plugin-tab:partnersinbiz.cockpit:cockpit-browser-live-tab`; with `browserLive` off there is no `sidePanel` and the body says Live browser is off. The marker is plugin state `browser-login-push:<identity>` = `{firstAt, lastPushAt, failures}`, written before the push; a failed push retries each minute and stops at 3 failures; an empty wake list deletes the marker. No push for `handoff_open` or non-wakeable rows, a non-owner company, unsaved settings or a daemon that is down. The job only reads `/status`: it never calls `open` and leaves waiting rows alone.
+
+**Release is stop-first**: 0.35.0 adds a new capability (take over from the task panel, T3), so stop the running worker before the new version starts; do not hot-swap.
+
 ## Develop
 
 ```bash

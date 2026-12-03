@@ -4,7 +4,7 @@
 import { COCKPIT_PLUGIN } from "@partnersinbiz/pib-plugin-kit/cockpit";
 
 export const PLUGIN_KEY = COCKPIT_PLUGIN;
-export const VERSION = "0.34.1";
+export const VERSION = "0.35.0";
 
 export const JOBS = {
   reemitRoles: "reemit-roles",
@@ -31,6 +31,8 @@ export const JOBS = {
   hostedUsageRollup: "hosted-usage-rollup",
   /** Mondays 06:30 SAST: one growth review issue per scope owner and one hand-off per channel agent. */
   growthReview: "growth-review",
+  /** Every minute: one critical push per identity per episode when a task waits on a browser login (owner company, saved settings). */
+  browserLoginPush: "browser-login-push",
 } as const;
 
 export const ROUTINES = {
