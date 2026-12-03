@@ -20,7 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PluginTaskSidePanelTabProps } from "@paperclipai/plugin-sdk/ui";
 import { AccessRefused, Button, errorText, tokens } from "@partnersinbiz/pib-plugin-ui";
 import { useCockpitAction } from "./actions.js";
-import { BrowserLiveView, Notice, TakeoverPanel, doneLabel, finishedRecently, markFinished, type TakeoverPhase, type WaitingTask } from "./browser-live-drawer.js";
+import { BrowserLiveView, Notice, TakeoverPanel, doneLabel, finishedRecently, markFinished, unmarkFinished, type TakeoverPhase, type WaitingTask } from "./browser-live-drawer.js";
 
 export const LIVE_TAB_POLL_MS = 5_000;
 const WAKES_POLL_MS = 10_000;
@@ -206,6 +206,10 @@ function ConfirmLogin({ identity, reason, onResult }: { identity: string; reason
       const r = (await sendRef.current({ identity })) as { ok?: boolean; message?: unknown };
       onResult({ ok: r?.ok === true, message: String(r?.message ?? "") });
     } catch (err) {
+      // Not answered (network, 5xx): the lease is still "ended, not confirmed", so Done must work again.
+      // An `ok:false` answer is an answered release: the lease clears and the tab moves on.
+      sent.current = false;
+      unmarkFinished(identity);
       onResult({ ok: false, message: errorText(err) });
     } finally {
       setBusy(false);

@@ -204,6 +204,8 @@ function useLiveScreen(companyId: string, open: boolean, expanded: boolean, iden
 const finishedAt = new Map<string, number>();
 export const FINISH_QUIET_MS = 60_000;
 export const markFinished = (identity: string, now = Date.now()) => void finishedAt.set(identity, now);
+/** The call threw: the daemon did not answer the release, so the login is still unconfirmed and Done must work again. */
+export const unmarkFinished = (identity: string) => void finishedAt.delete(identity);
 export const finishedRecently = (identity: string, now = Date.now()) => {
   const at = finishedAt.get(identity);
   return at !== undefined && now - at < FINISH_QUIET_MS;
@@ -266,6 +268,7 @@ function useTakeover(open: boolean, identity: string | null, enabled: boolean) {
       const r = (await (kind === "done" ? actions.current.sendDone : actions.current.sendStop)({ identity })) as { ok: boolean; message: string };
       setResult({ ok: kind === "done" ? r.ok === true : true, message: String(r.message ?? "") });
     } catch (err) {
+      unmarkFinished(identity);
       setResult({ ok: false, message: errorText(err) });
     } finally {
       setBusy(false);

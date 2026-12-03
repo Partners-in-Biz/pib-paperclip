@@ -230,6 +230,62 @@ describe("Live browser tab", () => {
     expect(ofKey("browser.takeover.done")).toHaveLength(1);
   });
 
+  it("state 4: a Done that throws leaves the button working, and a second click sends Done", async () => {
+    answer(state({ lease: lease("pib:retry", { state: "ended", reason: "logged_in" }) }));
+    let fail = true;
+    h.answers["browser.takeover.done"] = (p) => {
+      if (fail) { fail = false; throw new Error("Network down"); }
+      return { ok: true, message: `The login for ${String(p.identity)} works.` };
+    };
+    await mount();
+    // The automatic Done went out once and threw.
+    expect(ofKey("browser.takeover.done")).toHaveLength(1);
+    expect(text()).toContain("Network down");
+    const b = button("Done - resume agent");
+    expect(b?.disabled).toBe(false);
+    await flush(LIVE_TAB_POLL_MS);
+    expect(ofKey("browser.takeover.done")).toHaveLength(1);
+    await click("Done - resume agent");
+    expect(ofKey("browser.takeover.done")).toHaveLength(2);
+    expect(text()).toContain("The login for pib:retry works.");
+  });
+
+  it("state 4: after an automatic Done that throws, coming back to the tab sends it again", async () => {
+    answer(state({ lease: lease("pib:back", { state: "ended", reason: "logged_in" }) }));
+    let fail = true;
+    h.answers["browser.takeover.done"] = (p) => {
+      if (fail) { fail = false; throw new Error("Network down"); }
+      return { ok: true, message: `The login for ${String(p.identity)} works.` };
+    };
+    await mount();
+    expect(ofKey("browser.takeover.done")).toHaveLength(1);
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount();
+    expect(ofKey("browser.takeover.done")).toHaveLength(2);
+    expect(text()).toContain("The login for pib:back works.");
+  });
+
+  it("a Done that throws in the control screen does not hold back the tab's automatic Done", async () => {
+    let task: Record<string, unknown> = state({ lease: lease("pib:screen") });
+    answer(task);
+    h.answers["browser.live.task"] = () => task;
+    let fail = true;
+    h.answers["browser.takeover.done"] = (p) => {
+      if (fail) { fail = false; throw new Error("Network down"); }
+      return { ok: true, message: `The login for ${String(p.identity)} works.` };
+    };
+    await mount();
+    await click("Done - resume agent");
+    expect(ofKey("browser.takeover.done")).toHaveLength(1);
+    await click("Close");
+    // The person logged in after all; the daemon ended the lease on it.
+    task = state({ lease: lease("pib:screen", { state: "ended", reason: "logged_in" }) });
+    await flush(LIVE_TAB_POLL_MS);
+    await flush();
+    expect(ofKey("browser.takeover.done")).toHaveLength(2);
+  });
+
   it("state 5: someone else's take-over, no button", async () => {
     answer(state({ waiting: [{ identity: "pib:meta", reason: "session_expired", at: null }], lease: lease("pib:other", { mine: false }) }));
     await mount();
