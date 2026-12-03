@@ -106,6 +106,8 @@ async function pushCompany(env: Env, companyId: string, deps: LoginPushDeps, res
       try {
         await (deps.notify ?? notifyCritical)(ctx, { companyId, ...loginPushPayload(identity, issues[0], issues.length, setting) }, deps.notifyDeps);
         result.pushed += 1;
+        // A success ends the run of failures: the ceiling counts consecutive failures only.
+        if (marker?.failures) await ctx.state.set(scope(companyId, markerKey(identity)), next);
       } catch (error) {
         result.failed += 1;
         const failures = (marker?.failures ?? 0) + 1;
@@ -113,7 +115,7 @@ async function pushCompany(env: Env, companyId: string, deps: LoginPushDeps, res
         await ctx.state.set(scope(companyId, markerKey(identity)), { firstAt: next.firstAt, lastPushAt: marker?.lastPushAt ?? null, failures });
       }
     } catch (error) {
-      ctx.logger.warn("Browser login push: marker not written, nothing sent", { companyId, identity, error: message(error) });
+      ctx.logger.warn("Browser login push: marker write failed (nothing sent before it)", { companyId, identity, error: message(error) });
     }
   }
 }

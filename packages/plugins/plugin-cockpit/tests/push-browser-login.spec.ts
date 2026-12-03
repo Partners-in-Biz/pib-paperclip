@@ -121,6 +121,19 @@ describe("browser-login-push", () => {
     expect(t.notify).toHaveBeenCalledTimes(MAX_FAILURES + 1);
   });
 
+  it("a success between failures resets the failure count", async () => {
+    const t = await setup();
+    t.notify.mockRejectedValueOnce(new Error("x")).mockRejectedValueOnce(new Error("x")).mockResolvedValueOnce(undefined);
+    await t.run();
+    await t.tick();
+    await t.tick(); // third attempt succeeds
+    expect(await marker(t.harness)).toMatchObject({ failures: 0 });
+    t.notify.mockRejectedValueOnce(new Error("x"));
+    await t.tick(REMINDER_MS); // reminder fails once (failures 1, not 3)
+    await t.tick(); // still retried
+    expect(t.notify).toHaveBeenCalledTimes(5);
+  });
+
   it("with the setting off the link has no sidePanel and the body says so", async () => {
     const t = await setup({ config: { browserLive: "off" } });
     await t.run();
