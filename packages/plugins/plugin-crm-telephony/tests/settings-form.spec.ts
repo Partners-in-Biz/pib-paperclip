@@ -3,6 +3,7 @@ import { toFormState, toSavePayload, validateForm, describeSecretStatus, SECRET_
 import type { TelephonySettings } from "../src/settings.js";
 
 const baseSettings: TelephonySettings = {
+  callCentsPerMinute: 2, transcribeCentsPerMinute: 1, summaryCentsPerMinute: 0.2,
   recordingEnabled: true, smsEnabled: false, whatsappEnabled: true,
   maxCallsPerDay: 50, maxSmsPerDay: 100, maxWhatsappPerDay: 75, recordingRetentionDays: 30,
   allowedHours: { start: "09:00", end: "17:00", timezone: "Africa/Johannesburg" },

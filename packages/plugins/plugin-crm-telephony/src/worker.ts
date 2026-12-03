@@ -18,6 +18,7 @@ import { resolveTelephonySecret } from "./secrets.js";
 import { makeTranscribeStep } from "./transcribe.js";
 import { makeSummariseStep } from "./summarise.js";
 import { makeNoteStep, registerNoteAck, sweepUnackedNotes } from "./note.js";
+import { syncFinance } from "./finance-emit.js";
 import { registerTimelineHandlers } from "./timeline-handlers.js";
 import { syncTemplates, listPickerTemplates } from "./templates.js";
 import { normalizeE164 } from "./phone.js";
@@ -216,6 +217,9 @@ const plugin = definePlugin({
       const result = await runRetention(pluginCtx, { namespace: NAMESPACE, companyIds });
       pluginCtx.logger.debug(`retention: tombstoned=${result.tombstoned} purged=${result.purged} transcriptsTrimmed=${result.transcriptsTrimmed} skipped=${result.skipped} errors=${result.errors}`);
     });
+
+    // Spend reported to Finance (PAR-16296): its own job, so calls and the media pipeline never wait on the host call or fail with it.
+    pluginCtx.jobs.register("sync-finance", async () => void (await syncFinance(pluginCtx)));
 
     for (const tool of TELEPHONY_TOOLS) {
       const handler = toolHandlers[tool.name];

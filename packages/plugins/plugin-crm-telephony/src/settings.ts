@@ -27,6 +27,10 @@ export interface TelephonySettings {
   numbers: TelephonyNumber[];
   /** "settings" once saved here; "secrets" while the list is seeded from the old secret names; "none" when empty. */
   numbersSource: NumbersSource;
+  /** Finance estimates (PAR-16296), in US cents per minute of call time. */
+  callCentsPerMinute: number;
+  transcribeCentsPerMinute: number;
+  summaryCentsPerMinute: number;
 }
 
 export interface SecretStatus {
@@ -36,6 +40,16 @@ export interface SecretStatus {
 function clampInt(value: unknown, min: number, max: number, defaultVal: number): number {
   const num = Number(value);
   return Number.isInteger(num) && num >= min && num <= max ? num : defaultVal;
+}
+
+export const DEFAULT_CALL_CENTS_PER_MINUTE = 2;
+export const DEFAULT_TRANSCRIBE_CENTS_PER_MINUTE = 1;
+export const DEFAULT_SUMMARY_CENTS_PER_MINUTE = 0.2;
+
+/** A finance rate: a number from 0 to 1000 cents per minute, else the default. */
+function rate(value: unknown, defaultVal: number): number {
+  const num = typeof value === "string" && value.trim() === "" ? NaN : Number(value);
+  return Number.isFinite(num) && num >= 0 && num <= 1000 ? num : defaultVal;
 }
 
 function validateHH_MM(value: unknown, defaultVal: string): string {
@@ -230,6 +244,9 @@ export async function readSettings(ctx: PluginContext, companyId: string): Promi
     publicBaseUrl: validatePublicBaseUrl(raw.publicBaseUrl),
     numbers,
     numbersSource,
+    callCentsPerMinute: rate(raw.callCentsPerMinute, DEFAULT_CALL_CENTS_PER_MINUTE),
+    transcribeCentsPerMinute: rate(raw.transcribeCentsPerMinute, DEFAULT_TRANSCRIBE_CENTS_PER_MINUTE),
+    summaryCentsPerMinute: rate(raw.summaryCentsPerMinute, DEFAULT_SUMMARY_CENTS_PER_MINUTE),
   };
 }
 
@@ -419,6 +436,13 @@ export async function saveSettings(
     } else {
       updates.numbers = checked.numbers;
     }
+  }
+
+  for (const key of ["callCentsPerMinute", "transcribeCentsPerMinute", "summaryCentsPerMinute"] as const) {
+    if (!(key in params)) continue;
+    const num = typeof params[key] === "string" && (params[key] as string).trim() === "" ? NaN : Number(params[key]);
+    if (!Number.isFinite(num) || num < 0 || num > 1000) errors[key] = "Must be a number from 0 to 1000 (US cents per minute)";
+    else updates[key] = num;
   }
 
   if (Object.keys(errors).length > 0) {
