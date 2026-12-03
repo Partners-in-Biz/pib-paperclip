@@ -9,6 +9,8 @@ export interface FinanceEvent {
   goalId: string | null;
   heartbeatRunId: string | null;
   costEventId: string | null;
+  /** Member the spend is for. Left out of `GET /costs/finance-events` rows unless the caller is a company owner. */
+  responsibleUserId?: string | null;
   billingCode: string | null;
   description: string | null;
   eventKind: FinanceEventKind;

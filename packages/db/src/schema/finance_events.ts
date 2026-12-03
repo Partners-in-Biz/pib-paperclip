@@ -18,6 +18,8 @@ export const financeEvents = pgTable(
     goalId: uuid("goal_id").references(() => goals.id),
     heartbeatRunId: uuid("heartbeat_run_id").references(() => heartbeatRuns.id),
     costEventId: uuid("cost_event_id").references(() => costEvents.id),
+    // Member the spend is for (PAR-16288). Null: the read path falls back to the run's person.
+    responsibleUserId: text("responsible_user_id"),
     idempotencyKey: text("idempotency_key"),
     receiptHash: text("receipt_hash"),
     billingCode: text("billing_code"),
@@ -56,6 +58,11 @@ export const financeEvents = pgTable(
     companyDirectionOccurredIdx: index("finance_events_company_direction_occurred_idx").on(
       table.companyId,
       table.direction,
+      table.occurredAt,
+    ),
+    companyUserOccurredIdx: index("finance_events_company_user_occurred_idx").on(
+      table.companyId,
+      table.responsibleUserId,
       table.occurredAt,
     ),
     companyHeartbeatRunIdx: index("finance_events_company_heartbeat_run_idx").on(
