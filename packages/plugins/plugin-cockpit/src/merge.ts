@@ -388,6 +388,8 @@ export interface IssueLite {
   title: string;
   status: string;
   priority?: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
   originKind?: string | null;
   updatedAt?: string | null;
   createdAt?: string | null;
@@ -432,6 +434,56 @@ export function issueKind(issue: Pick<IssueLite, "title" | "status">): WaitingIt
 
 export function issueHref(issue: Pick<IssueLite, "id" | "identifier">): string {
   return `/issues/${issue.identifier || issue.id}`;
+}
+
+const SCOPED_STATUS_RANK: Record<string, number> = {
+  blocked: 0,
+  in_review: 1,
+  in_progress: 2,
+  todo: 3,
+};
+
+const SCOPED_STATUS_LABEL: Record<string, string> = {
+  blocked: "Blocked",
+  in_review: "In review",
+  in_progress: "In progress",
+  todo: "To do",
+};
+
+/**
+ * Open tasks across a scoped employee's accessible company projects,
+ * excluding any already shown in "On your desk".
+ */
+export function scopedCompanyIssuesToWaiting(
+  issues: IssueLite[],
+  excludeIssueIds: Iterable<string> = [],
+): WaitingEntry[] {
+  const excluded = new Set(excludeIssueIds);
+  return issues
+    .filter((issue) => (OPEN_ISSUE_STATUSES as readonly string[]).includes(issue.status) && !excluded.has(issue.id))
+    .slice()
+    .sort((a, b) => {
+      const ra = SCOPED_STATUS_RANK[a.status] ?? 9;
+      const rb = SCOPED_STATUS_RANK[b.status] ?? 9;
+      if (ra !== rb) return ra - rb;
+      const ta = Date.parse(a.updatedAt ?? a.createdAt ?? "") || 0;
+      const tb = Date.parse(b.updatedAt ?? b.createdAt ?? "") || 0;
+      return tb - ta;
+    })
+    .map((issue) => {
+      const statusText = SCOPED_STATUS_LABEL[issue.status] ?? issue.status;
+      return {
+        key: `company-issue:${issue.id}`,
+        title: issue.identifier ? `${issue.identifier} ${issue.title}` : issue.title,
+        why: issue.projectName ? `${issue.projectName} · ${statusText}` : statusText,
+        href: issueHref(issue),
+        issueId: issue.id,
+        kind: issueKind(issue),
+        since: issue.updatedAt ?? issue.createdAt ?? null,
+        source: "host",
+        sourceTitle: issue.projectName ?? "Tasks",
+      };
+    });
 }
 
 /**

@@ -11,7 +11,7 @@ import { teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
 import { AccessGate, Activity, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
 import { MODULES } from "@partnersinbiz/pib-plugin-kit/setup";
 import { PLUGIN_KEY } from "../constants.js";
-import { KPI_GROUP_TITLES, type RunLite } from "../merge.js";
+import { KPI_GROUP_TITLES, scopedCompanyIssuesToWaiting, type IssueLite, type RunLite } from "../merge.js";
 import type { CockpitView, LoadResult } from "../view.js";
 import { ActivityList, AgentsTable, Card, HealthList, HealthSummary, KPI_GROUPS_ROW, KpiGroup, Light, Muted, TodayCard, TodayCardStatus, TodayHero, WaitingKinds, WaitingList, WaitingOthers, type LinkPropsFor } from "./components.js";
 import { uiBase, useCockpitData, useSidebarView } from "./data.js";
@@ -268,7 +268,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
       ) : view && effectiveTab === "flows" ? (
         <FlowsPanel view={view.flows} linkFor={linkFor} focus={location.hash} />
       ) : view ? (
-        <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
+        <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} scopedIssues={data.raw!.scopedIssues} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
       ) : emptyViewText(data) ? <Muted>{emptyViewText(data)}</Muted> : null}
     </Shell>
   );
@@ -276,13 +276,15 @@ function CockpitPageBody({ context }: PluginPageProps) {
 
 const NUMBER_GROUPS = ["money", "pipeline", "marketing", "delivery"] as const;
 
-export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
+export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
   /** Dismiss an info card (a Tier A client send) by its waiting key. */
   onDismiss?: (key: string) => void;
   view: CockpitView;
   load: LoadResult;
   /** Host heartbeat runs, for the runs-per-day chart and the Today card's run line. */
   runs?: RunLite[];
+  /** Open issues across a scoped employee's accessible company projects. */
+  scopedIssues?: IssueLite[];
   linkFor: LinkPropsFor;
   windowHours: number;
   onWindow: (hours: number) => void;
@@ -320,6 +322,8 @@ export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onD
   const smallToggle = { minHeight: 40 } as const;
   if (load.scoped) {
     const mine = view.waiting.filter(needsAction);
+    const mineIds = mine.map((w) => w.issueId).filter((id): id is string => Boolean(id));
+    const companyTasks = scopedCompanyIssuesToWaiting(scopedIssues ?? [], mineIds);
     return (
       <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
         <Card
@@ -333,6 +337,19 @@ export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onD
             <WaitingList items={mine} linkFor={linkFor} now={now} />
           ) : (
             <Muted>Nothing waiting on you right now.</Muted>
+          )}
+        </Card>
+        <Card
+          id="company-tasks"
+          title={`Your companies' open tasks${companyTasks.length ? ` (${companyTasks.length})` : ""}`}
+          icon={Building2}
+          tone={companyTasks.length ? "neutral" : "ok"}
+          subtitle="Open tasks across the companies you manage."
+        >
+          {companyTasks.length > 0 ? (
+            <WaitingList items={companyTasks} linkFor={linkFor} now={now} />
+          ) : (
+            <Muted>No other open tasks across your companies right now.</Muted>
           )}
         </Card>
       </div>
