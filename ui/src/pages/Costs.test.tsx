@@ -45,6 +45,12 @@ vi.mock("../api/budgets", () => ({
 }));
 
 vi.mock("../api/costs", () => ({ costsApi: costsApiMocks }));
+const boardAccessMock = vi.hoisted(() => vi.fn());
+vi.mock("../api/access", () => ({ accessApi: { getCurrentBoardAccess: boardAccessMock } }));
+const boardAccess = (membershipRole: string, status = "active") => ({
+  user: null, userId: "user-1", isInstanceAdmin: false, companyIds: ["company-1"], source: "session", keyId: null,
+  memberships: [{ companyId: "company-1", membershipRole, status }],
+});
 vi.mock("../api/decision-models", () => ({ decisionModelsApi: { history: decisionHistoryMock } }));
 
 vi.mock("../context/CompanyContext", () => ({
@@ -77,6 +83,7 @@ describe("Shared Costs surfaces", () => {
     subscriptionsMocks.report.mockResolvedValue({ canRefresh: false, asOf: "2026-10-08T00:00:00Z", accounts: [], monthlyTotals: [], activeCount: 0, unknownPriceCount: 0, unidentifiedAccountCount: 0, api: usage, subscription: usage, unknown: usage, unattributedSubscription: usage });
     decisionHistoryMock.mockResolvedValue([]);
     costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    boardAccessMock.mockResolvedValue(boardAccess("owner"));
     container = document.createElement("div");
     document.body.appendChild(container);
     budgetOverviewMock.mockResolvedValue({
@@ -509,6 +516,47 @@ describe("Shared Costs surfaces", () => {
     expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(
       streamlined ? ["Overview", "Providers", "Billers", "Finance", "Decisions", "Fast responses"] : ["Overview", "Budgets", "Providers", "Billers", "Finance", "Decisions", "Fast responses"],
     );
+  });
+
+  const renderOverview = async (byUser: () => Promise<unknown>) => {
+    for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
+    costsApiMocks.byUser.mockImplementation(byUser);
+    costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
+    costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={queryClient}><Costs /></QueryClientProvider></MemoryRouter>));
+    await act(async () => vi.waitFor(() => {
+      expect(boardAccessMock).toHaveBeenCalled();
+      expect(costsApiMocks.summary).toHaveBeenCalled();
+    }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    return queryClient;
+  };
+
+  it.each([["admin", "active"], ["operator", "active"], ["member", "active"], ["viewer", "active"], ["owner", "suspended"]])(
+    "hides the By user card from an %s membership (%s) without requesting it or showing a banner",
+    async (role, status) => {
+      boardAccessMock.mockResolvedValue(boardAccess(role, status));
+      // Were the request made, the server's 403 would surface as the banner.
+      const queryClient = await renderOverview(() => Promise.reject(new Error("Company owner access required")));
+      expect(costsApiMocks.byUser).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("By user");
+      expect(container.textContent).not.toContain("User costs could not");
+      queryClient.clear();
+    },
+  );
+
+  it.each([
+    ["an owner", boardAccess("owner")],
+    ["the local board", { ...boardAccess("member"), source: "local_implicit", memberships: [] }],
+    ["an instance admin", { ...boardAccess("member"), isInstanceAdmin: true, memberships: [] }],
+  ])("shows the By user card to %s", async (_name, access) => {
+    boardAccessMock.mockResolvedValue(access);
+    const queryClient = await renderOverview(async () => ({ activeUserCount: 1, rows: [] }));
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("By user")));
+    expect(costsApiMocks.byUser.mock.calls[0]?.[0]).toBe("company-1");
+    queryClient.clear();
   });
 
 });
