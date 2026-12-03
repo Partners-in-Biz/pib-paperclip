@@ -87,6 +87,7 @@ import { runPushDigest } from "./push/digest.js";
 import { reviewRoundsCheck } from "./register-w1c-rounds.js";
 import { registerW1cEdge } from "./register-w1c-edge.js";
 import { registerBrowserStatus } from "./browser-status.js";
+import { assertOwner, MEMBER_ECONOMICS_KEY, memberEconomics } from "./member-economics.js";
 import { BROWSER_LIVE_ROUTE_KEY, handleBrowserLiveRoute, registerBrowserLive } from "./browser-live.js";
 import { registerBrowserTakeover } from "./browser-takeover.js";
 import { jobHandler } from "./run-trigger.js";
@@ -214,7 +215,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   for (const { routeKey } of manifest.apiRoutes ?? []) guard.apiRoute(routeKey, (input) => handleApiRoute(env, input));
   registerModuleWatch(ctx);
   // Every CRM client (name, domain) for company memory, asks and onboarding.
-  registerCrmProjection(ctx, NAMESPACE);
+  registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, companyManagers: true });
   // Which Paperclip projects the CRM linked to each client, for effort against revenue (Q1b-14).
   registerClientProjectWatch(ctx);
   // The effects the Cockpit handles itself, and the results other plugins send back for answered asks (RC5).
@@ -247,6 +248,12 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   registerBrowserStatus(env, guard);
   // Watch live (PAR-14514 S3): the ticket and the daemon status; the websocket route is in handleApiRoute.
   registerBrowserLive(env, guard);
+  // Owner-only Member Economics read: the owner check runs first, before any db read (PAR-16299).
+  ctx.data.register(MEMBER_ECONOMICS_KEY, async (params, context) => {
+    const companyId = typeof params.companyId === "string" ? params.companyId : "";
+    await assertOwner(ctx, companyId, context?.actor);
+    return memberEconomics(ctx, companyId, env.now());
+  });
   registerBrowserTakeover(env, guard);
 
   for (const pluginKey of REPORTING_PLUGINS) {

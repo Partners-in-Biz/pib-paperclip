@@ -400,6 +400,12 @@ Changelog: the Live browser task side-panel tab (inline live view, take over and
 
 **Release is stop-first**: 0.35.0 adds a new capability (take over from the task panel, T3), so stop the running worker before the new version starts; do not hot-swap.
 
+### Cockpit 0.36.0: Member Economics data (PAR-16299, PAR-16278 Stage 7)
+
+Changelog: migration 017 (`crm_companies.managers`, table `client_closers`), the CRM projection keeps `managers` (`companyManagers`), the first won deal stores its closer (first write wins), and the owner-only data key `member-economics` returns revenue per Account Owner for 30 days, the month (vs last month) and 90 days, each with its prior window. ZAR is summed; other currencies are listed. A local_trusted install gets "owner only" because the host sends no person for the local board.
+
+**Release is stop-first**: 0.36.0 adds the capability `costs.by-user.read`, so core with PAR-16298 must be live first, then stop the worker before the new version starts. After deploy run one `crm.resync`, then count the rows of `crm_companies` with null `managers` (N3).
+
 ## Develop
 
 ```bash

@@ -1,0 +1,86 @@
+/**
+ * Member Economics data (PAR-16299, PAR-16278 Stage 7): revenue per Account Owner over
+ * 30 days, the calendar month and 90 days (each with its prior window), the deal closer
+ * beside it, and the owner gate every read passes first. The sums are in the pure model.
+ */
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { actingRestriction } from "@partnersinbiz/pib-plugin-kit";
+import { isCanaryClientRef } from "./acceptance-model.js";
+import { buildMemberEconomics, revenueWindows, type ClientInfo, type MemberInfo, type PaidAggregate, type WindowKey } from "./member-economics-model.js";
+import { NAMESPACE } from "./namespace.js";
+
+const REVENUE = `${NAMESPACE}.client_revenue`;
+const COMPANIES = `${NAMESPACE}.crm_companies`;
+const CLOSERS = `${NAMESPACE}.client_closers`;
+const LOCAL_BOARD = "local-board";
+
+export const MEMBER_ECONOMICS_KEY = "member-economics";
+
+export class OwnerOnlyError extends Error {
+  constructor(message = "Member economics is for the company owner only.") {
+    super(message);
+    this.name = "OwnerOnlyError";
+  }
+}
+
+type Actor = { onBehalfOfUserId?: string | null; onBehalfOfRestricted?: boolean } | null | undefined;
+
+/**
+ * The owner gate. Runs before any db read. Passes an active `owner` whose restriction is
+ * `unrestricted`, or the local board. An admin, operator, member, viewer, restricted owner,
+ * an agent with no person and an actor the host did not describe are refused.
+ */
+export async function assertOwner(ctx: PluginContext, companyId: string, actor: Actor): Promise<void> {
+  if (!companyId) throw new OwnerOnlyError();
+  const userId = typeof actor?.onBehalfOfUserId === "string" ? actor.onBehalfOfUserId.trim() : "";
+  if (actingRestriction(actor) !== "unrestricted" || !userId) throw new OwnerOnlyError();
+  // Today the host sends a null person for the local board (plugin-acting-person.ts), so a local_trusted
+  // install is refused above ("owner only"). This branch passes only if the host ever sends this id.
+  if (userId === LOCAL_BOARD) return;
+  const members = await ctx.access.members.list({ companyId });
+  const me = members.find((m) => m.principalType === "user" && m.principalId === userId && m.status === "active");
+  if (me?.membershipRole !== "owner") throw new OwnerOnlyError();
+}
+
+/** First write wins: a later first win, or a re-sent event, never changes the closer. True when stored. */
+export async function recordCloser(ctx: PluginContext, companyId: string, row: { clientRef: string; closerUserId: string; dealId: string | null; wonAt: string }): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `INSERT INTO ${CLOSERS} (company_id, client_ref, closer_user_id, deal_id, won_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (company_id, client_ref) DO NOTHING`,
+    [companyId, row.clientRef, row.closerUserId.slice(0, 200), row.dealId, row.wonAt],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+async function paid(ctx: PluginContext, companyId: string, from: string, to: string): Promise<PaidAggregate[]> {
+  const rows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT client_ref, upper(currency) AS currency, SUM(total_minor)::bigint AS total_minor, COUNT(*)::int AS invoices
+       FROM ${REVENUE} WHERE company_id = $1 AND paid_at >= $2 AND paid_at < $3
+      GROUP BY client_ref, upper(currency)`,
+    [companyId, from, to],
+  );
+  return rows
+    .filter((r) => !isCanaryClientRef(r.client_ref == null ? null : String(r.client_ref)))
+    .map((r) => ({ clientRef: r.client_ref == null ? null : String(r.client_ref), currency: String(r.currency ?? "ZAR"), totalMinor: Number(r.total_minor) || 0, invoices: Number(r.invoices) || 0 }));
+}
+
+/** The member-economics report for one company. Call after `assertOwner`. */
+export async function memberEconomics(ctx: PluginContext, companyId: string, now: Date) {
+  const accessMembers = await ctx.access.members.list({ companyId });
+  const members: MemberInfo[] = accessMembers
+    .filter((m) => m.principalType === "user" && m.status === "active")
+    .map((m) => ({ userId: m.principalId, role: m.membershipRole ?? null }));
+  const companyRows = await ctx.db.query<Record<string, unknown>>(
+    `SELECT id, name, managers->>'ownerUserId' AS owner_user_id FROM ${COMPANIES} WHERE company_id = $1 AND deleted = false`,
+    [companyId],
+  );
+  const clients: ClientInfo[] = companyRows.map((r) => ({ clientRef: `company:${String(r.id)}`, name: String(r.name ?? r.id), ownerUserId: r.owner_user_id ? String(r.owner_user_id) : null }));
+  const closerRows = await ctx.db.query<Record<string, unknown>>(`SELECT client_ref, closer_user_id FROM ${CLOSERS} WHERE company_id = $1`, [companyId]);
+  const closers: Record<string, string> = {};
+  for (const r of closerRows) closers[String(r.client_ref)] = String(r.closer_user_id);
+
+  const payments = {} as Record<WindowKey, { current: PaidAggregate[]; prior: PaidAggregate[] }>;
+  for (const w of revenueWindows(now)) {
+    payments[w.key] = { current: await paid(ctx, companyId, w.from, w.to), prior: await paid(ctx, companyId, w.priorFrom, w.priorTo) };
+  }
+  return { generatedAt: now.toISOString(), ...buildMemberEconomics({ now, members, clients, closers, payments }) };
+}

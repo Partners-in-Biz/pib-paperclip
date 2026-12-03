@@ -303,6 +303,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "goals.create",
     "goals.update",
     "access.members.read",
+    // PAR-16299: per-member cost beside revenue (owner-only member economics).
+    "costs.by-user.read",
     "database.namespace.migrate",
     "database.namespace.read",
     "database.namespace.write",
