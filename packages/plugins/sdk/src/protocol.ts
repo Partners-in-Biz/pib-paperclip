@@ -84,6 +84,8 @@ import type {
   PluginAuthorizationPolicySummary,
   PluginFinanceEventInput,
   PluginFinanceEventResult,
+  PluginCostsByUserParams,
+  PluginCostsByUserReport,
 } from "./types.js";
 import type {
   PluginHealthDiagnostics,
@@ -1822,6 +1824,12 @@ export interface WorkerToHostMethods {
   "finance.recordEvent": [
     params: PluginFinanceEventInput,
     result: PluginFinanceEventResult,
+  ];
+
+  // Costs (PAR-16298): the per-member cost report, same shape as GET /companies/:id/costs/by-user.
+  "costs.byUser": [
+    params: PluginCostsByUserParams,
+    result: PluginCostsByUserReport,
   ];
 
   // Telemetry

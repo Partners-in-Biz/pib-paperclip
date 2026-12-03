@@ -459,6 +459,7 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | | `goals.update` |
 | | `activity.read` |
 | | `costs.read` |
+| | `costs.by-user.read` |
 | | `issues.orchestration.read` |
 | | `access.members.read` |
 | | `access.invites.read` |
