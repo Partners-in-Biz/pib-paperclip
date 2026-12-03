@@ -55,6 +55,8 @@ describe("GET /companies/:companyId/costs/by-user is owner-only", () => {
   const allowed: Array<[string, Actor]> = [
     ["an active owner", member("owner")],
     ["the local implicit board", { type: "board", source: "local_implicit", userId: "local-board", isInstanceAdmin: true } as Actor],
+    // The middleware sets the admin flag on it; the source alone must pass too.
+    ["the local implicit board without the admin flag", { type: "board", source: "local_implicit", userId: "local-board" } as Actor],
     ["an instance admin who is not a member", { type: "board", source: "session", userId: "root", isInstanceAdmin: true, companyIds: [], memberships: [] } as Actor],
   ];
   it.each(allowed)("%s gets 200 with the report", async (_name, actor) => {
@@ -73,9 +75,12 @@ describe("GET /companies/:companyId/costs/by-user is owner-only", () => {
     ["an owner the route guard marked restricted here", { ...member("owner"), memberRestrictedCompanyIds: [companyId] } as Actor],
     ["a suspended owner", member("owner", { status: "suspended" })],
     ["the owner of another company", member("owner", { company: otherCompanyId })],
+    ["an owner membership outside the actor's company scope", { ...member("owner"), companyIds: [otherCompanyId] } as Actor],
     ["the company's own agent key", { type: "agent", source: "agent_key", agentId: "agent-1", companyId, keyId: "key-1" } as Actor],
     ["an agent key working for the owner", { type: "agent", source: "agent_key", agentId: "agent-1", companyId, onBehalfOfUserId: "alice",
       onBehalfOfMemberships: member("owner").memberships } as Actor],
+    ["an agent actor that carries an owner membership", { type: "agent", source: "agent_key", agentId: "agent-1", companyId,
+      companyIds: [companyId], memberships: member("owner").memberships } as Actor],
     ["an MCP grant of an instance admin", { ...member("member"), source: "mcp_oauth", isInstanceAdmin: true } as Actor],
   ];
   it.each(refused)("%s gets 403 and no data", async (_name, actor) => {
