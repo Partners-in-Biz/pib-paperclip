@@ -23,9 +23,9 @@ export const pct = (value: number | null, digits = 1): string => (value == null 
 const signed = (value: number | null): string => (value == null ? "n/a" : `${value > 0 ? "+" : ""}${pct(value, 0)}`);
 const currencyText = (list: CurrencyTotal[]): string => list.map((c) => `${(c.totalMinor / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c.currency}`).join(" · ");
 
-const th: CSSProperties = { textAlign: "left", fontSize: 11.5, fontWeight: 600, color: tokens.muted, padding: "8px 10px", borderBottom: `1px solid ${tokens.border}`, whiteSpace: "nowrap" };
-const td: CSSProperties = { fontSize: 12.5, padding: "10px", borderBottom: `1px solid ${tokens.border}`, verticalAlign: "top" };
-const num: CSSProperties = { ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
+const th: CSSProperties = { textAlign: "left", fontSize: 11.5, fontWeight: 600, color: tokens.muted, padding: "8px 6px", borderBottom: `1px solid ${tokens.border}`, whiteSpace: "normal", verticalAlign: "bottom", lineHeight: 1.3 };
+const td: CSSProperties = { fontSize: 12.5, padding: "10px 6px", borderBottom: `1px solid ${tokens.border}`, verticalAlign: "top" };
+const num: CSSProperties = { ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" };
 
 /** `up` is bad for cost and good for revenue, so the colour follows `goodWhen`. */
 export function TrendMark({ trend, goodWhen, label }: { trend: Trend; goodWhen: "up" | "down"; label: string }) {
@@ -82,7 +82,7 @@ const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
 function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onToggle: () => void }) {
   return (
     <tr>
-      <td style={{ ...td, minWidth: 140, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}</td>
+      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}</td>
       <td style={num}>
         {zar(r.paidZar)}
         {r.otherCurrencies.length ? <div style={{ fontSize: 11.5, color: tokens.muted, whiteSpace: "normal" }}>+ {currencyText(r.otherCurrencies)}, not converted</div> : null}
@@ -156,7 +156,7 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
       </Card>
       <Card title="Per member">
         <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
-          <table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse" }}>
+          <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}>
             <thead>
               <tr>
                 {COLUMNS.map((c) => (
