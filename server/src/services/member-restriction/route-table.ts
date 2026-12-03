@@ -57,6 +57,7 @@ const TASK_LIST_TEST = "server/src/__tests__/member-restriction-task-list-caller
 const INSTANCE_TEST = "server/src/__tests__/member-restriction-route-table-instance.test.ts";
 const AGENT_PAGES_TEST = "server/src/__tests__/member-restriction-route-table-agent-pages.test.ts";
 const PLANNING_CANVAS_TEST = "server/src/__tests__/planning-canvas-access-routes.test.ts";
+const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-notes.test.ts";
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
 
@@ -546,6 +547,20 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     // PAR-13941 (C14): blueprint apply creates a personal board; each issue it makes runs `restrictedTaskBody(..., "createIssue")`.
     ["POST", "/api/companies/:companyId/planning-canvases/from-blueprint"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PLANNING_CANVAS_TEST })),
+  // Personal notes are strictly per-user (`req.actor.userId`) and private to each signed-in member.
+  ...([
+    ["GET", "/api/companies/:companyId/personal-notes"],
+    ["POST", "/api/companies/:companyId/personal-notes"],
+    ["POST", "/api/companies/:companyId/personal-notes/daily"],
+    ["GET", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["PATCH", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["DELETE", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/schedule-handoff"],
+    ["DELETE", "/api/companies/:companyId/personal-notes/:noteId/schedule-handoff"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/dispatch-now"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/record-handoff"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/split-tasks"],
+  ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PERSONAL_NOTES_TEST })),
 ];
 
 /**

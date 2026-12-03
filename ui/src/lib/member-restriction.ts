@@ -90,6 +90,10 @@ export const RESTRICTED_MEMBER_OPEN_PAGES: readonly string[] = [
   "/approvals/all",
   "/approvals/:approvalId",
   "/artifacts",
+  "/notes",
+  "/notes/:noteId",
+  "/planning-canvas",
+  "/planning-canvas/:boardId",
   "/company/settings/instance/profile",
 ];
 
