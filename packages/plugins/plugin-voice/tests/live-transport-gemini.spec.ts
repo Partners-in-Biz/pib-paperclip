@@ -6,9 +6,19 @@ import { GEMINI_KEEPALIVE_IDLE_MS, GeminiLiveTransport } from "../src/ui/live-tr
 import type { LiveTransportEvents } from "../src/ui/live-transport.js";
 
 /** Real Gemini 4 Live server frames from T0 (PAR-16210), trimmed; see the fixture's `source`. */
+/** The frame shapes these tests read (Gemini Live JSON, plus xAI's `type`). */
+interface Frame {
+  type?: string;
+  setup?: { systemInstruction: { parts: Array<{ text: string }> }; sessionResumption: Record<string, never> };
+  setupComplete?: Record<string, never>;
+  clientContent?: { turns: Array<{ role: string; parts: Array<{ text: string }> }>; turnComplete: boolean };
+  realtimeInput?: { audio: { data: string; mimeType: string } };
+  serverContent?: { turnComplete?: boolean; interactionStatus?: string; interrupted?: boolean; modelTurn?: unknown };
+}
+
 const T0 = JSON.parse(readFileSync(join(__dirname, "fixtures/gemini-live/t0-frames.json"), "utf8")) as {
-  speech: { frames: Array<{ tMs: number; payload: Record<string, any> }> };
-  toolTurnInProgress: { frames: Array<{ tMs: number; payload: Record<string, any> }> };
+  speech: { frames: Array<{ tMs: number; payload: Frame }> };
+  toolTurnInProgress: { frames: Array<{ tMs: number; payload: Frame }> };
   closes: Array<{ code: number; reason: string }>;
 };
 
@@ -38,12 +48,12 @@ class FakeSocket {
     this.readyState = 1;
     this.emit("open");
   }
-  sent(): Array<Record<string, any>> {
-    return this.send.mock.calls.map(([m]) => JSON.parse(m));
+  sent(): Frame[] {
+    return this.send.mock.calls.map(([m]) => JSON.parse(m) as Frame);
   }
 }
 
-type Events = { [K in keyof LiveTransportEvents]: ReturnType<typeof vi.fn<(...args: any[]) => void>> };
+type Events = { [K in keyof LiveTransportEvents]: ReturnType<typeof vi.fn<(...args: unknown[]) => void>> };
 
 function events(): Events {
   const names = ["open", "ready", "close", "fault", "audio", "transcriptIn", "transcriptOut", "speechStarted", "speechStopped", "busy", "idle", "interrupted", "error"];
@@ -176,7 +186,7 @@ describe("GeminiLiveTransport", () => {
     expect(times.length).toBeGreaterThan(30);
     expect(Math.max(...gaps)).toBeLessThan(30_000);
     expect(Math.max(...gaps)).toBeLessThanOrEqual(GEMINI_KEEPALIVE_IDLE_MS + 5_000);
-    const silence = ws.sent().at(-1)!.realtimeInput.audio;
+    const silence = ws.sent().at(-1)!.realtimeInput!.audio;
     expect(silence.mimeType).toBe("audio/pcm;rate=24000");
     expect(atob(silence.data)).toMatch(/^\0+$/);
   });

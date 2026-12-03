@@ -28,8 +28,18 @@ vi.mock("../src/ui/audio.js", async (importOriginal) => ({
 import { FALLBACK_NOTES, GEMINI_SETUP_TIMEOUT_MS, LiveSession, type LiveFallbackReason, type LiveSessionInfo, type TranscriptEntry } from "../src/ui/live-session.js";
 import { plainChatContext } from "../src/ui/call-context.js";
 
+/** The frame shapes these tests read (Gemini Live JSON, plus xAI's `type`). */
+interface Frame {
+  type?: string;
+  setup?: { systemInstruction: { parts: Array<{ text: string }> }; sessionResumption: Record<string, never> };
+  setupComplete?: Record<string, never>;
+  clientContent?: { turns: Array<{ role: string; parts: Array<{ text: string }> }>; turnComplete: boolean };
+  realtimeInput?: { audio: { data: string; mimeType: string } };
+  serverContent?: { turnComplete?: boolean; interactionStatus?: string; interrupted?: boolean; modelTurn?: unknown };
+}
+
 const T0 = JSON.parse(readFileSync(join(__dirname, "fixtures/gemini-live/t0-frames.json"), "utf8")) as {
-  speech: { frames: Array<{ tMs: number; payload: Record<string, any> }> };
+  speech: { frames: Array<{ tMs: number; payload: Frame }> };
   closes: Array<{ code: number; reason: string }>;
 };
 
@@ -71,12 +81,12 @@ class FakeSocket {
     this.readyState = 3;
     this.emit("close", { code, reason, wasClean: code === 1000 });
   }
-  sent(): Array<Record<string, any>> {
-    return this.send.mock.calls.filter(([m]) => typeof m === "string").map(([m]) => JSON.parse(m as string));
+  sent(): Frame[] {
+    return this.send.mock.calls.filter(([m]) => typeof m === "string").map(([m]) => JSON.parse(m as string) as Frame);
   }
   /** Texts in Gemini `clientContent` turns. */
   texts(): string[] {
-    return this.sent().flatMap((m) => (m.clientContent?.turns ?? []).flatMap((t: any) => t.parts.map((p: any) => String(p.text))));
+    return this.sent().flatMap((m) => (m.clientContent?.turns ?? []).flatMap((t) => t.parts.map((p) => p.text)));
   }
 }
 
@@ -130,9 +140,9 @@ async function make(info: LiveSessionInfo, extra: Record<string, unknown> = {}) 
 const say = (ws: FakeSocket, payload: unknown) => ws.emit("message", { data: JSON.stringify(payload) });
 const frames = T0.speech.frames.map((f) => f.payload);
 /** Index of the n-th (0-based) frame matching `pred`. */
-const nth = (pred: (p: Record<string, any>) => boolean, n: number) => frames.map((p, i) => (pred(p) ? i : -1)).filter((i) => i >= 0)[n]!;
-const turnDone = (p: Record<string, any>) => p.serverContent?.turnComplete === true;
-const modelTurn = (p: Record<string, any>) => !!p.serverContent?.modelTurn;
+const nth = (pred: (p: Frame) => boolean, n: number) => frames.map((p, i) => (pred(p) ? i : -1)).filter((i) => i >= 0)[n]!;
+const turnDone = (p: Frame) => p.serverContent?.turnComplete === true;
+const modelTurn = (p: Frame) => !!p.serverContent?.modelTurn;
 
 describe("LiveSession on Gemini (T3a)", () => {
   beforeEach(() => {
@@ -195,8 +205,8 @@ describe("LiveSession on Gemini (T3a)", () => {
     played();
     await vi.advanceTimersByTimeAsync(0);
     const last = socket.sent().at(-1)!;
-    expect(last.clientContent.turnComplete).toBe(true);
-    expect(last.clientContent.turns[0].parts.map((p: any) => p.text).some(isUpdate)).toBe(true);
+    expect(last.clientContent?.turnComplete).toBe(true);
+    expect(last.clientContent?.turns[0]!.parts.map((p) => p.text).some(isUpdate)).toBe(true);
     session.stop();
   });
 
@@ -206,7 +216,7 @@ describe("LiveSession on Gemini (T3a)", () => {
     socket.open();
     for (const p of frames) say(socket, p);
     session.stop();
-    const seen = JSON.stringify([{ ...localStorage }, log.mock.calls, (console.warn as any).mock.calls]);
+    const seen = JSON.stringify([{ ...localStorage }, log.mock.calls, vi.mocked(console.warn).mock.calls]);
     expect(seen).not.toContain("HANDLE_REDACTED");
   });
 
@@ -262,7 +272,7 @@ describe("LiveSession on Gemini (T3a)", () => {
         const grok = FakeSocket.all.at(-1)!;
         expect(grok.gemini).toBe(false);
         grok.open();
-        expect(grok.sent()[0].type).toBe("session.update");
+        expect(grok.sent()[0]!.type).toBe("session.update");
         // No Gemini retry in this call: a later Grok drop reconnects on Grok.
         grok.shut(1006);
         await vi.advanceTimersByTimeAsync(0);
