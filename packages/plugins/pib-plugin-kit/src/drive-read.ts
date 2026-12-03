@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { CRM_PLUGIN_ID } from "./crm-projection.js";
-import type { DriveTransferProgress } from "./drive.js";
+import { actingCallerNow, type DriveTransferProgress } from "./drive.js";
 import { DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, isSha256Hex } from "./drive-transfer.js";
 
 export const DRIVE_READ_EVENTS = {
@@ -124,6 +124,9 @@ async function request(
     payload.clientKind = t.client.kind;
     payload.clientRef = t.client.ref;
   }
+  // The person this read works for (PAR-16363, G12), as for a save: the CRM decides him before it reads.
+  const actingCaller = actingCallerNow();
+  if (actingCaller) payload.actingCaller = actingCaller;
   return await new Promise((resolve) => {
     let settled = false;
     const settle = (result: { ok: true; requestId: string; payload: Record<string, unknown> } | DriveFailure) => {

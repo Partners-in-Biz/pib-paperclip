@@ -636,7 +636,7 @@ const plugin = definePlugin({
     registerDriveSaveRoute(ctx, { decide: (companyId, caller) => guard.decide(companyId, "tool:drive_file_save", caller) });
 
     // Drive reads for producer plugins (kit's driveList / driveRead, PAR-8107): only the client's own assets folders.
-    registerDriveReadRoutes(ctx);
+    registerDriveReadRoutes(ctx, undefined, undefined, undefined, { decide: (companyId, caller) => guard.decide(companyId, "tool:drive_file_save", caller) });
 
     // A client's brand kit for producer plugins (kit's requestBrandKit, PAR-8134): that client's profile in this company only.
     registerBrandKitRoute(ctx);
