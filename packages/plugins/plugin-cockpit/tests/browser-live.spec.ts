@@ -5,8 +5,9 @@
  */
 import type { PluginApiRequestInput } from "@paperclipai/plugin-sdk";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
+import { LOCAL_BOARD_USER_ID } from "@partnersinbiz/pib-plugin-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BROWSER_LIVE_REFUSAL, loadBrowserLiveSessions, loadBrowserLiveStatus, readBrowserLiveSetting, TICKET_TTL_MS } from "../src/browser-live.js";
+import { BROWSER_LIVE_REFUSAL, browserTabVisible, loadBrowserLiveSessions, PERSON_CACHE_MS, taskBrowserState, loadBrowserLiveStatus, readBrowserLiveSetting, TICKET_TTL_MS } from "../src/browser-live.js";
 import { BrowserDaemonError } from "../src/browser-daemon-client.js";
 import type { Env } from "../src/env.js";
 import manifest from "../src/manifest.js";
@@ -294,5 +295,166 @@ describe("browser.live.sessions (the Watch live chip)", () => {
     const { ticket, person } = await cockpit("view");
     await expect(ticket(person(OWNER), { mode: "view", identity: "pib:paperclip" })).resolves.toMatchObject({ mode: "view" });
     await expect(ticket(person(OWNER), { mode: "view", identity: "../etc:passwd" })).rejects.toThrow();
+  });
+});
+
+describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR-16238 T2)", () => {
+  const NOW = new Date("2026-12-03T12:00:00Z");
+  const AGENT2 = "b1700000-0000-4000-8000-000000000022";
+  const CHAT_AGENT = "b1700000-0000-4000-8000-000000000023";
+  const sess = (over: Record<string, unknown> = {}) => ({ agentId: AGENT, identity: "pib:paperclip", companyId: OWNER_CO, issue: "PAR-7001", lastActiveAt: NOW.getTime() - 1000, ...over });
+  const lease = (over: Record<string, unknown> = {}) => ({ state: "live", identity: "pib:paperclip", userId: ADMIN, secondsLeft: 600, controlConnected: true, ...over });
+  const wait = (over: Record<string, unknown> = {}) => ({ identity: "pib:paperclip", issue: "PAR-7001", reason: "session_expired", at: "2026-12-03T10:00:00.000Z", ...over });
+
+  async function setup(setting: unknown = "view", issue: Record<string, unknown> | null = {}) {
+    const { harness, person } = await cockpit(setting);
+    const at = NOW.toISOString();
+    if (issue) harness.seed({ issues: [{ id: "i-7001", identifier: "PAR-7001", companyId: OWNER_CO, title: "T", status: "blocked", assigneeAgentId: AGENT, createdAt: at, updatedAt: at, ...issue } as never] });
+    const clock = { now: NOW.getTime() };
+    const env = { ctx: harness.ctx, now: () => new Date(clock.now), bump: () => { clock.now += 3001; } } as unknown as Env;
+    return { harness, person, env, clock };
+  }
+  // Each call is a fresh daemon window (the 3 s cache is tested on its own below).
+  const state = (env: Env, status: Record<string, unknown> | (() => Promise<Record<string, unknown>>), userId = OWNER, issueId = "i-7001", companyId = OWNER_CO) => {
+    (env as unknown as { bump(): void }).bump();
+    return taskBrowserState(env, { companyId, userId, issueId }, typeof status === "function" ? status : async () => status);
+  };
+  const hidden = { visible: false, setting: "off", sessions: [], waiting: [], lease: null };
+
+  it("matches sessions by identifier or by the chat agent, and drops other tasks, companies, stale rows", async () => {
+    const { env } = await setup("view", { conversationAgentId: CHAT_AGENT });
+    const status = { sessions: [sess(), sess({ agentId: AGENT2, issue: "PAR-1" }), sess({ agentId: CHAT_AGENT, issue: null, identity: "pib:meta" }), sess({ companyId: OTHER_CO }), sess({ lastActiveAt: NOW.getTime() - 120_000 })], waiting: [], lease: null };
+    expect(await state(env, status)).toEqual({
+      visible: true, setting: "view", waiting: [], lease: null,
+      sessions: [{ agentId: AGENT, identity: "pib:paperclip" }, { agentId: CHAT_AGENT, identity: "pib:meta" }],
+    });
+  });
+
+  it("lists waiting rows only when splitWaiting wakes this issue", async () => {
+    const status = { sessions: [], lease: null, waiting: [wait()] };
+    const ok = await setup("view");
+    expect((await state(ok.env, status)).waiting).toEqual([{ identity: "pib:paperclip", reason: "session_expired", at: "2026-12-03T10:00:00.000Z" }]);
+    expect((await state(ok.env, status)).visible).toBe(true);
+    for (const issue of [{ status: "done" }, { assigneeAgentId: null }]) {
+      const { env } = await setup("view", issue);
+      expect(await state(env, status), JSON.stringify(issue)).toEqual({ ...hidden, setting: "view" });
+    }
+    // Another task's row is never shown.
+    expect((await state(ok.env, { ...status, waiting: [wait({ issue: "PAR-9" })] })).waiting).toEqual([]);
+  });
+
+  it("computes mine in the worker and never returns a user id", async () => {
+    const { env } = await setup("view");
+    const mine = await state(env, { sessions: [], waiting: [], lease: lease({ userId: ADMIN }) }, ADMIN);
+    expect(mine).toMatchObject({ visible: true, lease: { identity: "pib:paperclip", state: "live", mine: true, controlConnected: true, secondsLeft: 600, reason: null } });
+    const other = await state(env, { sessions: [], waiting: [], lease: lease({ userId: ADMIN }) }, OWNER);
+    expect(other).toMatchObject({ visible: false, lease: { mine: false } });
+    expect(JSON.stringify([mine, other])).not.toContain(ADMIN);
+    const ended = await state(env, { sessions: [], waiting: [], lease: { state: "ended", confirmed: false, identity: "pib:paperclip", userId: OWNER, reason: "expired", endedAt: 1 } }, OWNER);
+    expect(ended.lease).toEqual({ identity: "pib:paperclip", state: "ended", mine: true, controlConnected: false, secondsLeft: null, reason: "expired" });
+    expect(ended.visible).toBe(true);
+    expect((await state(env, { sessions: [], waiting: [], lease: { state: "ended", confirmed: true, identity: "pib:paperclip", userId: OWNER } })).lease).toBeNull();
+  });
+
+  it("answers hidden and empty when off, daemon down, issue missing or foreign, person refused, or anything throws", async () => {
+    const status = { sessions: [sess()], waiting: [], lease: null };
+    expect(await state((await setup("off")).env, status)).toEqual(hidden);
+    expect(await state((await setup("view")).env, async () => { throw new BrowserDaemonError("x", "timeout"); })).toEqual({ ...hidden });
+    expect(await state((await setup("view", null)).env, status)).toEqual(hidden);
+    const foreign = await setup("view", { companyId: OTHER_CO });
+    expect(await state(foreign.env, status)).toEqual(hidden);
+    const ok = await setup("view");
+    expect(await state(ok.env, status, MEMBER)).toEqual(hidden);
+    expect(await state(ok.env, status, "")).toEqual(hidden);
+    expect(await state(ok.env, status, LOCAL_BOARD_USER_ID)).toEqual(hidden);
+    expect(await state(ok.env, status, OWNER, "")).toEqual(hidden);
+    vi.spyOn(ok.harness.ctx.issues, "get").mockRejectedValue(new Error("host down"));
+    expect(await state(ok.env, status)).toEqual(hidden);
+  });
+
+  it("the data handler needs onBehalfOfRestricted === false and a real person id", async () => {
+    const { env } = await setup("view");
+    const params = { companyId: OWNER_CO, issueId: "i-7001" };
+    const status = { sessions: [sess()], waiting: [], lease: null };
+    vi.stubEnv("PIB_BROWSER_LIVE_SOCKET", "/nonexistent.sock");
+    // The daemon is not reachable here, so prime the shared cache through the state function first.
+    await state(env, status);
+    const ask = (actor: Record<string, unknown> | undefined) => browserTabVisible(env, params, { actor } as never);
+    expect(await ask({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false })).toEqual({ visible: true });
+    expect(await ask({ onBehalfOfUserId: OWNER })).toEqual({ visible: false });            // field absent
+    expect(await ask({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: true })).toEqual({ visible: false });
+    expect(await ask({ onBehalfOfUserId: "", onBehalfOfRestricted: false })).toEqual({ visible: false });
+    expect(await ask({ onBehalfOfUserId: null, onBehalfOfRestricted: false })).toEqual({ visible: false });
+    expect(await ask({ onBehalfOfUserId: LOCAL_BOARD_USER_ID, onBehalfOfRestricted: false })).toEqual({ visible: false });
+    expect(await ask({})).toEqual({ visible: false });
+    expect(await ask(undefined)).toEqual({ visible: false });
+    expect(Object.keys(await ask({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false }))).toEqual(["visible"]);
+  });
+
+  it("the action's visible and the data handler's answer agree on every input row", async () => {
+    const task = { companyId: OWNER_CO, issueId: "i-7001" };
+    const cases: Array<{ label: string; setting: unknown; issue: Record<string, unknown> | null; status: Record<string, unknown> | null; user: string }> = [];
+    for (const setting of ["off", "view", "takeover"]) {
+      for (const user of [OWNER, ADMIN, MEMBER, OTHER_OWNER, LOCAL_BOARD_USER_ID, ""]) {
+        for (const [shape, status] of [
+          ["session", { sessions: [sess()], waiting: [], lease: null }],
+          ["waiting", { sessions: [], waiting: [wait()], lease: null }],
+          ["my lease", { sessions: [], waiting: [], lease: lease({ userId: user }) }],
+          ["nothing", { sessions: [], waiting: [], lease: null }],
+          ["daemon down", null],
+        ] as const) {
+          for (const [issueLabel, issue] of [["issue", {}], ["no issue", null], ["foreign issue", { companyId: OTHER_CO }]] as const) {
+            cases.push({ label: `${setting}/${user || "empty"}/${shape}/${issueLabel}`, setting, issue: issue as never, status: status as never, user });
+          }
+        }
+      }
+    }
+    expect(cases.length).toBeGreaterThan(200);
+    let visibleRows = 0;
+    for (const c of cases) {
+      const { env, harness, person } = await setup(c.setting, c.issue);
+      const read = async () => { if (!c.status) throw new BrowserDaemonError("x", "timeout"); return c.status; };
+      const fromState = (await taskBrowserState(env, { ...task, userId: c.user }, read)).visible;
+      // The data handler, with a daemon the same stub answers (same cache window as the state call above).
+      const fromData = (await browserTabVisible(env, task, { actor: { onBehalfOfUserId: c.user, onBehalfOfRestricted: false } })).visible;
+      // The action runs the same function behind a person check; a refused person is a throw, which is "not visible".
+      const fromAction = await harness.performAction<{ visible: boolean }>("browser.live.task", { issueId: "i-7001" }, person(c.user || "x") as never).then((r) => r.visible, () => false);
+      if (c.status) {
+        // Both go through the shared status cache primed above, so they see the same daemon answer.
+        expect(fromData, c.label).toBe(fromState);
+        if (c.user) expect(fromAction, c.label).toBe(fromState);
+      } else {
+        expect(fromState, c.label).toBe(false);
+      }
+      if (fromState) visibleRows += 1;
+    }
+    expect(visibleRows).toBeGreaterThan(0);
+  });
+
+  it("asks the daemon once per 3 s and the role once per 30 s across callers", async () => {
+    const { harness, env, clock } = await setup("view");
+    const read = vi.fn(async () => ({ sessions: [sess()], waiting: [], lease: null }));
+    const roles = vi.spyOn(harness.ctx.access.members, "list");
+    for (const user of [OWNER, ADMIN, OWNER, ADMIN]) await taskBrowserState(env, { companyId: OWNER_CO, userId: user, issueId: "i-7001" }, read);
+    await loadBrowserLiveSessions(env, { companyId: OWNER_CO, actor: { type: "user", userId: OWNER, companyId: OWNER_CO } } as never, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(roles).toHaveBeenCalledTimes(2); // one per (company, user)
+    clock.now += 4000;
+    await taskBrowserState(env, { companyId: OWNER_CO, userId: OWNER, issueId: "i-7001" }, read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(roles).toHaveBeenCalledTimes(2);
+    clock.now += PERSON_CACHE_MS;
+    await taskBrowserState(env, { companyId: OWNER_CO, userId: OWNER, issueId: "i-7001" }, read);
+    expect(roles).toHaveBeenCalledTimes(3);
+  });
+
+  it("the action refuses with a throw: agent, member, local board, other company; and needs an issueId", async () => {
+    const { harness, person } = await setup("view");
+    const run = (as: unknown, params: Record<string, unknown> = { issueId: "i-7001" }) => harness.performAction("browser.live.task", params, as as never);
+    await expect(run(person(MEMBER))).rejects.toThrow();
+    await expect(run(person(LOCAL_BOARD_USER_ID))).rejects.toThrow();
+    await expect(run({ companyId: OWNER_CO, actor: { type: "agent", agentId: AGENT, userId: OWNER, companyId: OWNER_CO } })).rejects.toThrow();
+    await expect(run(person(OTHER_OWNER, OTHER_CO))).rejects.toThrow();
+    await expect(run(person(OWNER), {})).rejects.toThrow();
   });
 });

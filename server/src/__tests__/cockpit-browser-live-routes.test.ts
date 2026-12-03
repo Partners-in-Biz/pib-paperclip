@@ -60,7 +60,12 @@ const PLUGIN_KEY = cockpitManifest.id;
   const socketPath = path.join(dir, "live.sock");
   const daemon = createServer();
   const daemonWs = new WebSocketServer({ noServer: true });
-  const DAEMON_STATUS = { viewers: 0, agentSessions: ["pib:meta"], lease: null, waiting: [] };
+  const TASK_IDENTIFIER = "PAR-7001";
+  const DAEMON_STATUS = {
+    viewers: 0, agentSessions: ["pib:meta"], lease: null, waiting: [],
+    // The agent working PAR-7001 (PAR-16238 T2); lastActiveAt is refreshed in beforeEach.
+    sessions: [{ agentId: "", identity: "pib:meta", companyId: "", issue: TASK_IDENTIFIER, lastActiveAt: 0 }],
+  };
   let streams: IncomingHttpHeaders[] = [];
   let statusCalls = 0;
   const takeover = {
@@ -77,6 +82,10 @@ const PLUGIN_KEY = cockpitManifest.id;
       if (method === "performAction") {
         const { key, params: actionParams, actorContext } = params as { key: string; params: Record<string, unknown>; actorContext: { companyId: string | null } };
         return harness.performAction(key, actionParams, { actor: actorContext as never, companyId: actorContext.companyId });
+      }
+      if (method === "getData") {
+        const { key, params: dataParams, companyId, actorContext } = params as { key: string; params: Record<string, unknown>; companyId?: string; actorContext: Record<string, unknown> };
+        return harness.getData(key, { ...dataParams, ...(companyId ? { companyId } : {}) }, { actor: actorContext as never });
       }
       if (method === "handleApiRequest") return cockpit.definition.onApiRequest!(params as never);
       throw new Error(`unexpected worker method ${method}`);
@@ -186,6 +195,9 @@ const PLUGIN_KEY = cockpitManifest.id;
       })),
     });
     await cockpit.definition.setup(harness.ctx);
+    DAEMON_STATUS.sessions[0]!.agentId = id.agent!;
+    DAEMON_STATUS.sessions[0]!.companyId = id.owner!;
+    harness.seed({ issues: [{ id: randomUUID(), identifier: TASK_IDENTIFIER, companyId: id.owner!, title: "Task PAR-7001", status: "in_progress", assigneeAgentId: id.agent!, createdAt: now.toISOString(), updatedAt: now.toISOString() } as never] });
 
     // The fake pib-browser daemon: /status over HTTP, /stream over WebSocket.
     daemon.on("request", (req, res) => {
@@ -247,6 +259,7 @@ const PLUGIN_KEY = cockpitManifest.id;
   beforeEach(() => {
     streams = [];
     statusCalls = 0;
+    DAEMON_STATUS.sessions[0]!.lastActiveAt = Date.now();
     takeover.release = { ok: true, reason: "logged_in" };
     takeover.waiting = [];
     takeover.calls = [];
@@ -514,6 +527,70 @@ const PLUGIN_KEY = cockpitManifest.id;
       }
       expect(takeover.calls).toEqual([]);
       expect(wakes).not.toHaveBeenCalled();
+    });
+  });
+  describe("browser.live.task and the browser.live.tab-visible data route (PAR-16238 T2)", () => {
+    const issueId = () => harness.ctx.issues.list({ companyId: id.owner! }).then((rows) => rows.find((r) => r.identifier === TASK_IDENTIFIER)!.id);
+
+    /** POST /api/plugins/:id/bridge/data, as the plugin UI's usePluginData calls it. */
+    async function tabVisible(auth: Auth, params: Record<string, unknown>, companyId = id.owner!) {
+      const res = await fetch(`${servers[auth.mode ?? "authenticated"].base}/api/plugins/${id.plugin}/bridge/data`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: ORIGIN, ...(auth.headers ?? {}) },
+        body: JSON.stringify({ key: "browser.live.tab-visible", companyId, params }),
+      });
+      return { status: res.status, body: await res.json() as { data?: unknown } };
+    }
+
+    it("browser.live.task: a signed-in owner or admin gets the state for the task; no user id, ticket or path in it", async () => {
+      const params = { issueId: await issueId() };
+      for (const user of [owner, admin]) {
+        const res = await action("browser.live.task", session(user), params);
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(res.body.data).toEqual({
+          visible: true, setting: "view", waiting: [], lease: null,
+          sessions: [{ agentId: id.agent, identity: "pib:meta" }],
+        });
+        expect(JSON.stringify(res.body)).not.toMatch(new RegExp(`${user}|ticket|\\.sock|/run/`));
+      }
+    });
+
+    it("browser.live.task: a member, another company's owner, an agent key, a run token and the local board get a refusal and no data", async () => {
+      const params = { issueId: await issueId() };
+      const cases: Array<[string, Auth, string?]> = [
+        ["a member who is not admin", session(member)],
+        ["another company's owner, in that company", session(otherOwner), id.other],
+        ["an agent key acting for the owner", { headers: { Authorization: await bearer("agent", owner) } }],
+        ["a run token acting for the owner", { headers: { Authorization: runToken() } }],
+        ["the local board (no person)", { mode: "local_trusted" }],
+      ];
+      for (const [label, auth, companyId] of cases) {
+        const res = await action("browser.live.task", auth, params, companyId);
+        expect(res.status, label).toBe(502);
+        expect(res.body.data, label).toBeUndefined();
+      }
+    });
+
+    it("browser.live.task at off answers hidden and empty", async () => {
+      harness.setConfig({ browserLive: "off" });
+      const res = await action("browser.live.task", session(owner), { issueId: await issueId() });
+      expect(res.body.data).toEqual({ visible: false, setting: "off", sessions: [], waiting: [], lease: null });
+    });
+
+    it("the data route: a board admin sees the tab, a board member and the local board do not; the answer is {visible} only", async () => {
+      const params = { issueId: await issueId() };
+      const admin_ = await tabVisible(session(admin), params);
+      expect(admin_, JSON.stringify(admin_)).toEqual({ status: 200, body: { data: { visible: true } } });
+      expect(await tabVisible(session(owner), params)).toEqual({ status: 200, body: { data: { visible: true } } });
+      expect(await tabVisible(session(member), params)).toEqual({ status: 200, body: { data: { visible: false } } });
+      expect(await tabVisible({ mode: "local_trusted" }, params)).toEqual({ status: 200, body: { data: { visible: false } } });
+    });
+
+    it("the data route refuses an agent key (assertBoardOrgAccess) before the worker", async () => {
+      workerManager.call.mockClear();
+      const res = await tabVisible({ headers: { Authorization: await bearer("agent", owner) } }, { issueId: await issueId() });
+      expect(res.status).toBe(403);
+      expect(workerManager.call).not.toHaveBeenCalled();
     });
   });
 });

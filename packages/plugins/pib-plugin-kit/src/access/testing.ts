@@ -52,12 +52,14 @@ import { isRefusal, PERMISSION_DENIED } from "./refusal.js";
 import { ACCESS_EVENTS, accessCompanyScope, parseAccessRow } from "./switch.js";
 
 /**
- * The only data handlers a PiB plugin may register (4.4: they carry no caller). Studio 9, Voice 2. The CRM's two Drive
+ * The only data handlers a PiB plugin may register (4.4: they carry no caller). Studio 9, Voice 2, Cockpit 1
+ * (`browser.live.tab-visible`, PAR-16238: it reads the host's acting-person mark, answers `{visible}` only). The CRM's two Drive
  * handlers became actions in stage B-3 (PAR-15205), so the CRM may register none.
  */
 export const NAMED_DATA_HANDLERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "partnersinbiz.studio": ["overview", "assets", "asset", "client-summaries", "generations", "canvases", "canvas", "canvas-versions", "canvas-comments"],
   "partnersinbiz.voice": ["status", "agent-voice"],
+  "partnersinbiz.cockpit": ["browser.live.tab-visible"],
 });
 
 /** Section 4.5 item 3; the `agent.tools.register` capability string is not a call. */
