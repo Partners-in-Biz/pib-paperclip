@@ -1,9 +1,11 @@
-import { base64ToArrayBuffer, LIVE_SAMPLE_RATE, MicCapture, Player } from "./audio.js";
+import { MicCapture, Player } from "./audio.js";
 import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
-import type { CallRecord, LogEntry, SaveTarget } from "./transcript-report.js";
+import type { LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import { XaiLiveTransport } from "./live-transport-xai.js";
+import type { CallRecord, LiveTurnRow, LogEntry, SaveTarget } from "./transcript-report.js";
 import { newUuid } from "./uuid.js";
 import type { WakeGuard } from "./wake-lock.js";
 
@@ -68,6 +70,8 @@ export interface LiveSessionOptions {
    */
   onAutosave?: (call: CallRecord) => void | Promise<void>;
   autosaveMs?: number;
+  /** One provider connection per (re)open. Default: xAI. */
+  createTransport?: () => LiveTransport;
 }
 
 interface Turn {
@@ -94,7 +98,7 @@ const WORKING_NOTICE_MS = 40_000;
 const SEND_ATTEMPTS = 3;
 
 export class LiveSession {
-  private ws: WebSocket | null = null;
+  private transport: LiveTransport | null = null;
   private mic: MicCapture | null = null;
   private player: Player;
   private chat: AgentChat;
@@ -132,6 +136,10 @@ export class LiveSession {
   private replayOnOpen = false;
   private connectedAt = 0;
   private voiceRetried = false;
+  /** One row per spoken turn: when the person stopped and how long the first audio took. */
+  private readonly liveTurns: LiveTurnRow[] = [];
+  /** The latest turn that has no audio yet. */
+  private pendingTurn: LiveTurnRow | null = null;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -181,7 +189,7 @@ export class LiveSession {
   private autosave(): void {
     if (this.closed || !this.unsaved) return;
     this.unsaved = false;
-    const call: CallRecord = { entries: [...this.fullLog.values()].map((e) => ({ ...e })), startedAt: this.startedAt, endedAt: Date.now() };
+    const call: CallRecord = { entries: [...this.fullLog.values()].map((e) => ({ ...e })), startedAt: this.startedAt, endedAt: Date.now(), ...this.turnRows() };
     try {
       void Promise.resolve(this.opts.onAutosave?.(call)).catch(() => {
         this.unsaved = true;
@@ -195,33 +203,106 @@ export class LiveSession {
     return new MicCapture(this.opts.audioContext, (pcm, lvl) => {
       this.opts.onLevel(lvl, this.voiceLevel);
       if (lvl > 0.08) this.bumpIdle();
-      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(pcm);
+      if (this.transport?.state === "open") this.transport.sendAudio(pcm);
     });
   }
 
-  /** Handlers ignore a socket that is no longer `this.ws`, so a replaced socket cannot end the call. */
+  private turnRows(): { liveTurns?: LiveTurnRow[] } {
+    return this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {};
+  }
+
+  /** Handlers ignore a transport that is no longer `this.transport`, so a replaced one cannot end the call. */
   private openSocket(info: LiveSessionInfo): void {
-    const ws = new WebSocket(info.url, [`xai-client-secret.${info.token}`]);
-    ws.binaryType = "arraybuffer";
-    this.ws = ws;
+    const transport = (this.opts.createTransport ?? (() => new XaiLiveTransport()))();
+    this.transport = transport;
     this.dropped = false;
-    ws.addEventListener("open", () => {
-      if (ws !== this.ws) return;
-      this.connectedAt = Date.now();
-      this.reconnecting = false;
-      this.configure();
-    });
-    ws.addEventListener("message", (event) => {
-      if (ws === this.ws) this.onMessage(event);
-    });
-    ws.addEventListener("error", () => {
-      if (ws === this.ws && !this.closed) this.onDrop("The voice connection dropped.");
-    });
-    ws.addEventListener("close", (event) => {
-      console.warn("[pib-voice] socket closed", { code: event.code, reason: event.reason, wasClean: event.wasClean, ending: this.closed });
-      if (ws !== this.ws || this.closed) return;
-      this.onDrop(event.code === 1008 || event.code === 4001 ? "The voice pass expired or was refused." : "The voice connection closed.");
-    });
+    const live = (): boolean => transport === this.transport && !this.closed;
+    const events: LiveTransportEvents = {
+      open: () => {
+        if (transport !== this.transport) return;
+        this.connectedAt = Date.now();
+        this.reconnecting = false;
+        this.configure();
+      },
+      fault: () => {
+        if (live()) this.onDrop("The voice connection dropped.");
+      },
+      close: (e) => {
+        console.warn("[pib-voice] socket closed", { code: e.code, reason: e.reason, wasClean: e.wasClean, ending: this.closed });
+        if (!live()) return;
+        this.onDrop(e.code === 1008 || e.code === 4001 ? "The voice pass expired or was refused." : "The voice connection closed.");
+      },
+      audio: (pcm) => {
+        if (!live()) return;
+        this.player.enqueue(pcm);
+        this.markFirstAudio();
+        this.setState("speaking");
+        this.bumpIdle();
+      },
+      speechStarted: () => {
+        if (!live()) return;
+        // Barge-in: the person talks over the voice, so it stops at once.
+        this.player.flush();
+        this.setState("listening");
+        this.bumpIdle();
+        // They are still talking: hold what they said so far and send it with the rest.
+        if (this.sendTimer !== null) window.clearTimeout(this.sendTimer);
+        this.sendTimer = null;
+      },
+      interrupted: () => {
+        if (live()) this.player.flush();
+      },
+      speechStopped: () => {
+        if (!live()) return;
+        this.markSpeechEnd();
+        this.setState("thinking");
+        // Noise can start speech without a transcript; held words still go out once it is quiet again.
+        if (this.turns.length > 0 && this.sendTimer === null) {
+          this.sendTimer = window.setTimeout(() => this.flushTurns(), 3 * (this.opts.sendDelayMs ?? SEND_DELAY_MS));
+        }
+      },
+      transcriptIn: (itemId, text, final) => {
+        if (!live()) return;
+        if (text.trim()) this.upsert(itemId, "you", text, final);
+        if (final && text.trim()) this.queueTurn(itemId, text.trim());
+      },
+      transcriptOut: (id, text, final) => {
+        if (live()) this.upsert(id, "voice", text, final);
+      },
+      busy: () => {
+        if (!live()) return;
+        this.responseActive = true;
+        this.setState("thinking");
+      },
+      idle: () => {
+        if (!live()) return;
+        this.responseActive = false;
+        void this.afterResponse();
+      },
+      error: (text, code) => {
+        if (live()) this.onProviderError(text, code);
+      },
+    };
+    transport.open(info, events);
+  }
+
+  /** The person stopped talking: a turn opens (or the unanswered one is moved to this end). */
+  private markSpeechEnd(): void {
+    const now = Date.now();
+    if (this.pendingTurn) {
+      this.pendingTurn.endAt = now;
+      return;
+    }
+    const row: LiveTurnRow = { n: this.liveTurns.length + 1, endAt: now, firstAudioMs: null };
+    this.liveTurns.push(row);
+    this.pendingTurn = row;
+  }
+
+  /** First audio chunk after the end of speech: closes the turn. Greetings and later updates have no open turn. */
+  private markFirstAudio(): void {
+    if (!this.pendingTurn) return;
+    this.pendingTurn.firstAudioMs = Math.max(0, Date.now() - this.pendingTurn.endAt);
+    this.pendingTurn = null;
   }
 
   /**
@@ -242,11 +323,7 @@ export class LiveSession {
     this.droppedHidden = this.droppedHidden || document.visibilityState === "hidden";
     this.responseActive = false;
     this.player.flush();
-    try {
-      this.ws?.close();
-    } catch {
-      // Already closed.
-    }
+    this.transport?.close();
     this.setState("disconnected");
     this.opts.onError(message);
     this.bumpIdle();
@@ -258,8 +335,8 @@ export class LiveSession {
     void this.opts.audioContext.resume?.()?.catch?.(() => undefined);
     if (!this.dropped) {
       // A frozen page can miss the close event: a socket that is not open is a drop.
-      const ready = this.ws?.readyState;
-      if (!this.reconnecting && ready !== undefined && ready !== WebSocket.OPEN && ready !== WebSocket.CONNECTING) {
+      const ready = this.transport?.state;
+      if (!this.reconnecting && ready === "closed") {
         this.droppedHidden = true;
         this.onDrop("The voice connection closed.");
       }
@@ -314,11 +391,7 @@ export class LiveSession {
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
-    try {
-      this.ws?.close(1000, "done");
-    } catch {
-      // Already closed.
-    }
+    this.transport?.close(1000, "done");
     void this.opts.audioContext.close().catch(() => undefined);
     this.setState("ended");
     this.finish();
@@ -334,7 +407,7 @@ export class LiveSession {
       .filter(([issueId]) => !this.chatIssues.has(issueId))
       .map(([issueId, w]) => ({ issueId, ref: w.ref }));
     try {
-      this.opts.onEnd?.({ entries: [...this.fullLog.values()], startedAt: this.startedAt, endedAt: Date.now() }, targets);
+      this.opts.onEnd?.({ entries: [...this.fullLog.values()], startedAt: this.startedAt, endedAt: Date.now(), ...this.turnRows() }, targets);
     } catch {
       // Saving the transcript must never break hanging up.
     }
@@ -357,11 +430,7 @@ export class LiveSession {
     this.flushTurns();
     this.mic?.stop();
     this.player.flush();
-    try {
-      this.ws?.close();
-    } catch {
-      // Already closed.
-    }
+    this.transport?.close();
     this.state = "error";
     this.opts.onState("error");
     this.finish();
@@ -382,53 +451,20 @@ export class LiveSession {
     }, IDLE_HANGUP_MS);
   }
 
-  private send(event: Record<string, unknown>): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(event));
-  }
-
   private configure(): void {
-    const info = this.info;
-    const transcription: Record<string, unknown> = {};
-    if (info.keyterms.length > 0) transcription.keyterms = info.keyterms.slice(0, 100);
-    if (info.language) transcription.language_hint = info.language;
-    this.send({
-      type: "session.update",
-      session: {
-        voice: info.voice,
-        instructions: this.opts.instructions,
-        turn_detection: { type: "server_vad" },
-        audio: {
-          input: {
-            format: { type: "audio/pcm", rate: LIVE_SAMPLE_RATE },
-            transport: "binary",
-            ...(Object.keys(transcription).length > 0 ? { transcription } : {}),
-          },
-          output: { format: { type: "audio/pcm", rate: LIVE_SAMPLE_RATE }, transport: "binary" },
-        },
-      },
-    });
+    const transport = this.transport;
+    if (!transport) return;
+    transport.configure({ info: this.info, instructions: this.opts.instructions });
     const replay = this.replayOnOpen ? this.replayText() : null;
     this.replayOnOpen = false;
     if (replay) {
       // One context message instead of re-created turns: no guessing the provider's assistant item shape.
-      this.send({
-        type: "conversation.item.create",
-        item: { type: "message", role: "user", content: [{ type: "input_text", text: replay }] },
-      });
+      transport.sendUpdate(replay);
       this.addNote("Reconnected.");
-      this.send({
-        type: "response.create",
-        response: {
-          instructions:
-            "The connection dropped and is back. Say in a few words that you are back. Do not repeat earlier answers.",
-        },
-      });
+      transport.respond("The connection dropped and is back. Say in a few words that you are back. Do not repeat earlier answers.");
     } else {
       // Open with a one-line greeting so the person knows it is listening.
-      this.send({
-        type: "response.create",
-        response: { instructions: "Greet them in one short sentence and ask what they need." },
-      });
+      transport.respond("Greet them in one short sentence and ask what they need.");
     }
     this.setState("thinking");
   }
@@ -443,93 +479,17 @@ export class LiveSession {
     return `[Context] Earlier in this same call, before the connection dropped:\n${lines.join("\n")}`;
   }
 
-  private onMessage(event: MessageEvent): void {
-    if (this.closed) return;
-    if (event.data instanceof ArrayBuffer) {
-      this.player.enqueue(event.data);
-      this.setState("speaking");
-      this.bumpIdle();
+  private onProviderError(text: string, code: string): void {
+    // Some TTS voice ids are not realtime voices: try the company voice once.
+    const fallback = this.info.companyVoice;
+    if (!this.voiceRetried && fallback && fallback !== this.info.voice && /voice/i.test(`${text} ${code}`)) {
+      this.voiceRetried = true;
+      this.info = { ...this.info, voice: fallback };
+      this.configure();
       return;
     }
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(String(event.data)) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const type = String(msg.type ?? "");
-    switch (type) {
-      case "input_audio_buffer.speech_started":
-        // Barge-in: the person talks over the voice, so it stops at once.
-        this.player.flush();
-        this.setState("listening");
-        this.bumpIdle();
-        // They are still talking: hold what they said so far and send it with the rest.
-        if (this.sendTimer !== null) window.clearTimeout(this.sendTimer);
-        this.sendTimer = null;
-        break;
-      case "input_audio_buffer.speech_stopped":
-        this.setState("thinking");
-        // Noise can start speech without a transcript; held words still go out once it is quiet again.
-        if (this.turns.length > 0 && this.sendTimer === null) {
-          this.sendTimer = window.setTimeout(() => this.flushTurns(), 3 * (this.opts.sendDelayMs ?? SEND_DELAY_MS));
-        }
-        break;
-      case "conversation.item.input_audio_transcription.completed":
-      case "conversation.item.input_audio_transcription.updated": {
-        const text = typeof msg.transcript === "string" ? msg.transcript : "";
-        const itemId = typeof msg.item_id === "string" ? msg.item_id : `you-${Date.now()}`;
-        if (text.trim()) this.upsert(itemId, "you", text, type.endsWith("completed"));
-        if (type.endsWith("completed") && text.trim()) this.queueTurn(itemId, text.trim());
-        break;
-      }
-      case "response.created":
-        this.responseActive = true;
-        this.setState("thinking");
-        break;
-      case "response.output_audio.delta":
-      case "response.audio.delta":
-        // JSON audio (if the server ignores the binary transport).
-        if (typeof msg.delta === "string") {
-          this.player.enqueue(base64ToArrayBuffer(msg.delta));
-          this.setState("speaking");
-        }
-        break;
-      case "response.output_audio_transcript.delta":
-      case "response.audio_transcript.delta": {
-        const id = `voice-${String(msg.response_id ?? msg.item_id ?? "")}`;
-        const existing = this.transcript.find((e) => e.id === id);
-        this.upsert(id, "voice", `${existing?.text ?? ""}${String(msg.delta ?? "")}`, false);
-        break;
-      }
-      case "response.output_audio_transcript.done":
-      case "response.audio_transcript.done": {
-        const id = `voice-${String(msg.response_id ?? msg.item_id ?? "")}`;
-        if (typeof msg.transcript === "string") this.upsert(id, "voice", msg.transcript, true);
-        break;
-      }
-      case "response.done":
-        this.responseActive = false;
-        void this.afterResponse();
-        break;
-      case "error": {
-        const err = (msg.error ?? {}) as { message?: unknown; code?: unknown };
-        const text = typeof err.message === "string" ? err.message : "The voice service reported an error.";
-        // Some TTS voice ids are not realtime voices: try the company voice once.
-        const fallback = this.info.companyVoice;
-        if (!this.voiceRetried && fallback && fallback !== this.info.voice && /voice/i.test(`${text} ${String(err.code ?? "")}`)) {
-          this.voiceRetried = true;
-          this.info = { ...this.info, voice: fallback };
-          this.configure();
-          break;
-        }
-        // Config errors leave the session running on the previous settings; show, do not hang up.
-        this.addNote(`Voice service: ${clip(text, 200)}`);
-        break;
-      }
-      default:
-        break;
-    }
+    // Config errors leave the session running on the previous settings; show, do not hang up.
+    this.addNote(`Voice service: ${clip(text, 200)}`);
   }
 
   /** Speaks replies that arrived while the voice was talking. */
@@ -656,14 +616,11 @@ export class LiveSession {
   private deliverUpdates(): void {
     // While the socket is down the queue stays: `send` drops frames, and the greeting after a reconnect
     // ends in `afterResponse`, which delivers what was kept.
-    if (this.closed || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.closed || this.transport?.state !== "open") return;
     const updates = this.queuedUpdates.splice(0);
     if (updates.length === 0) return;
-    this.send({
-      type: "conversation.item.create",
-      item: { type: "message", role: "user", content: [{ type: "input_text", text: updates.join("\n\n") }] },
-    });
-    this.send({ type: "response.create" });
+    this.transport.sendUpdate(updates.join("\n\n"));
+    this.transport.respond();
   }
 
   private upsert(id: string, who: TranscriptEntry["who"], text: string, final: boolean): void {

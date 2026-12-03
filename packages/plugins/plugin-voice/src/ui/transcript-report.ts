@@ -10,6 +10,15 @@ export interface LogEntry {
   at: number;
 }
 
+/** Live mode: one spoken turn and how long the voice took to start talking after the person stopped. */
+export interface LiveTurnRow {
+  n: number;
+  /** When the person's speech ended (browser ms). */
+  endAt: number;
+  /** End of speech to first audio chunk; null when no audio followed (talked over, no reply). */
+  firstAudioMs: number | null;
+}
+
 export interface ReportApi extends ApiClient {
   put<T>(path: string, body: unknown): Promise<T>;
 }
@@ -23,6 +32,8 @@ export interface CallRecord {
   /** Direct mode only: per-turn timing rows and the stamp (plugin version and constants) they were taken under. */
   turns?: TurnRow[];
   timingStamp?: string;
+  /** Live mode only: per-turn time to first audio. */
+  liveTurns?: LiveTurnRow[];
 }
 
 export interface SaveTarget {
@@ -111,6 +122,13 @@ function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
   return out;
 }
 
+/** The "## Turn timing" table of a live call: one row per turn with its time to first audio. */
+function liveTimingSection(turns: LiveTurnRow[]): string[] {
+  const out = ["", "## Turn timing", "", "| Turn | Speech ended | First audio (s) |", "|---|---|---|"];
+  for (const t of turns.slice(-MAX_TIMING_ROWS)) out.push(`| ${t.n} | ${clock(t.endAt)} | ${seconds(t.firstAudioMs)} |`);
+  return out;
+}
+
 export function buildTranscriptDocument(call: CallRecord): string {
   const lines = call.entries
     .filter((e) => e.text.trim())
@@ -127,6 +145,7 @@ export function buildTranscriptDocument(call: CallRecord): string {
     "",
     ...lines,
     ...(call.turns && call.turns.length > 0 ? timingSection(call.turns, call.timingStamp) : []),
+    ...(call.liveTurns && call.liveTurns.length > 0 ? liveTimingSection(call.liveTurns) : []),
     "",
   ].join("\n");
 }
