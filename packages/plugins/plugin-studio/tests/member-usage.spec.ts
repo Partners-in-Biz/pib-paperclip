@@ -132,6 +132,7 @@ describe("member-usage action (PAR-16280)", () => {
   it("a bad period is refused after the owner check, with no SQL; overview never carries member spend", async () => {
     const harness = await studio();
     expect(await harness.performAction("member-usage", { period: "2026-1" }, user(ids.owner, "unrestricted") as never)).toMatchObject({ ok: false, code: "bad_period" });
+    for (const bad of ["2026-13", "2026-00"]) expect(await harness.performAction("member-usage", { period: bad }, user(ids.owner, "unrestricted") as never)).toMatchObject({ ok: false, code: "bad_period" });
     expect(harness.dbQueries).toHaveLength(0);
   });
 });

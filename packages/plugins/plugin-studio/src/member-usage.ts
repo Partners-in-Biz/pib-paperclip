@@ -8,7 +8,7 @@
  *   remainder in 1e-4 units, so the cells add up to exactly the period total that `usage()` reports.
  */
 
-export const PERIOD_PATTERN = /^\d{4}-\d{2}$/;
+export const PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 /** Run ids looked up per query. */
 export const RUN_BATCH = 500;
 /** Periods offered in the month picker, newest first. */

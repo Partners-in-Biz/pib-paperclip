@@ -1142,7 +1142,8 @@ function BalanceSection({ companyId, balance, owner, refresh }: { companyId: str
   );
 }
 
-function Usage({ companyId, data, me, refresh }: { companyId: string; data: Overview; me: Me | null; refresh: () => void }) {
+/** Exported so a render test can prove the owner-only gate on Spend by member (PAR-16280). */
+export function Usage({ companyId, data, me, refresh }: { companyId: string; data: Overview; me: Me | null; refresh: () => void }) {
   const setCap = useStudioAction("set-cap");
   const setAgentLimit = useStudioAction("set-agent-limit");
   const [busy, setBusy] = useState(false);

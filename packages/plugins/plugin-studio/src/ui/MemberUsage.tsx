@@ -7,6 +7,8 @@ import { useStudioAction } from "./action.js";
 import { deltaText, FOOTER_NOTE, memberLabel, pctChange, share, sortRows, teamAverage, UNATTRIBUTED, type SortDir, type SortKey } from "./member-usage-view.js";
 import { loadDirectoryChecked } from "./people.js";
 
+/** The worker's refusal (`forbidden`), as `useStudioAction` throws it. */
+const isForbidden = (err: unknown) => err instanceof Error && (err as { code?: string }).code === "forbidden";
 const muted = { fontSize: 13, color: tokens.muted } as const;
 const cell = { padding: "8px 10px", textAlign: "left", verticalAlign: "top", borderBottom: `1px solid ${tokens.border}` } as const;
 const providerTotal = (r: MemberUsagePayload["members"][number]) => r.providers.reduce((a, p) => a + Math.max(0, p.credits), 0);
@@ -27,6 +29,8 @@ export function MemberUsage({ companyId }: { companyId: string }) {
   const [period, setPeriod] = useState<string | undefined>(undefined);
   const [data, setData] = useState<MemberUsagePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server refused (an owner the host marks restricted): show nothing rather than an error on a page that is otherwise fine.
+  const [refused, setRefused] = useState(false);
   const [names, setNames] = useState<{ names: Map<string, string>; loaded: boolean } | null>(null);
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "credits", dir: "desc" });
 
@@ -35,7 +39,11 @@ export function MemberUsage({ companyId }: { companyId: string }) {
     setError(null);
     fetchUsage({ companyId, ...(period ? { period } : {}) })
       .then((out) => live && setData(out as MemberUsagePayload))
-      .catch((err) => live && setError(errorText(err)));
+      .catch((err) => {
+        if (!live) return;
+        if (isForbidden(err)) setRefused(true);
+        else setError(errorText(err));
+      });
     return () => {
       live = false;
     };
@@ -66,6 +74,7 @@ export function MemberUsage({ companyId }: { companyId: string }) {
     </Select>
   );
 
+  if (refused) return null;
   return (
     <Section title="Spend by member" icon={Users} actions={data ? picker : undefined}>
       {error ? <PageMessage tone="danger" message={error} /> : null}
