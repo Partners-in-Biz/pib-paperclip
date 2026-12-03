@@ -658,6 +658,27 @@ test('state: a person logging in clears the stop mark and keeps the attempt time
   assert.equal(st.attempts.length, 1);
 });
 
+test('an unreadable credential after the attempt is recorded: nothing typed, context closed, identity stopped', async (t) => {
+  const h = harness(t, { credential: '{"user":"qa"}' });
+  assert.deepEqual(await h.open(), SESSION_EXPIRED);
+  nothingTyped(h);
+  assert.equal(h.cred.counts.read, 1);
+  assert.equal(h.s.contexts[0].isClosed(), true);
+  assert.equal(h.d.loginInFlight.size, 0);
+  assert.equal(h.stateOf().stopped.reason, 'unexpected_page');
+  assert.ok(h.journal.includes('pib-browser: autoLogin pib:paperclip-qa credential unreadable'));
+});
+
+test('a fault inside the step after step 8 closes the context and releases the guard', async (t) => {
+  const h = harness(t);
+  h.d.sessions.set = () => { throw new Error('boom'); };
+  assert.deepEqual(await h.open(), SESSION_EXPIRED);
+  assert.equal(h.s.contexts[0].isClosed(), true);
+  assert.equal(h.d.loginInFlight.size, 0);
+  assert.equal(h.stateOf().lastOutcome, 'unexpected_page');
+  assert.equal(h.state.busy(), false, 'the daemon-wide attempt slot is free');
+});
+
 // ---------------------------------------------------------------------------------------------------------
 // Canary tests: the password never leaves the login step
 
@@ -760,9 +781,18 @@ test('time: a slow authenticate ends at 3 s, and the command still answers insid
   useClock(t);
   const signals = [];
   const hang = (url, o) => { signals.push(o.signal); return new Promise(() => {}); };
-  const { value, elapsed } = await drive(t, authenticate({ token: 'tok', issue: 'PAR-7' }, { fetch: hang, apiBase: 'http://api' }), { stepMs: 10 });
-  assert.deepEqual(value, { exit: EXIT.REFUSED_BY_POLICY, ok: false, reason: 'fetch_timeout' });
-  assert.ok(elapsed >= 3000 && elapsed <= 3020, `ended at ${elapsed} ms`);
+  let settled = null;
+  authenticate({ token: 'tok', issue: 'PAR-7' }, { fetch: hang, apiBase: 'http://api' }).then((v) => { settled = v; });
+  await flush();
+  t.mock.timers.tick(2999);
+  await flush();
+  assert.equal(settled, null, 'still waiting just before 3 s');
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(settled, { exit: EXIT.REFUSED_BY_POLICY, ok: false, reason: 'fetch_timeout' });
+  assert.equal(signals.length, 1, 'one call, no second fetch');
   assert.equal(signals[0].aborted, true, 'the fetch was aborted');
 
   // The body read counts too.
