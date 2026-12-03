@@ -24,6 +24,7 @@ import {
   fetchInstalledPlugins,
   fetchLiveSnapshot,
   fetchMyIssues,
+  fetchScopedIssues,
   fetchRuns,
   fetchSetupLoad,
   LIVE_SNAPSHOT_KEYS,
@@ -37,6 +38,8 @@ export interface RawData {
   live: Record<string, CockpitSnapshot | null>;
   approvals: ApprovalLite[];
   myIssues: IssueLite[];
+  /** Open issues across a scoped employee's accessible company projects. */
+  scopedIssues?: IssueLite[];
   /** Required setup steps left: Setup's own count when it sends one. */
   setupMissing: number | null;
   /** The open Finish setup issue (listed once, as the setup item). */
@@ -74,6 +77,8 @@ interface BaseData {
   modules: Partial<Record<ModuleKey, boolean>> | null;
   approvals: ApprovalLite[];
   myIssues: IssueLite[];
+  /** Open issues across a scoped employee's accessible company projects. */
+  scopedIssues?: IssueLite[];
   setupLoad: SetupLoadLite | null;
 }
 
@@ -93,8 +98,11 @@ async function loadBase(companyId: string, loadAction: LoadAction): Promise<Base
   // The page has no Team tab: the team views (`team: true`) are Setup's to load.
   const load = (await loadAction({ ...(report ? { installed: report } : {}), uiBase: uiBase(), team: false })) as LoadResult;
   if (load.scoped) {
-    const myIssues = await fetchMyIssues(companyId);
-    return { load, installed, modules: null, approvals: [], myIssues, setupLoad: null };
+    const [myIssues, scopedIssues] = await Promise.all([
+      fetchMyIssues(companyId),
+      fetchScopedIssues(companyId),
+    ]);
+    return { load, installed, modules: null, approvals: [], myIssues, scopedIssues, setupLoad: null };
   }
   const [modules, approvals, myIssues, setupLoad] = await Promise.all([
     fetchModules(companyId),
@@ -128,6 +136,7 @@ function rawFrom(base: BaseData, extra: Partial<Pick<RawData, "live" | "agents" 
     live: extra.live ?? {},
     approvals: base.approvals,
     myIssues: base.myIssues,
+    ...(base.scopedIssues ? { scopedIssues: base.scopedIssues } : {}),
     setupMissing: setupCount(base.setupLoad, base.modules),
     setupIssueId: base.setupLoad?.finishIssueId ?? null,
     setupStatuses: base.setupLoad ? Object.fromEntries(Object.entries(base.setupLoad.statuses ?? {}).map(([key, row]) => [key, row?.status ?? null])) : null,
