@@ -327,6 +327,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "websocket.local",
     // 0.31.3: the Watch live toolbarButton slot (PAR-14752) needs it; the host refused 0.31.x without it (PAR-14783). A new capability, so the release is stop-first (DEPLOY.md).
     "ui.action.register",
+    // PAR-16238 T3: the task side panel's "Live browser" tab (taskSidePanelTab slot). A new capability, so the release is stop-first (DEPLOY.md).
+    "ui.detailTab.register",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] },
@@ -480,6 +482,16 @@ const manifest: PaperclipPluginManifestV1 = {
       { type: "sidebar", id: "pib-nav-hosted", displayName: "Hosted clients", exportName: "HostedClientsNav", order: 9 },
       // PAR-14752: Watch live chip on an issue (and an agent chat) while its agent has a live browser session; renders nothing otherwise.
       { type: "toolbarButton", id: "cockpit-browser-live-chip", displayName: "Watch live", exportName: "BrowserLiveChip", entityTypes: ["issue"] },
+      // PAR-16238 T3: follow or take over the server browser in the task's side panel. Shown only while
+      // `browser.live.tab-visible` (worker, owner/admin of the owner company) answers true for this task.
+      {
+        type: "taskSidePanelTab",
+        id: "cockpit-browser-live-tab",
+        displayName: "Live browser",
+        exportName: "BrowserLiveTab",
+        entityTypes: ["issue"],
+        sidePanelTab: { visibilityDataKey: "browser.live.tab-visible", contentMode: "full-bleed" },
+      },
       { type: "dashboardWidget", id: "cockpit-today", displayName: "Company today", exportName: "CompanyTodayWidget" },
     ],
   },

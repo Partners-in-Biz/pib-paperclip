@@ -196,6 +196,19 @@ function useLiveScreen(companyId: string, open: boolean, expanded: boolean, iden
   return { screen, state, error, retry: useCallback(() => setAttempt((n) => n + 1), []), end: useCallback(() => stopRef.current(), []) };
 }
 
+/**
+ * When Done or Stop was last sent for an identity from this page (drawer, inline view or the task tab). The task tab's
+ * automatic Done skips an identity sent within FINISH_QUIET_MS, so one login is never confirmed twice while the
+ * daemon's cached status still shows the ended lease. Module state: it outlives a tab switch (unmount and mount).
+ */
+const finishedAt = new Map<string, number>();
+export const FINISH_QUIET_MS = 60_000;
+export const markFinished = (identity: string, now = Date.now()) => void finishedAt.set(identity, now);
+export const finishedRecently = (identity: string, now = Date.now()) => {
+  const at = finishedAt.get(identity);
+  return at !== undefined && now - at < FINISH_QUIET_MS;
+};
+
 /** Take-over only: the lease (polled), the tasks Done wakes, Done and Stop, and the automatic Done after a seen login. */
 function useTakeover(open: boolean, identity: string | null, enabled: boolean) {
   const readStatus = useCockpitAction("browser.live.status");
@@ -248,6 +261,7 @@ function useTakeover(open: boolean, identity: string | null, enabled: boolean) {
   const finish = useCallback(async (kind: "done" | "stop") => {
     if (!identity || busy) return;
     setBusy(true);
+    markFinished(identity);
     try {
       const r = (await (kind === "done" ? actions.current.sendDone : actions.current.sendStop)({ identity })) as { ok: boolean; message: string };
       setResult({ ok: kind === "done" ? r.ok === true : true, message: String(r.message ?? "") });
@@ -281,7 +295,7 @@ function useTakeover(open: boolean, identity: string | null, enabled: boolean) {
 const SCREEN_STYLE = { aspectRatio: "16 / 10", minWidth: 0, overflow: "hidden", borderRadius: 8, border: `1px solid ${tokens.border}`, background: tokens.secondary } as const;
 const muted = { fontSize: 12.5, color: tokens.muted, overflowWrap: "anywhere", minWidth: 0 } as const;
 
-function Notice({ tone, children }: { tone: "ok" | "bad" | "warn"; children: ReactNode }) {
+export function Notice({ tone, children }: { tone: "ok" | "bad" | "warn"; children: ReactNode }) {
   const t = tokens.tones[tone];
   return <div role={tone === "bad" ? "alert" : "status"} style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${t.border}`, background: t.soft, color: t.fg, fontSize: 13, overflowWrap: "anywhere", minWidth: 0 }}>{children}</div>;
 }
@@ -311,17 +325,26 @@ export function TakeoverPanel({ identity, phase, secondsLeft, tasks, result }: {
   );
 }
 
-export function BrowserLiveDrawer({ open, companyId, onClose, defaultExpanded = false, identity = null, mode = "view" }: {
+export interface BrowserLiveViewProps {
   open: boolean;
   companyId: string;
-  onClose: () => void;
+  /** Close (the drawer) or leave the inline view. Inline without it: no Close button. Closing only disconnects: no Stop, no Done. */
+  onClose?: () => void;
   /** The login identity to watch (from the chip) or to take over; the ticket carries it. */
   identity?: string | null;
   /** Large from the start (take over). */
   defaultExpanded?: boolean;
   /** `control`: take over `identity` (keyboard and mouse). */
   mode?: LiveMode;
-}) {
+  /** In the page (the task side panel's "Live browser" tab), not in a `Sheet`. Enlarge still opens the `Modal`. */
+  inline?: boolean;
+}
+
+/**
+ * The live screen with its take-over controls (PAR-16238 T3): the drawer's body and hooks. `inline` renders it in the
+ * page; otherwise it sits in a `Sheet`. Enlarge opens the `Modal` in both. Unmounting only disconnects the stream.
+ */
+export function BrowserLiveView({ open, companyId, onClose, defaultExpanded = false, identity = null, mode = "view", inline = false }: BrowserLiveViewProps) {
   const control = mode === "control" && identity !== null;
   const [expanded, setExpanded] = useState(defaultExpanded);
   useEffect(() => {
@@ -356,7 +379,7 @@ export function BrowserLiveDrawer({ open, companyId, onClose, defaultExpanded = 
       {/* noVNC fills this box; its canvas is scaled to fit. View only takes no keyboard or mouse input. */}
       <div ref={screen} aria-label="Server browser screen" style={expanded ? { ...SCREEN_STYLE, width: "min(100%, calc((90vh - 300px) * 1.6))", justifySelf: "center" } : { ...SCREEN_STYLE, width: "100%" }} />
       <div style={{ display: "flex", gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
-        <Button type="button" variant="secondary" onClick={onClose}>Close</Button>
+        {onClose ? <Button type="button" variant="secondary" onClick={onClose}>Close</Button> : <span />}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {state === "error" && !over ? <Button type="button" variant="secondary" onClick={retry}>Try again</Button> : null}
           {control && !takeover.result ? <Button type="button" variant="secondary" disabled={takeover.busy} onClick={takeover.stop}>Stop</Button> : null}
@@ -367,5 +390,11 @@ export function BrowserLiveDrawer({ open, companyId, onClose, defaultExpanded = 
   );
   // Escape and a click outside shrink the large view first; a second Escape closes the drawer.
   if (expanded) return <Modal open={open} title={title} width={1400} onClose={() => setExpanded(false)}>{body}</Modal>;
-  return <Sheet open={open} title={title} onClose={onClose}>{body}</Sheet>;
+  if (inline) return open ? body : null;
+  return <Sheet open={open} title={title} onClose={onClose ?? (() => undefined)}>{body}</Sheet>;
+}
+
+/** Cockpit → Browser and the chip: the live view in a drawer. */
+export function BrowserLiveDrawer(props: Omit<BrowserLiveViewProps, "inline" | "onClose"> & { onClose: () => void }) {
+  return <BrowserLiveView {...props} />;
 }
