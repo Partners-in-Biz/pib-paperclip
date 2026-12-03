@@ -6,6 +6,7 @@ import { GEMINI_LIVE_MODEL, GEMINI_LIVE_WS_URL, GEMINI_VOICES_URL, XAI_REALTIME_
 import { mintGeminiLiveToken } from "./gemini-live.js";
 import { LIVE_SLICE_MINUTES, LIVE_THINKING_LEVELS, liveSliceMicroUsd, validThinkingLevel, type LiveThinkingLevel } from "./live-price.js";
 import { releaseLiveSlice, reserveLiveSlice } from "./spend.js";
+import { GEMINI_TTS_MICRO_USD_PER_CHAR, GROK_LIVE_MICRO_USD_PER_MIN, XAI_TTS_MICRO_USD_PER_CHAR, newFinanceId, recordVoiceFinance } from "./finance.js";
 import { baseMime, MAX_AUDIO_BYTES, mintLiveToken, transcribe, VoiceError } from "./xai.js";
 type FetchLike = typeof fetch;
 
@@ -401,7 +402,7 @@ export async function liveSessionAction(
   const { apiKey, settings, secrets } = await requireKey(ctx, companyId);
   if (!settings.liveEnabled) throw new VoiceError("Live voice is switched off in Voice settings.");
   if (settings.liveProvider === "gemini" && params.provider !== "grok") {
-    const gemini = await geminiLiveSession(ctx, companyId, settings, secrets, params, fetchImpl);
+    const gemini = await geminiLiveSession(ctx, companyId, userId, settings, secrets, params, fetchImpl);
     if (gemini.ok) {
       ctx.logger.info("live voice session started", { companyId, userId, provider: "gemini" });
       return gemini.info;
@@ -415,6 +416,7 @@ export async function liveSessionAction(
 async function geminiLiveSession(
   ctx: PluginContext,
   companyId: string,
+  userId: string,
   settings: VoiceSettings,
   secrets: { get(path: string): Promise<string | undefined> },
   params: Record<string, unknown>,
@@ -435,6 +437,18 @@ async function geminiLiveSession(
   const screenShare = settings.liveScreenShareEnabled;
   const reserved = await reserveLiveSlice(ctx, liveSliceMicroUsd(thinkingLevel, screenShare));
   if (!reserved.ok) return { ok: false as const, reason: reserved.reason as LiveFallbackReason };
+  const sliceId = newFinanceId();
+  const sliceEvent = {
+    id: sliceId,
+    companyId,
+    userId,
+    agentId: typeof params.agentId === "string" ? params.agentId : null,
+    category: "voice_live" as const,
+    biller: "google" as const,
+    provider: "gemini" as const,
+    model: GEMINI_LIVE_MODEL,
+    microUsd: reserved.reservation.amount,
+  };
   let minted;
   try {
     minted = await mintGeminiLiveToken(geminiKey, { voice, language: settings.language, thinkingLevel, keyterms, proactiveVideo: screenShare }, fetchImpl);
@@ -444,8 +458,11 @@ async function geminiLiveSession(
     const refused = !(err instanceof VoiceError) || err.status !== undefined;
     const released = refused ? await releaseLiveSlice(ctx, reserved.reservation) : false;
     ctx.logger.warn("gemini live mint failed", { companyId, status: err instanceof VoiceError ? (err.status ?? null) : null, released });
+    await recordVoiceFinance(ctx, { ...sliceEvent, direction: "debit", description: "Gemini Live slice reserved" });
+    if (released) await recordVoiceFinance(ctx, { ...sliceEvent, suffix: "release", direction: "credit", description: "Gemini Live slice released" });
     return { ok: false as const, reason: "mint_failed" as LiveFallbackReason };
   }
+  await recordVoiceFinance(ctx, { ...sliceEvent, direction: "debit", description: "Gemini Live slice reserved" });
   return {
     ok: true as const,
     info: {
@@ -478,6 +495,21 @@ async function grokLiveSession(
 ) {
   const minted = await mintLiveToken(apiKey, LIVE_TOKEN_SECONDS, fetchImpl);
   const keyterms = await keytermsFor(ctx, companyId, settings);
+  // The whole pass is counted: an upper bound, since the call may end sooner.
+  await recordVoiceFinance(ctx, {
+    id: newFinanceId(),
+    companyId,
+    userId,
+    agentId: typeof params.agentId === "string" ? params.agentId : null,
+    category: "voice_live",
+    direction: "debit",
+    biller: "xai",
+    provider: "grok",
+    model: XAI_VOICE_MODEL,
+    microUsd: (LIVE_TOKEN_SECONDS / 60) * GROK_LIVE_MICRO_USD_PER_MIN,
+    description: "Grok realtime token minted",
+    metadata: { basis: "upper_bound", seconds: LIVE_TOKEN_SECONDS },
+  });
   ctx.logger.info("live voice session started", { companyId, userId, provider: "grok" });
   return {
     provider: "grok" as const,
@@ -571,6 +603,20 @@ export async function speakAction(
     // Counts and outcomes only: never the key, the text or a provider error body.
     ctx.logger.info("voice speak", { companyId, provider, outcome: result.outcome, chars: text.length, ms: providerMs });
     if (result.outcome !== "ok") return { error: result.outcome };
+    await recordVoiceFinance(ctx, {
+      id: newFinanceId(),
+      companyId,
+      userId,
+      agentId,
+      category: "voice_tts",
+      direction: "debit",
+      biller: provider === "gemini" ? "google" : "xai",
+      provider: provider === "gemini" ? "gemini" : "grok",
+      model: provider === "gemini" ? "gemini-tts" : "xai-tts",
+      microUsd: text.length * (provider === "gemini" ? GEMINI_TTS_MICRO_USD_PER_CHAR : XAI_TTS_MICRO_USD_PER_CHAR),
+      description: "Voice speak",
+      metadata: { characters: text.length, voice },
+    });
     try {
       await ctx.state.set(scope, used + text.length);
     } catch {
