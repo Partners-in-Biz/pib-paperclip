@@ -2410,6 +2410,59 @@ describe("IssuesList", () => {
       expect(checkbox).not.toBeNull();
       expect(checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute("aria-checked") === "true").toBe(false);
     });
+    expect(container.querySelector("[data-testid='agent-created-hidden-notice']")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("shows a visible banner with a one-click restore when agent-created tasks are hidden on a default-shown list", async () => {
+    const preferenceKey = taskCollectionPreferencesStorageKey({ companyId: "company-1", collectionKey: "paperclip:project-issues-view" });
+    localStorage.setItem(preferenceKey, JSON.stringify({
+      version: 1,
+      companyId: "company-1",
+      collectionKey: "paperclip:project-issues-view",
+      viewState: { showAgentCreatedTasks: false, showAgentCreatedTasksCustomized: true },
+      columns: [],
+    }));
+    const humanIssue = createIssue({ id: "human-1", identifier: "PAP-10", title: "Human task", createdByUserId: "user-1", createdByAgentId: null });
+    const agentIssue = createIssue({ id: "agent-1", identifier: "PAP-11", title: "Agent task", createdByUserId: null, createdByAgentId: "agent-1" });
+
+    function ProjectWrapper() {
+      const showAgent = useShowAgentCreatedTasks("company-1", "paperclip:project-issues-view", true);
+      return (
+        <IssuesList
+          issues={showAgent ? [humanIssue, agentIssue] : [humanIssue]}
+          agents={[]}
+          projects={[]}
+          viewStateKey="paperclip:project-issues-view"
+          enableAgentCreatedVisibilityFilter
+          defaultShowAgentCreatedTasks
+          onUpdateIssue={() => undefined}
+        />
+      );
+    }
+
+    const { root } = renderWithQueryClient(<ProjectWrapper />, container);
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Human task");
+      expect(container.textContent).not.toContain("Agent task");
+      const notice = container.querySelector("[data-testid='agent-created-hidden-notice']");
+      expect(notice?.textContent).toContain("Agent- and plugin-created tasks are hidden by a filter.");
+    });
+
+    await act(async () => {
+      const restoreButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "Show all tasks");
+      expect(restoreButton).not.toBeUndefined();
+      restoreButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    await waitForAssertion(() => {
+      expect(container.textContent).toContain("Agent task");
+      expect(container.querySelector("[data-testid='agent-created-hidden-notice']")).toBeNull();
+    });
+    const saved = JSON.parse(localStorage.getItem(preferenceKey)!);
+    expect(saved.viewState.showAgentCreatedTasks).toBe(true);
+    expect(saved.viewState.showAgentCreatedTasksCustomized).toBe(false);
     act(() => root.unmount());
   });
 

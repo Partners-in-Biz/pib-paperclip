@@ -1982,6 +1982,24 @@ export function IssuesList({
         </p>
       )}
       {hierarchy.error ? <p className="text-sm text-destructive">Failed to load task hierarchy: {describeError(hierarchy.error).body}</p> : null}
+      {enableAgentCreatedVisibilityFilter && defaultShowAgentCreatedTasks && !viewState.showAgentCreatedTasks && !viewState.routineTasksOnly && (
+        <div
+          role="status"
+          data-testid="agent-created-hidden-notice"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span>Agent- and plugin-created tasks are hidden by a filter.</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => updateView({ showAgentCreatedTasks: true, showAgentCreatedTasksCustomized: false })}
+          >
+            Show all tasks
+          </Button>
+        </div>
+      )}
       {!isLoading && !error && !externalObjectFilterLoading && visibleListRowCount === 0 && viewState.viewMode === "list" && (
         <EmptyState
           icon={CircleDot}
