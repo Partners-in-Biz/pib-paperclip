@@ -78,9 +78,11 @@ export {
   interactionResolverGovernanceSchema,
   updateCompanySchema,
   updateCompanyBrandingSchema,
+  updateCompanyHostAiLoginSchema,
   type CreateCompany,
   type UpdateCompany,
   type UpdateCompanyBranding,
+  type UpdateCompanyHostAiLogin,
 } from "./company.js";
 export {
   environmentDriverSchema,

@@ -1,4 +1,8 @@
-import { agentHarnessType } from "@paperclipai/shared";
+import {
+  agentHarnessType,
+  HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+  HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE,
+} from "@paperclipai/shared";
 import { observabilitySecretValues } from "@paperclipai/adapter-utils/agent-observability";
 import { agentObservabilityService, unavailableAgentObservability, type ResolvedAgentObservability } from "../agent-observability.js";
 import { agentObservabilityLaunch } from "../agent-observability-launch.js";
@@ -24,6 +28,12 @@ import { prepareConnectionInstructionDelivery } from "../connection-instructions
 import { applyConnectorSkills, prepareConnectorSkillDelivery, resolveConnectorAssignments } from "../connector-runtime.js";
 import { resolveManagedGitHubIdentitySelection } from "../git-credentials.js";
 import { githubCredentialsRefused } from "../member-restriction/github-credentials.js";
+import {
+  companyMayUseHostAiLogin,
+  HOST_AI_LOGIN_FORBIDDEN_MESSAGE,
+  HOST_AI_LOGIN_POLICY_UNAVAILABLE_MESSAGE,
+  usesHostAiLogin,
+} from "../host-ai-login-policy.js";
 import { resolveAssignedConnectionInstructionsForRun } from "../native-runtime/assigned-mcp-tools.js";
 import { recordFailedSkillPreparation, type NativeRunHistoricalSpan } from "../native-runtime/native-run-trace.js";
 import { collectRunFailureSecretValues } from "../run-failure-diagnostics.js";
@@ -110,6 +120,37 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   if (preconfiguredHome && pinnedSkillTest) {
     throw new ConfigurationIncompleteFailure("Skill tests require an isolated Runner home to deliver the saved version.", {
       configurationIncomplete: { reason: "skill_unavailable", actionUrl: `/agents/${agent.id}/runtime` },
+    });
+  }
+  // Per-organization host AI sign-in guardrail (PAR-16382). Checked before
+  // secrets, leases, or provider calls. Intentionally NOT skipped for resumed
+  // native runs (`persistedNativeExecutionInput`): switching an org off refuses
+  // both new admissions and resumes.
+  let hostAiLoginAllowed: boolean;
+  try {
+    hostAiLoginAllowed = await companyMayUseHostAiLogin(db, agent.companyId);
+  } catch {
+    throw new ConfigurationIncompleteFailure(HOST_AI_LOGIN_POLICY_UNAVAILABLE_MESSAGE, {
+      configurationIncomplete: { reason: HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE, actionUrl: `/agents/${agent.id}/runtime` },
+    });
+  }
+  if (
+    !hostAiLoginAllowed &&
+    usesHostAiLogin({
+      adapterType: agent.adapterType,
+      aiBinding: preconfiguredHome ? undefined : input.config.aiBinding,
+      homeMode:
+        preconfiguredHome
+          ? "preconfigured"
+          : typeof sourceWorkspaceConfig.homeMode === "string"
+            ? sourceWorkspaceConfig.homeMode
+            : null,
+      environment: selectedEnvironmentForConfig,
+      adapterConfig: sourceWorkspaceConfig,
+    })
+  ) {
+    throw new ConfigurationIncompleteFailure(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+      configurationIncomplete: { reason: HOST_AI_LOGIN_NOT_ALLOWED_CODE, actionUrl: `/agents/${agent.id}/runtime` },
     });
   }
   // A plugin Runner-task environment runs only managed AI connections. Refuse a new
@@ -218,7 +259,7 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
   onFailureSecretsResolved(() => collectRunFailureSecretValues(resolvedConfig.env, secretKeys));
   if (aiBinding) {
     try {
-      managedAiRuntime = await time("configuration_ai_runtime", () => prepareManagedAiRuntime(db, { companyId: agent.companyId, agentId: agent.id, responsibleUserId, adapterType: agent.adapterType, binding: aiBinding, config: resolvedConfig }));
+      managedAiRuntime = await time("configuration_ai_runtime", () => prepareManagedAiRuntime(db, { companyId: agent.companyId, agentId: agent.id, responsibleUserId, adapterType: agent.adapterType, binding: aiBinding, config: resolvedConfig, excludeHostProviderEnv: !hostAiLoginAllowed }));
       onManagedAiRuntimeAcquired(managedAiRuntime);
     } catch (error) {
       // Only fresh executions can receive a pre-provider wait receipt. A

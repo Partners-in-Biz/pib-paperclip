@@ -218,7 +218,8 @@ function ArchiveDangerZone({
 
 export function ProjectProperties({ project, repositories, onUpdate, onFieldUpdate, getFieldSaveState, onArchive, archivePending }: ProjectPropertiesProps) {
   const { visible: workspaceIsolationControlsVisible } = useWorkspaceIsolationControls();
-  const { selectedCompanyId } = useCompany();
+  const { selectedCompany, selectedCompanyId } = useCompany();
+  const hostCommandsAllowed = selectedCompany?.hostAiLoginAllowed !== false;
   const { data: privacySession } = useQuery({ queryKey: queryKeys.auth.session, queryFn: () => authApi.getSession() });
   const { data: privacyAccess } = useQuery({ queryKey: queryKeys.access.currentBoardAccess, queryFn: () => accessApi.getCurrentBoardAccess() });
   const canManagePrivacy = canManageProjectPrivacy(project, privacySession?.user?.id ?? privacySession?.session?.userId ?? null, privacyAccess);
@@ -1006,6 +1007,8 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
                             placeholder=".paperclip/worktrees"
                           />
                         </div>
+                        {hostCommandsAllowed ? (
+                        <>
                         <div>
                           <div className="mb-1 flex items-center gap-1.5">
                             <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1085,6 +1088,12 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
                           Provision runs inside the derived worktree before agent execution. Teardown is stored here for
                           future cleanup flows.
                         </p>
+                        </>
+                        ) : (
+                          <p className="text-xs text-muted-foreground" data-testid="project-host-commands-disabled-notice">
+                            This organization cannot run its own commands on this server.
+                          </p>
+                        )}
                       </div>
                     ) : null}
                   </div>

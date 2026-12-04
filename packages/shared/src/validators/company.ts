@@ -64,3 +64,11 @@ export const updateCompanyBrandingSchema = z
   );
 
 export type UpdateCompanyBranding = z.infer<typeof updateCompanyBrandingSchema>;
+
+export const updateCompanyHostAiLoginSchema = z
+  .object({
+    allowed: z.boolean(),
+  })
+  .strict();
+
+export type UpdateCompanyHostAiLogin = z.infer<typeof updateCompanyHostAiLoginSchema>;

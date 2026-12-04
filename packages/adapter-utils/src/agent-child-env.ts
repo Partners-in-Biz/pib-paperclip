@@ -139,21 +139,46 @@ const ADAPTER_INHERITED_PREFIXES = [
   ...new Set(Object.values(AGENT_ADAPTER_INHERITED_ENV).flatMap((entry) => entry.prefixes ?? [])),
 ];
 
-export function isAgentInheritedEnvKey(key: string): boolean {
+export type AgentInheritedEnvOptions = {
+  /**
+   * Exclude provider CLI env keys/prefixes and SSH_AUTH_SOCK from inherited
+   * server env (PAR-16382: allowlist-only env for organizations without host AI login).
+   */
+  excludeProviderEnv?: boolean;
+};
+
+export function isAdapterProviderInheritedEnvKey(key: string): boolean {
+  const normalized = key.toUpperCase();
+  return (
+    normalized === "SSH_AUTH_SOCK" ||
+    ADAPTER_INHERITED_KEYS.has(normalized) ||
+    ADAPTER_INHERITED_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  );
+}
+
+export function isAgentInheritedEnvKey(key: string, options?: AgentInheritedEnvOptions): boolean {
   const normalized = key.toUpperCase();
   if (isServerSecretEnvKey(normalized)) return false;
+  if (options?.excludeProviderEnv && isAdapterProviderInheritedEnvKey(normalized)) {
+    return false;
+  }
   return AGENT_INHERITED_OS_ENV_KEYS.has(normalized) ||
     /^LC_[A-Z0-9_]{1,32}$/.test(normalized) ||
     AGENT_INHERITED_RUN_ENV_KEYS.has(normalized) ||
-    ADAPTER_INHERITED_KEYS.has(normalized) ||
-    ADAPTER_INHERITED_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+    (!options?.excludeProviderEnv && (
+      ADAPTER_INHERITED_KEYS.has(normalized) ||
+      ADAPTER_INHERITED_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+    ));
 }
 
 /** The allowlisted part of `inherited`, whatever the kill switch says. */
-export function projectAgentInheritedEnv(inherited: NodeJS.ProcessEnv): Record<string, string> {
+export function projectAgentInheritedEnv(
+  inherited: NodeJS.ProcessEnv,
+  options?: AgentInheritedEnvOptions,
+): Record<string, string> {
   const projected: Record<string, string> = {};
   for (const [key, value] of Object.entries(inherited)) {
-    if (typeof value === "string" && isAgentInheritedEnvKey(key)) projected[key] = value;
+    if (typeof value === "string" && isAgentInheritedEnvKey(key, options)) projected[key] = value;
   }
   return projected;
 }
@@ -162,7 +187,13 @@ export function projectAgentInheritedEnv(inherited: NodeJS.ProcessEnv): Record<s
  * The server env a local child may inherit: the allowlist, or (kill switch
  * `off`) a copy of the whole env as before.
  */
-export function agentInheritedEnv(inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function agentInheritedEnv(
+  inherited: NodeJS.ProcessEnv = process.env,
+  options?: AgentInheritedEnvOptions,
+): NodeJS.ProcessEnv {
+  if (options?.excludeProviderEnv) {
+    return projectAgentInheritedEnv(inherited, options);
+  }
   return isAgentEnvAllowlistOn() ? projectAgentInheritedEnv(inherited) : { ...inherited };
 }
 
@@ -197,9 +228,10 @@ export function buildAgentChildEnv(input: {
   configEnv?: Record<string, unknown> | null;
   runEnv?: Record<string, string>;
   remote?: boolean;
+  excludeProviderEnv?: boolean;
 }): Record<string, string> {
   const inherited = input.remote ? {} : (input.inherited ?? process.env);
-  if (!isAgentEnvAllowlistOn()) {
+  if (!isAgentEnvAllowlistOn() && !input.excludeProviderEnv) {
     return {
       ...(inherited as Record<string, string>),
       ...((input.configEnv ?? {}) as Record<string, string>),
@@ -211,7 +243,7 @@ export function buildAgentChildEnv(input: {
     if (typeof value === "string" && !isServerSecretEnvKey(key)) configEnv[key] = value;
   }
   return {
-    ...projectAgentInheritedEnv(inherited),
+    ...projectAgentInheritedEnv(inherited, { excludeProviderEnv: input.excludeProviderEnv }),
     ...configEnv,
     ...(input.runEnv ?? {}),
   };

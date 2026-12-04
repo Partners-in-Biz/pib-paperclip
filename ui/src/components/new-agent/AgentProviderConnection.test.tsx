@@ -598,4 +598,41 @@ describe("AgentProviderConnection reuse", () => {
     expect(host.textContent).not.toContain("ChatGPT account");
   });
 
+  it("locks to API key only and hides subscription/advanced options when hostAiLoginAllowed is false", async () => {
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["health"], { deploymentMode: "authenticated", localAiLoginSupported: false });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const test = vi.fn().mockResolvedValue(true);
+    const connected = vi.fn();
+    flushSync(() =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <AgentProviderConnection
+            companyId="c1"
+            adapterType="claude_local"
+            environmentId="e1"
+            canLogin={false}
+            localEnvironment
+            hostAiLoginAllowed={false}
+            onBack={() => {}}
+            testConnection={test}
+            onConnected={connected}
+            advancedConnection={{ content: <div>Advanced content</div> }}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(host.querySelector('[data-testid="host-ai-login-api-key-only-notice"]')?.textContent).toContain(
+      "Connect your own API key",
+    );
+    expect(host.textContent).not.toContain("Use subscription instead");
+    expect(host.textContent).not.toContain("Advanced content");
+    expect(host.querySelector('input[type="password"]')).not.toBeNull();
+  });
+
 });

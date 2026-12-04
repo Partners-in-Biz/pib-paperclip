@@ -310,6 +310,7 @@ import {
   getActorInfo,
 } from "./authz.js";
 import {
+  assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
@@ -13123,10 +13124,9 @@ export function issueRoutes(
       }
       // PAR-12950: a restricted member's body, before the first write; host keys are put back after the agent command check.
       const restrictedBody = await restrictedTaskBody(db, req, companyId, "createIssue", req.body, null);
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const createIssueCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, createIssueCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, companyId, createIssueCommandPaths);
       req.body = restrictedBody;
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
@@ -13811,10 +13811,9 @@ export function issueRoutes(
         ))
       )
         return;
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const createChildCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, createChildCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, parent.companyId, createChildCommandPaths);
       req.body = restrictedBody;
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
@@ -14137,10 +14136,9 @@ export function issueRoutes(
             : {}),
         };
         requestedChildren.push(childBody);
-        assertNoAgentHostWorkspaceCommandMutation(
-          req,
-          collectIssueWorkspaceCommandPaths(childBody),
-        );
+        const batchChildCommandPaths = collectIssueWorkspaceCommandPaths(childBody);
+        assertNoAgentHostWorkspaceCommandMutation(req, batchChildCommandPaths);
+        await assertCompanyAllowsWorkspaceCommands(db, sourceIssue.companyId, batchChildCommandPaths);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -14899,10 +14897,9 @@ export function issueRoutes(
         ["status", "assigneeAgentId", "assigneeUserId", "blockedByIssueIds", "parentId", "projectId"].some(key => req.body[key] !== undefined);
       if (mcpParticipationChange) await assertMcpTaskParticipation(db, existing);
 
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const patchIssueCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, patchIssueCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, patchIssueCommandPaths);
       req.body = restrictedBody;
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {

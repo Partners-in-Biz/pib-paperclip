@@ -17,6 +17,12 @@ import {
   updateEnvironmentSchema,
 } from "@paperclipai/shared";
 import { conflict, forbidden, unprocessable } from "../errors.js";
+import { HOST_AI_LOGIN_NOT_ALLOWED_CODE } from "@paperclipai/shared";
+import {
+  companyMayUseHostAiLogin,
+  HOST_AI_LOGIN_FORBIDDEN_MESSAGE,
+  isSshEnvironmentRemoteAndKeyed,
+} from "../services/host-ai-login-policy.js";
 import { isCloudManagedInstance } from "../services/cloud-instance.js";
 import { getManagedInstanceConfig, SECRET_LIKE_CONFIG_KEY_PATTERN } from "../services/managed-config.js";
 import {
@@ -1062,6 +1068,13 @@ export function environmentRoutes(
         throw conflict("A local environment already exists for this instance.");
       }
     }
+    if (req.body.driver === "ssh" && !(await companyMayUseHostAiLogin(db, companyId))) {
+      if (!isSshEnvironmentRemoteAndKeyed(req.body.config)) {
+        throw forbidden(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+          code: HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+        });
+      }
+    }
     const actor = getActorInfo(req);
     const input = {
       ...req.body,
@@ -1217,6 +1230,13 @@ export function environmentRoutes(
         : req.body.driver !== undefined && req.body.driver !== existing.driver
           ? {}
           : existing.config;
+    if (nextDriver === "ssh" && companyIdForSecrets && !(await companyMayUseHostAiLogin(db, companyIdForSecrets))) {
+      if (!isSshEnvironmentRemoteAndKeyed(configSource)) {
+        throw forbidden(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+          code: HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+        });
+      }
+    }
     const patch = {
       ...req.body,
       ...(req.body.envVars !== undefined

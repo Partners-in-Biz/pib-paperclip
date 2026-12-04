@@ -99,6 +99,13 @@ function registerModuleMocks() {
   vi.doMock("../services/environments.js", () => ({
     environmentService: () => mockEnvironmentService,
   }));
+
+  vi.doMock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+    companyMayUseHostAiLogin: vi.fn(async () => true),
+    assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+    assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+  }));
 }
 
 registerModuleMocks();

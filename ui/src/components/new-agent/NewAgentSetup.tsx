@@ -86,7 +86,8 @@ const blocking = (result: AdapterEnvironmentTestResult) =>
   result.checks.some((check) => check.code === ADAPTER_AUTH_MISSING_CHECK_CODE);
 
 export function NewAgentSetup() {
-  const { selectedCompanyId } = useCompany();
+  const { selectedCompany, selectedCompanyId } = useCompany();
+  const hostAiLoginAllowed = selectedCompany?.hostAiLoginAllowed !== false;
   const [params] = useSearchParams();
   const navigate = useNavigate();
   if (!selectedCompanyId)
@@ -107,6 +108,7 @@ export function NewAgentSetup() {
       runnerProvider={params.get("runnerProvider") ?? "codex"}
       createdAgentId={params.get("createdAgentId")}
       setupAgentId={params.get("setupAgentId")}
+      hostAiLoginAllowed={hostAiLoginAllowed}
     />
   );
 }
@@ -120,6 +122,7 @@ function Setup({
   preserveNativeHarness,
   createdAgentId,
   setupAgentId,
+  hostAiLoginAllowed,
 }: {
   companyId: string;
   name: string;
@@ -129,6 +132,7 @@ function Setup({
   preserveNativeHarness: boolean;
   createdAgentId: string | null;
   setupAgentId: string | null;
+  hostAiLoginAllowed: boolean;
 }) {
   const navigate = useNavigate();
   const cache = useQueryClient();
@@ -1061,7 +1065,8 @@ function Setup({
                       environmentId={environmentId}
                       canLogin={canLogin}
                       localEnvironment={environment?.driver === "local"}
-                      advancedConnection={{
+                      hostAiLoginAllowed={hostAiLoginAllowed}
+                      advancedConnection={hostAiLoginAllowed ? {
                         value: aiBinding,
                         content: (
                           <AiConnectionField
@@ -1080,7 +1085,7 @@ function Setup({
                             }}
                           />
                         ),
-                      }}
+                      } : undefined}
                       onBack={() => void saveAndExit()}
                       onDraftChanged={() => {
                         setConnection(null);

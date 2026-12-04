@@ -989,6 +989,10 @@ export const MEMBER_RESTRICTION_KILL_SWITCH_ENV = "PAPERCLIP_MEMBER_RESTRICTION"
 /** Error code (HTTP 422) for a human invite without a restriction choice while the company's mode is not `off`. */
 export const MEMBER_RESTRICTION_REQUIRED_CODE = "MEMBER_RESTRICTION_REQUIRED";
 
+export const HOST_AI_LOGIN_NOT_ALLOWED_CODE = "host_ai_login_not_allowed";
+export const HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE = "host_ai_login_policy_unavailable";
+export const HOST_COMMANDS_NOT_ALLOWED_CODE = "host_commands_not_allowed";
+
 export const COMPANY_MEMBERSHIP_ROLES = [
   "owner",
   "admin",

@@ -41,6 +41,7 @@ export function AgentProviderConnection({
   environmentId,
   canLogin,
   localEnvironment = false,
+  hostAiLoginAllowed = true,
   onConnected,
   onDraftChanged,
   onBack,
@@ -54,6 +55,7 @@ export function AgentProviderConnection({
   environmentId: string | null;
   canLogin: boolean;
   localEnvironment?: boolean;
+  hostAiLoginAllowed?: boolean;
   onConnected: (connection: ProviderConnection) => void;
   onDraftChanged?: () => void;
   onBack: () => void;
@@ -75,7 +77,8 @@ export function AgentProviderConnection({
   // local-login path usable,anda no-data failure shows readable copy.
 
   const healthView = useQueryView(health);
-  const canUseLocalLogin = localEnvironment && (health.data?.localAiLoginSupported ?? health.data?.deploymentMode === "local_trusted");
+  const apiKeyOnly = hostAiLoginAllowed === false;
+  const canUseLocalLogin = !apiKeyOnly && localEnvironment && (health.data?.localAiLoginSupported ?? health.data?.deploymentMode === "local_trusted");
   const epoch = useRef(0);
   useEffect(
     () => () => {
@@ -90,10 +93,10 @@ export function AgentProviderConnection({
     setAuthorizationUrl(null);
     setLoginPhase("preparing");
   };
-  const [methodChoice, setMethod] = useState<"subscription" | "api" | null>(managedAccount?.initialMethod === "api_key" ? "api" : managedAccount ? "subscription" : null);
+  const [methodChoice, setMethod] = useState<"subscription" | "api" | null>(apiKeyOnly ? "api" : managedAccount?.initialMethod === "api_key" ? "api" : managedAccount ? "subscription" : null);
   const [advanced, setAdvanced] = useState(false);
   // Connections already selected the provider before showing this step.
-  const [opened, setOpened] = useState(Boolean(advancedConnection || managedAccount));
+  const [opened, setOpened] = useState(Boolean(apiKeyOnly || advancedConnection || managedAccount));
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [loginPhase, setLoginPhase] = useState<"preparing" | "ready" | "waiting" | "connecting">("preparing");
   const phaseBeforeSubmit = useRef<"ready" | "waiting">("ready");
@@ -132,10 +135,12 @@ export function AgentProviderConnection({
 
   const storedLoginView = useQueryView(storedLogin);
   const savedManagedAccount = useRef<{ connectionId: string; grantId: string } | null>(null);
-  const method = methodChoice ?? (
-    (savedKeys.subscriptions.length > 0 || (adapterType === "claude_local" && !savedSubscription && storedLogin.data))
-      ? "subscription" : savedKeys.options.length ? "api" : "subscription"
-  );
+  const method = apiKeyOnly
+    ? "api"
+    : methodChoice ?? (
+        (savedKeys.subscriptions.length > 0 || (adapterType === "claude_local" && !savedSubscription && storedLogin.data))
+          ? "subscription" : savedKeys.options.length ? "api" : "subscription"
+      );
   const authMethod = method === "api" ? "api_key" : "subscription";
   // Reconnect preserves an account's method. Choosing another method creates
   // an account for the same provider; the task host selects it after sign-in.
@@ -259,8 +264,8 @@ export function AgentProviderConnection({
   return (
     <div className="min-w-0 max-w-full">
       <ModelSourceTiles
-        label={advancedConnection ? "Connection type" : "Connect your model provider"}
-        sources={advancedConnection ? [
+        label={advancedConnection && !apiKeyOnly ? "Connection type" : "Connect your model provider"}
+        sources={advancedConnection && !apiKeyOnly ? [
           { id: "subscription", label: provider, icon: <AdapterMark type={adapterType} />, credentialMode: "subscription" },
           { id: "api", label: provider, icon: <AdapterMark type={adapterType} />, credentialMode: "api" },
           { id: "advanced", label: "Advanced", icon: <Cable className="size-6 text-muted-foreground" />, credentialMode: "advanced" },
@@ -271,16 +276,21 @@ export function AgentProviderConnection({
             icon: <AdapterMark type={adapterType} />,
           },
         ]}
-        mode={advanced ? "advanced" : method}
-        selectedId={advancedConnection ? (advanced ? "advanced" : method) : opened ? adapterType : null}
-        collapsed={!advancedConnection && opened}
+        mode={advanced && !apiKeyOnly ? "advanced" : method}
+        selectedId={advancedConnection && !apiKeyOnly ? (advanced ? "advanced" : method) : opened ? adapterType : null}
+        collapsed={!(advancedConnection && !apiKeyOnly) && opened}
         onSelect={id => {
           if (managedAccount?.disabled) return;
-          if (advancedConnection) switchMode(id as ModelConnectionMode);
+          if (advancedConnection && !apiKeyOnly) switchMode(id as ModelConnectionMode);
           else setOpened(true);
         }}
       />
-      {!advancedConnection && (!opened || managedAccount) && !managedAccount?.fixedMethod && (
+      {apiKeyOnly && (
+        <p className="mt-2 text-xs text-muted-foreground" data-testid="host-ai-login-api-key-only-notice">
+          This organization cannot use the server&apos;s own AI sign-in. Connect your own API key.
+        </p>
+      )}
+      {!apiKeyOnly && !advancedConnection && (!opened || managedAccount) && !managedAccount?.fixedMethod && (
         <div className="-ml-3 mt-1">
           <CredentialModeLink mode={method} onChange={switchMode} />
         </div>

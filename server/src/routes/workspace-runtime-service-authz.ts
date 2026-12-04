@@ -5,6 +5,7 @@ import { isUuidLike } from "@paperclipai/shared";
 import type { Request } from "express";
 import { forbidden, notFound } from "../errors.js";
 import { assertCompanyAccess, hasCompanyAccess } from "./authz.js";
+import { assertCompanyAllowsHostCommands } from "../services/host-ai-login-policy.js";
 import { parseProjectExecutionWorkspacePolicy } from "../services/execution-workspace-policy.js";
 import { isLowTrustRuntimeManagementAllowed } from "../services/low-trust-runtime-containment.js";
 import { resolveCoreTrustPreset, type TrustPresetResolution } from "../services/trust-preset-resolver.js";
@@ -316,6 +317,7 @@ export async function assertCanManageProjectWorkspaceRuntimeServices(
     throw notFound("Project workspace not found");
   }
   assertCompanyAccess(req, input.companyId);
+  await assertCompanyAllowsHostCommands(db, input.companyId);
   if (req.actor.type === "board") return;
   await assertAgentCanManageRuntimeServicesForWorkspace(db, req, input);
 }
@@ -333,6 +335,7 @@ export async function assertCanManageExecutionWorkspaceRuntimeServices(
     throw notFound("Execution workspace not found");
   }
   assertCompanyAccess(req, input.companyId);
+  await assertCompanyAllowsHostCommands(db, input.companyId);
   if (req.actor.type === "board") {
     return { actorType: "board", agentId: null, runId: null, issueId: null };
   }

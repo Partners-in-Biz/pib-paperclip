@@ -1,4 +1,5 @@
 import { isCrossSiteOAuthCallbackNavigation, oauthCallbackInterstitialHtml } from "../lib/oauth-browser-return.js";
+import { assertCompanyAllowsHostCommands } from "../services/host-ai-login-policy.js";
 import { aiConnectionRouterPluginKey } from "@paperclipai/shared";
 import { aiConnectionRouterService } from "../services/ai-connection-router.js";
 import { composioAppSetupSchema, composioAppsRefreshSchema, composioAppsSyncSchema, composioAppAccountSchema } from "@paperclipai/shared";
@@ -2763,6 +2764,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
   router.post("/companies/:companyId/tools/stdio-templates", validate(createToolStdioCommandTemplateSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     await assertToolsAdmin(req, companyId);
+    await assertCompanyAllowsHostCommands(db, companyId);
     const template = await svc.createStdioCommandTemplate(companyId, req.body, getActorInfo(req));
     await logActivity(db, {
       companyId,
