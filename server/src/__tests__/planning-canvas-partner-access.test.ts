@@ -295,6 +295,12 @@ describe("planning canvas partner database support", () => {
     await expectDenied(PUSER, board.id);
     await db.delete(pluginCompanySettings).where(eq(pluginCompanySettings.id, setting!.id));
 
+    // An unreadable links table (namespace gone) fails closed, then access comes back.
+    await db.update(pluginDatabaseNamespaces).set({ namespaceName: `${NS}_missing` }).where(eq(pluginDatabaseNamespaces.pluginId, pluginId));
+    await expectDenied(PUSER, board.id);
+    await db.update(pluginDatabaseNamespaces).set({ namespaceName: NS }).where(eq(pluginDatabaseNamespaces.pluginId, pluginId));
+    expect((await request(app).get(boardUrl(board.id)).set(as(PUSER))).status).toBe(200);
+
     const revoked = await request(app).delete(`${boardUrl(board.id)}/partner-shares/${P}`).set(as(OWNER));
     expect(revoked.status).toBe(200);
     await expectDenied(PUSER, board.id);
