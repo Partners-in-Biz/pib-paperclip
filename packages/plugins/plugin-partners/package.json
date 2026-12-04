@@ -1,9 +1,9 @@
 {
   "name": "@partnersinbiz/plugin-partners",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Bilateral company links and named record grants.",
+  "description": "Bilateral company links, named record grants, and cross-company work handoffs.",
   "files": [
     "dist",
     "migrations",

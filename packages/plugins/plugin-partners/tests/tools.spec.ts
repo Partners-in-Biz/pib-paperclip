@@ -55,7 +55,7 @@ describe("Partners tool surface", () => {
     expect(props("list-grants").direction!.enum).toEqual(["outgoing", "incoming"]);
     expect(props("list-grants").status!.enum).toEqual(["proposed", "active", "revoked"]);
     expect(props("list-links").status!.enum).toEqual(["pending", "active"]);
-    expect(PARTNER_TOOLS.map((t) => t.name)).toEqual(["list-links", "list-grants", "propose-link", "propose-grant", "revoke-grant"]);
+    expect(PARTNER_TOOLS.map((t) => t.name)).toEqual(["list-links", "list-grants", "propose-link", "propose-grant", "revoke-grant", "list-handoffs", "propose-handoff", "post-handoff-update", "cancel-handoff"]);
   });
 
   it("the skill names every tool and the approval rule", () => {

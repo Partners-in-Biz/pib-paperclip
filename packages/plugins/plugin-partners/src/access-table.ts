@@ -27,6 +27,10 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "partners.propose-grant": grants("create"),
   "partners.accept-grant": grants("edit"),
   "partners.revoke-grant": grants("delete"),
+  "partners.propose-handoff": grants("create"),
+  "partners.accept-handoff": grants("edit"),
+  "partners.post-handoff-update": grants("edit"),
+  "partners.cancel-handoff": grants("delete"),
   "partners.sync-skills": ADMIN_ONLY,
 
   // ── agent tools: the same permission as the page action ──
@@ -35,6 +39,10 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:propose-link": grants("create"),
   "tool:propose-grant": grants("create"),
   "tool:revoke-grant": grants("delete"),
+  "tool:list-handoffs": grants("view"),
+  "tool:propose-handoff": grants("create"),
+  "tool:post-handoff-update": grants("edit"),
+  "tool:cancel-handoff": grants("delete"),
 
   // ── API routes (kit SETUP_STATUS_ROUTE and COCKPIT_ROUTE) ──
   "api:setup-status": grants("view"),
