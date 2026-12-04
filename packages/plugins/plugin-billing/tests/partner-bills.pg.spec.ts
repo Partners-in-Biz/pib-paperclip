@@ -150,7 +150,8 @@ describe.skipIf(!available)("partner invoice to received bill (postgres)", () =>
     const pops = (await h.client.query(`SELECT company_id, invoice_id, source, match_basis, amount_minor, reference, issue_id FROM ${NAMESPACE}.pops`)).rows as Array<Record<string, any>>;
     expect(pops).toEqual([expect.objectContaining({ company_id: COMPANY, invoice_id: invoice.id, source: "partner", match_basis: "partner", amount_minor: String(total), reference: "PARTNER-EFT-1" })]);
     expect(h.issues.get(pops[0]!.issue_id)!.companyId).toBe(COMPANY);
-    expect((await h.client.query(`SELECT count(*)::int AS n FROM ${NAMESPACE}.payments WHERE invoice_id = $1`, [invoice.id])).rows[0].n).toBe(0);
+    const recorded = (await h.client.query(`SELECT count(*)::int AS n FROM ${NAMESPACE}.payments WHERE invoice_id = $1`, [invoice.id])).rows as Array<{ n: number }>;
+    expect(recorded[0]!.n).toBe(0);
 
     // The sender records the money: the partner's bill shows "sender: paid".
     await h.call("billing.record-payment", { invoiceId: invoice.id, amountMinor: total, paymentKey: "bank-1" });
