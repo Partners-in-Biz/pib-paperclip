@@ -22,7 +22,7 @@ const manifest: PaperclipPluginManifestV1 = {
   apiVersion: 1,
   version: PLUGIN_VERSION,
   displayName: "Partners",
-  description: "Bilateral company links, named record grants, and cross-company work handoffs.",
+  description: "Bilateral company links, shareable partner invites, CRM company bindings, named record grants, and cross-company work handoffs.",
   author: "Partners in Biz",
   categories: ["workspace"],
   instanceConfigSchema,
@@ -61,7 +61,18 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "23 * * * *",
     },
   ],
-  apiRoutes: [{ ...SETUP_STATUS_ROUTE }, { ...COCKPIT_ROUTE }],
+  apiRoutes: [
+    { ...SETUP_STATUS_ROUTE },
+    { ...COCKPIT_ROUTE },
+    {
+      routeKey: "resolve-crm-partner",
+      path: "/resolve-crm-partner",
+      method: "GET",
+      auth: "board-or-agent",
+      capability: "api.routes.register",
+      companyResolution: { from: "query", key: "companyId" },
+    },
+  ],
   ui: {
     slots: [
       { type: "page", id: "partners-page", displayName: "Partners", exportName: "PartnersPage", routePath: "partners" },
