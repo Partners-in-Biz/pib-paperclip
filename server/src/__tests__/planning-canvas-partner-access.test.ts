@@ -298,8 +298,14 @@ describe("planning canvas partner database support", () => {
     // An unreadable links table (namespace gone) fails closed, then access comes back.
     await db.update(pluginDatabaseNamespaces).set({ namespaceName: `${NS}_missing` }).where(eq(pluginDatabaseNamespaces.pluginId, pluginId));
     await expectDenied(PUSER, board.id);
+    const sharedList = async () =>
+      ((await request(app).get(`/api/companies/${P}/planning-canvases/shared-with-us`).set(as(PUSER))).body as Array<{ id: string }>).map((row) => row.id);
+    expect(await sharedList()).not.toContain(board.id);
+    expect((await share(board.id, P, "comment")).status).toBe(422);
+    expect((await request(app).get(`${boardUrl(board.id)}/partner-shares`).set(as(OWNER))).body.candidates).toEqual([]);
     await db.update(pluginDatabaseNamespaces).set({ namespaceName: NS }).where(eq(pluginDatabaseNamespaces.pluginId, pluginId));
     expect((await request(app).get(boardUrl(board.id)).set(as(PUSER))).status).toBe(200);
+    expect(await sharedList()).toContain(board.id);
 
     const revoked = await request(app).delete(`${boardUrl(board.id)}/partner-shares/${P}`).set(as(OWNER));
     expect(revoked.status).toBe(200);
