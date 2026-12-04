@@ -79,6 +79,10 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/handoff
  *   /api/companies/:companyId/planning-canvases/:boardId/unfurl
  *   /api/companies/:companyId/planning-canvases/from-blueprint
+ *   /api/companies/:companyId/planning-canvases/shared-with-us
+ *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
+ *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId
+ * The partner side of the M5 routes (PAR-16414) is in planning-canvas-partner-access.test.ts.
  */
 
 const resolverFails = vi.hoisted(() => ({ on: false }));

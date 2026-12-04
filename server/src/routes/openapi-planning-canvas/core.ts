@@ -20,7 +20,7 @@ import { PLANNING_CANVAS_SHARING_OPENAPI_ROUTES } from "./sharing.js";
  * the paths; C3b writes the full descriptions and the runner catalog test.
  */
 export interface PlanningCanvasOpenApiRoute {
-  method: "get" | "post" | "patch" | "delete";
+  method: "get" | "post" | "put" | "patch" | "delete";
   path: string;
   tags: string[];
   summary: string;
