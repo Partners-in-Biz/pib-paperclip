@@ -71,14 +71,14 @@ Who approves, statuses, outcomes: \`references/approvals.md\`.
 
 ## Hand-offs
 
-- You own repurposing. When an SEO page is live (it answers 200) you get one **"Repurpose for social: …"** issue in that page's scope: draft a LinkedIn post, an X post with a first-comment reply (X takes one post plus one reply, not a thread) and an Instagram post from the page, with the link, following the playbook. Pass the issue's \`handoffKey\` to \`create-post\` so each draft is linked to the page (and stays in its scope). Drafts with proposed times, then \`request-review\`. Close the issue with the post ids; the SEO agent links them.
-- With a Reviewer set in the Cockpit, posts in review get a check from the Reviewer before they are approved. Fix what it lists, then re-send for review.
+- You own repurposing. When an SEO page is live (200) you get one **"Repurpose for social: …"** issue in that scope: draft LinkedIn, X (one post + \`firstComment\`, never a thread), Instagram (plus Studio video when requested), pass \`handoffKey\` to \`create-post\` with proposed times, then \`request-review\`. Close with the post ids.
+- With a Reviewer set, fix review notes and re-send.
+- Reddit replies (\`replyToUrl\`), Reddit Watch & Studio video repurposing: \`references/reddit-and-video.md\`.
 
 ## Analytics and feeds
 
-- \`post-analytics\` (one post, or totals for one scope) and \`account-analytics\` (one scope) return views, likes, comments and shares from snapshots taken 1 hour, 24 hours, 7 days and 30 days after publishing. Never invent numbers; say when a platform has none.
-- \`recollect-post-metrics\` fills empty numbers (reach, impressions) in recent posts' latest snapshot, never overwriting one. Run it after a provider fix, reconnect or new page connect.
-- \`create-rss-feed\` turns new feed items into draft posts (with destinations) for review. \`pause-rss-feed\`/\`resume-rss-feed\` control it.
+- \`post-analytics\` and \`account-analytics\` return snapshot metrics (1h, 24h, 7d, 30d); never invent numbers. \`recollect-post-metrics\` fills empty reach/impressions.
+- \`create-rss-feed\` turns new feed items into review drafts (\`pause-rss-feed\`/\`resume-rss-feed\`).
 
 ## Growth Lab (what works, per scope)
 
@@ -95,7 +95,7 @@ Each scope (own work, each client) has a Growth program: a goal ("engagement rat
 
 ## Tool list
 
-list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question.
+list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question, get-reddit-watch, list-reddit-opportunities, upsert-reddit-opportunity, dismiss-reddit-opportunity, link-reddit-reply.
 `;
 
 const CONTENT_DESCRIPTION =
@@ -484,6 +484,37 @@ At 48 hours and at 7 days read \`post-analytics\`; each week read \`hook-board\`
 Every gate still applies: review before anything goes out, sourced numbers only, no fake proof, consent for real people, the brand's banned words, UTM tags on links. This file changes what we make, not who approves it.
 `;
 
+export const REDDIT_ROUTINE_TITLE = "Daily Reddit opportunity scout";
+export const REDDIT_ROUTINE_DESCRIPTION = `Daily fresh Reddit thread scout (plus Monday Google Page-1 Reddit pass) across own org and CRM client scopes with Reddit Watch switched on.
+
+Procedure:
+1. Check own scope and each active CRM client (list-clients) with get-reddit-watch. Work ONLY scopes where rule.enabled is true and a connected Reddit account exists. Never mix scopes.
+2. Mondays only (Google Page-1 pass): for the scope's top commercial keywords (from rule.keywords), search \`site:reddit.com <keyword>\` with your search tool and save non-archived top-5 Google-ranking threads via upsert-reddit-opportunity (source "google_p1", googleQuery, googlePosition).
+3. Daily pass: call list-reddit-opportunities (status "new", up to rule.maxDraftsPerDay — Google Page-1 threads sort first).
+4. For each thread: read the actual thread context. Dismiss archived, locked, off-topic or no-self-promo threads (dismiss-reddit-opportunity). For genuine fits, draft a helpful, human answer that solves the question first and mentions the business naturally; call create-post (with replyToUrl set to the threadUrl, accountIds = [rule.accountId], same client scope), link-reddit-reply, validate-post, and request-review.
+5. Close this routine issue with a one-line summary per scope.`;
+
+export const FEATURE_VIDEO_ROUTINE_TITLE = "Shipped features to video drafts";
+export const FEATURE_VIDEO_ROUTINE_DESCRIPTION = `Turn newly shipped user-facing features into Studio demo videos queued for YouTube and short-form social channels.
+
+Procedure:
+1. Check own scope and CRM client scopes that have a video-capable connected account (YouTube, X, Instagram, TikTok or LinkedIn) and a linked site/product repository.
+2. Inspect user-facing feature PRs/releases merged in the last 4 days (skip internal refactors and already-covered releases). Pick at most 1 shipped feature per scope per run.
+3. Check Studio credit balance first. Write a 30–45s script strictly from the real shipped feature (problem → what it does → where to try it), render via partnersinbiz.studio (video-edit-create, TTS, captions, scope brand kit, video-edit-render), and draft YouTube + short-form posts via create-post → validate-post → request-review.
+4. Never invent capabilities or publish without review approval. Close with a short summary per scope.`;
+
+const REDDIT_AND_VIDEO_REFERENCE = `# Reddit Watch & Video Repurposing (0.21.0)
+
+## Authentic Reddit replies (own org or CRM client)
+- Always stay strictly inside one scope (\`client: null\` for own org; \`client: "company:<id>" | "contact:<id>"\` for a CRM client).
+- \`get-reddit-watch\` returns the scope's enabled flag, connected Reddit account, subreddits, keywords, pitch and daily cap. If \`enabled\` is false, skip that scope.
+- \`create-post\` accepts a Reddit thread/comment link in \`replyToUrl\` (e.g. \`https://www.reddit.com/r/SaaS/comments/abc123/\`) when targeting a Reddit account. No title or subreddit override is needed; body limit is 10,000 characters.
+- Always link each reply draft to its opportunity via \`link-reddit-reply\`, run \`validate-post\`, and send to \`request-review\`.
+
+## Article → Video & Feature → Video
+- When an SEO \`content.published\` repurpose issue includes Step 4 (Video version) or during \`social-feature-videos\`, render inside the same scope using \`partnersinbiz.studio\` video-edit tools (checking balance first), attach the rendered asset, and queue YouTube + 9:16 short drafts through normal approval.
+`;
+
 export const SKILLS: SocialSkill[] = [
   {
     skillKey: "social-publish",
@@ -491,7 +522,10 @@ export const SKILLS: SocialSkill[] = [
     slug: "pib-social-publish",
     description: PUBLISH_DESCRIPTION,
     markdown: withFrontmatter({ name: "pib-social-publish", description: PUBLISH_DESCRIPTION }, SOCIAL_PUBLISH_BODY),
-    files: [{ path: "references/approvals.md", content: APPROVALS_REFERENCE }],
+    files: [
+      { path: "references/approvals.md", content: APPROVALS_REFERENCE },
+      { path: "references/reddit-and-video.md", content: REDDIT_AND_VIDEO_REFERENCE },
+    ],
   },
   {
     skillKey: "social-content",

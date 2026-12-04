@@ -1,5 +1,6 @@
-/** Reddit: self and link posts to a subreddit (post override or account default). */
+/** Reddit: self/link posts to a subreddit, and replies to existing Reddit threads/comments via /api/comment. */
 import { clip, normalizeSubreddit } from "../../domain.js";
+import { parseRedditUrl } from "../../post-target.js";
 import { basicAuth, expiresAtFrom, formBody, FORM_HEADERS, getJson, postForm, ProviderHttpError, PublishRejected, readJson, request, str } from "../http.js";
 import {
   scopesFor,
@@ -46,6 +47,22 @@ async function redditPost<T>(token: string, path: string, params: Record<string,
 }
 
 async function redditPublish(_env: ProviderEnv, account: ProviderAccount, req: PublishRequest): Promise<PublishOutcome> {
+  if (req.replyToUrl) {
+    const target = parseRedditUrl(req.replyToUrl);
+    if (!target) throw new PublishRejected("Reddit replyToUrl must be a reddit.com thread or comment link");
+    const body = clip(req.text.trim(), 10000);
+    if (!body) throw new PublishRejected("A Reddit reply needs text");
+    const comment = await redditPost<{ things?: Array<{ data?: { name?: string; permalink?: string } }> }>(
+      account.token.accessToken,
+      "/api/comment",
+      { thing_id: target.thingId, text: body },
+      "Reddit reply",
+    );
+    const created = comment.things?.[0]?.data;
+    const externalId = created?.name ?? target.thingId;
+    const permalink = created?.permalink ? `https://www.reddit.com${created.permalink}` : target.url;
+    return { ok: true, externalId, url: permalink, detail: { subreddit: target.subreddit, replyToThingId: target.thingId } };
+  }
   const sr = normalizeSubreddit(req.subreddit ?? str(account.meta.defaultSubreddit));
   if (!sr) throw new PublishRejected("Choose a subreddit (post override or the account's default subreddit)");
   if (videos(req.media).length) throw new PublishRejected("Reddit video posts are not supported; use a link or an image");

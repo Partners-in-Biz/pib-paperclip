@@ -14,6 +14,8 @@ export const SOCIAL_PROJECT_KEY = "social";
  * the host query a uuid column with that string and fail the whole dispatch.
  */
 export const PLAN_ROUTINE_KEY = "plan-next-week";
+export const REDDIT_ROUTINE_KEY = "social-reddit-scout";
+export const FEATURE_VIDEO_ROUTINE_KEY = "social-feature-videos";
 
 export type SocialPlatform =
   | "facebook"
