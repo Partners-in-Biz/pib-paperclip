@@ -73,27 +73,29 @@ export function PartnerSharesView({
 }) {
   const [pick, setPick] = useState("");
   const [access, setAccess] = useState<PlanningCanvasPartnerAccess>("view");
-  const shared = new Set(shares.map((s) => s.partnerCompanyId));
+  // A revoked share stays in the list the API returns, but grants nothing: hide it and let the partner be picked again.
+  const live = shares.filter((s) => s.status !== "revoked");
+  const shared = new Set(live.map((s) => s.partnerCompanyId));
   const open = candidates.filter((c) => !shared.has(c.companyId));
   return (
     <section aria-label="Partner sharing" className="flex flex-col gap-1.5" data-testid="planning-canvas-partner-shares">
       <h3 className="text-xs font-semibold text-foreground">Share directly with a partner org</h3>
       {loading ? <p className="text-xs text-muted-foreground">Loading…</p> : null}
       {errorMessage ? <p role="alert" className="text-xs text-destructive">{errorMessage}</p> : null}
-      {loaded && shares.length === 0 && open.length === 0 ? (
+      {loaded && live.length === 0 && open.length === 0 ? (
         <p className="text-xs text-muted-foreground">No linked partners yet. Link a partner company to share this board with it.</p>
       ) : null}
       <ul className="flex flex-col gap-1">
-        {shares.map((share) => (
+        {live.map((share) => (
           <li
             key={share.id}
             data-testid={share.linkActive ? "planning-canvas-partner-share" : "planning-canvas-partner-share-inactive"}
             className="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1.5"
           >
-            <span className="min-w-0 truncate text-xs text-foreground">
-              {share.partnerCompanyName ?? "Partner company"}
-              <span className="ml-1.5 text-muted-foreground">· {PARTNER_ACCESS_LABEL[share.access]}</span>
-              {share.linkActive ? null : <span className="ml-1.5 text-muted-foreground">· Link inactive</span>}
+            <span className="flex min-w-0 items-baseline gap-1.5 text-xs text-foreground">
+              <span className="min-w-0 truncate">{share.partnerCompanyName ?? "Partner company"}</span>
+              <span className="shrink-0 text-muted-foreground">· {PARTNER_ACCESS_LABEL[share.access]}</span>
+              {share.linkActive ? null : <span className="shrink-0 text-muted-foreground">· Link inactive</span>}
             </span>
             <Button type="button" size="xs" variant="outline" disabled={busy} aria-label={`Remove ${share.partnerCompanyName ?? "partner"}`} onClick={() => onRemove(share.partnerCompanyId)}>
               Remove

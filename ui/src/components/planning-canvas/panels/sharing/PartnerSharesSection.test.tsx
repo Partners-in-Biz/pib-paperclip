@@ -40,6 +40,19 @@ describe("PartnerSharesView", () => {
     expect(html).not.toContain("Choose a partner");
   });
 
+  it("hides a revoked share and offers the partner again", () => {
+    const html = render({ shares: [share({ status: "revoked" })], candidates: [{ companyId: "p1", name: "Acme" }] });
+    expect(html).not.toContain("Remove");
+    expect(html).not.toContain("planning-canvas-partner-share\"");
+    expect(html).toContain("Choose a partner");
+    expect(html).toContain(">Acme</option>");
+  });
+
+  it("keeps the access level visible next to a long name", () => {
+    const html = render({ shares: [share({ partnerCompanyName: "Acme ".repeat(20) })] });
+    expect(html).toMatch(/<span class="shrink-0[^"]*">· Comment<\/span>/);
+  });
+
   it("marks a share whose link is gone as Link inactive", () => {
     const html = render({ shares: [share({ linkActive: false })] });
     expect(html).toContain("Link inactive");
