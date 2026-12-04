@@ -112,6 +112,29 @@ describe("syncSignoffDelegateIssue", () => {
     expect(h.updates.some((u) => u.id === "old" && u.patch.status === "cancelled")).toBe(false);
   });
 
+  it("PAR-16446: a key already on a cancelled card is not raised again; a new key still is", async () => {
+    const old = { id: "old", status: "cancelled", createdAt: "2026-10-02T08:00:00Z", description: "- `Approve page 1`\n  Task: `t1`\n  Needs you key: `pr:t1`" };
+    const { h } = setup([item(1), item(2)], [old]);
+    await sync(h);
+    expect(h.created).toHaveLength(1);
+    const body = String(h.created[0]!.input.description);
+    expect(body).toContain("pr:t2");
+    expect(body).not.toContain("pr:t1");
+  });
+
+  it("PAR-16446: only keys already told: no card", async () => {
+    const old = { id: "old", status: "cancelled", createdAt: "2026-10-02T08:00:00Z", description: "  Needs you key: `pr:t1`" };
+    const { h } = setup([item(1)], [old]);
+    await sync(h);
+    expect(h.created).toHaveLength(0);
+  });
+
+  it("PAR-16446: outreach task types are never the delegate's", async () => {
+    const { OUTREACH_TASK_TYPES } = await import("../src/cockpit.js");
+    for (const t of ["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach", "audit-announce"]) expect(OUTREACH_TASK_TYPES.has(t)).toBe(true);
+    expect(OUTREACH_TASK_TYPES.has("page-write")).toBe(false);
+  });
+
   it("6. no delegate: no issue", async () => {
     gate.delegate = null;
     const { h } = setup([item(1)]);
