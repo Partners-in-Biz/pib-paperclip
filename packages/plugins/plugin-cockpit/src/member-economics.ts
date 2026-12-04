@@ -43,6 +43,21 @@ export async function assertOwner(ctx: PluginContext, companyId: string, actor: 
   if (me?.membershipRole !== "owner") throw new OwnerOnlyError();
 }
 
+/**
+ * The data key's answer (PAR-16398). A refused caller gets `{ allowed: false }` as a normal answer,
+ * not a thrown error: the host turns a worker error into a 502, which the page retries for about
+ * 30 s on "Loading". The gate still runs first, so a refusal reads nothing else.
+ */
+export async function memberEconomicsData(ctx: PluginContext, companyId: string, actor: Actor, now: Date) {
+  try {
+    await assertOwner(ctx, companyId, actor);
+  } catch (error) {
+    if (error instanceof OwnerOnlyError) return { allowed: false as const };
+    throw error;
+  }
+  return { allowed: true as const, ...(await memberEconomics(ctx, companyId, now)) };
+}
+
 /** First write wins: a later first win, or a re-sent event, never changes the closer. True when stored. */
 export async function recordCloser(ctx: PluginContext, companyId: string, row: { clientRef: string; closerUserId: string; dealId: string | null; wonAt: string }): Promise<boolean> {
   const result = await ctx.db.execute(
