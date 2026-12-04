@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Db, agents, agentTaskSessions, heartbeatRuns } from "@paperclipai/db";
+import { eq } from "drizzle-orm";
+import { authUsers, type Db, type agents, type agentTaskSessions, type heartbeatRuns } from "@paperclipai/db";
 import { FAST_RESPONSE_AGENT_GUIDANCE, fastResponseHistoryBody } from "@paperclipai/shared";
 import type { PaperclipTurnContext } from "@paperclipai/adapter-utils/server-utils";
 import { parseObject } from "../../adapters/utils.js";
@@ -85,16 +86,26 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
   const isSkillTest = parseObject(context.paperclipAgentJwtScope).kind === "skill_test";
   const wakeCommentId = deriveCommentId(context, null);
   const commentIds = [...new Set([...extractWakeCommentIds(context), ...(wakeCommentId ? [wakeCommentId] : [])])];
-  const [summary, ancestors, pinnedSkillTestRead, wakeComments] = await Promise.allSettled([
+  const [summary, ancestors, pinnedSkillTestRead, wakeComments, conversationUserRead] = await Promise.allSettled([
     issueRef && !isConversation(issueContext) ? getIssueContinuationSummaryDocument(db, issueRef.id) : Promise.resolve(null),
     issueRef ? issuesSvc.getAncestors(issueRef.id) : Promise.resolve([]),
     isSkillTest && issueRef ? getPinnedSkillTestContext(agent.companyId, issueRef.id) : Promise.resolve(null),
     readHeartbeatWakeComments(db, agent.companyId, readNonEmptyString(context.issueId), commentIds),
+    isConversation(issueContext) && issueContext?.conversationUserId
+      ? db
+          .select({ id: authUsers.id, name: authUsers.name, email: authUsers.email })
+          .from(authUsers)
+          .where(eq(authUsers.id, issueContext.conversationUserId))
+          .limit(1)
+          .then((rows) => rows[0] ?? null)
+      : Promise.resolve(null),
   ]);
   if (summary.status === "rejected") throw summary.reason;
   if (ancestors.status === "rejected") throw ancestors.reason;
   if (pinnedSkillTestRead.status === "rejected") throw pinnedSkillTestRead.reason;
   if (wakeComments.status === "rejected") throw wakeComments.reason;
+  if (conversationUserRead.status === "rejected") throw conversationUserRead.reason;
+  const conversationUser = conversationUserRead.value;
   const wakeCommentRows = wakeComments.value;
   const selectedWakeComment = issueRef && wakeCommentId ? wakeCommentRows.find(comment => comment.id === wakeCommentId && comment.issueId === issueRef.id) ?? null : null;
   const wakeCommentContext = selectedWakeComment ? {
@@ -197,46 +208,63 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
     delete context[PAPERCLIP_WAKE_PAYLOAD_KEY];
   }
   const safeWakeComments = (paperclipWakePayload?.comments ?? []).flatMap(
-    (comment) =>
-      typeof comment.id === "string" && typeof comment.body === "string"
-        ? [
-            {
-              id: comment.id,
-              body: fastResponseHistoryBody({ body: comment.body, origin: typeof comment.origin === "string" ? comment.origin : null }),
-              attachments: Array.isArray(comment.attachments)
-                ? comment.attachments.flatMap((attachment) => {
-                    const descriptor = parseObject(attachment);
-                    const id = readNonEmptyString(descriptor.id);
-                    const filename = readNonEmptyString(
-                      descriptor.filename,
-                    );
-                    const contentType = readNonEmptyString(
-                      descriptor.contentType,
-                    );
-                    const contentPath = readNonEmptyString(
-                      descriptor.contentPath,
-                    );
-                    const byteSize = descriptor.byteSize;
-                    return id &&
-                      filename &&
-                      contentType &&
-                      contentPath &&
-                      typeof byteSize === "number"
-                      ? [
-                          {
-                            id,
-                            filename,
-                            contentType,
-                            byteSize,
-                            contentPath,
-                          },
-                        ]
-                      : [];
-                  })
-                : [],
-            },
-          ]
-        : [],
+    (comment) => {
+      if (typeof comment.id !== "string" || typeof comment.body !== "string") return [];
+      const authorObj = parseObject(comment.author);
+      const authorType = readNonEmptyString(authorObj.type) ?? readNonEmptyString(comment.authorType);
+      const authorId = readNonEmptyString(authorObj.id);
+      const authorName = readNonEmptyString(authorObj.name);
+      const authorEmail = readNonEmptyString(authorObj.email);
+      const authorRole = readNonEmptyString(authorObj.role);
+      const author =
+        authorType || authorId || authorName || authorEmail || authorRole
+          ? {
+              type: authorType,
+              id: authorId,
+              name: authorName,
+              email: authorEmail,
+              role: authorRole,
+            }
+          : null;
+      return [
+        {
+          id: comment.id,
+          body: fastResponseHistoryBody({ body: comment.body, origin: typeof comment.origin === "string" ? comment.origin : null }),
+          ...(author ? { author } : {}),
+          attachments: Array.isArray(comment.attachments)
+            ? comment.attachments.flatMap((attachment) => {
+                const descriptor = parseObject(attachment);
+                const id = readNonEmptyString(descriptor.id);
+                const filename = readNonEmptyString(
+                  descriptor.filename,
+                );
+                const contentType = readNonEmptyString(
+                  descriptor.contentType,
+                );
+                const contentPath = readNonEmptyString(
+                  descriptor.contentPath,
+                );
+                const byteSize = descriptor.byteSize;
+                return id &&
+                  filename &&
+                  contentType &&
+                  contentPath &&
+                  typeof byteSize === "number"
+                  ? [
+                      {
+                        id,
+                        filename,
+                        contentType,
+                        byteSize,
+                        contentPath,
+                      },
+                    ]
+                  : [];
+              })
+            : [],
+        },
+      ];
+    },
   );
   // Always replace caller-supplied context with the immutable, company-scoped
   // conversation snapshot. It belongs only to the endpoint's assigned agent.
@@ -259,6 +287,7 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
   const taskMarkdownInput = {
     coordinatorWorkspace: Boolean(coordinatorWorkspace),
     conferenceRoomEnabled: experimentalInstanceSettings.enableConferenceRoomChat === true,
+    conversationUser,
     conversationConfirmations: issueRef && isConversation(issueContext)
       ? await getConversationConfirmationContext({ db, companyId: agent.companyId, issueId: issueRef.id, agentId: agent.id })
       : null,

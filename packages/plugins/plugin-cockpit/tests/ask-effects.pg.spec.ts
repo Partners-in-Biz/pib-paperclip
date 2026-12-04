@@ -204,11 +204,17 @@ d("asks that do something when answered (Postgres)", () => {
       expect(await effectWaitingItems(w.env, A)).toEqual([]); // a no is an answer, not a failure
     });
 
-    it("an answer with no person behind it is announced with that fact, and nothing the plugin applies can come from an agent's comment", async () => {
+    it("ignores non-owner, local-board, and agent comments so no effect can ever fire without the addressed owner", async () => {
       const w = await make();
       const { issue } = await ask(w);
-      await reply(w, issue.id, "Yes", "local-board");
-      expect(answered(w)[0]).toMatchObject({ answeredByUserId: "local-board" });
+      // Another user commenting "Yes" must be ignored silently — no effect emitted, ask stays open.
+      expect(await reply(w, issue.id, "Yes", "user-other")).toBe("ignored");
+      expect(answered(w)).toHaveLength(0);
+      expect(await rowOf(w, issue.id)).toMatchObject({ status: "open", answered_by_user_id: null, effect_status: null });
+      // local-board placeholder is also rejected before any effect is announced.
+      expect(await reply(w, issue.id, "Yes", "local-board")).toBe("ignored");
+      expect(answered(w)).toHaveLength(0);
+      expect(await rowOf(w, issue.id)).toMatchObject({ status: "open", answered_by_user_id: null, effect_status: null });
       // an agent's comment is never an answer at all
       const second = await ask(w);
       const commentId = w.userComment(second.issue.id, "Yes", "user-owner");
@@ -297,10 +303,10 @@ d("asks that do something when answered (Postgres)", () => {
       expect(await rowOf(w, b.issue.id)).toMatchObject({ effect_status: "unclear" });
       expect(w.wakeReasons.at(-1)!.reason).toContain("unclear: The answer was not a clear yes or no to the first option, so nothing was changed.");
       const c = await ask(w, grantCard(SEO));
-      await reply(w, c.issue.id, "Yes", "local-board");
-      expect(await rowOf(w, c.issue.id)).toMatchObject({ status: "answered", effect_status: "refused" });
-      expect((await rowOf(w, c.issue.id)).effect_detail).toContain("this answer has no person behind it");
-      expect(w.wakeReasons.at(-1)!.reason).toContain("refused:");
+      // Neither local-board nor another user can answer the owner's grant ask; it stays open and writes nothing.
+      expect(await reply(w, c.issue.id, "Yes", "local-board")).toBe("ignored");
+      expect(await reply(w, c.issue.id, "Yes", "user-other")).toBe("ignored");
+      expect(await rowOf(w, c.issue.id)).toMatchObject({ status: "open", effect_status: null, answered_by_user_id: null });
       expect(w.grants.get(SEO)).toBeUndefined();
     });
   });

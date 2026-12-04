@@ -4278,4 +4278,48 @@ describe("renderPaperclipWakePrompt unblock owner action", () => {
     const prompt = renderPaperclipWakePrompt({ ...payload, unblockOwnerAction: null });
     expect(prompt).not.toContain("named unblock owner");
   });
+
+  it("renders resolved human and agent author names, emails, and roles on wake comments through serialization", () => {
+    const wakeWithAuthors = {
+      reason: "issue_commented",
+      issue: { id: "issue-1", identifier: "PAR-42", title: "Send invoice PDF" },
+      commentIds: ["comment-1", "comment-2"],
+      comments: [
+        {
+          id: "comment-1",
+          issueId: "issue-1",
+          body: "Approve",
+          bodyTruncated: false,
+          createdAt: "2026-12-04T09:22:00.000Z",
+          author: {
+            type: "user",
+            id: "user-stean",
+            name: "Stean van Wyk",
+            email: "stean@partnersinbiz.online",
+            role: "member",
+          },
+        },
+        {
+          id: "comment-2",
+          issueId: "issue-1",
+          body: "Waiting for owner approval.",
+          bodyTruncated: false,
+          createdAt: "2026-12-04T09:23:00.000Z",
+          author: {
+            type: "agent",
+            id: "agent-pib",
+            name: "PiB",
+          },
+        },
+      ],
+    };
+    const promptDirect = renderPaperclipWakePrompt(wakeWithAuthors);
+    expect(promptDirect).toContain('by user "Stean van Wyk" <stean@partnersinbiz.online> (role: member, id: user-stean)');
+    expect(promptDirect).toContain('by agent "PiB" (id: agent-pib)');
+
+    const roundTripped = JSON.parse(stringifyPaperclipWakePayload(wakeWithAuthors)!);
+    const promptRoundTripped = renderPaperclipWakePrompt(roundTripped);
+    expect(promptRoundTripped).toContain('by user "Stean van Wyk" <stean@partnersinbiz.online> (role: member, id: user-stean)');
+    expect(promptRoundTripped).toContain('by agent "PiB" (id: agent-pib)');
+  });
 });

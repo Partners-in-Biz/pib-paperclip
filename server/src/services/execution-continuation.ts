@@ -19,6 +19,7 @@ import { childReviewOutcomes } from "./native-runtime/child-review-outcomes.js";
 import { isCompletedOnboardingHandoffWake } from "./chat-completion-delivery.js";
 import { githubRecoveryReceipts } from "./chat-channels/github/recovery-receipts.js";
 import { readTaskRetryIntent } from "./task-retry.js";
+import { commentAuthorFields, resolveCommentAuthors } from "./comment-authors.js";
 
 const savedRecordOperations = new Set([
   "PUT /api/issues/{id}/documents/{key}",
@@ -317,6 +318,13 @@ export async function buildExecutionContinuation(input: {
   // Missing source rows cannot silently become a claim of complete context.
   if (originCommentIds.some((id) => !rows.some((row) => row.id === id)))
     throw new Error("continuation_source_context_missing");
+  const resolvedAuthors = await resolveCommentAuthors(db, companyId, {
+    userIds: [
+      ...rows.map((row) => row.authorUserId),
+      ...interactions.map((row) => row.resolvedByUserId),
+    ],
+    agentIds: rows.map((row) => row.authorAgentId),
+  });
   const messages = rows.map((row) => {
     const safe = input.exposeLowTrustRaw
       ? row
@@ -327,6 +335,7 @@ export async function buildExecutionContinuation(input: {
         row.authorType ??
         (row.authorUserId ? "user" : row.authorAgentId ? "agent" : "system"),
       authorId: row.authorUserId ?? row.authorAgentId,
+      ...commentAuthorFields(resolvedAuthors, row),
       createdByRunId: row.createdByRunId,
       body: row.deletedAt ? "" : safe.body,
       createdAt: row.createdAt.toISOString(),
@@ -552,7 +561,14 @@ export async function buildExecutionContinuation(input: {
     messages,
     humanResponses: interactions.flatMap(row => {
       const response = projectHumanInteractionResponse(row);
-      return response ? [response] : [];
+      if (!response) return [];
+      const user = resolvedAuthors.users.get(response.resolvedByUserId);
+      return [{
+        ...response,
+        ...(user?.name ? { resolvedByUserName: user.name } : {}),
+        ...(user?.email ? { resolvedByUserEmail: user.email } : {}),
+        ...(user?.role ? { resolvedByUserRole: user.role } : {}),
+      }];
     }),
     interactionOutcomes: [...interactions
       .filter((row) => row.status !== "pending")

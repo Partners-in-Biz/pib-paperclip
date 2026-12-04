@@ -19,6 +19,9 @@ export interface ExecutionContinuationEnvelope {
     id: string;
     authorType: string;
     authorId: string | null;
+    authorName?: string | null;
+    authorEmail?: string | null;
+    authorRole?: string | null;
     /** Run-authored Local CLI comments retain user attribution but are not human direction. */
     createdByRunId?: string | null;
     body: string;
@@ -33,6 +36,9 @@ export interface ExecutionContinuationEnvelope {
     kind: string;
     status: string;
     resolvedByUserId: string;
+    resolvedByUserName?: string | null;
+    resolvedByUserEmail?: string | null;
+    resolvedByUserRole?: string | null;
     resolvedAt: string;
     result: unknown;
   }>;

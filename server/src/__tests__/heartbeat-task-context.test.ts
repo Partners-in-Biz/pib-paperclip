@@ -279,4 +279,78 @@ describePostgres("heartbeat task context delivered to an adapter", () => {
     expect(context.paperclipSkillTest).toBeUndefined();
     expect(context.paperclipTurnContext).toMatchObject({ events: { comments: [] } });
   });
+
+  it("includes the chatting user's name and email in standing conversation task markdown", async () => {
+    const f = await seed();
+    await db.update(issues).set({
+      conversationAgentId: f.agentId,
+      conversationUserId: "context-user",
+      conversationState: "waiting",
+      title: "Chat with Context reader",
+    }).where(eq(issues.id, f.issueId));
+    const { context } = await execute(f, {});
+    expect(context.paperclipTaskMarkdown).toContain('- Chatting with user: name: "Context user", email: "context-user@example.test", id: "context-user"');
+    expect(context.paperclipTaskMarkdownAssignment).toContain('- Chatting with user: name: "Context user", email: "context-user@example.test", id: "context-user"');
+  });
+
+  it("includes resolved commenter name, email, and role on issue wake comments and continuation history", async () => {
+    const f = await seed();
+    const steanId = `stean-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: steanId,
+      name: "Stean van Wyk",
+      email: "stean@example.test",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId: f.companyId,
+      principalType: "user",
+      principalId: steanId,
+      membershipRole: "member",
+      status: "active",
+    });
+    const commentId = randomUUID();
+    await db.insert(issueComments).values({
+      id: commentId,
+      companyId: f.companyId,
+      issueId: f.issueId,
+      authorType: "user",
+      authorUserId: steanId,
+      body: "Approve",
+    });
+    const { context } = await execute(f, {
+      wakeCommentId: commentId,
+      wakeCommentIds: [commentId],
+    });
+    expect(context.paperclipTaskMarkdown).toContain(
+      `- Author: type: "user", name: "Stean van Wyk", email: "stean@example.test", role: "member", id: "${steanId}"`,
+    );
+    expect(context.paperclipWake).toMatchObject({
+      comments: [
+        expect.objectContaining({
+          id: commentId,
+          body: "Approve",
+          author: {
+            type: "user",
+            id: steanId,
+            name: "Stean van Wyk",
+            email: "stean@example.test",
+            role: "member",
+          },
+        }),
+      ],
+    });
+    expect(context.executionContinuation).toMatchObject({
+      messages: [
+        expect.objectContaining({
+          id: commentId,
+          authorId: steanId,
+          authorName: "Stean van Wyk",
+          authorEmail: "stean@example.test",
+          authorRole: "member",
+        }),
+      ],
+    });
+  });
 });

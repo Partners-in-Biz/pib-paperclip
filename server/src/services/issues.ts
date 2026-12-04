@@ -1,6 +1,7 @@
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
 import type { IssueDisplayStatus } from "@paperclipai/shared";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
+import { commentAuthorFields, resolveCommentAuthors } from "./comment-authors.js";
 import { notifyStrandedAgentStatus, notifyActiveRunSilence } from "./live-run-recovery-notifications.js";
 import { finishedIdleWake } from "./idle-work-proof.js";
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
@@ -13150,9 +13151,24 @@ export function issueService(db: Db) {
       const projectedComments = await projectHistoricalRunComments(comments);
       const enrichedComments =
         await enrichCommentsWithDerivedAgentAttribution(projectedComments);
-      return enrichedComments.map((comment) =>
-        redactIssueComment(comment, censorUsernameInLogs),
-      );
+      const authorCompanyId = opts?.companyId ?? enrichedComments[0]?.companyId ?? null;
+      const resolvedAuthors = authorCompanyId
+        ? await resolveCommentAuthors(db, authorCompanyId, {
+            userIds: enrichedComments.map((comment) => comment.authorUserId),
+            agentIds: enrichedComments.map((comment) => comment.authorAgentId ?? comment.derivedAuthorAgentId),
+          })
+        : null;
+      return enrichedComments.map((comment) => {
+        const redacted = redactIssueComment(comment, censorUsernameInLogs);
+        if (!resolvedAuthors) return redacted;
+        return {
+          ...redacted,
+          ...commentAuthorFields(resolvedAuthors, {
+            authorAgentId: comment.authorAgentId ?? comment.derivedAuthorAgentId,
+            authorUserId: comment.authorUserId,
+          }),
+        };
+      });
     },
 
     getCommentCursor: async (issueId: string) => {
@@ -13195,10 +13211,18 @@ export function issueService(db: Db) {
       const [enrichedComment] = await enrichCommentsWithDerivedAgentAttribution(
         [projectedComment ?? comment],
       );
-      return redactIssueComment(
-        enrichedComment ?? projectedComment ?? comment,
-        censorUsernameInLogs,
-      );
+      const finalComment = enrichedComment ?? projectedComment ?? comment;
+      const resolvedAuthors = await resolveCommentAuthors(db, finalComment.companyId, {
+        userIds: [finalComment.authorUserId],
+        agentIds: [finalComment.authorAgentId ?? finalComment.derivedAuthorAgentId],
+      });
+      return {
+        ...redactIssueComment(finalComment, censorUsernameInLogs),
+        ...commentAuthorFields(resolvedAuthors, {
+          authorAgentId: finalComment.authorAgentId ?? finalComment.derivedAuthorAgentId,
+          authorUserId: finalComment.authorUserId,
+        }),
+      };
     },
 
     removeComment: async (commentId: string) => {

@@ -1096,6 +1096,12 @@ export interface IssueComment {
   fastResponseRequestId?: string | null;
   authorAgentId: string | null;
   authorUserId: string | null;
+  /** Resolved human or agent display name (server-enriched on read). */
+  authorName?: string | null;
+  /** Resolved human email when authored by a company user (server-enriched on read). */
+  authorEmail?: string | null;
+  /** Resolved company membership role (e.g. owner, admin, member) when authored by a company user. */
+  authorRole?: string | null;
   /** Responsible user attribution. Legacy and plugin-provided comment values may omit it. */
   onBehalfOfUserId?: string | null;
   createdByRunId?: string | null;

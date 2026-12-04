@@ -1,4 +1,5 @@
 import { skillPackageStore, skillVersionMetadataColumns } from "../skill-package-store.js";
+import { resolveCommentAuthors } from "../comment-authors.js";
 import { skillAccessService } from "../skill-access.js";
 import { buildReviewPathRecoveryDisposition } from "../recovery/review-path-recovery.js";
 import type { AuthorizationActor } from "../authorization.js";
@@ -2401,6 +2402,10 @@ export async function buildPaperclipWakePayload(input: {
     continuationSummary && !input.exposeLowTrustRaw
       ? redactQuarantinedBodyForHigherTrust(continuationSummary)
       : continuationSummary;
+  const resolvedCommentAuthors = await resolveCommentAuthors(input.db, input.companyId, {
+    userIds: commentIds.map((id) => commentsById.get(id)?.authorUserId),
+    agentIds: commentIds.map((id) => commentsById.get(id)?.authorAgentId),
+  });
 
   for (const commentId of commentIds) {
     const row = commentsById.get(commentId);
@@ -2437,6 +2442,14 @@ export async function buildPaperclipWakePayload(input: {
     if (bodyTruncated) truncated = true;
     remainingBodyChars -= body.length;
 
+    const agentAuthor = row.authorAgentId
+      ? resolvedCommentAuthors.agents.get(row.authorAgentId)
+      : null;
+    const userAuthor =
+      !row.authorAgentId && row.authorUserId
+        ? resolvedCommentAuthors.users.get(row.authorUserId)
+        : null;
+
     comments.push({
       id: row.id,
       issueId: row.issueId,
@@ -2455,9 +2468,19 @@ export async function buildPaperclipWakePayload(input: {
       sourceTrust: row.sourceTrust ?? null,
       createdAt: row.createdAt.toISOString(),
       author: row.authorAgentId
-        ? { type: "agent", id: row.authorAgentId }
+        ? {
+            type: "agent",
+            id: row.authorAgentId,
+            ...(agentAuthor?.name ? { name: agentAuthor.name } : {}),
+          }
         : row.authorUserId
-          ? { type: "user", id: row.authorUserId }
+          ? {
+              type: "user",
+              id: row.authorUserId,
+              ...(userAuthor?.name ? { name: userAuthor.name } : {}),
+              ...(userAuthor?.email ? { email: userAuthor.email } : {}),
+              ...(userAuthor?.role ? { role: userAuthor.role } : {}),
+            }
           : { type: "system", id: null },
     });
   }

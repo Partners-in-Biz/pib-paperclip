@@ -73,6 +73,20 @@ describe("heartbeat task markdown rendering", () => {
     expect(buildPaperclipTaskMarkdown({ issue: { ...chat, conversationAgentId: null }, nativeRunner: true, conferenceRoomEnabled: true }))
       .not.toContain("board-chat");
   });
+
+  it("includes the chatting user's profile in standing chat context and omits it on non-chat tasks", () => {
+    const chat = { id: "chat", identifier: "PAR-1", title: "Chat with Rhea", conversationAgentId: "rhea" };
+    const conversationUser = { id: "user-1", name: "Peet Stander", email: "peet@partnersinbiz.online" };
+    const chatMarkdown = buildPaperclipTaskMarkdown({ issue: chat, nativeRunner: true, conversationUser });
+    expect(chatMarkdown).toContain('- Chatting with user: name: "Peet Stander", email: "peet@partnersinbiz.online", id: "user-1"');
+
+    const nonChatMarkdown = buildPaperclipTaskMarkdown({
+      issue: { ...chat, conversationAgentId: null },
+      nativeRunner: true,
+      conversationUser,
+    });
+    expect(nonChatMarkdown).not.toContain("Chatting with user:");
+  });
   it("returns null without a task or a nonempty wake comment", () => {
     expect(buildPaperclipTaskMarkdown({ issue: null })).toBeNull();
     expect(buildPaperclipTaskMarkdown({
@@ -174,5 +188,41 @@ describe("heartbeat task markdown rendering", () => {
     expect(markdown).toContain("````text\nRevise the scope.");
     expect(markdown).not.toContain("Implement the accepted plan");
     expect(markdown).not.toContain("old-approved-revision");
+  });
+
+  it("renders resolved comment author identity on single and multiple wake comments", () => {
+    const single = buildPaperclipTaskMarkdown({
+      issue,
+      wakeComments: [{
+        id: "comment-1",
+        body: "Approve",
+        author: {
+          type: "user",
+          id: "user-stean",
+          name: "Stean van Wyk",
+          email: "stean@partnersinbiz.online",
+          role: "member",
+        },
+      }],
+    })!;
+    expect(single).toContain('Latest wake comment:\n- Author: type: "user", name: "Stean van Wyk", email: "stean@partnersinbiz.online", role: "member", id: "user-stean"');
+
+    const multi = buildPaperclipTaskMarkdown({
+      issue,
+      wakeComments: [
+        {
+          id: "comment-1",
+          body: "Approve",
+          author: { type: "user", id: "user-stean", name: "Stean van Wyk", role: "member" },
+        },
+        {
+          id: "comment-2",
+          body: "Hold off until I review",
+          author: { type: "user", id: "user-peet", name: "Peet Stander", role: "owner" },
+        },
+      ],
+    })!;
+    expect(multi).toContain('Wake comment 1 ("comment-1"):\n- Author: type: "user", name: "Stean van Wyk", role: "member", id: "user-stean"');
+    expect(multi).toContain('Wake comment 2 ("comment-2"):\n- Author: type: "user", name: "Peet Stander", role: "owner", id: "user-peet"');
   });
 });

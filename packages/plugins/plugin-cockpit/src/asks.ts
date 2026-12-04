@@ -7,9 +7,11 @@
  *   status `in_review`: in Paperclip that is the healthy "waiting on a
  *   person" state (a board user reviewing), and it puts the issue in the
  *   owner's inbox. `blocked` would mean a dependency, not a person.
- * - The owner's reply (any board user's comment) is the answer: the issue
- *   goes back to the agent that worked on it (status `todo`) and that agent
- *   is woken with the answer in the wake reason.
+ * - Only the addressed owner's reply (`ask.ownerUserId`) is the answer:
+ *   comments from other users are ignored and leave the ask open. When the
+ *   owner replies, the issue goes back to the agent that worked on it
+ *   (status `todo`) and that agent is woken with the answer and verified
+ *   owner attribution in the wake reason.
  * - Closing the issue resolves (done) or cancels the ask; handing it to an
  *   agent without a reply resolves it too. An hourly check catches missed
  *   events.
@@ -541,6 +543,18 @@ export async function askOwner(env: Env, run: Pick<ToolRunContext, "agentId" | "
 // ---------------------------------------------------------------------------
 
 /**
+ * Whether `userId` is allowed to answer `ask` (fail-closed): strictly the ask's
+ * addressed owner (`ask.ownerUserId`, a real assignable user — never `local-board`
+ * or null). Shared by issue-thread replies (`onAskComment`, `reconcileAsks`),
+ * `applyAnswer`, and Cockpit → Decide (`decide-actions.ts`).
+ */
+export function isAuthorizedAskOwner(ask: Pick<AskRow, "ownerUserId">, userId: string | null | undefined): boolean {
+  const expected = assignableUser(ask.ownerUserId);
+  const actual = assignableUser(userId);
+  return expected !== null && actual !== null && expected === actual;
+}
+
+/**
  * Hand the issue back with the answer and wake the agent. `effect` is what the answer's effect did, told to the agent in the wake reason.
  * `fact`: settled by a fact (a merged PR), not by a person; its words replace the wake reason and the activity line.
  */
@@ -552,6 +566,7 @@ async function handBack(env: Env, ask: AskRow, answer: string, effect: string | 
     target = route.assigneeAgentId ? await usableAgent(env, companyId, route.assigneeAgentId) : null;
   }
   const ref = ask.issueIdentifier ?? ask.issueId;
+  const answeredByUserId = !byDefault && !fact ? assignableUser(ask.answeredByUserId) : null;
   if (!target) {
     await env.ctx.issues.createComment(ask.issueId, "Answer recorded, but no agent can take this issue back (the agent that asked is gone and there is no Operator). It stays with you: hand it to an agent in Setup → Team or here.", companyId).catch(() => undefined);
     return { agentId: null, woke: false };
@@ -562,10 +577,17 @@ async function handBack(env: Env, ask: AskRow, answer: string, effect: string | 
     env.ctx.logger.info("ask-owner: could not hand the issue back", { issueId: ask.issueId, error: message(error) });
     return { agentId: null, woke: false };
   }
-  await env.ctx.issues.createComment(ask.issueId, `Answer recorded. Handed back to **${target.name}**, who carries on.`, companyId).catch(() => undefined);
+  const handBackComment = fact
+    ? `Answer recorded. Handed back to **${target.name}**, who carries on.`
+    : byDefault
+      ? `Answer recorded. Recommended default applied; handed back to **${target.name}**, who carries on.`
+      : answeredByUserId
+        ? `Answer recorded. Verified owner (\`${answeredByUserId}\`) replied; handed back to **${target.name}**, who carries on.`
+        : `Answer recorded. Handed back to **${target.name}**, who carries on.`;
+  await env.ctx.issues.createComment(ask.issueId, handBackComment, companyId).catch(() => undefined);
   let woke = false;
   try {
-    await env.ctx.issues.requestWakeup(ask.issueId, companyId, { reason: fact?.wakeReason ?? wakeReason({ identifier: ask.issueIdentifier, answer, options: ask.options, effect, byDefault }), idempotencyKey: `ask:${ask.id}:answered` });
+    await env.ctx.issues.requestWakeup(ask.issueId, companyId, { reason: fact?.wakeReason ?? wakeReason({ identifier: ask.issueIdentifier, answer, options: ask.options, effect, byDefault, answeredByUserId }), idempotencyKey: `ask:${ask.id}:answered` });
     woke = true;
   } catch (error) {
     env.ctx.logger.info("ask-owner: wake skipped", { issueId: ask.issueId, error: message(error) });
@@ -608,11 +630,13 @@ async function applyAnswer(env: Env, ask: AskRow, source: ApplyAnswerSource): Pr
   const answeredAt = env.now().toISOString();
 
   if (source.kind === "owner") {
+    if (!isAuthorizedAskOwner(ask, source.comment.userId)) return null;
     answer = source.comment.body.trim().slice(0, ASK_LIMITS.answerChars);
     if (!answer) return null;
     answerCommentId = source.comment.id;
     answeredByUserId = source.comment.userId;
   } else if (source.kind === "inline") {
+    if (!isAuthorizedAskOwner(ask, source.userId)) return null;
     answer = source.option.slice(0, ASK_LIMITS.answerChars);
     answerCommentId = null;
     answeredByUserId = source.userId;
@@ -651,13 +675,14 @@ async function applyAnswer(env: Env, ask: AskRow, source: ApplyAnswerSource): Pr
     if (commentId) await env.ctx.db.execute(`UPDATE ${TABLE} SET answer_comment_id = $3 WHERE company_id = $1 AND id = $2`, [ask.companyId, ask.id, commentId]).catch(() => undefined);
   }
 
-  // An ask with an effect runs it for a person's yes (never for an agent's own comment: only a reply by a person gets here), and the agent is
+  const answeredAsk: AskRow = { ...ask, status, answer, answerCommentId, answeredByUserId, closedAt: answeredAt };
+  // An ask with an effect runs it for the addressed owner's yes (never for another user or an agent's comment), and the agent is
   // woken when the result is in, not before: otherwise it finds the grant still missing and asks again.
   if (ask.effect && answeredByUserId && status !== "cancelled") {
-    await startEffect(env, { ...ask, status, answer, answeredByUserId, closedAt: answeredAt }, answeredAt);
+    await startEffect(env, answeredAsk, answeredAt);
     return status;
   }
-  if (!closedIssue) await handBack(env, ask, answer, null, source.kind === "policy");
+  if (!closedIssue) await handBack(env, answeredAsk, answer, null, source.kind === "policy");
   return status;
 }
 
@@ -927,7 +952,7 @@ export async function effectWaitingItems(env: Env, companyId: string): Promise<A
   });
 }
 
-/** Host `issue.comment.created`: a person's comment on an issue with an open ask answers it. */
+/** Host `issue.comment.created`: only the addressed owner's comment on an issue with an open ask answers it; other users' comments are ignored silently. */
 export async function onAskComment(env: Env, event: Pick<PluginEvent, "companyId" | "entityId" | "entityType" | "actorType" | "actorId" | "payload">): Promise<"answered" | "ignored"> {
   if (event.actorType !== "user") return "ignored";
   const companyId = event.companyId;
@@ -939,7 +964,7 @@ export async function onAskComment(env: Env, event: Pick<PluginEvent, "companyId
   if (!ask) return "ignored";
   const comments = await env.ctx.issues.listComments(issueId, companyId);
   const comment = comments.find((c) => c.id === commentId);
-  if (!comment || comment.deletedAt || typeof comment.body !== "string" || !comment.authorUserId) return "ignored";
+  if (!comment || comment.deletedAt || typeof comment.body !== "string" || comment.authorAgentId || !isAuthorizedAskOwner(ask, comment.authorUserId)) return "ignored";
   return (await answerAsk(env, ask, { id: comment.id, body: comment.body, userId: comment.authorUserId })) ? "answered" : "ignored";
 }
 
@@ -989,12 +1014,12 @@ export async function reconcileAsks(env: Env, companyId: string): Promise<{ answ
         continue;
       }
       const comments = await env.ctx.issues.listComments(ask.issueId, companyId);
-      // The host lists newest first, so compare times, never positions. Only a person's comment after the ask counts.
+      // The host lists newest first, so compare times, never positions. Only the addressed owner's comment after the ask counts.
       const askComment = comments.find((c) => c.id === ask.commentId);
       const askedAt = Date.parse(String(askComment?.createdAt ?? ""));
       const since = Number.isFinite(askedAt) ? askedAt : Date.parse(ask.updatedAt);
       const reply = comments
-        .filter((c) => c.id !== ask.commentId && c.authorUserId && !c.deletedAt && typeof c.body === "string" && c.body.trim())
+        .filter((c) => c.id !== ask.commentId && !c.authorAgentId && isAuthorizedAskOwner(ask, c.authorUserId) && !c.deletedAt && typeof c.body === "string" && c.body.trim())
         .map((c) => ({ c, created: Date.parse(String(c.createdAt ?? "")) }))
         .filter((x) => Number.isFinite(x.created) && x.created > since)
         .sort((x, y) => x.created - y.created)[0]?.c;

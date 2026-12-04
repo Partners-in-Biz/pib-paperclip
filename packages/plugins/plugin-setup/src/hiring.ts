@@ -83,10 +83,33 @@ export interface HiringPick {
 
 export const NO_HIRING_FIX = "Create the company's CEO first: Agents -> New agent, role CEO, adapter claude_local (or run `new-company.py --create-ceo` on the server). If a head agent already exists, set its title to CEO in Agents, make sure it is not paused, and tick Can create agents. Then check again. Until then Setup assigns hire tasks to you.";
 
+const isCeoRole = (agent: HiringCandidate): boolean => (agent.role ?? "").toLowerCase() === "ceo";
+const isCeoTitle = (agent: HiringCandidate): boolean => agent.title !== null && CEO_TITLE.test(agent.title);
+
+function blockedReason(agent: HiringCandidate): { reasons: string[]; steps: string[] } {
+  const reasons: string[] = [];
+  const steps: string[] = [];
+  if (agent.status === "paused") {
+    reasons.push("is paused");
+    steps.push("resume it");
+  } else if (agent.status === "error") {
+    reasons.push("is in error");
+    steps.push("resolve its error");
+  } else if (agent.status === "pending_approval") {
+    reasons.push("is awaiting approval");
+    steps.push("approve it");
+  }
+  if (agent.canCreateAgents === false) {
+    reasons.push("has Can create agents turned off");
+    steps.push("tick Can create agents");
+  }
+  return { reasons, steps };
+}
+
 export function pickHiringAgent(agents: readonly HiringCandidate[]): HiringPick {
   const able = agents.filter(canHire);
-  const byRole = able.find((agent) => (agent.role ?? "").toLowerCase() === "ceo");
-  const byTitle = able.find((agent) => agent.title !== null && CEO_TITLE.test(agent.title));
+  const byRole = able.find(isCeoRole);
+  const byTitle = able.find(isCeoTitle);
   // The head of the org chart: nobody above it among the company's live agents.
   const live = agents.filter((agent) => !(TEAM_INACTIVE_STATUSES as readonly string[]).includes(agent.status));
   const liveIds = new Set(live.map((agent) => agent.id));
@@ -97,11 +120,31 @@ export function pickHiringAgent(agents: readonly HiringCandidate[]): HiringPick 
   const alternatives = able.filter((candidate) => candidate.id !== agent?.id);
   if (agent) return { agent, source, alternatives, problem: null, fix: null };
   let problem: string;
-  if (agents.length === 0) problem = "This company has no agent yet, so nobody can do its hiring.";
-  else if (able.length === 0) problem = "No agent can take a hire task: every agent is paused, in error, awaiting approval, terminated, or has Can create agents turned off.";
-  else if (heads.length > 1) problem = `No agent is the CEO and ${heads.length} agents sit at the top of the org chart (${heads.slice(0, 4).map((candidate) => candidate.name).join(", ")}), so Setup cannot tell which one hires.`;
-  else problem = "No agent is the CEO and none sits at the top of the org chart, so Setup cannot tell which one hires.";
-  return { agent: null, source: null, alternatives, problem, fix: NO_HIRING_FIX };
+  let fix = NO_HIRING_FIX;
+  if (agents.length === 0) {
+    problem = "This company has no agent yet, so nobody can do its hiring.";
+  } else if (able.length === 0) {
+    problem = "No agent can take a hire task: every agent is paused, in error, awaiting approval, terminated, or has Can create agents turned off.";
+  } else {
+    const blockedCeo = live.find(isCeoRole) ?? live.find(isCeoTitle) ?? null;
+    const liveHeads = live.filter((candidate) => !candidate.reportsTo || !liveIds.has(candidate.reportsTo));
+    const blockedHead = !blockedCeo && liveHeads.length === 1 ? liveHeads[0]! : null;
+    const blocked = blockedCeo ?? blockedHead;
+    if (blocked && !canHire(blocked)) {
+      const { reasons, steps } = blockedReason(blocked);
+      const roleLabel = blockedCeo ? "the CEO" : "the head of the org chart";
+      const why = reasons.length > 0 ? reasons.join(" and ") : "cannot take work right now";
+      problem = `${blocked.name} is ${roleLabel}, but cannot hire right now because it ${why}.`;
+      if (steps.length > 0) {
+        fix = `Open Agents -> ${blocked.name}, ${steps.join(" and ")}, then check again. Until then Setup assigns hire tasks to you.`;
+      }
+    } else if (heads.length > 1) {
+      problem = `No agent is the CEO and ${heads.length} agents sit at the top of the org chart (${heads.slice(0, 4).map((candidate) => candidate.name).join(", ")}), so Setup cannot tell which one hires.`;
+    } else {
+      problem = "No agent is the CEO and none sits at the top of the org chart, so Setup cannot tell which one hires.";
+    }
+  }
+  return { agent: null, source: null, alternatives, problem, fix };
 }
 
 const SOURCE_LABEL: Record<HiringSource, string> = { role: "its role is CEO", title: "its title is CEO", head: "it is the head of the org chart" };

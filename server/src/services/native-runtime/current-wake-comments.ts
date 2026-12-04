@@ -12,6 +12,7 @@ import {
 import type { SourceTrustMetadata } from "@paperclipai/shared";
 
 import { createRunSecretRedactionRegistry } from "../run-secret-redaction.js";
+import { commentAuthorFields, resolveCommentAuthors } from "../comment-authors.js";
 import { sanitizeQuarantinedCommentForHigherTrust } from "../source-trust.js";
 import { getNativeReviewAssignment, readNativeReviewAssignmentContext } from "./native-review-participant.js";
 
@@ -98,6 +99,9 @@ type CurrentWakeComment = {
   body: string;
   authorType: string | null;
   authorId: string | null;
+  authorName?: string | null;
+  authorEmail?: string | null;
+  authorRole?: string | null;
   createdAt: string | null;
   deletedAt: string | null;
   attachmentImportNotice: string | null;
@@ -482,6 +486,10 @@ async function currentWakeCommentsSnapshot(
     attachmentsByCommentId.set(attachment.issueCommentId, current);
   }
 
+  const resolvedAuthors = await resolveCommentAuthors(db, binding.companyId, {
+    userIds: rows.map((row) => row.authorUserId),
+    agentIds: rows.map((row) => row.authorAgentId),
+  });
   const unredacted = binding.commentIds.map((commentId): CurrentWakeComment => {
     const row = rowsById.get(commentId);
     if (!row) {
@@ -516,6 +524,7 @@ async function currentWakeCommentsSnapshot(
         row.authorType ??
         (row.authorAgentId ? "agent" : row.authorUserId ? "user" : "system"),
       authorId: row.authorAgentId ?? row.authorUserId ?? null,
+      ...commentAuthorFields(resolvedAuthors, row),
       createdAt: row.createdAt.toISOString(),
       deletedAt,
       attachmentImportNotice: deletedAt
