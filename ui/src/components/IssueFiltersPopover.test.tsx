@@ -120,6 +120,33 @@ describe("IssueFiltersPopover", () => {
     const creationToggle = Array.from(popoverContent?.querySelectorAll("label") ?? []).find((label) => label.textContent?.includes("Show agent-created tasks"));
     expect(creationToggle?.textContent).toBe("Show agent-created tasks");
     expect(creationToggle?.querySelector("input")?.checked).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it("flags unchecked Show agent-created tasks when default-on", () => {
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <IssueFiltersPopover
+          presentation="streamlined"
+          state={{ ...defaultIssueFilterState, showAgentCreatedTasks: false, showAgentCreatedTasksCustomized: true }}
+          onChange={vi.fn()}
+          activeFilterCount={1}
+          enableAgentCreatedVisibilityFilter
+          defaultShowAgentCreatedTasks
+        />,
+      );
+    });
+
+    const popoverContent = container.querySelector("[data-testid='popover-content']");
+    expect(popoverContent?.className).toContain("overflow-y-auto");
+    expect(popoverContent?.className).toContain("max-h-(--sz-calc-9)");
+    const creationToggle = Array.from(popoverContent?.querySelectorAll("label") ?? []).find((label) =>
+      label.textContent?.includes("Show agent-created tasks"),
+    );
+    expect(creationToggle?.querySelector("input")?.checked).toBe(false);
+    expect(creationToggle?.textContent).toContain("Hidden");
+    act(() => root.unmount());
   });
 
   it("searches long option lists while the popover remains the only scroll owner", () => {

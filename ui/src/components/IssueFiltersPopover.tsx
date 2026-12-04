@@ -541,7 +541,14 @@ export function IssueFiltersPopover({
                       checked={state.showAgentCreatedTasks}
                       onCheckedChange={(checked) => onChange({ showAgentCreatedTasks: checked === true })}
                     />
-                    <span className="text-sm">Show agent-created tasks</span>
+                    <span className={cn("text-sm", defaultShowAgentCreatedTasks && !state.showAgentCreatedTasks && "font-medium text-blue-600 dark:text-blue-400")}>
+                      Show agent-created tasks
+                    </span>
+                    {defaultShowAgentCreatedTasks && !state.showAgentCreatedTasks ? (
+                      <Badge variant="secondary" className="ml-auto px-1.5 py-0 text-(length:--text-nano)">
+                        Hidden
+                      </Badge>
+                    ) : null}
                   </label>
                 ) : null}
                 {enableRoutineTasksFilter ? <label className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1 hover:bg-accent/50">

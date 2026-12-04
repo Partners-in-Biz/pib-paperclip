@@ -314,6 +314,111 @@ describe("reply issues: follow-ups and client projects", () => {
     expect([...t.host.issues.values()][0]!.projectId).toBeUndefined();
   });
 
+  it("inherits the project of an outbound draft's sourceIssueId when staff replies on that thread", async () => {
+    const staff = `stean@${setup().gmail.email.split("@")[1]}`;
+    const t = await firstMail();
+    t.store.crm.push({ kind: "contact", id: "c-staff", name: "Staff", domain: null, emails: [staff], accountIds: ["co-1"] });
+    await linkWebsite(t);
+    const source = await t.host.ctx.issues.create({
+      companyId: CO,
+      title: "Elemental cover page changes",
+      projectId: "proj-elemental",
+      status: "done",
+    });
+    await t.store.insertDraft({
+      id: "draft-out-1",
+      companyId: CO,
+      accountId: "acc-1",
+      subject: "Elemental cover page preview: your feedback",
+      body: "Please review",
+      to: [{ email: staff }],
+      cc: [],
+      bcc: [],
+      draft: { by: { kind: "agent", id: "agent-42" }, sourceIssueId: source.id, threadId: null },
+    });
+    await t.store.markDraftSent(CO, "draft-out-1", {
+      accountId: "acc-1",
+      fromAddress: t.gmail.email,
+      gmailMessageId: "gm-out-1",
+      gmailThreadId: "th-1",
+      rfcMessageId: "<out-1@partnersinbiz.online>",
+      context: { plugin: "partnersinbiz.mailbox", kind: "draft", id: "draft-out-1" },
+      sendKey: "draft:draft-out-1",
+    });
+    mail(t, "k1", staff);
+    await sync(t);
+    const created = [...t.host.issues.values()].find((issue) => issue.id !== source.id)!;
+    expect(created).toBeDefined();
+    expect(created.projectId).toBe("proj-elemental");
+    expect(String(created.description)).toContain("This issue is in the client's own project");
+  });
+
+  it("opens without a project when a staff reply thread's sourceIssueId is missing or projectless", async () => {
+    const staff = `stean@${setup().gmail.email.split("@")[1]}`;
+    const t = await firstMail();
+    await t.store.insertDraft({
+      id: "draft-out-2",
+      companyId: CO,
+      accountId: "acc-1",
+      subject: "Internal note",
+      body: "Quick check",
+      to: [{ email: staff }],
+      cc: [],
+      bcc: [],
+      draft: { by: { kind: "agent", id: "agent-42" }, sourceIssueId: "missing-issue-id", threadId: null },
+    });
+    await t.store.markDraftSent(CO, "draft-out-2", {
+      accountId: "acc-1",
+      fromAddress: t.gmail.email,
+      gmailMessageId: "gm-out-2",
+      gmailThreadId: "th-1",
+      rfcMessageId: "<out-2@partnersinbiz.online>",
+      context: { plugin: "partnersinbiz.mailbox", kind: "draft", id: "draft-out-2" },
+      sendKey: "draft:draft-out-2",
+    });
+    mail(t, "k2", staff);
+    await sync(t);
+    const created = [...t.host.issues.values()][0]!;
+    expect(created).toBeDefined();
+    expect(created.projectId).toBeUndefined();
+  });
+
+  it("prefers the CRM client project over an outbound draft's sourceIssueId for an outside client", async () => {
+    const t = await firstMail();
+    await linkWebsite(t);
+    const source = await t.host.ctx.issues.create({
+      companyId: CO,
+      title: "Other project issue",
+      projectId: "proj-other",
+      status: "done",
+    });
+    await t.store.insertDraft({
+      id: "draft-out-3",
+      companyId: CO,
+      accountId: "acc-1",
+      subject: "Website quote",
+      body: "Following up",
+      to: [{ email: "ann@client.co.za" }],
+      cc: [],
+      bcc: [],
+      draft: { by: { kind: "agent", id: "agent-42" }, sourceIssueId: source.id, threadId: null },
+    });
+    await t.store.markDraftSent(CO, "draft-out-3", {
+      accountId: "acc-1",
+      fromAddress: t.gmail.email,
+      gmailMessageId: "gm-out-3",
+      gmailThreadId: "th-1",
+      rfcMessageId: "<out-3@partnersinbiz.online>",
+      context: { plugin: "partnersinbiz.mailbox", kind: "draft", id: "draft-out-3" },
+      sendKey: "draft:draft-out-3",
+    });
+    mail(t, "k3");
+    await sync(t);
+    const created = [...t.host.issues.values()].find((issue) => issue.id !== source.id)!;
+    expect(created).toBeDefined();
+    expect(created.projectId).toBe("proj-web");
+  });
+
   describe("replyIssueClient", () => {
     const row = (clientSource: string | null, email = "ann@client.co.za") =>
       ({ client_kind: "company", client_ref: "co-1", from_addr: { email }, triage: { clientSource } }) as unknown as MessageRow;
