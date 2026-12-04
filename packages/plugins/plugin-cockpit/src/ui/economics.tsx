@@ -197,15 +197,21 @@ export type EconomicsState = { status: "loading" } | { status: "refused" } | { s
 /** The worker's refusal reads "...for the company owner only." */
 export const isOwnerRefusal = (message: string): boolean => /owner only/i.test(message);
 
+/** The worker's answer: `allowed: false` for anyone but the owner (PAR-16398); a 0.37.1 worker sends the report bare. */
+export type EconomicsAnswer = ({ allowed?: true } & EconomicsData) | { allowed: false };
+
+/** The page state for one answer of `usePluginData`. */
+export function economicsState(companyId: string | null | undefined, result: { data: EconomicsAnswer | null; error: { message: string } | null }): EconomicsState {
+  if (!companyId) return { status: "refused" };
+  if (result.error) return isOwnerRefusal(result.error.message) ? { status: "refused" } : { status: "error", error: result.error.message };
+  if (result.data) return result.data.allowed === false ? { status: "refused" } : { status: "ready", data: result.data };
+  return { status: "loading" };
+}
+
 /** Loads the report. A refusal means this person is not the owner: the tab hides, no error shows. */
 export function useMemberEconomics(companyId: string | null | undefined): { state: EconomicsState; reload: () => void } {
-  const result = usePluginData<EconomicsData>(ECONOMICS_DATA_KEY, { companyId: companyId ?? "" });
-  let state: EconomicsState;
-  if (!companyId) state = { status: "refused" };
-  else if (result.error) state = isOwnerRefusal(result.error.message) ? { status: "refused" } : { status: "error", error: result.error.message };
-  else if (result.data) state = { status: "ready", data: result.data };
-  else state = { status: "loading" };
-  return { state, reload: () => result.refresh() };
+  const result = usePluginData<EconomicsAnswer>(ECONOMICS_DATA_KEY, { companyId: companyId ?? "" });
+  return { state: economicsState(companyId, result), reload: () => result.refresh() };
 }
 
 /** Whether the owner-only tab shows: only once the worker has answered with data. */

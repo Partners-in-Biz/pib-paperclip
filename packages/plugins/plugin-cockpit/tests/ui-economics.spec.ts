@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MEMBER_ECONOMICS_KEY } from "../src/member-economics.js";
 import { revenueWindows, type Bucket, type WindowKey, type WindowResult } from "../src/member-economics-model.js";
-import { ECONOMICS_DATA_KEY, EconomicsBody, EconomicsView, economicsAllowed, isOwnerRefusal, pct, zar } from "../src/ui/economics.js";
+import { ECONOMICS_DATA_KEY, EconomicsBody, EconomicsView, economicsAllowed, economicsState, isOwnerRefusal, pct, zar } from "../src/ui/economics.js";
 import { economicsView, sortRows, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
 
 const NOW = new Date("2026-10-15T12:00:00.000Z");
@@ -96,6 +96,16 @@ describe("Member Economics page", () => {
     expect(economicsAllowed({ status: "refused" })).toBe(false);
     expect(economicsAllowed({ status: "loading" })).toBe(false);
     expect(economicsAllowed({ status: "ready", data: data() })).toBe(true);
+  });
+  it("maps the worker's answer: { allowed: false } is a refusal at once, a 0.37.1 bare report still reads, an error shows (PAR-16398)", () => {
+    const C = "company-1";
+    expect(economicsState(C, { data: { allowed: false }, error: null })).toEqual({ status: "refused" });
+    expect(economicsState(C, { data: { allowed: true, ...data() }, error: null }).status).toBe("ready");
+    expect(economicsState(C, { data: data(), error: null }).status).toBe("ready");
+    expect(economicsState(C, { data: null, error: { message: "Member economics is for the company owner only." } })).toEqual({ status: "refused" });
+    expect(economicsState(C, { data: null, error: { message: "Plugin is not ready" } })).toEqual({ status: "error", error: "Plugin is not ready" });
+    expect(economicsState(C, { data: null, error: null })).toEqual({ status: "loading" });
+    expect(economicsState(null, { data: null, error: null })).toEqual({ status: "refused" });
   });
   it("formats money and percentages", () => {
     expect(zar(1234.5)).toBe("R1,234.50");

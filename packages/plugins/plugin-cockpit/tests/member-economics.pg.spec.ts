@@ -99,8 +99,9 @@ d("member economics (Postgres)", () => {
     expect((await read(w, OTHER_COMPANY)).windows[0].totalZarMinor).toBe(9_999);
   });
 
-  it("owner passes, local-board only if the host sends that id (today it sends null); everyone else is refused with zero db calls", async () => {
+  it("owner passes, local-board only if the host sends that id (today it sends null); everyone else gets { allowed: false } with zero db calls", async () => {
     const w = await make();
+    expect((await read(w)).allowed).toBe(true);
     expect((await read(w)).windows).toHaveLength(3);
     expect((await read(w, A, { actor: { onBehalfOfUserId: "local-board", onBehalfOfRestricted: false } })).windows).toHaveLength(3);
     const real = w.ctx.db;
@@ -116,7 +117,7 @@ d("member economics (Postgres)", () => {
       ["host sent nothing", { actor: {} }],
       ["no context", undefined],
     ];
-    for (const [label, ctx] of refused) await expect(read(w, A, ctx ?? null), label).rejects.toThrow(/owner only/);
+    for (const [label, ctx] of refused) await expect(read(w, A, ctx ?? null), label).resolves.toEqual({ allowed: false });
     expect(calls).toBe(0);
   });
 

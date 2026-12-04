@@ -174,7 +174,9 @@ function CockpitPageBody({ context }: PluginPageProps) {
 
   const view = data.view;
   const isScoped = Boolean(data.raw?.load?.scoped);
-  const effectiveTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
+  const scopedTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
+  // Not the owner: no Member Economics section, even from a `?tab=economics` link (PAR-16398).
+  const effectiveTab: TabId = scopedTab === "economics" && economics.state.status === "refused" ? "overview" : scopedTab;
   const memoryTab = effectiveTab === "memory";
   const profileTab = effectiveTab === "profile";
   const maintenanceTab = effectiveTab === "maintenance";

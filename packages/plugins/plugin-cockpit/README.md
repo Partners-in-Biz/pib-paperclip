@@ -410,6 +410,10 @@ Changelog: migration 017 (`crm_companies.managers`, table `client_closers`), the
 
 Changelog: an owner-only "Member economics" tab. The `member-economics` data key now also returns the host's per-member cost report for each window (`ctx.costs.byUser`), the ZAR rate and a `costError` when the cost read fails. The page shows a window picker with prior-period trend arrows, KPIs, cost-against-revenue bars and a sortable per-member table (billed cost expandable, notional labelled "not billed", "Originated by" never in a total). Everyone but the owner gets no tab; the worker refuses before reading. No new capability: not stop-first beyond 0.36.0.
 
+### Cockpit 0.37.2: Member Economics refusal is an answer, not a 502 (PAR-16398)
+
+Changelog: the `member-economics` data key answers `{ allowed: false }` to everyone but the owner instead of throwing. A thrown refusal reached the page as a 502, which the host's data hook retries for about 30 s, so a non-owner sat on "Loading member economics…". The owner's answer now carries `allowed: true` next to the report. The gate itself is unchanged (an active `owner`, unrestricted, signed in as himself; the live 502 came from an admin account). A non-owner opening `?tab=economics` now lands on Overview. The page still reads a 0.37.1 bare report and the old "owner only" error. No new capability or migration.
+
 ## Develop
 
 ```bash

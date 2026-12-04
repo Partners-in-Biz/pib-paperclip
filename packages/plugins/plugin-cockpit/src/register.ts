@@ -87,7 +87,7 @@ import { runPushDigest } from "./push/digest.js";
 import { reviewRoundsCheck } from "./register-w1c-rounds.js";
 import { registerW1cEdge } from "./register-w1c-edge.js";
 import { registerBrowserStatus } from "./browser-status.js";
-import { assertOwner, MEMBER_ECONOMICS_KEY, memberEconomics } from "./member-economics.js";
+import { MEMBER_ECONOMICS_KEY, memberEconomicsData } from "./member-economics.js";
 import { BROWSER_LIVE_ROUTE_KEY, handleBrowserLiveRoute, registerBrowserLive } from "./browser-live.js";
 import { registerBrowserTakeover } from "./browser-takeover.js";
 import { jobHandler } from "./run-trigger.js";
@@ -249,10 +249,10 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   // Watch live (PAR-14514 S3): the ticket and the daemon status; the websocket route is in handleApiRoute.
   registerBrowserLive(env, guard);
   // Owner-only Member Economics read: the owner check runs first, before any db read (PAR-16299).
+  // Anyone else gets `{ allowed: false }`, not an error the host would turn into a 502 (PAR-16398).
   ctx.data.register(MEMBER_ECONOMICS_KEY, async (params, context) => {
     const companyId = typeof params.companyId === "string" ? params.companyId : "";
-    await assertOwner(ctx, companyId, context?.actor);
-    return memberEconomics(ctx, companyId, env.now());
+    return memberEconomicsData(ctx, companyId, context?.actor, env.now());
   });
   registerBrowserTakeover(env, guard);
 
