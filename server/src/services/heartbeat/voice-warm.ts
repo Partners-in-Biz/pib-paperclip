@@ -15,6 +15,7 @@ import { logger } from "../../middleware/logger.js";
 import { plainEnvOnly, type VoicePreparationCache } from "./voice-preparation.js";
 import { resolveVoiceRunProfile, voiceRunAdapterConfig } from "./voice-run-profile.js";
 import { readVoiceRunProfileSetting } from "./voice-run-setting.js";
+import { companyMayUseHostAiLogin } from "../host-ai-login-policy.js";
 
 /**
  * The warm voice host on the server side (plan PAR-15073 rev 4, 5.4 "Call start", "Stop"; M4e, PAR-15339).
@@ -123,6 +124,15 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
   companyId: string; agentId: string; chatId: string; userId: string; callStartedAt?: number;
 }): Promise<VoicePrewarmResult | null> {
   if (!voiceSessionHost()) return null;
+  try {
+    if (!(await companyMayUseHostAiLogin(db, input.companyId))) {
+      logger.warn({ companyId: input.companyId, agentId: input.agentId, reason: "host_ai_login_not_allowed" }, "voice host: prewarm refused by company host AI login policy");
+      return null;
+    }
+  } catch (err) {
+    logger.warn({ err, companyId: input.companyId, agentId: input.agentId, reason: "host_ai_login_policy_unavailable" }, "voice host: prewarm refused because host AI login policy could not be read");
+    return null;
+  }
   const readAgent = async () => (await db.select().from(agents)
     .where(and(eq(agents.companyId, input.companyId), eq(agents.id, input.agentId))))[0] ?? null;
   const agent = await readAgent();
@@ -165,6 +175,11 @@ export async function prewarmVoiceCall(db: Db, deps: VoicePrewarmDependencies, i
     callStartedAt: input.callStartedAt,
     // A pause or switch-off can land between the checks above and the process start.
     recheck: async () => {
+      try {
+        if (!(await companyMayUseHostAiLogin(db, input.companyId))) return "switched_off";
+      } catch {
+        return "switched_off";
+      }
       const current = await readAgent();
       if (!current || current.status === "paused" || current.status === "terminated") return "agent_paused";
       if (!(await deps.readVoiceFlag())) return "switched_off";

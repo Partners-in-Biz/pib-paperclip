@@ -29,6 +29,15 @@ import { browserUseService } from "./browser-use.js";
 import { isBrowserUseConnection } from "./browser-use-client.js";
 import { COGNEE_STDIO_TEMPLATE, cogneeCloudUrl, callCogneeCloud } from "./cognee-connection.js";
 import { HttpError } from "../errors.js";
+import {
+  companyMayUseHostAiLogin,
+  HOST_AI_LOGIN_POLICY_UNAVAILABLE_MESSAGE,
+  HOST_COMMANDS_FORBIDDEN_MESSAGE,
+} from "./host-ai-login-policy.js";
+import {
+  HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE,
+  HOST_COMMANDS_NOT_ALLOWED_CODE,
+} from "@paperclipai/shared";
 import { authorizationService, canActorReadIssuePrivacy, type AuthorizationActor } from "./authorization.js";
 import { claimSlackRateLimitRetry } from "./connectors/slack-retry.js";
 import { resolveSlackTaskAuthority } from "./connectors/slack-authority.js";
@@ -5514,6 +5523,31 @@ export function createToolGatewayService(
         501,
         "Local stdio template does not define an executable command",
         "local_stdio_command_unavailable",
+        {
+          connectionId: input.connection.id,
+          templateId: input.template.templateId,
+        },
+      );
+    }
+    try {
+      const hostCommandsAllowed = await companyMayUseHostAiLogin(db, input.connection.companyId);
+      if (!hostCommandsAllowed) {
+        throw new ToolGatewayHttpError(
+          403,
+          HOST_COMMANDS_FORBIDDEN_MESSAGE,
+          HOST_COMMANDS_NOT_ALLOWED_CODE,
+          {
+            connectionId: input.connection.id,
+            templateId: input.template.templateId,
+          },
+        );
+      }
+    } catch (error) {
+      if (error instanceof ToolGatewayHttpError) throw error;
+      throw new ToolGatewayHttpError(
+        503,
+        HOST_AI_LOGIN_POLICY_UNAVAILABLE_MESSAGE,
+        HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE,
         {
           connectionId: input.connection.id,
           templateId: input.template.templateId,

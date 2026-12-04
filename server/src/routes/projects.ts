@@ -54,6 +54,7 @@ import {
   stopRuntimeServicesForProjectWorkspace,
 } from "../services/workspace-runtime.js";
 import {
+  assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
   collectProjectExecutionWorkspaceCommandPaths,
   collectProjectWorkspaceCommandPaths,
@@ -428,13 +429,12 @@ export function projectRoutes(db: Db) {
       companyId,
       readProjectPolicyEnvironmentId(projectData.executionWorkspacePolicy),
     );
-    assertNoAgentHostWorkspaceCommandMutation(
-      req,
-      [
-        ...collectProjectExecutionWorkspaceCommandPaths(projectData.executionWorkspacePolicy),
-        ...collectProjectWorkspaceCommandPaths(workspace, "workspace"),
-      ],
-    );
+    const projectCommandPaths = [
+      ...collectProjectExecutionWorkspaceCommandPaths(projectData.executionWorkspacePolicy),
+      ...collectProjectWorkspaceCommandPaths(workspace, "workspace"),
+    ];
+    assertNoAgentHostWorkspaceCommandMutation(req, projectCommandPaths);
+    await assertCompanyAllowsWorkspaceCommands(db, companyId, projectCommandPaths);
     await assertNoManagedSandboxWorkspacePath(workspace);
     if (projectData.env !== undefined) {
       projectData.env = await secretsSvc.normalizeEnvBindingsForPersistence(
@@ -544,10 +544,9 @@ export function projectRoutes(db: Db) {
       if (!(await assertCanManageProjectPrivacy(req, res, existing))) return;
     }
     if (body.visibility === "private") await addActorAsPrivateProjectPrincipal(req, existing);
-    assertNoAgentHostWorkspaceCommandMutation(
-      req,
-      collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy),
-    );
+    const patchCommandPaths = collectProjectExecutionWorkspaceCommandPaths(body.executionWorkspacePolicy);
+    assertNoAgentHostWorkspaceCommandMutation(req, patchCommandPaths);
+    await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, patchCommandPaths);
     await assertProjectEnvironmentSelection(
       existing.companyId,
       readProjectPolicyEnvironmentId(body.executionWorkspacePolicy),
@@ -701,10 +700,9 @@ export function projectRoutes(db: Db) {
     if (!existing) return;
     if (!(await assertProjectReadAllowed(req, res, existing))) return;
     if (!(await assertProjectWorkspaceWriteAllowed(req, res, existing))) return;
-    assertNoAgentHostWorkspaceCommandMutation(
-      req,
-      collectProjectWorkspaceCommandPaths(req.body),
-    );
+    const createWorkspaceCommandPaths = collectProjectWorkspaceCommandPaths(req.body);
+    assertNoAgentHostWorkspaceCommandMutation(req, createWorkspaceCommandPaths);
+    await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, createWorkspaceCommandPaths);
     await assertNoManagedSandboxWorkspacePath(req.body);
     const workspace = await svc.createWorkspace(id, req.body);
     if (!workspace) {
@@ -742,10 +740,9 @@ export function projectRoutes(db: Db) {
       if (!existing) return;
       if (!(await assertProjectReadAllowed(req, res, existing))) return;
     if (!(await assertProjectWorkspaceWriteAllowed(req, res, existing))) return;
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectProjectWorkspaceCommandPaths(req.body),
-      );
+      const patchWorkspaceCommandPaths = collectProjectWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, patchWorkspaceCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, patchWorkspaceCommandPaths);
       await assertNoManagedSandboxWorkspacePath(req.body);
       const workspaceExists = (await svc.listWorkspaces(id)).some((workspace) => workspace.id === workspaceId);
       if (!workspaceExists) {
@@ -891,6 +888,7 @@ export function projectRoutes(db: Db) {
             throw new Error("Workspace job selection is required");
           }
           return await runWorkspaceJobForControl({
+            db,
             actor: {
               id: actor.agentId ?? null,
               name: actor.actorType === "user" ? "Board" : "Agent",

@@ -32,6 +32,9 @@ export const companies = pgTable(
     feedbackDataSharingTermsVersion: text("feedback_data_sharing_terms_version"),
     // Per-person access switch (PAR-12608 4.2). Read only through the member-restriction resolver.
     memberRestrictionMode: text("member_restriction_mode").$type<MemberRestrictionMode>().notNull().default("off"),
+    // Per-organization host AI sign-in & host command guardrail (PAR-16382).
+    // Default true preserves existing companies; non-admin org creation writes false explicitly.
+    hostAiLoginAllowed: boolean("host_ai_login_allowed").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

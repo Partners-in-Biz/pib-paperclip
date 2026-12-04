@@ -1,7 +1,7 @@
 import { ChangeEvent, useEffect, useState } from "react";
 import { AgentObservabilitySettingsSection } from "../components/observability/AgentObservabilitySettings";
 import { useNavigate } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type InteractionResolverGovernance,
   type IssueThreadInteractionKind,
@@ -14,6 +14,7 @@ import { resolveCompanyArchiveDeparture } from "../lib/company-selection";
 import { cloudPortfolioManageUrl } from "../lib/cloudLinks";
 import { navigateTopLevel } from "@/lib/browserNavigation";
 import { companiesApi } from "../api/companies";
+import { accessApi } from "../api/access";
 import { assetsApi } from "../api/assets";
 import { describeError } from "@/api/errors";
 import { queryKeys } from "../lib/queryKeys";
@@ -53,6 +54,28 @@ export function CompanySettings() {
   const [logoUrl, setLogoUrl] = useState("");
   const [logoUploadError, setLogoUploadError] = useState<string | null>(null);
   const [governance, setGovernance] = useState<InteractionResolverGovernance>({});
+  const [hostAiLoginNote, setHostAiLoginNote] = useState<string | null>(null);
+
+  const boardAccessQuery = useQuery({
+    queryKey: queryKeys.access.currentBoardAccess,
+    queryFn: () => accessApi.getCurrentBoardAccess(),
+    retry: false,
+  });
+  const isInstanceAdmin = boardAccessQuery.data?.isInstanceAdmin === true;
+
+  const hostAiLoginMutation = useMutation({
+    mutationFn: (allowed: boolean) => companiesApi.setHostAiLoginAllowed(selectedCompanyId!, allowed),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.companies.all });
+      if (!result.hostAiLoginAllowed && result.activeRunCount > 0) {
+        setHostAiLoginNote(
+          `${result.activeRunCount} ${result.activeRunCount === 1 ? "run is" : "runs are"} currently in progress and will finish normally; new starts and resumes now require a managed API key.`,
+        );
+      } else {
+        setHostAiLoginNote(null);
+      }
+    },
+  });
 
   // Sync local state from selected company
   useEffect(() => {
@@ -349,6 +372,25 @@ export function CompanySettings() {
             toggleTestId="company-settings-team-approval-toggle"
           />
         </div>
+        {isInstanceAdmin && (
+          <div className="space-y-1.5" data-testid="company-settings-host-ai-login-section">
+            <ToggleField
+              label="Use this server's AI sign-ins"
+              hint="When off, agents in this organization must connect their own API key and cannot run custom commands on this server."
+              checked={selectedCompany.hostAiLoginAllowed !== false}
+              onChange={(v) => hostAiLoginMutation.mutate(v)}
+              toggleTestId="company-settings-host-ai-login-toggle"
+            />
+            {hostAiLoginNote && (
+              <p className="text-xs text-muted-foreground">{hostAiLoginNote}</p>
+            )}
+            {hostAiLoginMutation.isError && (
+              <p className="text-xs text-destructive">
+                {describeError(hostAiLoginMutation.error).body}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Interaction governance */}

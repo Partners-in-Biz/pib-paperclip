@@ -1,4 +1,5 @@
 import { notifyRetentionWork, writeJoinRequestChange } from "../services/retention-work-notifications.js";
+import { stopVoiceWarm } from "../services/heartbeat/voice-warm.js";
 import { createAgentLifecycle } from "../services/agent-lifecycle.js";
 import {
   createHash,
@@ -25,6 +26,7 @@ import {
   companies,
   companyLogos,
   companyMemberships,
+  heartbeatRuns,
   instanceUserRoles,
   invites,
   joinRequests,
@@ -44,6 +46,7 @@ import {
   resolveCliAuthChallengeSchema,
   searchAdminUsersQuerySchema,
   updateCompanyMemberWithPermissionsSchema,
+  updateCompanyHostAiLoginSchema,
   updateCompanyMemberSchema,
   archiveCompanyMemberSchema,
   updateMemberPermissionsSchema,
@@ -104,7 +107,7 @@ import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
-import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
+import { assertAuthenticated, assertCompanyAccess, getActorInfo } from "./authz.js";
 import {
   MEMBER_RESTRICTION_CHANGED_ACTION,
   MEMBER_RESTRICTION_MODE_CHANGED_ACTION,
@@ -4945,6 +4948,65 @@ export function accessRoutes(
       );
       res.json(await loadUserCompanyAccessResponse(db, access, userId));
     }
+  );
+
+  router.put(
+    "/admin/companies/:companyId/host-ai-login",
+    validate(updateCompanyHostAiLoginSchema),
+    async (req, res) => {
+      await assertInstanceAdmin(req);
+      const companyId = req.params.companyId as string;
+      const existing = await db
+        .select({
+          id: companies.id,
+          hostAiLoginAllowed: companies.hostAiLoginAllowed,
+        })
+        .from(companies)
+        .where(eq(companies.id, companyId))
+        .then((rows) => rows[0] ?? null);
+      if (!existing) throw notFound("Company not found");
+      const allowed = req.body.allowed === true;
+      await db
+        .update(companies)
+        .set({
+          hostAiLoginAllowed: allowed,
+          updatedAt: new Date(),
+        })
+        .where(eq(companies.id, companyId));
+      if (!allowed) {
+        await stopVoiceWarm({ companyId }, "switched_off");
+      }
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "company.host_ai_login_changed",
+        entityType: "company",
+        entityId: companyId,
+        details: {
+          previousAllowed: existing.hostAiLoginAllowed,
+          allowed,
+        },
+      });
+      const activeRuns = await db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(
+          and(
+            eq(heartbeatRuns.companyId, companyId),
+            inArray(heartbeatRuns.status, ["queued", "running"]),
+          ),
+        );
+      res.json({
+        companyId,
+        hostAiLoginAllowed: allowed,
+        activeRunCount: activeRuns.length,
+      });
+    },
   );
 
   return router;

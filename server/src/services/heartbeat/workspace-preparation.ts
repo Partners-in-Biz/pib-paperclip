@@ -1139,6 +1139,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
     if (executionWorkspace.created) {
       try {
         await cleanupExecutionWorkspaceArtifacts({
+          db,
           workspace: {
             companyId: agent.companyId,
             id:

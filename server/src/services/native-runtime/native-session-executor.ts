@@ -5,6 +5,7 @@ import { NativeSessionDiagnostics, nativeSessionDiagnostics, type NativeDiagnost
 import { recordAgentProviderRateLimits } from "../agent-provider-rate-limits.js";
 import { nativePostResultFailureCategory, type NativePostResultFailureCategory } from "./native-post-result-failure.js";
 import { logger } from "../../middleware/logger.js";
+import { companyMayUseHostAiLogin } from "../host-ai-login-policy.js";
 import { canRestoreMigratedNativeSession } from "./native-workspace-migration.js";
 import { NATIVE_PROVIDER_DURABLE_EVENT_TYPES, nativeHarnessBackupManifestSha256, retiredSourceAuthorizesNativeBackupRestore } from "./native-retired-backup-source.js";
 import { prepareCursorCloudRuntime } from "./cursor-cloud-runtime.js";
@@ -4140,6 +4141,17 @@ async function inspectRetainedNativeSessionCleanup(
         true,
       ).fingerprint,
     });
+    let cleanupHostAiAllowed = false;
+    try {
+      cleanupHostAiAllowed = await companyMayUseHostAiLogin(db, owned.run.companyId);
+    } catch (err) {
+      logger.warn({ err, companyId: owned.run.companyId, runId: owned.run.id, reason: "host_ai_login_policy_unavailable" }, "native cleanup: refused control-only host resume because host AI login policy could not be read");
+      return { runId: owned.run.id, status: "operator_required" };
+    }
+    if (!cleanupHostAiAllowed) {
+      logger.warn({ companyId: owned.run.companyId, runId: owned.run.id, reason: "host_ai_login_not_allowed" }, "native cleanup: refused control-only host resume by company host AI login policy");
+      return { runId: owned.run.id, status: "operator_required" };
+    }
     const proof = await settleRetainedRunnerdSession({
       requestId: leaseOwner,
       binding: {

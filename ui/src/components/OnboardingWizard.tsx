@@ -447,7 +447,7 @@ function OnboardingWizardInner({
     onboardingRouteDismissed: routeDismissed,
     setOnboardingRouteDismissed: setRouteDismissed,
   } = useDialog();
-  const { companies, setSelectedCompanyId, loading: companiesLoading } = useCompany();
+  const { companies, selectedCompany, setSelectedCompanyId, loading: companiesLoading } = useCompany();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -666,6 +666,14 @@ function OnboardingWizardInner({
   const [createdCompanyId, setCreatedCompanyId] = useState<string | null>(
     existingCompanyId ?? (saved?.createdCompanyId as string) ?? null
   );
+  const [createdCompanyHostAiLoginAllowed, setCreatedCompanyHostAiLoginAllowed] = useState<boolean | null>(null);
+  const effectiveHostAiLoginAllowed = useMemo(() => {
+    const matched = createdCompanyId ? companies.find((c) => c.id === createdCompanyId) : null;
+    if (matched && typeof matched.hostAiLoginAllowed === "boolean") return matched.hostAiLoginAllowed;
+    if (createdCompanyHostAiLoginAllowed !== null) return createdCompanyHostAiLoginAllowed;
+    return selectedCompany?.hostAiLoginAllowed !== false;
+  }, [companies, createdCompanyHostAiLoginAllowed, createdCompanyId, selectedCompany?.hostAiLoginAllowed]);
+  const apiKeyOnlyOrg = !effectiveHostAiLoginAllowed;
   const savedKeys = useSavedProviderKeys(
     createdCompanyId,
     apiKeyEnvKeyFor(adapterType),
@@ -1093,7 +1101,12 @@ function OnboardingWizardInner({
   // input here, so this gate alone only decides whether the login mechanism
   // could ever apply to the current adapter and environment.
   const localLoginHealth = useQuery({ queryKey: queryKeys.health, queryFn: healthApi.get });
-  const canUseLocalLogin = Boolean(managedSubscriptionProvider) && resolvedLoginEnvironment?.driver === "local" && (localLoginHealth.data?.localAiLoginSupported ?? localLoginHealth.data?.deploymentMode === "local_trusted");
+  const canUseLocalLogin = !apiKeyOnlyOrg && Boolean(managedSubscriptionProvider) && resolvedLoginEnvironment?.driver === "local" && (localLoginHealth.data?.localAiLoginSupported ?? localLoginHealth.data?.deploymentMode === "local_trusted");
+  useEffect(() => {
+    if (apiKeyOnlyOrg && credentialMode !== "api") {
+      setCredentialMode("api");
+    }
+  }, [apiKeyOnlyOrg, credentialMode]);
   const localLogin = useLocalAiLogin(createdCompanyId, {
     provider: managedSubscriptionProvider ?? "anthropic", method: "subscription",
     name: `My ${CONNECT_SOURCE_NAMES[adapterType] ?? managedProvider} subscription`,
@@ -2368,6 +2381,7 @@ function OnboardingWizardInner({
       // navigated to.
       if (!canCommitCreatedCompany(companyIdAtStart, company.id)) return;
       setCreatedCompanyId(company.id);
+      setCreatedCompanyHostAiLoginAllowed(company.hostAiLoginAllowed ?? true);
       // Keep the mirror current rather than waiting for the next render:
       // anything downstream that asks `stillTheSameCompany` in this tick would
       // otherwise be told no.
@@ -3147,9 +3161,15 @@ function OnboardingWizardInner({
                       transition={{ opacity: SOURCE_LINK_EXIT, height: MAKE_ROOM }}
                     >
                       <div className="-ml-3 mt-1">
-                        <CredentialModeLink mode={credentialMode} onChange={setCredentialMode} />
+                        {apiKeyOnlyOrg ? (
+                          <p className="px-3 text-sm text-muted-foreground" data-testid="onboarding-api-key-only-notice">
+                            This organization cannot use the server&apos;s own AI sign-in. Connect your own API key.
+                          </p>
+                        ) : (
+                          <CredentialModeLink mode={credentialMode} onChange={setCredentialMode} />
+                        )}
                         {savedKeys.options.length > 0 && <p className="px-3 text-sm text-muted-foreground">{savedKeys.options.length} saved API {savedKeys.options.length === 1 ? "key available" : "keys available"}.</p>}
-                        {credentialMode === "subscription" && authSignalStatus === "present" && <p className="px-3 text-sm text-muted-foreground">An existing provider connection is available.</p>}
+                        {!apiKeyOnlyOrg && credentialMode === "subscription" && authSignalStatus === "present" && <p className="px-3 text-sm text-muted-foreground">An existing provider connection is available.</p>}
                       </div>
                     </motion.div>
                   </div>
