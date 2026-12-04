@@ -39,3 +39,13 @@ export function loadDirectory(companyId: string): Promise<Map<string, string>> {
   }
   return pending;
 }
+
+/** The directory with a flag for whether it loaded, for a page where a missing name must not read as "Former user" (PAR-16280). Not cached. */
+export async function loadDirectoryChecked(companyId: string): Promise<{ names: Map<string, string>; loaded: boolean }> {
+  try {
+    const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}/user-directory`, { credentials: "include" });
+    return res.ok ? { names: parseDirectory(await res.json()), loaded: true } : { names: new Map(), loaded: false };
+  } catch {
+    return { names: new Map(), loaded: false };
+  }
+}

@@ -12,9 +12,10 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { formatClientParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { formatClientParam, textArrayParam, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { credits, iso, num, table } from "./db.js";
 import { StudioError } from "./errors.js";
+import { buildMembers, chunk, MAX_PERIODS, periodCells, periodChoices, previousPeriod, runIdsToLookUp, type LedgerGroup, type MemberUsagePayload } from "./member-usage.js";
 
 export const DEFAULT_SCOPE = "default";
 export const COMPANY_SCOPE = "company";
@@ -111,6 +112,60 @@ export async function usageByClient(ctx: PluginContext, companyId: string, perio
     [companyId, period],
   );
   return new Map(rows.map((r) => [`${r.client_kind}:${r.client_ref}`, credits(num(r.used))]));
+}
+
+/**
+ * One period's ledger rows grouped by provider and person. Filtered exactly like `usage()` (company + period). The run is
+ * only kept in the group when the row names no person, so the result is bounded by members x providers plus the runs
+ * that need a lookup.
+ */
+async function ledgerGroups(ctx: PluginContext, companyId: string, period: string): Promise<LedgerGroup[]> {
+  const rows = await ctx.db.query<{ provider: string; member: string | null; run_id: string | null; credits: unknown }>(
+    `SELECT g.provider AS provider,
+            COALESCE(NULLIF(g.user_id, ''), NULLIF(g.acting_user_id, '')) AS member,
+            CASE WHEN COALESCE(NULLIF(g.user_id, ''), NULLIF(g.acting_user_id, '')) IS NULL THEN NULLIF(g.run_id, '') END AS run_id,
+            SUM(l.credits)::text AS credits
+       FROM ${table(ctx, "credit_ledger")} l
+       JOIN ${table(ctx, "generations")} g ON g.id = l.generation_id
+      WHERE l.company_id = $1 AND l.period = $2
+      GROUP BY 1, 2, 3`,
+    [companyId, period],
+  );
+  return rows.map((r) => ({ provider: r.provider, userId: r.member, runId: r.run_id, credits: String(r.credits ?? "0") }));
+}
+
+/** Who is responsible for each run, from core's `heartbeat_runs` (same company only, uuid ids only, in batches). */
+async function runOwners(ctx: PluginContext, companyId: string, runIds: string[]): Promise<Map<string, string | null>> {
+  const owners = new Map<string, string | null>();
+  for (const batch of chunk(runIds)) {
+    const rows = await ctx.db.query<{ id: string; responsible_user_id: string | null }>(
+      `SELECT id::text AS id, responsible_user_id FROM public.heartbeat_runs WHERE company_id = $1 AND id = ANY(${textArrayParam(2)}::uuid[])`,
+      [companyId, JSON.stringify(batch)],
+    );
+    for (const r of rows) owners.set(r.id, r.responsible_user_id);
+  }
+  return owners;
+}
+
+/** Net credits per member and provider for a period and the one before it (PAR-16280). Owner-only: the caller checks. */
+export async function usageByMember(ctx: PluginContext, companyId: string, period: string, now = new Date()): Promise<MemberUsagePayload> {
+  const previous = previousPeriod(period);
+  const [groups, previousGroups, totalCredits, previousTotalCredits, known] = await Promise.all([
+    ledgerGroups(ctx, companyId, period),
+    ledgerGroups(ctx, companyId, previous),
+    usage(ctx, companyId, period),
+    usage(ctx, companyId, previous),
+    ctx.db.query<{ period: string }>(`SELECT DISTINCT period FROM ${table(ctx, "credit_ledger")} WHERE company_id = $1 ORDER BY period DESC LIMIT ${MAX_PERIODS}`, [companyId]),
+  ]);
+  const owners = await runOwners(ctx, companyId, [...new Set([...runIdsToLookUp(groups), ...runIdsToLookUp(previousGroups)])]);
+  return {
+    period,
+    previousPeriod: previous,
+    periods: periodChoices(known.map((r) => r.period), currentPeriod(now), period),
+    totalCredits,
+    previousTotalCredits,
+    members: buildMembers(periodCells(groups, owners, totalCredits), periodCells(previousGroups, owners, previousTotalCredits)),
+  };
 }
 
 export interface CapCheck {

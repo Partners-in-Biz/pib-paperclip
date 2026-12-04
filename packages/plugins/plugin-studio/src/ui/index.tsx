@@ -4,6 +4,7 @@ import { useStudioAction } from "./action.js";
 import { musicUsageLine } from "./editor/audio-track.js";
 import { useMakerLabel } from "./maker.js";
 import { BrandKitBox } from "./BrandKit.js";
+import { MemberUsage } from "./MemberUsage.js";
 import { VideoBrandKit } from "./VideoBrandKit.js";
 import { NewFromTemplateButton } from "./NewFromTemplate.js";
 import { scopeOf } from "./edit-template.js";
@@ -1141,7 +1142,8 @@ function BalanceSection({ companyId, balance, owner, refresh }: { companyId: str
   );
 }
 
-function Usage({ companyId, data, me, refresh }: { companyId: string; data: Overview; me: Me | null; refresh: () => void }) {
+/** Exported so a render test can prove the owner-only gate on Spend by member (PAR-16280). */
+export function Usage({ companyId, data, me, refresh }: { companyId: string; data: Overview; me: Me | null; refresh: () => void }) {
   const setCap = useStudioAction("set-cap");
   const setAgentLimit = useStudioAction("set-agent-limit");
   const [busy, setBusy] = useState(false);
@@ -1209,6 +1211,7 @@ function Usage({ companyId, data, me, refresh }: { companyId: string; data: Over
         ) : null}
       </MetricRow>
       <BalanceSection companyId={companyId} balance={data.balance} owner={owner} refresh={refresh} />
+      {owner ? <MemberUsage companyId={companyId} /> : null}
       {data.clientUsage.some((c) => c.used > 0) ? (
         <Section title="Credits by client">
           <BarList
