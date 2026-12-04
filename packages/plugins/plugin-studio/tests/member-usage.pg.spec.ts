@@ -50,8 +50,9 @@ async function run(id: string, company: string, responsible: string | null) {
 }
 const byUser = <T extends { userId: string | null }>(rows: T[], id: string | null): T | undefined => rows.find((r) => r.userId === id);
 
-describe.skipIf(!available && !process.env.CI)("usageByMember on real SQL", () => {
-  it("embedded Postgres ran (fails in CI when it is missing, so these cases cannot skip silently)", () => {
+// Hard-fail only on GitHub Actions (where embedded Postgres is guaranteed); the self-hosted deploy runner sets CI without it.
+describe.skipIf(!available && !process.env.GITHUB_ACTIONS)("usageByMember on real SQL", () => {
+  it("embedded Postgres ran (fails in GitHub Actions when it is missing, so these cases cannot skip silently)", () => {
     expect(available).toBe(true);
   });
 
