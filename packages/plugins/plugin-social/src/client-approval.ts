@@ -23,6 +23,7 @@ import { getCrmContact, jobCompanyIds, listCrmContactsAtCompany, routeWork, type
 import { afterSignoff, recordSignoff, sendBackForChanges, signoffState, withSignoff } from "./approval-flow.js";
 import { scopeOfRow } from "./clients.js";
 import { DEFAULT_APPROVAL_BASE, loadSocialConfig, type SocialConfig } from "./config.js";
+import { offerPostToPartner } from "./partner-approval.js";
 import { postFingerprint, sha256Hex } from "./content-hash.js";
 import { getAccountsByIds, getPost, iso, postMedia, table, type PostRow } from "./db.js";
 import { clip, SocialError } from "./domain.js";
@@ -336,6 +337,8 @@ export async function requestClientApproval(ctx: PluginContext, companyId: strin
   const email = approvalEmailDraft({ poster, clientName: post.client_name, recipientName: recipients[0]?.name ?? null, url, expiresAt, snippet: clip(post.body.replace(/\s+/g, " ").trim(), 140), timezone: config.timezone });
   let draftIssueId: string | null = null;
   if (draftBy) draftIssueId = await openDraftTask(ctx, companyId, post, draftBy, { url, expiresAt, recipients, email });
+  // M6: a client that is a bound partner organization can also decide in its own Paperclip. Never blocks the link.
+  await offerPostToPartner(ctx, companyId, post, { id, contentHash: state.hash, url });
   return {
     approvalId: id,
     postId: post.id,

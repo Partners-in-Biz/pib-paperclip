@@ -43,6 +43,7 @@ import { isCanaryEmail } from "./canary.js";
 import { mirrorInvoiceToPartner, withdrawPartnerBills } from "./partner-bills.js";
 import { activePaymentLinks, ensurePaymentLinks, retireInvoiceLinks } from "./pay/links.js";
 import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
+import { offerQuoteToPartner } from "./partner-approval.js";
 import { actorLabel, currencyCode, errorMessage, integer, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
 
 // ── Parties ────────────────────────────────────────────────────────────────
@@ -557,11 +558,12 @@ export async function setQuoteStatus(ctx: PluginContext, context: PluginPerformA
   if (becameAccepted) quote.accepted_at = new Date().toISOString();
   await saveQuoteStatus(ctx, quote);
   if (becameAccepted) await announceAccepted(ctx, quote);
+  if (status === "sent") await offerQuoteToPartner(ctx, quote);
   return publicQuote(quote);
 }
 
 /** Tell the CRM (and anyone listening) that the customer accepted: `quote.accepted`, with the deal. Never blocks the change. */
-async function announceAccepted(ctx: PluginContext, quote: QuoteRow): Promise<void> {
+export async function announceAccepted(ctx: PluginContext, quote: QuoteRow): Promise<void> {
   try {
     await emitQuoteAccepted(ctx, quote, String(iso(quote.accepted_at) ?? new Date().toISOString()));
   } catch (error) {
@@ -989,6 +991,7 @@ export async function startQuoteSend(ctx: PluginContext, quoteId: string, create
     quote.sent_at = sentAt;
     quote.pending_action = null;
     await saveQuoteStatus(ctx, quote);
+    await offerQuoteToPartner(ctx, quote);
     return { mode: "manual", attached: false, note: "Marked sent without email." };
   }
   const view = await quoteView(ctx, { ...quote, status: "sent" }, settings);

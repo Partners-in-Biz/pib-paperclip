@@ -31,6 +31,7 @@ import { onLedgerResult } from "./posting.js";
 import { choosePopInvoice, closePopIssues, confirmPop, getPop, lookupSender, looksLikePop, mailText, openInvoiceCandidates, recordPop, rejectPop, threadInvoiceId } from "./pop.js";
 import { applyDecision, REQUEST_KINDS, type DecisionRow } from "./requests.js";
 import { settle } from "./settle.js";
+import { offerQuoteToPartner } from "./partner-approval.js";
 import { errorMessage } from "./util.js";
 
 export const MAIL_RESULT_EVENT = `plugin.${PIB_PLUGINS.mailbox}.${MAIL_EVENTS.sendResult}` as const;
@@ -79,6 +80,7 @@ export async function onMailResult(ctx: PluginContext, event: PluginEvent): Prom
         if (quote.status === "draft") quote.status = "sent";
         quote.sent_at = quote.sent_at ?? result.sentAt ?? new Date().toISOString();
         await saveQuoteStatus(ctx, quote);
+        await offerQuoteToPartner(ctx, quote);
       }
       await ctx.db.execute(`UPDATE ${table(ctx, "quotes")} SET delivery_status = 'sent', delivery_error = NULL WHERE id = $1 AND delivery_key = $2`, [parsed.id, result.key]);
     } else {

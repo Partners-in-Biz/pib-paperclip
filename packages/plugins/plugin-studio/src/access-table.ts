@@ -42,7 +42,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "gemini-write",
   ]),
   ...rows(EDIT, [
-    "review", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
+    "review", "request-partner-signoff", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
     "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
     "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-remove-background", "video-edit-use-cut-out",
     "video-edit-change-background", "video-edit-cancel-matte", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-voiceover",
@@ -66,7 +66,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:studio-write",
   ]),
   ...rows(EDIT, [
-    "tool:studio-review-asset", "tool:studio-link-asset", "tool:canvas-write-text",
+    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text",
     "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-remove-background", "tool:video-edit-voiceover", "tool:video-edit-music",
     "tool:video-edit-cut-to-beat", "tool:video-edit-cut-silences", "tool:video-edit-cancel-render",
     // get and save in one tool: the row asks for edit, the stricter of the two.

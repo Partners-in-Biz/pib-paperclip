@@ -40,6 +40,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { ACCESS_TABLE } from "./access-table.js";
 import { PLUGIN_ID } from "./namespace.js";
+import { onApprovalIssueUpdated, registerPartnerApprovals, syncAllApprovals } from "./approvals.js";
 import { cockpitSnapshot, publishAllCockpit } from "./cockpit.js";
 import { publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
 
@@ -170,12 +171,24 @@ const plugin = definePlugin({
     ctx.events.on("company.created", async (event) => {
       if (event.companyId) await skillSync?.ensure(event.companyId);
     });
+    // M6: partner approvals. The resolver is Partners' own `resolve-crm-partner` lookup (CRM company -> active partner org).
+    registerPartnerApprovals(ctx, (companyId, crmCompanyId) => resolvePartnerByCrmCompany(ctx, companyId, crmCompanyId));
     ctx.events.on("issue.updated", async (event) => {
+      try {
+        await onApprovalIssueUpdated(ctx, event.entityId);
+      } catch (error) {
+        ctx.logger.error("Partner approval issue sync failed", { issueId: event.entityId, error: error instanceof Error ? error.message : String(error) });
+      }
       try {
         await onPartnerIssueUpdated(ctx, event);
       } catch (error) {
         ctx.logger.error("Partner handoff issue sync failed", { issueId: event.entityId, error: error instanceof Error ? error.message : String(error) });
       }
+    });
+    ctx.jobs.register("approval-sync", async () => {
+      await trackJob(ctx, "approval-sync", async () => {
+        await syncAllApprovals(ctx);
+      });
     });
     ctx.jobs.register("setup-status", async () => {
       await trackJob(ctx, "setup-status", async () => {

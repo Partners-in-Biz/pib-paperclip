@@ -28,6 +28,7 @@ import {
   registerModuleWatch,
   registerMonthlyFocusReplies,
   registerRoleWatch,
+  onPartnerApprovalDecided,
   SETUP_STATUS_ROUTE,
   rememberPluginUiBase,
   startHire,
@@ -63,6 +64,7 @@ import { asParams, assignableUser, companyInfo, createEnv, errorMessage, reqStr,
 import { gscConnectStart, gscDisconnect, gscOauthComplete } from "./service/gsc.js";
 import { deliverPreviewAnswers, handStuckPreviewsToSenior, nudgeStalledReviews, previewRows, refreshStalePreviews, reviveOrphanedChanges } from "./service/preview.js";
 import { handleCancelledPreviews } from "./service/cancel.js";
+import { applyPartnerPreviewDecision } from "./service/partner-approval.js";
 import { DRAFT_CLOSED_EVENT, DRAFT_KEPT_EVENT, DRAFT_RESULT_EVENT, draftApprovalRequests, onDraftClosed, onDraftKept, onDraftResult, retryHandovers } from "./service/client-signoff.js";
 import { onSiteChanged, SITE_CHANGED_EVENT, syncApplyWindows, syncSignoff, syncWindowForIssue } from "./service/signoff.js";
 import { loadFacts } from "./service/facts.js";
@@ -188,6 +190,8 @@ const plugin = definePlugin({
     ctx.events.on(DRAFT_KEPT_EVENT, async (event) => {
       await onDraftKept(e, event).catch((error) => ctx.logger.info("SEO draft edit not recorded", { error: errorMessage(error) }));
     });
+    // M6: a partner organization approved (or asked changes to) a previewed page inside Paperclip: applied by the cockpit's own decision handler, once.
+    onPartnerApprovalDecided(ctx, ["seo_report"], (decided, companyId) => applyPartnerPreviewDecision(e, companyId, decided));
     // The CRM's word that an agent write on an approved page went through: the preview counts as applied (PAR-9131 Q16).
     ctx.events.on(SITE_CHANGED_EVENT, async (event) => {
       if (!event.companyId) return;

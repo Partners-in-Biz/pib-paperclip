@@ -18,6 +18,7 @@ export * from "./client-sites.js";
 export * from "./agent-hire.js";
 export * from "./grants.js";
 export * from "./contracts.js";
+export * from "./partner-approvals.js";
 export * from "./outbox.js";
 export * from "./finance-outbox.js";
 export * from "./decisions.js";

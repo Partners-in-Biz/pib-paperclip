@@ -47,6 +47,7 @@ import {
   type AccessGuard,
   type ClientRef,
   type ModulesPayload,
+  onPartnerApprovalDecided,
 } from "@partnersinbiz/pib-plugin-kit";
 import { CRM_DEAL_ACCEPTED_EVENT, CRM_QUOTE_ACCEPTED_EVENT, onSignedDocument } from "./accepted.js";
 import { registerBillingCanvasCards } from "./canvas-cards.js";
@@ -161,11 +162,13 @@ import {
   updateLine,
   updateQuote,
   updateQuoteLine,
+  announceAccepted,
 } from "./invoices.js";
 import { registerCanaryCleanup } from "./canary-cleanup.js";
 import { deleteDraftInvoice, deleteDraftQuote } from "./draft-delete.js";
 import { deliveriesFor, failStaleDeliveries } from "./mail.js";
 import { followUpsFor, logFollowUp } from "./notes.js";
+import { applyPartnerQuoteDecision } from "./partner-approval.js";
 import manifest from "./manifest.js";
 import { clientNumbering, numberingSettings, sequenceNumbering, setClientNumbering, setSequenceNumbering } from "./numbering.js";
 import { emitOpenItems } from "./openitems.js";
@@ -506,6 +509,8 @@ const plugin = definePlugin({
     ctx.events.on("plugin.partnersinbiz.partners.grant.revoked", (event) => onPartnerGrantRevoked(ctx, event.companyId, event.payload));
     // Which CRM company is a linked partner workspace (sent invoices become bills there): Billing's copy of the Partners plugin's bindings.
     ctx.events.on(PARTNER_BINDING_EVENT, logged("partner binding", (event) => onPartnerBindingUpdated(ctx, event)));
+    // M6: a partner org accepted (or asked changes to) a quote inside Paperclip. Applied through the quote's own accept path, once.
+    onPartnerApprovalDecided(ctx, ["quote"], (decided, companyId) => applyPartnerQuoteDecision(ctx, companyId, decided, announceAccepted));
     ctx.events.on(MAIL_RESULT_EVENT, logged("mail result", (event) => onMailResult(ctx, event)));
     ctx.events.on(MAIL_RECEIVED_EVENT, logged("inbound mail", (event) => onMailReceived(ctx, event)));
     ctx.events.on(LEDGER_RESULT_EVENT, logged("ledger result", (event) => onLedgerPostResult(ctx, event)));
