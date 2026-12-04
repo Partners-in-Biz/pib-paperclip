@@ -71,7 +71,7 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
   // A paused sprint opens or changes no delegate issue (PAR-15785); the next sync after resume does.
   if (!sprint || isRehearsalSprint(sprint) || isFrozenSprint(sprint)) return;
   const delegate = (await delegateAgentIds(env, companyId))[0] ?? null;
-  const items = delegate ? await grantable(env, sprint, delegate) : [];
+  let items = delegate ? await grantable(env, sprint, delegate) : [];
   const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 20 })) as IssueRow[];
   const open = found
     .filter((i) => OPEN_ISSUE_STATUSES.has(String(i.status)))
@@ -87,6 +87,10 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
     return;
   }
   if (!current) {
+    // PAR-16446: a key already put on an earlier card (cancelled, done) is not raised again; the daily run made the same card every day.
+    const told = new Set(found.filter((i) => !OPEN_ISSUE_STATUSES.has(String(i.status))).flatMap((i) => [...String(i.description ?? "").matchAll(KEY_LINE)].map((m) => m[1]!)));
+    items = items.filter((i) => !told.has(i.key));
+    if (items.length === 0) return;
     await openIssue(env, {
       companyId,
       sprint,

@@ -464,6 +464,9 @@ export interface WaitingData {
 /** Needs you item kinds that are a sign-off of a site change or content (the rest are grants, messages and tasks). */
 export const SIGNOFF_KINDS = new Set<NeedsYouItem["kind"]>(["review", "pr"]);
 
+/** Task types whose sign-off is a send to somebody outside (review asks, link asks, pitches, community posts, announcements): never the delegate's. */
+export const OUTREACH_TASK_TYPES = new Set(["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach", "audit-announce"]);
+
 /**
  * One row per task: a sign-off, its `task:` line and a re-added copy from a later week all name the same single task.
  * The first row for a (sprint, task) wins, sign-offs (review, pr) before the rest. Rows with no or several tasks stay.
@@ -551,6 +554,8 @@ export async function delegateWaitsOn(env: Env, companyId: string, sprintId: str
     const sprint = await db.getSprint(env.ctx.db, companyId, sprintId);
     const task = sprint ? await db.getTask(env.ctx.db, companyId, taskId) : null;
     if (!sprint || !task || task.sprintId !== sprint.id) return null;
+    // PAR-16446: outreach is a send the owner or client makes; no delegate may sign it off, so it stays on the owner's list.
+    if (OUTREACH_TASK_TYPES.has(task.taskType)) return null;
     const actor = { kind: "agent" as const, agentId: delegate, runId: null, responsibleUserId: null };
     const pageUrls = hasPageLock(sprint) ? await taskPageSet(env, companyId, task, sprint.siteUrl) : [];
     if (pageUrls.length > MAX_GRANT_PAGES) return null;
