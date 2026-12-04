@@ -49,6 +49,40 @@ const PLUGIN_ID = "partnersinbiz.partners";
 
 interface LinkRow { id: string; company_a_id: string; company_b_id: string; status: string; accepted_a?: boolean; accepted_b?: boolean; created_at?: string | null }
 interface GrantRow { id: string; record_type: string; record_id: string; status: string; source_company_id?: string; grantee_company_id: string; created_at?: string | null }
+interface InviteRow {
+  id: string;
+  token: string;
+  inviter_company_id: string;
+  inviter_crm_company_id: string | null;
+  inviter_crm_company_name: string | null;
+  invitee_label: string | null;
+  auto_mirror_invoices: boolean;
+  status: "open" | "accepted" | "revoked";
+  accepted_by_company_id: string | null;
+  link_id: string | null;
+  expires_at: string | null;
+  created_at?: string | null;
+}
+interface CrmBindingRow {
+  id: string;
+  link_id: string;
+  company_id: string;
+  crm_company_id: string;
+  crm_company_name: string | null;
+  auto_mirror_invoices: boolean;
+  updated_at?: string | null;
+}
+interface InvitePreview {
+  inviteId: string;
+  inviterCompanyId: string;
+  inviterCompanyName: string;
+  inviterCompanyPrefix: string | null;
+  inviteeLabel: string | null;
+  status: "open" | "accepted" | "revoked";
+  expired: boolean;
+  selfInvite: boolean;
+  expiresAt: string | null;
+}
 interface HandoffRow {
   id: string;
   link_id: string;
@@ -202,9 +236,18 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const acceptHandoffAction = usePartnersAction("partners.accept-handoff");
   const postHandoffUpdateAction = usePartnersAction("partners.post-handoff-update");
   const cancelHandoffAction = usePartnersAction("partners.cancel-handoff");
+  const createInviteAction = usePartnersAction("partners.create-invite");
+  const previewInviteAction = usePartnersAction("partners.preview-invite");
+  const acceptInviteAction = usePartnersAction("partners.accept-invite");
+  const revokeInviteAction = usePartnersAction("partners.revoke-invite");
+  const bindCrmCompanyAction = usePartnersAction("partners.bind-crm-company");
+  const unbindCrmCompanyAction = usePartnersAction("partners.unbind-crm-company");
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [grants, setGrants] = useState<GrantRow[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffRow[]>([]);
+  const [invites, setInvites] = useState<InviteRow[]>([]);
+  const [crmBindings, setCrmBindings] = useState<CrmBindingRow[]>([]);
+  const [crmCompanies, setCrmCompanies] = useState<NamedLite[]>([]);
   const [known, setKnown] = useState<CompanyLite[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
@@ -218,6 +261,18 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const setupStatus = usePluginSetupStatus(PLUGIN_ID, context.companyId);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [inviteLabel, setInviteLabel] = useState("");
+  const [inviteCrmId, setInviteCrmId] = useState("");
+  const [inviteAutoMirror, setInviteAutoMirror] = useState(true);
+  const [createdInviteUrl, setCreatedInviteUrl] = useState("");
+  const [incomingToken, setIncomingToken] = useState<string | null>(null);
+  const [incomingPreview, setIncomingPreview] = useState<InvitePreview | null>(null);
+  const [incomingPreviewError, setIncomingPreviewError] = useState("");
+  const [incomingCrmId, setIncomingCrmId] = useState("");
+  const [incomingAutoMirror, setIncomingAutoMirror] = useState(true);
+  const [bindCrmId, setBindCrmId] = useState("");
+  const [bindAutoMirror, setBindAutoMirror] = useState(true);
   const [creatingHandoff, setCreatingHandoff] = useState(false);
   const [handoffLinkId, setHandoffLinkId] = useState("");
   const [handoffTitle, setHandoffTitle] = useState("");
@@ -246,10 +301,19 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const nameOf = (id: string | null | undefined) => (id ? names.get(id)?.name : undefined) ?? (id === me ? "Your company" : "Partner company");
 
   async function refresh() {
-    const snapshot = (await load({ uiBase: await resolvePluginUiBase(PLUGIN_ID, import.meta.url) })) as { links: LinkRow[]; grants: GrantRow[]; handoffs?: HandoffRow[]; companies?: CompanyLite[] };
+    const snapshot = (await load({ uiBase: await resolvePluginUiBase(PLUGIN_ID, import.meta.url) })) as {
+      links: LinkRow[];
+      grants: GrantRow[];
+      handoffs?: HandoffRow[];
+      invites?: InviteRow[];
+      crmBindings?: CrmBindingRow[];
+      companies?: CompanyLite[];
+    };
     setLinks(snapshot.links);
     setGrants(snapshot.grants);
     setHandoffs(snapshot.handoffs ?? []);
+    setInvites(snapshot.invites ?? []);
+    setCrmBindings(snapshot.crmBindings ?? []);
     setKnown(snapshot.companies ?? []);
     setLoaded(true);
   }
@@ -261,13 +325,37 @@ function PartnersPageBody({ context }: PluginPageProps) {
     void Promise.all([
       fetch(`/api/companies/${cid}/projects`, { credentials: "include" }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
       fetch(`/api/companies/${cid}/agents`, { credentials: "include" }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-    ]).then(([projList, agentList]) => {
+      pluginAction("partnersinbiz.crm", "crm.load", context.companyId).catch(() => null),
+    ]).then(([projList, agentList, crmPayload]) => {
       if (!live) return;
       setMyProjects(Array.isArray(projList) ? (projList as Array<Record<string, unknown>>).filter((p) => typeof p.id === "string" && typeof p.name === "string").map((p) => ({ id: String(p.id), name: String(p.name) })) : []);
       setMyAgents(Array.isArray(agentList) ? (agentList as Array<Record<string, unknown>>).filter((a) => typeof a.id === "string" && typeof a.name === "string").map((a) => ({ id: String(a.id), name: String(a.name) })) : []);
+      const dir = crmPayload ? crmDirectory(crmPayload) : emptyDirectory();
+      const crmList: NamedLite[] = [...dir.companies.entries()]
+        .map(([id, name]) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      setCrmCompanies(crmList);
     });
     return () => { live = false; };
   }, [context.companyId]);
+
+  // Auto-open the partner invite confirmation modal when arriving via `/partners?invite=<token>`.
+  useEffect(() => {
+    if (!context.companyId) return;
+    const token = new URLSearchParams(hostLocation.search ?? "").get("invite")?.trim() || null;
+    if (!token) return;
+    let live = true;
+    setIncomingToken(token);
+    setIncomingPreview(null);
+    setIncomingPreviewError("");
+    setIncomingCrmId("");
+    setIncomingAutoMirror(true);
+    void (previewInviteAction({ token }) as Promise<InvitePreview>)
+      .then((preview) => { if (live) setIncomingPreview(preview); })
+      .catch((err: unknown) => { if (live) setIncomingPreviewError(errorText(err)); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [context.companyId, hostLocation.search]);
 
   useEffect(() => {
     if (!context.companyId) return;
@@ -319,10 +407,31 @@ function PartnersPageBody({ context }: PluginPageProps) {
     [handoffs, q, names, me],
   );
   const activeLinksList = useMemo(() => links.filter((l) => l.status === "active"), [links]);
+  const bindingByLinkId = useMemo(() => new Map(crmBindings.map((b) => [b.link_id, b])), [crmBindings]);
+  const crmCompanyNameOf = (crmId: string | null | undefined, fallback?: string | null) =>
+    (crmId ? crmCompanies.find((c) => c.id === crmId)?.name : undefined) ?? fallback ?? (crmId ? `CRM #${crmId.slice(0, 8)}` : null);
+  const openInvites = useMemo(() => invites.filter((i) => i.status === "open"), [invites]);
   const handoffsToAccept = useMemo(() => handoffs.filter((h) => h.status === "proposed" && h.provider_company_id === me).length, [handoffs, me]);
   const activeHandoffsCount = useMemo(() => handoffs.filter((h) => h.status === "active").length, [handoffs]);
   const summary = useMemo(() => partnerSummary(links, grants, me), [links, grants, me]);
-  const hasData = links.length + grants.length + handoffs.length > 0;
+  const hasData = links.length + grants.length + handoffs.length + openInvites.length > 0;
+  const fullInviteUrl = (token: string) => {
+    const href = hostNavigation.resolveHref(`/partners?invite=${encodeURIComponent(token)}`);
+    return typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+  };
+  function copyText(text: string, notice: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => setMessage(notice)).catch(() => setMessage(text));
+    } else {
+      setMessage(text);
+    }
+  }
+  function openLinkModal(link: LinkRow) {
+    const existing = bindingByLinkId.get(link.id);
+    setBindCrmId(existing?.crm_company_id ?? "");
+    setBindAutoMirror(existing ? Boolean(existing.auto_mirror_invoices) : true);
+    setOpen({ kind: "link", id: link.id });
+  }
 
   function grantTitle(grant: GrantRow): string {
     const label = labelOf(grant);
@@ -364,15 +473,21 @@ function PartnersPageBody({ context }: PluginPageProps) {
     })),
   ].sort((a, b) => (Date.parse(String(b.at ?? "")) || 0) - (Date.parse(String(a.at ?? "")) || 0));
 
-  const proposeButton = <Button type="button" onClick={() => setCreating(true)}>+ Propose link</Button>;
+  const inviteButton = <Button type="button" onClick={() => { setCreatedInviteUrl(""); setInviteLabel(""); setInviteCrmId(""); setInviteAutoMirror(true); setInviting(true); }}>+ Invite partner</Button>;
+  const proposeButton = (
+    <span style={{ display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+      {inviteButton}
+      <Button type="button" variant="secondary" onClick={() => setCreating(true)}>Link by company</Button>
+    </span>
+  );
   const proposeHandoffButton = <Button type="button" onClick={() => {
     if (!handoffLinkId && activeLinksList.length === 1) setHandoffLinkId(activeLinksList[0]!.id);
     setCreatingHandoff(true);
   }}>+ Hand off work</Button>;
-  // One main action: in the header while there are links (not on the shared records tab), else in the empty state.
+  // One main action: in the header while there are links/invites (not on the shared records tab), else in the empty state.
   const headerAction = loaded && tab === "handoffs" && activeLinksList.length > 0
     ? proposeHandoffButton
-    : loaded && links.length > 0 && tab !== "grants" && tab !== "handoffs" ? proposeButton : undefined;
+    : loaded && (links.length > 0 || openInvites.length > 0) && tab !== "grants" && tab !== "handoffs" ? proposeButton : undefined;
   const openLink = open?.kind === "link" ? links.find((row) => row.id === open.id) ?? null : null;
   const openGrant = open?.kind === "grant" ? grants.find((row) => row.id === open.id) ?? null : null;
   const openHandoff = open?.kind === "handoff" ? handoffs.find((row) => row.id === open.id) ?? null : null;
@@ -463,39 +578,86 @@ function PartnersPageBody({ context }: PluginPageProps) {
       ) : null}
 
       {tab === "links" ? (
-        <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gap: 16 }}>
           {links.length > 3 ? <Toolbar search={search} onSearchChange={setSearch} searchPlaceholder="Search partners…" /> : null}
-          {!loaded ? <Muted>Loading partner links…</Muted> : links.length === 0 ? (
-            <EmptyState title="No partner links yet" icon={Handshake} description="Propose a link with another Paperclip company. It becomes active once both of you accept." action={proposeButton} />
-          ) : narrow ? (
-            <CompactRows
-              label="Partner links"
-              rows={linkRows}
-              title={(row) => nameOf(otherCompany(row, me))}
-              meta={(row) => `Since ${formatShortDate(row.created_at)}`}
-              trailing={(row) => <StatePill {...LINK_STATE[linkState(row, me)]} />}
-              onOpen={(row) => setOpen({ kind: "link", id: row.id })}
-              empty="No links match."
-            />
-          ) : (
-            <DataTable
-              columns={[
-                { key: "partner", header: "Partner", render: (_value, row) => {
-                  const link = row as unknown as LinkRow;
-                  return <CompanyName name={nameOf(otherCompany(link, me))} detail={`Since ${formatShortDate(link.created_at)}`} />;
-                } },
-                { key: "status", header: "Status", render: (_value, row) => <StatePill {...LINK_STATE[linkState(row as unknown as LinkRow, me)]} /> },
-                { key: "id", header: "Your company", width: "170px", render: (_value, row) => {
-                  const link = row as unknown as LinkRow;
-                  return acceptedByMe(link, me)
-                    ? <span style={{ fontSize: 13, color: tokens.muted }}>Accepted</span>
-                    : <Button type="button" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => acceptLinkNow(link)}>Accept</Button>;
-                } },
-              ]}
-              rows={linkRows.map((row) => ({ ...row, partner: nameOf(otherCompany(row, me)) })) as unknown as Record<string, unknown>[]}
-              emptyMessage="No links match."
-            />
-          )}
+          {!loaded ? <Muted>Loading partner links…</Muted> : links.length === 0 && openInvites.length === 0 ? (
+            <EmptyState title="No partner links yet" icon={Handshake} description="Create a shareable invite link or connect directly with another Paperclip company. Once active, bind them to a CRM company for automatic invoice and approval routing." action={proposeButton} />
+          ) : links.length > 0 ? (
+            narrow ? (
+              <CompactRows
+                label="Partner links"
+                rows={linkRows}
+                title={(row) => nameOf(otherCompany(row, me))}
+                meta={(row) => {
+                  const b = bindingByLinkId.get(row.id);
+                  const crmLabel = b ? crmCompanyNameOf(b.crm_company_id, b.crm_company_name) : null;
+                  return crmLabel ? `CRM: ${crmLabel}` : `Since ${formatShortDate(row.created_at)}`;
+                }}
+                trailing={(row) => <StatePill {...LINK_STATE[linkState(row, me)]} />}
+                onOpen={(row) => openLinkModal(row)}
+                empty="No links match."
+              />
+            ) : (
+              <DataTable
+                columns={[
+                  { key: "partner", header: "Partner", render: (_value, row) => {
+                    const link = row as unknown as LinkRow;
+                    return (
+                      <button type="button" onClick={() => openLinkModal(link)} style={{ background: "none", border: 0, padding: 0, textAlign: "left", cursor: "pointer", color: "inherit" }}>
+                        <CompanyName name={nameOf(otherCompany(link, me))} detail={`Since ${formatShortDate(link.created_at)}`} />
+                      </button>
+                    );
+                  } },
+                  { key: "crm", header: "Linked CRM company", render: (_value, row) => {
+                    const link = row as unknown as LinkRow;
+                    if (link.status !== "active") return <span style={{ fontSize: 12.5, color: tokens.muted }}>Activate link first</span>;
+                    const b = bindingByLinkId.get(link.id);
+                    if (!b) return <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => openLinkModal(link)}>Bind CRM company</Button>;
+                    return (
+                      <button type="button" onClick={() => openLinkModal(link)} style={{ background: "none", border: 0, padding: 0, textAlign: "left", cursor: "pointer", color: tokens.fg, fontSize: 13 }}>
+                        <strong>{crmCompanyNameOf(b.crm_company_id, b.crm_company_name)}</strong>
+                        {b.auto_mirror_invoices ? <span style={{ display: "block", fontSize: 11.5, color: tokens.muted }}>Auto-mirrors sent invoices</span> : null}
+                      </button>
+                    );
+                  } },
+                  { key: "status", header: "Status", render: (_value, row) => <StatePill {...LINK_STATE[linkState(row as unknown as LinkRow, me)]} /> },
+                  { key: "id", header: "Your company", width: "170px", render: (_value, row) => {
+                    const link = row as unknown as LinkRow;
+                    return acceptedByMe(link, me)
+                      ? <Button type="button" variant="secondary" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => openLinkModal(link)}>Manage</Button>
+                      : <Button type="button" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => acceptLinkNow(link)}>Accept</Button>;
+                  } },
+                ]}
+                rows={linkRows.map((row) => ({ ...row, partner: nameOf(otherCompany(row, me)) })) as unknown as Record<string, unknown>[]}
+                emptyMessage="No links match."
+              />
+            )
+          ) : null}
+
+          {openInvites.length > 0 ? (
+            <SectionCard title="Open invite links" icon={Handshake} subtitle="Send a link to a partner organization; accepting creates an active partner link immediately.">
+              <div style={{ display: "grid", gap: 8 }}>
+                {openInvites.map((inv) => {
+                  const crmLabel = inv.inviter_crm_company_id ? crmCompanyNameOf(inv.inviter_crm_company_id, inv.inviter_crm_company_name) : null;
+                  return (
+                    <div key={inv.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "10px 12px", borderRadius: 8, border: `1px solid ${tokens.border}` }}>
+                      <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
+                        <strong style={{ fontSize: 13 }}>{inv.invitee_label || "Partner invite link"}</strong>
+                        <span style={{ fontSize: 12, color: tokens.muted }}>
+                          Expires {formatShortDate(inv.expires_at)}
+                          {crmLabel ? ` · Pre-bound CRM: ${crmLabel}` : ""}
+                        </span>
+                      </div>
+                      <span style={{ display: "inline-flex", gap: 8 }}>
+                        <Button type="button" variant="secondary" style={{ height: 30, fontSize: 12.5 }} onClick={() => copyText(fullInviteUrl(inv.token), "Invite link copied to clipboard.")}>Copy link</Button>
+                        <Button type="button" variant="secondary" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => void run(() => revokeInviteAction({ inviteId: inv.id }), "Invite link revoked.")}>Revoke</Button>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </SectionCard>
+          ) : null}
         </div>
       ) : null}
 
@@ -626,20 +788,186 @@ function PartnersPageBody({ context }: PluginPageProps) {
         footer={openLink ? (
           <>
             <Button type="button" variant="secondary" onClick={() => setOpen(null)}>Close</Button>
+            {openLink.status === "active" && bindingByLinkId.has(openLink.id) ? (
+              <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => unbindCrmCompanyAction({ linkId: openLink.id }), "CRM company unbound from partner link.")}>Unbind CRM</Button>
+            ) : null}
+            {openLink.status === "active" && bindCrmId.trim() ? (
+              <Button type="button" disabled={busy} onClick={() => void run(() => bindCrmCompanyAction({
+                linkId: openLink.id,
+                crmCompanyId: bindCrmId.trim(),
+                crmCompanyName: crmCompanies.find((c) => c.id === bindCrmId.trim())?.name,
+                autoMirrorInvoices: bindAutoMirror,
+              }), "Saved CRM company binding for this partner.")}>Save CRM link</Button>
+            ) : null}
             {!acceptedByMe(openLink, me) ? <Button type="button" disabled={busy} onClick={() => acceptLinkNow(openLink)}>Accept</Button> : null}
           </>
         ) : undefined}
       >
         {openLink ? (
-          <Facts
-            rows={[
-              ["Status", <StatePill key="s" {...LINK_STATE[linkState(openLink, me)]} />],
-              [nameOf(me), acceptedByMe(openLink, me) ? "Accepted" : "Not yet"],
-              [nameOf(otherCompany(openLink, me)), (openLink.company_a_id === me ? openLink.accepted_b : openLink.accepted_a) ? "Accepted" : "Not yet"],
-              ["Proposed", formatDate(openLink.created_at)],
-            ]}
-          />
+          <div style={{ display: "grid", gap: 14 }}>
+            <Facts
+              rows={[
+                ["Status", <StatePill key="s" {...LINK_STATE[linkState(openLink, me)]} />],
+                [nameOf(me), acceptedByMe(openLink, me) ? "Accepted" : "Not yet"],
+                [nameOf(otherCompany(openLink, me)), (openLink.company_a_id === me ? openLink.accepted_b : openLink.accepted_a) ? "Accepted" : "Not yet"],
+                ["Proposed", formatDate(openLink.created_at)],
+              ]}
+            />
+            {openLink.status === "active" ? (
+              <div style={{ display: "grid", gap: 10, paddingTop: 10, borderTop: `1px solid ${tokens.border}` }}>
+                <Field label="Linked CRM company in your workspace">
+                  {crmCompanies.length > 0 ? (
+                    <Select value={bindCrmId} onChange={(e) => setBindCrmId(e.target.value)}>
+                      <option value="">Not bound to a CRM company</option>
+                      {crmCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </Select>
+                  ) : (
+                    <Input value={bindCrmId} onChange={(e) => setBindCrmId(e.target.value)} placeholder="CRM company ID" />
+                  )}
+                </Field>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input type="checkbox" checked={bindAutoMirror} onChange={(e) => setBindAutoMirror(e.target.checked)} />
+                  <span>Auto-mirror invoices sent to this CRM company as received bills in the partner workspace</span>
+                </label>
+              </div>
+            ) : null}
+          </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        open={inviting}
+        title="Invite a partner organization"
+        description="Generate a single-use invite link. When the partner accepts it from their workspace, the partner link becomes active immediately."
+        onClose={() => setInviting(false)}
+        footer={createdInviteUrl ? (
+          <>
+            <Button type="button" variant="secondary" onClick={() => setInviting(false)}>Done</Button>
+            <Button type="button" onClick={() => copyText(createdInviteUrl, "Invite link copied to clipboard.")}>Copy invite link</Button>
+          </>
+        ) : (
+          <>
+            <Button type="button" variant="secondary" onClick={() => setInviting(false)}>Cancel</Button>
+            <Button type="button" disabled={busy} onClick={() => void (async () => {
+              setMessage("");
+              setBusy(true);
+              try {
+                const res = (await createInviteAction({
+                  ...(inviteLabel.trim() ? { inviteeLabel: inviteLabel.trim() } : {}),
+                  ...(inviteCrmId.trim() ? {
+                    crmCompanyId: inviteCrmId.trim(),
+                    crmCompanyName: crmCompanies.find((c) => c.id === inviteCrmId.trim())?.name,
+                  } : {}),
+                  autoMirrorInvoices: inviteAutoMirror,
+                })) as { token: string };
+                const url = fullInviteUrl(res.token);
+                setCreatedInviteUrl(url);
+                await refresh();
+              } catch (err) {
+                setMessage(errorText(err));
+              } finally {
+                setBusy(false);
+              }
+            })()}>Create invite link</Button>
+          </>
+        )}
+      >
+        {createdInviteUrl ? (
+          <div style={{ display: "grid", gap: 10 }}>
+            <Field label="Share this link with your partner">
+              <Input value={createdInviteUrl} readOnly onFocus={(e) => e.currentTarget.select()} />
+            </Field>
+            <Muted>They open the link while signed into their Paperclip organization and click Accept. Expires in 14 days.</Muted>
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 12 }}>
+            <Field label="Who is this invite for? (optional label)">
+              <Input value={inviteLabel} onChange={(e) => setInviteLabel(e.target.value)} placeholder="e.g. Partners in Books" />
+            </Field>
+            <Field label="Link to a CRM company automatically once accepted (optional)">
+              {crmCompanies.length > 0 ? (
+                <Select value={inviteCrmId} onChange={(e) => setInviteCrmId(e.target.value)}>
+                  <option value="">Don't bind a CRM company yet</option>
+                  {crmCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              ) : (
+                <Input value={inviteCrmId} onChange={(e) => setInviteCrmId(e.target.value)} placeholder="Optional CRM company ID" />
+              )}
+            </Field>
+            {inviteCrmId ? (
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                <input type="checkbox" checked={inviteAutoMirror} onChange={(e) => setInviteAutoMirror(e.target.checked)} />
+                <span>Auto-mirror sent invoices to this CRM company as received bills</span>
+              </label>
+            ) : null}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(incomingToken)}
+        title="Partner organization invite"
+        description={incomingPreview ? `${incomingPreview.inviterCompanyName} invited ${nameOf(me)} to connect as a partner organization.` : "Checking partner invite…"}
+        onClose={() => { setIncomingToken(null); hostNavigation.navigate("/partners?tab=links"); }}
+        footer={(
+          <>
+            <Button type="button" variant="secondary" onClick={() => { setIncomingToken(null); hostNavigation.navigate("/partners?tab=links"); }}>Cancel</Button>
+            {incomingPreview && incomingPreview.status === "open" && !incomingPreview.expired && !incomingPreview.selfInvite ? (
+              <Button type="button" disabled={busy} onClick={() => void run(async () => {
+                if (!incomingToken) return;
+                await acceptInviteAction({
+                  token: incomingToken,
+                  ...(incomingCrmId.trim() ? {
+                    crmCompanyId: incomingCrmId.trim(),
+                    crmCompanyName: crmCompanies.find((c) => c.id === incomingCrmId.trim())?.name,
+                    autoMirrorInvoices: incomingAutoMirror,
+                  } : {}),
+                });
+                setIncomingToken(null);
+                hostNavigation.navigate("/partners?tab=links");
+              }, `Connected with ${incomingPreview.inviterCompanyName}. Partner link is now active.`)}>Accept partner invite</Button>
+            ) : null}
+          </>
+        )}
+      >
+        {incomingPreviewError ? (
+          <Muted>{incomingPreviewError}</Muted>
+        ) : !incomingPreview ? (
+          <Muted>Loading invite details…</Muted>
+        ) : incomingPreview.selfInvite ? (
+          <Muted>You are currently viewing the organization that created this invite. Switch to the partner organization and open this link there.</Muted>
+        ) : incomingPreview.status !== "open" ? (
+          <Muted>This invite is already {incomingPreview.status}.</Muted>
+        ) : incomingPreview.expired ? (
+          <Muted>This invite link has expired. Ask {incomingPreview.inviterCompanyName} for a new one.</Muted>
+        ) : (
+          <div style={{ display: "grid", gap: 12 }}>
+            <Facts
+              rows={[
+                ["Inviting organization", incomingPreview.inviterCompanyPrefix ? `${incomingPreview.inviterCompanyName} (${incomingPreview.inviterCompanyPrefix})` : incomingPreview.inviterCompanyName],
+                ["Your workspace", nameOf(me)],
+                ...(incomingPreview.inviteeLabel ? [["Note", incomingPreview.inviteeLabel] as [string, ReactNode]] : []),
+                ["Expires", formatDate(incomingPreview.expiresAt)],
+              ]}
+            />
+            <Field label={`Bind ${incomingPreview.inviterCompanyName} to a CRM company in your workspace (optional)`}>
+              {crmCompanies.length > 0 ? (
+                <Select value={incomingCrmId} onChange={(e) => setIncomingCrmId(e.target.value)}>
+                  <option value="">Bind later</option>
+                  {crmCompanies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </Select>
+              ) : (
+                <Input value={incomingCrmId} onChange={(e) => setIncomingCrmId(e.target.value)} placeholder="Optional CRM company ID" />
+              )}
+            </Field>
+            {incomingCrmId ? (
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                <input type="checkbox" checked={incomingAutoMirror} onChange={(e) => setIncomingAutoMirror(e.target.checked)} />
+                <span>Auto-mirror invoices sent to this CRM company as received bills</span>
+              </label>
+            ) : null}
+          </div>
+        )}
       </Modal>
 
       <Modal

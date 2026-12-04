@@ -103,4 +103,59 @@ export const PARTNER_TOOLS: PluginToolDeclaration[] = [
       handoffId: str("Handoff id from list-handoffs."),
     }),
   },
+  {
+    name: "list-invites",
+    displayName: "List partner invites",
+    description: "List shareable partner invite links created by this company (open, accepted, or revoked).",
+    parametersSchema: schema([], {
+      status: { type: "string", enum: ["open", "accepted", "revoked"], description: "Only invites in this state. Omit for all." },
+    }),
+  },
+  {
+    name: "create-invite",
+    displayName: "Create partner invite link",
+    description:
+      "Create a shareable invite link so another Paperclip company can connect without exchanging raw company ids. Optionally pre-binds one of our CRM companies so sent invoices mirror automatically once accepted.",
+    parametersSchema: schema([], {
+      inviteeLabel: str("Optional friendly label for who this invite is for (e.g. client or partner name)."),
+      crmCompanyId: str("Optional CRM company id in our CRM to bind automatically when the invite is accepted."),
+      crmCompanyName: str("Optional display name of that CRM company."),
+      autoMirrorInvoices: { type: "boolean", description: "When true (default), invoices sent to the bound CRM company mirror as received bills once Billing sync is enabled." },
+      expiresInDays: { type: "number", description: "Days until expiry (1 to 90, default 14)." },
+    }),
+  },
+  {
+    name: "revoke-invite",
+    displayName: "Revoke partner invite",
+    description: "Revoke an open partner invite link so it can no longer be accepted.",
+    parametersSchema: schema(["inviteId"], {
+      inviteId: str("Invite id from list-invites."),
+    }),
+  },
+  {
+    name: "list-crm-bindings",
+    displayName: "List CRM partner bindings",
+    description: "List active partner links bound to CRM companies in this workspace (used to route invoices, quotes, and approvals automatically).",
+    parametersSchema: schema([], {}),
+  },
+  {
+    name: "bind-crm-company",
+    displayName: "Bind CRM company to partner link",
+    description:
+      "Bind an active partner link to a CRM company in our CRM so downstream plugins (Billing, Social, SEO, Studio) recognize the linked partner organization automatically.",
+    parametersSchema: schema(["linkId", "crmCompanyId"], {
+      linkId: str("Active link id from list-links."),
+      crmCompanyId: str("The CRM company id (the id part of company:<id>, never a name)."),
+      crmCompanyName: str("Optional CRM company display name."),
+      autoMirrorInvoices: { type: "boolean", description: "Whether sent invoices to this CRM company should auto-mirror as received bills in the partner workspace (default true)." },
+    }),
+  },
+  {
+    name: "unbind-crm-company",
+    displayName: "Unbind CRM company from partner link",
+    description: "Remove this workspace's CRM company binding from a partner link.",
+    parametersSchema: schema(["linkId"], {
+      linkId: str("Active link id from list-links."),
+    }),
+  },
 ];

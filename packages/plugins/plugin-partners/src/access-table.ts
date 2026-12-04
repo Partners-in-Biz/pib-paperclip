@@ -31,6 +31,12 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "partners.accept-handoff": grants("edit"),
   "partners.post-handoff-update": grants("edit"),
   "partners.cancel-handoff": grants("delete"),
+  "partners.create-invite": grants("create"),
+  "partners.preview-invite": grants("view"),
+  "partners.accept-invite": grants("edit"),
+  "partners.revoke-invite": grants("delete"),
+  "partners.bind-crm-company": grants("edit"),
+  "partners.unbind-crm-company": grants("delete"),
   "partners.sync-skills": ADMIN_ONLY,
 
   // ── agent tools: the same permission as the page action ──
@@ -43,8 +49,15 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:propose-handoff": grants("create"),
   "tool:post-handoff-update": grants("edit"),
   "tool:cancel-handoff": grants("delete"),
+  "tool:list-invites": grants("view"),
+  "tool:create-invite": grants("create"),
+  "tool:revoke-invite": grants("delete"),
+  "tool:list-crm-bindings": grants("view"),
+  "tool:bind-crm-company": grants("edit"),
+  "tool:unbind-crm-company": grants("delete"),
 
-  // ── API routes (kit SETUP_STATUS_ROUTE and COCKPIT_ROUTE) ──
+  // ── API routes (kit SETUP_STATUS_ROUTE, COCKPIT_ROUTE, and partner CRM lookup) ──
   "api:setup-status": grants("view"),
   "api:cockpit": grants("view"),
+  "api:resolve-crm-partner": grants("view"),
 });

@@ -10,6 +10,7 @@ export type GrantStatus = "proposed" | "active";
 export type ShareRecordType = "contact" | "company" | "deal" | "invoice";
 export type HandoffStatus = "proposed" | "active" | "completed" | "cancelled";
 export type HandoffPriority = "critical" | "high" | "medium" | "low";
+export type InviteStatus = "open" | "accepted" | "revoked";
 
 export function orderCompanies(left: string, right: string): [string, string] {
   if (left === right) throw new PartnerError("A company cannot link to itself");
@@ -92,4 +93,43 @@ export function cancelHandoff(input: {
     throw new PartnerError(`Cannot cancel a handoff that is already ${input.status}`);
   }
   return { status: "cancelled" };
+}
+
+export function validateInviteAccept(input: {
+  inviterCompanyId: string;
+  acceptorCompanyId: string;
+  status: InviteStatus;
+  expiresAt: string | Date;
+  now?: Date;
+}): { status: "accepted" } {
+  if (input.status === "accepted") throw new PartnerError("This partner invite has already been used");
+  if (input.status === "revoked") throw new PartnerError("This partner invite was revoked");
+  if (input.inviterCompanyId === input.acceptorCompanyId) {
+    throw new PartnerError("A company cannot accept its own partner invite");
+  }
+  const expiresMs = input.expiresAt instanceof Date ? input.expiresAt.getTime() : Date.parse(String(input.expiresAt));
+  const nowMs = (input.now ?? new Date()).getTime();
+  if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    throw new PartnerError("This partner invite has expired");
+  }
+  return { status: "accepted" };
+}
+
+export function validateCrmBinding(input: {
+  linkStatus: LinkStatus;
+  linkCompanyAId: string;
+  linkCompanyBId: string;
+  actorCompanyId: string;
+  crmCompanyId: string;
+}): { crmCompanyId: string; partnerCompanyId: string } {
+  if (input.actorCompanyId !== input.linkCompanyAId && input.actorCompanyId !== input.linkCompanyBId) {
+    throw new PartnerError("This workspace is not on that link");
+  }
+  if (input.linkStatus !== "active") {
+    throw new PartnerError("Both companies must accept the link before binding a CRM company");
+  }
+  const crmCompanyId = input.crmCompanyId.trim();
+  if (!crmCompanyId) throw new PartnerError("crmCompanyId is required");
+  const partnerCompanyId = input.actorCompanyId === input.linkCompanyAId ? input.linkCompanyBId : input.linkCompanyAId;
+  return { crmCompanyId, partnerCompanyId };
 }

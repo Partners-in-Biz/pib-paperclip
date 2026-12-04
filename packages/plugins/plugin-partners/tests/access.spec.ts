@@ -55,7 +55,7 @@ describe("Partners access guard", () => {
     }
     expect(ACCESS_TABLE["partners.sync-skills"]).toBe(ADMIN_ONLY);
     // A tool needs the same permission as the page action that does the same.
-    for (const name of ["propose-link", "propose-grant", "revoke-grant", "propose-handoff", "post-handoff-update", "cancel-handoff"]) expect(ACCESS_TABLE[`tool:${name}`], name).toEqual(ACCESS_TABLE[`partners.${name}`]);
+    for (const name of ["propose-link", "propose-grant", "revoke-grant", "propose-handoff", "post-handoff-update", "cancel-handoff", "create-invite", "revoke-invite", "bind-crm-company", "unbind-crm-company"]) expect(ACCESS_TABLE[`tool:${name}`], name).toEqual(ACCESS_TABLE[`partners.${name}`]);
   });
 });
 
