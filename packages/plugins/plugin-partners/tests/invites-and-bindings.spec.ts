@@ -108,7 +108,7 @@ describe("Partner invite links & CRM company bindings (0.5.0)", () => {
       harness.performAction("partners.accept-invite", { token: created.token }, { companyId: OTHER, actor: { type: "user", userId: "u-acme" } }),
     ).rejects.toThrow(/already been used/);
 
-    // 7. Cross-plugin API route resolves PAR's CRM company -> PARA + PARA's reverse CRM company id
+    // 7. Cross-plugin API route resolves PAR's CRM company -> PARA, without PARA's private CRM ids
     const resolved = await plugin.definition.onApiRequest!({
       routeKey: "resolve-crm-partner",
       method: "GET",
@@ -131,10 +131,11 @@ describe("Partner invite links & CRM company bindings (0.5.0)", () => {
         crmCompanyId: "crm-co-books",
         crmCompanyName: "Partners in Books",
         autoMirrorInvoices: true,
-        partnerCrmCompanyId: "crm-co-pib",
-        partnerCrmCompanyName: "Partners in Biz",
       },
     });
+    const resolvedBody = (resolved as { body: Record<string, unknown> }).body;
+    expect(Object.keys(resolvedBody).filter((key) => /^partnerCrm/.test(key))).toEqual([]);
+    expect(JSON.stringify(resolvedBody)).not.toContain("crm-co-pib");
 
     // 8. Unbound CRM company returns { linked: false }
     const unbound = await plugin.definition.onApiRequest!({
@@ -252,5 +253,145 @@ describe("Partner invite links & CRM company bindings (0.5.0)", () => {
       { companyId: PAR, agentId: "a-pib" },
     );
     expect(bindingsAfter.data.bindings).toHaveLength(0);
+  });
+
+  const openInvite = (id: string, extra: Row = {}): Row => ({
+    id,
+    token: `pib_inv_${id}`,
+    inviter_company_id: PAR,
+    inviter_crm_company_id: null,
+    inviter_crm_company_name: null,
+    invitee_label: null,
+    auto_mirror_invoices: true,
+    status: "open",
+    accepted_by_company_id: null,
+    accepted_by_user_id: null,
+    link_id: null,
+    created_by_user_id: "u-peet",
+    inviter_binding_note: null,
+    expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-01T00:00:00Z",
+    ...extra,
+  });
+  const asUser = (companyId: string, userId: string) => ({ companyId, actor: { type: "user" as const, userId } });
+
+  it("lets exactly one of two concurrent accepts use an invite", async () => {
+    const store: Store = { links: [], grants: [], handoffs: [], invites: [openInvite("race")], link_crm_bindings: [] };
+    const harness = await boot(store);
+
+    const results = await Promise.allSettled([
+      harness.performAction("partners.accept-invite", { token: "pib_inv_race" }, asUser(PARA, "u-books")),
+      harness.performAction("partners.accept-invite", { token: "pib_inv_race" }, asUser(OTHER, "u-acme")),
+    ]);
+
+    const won = results.filter((r) => r.status === "fulfilled");
+    const lost = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect(String(lost[0]!.reason)).toMatch(/already been used/);
+    expect(store.links).toHaveLength(1);
+    const winner = (won[0] as PromiseFulfilledResult<Record<string, unknown>>).value;
+    expect(store.invites?.[0]).toMatchObject({ status: "accepted", accepted_by_company_id: winner.acceptorCompanyId, link_id: winner.linkId });
+  });
+
+  it("an accept that loses the race to a revoke creates no link", async () => {
+    const store: Store = { links: [], grants: [], handoffs: [], invites: [openInvite("rv")], link_crm_bindings: [] };
+    const harness = await boot(store);
+    // Revoke lands between the accept's read of the invite and its consume step.
+    const db = (harness.ctx as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<Row[]> } }).db;
+    const realQuery = db.query.bind(db);
+    db.query = async (sql, params) => {
+      const rows = await realQuery(sql, params);
+      if (/WHERE token = \$1/.test(sql)) store.invites![0]!.status = "revoked";
+      return rows;
+    };
+
+    await expect(harness.performAction("partners.accept-invite", { token: "pib_inv_rv" }, asUser(PARA, "u-books"))).rejects.toThrow(/revoked/);
+    expect(store.links).toHaveLength(0);
+    expect(store.invites?.[0]).toMatchObject({ status: "revoked", accepted_by_company_id: null, link_id: null });
+  });
+
+  it("revoke and accept racing: exactly one succeeds and revoke never undoes an accept", async () => {
+    const store: Store = { links: [], grants: [], handoffs: [], invites: [openInvite("both")], link_crm_bindings: [] };
+    const harness = await boot(store);
+
+    const [accept, revoke] = await Promise.allSettled([
+      harness.performAction("partners.accept-invite", { token: "pib_inv_both" }, asUser(PARA, "u-books")),
+      harness.performAction("partners.revoke-invite", { inviteId: "both" }, asUser(PAR, "u-peet")),
+    ]);
+    expect([accept.status, revoke.status].filter((s) => s === "fulfilled")).toHaveLength(1);
+    const invite = store.invites![0]!;
+    if (accept.status === "fulfilled") {
+      expect(invite.status).toBe("accepted");
+      expect(store.links).toHaveLength(1);
+    } else {
+      expect(invite.status).toBe("revoked");
+      expect(store.links).toHaveLength(0);
+    }
+
+    // Once accepted, a later revoke is refused rather than flipping the row.
+    if (invite.status === "accepted") {
+      await expect(harness.performAction("partners.revoke-invite", { inviteId: "both" }, asUser(PAR, "u-peet"))).rejects.toThrow(/no longer open|already/);
+      expect(invite.status).toBe("accepted");
+    }
+  });
+
+  it("refuses an acceptor CRM company bound to another partner without using up the invite", async () => {
+    const store: Store = {
+      links: [{ id: "l-para-other", company_a_id: OTHER, company_b_id: PARA, accepted_a: true, accepted_b: true, status: "active", created_at: "2026-12-01T08:00:00Z" }],
+      grants: [],
+      handoffs: [],
+      invites: [openInvite("bind")],
+      link_crm_bindings: [
+        { id: "b-1", link_id: "l-para-other", company_id: PARA, crm_company_id: "crm-taken", crm_company_name: "Taken", auto_mirror_invoices: true, bound_by_user_id: "u-books", created_at: "2026-12-01T08:00:00Z", updated_at: "2026-12-01T08:00:00Z" },
+      ],
+    };
+    const harness = await boot(store);
+
+    await expect(
+      harness.performAction("partners.accept-invite", { token: "pib_inv_bind", crmCompanyId: "crm-taken" }, asUser(PARA, "u-books")),
+    ).rejects.toThrow(/already linked to another partner/);
+    expect(store.invites?.[0]).toMatchObject({ status: "open", accepted_by_company_id: null });
+    expect(store.links).toHaveLength(1);
+
+    // The same invite still works with a free CRM company.
+    const ok = (await harness.performAction(
+      "partners.accept-invite",
+      { token: "pib_inv_bind", crmCompanyId: "crm-free", crmCompanyName: "Partners in Biz" },
+      asUser(PARA, "u-books"),
+    )) as Record<string, unknown>;
+    expect(ok).toMatchObject({ status: "active", acceptorBindingWarning: null });
+    expect(ok.acceptorBinding).toMatchObject({ crmCompanyId: "crm-free" });
+  });
+
+  it("rejects a second open invite with the same CRM company and records a skipped inviter pre-binding", async () => {
+    const store: Store = {
+      links: [{ id: "l-par-other", company_a_id: OTHER, company_b_id: PAR, accepted_a: true, accepted_b: true, status: "active", created_at: "2026-12-01T08:00:00Z" }],
+      grants: [],
+      handoffs: [],
+      invites: [],
+      link_crm_bindings: [],
+    };
+    const harness = await boot(store);
+
+    const first = (await harness.performAction("partners.create-invite", { crmCompanyId: "crm-books" }, asUser(PAR, "u-peet"))) as Record<string, unknown>;
+    await expect(harness.performAction("partners.create-invite", { crmCompanyId: "crm-books" }, asUser(PAR, "u-peet"))).rejects.toThrow(
+      /open invite link already carries that CRM company/,
+    );
+
+    // Someone binds the same CRM company to another partner before the invite is accepted.
+    await harness.executeTool("bind-crm-company", { linkId: "l-par-other", crmCompanyId: "crm-books" }, { companyId: PAR, agentId: "a-pib" });
+
+    const accepted = (await harness.performAction("partners.accept-invite", { token: first.token }, asUser(PARA, "u-books"))) as Record<string, unknown>;
+    expect(accepted).toMatchObject({ status: "active", inviterBindingApplied: false });
+
+    const listed = await harness.executeTool<{ data: { invites: Array<{ inviteId: string; inviterBindingNote: string | null }> } }>(
+      "list-invites",
+      {},
+      { companyId: PAR, agentId: "a-pib" },
+    );
+    const row = listed.data.invites.find((i) => i.inviteId === first.inviteId);
+    expect(row?.inviterBindingNote).toMatch(/CRM pre-binding skipped: That CRM company is already linked to another partner/);
   });
 });

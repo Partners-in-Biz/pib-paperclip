@@ -101,6 +101,7 @@ interface InviteRow {
   accepted_by_user_id: string | null;
   link_id: string | null;
   created_by_user_id: string | null;
+  inviter_binding_note: string | null;
   expires_at: unknown;
   created_at?: unknown;
   updated_at?: unknown;
@@ -838,7 +839,7 @@ async function requireHandoff(ctx: PluginContext, id: string): Promise<HandoffRo
 
 // ── Partner Invite Links & CRM Company Bindings (Partners 0.5.0) ───────────
 
-const INVITE_COLS = "id, token, inviter_company_id, inviter_crm_company_id, inviter_crm_company_name, invitee_label, auto_mirror_invoices, status, accepted_by_company_id, accepted_by_user_id, link_id, created_by_user_id, expires_at, created_at, updated_at";
+const INVITE_COLS = "id, token, inviter_company_id, inviter_crm_company_id, inviter_crm_company_name, invitee_label, auto_mirror_invoices, status, accepted_by_company_id, accepted_by_user_id, link_id, created_by_user_id, inviter_binding_note, expires_at, created_at, updated_at";
 const CRM_BINDING_COLS = "id, link_id, company_id, crm_company_id, crm_company_name, auto_mirror_invoices, bound_by_user_id, created_at, updated_at";
 
 async function queryCompanyInvites(ctx: PluginContext, companyId: string): Promise<InviteRow[]> {
@@ -889,6 +890,16 @@ async function createPartnerInvite(
     );
     if (existingBindings[0]) {
       throw new PartnerError("That CRM company is already linked to another partner");
+    }
+    // A second open invite carrying the same CRM company would silently lose its binding on accept.
+    const openInvites = await ctx.db.query<InviteRow>(
+      `SELECT ${INVITE_COLS} FROM ${table(ctx, "invites")}
+        WHERE inviter_company_id = $1 AND inviter_crm_company_id = $2 AND status = 'open' AND expires_at > now()
+        LIMIT 1`,
+      [companyId, crmCompanyId],
+    );
+    if (openInvites[0]) {
+      throw new PartnerError("An open invite link already carries that CRM company; revoke it first");
     }
   }
 
@@ -941,6 +952,7 @@ async function listPartnerInvites(ctx: PluginContext, companyId: string, params:
         expired,
         acceptedByCompanyId: row.accepted_by_company_id,
         linkId: row.link_id,
+        inviterBindingNote: row.inviter_binding_note,
         expiresAt,
         createdAt: isoTime(row.created_at),
       };
@@ -984,10 +996,11 @@ async function revokePartnerInvite(ctx: PluginContext, companyId: string, params
   if (invite.inviter_company_id !== companyId) throw new PartnerError("Only the company that created this invite can revoke it");
   if (invite.status !== "open") throw new PartnerError(`Cannot revoke an invite that is already ${invite.status}`);
   const nowIso = new Date().toISOString();
-  await ctx.db.execute(
-    `UPDATE ${table(ctx, "invites")} SET status = 'revoked', updated_at = $2 WHERE id = $1`,
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "invites")} SET status = 'revoked', updated_at = $2 WHERE id = $1 AND status = 'open'`,
     [invite.id, nowIso],
   );
+  if (result.rowCount !== 1) throw new PartnerError("Cannot revoke an invite that is no longer open");
   return { inviteId: invite.id, status: "revoked" as const };
 }
 
@@ -995,6 +1008,12 @@ async function acceptPartnerInvite(ctx: PluginContext, context: PluginPerformAct
   if (context.actor.type !== "user") throw new PartnerError("A person accepts a partner invite");
   const companyId = requiredCompany(context);
   const token = requiredString(params, "token");
+  // Parse the acceptor's optional binding inputs before anything changes.
+  const acceptorCrmCompanyId = optionalString(params, "crmCompanyId");
+  const acceptorCrmCompanyName = optionalString(params, "crmCompanyName");
+  const acceptorAutoMirror = optionalBoolean(params, "autoMirrorInvoices", true);
+  const userId = context.actor.userId ?? null;
+
   const rows = await ctx.db.query<InviteRow>(
     `SELECT ${INVITE_COLS} FROM ${table(ctx, "invites")} WHERE token = $1 LIMIT 1`,
     [token],
@@ -1006,42 +1025,85 @@ async function acceptPartnerInvite(ctx: PluginContext, context: PluginPerformAct
     inviterCompanyId: invite.inviter_company_id,
     acceptorCompanyId: companyId,
     status: invite.status,
-    expiresAt: String(invite.expires_at ?? ""),
+    expiresAt: isoTime(invite.expires_at) ?? "",
   });
 
   const [companyA, companyB] = orderCompanies(invite.inviter_company_id, companyId);
-  const newLinkId = randomUUID();
-  await ctx.db.execute(
-    `INSERT INTO ${table(ctx, "links")} (id, company_a_id, company_b_id, accepted_a, accepted_b, status)
-     VALUES ($1, $2, $3, true, true, 'active')
-     ON CONFLICT (company_a_id, company_b_id) DO NOTHING`,
-    [newLinkId, companyA, companyB],
-  );
-  const link = await requireLinkPair(ctx, companyA, companyB);
-  if (link.status !== "active" || !link.accepted_a || !link.accepted_b) {
-    await ctx.db.execute(
-      `UPDATE ${table(ctx, "links")} SET accepted_a = true, accepted_b = true, status = 'active' WHERE id = $1`,
-      [link.id],
+
+  // Reject an acceptor CRM company that is already bound to another partner before the invite is used up.
+  if (acceptorCrmCompanyId) {
+    const pairRows = await ctx.db.query<LinkRow>(
+      `SELECT id FROM ${table(ctx, "links")} WHERE company_a_id = $1 AND company_b_id = $2 LIMIT 1`,
+      [companyA, companyB],
     );
-    link.accepted_a = true;
-    link.accepted_b = true;
-    link.status = "active";
+    const conflicting = await ctx.db.query<CrmBindingRow>(
+      `SELECT ${CRM_BINDING_COLS} FROM ${table(ctx, "link_crm_bindings")} WHERE company_id = $1 AND crm_company_id = $2 LIMIT 1`,
+      [companyId, acceptorCrmCompanyId],
+    );
+    if (conflicting[0] && conflicting[0].link_id !== pairRows[0]?.id) {
+      throw new PartnerError("That CRM company is already linked to another partner");
+    }
   }
 
+  // Single use: consume the invite with a conditional UPDATE before any side effect.
+  // Exactly one concurrent accept (or an accept racing a revoke) can win this row.
   const nowIso = new Date().toISOString();
-  await ctx.db.execute(
+  const consumed = await ctx.db.execute(
     `UPDATE ${table(ctx, "invites")}
         SET status = 'accepted',
             accepted_by_company_id = $2,
             accepted_by_user_id = $3,
-            link_id = $4,
-            updated_at = $5
-      WHERE id = $1`,
-    [invite.id, companyId, context.actor.userId ?? null, link.id, nowIso],
+            updated_at = $4
+      WHERE id = $1 AND status = 'open' AND expires_at > now()`,
+    [invite.id, companyId, userId, nowIso],
   );
+  if (consumed.rowCount !== 1) {
+    const latest = (await ctx.db.query<InviteRow>(
+      `SELECT ${INVITE_COLS} FROM ${table(ctx, "invites")} WHERE id = $1 LIMIT 1`,
+      [invite.id],
+    ))[0];
+    if (latest?.status === "revoked") throw new PartnerError("This partner invite was revoked");
+    if (latest?.status === "open") throw new PartnerError("This partner invite has expired");
+    throw new PartnerError("This partner invite has already been used");
+  }
 
-  // Auto-apply the inviter's pre-selected CRM binding if configured (non-fatal if already bound elsewhere).
+  let link: LinkRow;
+  try {
+    const newLinkId = randomUUID();
+    await ctx.db.execute(
+      `INSERT INTO ${table(ctx, "links")} (id, company_a_id, company_b_id, accepted_a, accepted_b, status)
+       VALUES ($1, $2, $3, true, true, 'active')
+       ON CONFLICT (company_a_id, company_b_id) DO NOTHING`,
+      [newLinkId, companyA, companyB],
+    );
+    link = await requireLinkPair(ctx, companyA, companyB);
+    if (link.status !== "active" || !link.accepted_a || !link.accepted_b) {
+      await ctx.db.execute(
+        `UPDATE ${table(ctx, "links")} SET accepted_a = true, accepted_b = true, status = 'active' WHERE id = $1`,
+        [link.id],
+      );
+      link.accepted_a = true;
+      link.accepted_b = true;
+      link.status = "active";
+    }
+    await ctx.db.execute(
+      `UPDATE ${table(ctx, "invites")} SET link_id = $2 WHERE id = $1`,
+      [invite.id, link.id],
+    );
+  } catch (error) {
+    // No link was made: hand the invite back so the partner can try again.
+    await ctx.db.execute(
+      `UPDATE ${table(ctx, "invites")}
+          SET status = 'open', accepted_by_company_id = NULL, accepted_by_user_id = NULL, updated_at = $2
+        WHERE id = $1 AND status = 'accepted' AND accepted_by_company_id = $3 AND link_id IS NULL`,
+      [invite.id, new Date().toISOString(), companyId],
+    ).catch(() => undefined);
+    throw error;
+  }
+
+  // Auto-apply the inviter's pre-selected CRM binding if configured. Non-fatal; a skip is recorded on the invite.
   let inviterBindingApplied = false;
+  let inviterBindingWarning: string | null = null;
   if (invite.inviter_crm_company_id) {
     try {
       await upsertCrmBinding(ctx, {
@@ -1054,27 +1116,32 @@ async function acceptPartnerInvite(ctx: PluginContext, context: PluginPerformAct
       });
       inviterBindingApplied = true;
     } catch (error) {
-      ctx.logger.warn("Pre-selected inviter CRM binding skipped on invite accept", {
-        inviteId: invite.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      inviterBindingWarning = error instanceof Error ? error.message : String(error);
+      ctx.logger.warn("Pre-selected inviter CRM binding skipped on invite accept", { inviteId: invite.id, error: inviterBindingWarning });
+      await ctx.db.execute(
+        `UPDATE ${table(ctx, "invites")} SET inviter_binding_note = $2 WHERE id = $1`,
+        [invite.id, `CRM pre-binding skipped: ${inviterBindingWarning}`],
+      ).catch(() => undefined);
     }
   }
 
-  // Optional CRM binding supplied by the accepting company right in the accept modal.
-  const acceptorCrmCompanyId = optionalString(params, "crmCompanyId");
-  const acceptorCrmCompanyName = optionalString(params, "crmCompanyName");
-  const acceptorAutoMirror = optionalBoolean(params, "autoMirrorInvoices", true);
-  let acceptorBinding = null;
+  // Optional CRM binding supplied by the accepting company in the accept modal. The link is live
+  // either way, so a late conflict comes back as a warning instead of an error.
+  let acceptorBinding: Awaited<ReturnType<typeof upsertCrmBinding>> | null = null;
+  let acceptorBindingWarning: string | null = null;
   if (acceptorCrmCompanyId) {
-    acceptorBinding = await upsertCrmBinding(ctx, {
-      link,
-      companyId,
-      crmCompanyId: acceptorCrmCompanyId,
-      crmCompanyName: acceptorCrmCompanyName,
-      autoMirrorInvoices: acceptorAutoMirror,
-      userId: context.actor.userId ?? null,
-    });
+    try {
+      acceptorBinding = await upsertCrmBinding(ctx, {
+        link,
+        companyId,
+        crmCompanyId: acceptorCrmCompanyId,
+        crmCompanyName: acceptorCrmCompanyName,
+        autoMirrorInvoices: acceptorAutoMirror,
+        userId,
+      });
+    } catch (error) {
+      acceptorBindingWarning = error instanceof Error ? error.message : String(error);
+    }
   }
 
   return {
@@ -1085,6 +1152,7 @@ async function acceptPartnerInvite(ctx: PluginContext, context: PluginPerformAct
     acceptorCompanyId: companyId,
     inviterBindingApplied,
     acceptorBinding,
+    acceptorBindingWarning,
   };
 }
 
@@ -1260,10 +1328,7 @@ async function resolvePartnerByCrmCompany(ctx: PluginContext, companyId: string,
   if (!link || link.status !== "active") return { linked: false as const };
   const partnerCompanyId = link.company_a_id === companyId ? link.company_b_id : link.company_a_id;
   const partnerInfo = (await companyNames(ctx, [partnerCompanyId]))[0] ?? null;
-  const reverseRows = await ctx.db.query<CrmBindingRow>(
-    `SELECT ${CRM_BINDING_COLS} FROM ${table(ctx, "link_crm_bindings")} WHERE link_id = $1 AND company_id = $2 LIMIT 1`,
-    [link.id, partnerCompanyId],
-  );
+  // Only the caller's own CRM ids go back: the partner's CRM binding stays on its side of the org boundary.
   return {
     linked: true as const,
     linkId: link.id,
@@ -1273,8 +1338,6 @@ async function resolvePartnerByCrmCompany(ctx: PluginContext, companyId: string,
     crmCompanyId: binding.crm_company_id,
     crmCompanyName: binding.crm_company_name,
     autoMirrorInvoices: Boolean(binding.auto_mirror_invoices),
-    partnerCrmCompanyId: reverseRows[0]?.crm_company_id ?? null,
-    partnerCrmCompanyName: reverseRows[0]?.crm_company_name ?? null,
   };
 }
 

@@ -60,6 +60,7 @@ interface InviteRow {
   status: "open" | "accepted" | "revoked";
   accepted_by_company_id: string | null;
   link_id: string | null;
+  inviter_binding_note?: string | null;
   expires_at: string | null;
   created_at?: string | null;
 }
@@ -365,13 +366,13 @@ function PartnersPageBody({ context }: PluginPageProps) {
     });
   }, [context.companyId]);
 
-  async function run(work: () => Promise<unknown>, success: string) {
+  async function run(work: () => Promise<unknown>, success: string | ((result: unknown) => string)) {
     setMessage("");
     setBusy(true);
     try {
-      await work();
+      const result = await work();
       await refresh();
-      setMessage(success);
+      setMessage(typeof success === "function" ? success(result) : success);
       setCreating(false);
       setOpen(null);
     } catch (error) {
@@ -411,6 +412,11 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const crmCompanyNameOf = (crmId: string | null | undefined, fallback?: string | null) =>
     (crmId ? crmCompanies.find((c) => c.id === crmId)?.name : undefined) ?? fallback ?? (crmId ? `CRM #${crmId.slice(0, 8)}` : null);
   const openInvites = useMemo(() => invites.filter((i) => i.status === "open"), [invites]);
+  // Accepted invites whose pre-selected CRM binding was skipped, keyed by the link they created.
+  const inviteBindingNoteByLinkId = useMemo(
+    () => new Map(invites.filter((i) => i.status === "accepted" && i.link_id && i.inviter_binding_note).map((i) => [i.link_id as string, i.inviter_binding_note as string])),
+    [invites],
+  );
   const handoffsToAccept = useMemo(() => handoffs.filter((h) => h.status === "proposed" && h.provider_company_id === me).length, [handoffs, me]);
   const activeHandoffsCount = useMemo(() => handoffs.filter((h) => h.status === "active").length, [handoffs]);
   const summary = useMemo(() => partnerSummary(links, grants, me), [links, grants, me]);
@@ -612,7 +618,15 @@ function PartnersPageBody({ context }: PluginPageProps) {
                     const link = row as unknown as LinkRow;
                     if (link.status !== "active") return <span style={{ fontSize: 12.5, color: tokens.muted }}>Activate link first</span>;
                     const b = bindingByLinkId.get(link.id);
-                    if (!b) return <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => openLinkModal(link)}>Bind CRM company</Button>;
+                    if (!b) {
+                      const skipped = inviteBindingNoteByLinkId.get(link.id);
+                      return (
+                        <span style={{ display: "grid", gap: 4, justifyItems: "start" }}>
+                          <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => openLinkModal(link)}>Bind CRM company</Button>
+                          {skipped ? <span style={{ fontSize: 11.5, color: tokens.muted }}>Invite pre-binding was skipped</span> : null}
+                        </span>
+                      );
+                    }
                     return (
                       <button type="button" onClick={() => openLinkModal(link)} style={{ background: "none", border: 0, padding: 0, textAlign: "left", cursor: "pointer", color: tokens.fg, fontSize: 13 }}>
                         <strong>{crmCompanyNameOf(b.crm_company_id, b.crm_company_name)}</strong>
@@ -815,6 +829,9 @@ function PartnersPageBody({ context }: PluginPageProps) {
             />
             {openLink.status === "active" ? (
               <div style={{ display: "grid", gap: 10, paddingTop: 10, borderTop: `1px solid ${tokens.border}` }}>
+                {!bindingByLinkId.has(openLink.id) && inviteBindingNoteByLinkId.get(openLink.id) ? (
+                  <Muted>{inviteBindingNoteByLinkId.get(openLink.id)}. Choose the CRM company for this partner below.</Muted>
+                ) : null}
                 <Field label="Linked CRM company in your workspace">
                   {crmCompanies.length > 0 ? (
                     <Select value={bindCrmId} onChange={(e) => setBindCrmId(e.target.value)}>
@@ -915,17 +932,23 @@ function PartnersPageBody({ context }: PluginPageProps) {
             {incomingPreview && incomingPreview.status === "open" && !incomingPreview.expired && !incomingPreview.selfInvite ? (
               <Button type="button" disabled={busy} onClick={() => void run(async () => {
                 if (!incomingToken) return;
-                await acceptInviteAction({
+                return acceptInviteAction({
                   token: incomingToken,
                   ...(incomingCrmId.trim() ? {
                     crmCompanyId: incomingCrmId.trim(),
                     crmCompanyName: crmCompanies.find((c) => c.id === incomingCrmId.trim())?.name,
                     autoMirrorInvoices: incomingAutoMirror,
                   } : {}),
+                }).then((result) => {
+                  setIncomingToken(null);
+                  hostNavigation.navigate("/partners?tab=links");
+                  return result;
                 });
-                setIncomingToken(null);
-                hostNavigation.navigate("/partners?tab=links");
-              }, `Connected with ${incomingPreview.inviterCompanyName}. Partner link is now active.`)}>Accept partner invite</Button>
+              }, (result) => {
+                const warning = (result as { acceptorBindingWarning?: string | null } | undefined)?.acceptorBindingWarning;
+                const connected = `Connected with ${incomingPreview.inviterCompanyName}. Partner link is now active.`;
+                return warning ? `${connected} The CRM company was not linked (${warning}); bind it from the link.` : connected;
+              })}>Accept partner invite</Button>
             ) : null}
           </>
         )}

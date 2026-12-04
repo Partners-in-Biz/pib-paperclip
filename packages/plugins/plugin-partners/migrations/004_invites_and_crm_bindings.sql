@@ -1,5 +1,8 @@
 -- Partners 0.5.0: shareable invite links and per-company CRM company bindings
 -- (Cross-Org Partner Collaboration Milestone 2).
+-- Invites are single use: the worker consumes one with a conditional
+-- UPDATE ... WHERE status = 'open' AND expires_at > now() (row count must be 1)
+-- before it creates the link, so two concurrent accepts cannot both win.
 
 CREATE TABLE plugin_partners_f5013a90fc.invites (
   id text PRIMARY KEY,
@@ -14,6 +17,7 @@ CREATE TABLE plugin_partners_f5013a90fc.invites (
   accepted_by_user_id text,
   link_id text REFERENCES plugin_partners_f5013a90fc.links (id),
   created_by_user_id text,
+  inviter_binding_note text,
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
