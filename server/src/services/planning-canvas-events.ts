@@ -33,7 +33,7 @@ export interface PlanningCanvasAccessChangedEvent {
   type: "access.changed";
   companyId: string;
   boardId: string;
-  reason: "sharing" | "archived" | "restored" | "deleted" | "grant_revoked" | "grant_allowed";
+  reason: "sharing" | "archived" | "restored" | "deleted" | "grant_revoked" | "grant_allowed" | "partner_share";
 }
 
 export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent;

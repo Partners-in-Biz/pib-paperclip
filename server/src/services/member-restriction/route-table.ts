@@ -516,6 +516,8 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   ...([
     ["GET", "/api/companies/:companyId/planning-canvases"],
     ["POST", "/api/companies/:companyId/planning-canvases"],
+    // PAR-16414 (M5): before `GET .../:boardId`, which would match it too. A restricted member gets an empty list.
+    ["GET", "/api/companies/:companyId/planning-canvases/shared-with-us"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId"],
@@ -546,6 +548,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/handoff"],
     // PAR-13941 (C14): blueprint apply creates a personal board; each issue it makes runs `restrictedTaskBody(..., "createIssue")`.
     ["POST", "/api/companies/:companyId/planning-canvases/from-blueprint"],
+    // PAR-16414 (M5 partner Canvases): the partner-share routes are the board admin's (resolver `admin`),
+    // widening the owner's alone. `shared-with-us` has its own row above the `:boardId` rows.
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares"],
+    ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
+    ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PLANNING_CANVAS_TEST })),
   // Personal notes are strictly per-user (`req.actor.userId`) and private to each signed-in member.
   ...([

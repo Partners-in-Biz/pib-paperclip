@@ -40,7 +40,7 @@ export function sweepPlanningCanvasRoutes(routesDir = ROUTES_DIR) {
       const next = rest.search(NEXT_ROUTE);
       const body = next < 0 ? rest : rest.slice(0, next);
       const guards = PLANNING_CANVAS_GUARDS.filter((name) => new RegExp(`\\b${name}\\(`).test(body));
-      const level = /planningCanvasForRequest\(db,\s*req,\s*"(\w+)"\)/.exec(body)?.[1] ?? null;
+      const level = /planningCanvasForRequest\(db,\s*req,\s*"(\w+)"[,)]/.exec(body)?.[1] ?? null;
       rows.push({ file, method: match[1].toUpperCase(), path: `/api${match[2]}`, level, guards });
     }
   }
@@ -63,7 +63,7 @@ export const PLANNING_CANVAS_KNOWN_READERS = [
   /^scripts\/planning-canvas-[a-z-]*\.(ts|mjs)$/,
 ];
 
-const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches)\b/;
+const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches|_partner_shares)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches|PartnerShares)\b/;
 
 function walk(dir, out) {
   for (const entry of readdirSync(dir)) {
