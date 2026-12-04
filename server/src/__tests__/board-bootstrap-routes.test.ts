@@ -36,6 +36,7 @@ describeEmbeddedPostgres("authenticated board bootstrap", () => {
     expect(first.body.user.id).toBe(userId);
     expect(first.body.boardBootstrap.userId).toBe(userId);
     expect(first.body.boardBootstrap.companies.map((value: { id: string }) => value.id)).toEqual([companyId]);
+    expect(first.body.boardBootstrap.companies[0]?.hostAiLoginAllowed).toBe(true);
     expect(first.body.boardBootstrap.boardAccess).toEqual({ userId, isInstanceAdmin: true, canCreateCompanies: true, companyIds: [companyId] });
     expect(readBoardBootstrap(first.body.boardBootstrap, userId)?.companies[0]?.id).toBe(companyId);
     expect(first.headers["cache-control"]).toBe("private, no-store");
