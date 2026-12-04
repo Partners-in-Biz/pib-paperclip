@@ -19,7 +19,7 @@ export function useCanvasState(ctx: CanvasData) {
   );
 
   // Local canvas state for 60fps interaction
-  const [boardTitle, setBoardTitle] = useState("Planning Canvas");
+  const [boardTitle, setBoardTitle] = useState("Canvas");
   const [nodes, setNodes] = useState<CanvasNode[]>([]);
   const [connectors, setConnectors] = useState<CanvasConnector[]>([]);
   const [strokes, setStrokes] = useState<CanvasStroke[]>([]);

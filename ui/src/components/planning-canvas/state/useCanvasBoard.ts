@@ -180,7 +180,7 @@ export function useCanvasBoard(ctx: CanvasData & CanvasState) {
     mutationFn: async () => {
       const markdown = exportBoardToMarkdown(boardTitle, nodes, connectors, notesById);
       return personalNotesApi.create(selectedCompanyId!, {
-        title: `${boardTitle.trim() || "Planning Canvas"} — Export`,
+        title: `${boardTitle.trim() || "Canvas"} — Export`,
         body: markdown,
         tags: ["canvas", "export"],
         color: "violet",

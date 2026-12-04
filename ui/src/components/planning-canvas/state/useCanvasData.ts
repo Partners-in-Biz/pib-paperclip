@@ -20,7 +20,7 @@ export function useCanvasData() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    setBreadcrumbs([{ label: "Planning Canvas" }]);
+    setBreadcrumbs([{ label: "Canvases" }]);
   }, [setBreadcrumbs]);
 
   const { data: boards = [], isLoading: boardsLoading } = useQuery({
