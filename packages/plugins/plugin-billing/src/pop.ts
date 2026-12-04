@@ -20,7 +20,7 @@ import { settle, type SettleResult } from "./settle.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
 import { matchByNumber } from "./pop-references.js";
 
-export type MatchBasis = "thread" | "number" | "sender" | "upload" | "agent" | "none";
+export type MatchBasis = "thread" | "number" | "sender" | "upload" | "agent" | "partner" | "none";
 
 export { findReferences, matchByNumber, referenceKey } from "./pop-references.js";
 
@@ -109,8 +109,8 @@ export async function listPops(ctx: PluginContext, companyId: string, filter: { 
 export interface NewPop {
   companyId: string;
   invoiceId: string | null;
-  /** `agent`: an agent asked for the check (the customer said so on a call, WhatsApp, a DM…). */
-  source: "email" | "upload" | "agent";
+  /** `agent`: an agent asked for the check (the customer said so on a call, WhatsApp, a DM…). `partner`: a linked partner workspace paid the bill Billing mirrored from this invoice. */
+  source: "email" | "upload" | "agent" | "partner";
   basis: MatchBasis;
   amountMinor?: number | null;
   reference?: string | null;
@@ -192,7 +192,9 @@ async function openPopIssue(ctx: PluginContext, pop: NewPop & { id: string }, ba
   const from = pop.fromEmail ? `${pop.fromName ? `${pop.fromName} ` : ""}<${pop.fromEmail}>` : "an upload";
   const customer = invoice ? String(asObject(invoice.customer_snapshot ?? invoice.customer).name ?? "") : "";
   const title = invoice ? `Check proof of payment for ${invoice.number}${customer ? ` (${customer})` : ""}` : `Match a proof of payment from ${pop.fromEmail ?? "an upload"}`;
-  const came = pop.source === "agent"
+  const came = pop.source === "partner"
+    ? `${pop.fromName ?? "A linked partner workspace"} recorded a payment in Paperclip on the bill Billing delivered to them for this invoice${pop.reference ? ` (their reference ${pop.reference})` : ""}.`
+    : pop.source === "agent"
     ? `An agent asked for this payment to be checked. What the customer said or sent: "${(pop.snippet ?? "").slice(0, 600)}"${pop.reference ? ` (reference ${pop.reference})` : ""}.`
     : `A proof of payment came in from ${from}${pop.subject ? ` ("${pop.subject}")` : ""}.`;
   const lines = [

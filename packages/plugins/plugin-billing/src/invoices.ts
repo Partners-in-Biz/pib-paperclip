@@ -40,6 +40,7 @@ import { emitQuoteAccepted } from "./handoff.js";
 import { emitInvoiceItem } from "./openitems.js";
 import { postInvoiceIssue, postInvoiceVoid } from "./posting.js";
 import { isCanaryEmail } from "./canary.js";
+import { mirrorInvoiceToPartner, withdrawPartnerBills } from "./partner-bills.js";
 import { activePaymentLinks, ensurePaymentLinks, retireInvoiceLinks } from "./pay/links.js";
 import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
 import { actorLabel, currencyCode, errorMessage, integer, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
@@ -829,6 +830,10 @@ export async function markInvoiceSent(ctx: PluginContext, invoiceId: string, sen
     await postInvoiceIssue(ctx, fresh, settings);
     await refreshInvoiceStatus(ctx, fresh.id);
     await emitInvoiceItem(ctx, fresh.id);
+    // A customer that is a linked partner workspace gets it as a draft bill there (once); never fails the send.
+    await mirrorInvoiceToPartner(ctx, fresh, settings).catch((error: unknown) =>
+      ctx.logger.info("Invoice not mirrored to the partner workspace", { invoiceId: fresh.id, reason: errorMessage(error) }),
+    );
   }
   return getInvoice(ctx, invoice.id);
 }
@@ -1094,6 +1099,10 @@ export async function cancelInvoice(ctx: PluginContext, context: PluginPerformAc
     const { settings } = await loadBilling(ctx, companyId);
     await postInvoiceVoid(ctx, invoice, settings);
     await emitInvoiceItem(ctx, invoice.id);
+    // The bill it became in a linked partner workspace is cancelled while nothing is paid on it.
+    await withdrawPartnerBills(ctx, invoice, reason).catch((error: unknown) =>
+      ctx.logger.info("Partner bill not withdrawn", { invoiceId: invoice.id, reason: errorMessage(error) }),
+    );
   }
   return publicInvoice((await getInvoice(ctx, invoice.id))!);
 }
