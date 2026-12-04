@@ -72,7 +72,7 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
   if (!sprint || isRehearsalSprint(sprint) || isFrozenSprint(sprint)) return;
   const delegate = (await delegateAgentIds(env, companyId))[0] ?? null;
   let items = delegate ? await grantable(env, sprint, delegate) : [];
-  const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 20 })) as IssueRow[];
+  const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 200 })) as IssueRow[];
   const open = found
     .filter((i) => OPEN_ISSUE_STATUSES.has(String(i.status)))
     .sort((a, b) => (Date.parse(String(a.createdAt)) || 0) - (Date.parse(String(b.createdAt)) || 0) || a.id.localeCompare(b.id));

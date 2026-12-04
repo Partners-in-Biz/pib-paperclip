@@ -131,7 +131,7 @@ describe("syncSignoffDelegateIssue", () => {
 
   it("PAR-16446: outreach task types are never the delegate's", async () => {
     const { OUTREACH_TASK_TYPES } = await import("../src/cockpit.js");
-    for (const t of ["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach"]) expect(OUTREACH_TASK_TYPES.has(t)).toBe(true);
+    for (const t of ["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach", "audit-announce"]) expect(OUTREACH_TASK_TYPES.has(t)).toBe(true);
     expect(OUTREACH_TASK_TYPES.has("page-write")).toBe(false);
   });
 
