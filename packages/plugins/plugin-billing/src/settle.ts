@@ -24,6 +24,7 @@ import { emitBillItem, emitInvoiceItem } from "./openitems.js";
 import { postBillPayment, postCreditNote, postPayment, postWriteOff, repostPaymentOnBank, type BillForPosting } from "./posting.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
 import { namesOnlyInvoice, popSearchText } from "./pop-references.js";
+import { notifyPartnerOfBillPayment } from "./partner-bills.js";
 
 /** `gateway`: a payment provider (Stripe, PayFast) confirmed the money with a signed webhook. */
 export type SettleSource = "manual" | "pop" | "bank" | "approval" | "gateway";
@@ -377,6 +378,12 @@ export interface BillRow extends BillForPosting {
   created_by: string | null;
   created_at: unknown;
   updated_at: unknown;
+  /** Mirrored from a linked partner's sent invoice (`partner-bills.ts`); null on every other bill. */
+  partner_source_company_id?: string | null;
+  partner_invoice_id?: string | null;
+  partner_link_id?: string | null;
+  /** What the sender's invoice says: unpaid, partially_paid, paid, written_off, or voided. */
+  partner_payment_status?: string | null;
 }
 
 /** Bill columns; `date` columns come back as YYYY-MM-DD text (drivers disagree on date parsing). */
@@ -390,6 +397,7 @@ export function billColumns(alias = ""): string {
     + [
       "notes", "source", "mail_message_id", "mail_thread_id", "file_key", "file_name", "file_mime", "fx_rate", "approval_issue_id", "pending_action",
       "approved_at", "paid_at", "ledger_status", "ledger_error", "journal_number", "created_by", "created_at", "updated_at",
+      "partner_source_company_id", "partner_invoice_id", "partner_link_id", "partner_payment_status",
     ].map((c) => `${a}${c}`).join(", ");
 }
 
@@ -461,6 +469,12 @@ export async function settleBill(
   const status = (await refreshBillStatus(ctx, bill.id)) ?? bill.status;
   await postBillPayment(ctx, bill, payment, settings, { bankAccountRole: input.bankAccountRole, bankAccountCode: input.bankAccountCode });
   await emitBillItem(ctx, bill.id);
+  // A bill mirrored from a linked partner's invoice: the sender checks the money on its own POP queue (never recorded for it).
+  if (!repeat && bill.partner_invoice_id) {
+    await notifyPartnerOfBillPayment(ctx, bill, payment.id).catch((error) =>
+      ctx.logger.info("Partner payment notice not sent", { billId: bill.id, error: error instanceof Error ? error.message : String(error) }),
+    );
+  }
   const paid = await billPaidMinor(ctx, bill.id);
   return { paymentId: payment.id, repeat, status, outstandingMinor: Math.max(0, Number(bill.total_minor) - paid) };
 }

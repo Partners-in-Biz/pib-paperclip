@@ -62,6 +62,7 @@ const TABLES_IN_ORDER = [
   "time_entries", "subscriptions", "retainer_plans", "bill_payments", "bill_lines", "bills", "quote_lines", "quotes", "invoices",
   "expenses", "numbering_counters", "number_claims", "client_prefixes", "outbox", "inbox", "decisions", "deliveries",
   "decision_issues", "fx_rates", "dunning_optouts", "crm_companies", "crm_contacts", "work_issues", "handoffs", "follow_ups",
+  "partner_crm_bindings",
 ];
 
 export async function startHarness(): Promise<Harness> {

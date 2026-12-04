@@ -198,6 +198,7 @@ import { ACCESS_TABLE, AUTO_SEND_ACTIONS, AUTO_SEND_PERMISSION } from "./access-
 import { customerRefusal, customerScopeOf, OUTSIDE_SCOPE, SCOPE_UNVERIFIED, seesCustomer, visibleInvoiceIds, type CustomerScope } from "./customer-scope.js";
 import { openWorkIssues, refreshWorkIssueOrigins } from "./workissues.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+import { onPartnerBindingUpdated, PARTNER_BINDING_EVENT, partnerDeliveries } from "./partner-bills.js";
 import {
   actorLabel,
   errorMessage,
@@ -503,6 +504,8 @@ const plugin = definePlugin({
       await checkDoneOnUpdate(ctx, BILLING_DONE_CHECKS, event);
     }));
     ctx.events.on("plugin.partnersinbiz.partners.grant.revoked", (event) => onPartnerGrantRevoked(ctx, event.companyId, event.payload));
+    // Which CRM company is a linked partner workspace (sent invoices become bills there): Billing's copy of the Partners plugin's bindings.
+    ctx.events.on(PARTNER_BINDING_EVENT, logged("partner binding", (event) => onPartnerBindingUpdated(ctx, event)));
     ctx.events.on(MAIL_RESULT_EVENT, logged("mail result", (event) => onMailResult(ctx, event)));
     ctx.events.on(MAIL_RECEIVED_EVENT, logged("inbound mail", (event) => onMailReceived(ctx, event)));
     ctx.events.on(LEDGER_RESULT_EVENT, logged("ledger result", (event) => onLedgerPostResult(ctx, event)));
@@ -865,6 +868,8 @@ async function invoiceDetail(ctx: PluginContext, context: PluginPerformActionCon
     recipients,
     customerCredit: await customerCredit(ctx, invoice.company_id, invoice.customer_kind, invoice.customer_ref),
     followUps: invoice.company_id === companyId ? await followUpsFor(ctx, companyId, "invoice", invoice.id) : [],
+    // Delivered as a bill to linked partner workspaces (the sender only; never the partner's approval or payment state).
+    partnerDeliveries: invoice.company_id === companyId ? await partnerDeliveries(ctx, companyId, invoice.id) : [],
     ledgerKey: `billing:invoice:${invoice.id}:issue`,
     // Online payment (empty while every provider is off): the links, and money paid back through a provider.
     paymentLinks: (await linksForInvoice(ctx, invoice.id)).map(publicLink),

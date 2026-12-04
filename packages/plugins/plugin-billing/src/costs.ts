@@ -117,7 +117,7 @@ export async function createBill(ctx: PluginContext, context: PluginPerformActio
   return publicBill((await getBill(ctx, id))!, []);
 }
 
-async function recomputeBill(ctx: PluginContext, bill: BillRow): Promise<void> {
+export async function recomputeBill(ctx: PluginContext, bill: Pick<BillRow, "id" | "prices_include_vat" | "default_tax_code">): Promise<void> {
   const lines = await billLines(ctx, bill.id);
   const totals = computeDocument(
     lines.map((l) => ({ quantity: Number(l.quantity), unitAmountMinor: Number(l.unit_amount_minor), taxCode: l.tax_code ?? bill.default_tax_code ?? "za_out_of_scope" })),
@@ -280,9 +280,18 @@ export async function cancelBill(ctx: PluginContext, context: PluginPerformActio
   const companyId = requiredCompany(context);
   const bill = await requireBill(ctx, companyId, requiredString(params, "billId"));
   if (bill.status === "cancelled") return billDetail(ctx, companyId, bill.id);
+  await cancelBillRow(ctx, companyId, bill);
+  return billDetail(ctx, companyId, bill.id);
+}
+
+/** Cancel a bill with no payments; an approved one gets its journal reversed. Also used when a partner voids the invoice a bill mirrors. */
+export async function cancelBillRow(ctx: PluginContext, companyId: string, bill: BillRow, note?: string | null): Promise<void> {
   if ((await billPaidMinor(ctx, bill.id)) > 0) throw new BillingError("This bill has payments; it cannot be cancelled");
   const wasApproved = bill.status !== "draft";
-  await ctx.db.execute(`UPDATE ${table(ctx, "bills")} SET status = 'cancelled', pending_action = NULL, updated_at = now() WHERE id = $1`, [bill.id]);
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "bills")} SET status = 'cancelled', pending_action = NULL, notes = COALESCE($2, notes), updated_at = now() WHERE id = $1`,
+    [bill.id, note ?? null],
+  );
   // No reversal is sent while the company has Accounting switched off.
   if (wasApproved && bill.ledger_status && (await isModuleEnabled(ctx, companyId, PIB_PLUGINS.accounting))) {
     const lines = await billLines(ctx, bill.id);
@@ -301,12 +310,14 @@ export async function cancelBill(ctx: PluginContext, context: PluginPerformActio
     await postJournal(ctx, companyId, reverseJournal(original, new Date()));
     await emitBillItem(ctx, bill.id);
   }
-  return billDetail(ctx, companyId, bill.id);
 }
 
 export function publicBill(bill: BillRow, lines: BillLineRow[], paidMinor = 0) {
   const total = Number(bill.total_minor);
   return {
+    partner: bill.partner_invoice_id
+      ? { sourceCompanyId: bill.partner_source_company_id ?? null, invoiceId: bill.partner_invoice_id, paymentStatus: bill.partner_payment_status ?? "unpaid" }
+      : null,
     id: bill.id,
     supplierKind: bill.supplier_kind,
     supplierRef: bill.supplier_ref,

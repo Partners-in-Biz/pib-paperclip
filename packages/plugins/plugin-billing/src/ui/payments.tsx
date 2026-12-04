@@ -11,6 +11,7 @@ const BASIS: Record<string, string> = {
   sender: "sender's only open invoice",
   upload: "uploaded",
   agent: "an agent's request",
+  partner: "partner workspace payment",
   manual: "picked by a person",
   none: "not matched",
 };
@@ -18,6 +19,7 @@ const BASIS: Record<string, string> = {
 function popFrom(pop: Pop): string {
   if (pop.source === "email") return `${pop.fromName ? `${pop.fromName} ` : ""}${pop.fromEmail ?? ""}${pop.subject ? ` — ${pop.subject}` : ""}`;
   if (pop.source === "agent") return `Agent: ${pop.snippet ?? "the customer says they paid"}`;
+  if (pop.source === "partner") return `${pop.fromName ?? "Partner workspace"}: ${pop.snippet ?? "paid the bill in Paperclip"}`;
   return "Upload";
 }
 

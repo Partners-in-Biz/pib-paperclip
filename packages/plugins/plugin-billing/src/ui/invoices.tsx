@@ -341,6 +341,12 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
       actions={actions}
     >
       {detail.readOnly ? <Muted>Shared with you by a partner. Read only.</Muted> : null}
+      {(detail.partnerDeliveries ?? []).map((d) => (
+        <Row key={`${d.partnerName}:${d.deliveredAt ?? ""}`} style={{ gap: 6, alignItems: "center" }}>
+          <Pill tone={d.withdrawn ? "neutral" : "ok"} dot size="sm">{d.withdrawn ? "Withdrawn from partner workspace" : "Delivered to partner workspace"}</Pill>
+          <Muted>{d.partnerName}{d.deliveredAt ? ` · ${fmtDate(d.deliveredAt)}` : ""}{d.withdrawn ? " · their bill was cancelled when this invoice was voided" : " · drafted as a bill for their approval"}</Muted>
+        </Row>
+      ))}
       {inv.futurePaidMinor ? (
         <Card title="A payment is dated in the future" tone="warn" strip>
           <Muted style={{ color: tokens.fg }}>{money(inv.futurePaidMinor, cur)} is dated {formatShortDate(inv.nextFuturePaidAt ?? null)}, after today. It counts from that day, so until then this invoice shows as {inv.outstandingMinor ? `owing ${money(inv.outstandingMinor, cur)}` : "open"}. Check the date against the bank statement.</Muted>

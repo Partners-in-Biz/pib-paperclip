@@ -18,6 +18,7 @@ import { openInvoiceFilingIssue } from "./filing.js";
 import { emitInvoicePaid } from "./handoff.js";
 import { retireInvoiceLinks, retireLinksForOtherAmount } from "./pay/links.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+import { syncPartnerPaymentStatus } from "./partner-bills.js";
 
 export interface InvoiceBalanceRow extends InvoiceRow {
   paid_minor: number | string | null;
@@ -165,6 +166,12 @@ export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string
     [invoiceId, next],
   );
   balance.invoice.status = next;
+  // A linked partner's mirrored bill shows what this invoice says now (paid, part paid, written off).
+  if ((res.rowCount ?? 0) > 0) {
+    await syncPartnerPaymentStatus(ctx, balance.invoice.company_id, invoiceId, next).catch((error) =>
+      ctx.logger.info("Partner bill payment status not synced", { invoiceId, error: error instanceof Error ? error.message : String(error) }),
+    );
+  }
   // An invoice that no longer owes anything takes no more online payments (SQL only; the hourly job switches the provider's link off).
   if ((next === "paid" || next === "written_off") && (res.rowCount ?? 0) > 0) await retireInvoiceLinks(ctx, invoiceId).catch(() => 0);
   else if (balanceOutstanding({ ...balance.state, status: next }) > 0) await retireLinksForOtherAmount(ctx, invoiceId, balanceOutstanding({ ...balance.state, status: next })).catch(() => 0);
