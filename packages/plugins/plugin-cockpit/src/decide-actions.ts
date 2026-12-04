@@ -16,7 +16,7 @@
  * its record before it writes: an item that is no longer pending answers `already_decided` and nothing is written.
  */
 import type { PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { answerAskInline, getAsk, type InlineAnswerOutcome, type PostAsUser } from "./asks.js";
+import { answerAskInline, getAsk, isAuthorizedAskOwner, type InlineAnswerOutcome, type PostAsUser } from "./asks.js";
 import { assignableUser } from "./constants.js";
 import { getRoles } from "./db.js";
 import { clearDecideCache } from "./decide.js";
@@ -73,9 +73,8 @@ export async function decideAsk(env: Env, params: Record<string, unknown>, conte
   const option = params.option;
   const ask = await getAsk(env, companyId, askId);
   if (!ask || ask.status !== "open") return { result: "already_decided" };
-  // An ask routed to another person is theirs, even in the owner's company.
-  const askOwner = assignableUser(ask.ownerUserId);
-  if (ask.ownerUserId && askOwner !== userId) throw new CockpitError("This question is for someone else: only they can answer it");
+  // An ask routed to another person (or missing an owner) cannot be answered here.
+  if (!isAuthorizedAskOwner(ask, userId)) throw new CockpitError("This question is for someone else: only they can answer it");
   try {
     return { result: await answerAskInline(env, companyId, askId, option, userId, postAsUserFor(env, companyId, userId)) };
   } finally {

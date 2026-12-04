@@ -289,7 +289,7 @@ export function askComment(input: {
     lines.push(`**Links:** ${ask.links.map((link) => `[${link.label.replace(/[[\]]/g, "")}](${prefixed(link.href, input.prefix)})`).join(" · ")}`, "");
   }
   if (ask.effect) lines.push(`**If you say yes to the first option:** ${describeEffect(ask.effect)} It is checked afterwards, and ${input.agentName} is told what happened.`, "");
-  lines.push(`Reply here with your answer${ask.options.length ? " (the option number is enough)" : ""}. The issue then goes back to ${input.agentName}, who carries on.`);
+  lines.push(`Only the owner's reply here counts as the answer${ask.options.length ? " (the option number is enough)" : ""}. The issue then goes back to ${input.agentName}, who carries on.`);
   if (input.autoApply) lines.push("", autoApplyLine(input.autoApply));
   return lines.join("\n");
 }
@@ -312,14 +312,15 @@ export function answerText(answer: string, options: string[]): string {
   return index >= 0 && index < options.length ? `Option ${index + 1}: ${options[index]}` : trimmed;
 }
 
-/** The wake reason for the agent: its question's answer, short. */
-export function wakeReason(input: { identifier: string | null; answer: string; options: string[]; effect?: string | null; byDefault?: boolean }): string {
+/** The wake reason for the agent: its question's answer, short, with verified owner attribution when answered by the owner. */
+export function wakeReason(input: { identifier: string | null; answer: string; options: string[]; effect?: string | null; byDefault?: boolean; answeredByUserId?: string | null }): string {
   const answer = answerText(input.answer, input.options).replace(/\s+/g, " ");
   const short = answer.length > ASK_LIMITS.wakeAnswerChars ? `${answer.slice(0, ASK_LIMITS.wakeAnswerChars - 1)}…` : answer;
   const effect = input.effect ? ` What the answer was meant to do: ${input.effect}` : "";
   const on = input.identifier ? ` on ${input.identifier}` : "";
   if (input.byDefault) return `Nobody replied to your question${on} in time, so your recommended answer was applied: "${short}". Carry on with it; the owner can still change it by replying on the issue.`;
-  return `The owner answered your question${on}: "${short}".${effect} Read the reply on the issue and carry on.`;
+  const who = input.answeredByUserId ? `The owner (${input.answeredByUserId})` : "The owner";
+  return `${who} answered your question${on}: "${short}".${effect} Read the reply on the issue and carry on.`;
 }
 
 /** An open ask as the Cockpit page and the Operator see it. */

@@ -34,10 +34,24 @@ export function buildPaperclipTaskMarkdown(input: {
   wakeComment?: {
     id: string;
     body: string;
+    author?: {
+      type?: string | null;
+      id?: string | null;
+      name?: string | null;
+      email?: string | null;
+      role?: string | null;
+    } | null;
   } | null;
   wakeComments?: Array<{
     id: string;
     body: string;
+    author?: {
+      type?: string | null;
+      id?: string | null;
+      name?: string | null;
+      email?: string | null;
+      role?: string | null;
+    } | null;
     attachments?: Array<{
       id: string;
       filename: string;
@@ -64,6 +78,11 @@ export function buildPaperclipTaskMarkdown(input: {
     revisionNumber?: number | null;
   } | null;
   acceptedPlanContinuation?: boolean;
+  conversationUser?: {
+    id: string;
+    name?: string | null;
+    email?: string | null;
+  } | null;
   conversationConfirmations?: ConversationConfirmationContext;
   taskPlan?: {
     documentId: string;
@@ -228,6 +247,14 @@ export function buildPaperclipTaskMarkdown(input: {
       );
     }
     if (issue.conversationAgentId) {
+      if (input.conversationUser) {
+        const userParts = [
+          input.conversationUser.name?.trim() ? `name: ${quoteTaskScalar(input.conversationUser.name.trim())}` : null,
+          input.conversationUser.email?.trim() ? `email: ${quoteTaskScalar(input.conversationUser.email.trim())}` : null,
+          `id: ${quoteTaskScalar(input.conversationUser.id)}`,
+        ].filter(Boolean);
+        lines.push(`- Chatting with user: ${userParts.join(", ")}`);
+      }
       lines.push("", "Chat mode directive:", AGENT_CHAT_DIRECTIVE, `Current composer mode: ${issue.workMode ?? "standard"}.`);
       if (input.nativeRunner && input.coordinatorWorkspace) {
         lines.push("", "Coordinator task proposals:", COORDINATOR_CHAT_HANDOFF_DIRECTIVE);
@@ -361,13 +388,34 @@ export function buildPaperclipTaskMarkdown(input: {
       );
     }
   }
+  const formatWakeAuthorLine = (
+    author?: {
+      type?: string | null;
+      id?: string | null;
+      name?: string | null;
+      email?: string | null;
+      role?: string | null;
+    } | null,
+  ) => {
+    if (!author) return null;
+    const parts = [
+      author.type?.trim() ? `type: ${quoteTaskScalar(author.type.trim())}` : null,
+      author.name?.trim() ? `name: ${quoteTaskScalar(author.name.trim())}` : null,
+      author.email?.trim() ? `email: ${quoteTaskScalar(author.email.trim())}` : null,
+      author.role?.trim() ? `role: ${quoteTaskScalar(author.role.trim())}` : null,
+      author.id?.trim() ? `id: ${quoteTaskScalar(author.id.trim())}` : null,
+    ].filter(Boolean);
+    return parts.length > 0 ? `- Author: ${parts.join(", ")}` : null;
+  };
   if (effectiveWakeComments.length === 1) {
+    const authorLine = formatWakeAuthorLine(effectiveWakeComments[0]!.author);
     lines.push(
       "",
       "Follow-up directive:",
       "Apply the latest wake comment to the current task. Later direction replaces conflicting scope; preserve other requirements and approval gates. Clarification is not approval. Reuse completed work rather than repeating it.",
       "",
       "Latest wake comment:",
+      ...(authorLine ? [authorLine] : []),
       ...(renderWakeCommentBodies
         ? [fenceTaskText(effectiveWakeComments[0]!.body)]
         : []),
@@ -382,9 +430,11 @@ export function buildPaperclipTaskMarkdown(input: {
       "Pending wake comments (oldest to newest):",
     );
     for (const [index, comment] of effectiveWakeComments.entries()) {
+      const authorLine = formatWakeAuthorLine(comment.author);
       lines.push(
         "",
         `Wake comment ${index + 1} (${quoteTaskScalar(comment.id)}):`,
+        ...(authorLine ? [authorLine] : []),
         ...(renderWakeCommentBodies ? [fenceTaskText(comment.body)] : []),
       );
       appendWakeAttachments(comment);
