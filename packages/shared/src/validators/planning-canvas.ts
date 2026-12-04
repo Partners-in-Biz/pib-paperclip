@@ -9,6 +9,7 @@ import {
   PLANNING_CANVAS_LIMITS,
   PLANNING_CANVAS_MEMBER_ACCESS,
   PLANNING_CANVAS_NODE_KINDS,
+  PLANNING_CANVAS_PARTNER_ACCESS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   PLANNING_CANVAS_SCOPES,
   PLANNING_CANVAS_TABLE_COLUMN_TYPES,
@@ -433,6 +434,12 @@ export const updatePlanningCanvasSharingSchema = z
     }
   });
 export type UpdatePlanningCanvasSharing = z.infer<typeof updatePlanningCanvasSharingSchema>;
+
+/** `PUT .../:boardId/partner-shares/:partnerCompanyId` (M5, PAR-16414). */
+export const putPlanningCanvasPartnerShareSchema = z.strictObject({
+  access: z.enum(PLANNING_CANVAS_PARTNER_ACCESS),
+});
+export type PutPlanningCanvasPartnerShare = z.infer<typeof putPlanningCanvasPartnerShareSchema>;
 
 export const createPlanningCanvasCommentSchema = z.strictObject({
   itemKey: planningCanvasItemKeySchema.nullable().optional(),

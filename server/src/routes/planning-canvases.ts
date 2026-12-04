@@ -22,6 +22,11 @@ import {
 } from "../services/planning-canvas-access.js";
 import { publishPlanningCanvasEvent } from "../services/planning-canvas-events.js";
 import { planningCanvasOpsService, type PlanningCanvasOpsActor } from "../services/planning-canvas-ops.js";
+import {
+  listPlanningCanvasesSharedWithUs,
+  planningCanvasPartnerLevel,
+  type PlanningCanvasPartnerGrant,
+} from "../services/planning-canvas-partner-access.js";
 import { planningCanvasService } from "../services/planning-canvases.js";
 import { planningCanvasSourceWriterFor } from "../services/planning-canvas-sources.js";
 import { getActorInfo, hasCompanyAccess } from "./authz.js";
@@ -56,22 +61,43 @@ export function planningCanvasCompany(req: Request) {
  * a malformed id and another company's board all throw the same 404; a level
  * below `needed` throws 403.
  */
-export async function planningCanvasForRequest(db: Db, req: Request, needed: Exclude<PlanningCanvasAccessLevel, "none">) {
-  const companyId = planningCanvasCompany(req);
+export interface PlanningCanvasRequestOptions {
+  /**
+   * M5 (PAR-16414): this route also serves a person of a linked partner
+   * company through a direct share (`planningCanvasPartnerLevel`). Off by
+   * default: a route that does not opt in answers partners the unknown-id 404.
+   */
+  partner?: boolean;
+}
+
+export async function planningCanvasForRequest(
+  db: Db,
+  req: Request,
+  needed: Exclude<PlanningCanvasAccessLevel, "none">,
+  options: PlanningCanvasRequestOptions = {},
+) {
+  const companyId = req.params.companyId as string;
   const boardId = req.params.boardId as string;
-  if (!UUID.test(boardId)) throw planningCanvasNotFound();
+  if (!UUID.test(companyId) || !UUID.test(boardId)) throw planningCanvasNotFound();
+  const member = hasCompanyAccess(req, companyId);
+  if (!member && !options.partner) throw planningCanvasNotFound();
   const [board] = await db
     .select()
     .from(planningCanvases)
     .where(and(eq(planningCanvases.id, boardId), eq(planningCanvases.companyId, companyId)))
     .limit(1);
   if (!board) throw planningCanvasNotFound();
-  const access = await planningCanvasAccessResolver(db, req.actor)(board);
+  let access: PlanningCanvasAccessLevel = member ? await planningCanvasAccessResolver(db, req.actor)(board) : "none";
+  let partner: PlanningCanvasPartnerGrant | null = null;
+  if (access === "none" && options.partner) {
+    partner = await planningCanvasPartnerLevel(db, req.actor, board);
+    if (partner) access = partner.level;
+  }
   if (access === "none") throw planningCanvasNotFound();
   if (!planningCanvasAccessAtLeast(access, needed)) {
     throw forbidden(`Planning canvas ${needed} access required`, { code: "PLANNING_CANVAS_ACCESS_TOO_LOW", access });
   }
-  return { board, access };
+  return { board, access, partner };
 }
 
 /** Activity entry for a board mutation (AGENTS.md section 8). */
@@ -177,17 +203,23 @@ export function planningCanvasRoutes(db: Db) {
     res.status(201).json({ ...created, access: "admin" });
   });
 
+  // M5 (PAR-16414): boards linked partner companies shared with this company. Before `/:boardId`.
+  router.get("/companies/:companyId/planning-canvases/shared-with-us", async (req, res) => {
+    const companyId = planningCanvasCompany(req);
+    res.json(await listPlanningCanvasesSharedWithUs(db, req.actor, companyId));
+  });
+
   router.get("/companies/:companyId/planning-canvases/:boardId", async (req, res) => {
-    const { board, access } = await planningCanvasForRequest(db, req, "view");
+    const { board, access, partner } = await planningCanvasForRequest(db, req, "view", { partner: true });
     const parsed = planningCanvasReadQuerySchema.safeParse(req.query);
     if (!parsed.success) throw badRequest("Invalid planning canvas read query", parsed.error.issues);
-    const result = await svc.readResolved(board, parsed.data, { actor: req.actor });
+    const result = await svc.readResolved(board, parsed.data, { actor: req.actor, partner: partner !== null });
     if (result.kind === "text") {
       res.setHeader("X-Planning-Canvas-Revision", String(result.revision));
       res.type(result.contentType).send(result.body);
       return;
     }
-    res.json(result.kind === "board" ? { ...result.body, access } : result.body);
+    res.json(result.kind === "board" ? { ...result.body, access, ...(partner ? { partnerView: true } : {}) } : result.body);
   });
 
   router.post("/companies/:companyId/planning-canvases/:boardId/ops", async (req, res) => {

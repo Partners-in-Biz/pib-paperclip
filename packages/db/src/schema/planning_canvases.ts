@@ -1,6 +1,11 @@
 import { sql } from "drizzle-orm";
 import { bigint, check, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
-import type { PlanningCanvasData, PlanningCanvasMemberAccess, PlanningCanvasScope } from "@paperclipai/shared";
+import type {
+  PlanningCanvasData,
+  PlanningCanvasMemberAccess,
+  PlanningCanvasPartnerProjectAccess,
+  PlanningCanvasScope,
+} from "@paperclipai/shared";
 import { agents } from "./agents.js";
 import { companies } from "./companies.js";
 import { projects } from "./projects.js";
@@ -24,6 +29,11 @@ export const planningCanvases = pgTable(
     scope: text("scope").$type<PlanningCanvasScope>().notNull().default("personal"),
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
     memberAccess: text("member_access").$type<PlanningCanvasMemberAccess>().notNull().default("view"),
+    /**
+     * What the accepted partners of the board's Shared Project get (M5, PAR-16414, migration 0462).
+     * Read only for `scope = 'project'`; inert until the Shared Projects resolver lands.
+     */
+    partnerProjectAccess: text("partner_project_access").$type<PlanningCanvasPartnerProjectAccess>().notNull().default("none"),
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     purgedThroughRevision: bigint("purged_through_revision", { mode: "number" }).notNull().default(0),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
@@ -49,6 +59,10 @@ export const planningCanvases = pgTable(
     memberAccessCheck: check(
       "planning_canvases_member_access_check",
       sql`${table.memberAccess} IN ('edit', 'comment', 'view')`,
+    ),
+    partnerProjectAccessCheck: check(
+      "planning_canvases_partner_project_access_check",
+      sql`${table.partnerProjectAccess} IN ('none', 'view', 'comment', 'edit')`,
     ),
     personalOwnerCheck: check(
       "planning_canvases_personal_owner_check",

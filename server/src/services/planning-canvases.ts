@@ -31,6 +31,7 @@ import {
   type PlanningCanvasLegacyOutcome,
 } from "./planning-canvas-legacy.js";
 import { serializePlanningCanvasItem } from "./planning-canvas-ops.js";
+import { redactPlanningCanvasItemForPartner } from "./planning-canvas-partner-access.js";
 
 /**
  * Planning Canvas boards on item rows (plan PAR-13925 B.1, B.5, J.2, J.7).
@@ -46,6 +47,12 @@ import { serializePlanningCanvasItem } from "./planning-canvas-ops.js";
 /** Who reads: refs and `handedOffIssueIdentifier` are hydrated with this actor's read access. */
 export interface PlanningCanvasReader {
   actor?: AuthorizationActor | null;
+  /**
+   * A person of a linked partner company (M5, PAR-16414): items are redacted
+   * with `redactPlanningCanvasItemForPartner` before any filter, and every
+   * ref is hidden (no internal issue, agent, project or goal reaches him).
+   */
+  partner?: boolean;
 }
 
 export type PlanningCanvasBoardSummary = Omit<PlanningCanvasBoardRead, "items">;
@@ -276,6 +283,8 @@ export function planningCanvasService(db: Db) {
       .from(planningCanvasItems)
       .where(and(...conditions))
       .orderBy(planningCanvasItems.itemType, planningCanvasItems.zIndex, planningCanvasItems.itemKey);
+    // Before `area` and `q`, so a partner's search never matches text he may not read.
+    if (reader.partner) rows = rows.map(redactPlanningCanvasItemForPartner);
     if (query.area) rows = await filterArea(row.id, rows, query.area);
     if (query.q) {
       const needle = query.q.toLowerCase();
@@ -283,15 +292,17 @@ export function planningCanvasService(db: Db) {
     }
 
     if (format !== "json") {
-      const refs = await hydrateRefs(db, companyId, reader.actor, rows);
+      const refs = await hydrateRefs(db, companyId, reader.partner ? null : reader.actor, rows);
       const items = rows.map(serializePlanningCanvasItem);
       return format === "markdown"
         ? { kind: "text", format, contentType: "text/markdown; charset=utf-8", revision: row.revision, body: planningCanvasToMarkdown(row, items, refs) }
         : { kind: "text", format, contentType: "text/plain; charset=utf-8", revision: row.revision, body: planningCanvasToMermaid(items, refs) };
     }
     if (query.since === undefined && !query.keys && !query.area && !query.q) {
-      const refs = await hydrateRefs(db, companyId, reader.actor, rows);
-      return { kind: "board", body: { ...boardSummary(row, rows, refs), items: rows.map(serializePlanningCanvasItem) } };
+      const refs = await hydrateRefs(db, companyId, reader.partner ? null : reader.actor, rows);
+      const summary = boardSummary(row, rows, refs);
+      if (reader.partner) summary.createdByAgentId = null;
+      return { kind: "board", body: { ...summary, items: rows.map(serializePlanningCanvasItem) } };
     }
     return {
       kind: "items",
