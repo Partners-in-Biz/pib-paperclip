@@ -61,4 +61,46 @@ export const PARTNER_TOOLS: PluginToolDeclaration[] = [
       grantId: str("Grant id from list-grants (an outgoing grant)."),
     }),
   },
+  {
+    name: "list-handoffs",
+    displayName: "List partner work handoffs",
+    description:
+      "Cross-company work handoffs on active partner links: outgoing (work we asked a partner to do) and incoming (work a partner asked us to do), with status and linked task ids.",
+    parametersSchema: schema([], {
+      direction: { type: "string", enum: ["outgoing", "incoming"], description: "outgoing: work we requested from a partner. incoming: work a partner requested from us. Omit for both." },
+      status: { type: "string", enum: ["proposed", "active", "completed", "cancelled"], description: "Only handoffs in this state. Omit for all." },
+    }),
+  },
+  {
+    name: "propose-handoff",
+    displayName: "Propose partner work handoff",
+    description:
+      "Request specialist work from a linked partner company on an active link. A person at the partner company accepts it on the Partners page, which creates a linked task in their workspace and syncs status back.",
+    parametersSchema: schema(["linkId", "providerCompanyId", "title", "description"], {
+      linkId: str("Active link id from list-links."),
+      providerCompanyId: str("The partner company's Paperclip id that will perform the work."),
+      title: str("Concise task title for the partner company."),
+      description: str("Self-contained brief: context, deliverable, acceptance criteria, and any Drive/repo links."),
+      sourceIssueId: str("Optional originating task id in our company so progress and completion comments sync back to it."),
+      priority: { type: "string", enum: ["critical", "high", "medium", "low"], description: "Task priority (defaults to medium)." },
+    }),
+  },
+  {
+    name: "post-handoff-update",
+    displayName: "Post partner handoff update",
+    description:
+      "Relay a deliverable link, question, or progress note across an active work handoff to the partner company's linked task.",
+    parametersSchema: schema(["handoffId", "message"], {
+      handoffId: str("Active handoff id from list-handoffs."),
+      message: str("The concise update, question, or deliverable links to relay to the other company's task."),
+    }),
+  },
+  {
+    name: "cancel-handoff",
+    displayName: "Cancel partner work handoff",
+    description: "Cancel a proposed or active work handoff from either the requesting or receiving company.",
+    parametersSchema: schema(["handoffId"], {
+      handoffId: str("Handoff id from list-handoffs."),
+    }),
+  },
 ];

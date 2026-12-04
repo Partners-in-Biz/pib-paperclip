@@ -9,6 +9,7 @@ import {
   Select,
   Activity,
   BarChart,
+  Briefcase,
   Button,
   Building2,
   CompactRows,
@@ -48,7 +49,32 @@ const PLUGIN_ID = "partnersinbiz.partners";
 
 interface LinkRow { id: string; company_a_id: string; company_b_id: string; status: string; accepted_a?: boolean; accepted_b?: boolean; created_at?: string | null }
 interface GrantRow { id: string; record_type: string; record_id: string; status: string; source_company_id?: string; grantee_company_id: string; created_at?: string | null }
+interface HandoffRow {
+  id: string;
+  link_id: string;
+  requester_company_id: string;
+  provider_company_id: string;
+  source_issue_id: string | null;
+  target_issue_id: string | null;
+  target_project_id: string | null;
+  target_assignee_agent_id: string | null;
+  title: string;
+  description: string;
+  priority: string;
+  status: "proposed" | "active" | "completed" | "cancelled";
+  last_target_status: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
 interface CompanyLite { id: string; name: string; prefix: string | null }
+interface NamedLite { id: string; name: string }
+
+function handoffState(handoff: HandoffRow, me: string | null | undefined): { label: string; tone: ToneInput } {
+  if (handoff.status === "completed") return { label: "Done", tone: "ok" };
+  if (handoff.status === "cancelled") return { label: "Cancelled", tone: "neutral" };
+  if (handoff.status === "active") return { label: handoff.last_target_status ? `Active · ${handoff.last_target_status}` : "Active", tone: "ok" };
+  return handoff.provider_company_id === me ? { label: "Needs your yes", tone: "warn" } : { label: "Waiting for partner", tone: "neutral" };
+}
 
 const LINK_STATE: Record<ReturnType<typeof linkState>, { label: string; tone: ToneInput }> = {
   active: { label: "Active", tone: "ok" },
@@ -152,9 +178,9 @@ function useRecordDirectory(companyId: string | null | undefined, grants: GrantR
 interface ShareResult {
   share: { plugin: "crm"; recordType: string; recordId: string; granteeCompanyId: string } | { plugin: "billing"; invoiceId: string; granteeCompanyId: string };
 }
-type TabId = "overview" | "links" | "grants";
+type TabId = "overview" | "links" | "grants" | "handoffs";
 const OTHER_ID = "__other__";
-type Open = { kind: "link"; id: string } | { kind: "grant"; id: string } | null;
+type Open = { kind: "link"; id: string } | { kind: "grant"; id: string } | { kind: "handoff"; id: string } | null;
 
 /** The page asks `access.me` first; closed shows the "no access" page (the guard still refuses every call). */
 export function PartnersPage(props: PluginPageProps) {
@@ -172,8 +198,13 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const acceptLink = usePartnersAction("partners.accept-link");
   const acceptGrant = usePartnersAction("partners.accept-grant");
   const revokeGrant = usePartnersAction("partners.revoke-grant");
+  const proposeHandoffAction = usePartnersAction("partners.propose-handoff");
+  const acceptHandoffAction = usePartnersAction("partners.accept-handoff");
+  const postHandoffUpdateAction = usePartnersAction("partners.post-handoff-update");
+  const cancelHandoffAction = usePartnersAction("partners.cancel-handoff");
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [grants, setGrants] = useState<GrantRow[]>([]);
+  const [handoffs, setHandoffs] = useState<HandoffRow[]>([]);
   const [known, setKnown] = useState<CompanyLite[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
@@ -182,11 +213,22 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const hostNavigation = useHostNavigation();
   const narrow = useIsNarrow();
   // `?tab=` opens a tab and switching tabs updates the address, so links can point at a tab.
-  const [tab, setTab] = useUrlTab<TabId>(["overview", "links", "grants"], "overview", { path: "/partners", search: hostLocation.search, navigate: hostNavigation.navigate });
+  const [tab, setTab] = useUrlTab<TabId>(["overview", "links", "grants", "handoffs"], "overview", { path: "/partners", search: hostLocation.search, navigate: hostNavigation.navigate });
   // "Finish setting up Partners" on the overview until its required setup is done.
   const setupStatus = usePluginSetupStatus(PLUGIN_ID, context.companyId);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [creatingHandoff, setCreatingHandoff] = useState(false);
+  const [handoffLinkId, setHandoffLinkId] = useState("");
+  const [handoffTitle, setHandoffTitle] = useState("");
+  const [handoffDesc, setHandoffDesc] = useState("");
+  const [handoffPriority, setHandoffPriority] = useState("medium");
+  const [handoffSourceIssueId, setHandoffSourceIssueId] = useState("");
+  const [acceptProjectId, setAcceptProjectId] = useState("");
+  const [acceptAgentId, setAcceptAgentId] = useState("");
+  const [updateText, setUpdateText] = useState("");
+  const [myProjects, setMyProjects] = useState<NamedLite[]>([]);
+  const [myAgents, setMyAgents] = useState<NamedLite[]>([]);
   const [open, setOpen] = useState<Open>(null);
   const [otherCompanyId, setOtherCompanyId] = useState("");
   const [pickOther, setPickOther] = useState("");
@@ -204,12 +246,28 @@ function PartnersPageBody({ context }: PluginPageProps) {
   const nameOf = (id: string | null | undefined) => (id ? names.get(id)?.name : undefined) ?? (id === me ? "Your company" : "Partner company");
 
   async function refresh() {
-    const snapshot = (await load({ uiBase: await resolvePluginUiBase(PLUGIN_ID, import.meta.url) })) as { links: LinkRow[]; grants: GrantRow[]; companies?: CompanyLite[] };
+    const snapshot = (await load({ uiBase: await resolvePluginUiBase(PLUGIN_ID, import.meta.url) })) as { links: LinkRow[]; grants: GrantRow[]; handoffs?: HandoffRow[]; companies?: CompanyLite[] };
     setLinks(snapshot.links);
     setGrants(snapshot.grants);
+    setHandoffs(snapshot.handoffs ?? []);
     setKnown(snapshot.companies ?? []);
     setLoaded(true);
   }
+
+  useEffect(() => {
+    if (!context.companyId) return;
+    let live = true;
+    const cid = encodeURIComponent(context.companyId);
+    void Promise.all([
+      fetch(`/api/companies/${cid}/projects`, { credentials: "include" }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`/api/companies/${cid}/agents`, { credentials: "include" }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([projList, agentList]) => {
+      if (!live) return;
+      setMyProjects(Array.isArray(projList) ? (projList as Array<Record<string, unknown>>).filter((p) => typeof p.id === "string" && typeof p.name === "string").map((p) => ({ id: String(p.id), name: String(p.name) })) : []);
+      setMyAgents(Array.isArray(agentList) ? (agentList as Array<Record<string, unknown>>).filter((a) => typeof a.id === "string" && typeof a.name === "string").map((a) => ({ id: String(a.id), name: String(a.name) })) : []);
+    });
+    return () => { live = false; };
+  }, [context.companyId]);
 
   useEffect(() => {
     if (!context.companyId) return;
@@ -251,8 +309,20 @@ function PartnersPageBody({ context }: PluginPageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [grants, q, names, me, directory],
   );
+  const handoffRows = useMemo(
+    () => handoffs.filter((row) => {
+      if (!q) return true;
+      const partner = nameOf(row.requester_company_id === me ? row.provider_company_id : row.requester_company_id);
+      return `${row.title} ${partner} ${handoffState(row, me).label}`.toLowerCase().includes(q);
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [handoffs, q, names, me],
+  );
+  const activeLinksList = useMemo(() => links.filter((l) => l.status === "active"), [links]);
+  const handoffsToAccept = useMemo(() => handoffs.filter((h) => h.status === "proposed" && h.provider_company_id === me).length, [handoffs, me]);
+  const activeHandoffsCount = useMemo(() => handoffs.filter((h) => h.status === "active").length, [handoffs]);
   const summary = useMemo(() => partnerSummary(links, grants, me), [links, grants, me]);
-  const hasData = links.length + grants.length > 0;
+  const hasData = links.length + grants.length + handoffs.length > 0;
 
   function grantTitle(grant: GrantRow): string {
     const label = labelOf(grant);
@@ -282,13 +352,30 @@ function PartnersPageBody({ context }: PluginPageProps) {
         link: label?.found && label.href ? (hostNavigation.linkProps(label.href) as unknown as TimelineItem["link"]) : null,
       };
     }),
+    ...handoffs.map((row) => ({
+      id: `h:${row.id}`,
+      at: row.updated_at ?? row.created_at ?? null,
+      title: row.requester_company_id === me
+        ? `Requested "${row.title}" from ${nameOf(row.provider_company_id)}`
+        : `${nameOf(row.requester_company_id)} requested "${row.title}"`,
+      meta: <StatePill {...handoffState(row, me)} />,
+      tone: handoffState(row, me).tone,
+      icon: Briefcase,
+    })),
   ].sort((a, b) => (Date.parse(String(b.at ?? "")) || 0) - (Date.parse(String(a.at ?? "")) || 0));
 
   const proposeButton = <Button type="button" onClick={() => setCreating(true)}>+ Propose link</Button>;
+  const proposeHandoffButton = <Button type="button" onClick={() => {
+    if (!handoffLinkId && activeLinksList.length === 1) setHandoffLinkId(activeLinksList[0]!.id);
+    setCreatingHandoff(true);
+  }}>+ Hand off work</Button>;
   // One main action: in the header while there are links (not on the shared records tab), else in the empty state.
-  const headerAction = loaded && links.length > 0 && tab !== "grants" ? proposeButton : undefined;
+  const headerAction = loaded && tab === "handoffs" && activeLinksList.length > 0
+    ? proposeHandoffButton
+    : loaded && links.length > 0 && tab !== "grants" && tab !== "handoffs" ? proposeButton : undefined;
   const openLink = open?.kind === "link" ? links.find((row) => row.id === open.id) ?? null : null;
   const openGrant = open?.kind === "grant" ? grants.find((row) => row.id === open.id) ?? null : null;
+  const openHandoff = open?.kind === "handoff" ? handoffs.find((row) => row.id === open.id) ?? null : null;
   const tabLink = (id: TabId) => hostNavigation.linkProps(`/partners?tab=${id}`) as unknown as { href: string; onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => void };
 
   function acceptGrantNow(grant: GrantRow) {
@@ -317,7 +404,7 @@ function PartnersPageBody({ context }: PluginPageProps) {
     <Page
       title="Partners"
       accent="partners"
-      description="Share chosen records with partner companies. Nothing is copied, and you can stop sharing at any time."
+      description="Share chosen records and hand off work across linked partner companies."
       message={message}
       actions={headerAction}
     >
@@ -327,6 +414,7 @@ function PartnersPageBody({ context }: PluginPageProps) {
           { id: "overview", label: "Overview", icon: LayoutDashboard },
           { id: "links", label: "Partner links", icon: Handshake, count: summary.linksToAccept || null, countTone: "warn" },
           { id: "grants", label: "Shared records", icon: KeyRound, count: summary.grantsToAccept || null, countTone: "warn" },
+          { id: "handoffs", label: "Work handoffs", icon: Briefcase, count: handoffsToAccept || null, countTone: "warn" },
         ]}
         active={tab}
         onChange={(id) => { setTab(id as TabId); setSearch(""); }}
@@ -347,6 +435,7 @@ function PartnersPageBody({ context }: PluginPageProps) {
               <KpiCard label="Links to accept" value={summary.linksToAccept} tone={summary.linksToAccept ? "warn" : "neutral"} hint={summary.linksToAccept ? "Waiting for your yes" : "Nothing to accept"} icon={Hourglass} link={tabLink("links")} />
               <KpiCard label="Records shared" value={summary.activeGrants} hint={summary.revokedGrants ? `${summary.revokedGrants} stopped` : "Shared right now"} icon={KeyRound} link={tabLink("grants")} />
               <KpiCard label="Shares to accept" value={summary.grantsToAccept} tone={summary.grantsToAccept ? "warn" : "neutral"} hint={summary.grantsToAccept ? "Our records waiting for your yes" : summary.grantsIncoming ? `${summary.grantsIncoming} from partners, waiting for them` : "Nothing waiting"} icon={KeyRound} link={tabLink("grants")} />
+              <KpiCard label="Work handoffs" value={activeHandoffsCount} tone={handoffsToAccept ? "warn" : activeHandoffsCount ? "ok" : "neutral"} hint={handoffsToAccept ? `${handoffsToAccept} incoming waiting for your yes` : "Active partner tasks"} icon={Briefcase} link={tabLink("handoffs")} />
             </div>
             <div style={{ display: "grid", gridTemplateColumns: fluidColumns(300), gap: 16, alignItems: "start" }}>
               <SectionCard title="Shared records" icon={KeyRound} subtitle="What is shared, by kind and by partner.">
@@ -463,6 +552,73 @@ function PartnersPageBody({ context }: PluginPageProps) {
         </div>
       ) : null}
 
+      {tab === "handoffs" ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          {handoffs.length > 3 ? <Toolbar search={search} onSearchChange={setSearch} searchPlaceholder="Search work handoffs…" /> : null}
+          {!loaded ? <Muted>Loading work handoffs…</Muted> : handoffs.length === 0 ? (
+            <EmptyState
+              title="No work handoffs yet"
+              icon={Briefcase}
+              description={activeLinksList.length
+                ? "Request specialist work from a linked partner company, or accept incoming work from a partner to create a linked task here."
+                : "Link with a partner first. Once a link is active, you or your agents can hand off tasks across companies."}
+              action={activeLinksList.length ? proposeHandoffButton : <a {...tabLink("links")} style={{ fontSize: 13, fontWeight: 600, color: tokens.primary }}>Go to partner links</a>}
+            />
+          ) : narrow ? (
+            <CompactRows
+              label="Work handoffs"
+              rows={handoffRows}
+              title={(row) => row.title}
+              meta={(row) => `${row.requester_company_id === me ? "To" : "From"} ${nameOf(row.requester_company_id === me ? row.provider_company_id : row.requester_company_id)} · ${formatShortDate(row.created_at)}`}
+              trailing={(row) => <StatePill {...handoffState(row, me)} />}
+              onOpen={(row) => { setAcceptProjectId(""); setAcceptAgentId(""); setUpdateText(""); setOpen({ kind: "handoff", id: row.id }); }}
+              empty="No work handoffs match."
+            />
+          ) : (
+            <DataTable
+              columns={[
+                { key: "title", header: "Work item", render: (_value, row) => {
+                  const h = row as unknown as HandoffRow;
+                  const ownIssueId = h.provider_company_id === me ? h.target_issue_id : h.source_issue_id;
+                  return (
+                    <span style={{ display: "grid", gap: 2, minWidth: 0 }}>
+                      <button type="button" onClick={() => { setAcceptProjectId(""); setAcceptAgentId(""); setUpdateText(""); setOpen({ kind: "handoff", id: h.id }); }}
+                        style={{ background: "none", border: 0, padding: 0, textAlign: "left", cursor: "pointer", color: tokens.fg, fontWeight: 600, fontSize: 13 }}>
+                        {h.title}
+                      </button>
+                      {ownIssueId ? (
+                        <a {...hostNavigation.linkProps(`/issues/${ownIssueId}`)} style={{ fontSize: 12, color: tokens.primary, textDecoration: "underline", textUnderlineOffset: 2 }}>Open linked task</a>
+                      ) : null}
+                    </span>
+                  );
+                } },
+                { key: "partner", header: "Partner", render: (_value, row) => {
+                  const h = row as unknown as HandoffRow;
+                  const outgoing = h.requester_company_id === me;
+                  return <span>{outgoing ? `Requested from ${nameOf(h.provider_company_id)}` : `Requested by ${nameOf(h.requester_company_id)}`}</span>;
+                } },
+                { key: "priority", header: "Priority", width: "90px" },
+                { key: "status", header: "Status", render: (_value, row) => <StatePill {...handoffState(row as unknown as HandoffRow, me)} /> },
+                {
+                  key: "id",
+                  header: "",
+                  width: "150px",
+                  render: (_value, row) => {
+                    const h = row as unknown as HandoffRow;
+                    if (h.status === "proposed" && h.provider_company_id === me) {
+                      return <Button type="button" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => { setAcceptProjectId(""); setAcceptAgentId(""); setOpen({ kind: "handoff", id: h.id }); }}>Review & accept</Button>;
+                    }
+                    return <Button type="button" variant="secondary" disabled={busy} style={{ height: 30, fontSize: 12.5 }} onClick={() => { setUpdateText(""); setOpen({ kind: "handoff", id: h.id }); }}>Details</Button>;
+                  },
+                },
+              ]}
+              rows={handoffRows as unknown as Record<string, unknown>[]}
+              emptyMessage="No work handoffs match."
+            />
+          )}
+        </div>
+      ) : null}
+
       <Modal
         open={Boolean(openLink)}
         title={openLink ? `Link with ${nameOf(otherCompany(openLink, me))}` : "Partner link"}
@@ -513,6 +669,141 @@ function PartnersPageBody({ context }: PluginPageProps) {
             ) : null}
           </>
         ) : null}
+      </Modal>
+
+      <Modal open={Boolean(openHandoff)} title={openHandoff?.title ?? "Work handoff"} onClose={() => setOpen(null)} footer={openHandoff ? (
+        <>
+          <Button type="button" variant="secondary" onClick={() => setOpen(null)}>Close</Button>
+          {(openHandoff.status === "proposed" || openHandoff.status === "active") ? (
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => {
+              if (!window.confirm(`Cancel work handoff "${openHandoff.title}"?`)) return;
+              void run(() => cancelHandoffAction({ handoffId: openHandoff.id }), "Work handoff cancelled.");
+            }}>Cancel handoff</Button>
+          ) : null}
+          {openHandoff.status === "proposed" && openHandoff.provider_company_id === me ? (
+            <Button type="button" disabled={busy} onClick={() => void run(async () => {
+              await acceptHandoffAction({
+                handoffId: openHandoff.id,
+                ...(acceptProjectId ? { targetProjectId: acceptProjectId } : {}),
+                ...(acceptAgentId ? { targetAssigneeAgentId: acceptAgentId } : {}),
+              });
+              setAcceptProjectId("");
+              setAcceptAgentId("");
+            }, "Accepted. Linked task created in this workspace.")}>Accept & create task</Button>
+          ) : null}
+          {openHandoff.status === "active" ? (
+            <Button type="button" disabled={busy || !updateText.trim()} onClick={() => void run(async () => {
+              await postHandoffUpdateAction({ handoffId: openHandoff.id, message: updateText.trim() });
+              setUpdateText("");
+            }, "Update relayed to partner task.")}>Send update</Button>
+          ) : null}
+        </>
+      ) : undefined}>
+        {openHandoff ? (
+          <div style={{ display: "grid", gap: 12 }}>
+            <Facts
+              rows={[
+                ["Direction", openHandoff.requester_company_id === me ? `Outgoing → ${nameOf(openHandoff.provider_company_id)}` : `Incoming ← ${nameOf(openHandoff.requester_company_id)}`],
+                ["Status", <StatePill key="hs" {...handoffState(openHandoff, me)} />],
+                ["Priority", openHandoff.priority],
+                ["Created", formatDate(openHandoff.created_at)],
+                ...(openHandoff.provider_company_id === me && openHandoff.target_issue_id
+                  ? [["Task", <a key="ti" {...hostNavigation.linkProps(`/issues/${openHandoff.target_issue_id}`)} style={{ color: tokens.primary, textDecoration: "underline" }}>Open task</a>] as [string, ReactNode]]
+                  : []),
+                ...(openHandoff.requester_company_id === me && openHandoff.source_issue_id
+                  ? [["Origin task", <a key="si" {...hostNavigation.linkProps(`/issues/${openHandoff.source_issue_id}`)} style={{ color: tokens.primary, textDecoration: "underline" }}>Open origin task</a>] as [string, ReactNode]]
+                  : []),
+              ]}
+            />
+            {openHandoff.description ? (
+              <div style={{ padding: 10, borderRadius: 8, background: tokens.secondary, fontSize: 13, whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
+                {openHandoff.description}
+              </div>
+            ) : null}
+            {openHandoff.status === "proposed" && openHandoff.provider_company_id === me ? (
+              <>
+                <Field label="Target project (optional)">
+                  <Select value={acceptProjectId} onChange={(e) => setAcceptProjectId(e.target.value)}>
+                    <option value="">No project (assign later)</option>
+                    {myProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Assign to agent (optional)">
+                  <Select value={acceptAgentId} onChange={(e) => setAcceptAgentId(e.target.value)}>
+                    <option value="">Unassigned (triage manually)</option>
+                    {myAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </Select>
+                </Field>
+              </>
+            ) : null}
+            {openHandoff.status === "active" ? (
+              <Field label="Relay an update or deliverable link to the partner">
+                <textarea
+                  value={updateText}
+                  onChange={(e) => setUpdateText(e.target.value)}
+                  rows={3}
+                  placeholder="Share deliverable links, answers, or status notes…"
+                  style={{ width: "100%", padding: 8, borderRadius: 6, border: `1px solid ${tokens.border}`, background: tokens.card, color: tokens.fg, fontSize: 13, fontFamily: "inherit", resize: "vertical" }}
+                />
+              </Field>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal open={creatingHandoff} title="Hand off work to a partner" description="Proposes a cross-company task on an active partner link. Once the partner accepts, a linked task is created in their workspace and status syncs back." onClose={() => setCreatingHandoff(false)} footer={(
+        <>
+          <Button type="button" variant="secondary" onClick={() => setCreatingHandoff(false)}>Cancel</Button>
+          <Button type="button" disabled={busy} onClick={() => void run(async () => {
+            const link = activeLinksList.find((l) => l.id === handoffLinkId);
+            if (!link) throw new Error("Choose an active partner link first.");
+            const providerCompanyId = otherCompany(link, me);
+            if (!providerCompanyId) throw new Error("Could not resolve partner company.");
+            await proposeHandoffAction({
+              linkId: link.id,
+              providerCompanyId,
+              title: handoffTitle,
+              description: handoffDesc,
+              priority: handoffPriority,
+              ...(handoffSourceIssueId.trim() ? { sourceIssueId: handoffSourceIssueId.trim() } : {}),
+            });
+            setHandoffTitle("");
+            setHandoffDesc("");
+            setHandoffPriority("medium");
+            setHandoffSourceIssueId("");
+            setCreatingHandoff(false);
+          }, "Work handoff proposed. Waiting for the partner company to accept.")}>Propose handoff</Button>
+        </>
+      )}>
+        <Field label="Active partner link">
+          <Select value={handoffLinkId} onChange={(e) => setHandoffLinkId(e.target.value)}>
+            <option value="">Choose a linked partner…</option>
+            {activeLinksList.map((l) => <option key={l.id} value={l.id}>{nameOf(otherCompany(l, me))}</option>)}
+          </Select>
+        </Field>
+        <Field label="Task title">
+          <Input value={handoffTitle} onChange={(e) => setHandoffTitle(e.target.value)} placeholder="e.g. Build Velox paywall onboarding animation" />
+        </Field>
+        <Field label="Priority">
+          <Select value={handoffPriority} onChange={(e) => setHandoffPriority(e.target.value)}>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </Select>
+        </Field>
+        <Field label="Self-contained brief (context, repo/Drive links, definition of done)">
+          <textarea
+            value={handoffDesc}
+            onChange={(e) => setHandoffDesc(e.target.value)}
+            rows={4}
+            placeholder="Describe what needs to be delivered, where assets/code live, and what done looks like…"
+            style={{ width: "100%", padding: 8, borderRadius: 6, border: `1px solid ${tokens.border}`, background: tokens.card, color: tokens.fg, fontSize: 13, fontFamily: "inherit", resize: "vertical" }}
+          />
+        </Field>
+        <Field label="Origin task ID in this company (optional — status updates sync back to it)">
+          <Input value={handoffSourceIssueId} onChange={(e) => setHandoffSourceIssueId(e.target.value)} placeholder="Optional issue UUID" />
+        </Field>
       </Modal>
 
       <Modal open={creating} title="Propose partner link" description="The link becomes active once both companies accept it." onClose={() => setCreating(false)} footer={(

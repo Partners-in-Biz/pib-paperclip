@@ -10,11 +10,16 @@ import {
 } from "@paperclipai/plugin-sdk";
 import {
   acceptGrant,
+  acceptHandoff,
+  assertHandoffPriority,
   assertRecordType,
+  cancelHandoff,
   linkStatus,
   orderCompanies,
   PartnerError,
   proposeGrant,
+  proposeHandoff,
+  type HandoffStatus,
   type LinkStatus,
 } from "./domain.js";
 import { PARTNER_TOOLS } from "./tools.js";
@@ -60,6 +65,26 @@ interface GrantRow {
   created_at?: unknown;
 }
 
+interface HandoffRow {
+  id: string;
+  link_id: string;
+  requester_company_id: string;
+  provider_company_id: string;
+  source_issue_id: string | null;
+  target_issue_id: string | null;
+  target_project_id: string | null;
+  target_assignee_agent_id: string | null;
+  title: string;
+  description: string;
+  priority: string;
+  status: HandoffStatus;
+  last_target_status: string | null;
+  created_by_agent_id: string | null;
+  accepted_by_user_id: string | null;
+  created_at?: unknown;
+  updated_at?: unknown;
+}
+
 const plugin = definePlugin({
   async setup(ctx) {
     pluginCtx = ctx;
@@ -91,10 +116,21 @@ const plugin = definePlugin({
     g.action("partners.propose-grant", async (params, context) => proposeNamedGrant(ctx, requiredCompany(context), params));
     g.action("partners.accept-grant", async (params, context) => acceptNamedGrant(ctx, context, params));
     g.action("partners.revoke-grant", async (params, context) => revokeGrant(ctx, requiredCompany(context), params));
+    g.action("partners.propose-handoff", async (params, context) => proposeWorkHandoff(ctx, requiredCompany(context), params, context.actor.type === "agent" ? context.actor.agentId ?? null : null));
+    g.action("partners.accept-handoff", async (params, context) => acceptWorkHandoff(ctx, context, params));
+    g.action("partners.post-handoff-update", async (params, context) => postHandoffUpdate(ctx, requiredCompany(context), params));
+    g.action("partners.cancel-handoff", async (params, context) => cancelWorkHandoff(ctx, requiredCompany(context), params));
     g.apiRoute(SETUP_STATUS_ROUTE.routeKey, async (input) => ({ status: 200, body: await setupStatus(ctx, input.companyId) }));
     g.apiRoute(COCKPIT_ROUTE.routeKey, async (input) => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) }));
     ctx.events.on("company.created", async (event) => {
       if (event.companyId) await skillSync?.ensure(event.companyId);
+    });
+    ctx.events.on("issue.updated", async (event) => {
+      try {
+        await onPartnerIssueUpdated(ctx, event);
+      } catch (error) {
+        ctx.logger.error("Partner handoff issue sync failed", { issueId: event.entityId, error: error instanceof Error ? error.message : String(error) });
+      }
     });
     ctx.jobs.register("setup-status", async () => {
       await trackJob(ctx, "setup-status", async () => {
@@ -136,6 +172,22 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
       return { content: grant.status === "active" ? "Already shared" : "Grant proposed", data: grant };
     }
     if (name === "revoke-grant") return { content: "Grant revoked", data: await revokeGrant(ctx, run.companyId, body) };
+    if (name === "list-handoffs") {
+      const data = await listHandoffs(ctx, run.companyId, body);
+      return { content: `${data.handoffs.length} work handoff(s)`, data };
+    }
+    if (name === "propose-handoff") {
+      const handoff = await proposeWorkHandoff(ctx, run.companyId, body, run.agentId ?? null);
+      return { content: "Work handoff proposed", data: handoff };
+    }
+    if (name === "post-handoff-update") {
+      const relayed = await postHandoffUpdate(ctx, run.companyId, body);
+      return { content: relayed.delivered ? "Update relayed to partner task" : "Update recorded (no linked task on the other side)", data: relayed };
+    }
+    if (name === "cancel-handoff") {
+      const cancelled = await cancelWorkHandoff(ctx, run.companyId, body);
+      return { content: "Work handoff cancelled", data: cancelled };
+    }
     return { error: "Unknown partners tool" };
   } catch (error) {
     return { error: error instanceof Error ? error.message : "Partners tool failed" };
@@ -162,12 +214,15 @@ async function load(ctx: PluginContext, companyId: string) {
       ORDER BY created_at DESC`,
     [companyId],
   );
+  const handoffs = await queryCompanyHandoffs(ctx, companyId);
   const ids = new Set<string>([companyId]);
   for (const link of links) ids.add(link.company_a_id).add(link.company_b_id);
   for (const grant of grants) ids.add(grant.source_company_id).add(grant.grantee_company_id);
+  for (const handoff of handoffs) ids.add(handoff.requester_company_id).add(handoff.provider_company_id);
   return {
     links: links.map((row) => ({ ...row, created_at: isoTime(row.created_at) })),
     grants: grants.map((row) => ({ ...row, created_at: isoTime(row.created_at) })),
+    handoffs: handoffs.map((row) => ({ ...row, created_at: isoTime(row.created_at), updated_at: isoTime(row.updated_at) })),
     companies: await companyNames(ctx, [...ids]),
   };
 }
@@ -429,6 +484,279 @@ async function requireGrant(ctx: PluginContext, id: string): Promise<GrantRow> {
   const grant = rows[0];
   if (!grant) throw new PartnerError("Grant was not found");
   return grant;
+}
+
+const HANDOFF_COLS = "id, link_id, requester_company_id, provider_company_id, source_issue_id, target_issue_id, target_project_id, target_assignee_agent_id, title, description, priority, status, last_target_status, created_by_agent_id, accepted_by_user_id, created_at, updated_at";
+
+async function queryCompanyHandoffs(ctx: PluginContext, companyId: string): Promise<HandoffRow[]> {
+  const [outgoing, incoming] = await Promise.all([
+    ctx.db.query<HandoffRow>(
+      `SELECT ${HANDOFF_COLS} FROM ${table(ctx, "handoffs")} WHERE requester_company_id = $1 ORDER BY created_at DESC LIMIT 250`,
+      [companyId],
+    ),
+    ctx.db.query<HandoffRow>(
+      `SELECT ${HANDOFF_COLS} FROM ${table(ctx, "handoffs")} WHERE provider_company_id = $1 ORDER BY created_at DESC LIMIT 250`,
+      [companyId],
+    ),
+  ]);
+  const byId = new Map<string, HandoffRow>();
+  for (const row of [...outgoing, ...incoming]) byId.set(row.id, row);
+  return [...byId.values()].sort((a, b) => (Date.parse(String(b.created_at ?? "")) || 0) - (Date.parse(String(a.created_at ?? "")) || 0));
+}
+
+async function listHandoffs(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+  const direction = optionalChoice(params, "direction", ["outgoing", "incoming"] as const);
+  const status = optionalChoice(params, "status", ["proposed", "active", "completed", "cancelled"] as const);
+  const rows = await queryCompanyHandoffs(ctx, companyId);
+  const handoffs = rows
+    .map((row) => ({ row, outgoing: row.requester_company_id === companyId }))
+    .filter(({ row, outgoing }) => (!direction || (direction === "outgoing") === outgoing) && (!status || row.status === status))
+    .map(({ row, outgoing }) => ({
+      handoffId: row.id,
+      linkId: row.link_id,
+      direction: outgoing ? "outgoing" : "incoming",
+      otherCompanyId: outgoing ? row.provider_company_id : row.requester_company_id,
+      title: row.title,
+      description: row.description,
+      priority: row.priority,
+      status: row.status,
+      sourceIssueId: row.source_issue_id,
+      targetIssueId: row.target_issue_id,
+      targetProjectId: row.target_project_id,
+      targetAssigneeAgentId: row.target_assignee_agent_id,
+      lastTargetStatus: row.last_target_status,
+      createdAt: isoTime(row.created_at),
+      updatedAt: isoTime(row.updated_at),
+      next: row.status === "completed"
+        ? "Completed by the partner company."
+        : row.status === "cancelled"
+          ? "Cancelled."
+          : row.status === "active"
+            ? "Use post-handoff-update to relay progress or deliverables across the link."
+            : outgoing
+              ? "Waiting for a person at the partner company to accept on their Partners page."
+              : "A person here accepts it on the Partners page (Work handoffs tab) to create the task.",
+    }));
+  return { handoffs };
+}
+
+async function proposeWorkHandoff(ctx: PluginContext, companyId: string, params: Record<string, unknown>, createdByAgentId: string | null) {
+  const link = await requireLink(ctx, requiredString(params, "linkId"));
+  if (link.company_a_id !== companyId && link.company_b_id !== companyId) {
+    throw new PartnerError("This workspace is not on that link");
+  }
+  const providerCompanyId = requiredString(params, "providerCompanyId");
+  const other = link.company_a_id === companyId ? link.company_b_id : link.company_a_id;
+  if (providerCompanyId !== other) throw new PartnerError("The provider must be the other company on the link");
+  const checked = proposeHandoff({ linkStatus: link.status, title: requiredString(params, "title") });
+  const description = optionalString(params, "description") ?? "";
+  const sourceIssueId = optionalString(params, "sourceIssueId");
+  const priority = params.priority == null || params.priority === "" ? "medium" : assertHandoffPriority(requiredString(params, "priority"));
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "handoffs")}
+      (id, link_id, requester_company_id, provider_company_id, source_issue_id, title, description, priority, status, created_by_agent_id, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'proposed', $9, $10, $10)`,
+    [id, link.id, companyId, providerCompanyId, sourceIssueId, checked.title, description, priority, createdByAgentId, now],
+  );
+  return {
+    handoffId: id,
+    linkId: link.id,
+    requesterCompanyId: companyId,
+    providerCompanyId,
+    sourceIssueId,
+    title: checked.title,
+    priority,
+    status: "proposed" as const,
+    next: "A person at the receiving partner company accepts it on the Partners page (Work handoffs tab), which creates the linked task in their workspace.",
+  };
+}
+
+async function companyLabel(ctx: PluginContext, companyId: string): Promise<string> {
+  try {
+    const company = await ctx.companies.get(companyId);
+    if (company?.name) return company.issuePrefix ? `${company.name} (${company.issuePrefix})` : company.name;
+  } catch {
+    // fall back to id
+  }
+  return companyId;
+}
+
+async function acceptWorkHandoff(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
+  if (context.actor.type !== "user") throw new PartnerError("A person accepts a work handoff");
+  const companyId = requiredCompany(context);
+  const handoff = await requireHandoff(ctx, requiredString(params, "handoffId"));
+  const link = await requireLink(ctx, handoff.link_id);
+  acceptHandoff({
+    linkStatus: link.status,
+    providerCompanyId: handoff.provider_company_id,
+    actorCompanyId: companyId,
+    status: handoff.status,
+  });
+  const targetProjectId = optionalString(params, "targetProjectId");
+  const targetAssigneeAgentId = optionalString(params, "targetAssigneeAgentId");
+  const requesterName = await companyLabel(ctx, handoff.requester_company_id);
+  const providerName = await companyLabel(ctx, handoff.provider_company_id);
+  const headerLines = [
+    `> **Partner work handoff from ${requesterName}**`,
+    `> Handoff ID: \`${handoff.id}\` · Use \`post-handoff-update\` to relay deliverables or questions back to ${requesterName}.`,
+  ];
+  const issueBody = handoff.description ? `${headerLines.join("\n")}\n\n${handoff.description}` : headerLines.join("\n");
+  const created = await ctx.issues.create({
+    companyId: handoff.provider_company_id,
+    title: handoff.title,
+    description: issueBody,
+    priority: assertHandoffPriority(handoff.priority),
+    status: "todo",
+    ...(targetProjectId ? { projectId: targetProjectId } : {}),
+    ...(targetAssigneeAgentId ? { assigneeAgentId: targetAssigneeAgentId } : {}),
+    originKind: `plugin:${PLUGIN_ID}`,
+    originId: handoff.id,
+  });
+  const now = new Date().toISOString();
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "handoffs")}
+        SET status = 'active',
+            target_issue_id = $2,
+            target_project_id = $3,
+            target_assignee_agent_id = $4,
+            last_target_status = $5,
+            accepted_by_user_id = $6,
+            updated_at = $7
+      WHERE id = $1`,
+    [handoff.id, created.id, targetProjectId, targetAssigneeAgentId, created.status, context.actor.userId ?? null, now],
+  );
+  if (handoff.source_issue_id) {
+    try {
+      const ref = created.identifier ? `${created.identifier} (${created.title})` : created.title;
+      await ctx.issues.createComment(
+        handoff.source_issue_id,
+        `<!-- partner-handoff-sync:${handoff.id} -->\n**Partner handoff accepted by ${providerName}**\n\nCreated partner task **${ref}** (\`${created.status}\`). Status updates will sync back here automatically.`,
+        handoff.requester_company_id,
+      );
+    } catch (error) {
+      ctx.logger.warn("Partner handoff accept could not comment on source issue", { handoffId: handoff.id, sourceIssueId: handoff.source_issue_id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return {
+    handoffId: handoff.id,
+    status: "active" as const,
+    targetIssueId: created.id,
+    targetIssueIdentifier: created.identifier ?? null,
+    targetProjectId,
+    targetAssigneeAgentId,
+  };
+}
+
+async function postHandoffUpdate(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+  const handoff = await requireHandoff(ctx, requiredString(params, "handoffId"));
+  const outgoing = handoff.requester_company_id === companyId;
+  const incoming = handoff.provider_company_id === companyId;
+  if (!outgoing && !incoming) throw new PartnerError("This workspace is not on that handoff");
+  if (handoff.status !== "active") throw new PartnerError("Updates can only be posted on an active handoff");
+  const message = requiredString(params, "message");
+  const senderName = await companyLabel(ctx, companyId);
+  const destCompanyId = outgoing ? handoff.provider_company_id : handoff.requester_company_id;
+  const destIssueId = outgoing ? handoff.target_issue_id : handoff.source_issue_id;
+  let delivered = false;
+  if (destIssueId) {
+    await ctx.issues.createComment(
+      destIssueId,
+      `<!-- partner-handoff-sync:${handoff.id} -->\n**Partner update from ${senderName}** (handoff \`${handoff.id}\`):\n\n${message}`,
+      destCompanyId,
+    );
+    delivered = true;
+  }
+  const now = new Date().toISOString();
+  await ctx.db.execute(`UPDATE ${table(ctx, "handoffs")} SET updated_at = $2 WHERE id = $1`, [handoff.id, now]);
+  return { handoffId: handoff.id, delivered, destinationCompanyId: destCompanyId, destinationIssueId: destIssueId };
+}
+
+async function cancelWorkHandoff(ctx: PluginContext, companyId: string, params: Record<string, unknown>) {
+  const handoff = await requireHandoff(ctx, requiredString(params, "handoffId"));
+  cancelHandoff({
+    requesterCompanyId: handoff.requester_company_id,
+    providerCompanyId: handoff.provider_company_id,
+    actorCompanyId: companyId,
+    status: handoff.status,
+  });
+  const now = new Date().toISOString();
+  await ctx.db.execute(`UPDATE ${table(ctx, "handoffs")} SET status = 'cancelled', updated_at = $2 WHERE id = $1`, [handoff.id, now]);
+  const actorName = await companyLabel(ctx, companyId);
+  const notifyCompanyId = companyId === handoff.requester_company_id ? handoff.provider_company_id : handoff.requester_company_id;
+  const notifyIssueId = companyId === handoff.requester_company_id ? handoff.target_issue_id : handoff.source_issue_id;
+  if (notifyIssueId) {
+    try {
+      await ctx.issues.createComment(
+        notifyIssueId,
+        `<!-- partner-handoff-sync:${handoff.id} -->\n**Partner handoff cancelled by ${actorName}** (handoff \`${handoff.id}\`).`,
+        notifyCompanyId,
+      );
+    } catch (error) {
+      ctx.logger.warn("Partner handoff cancel comment failed", { handoffId: handoff.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { handoffId: handoff.id, status: "cancelled" as const };
+}
+
+async function onPartnerIssueUpdated(ctx: PluginContext, event: { entityId?: string; companyId: string; payload?: unknown }) {
+  const issueId = event.entityId;
+  if (!issueId) return;
+  const rows = await ctx.db.query<HandoffRow>(
+    `SELECT ${HANDOFF_COLS} FROM ${table(ctx, "handoffs")} WHERE target_issue_id = $1 LIMIT 5`,
+    [issueId],
+  );
+  const active = rows.filter((row) => row.status === "active");
+  if (active.length === 0) return;
+  const payload = event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+    ? (event.payload as Record<string, unknown>)
+    : {};
+  let newStatus = typeof payload.status === "string" ? payload.status : null;
+  let identifier = typeof payload.identifier === "string" ? payload.identifier : null;
+  if (!newStatus) {
+    const issue = await ctx.issues.get(issueId, active[0]!.provider_company_id);
+    newStatus = issue?.status ?? null;
+    identifier = issue?.identifier ?? identifier;
+  }
+  if (!newStatus) return;
+  const now = new Date().toISOString();
+  for (const handoff of active) {
+    if (handoff.last_target_status === newStatus) continue;
+    const nextHandoffStatus: HandoffStatus =
+      newStatus === "done" ? "completed" : newStatus === "cancelled" ? "cancelled" : "active";
+    await ctx.db.execute(
+      `UPDATE ${table(ctx, "handoffs")} SET status = $2, last_target_status = $3, updated_at = $4 WHERE id = $1`,
+      [handoff.id, nextHandoffStatus, newStatus, now],
+    );
+    if (handoff.source_issue_id) {
+      const providerName = await companyLabel(ctx, handoff.provider_company_id);
+      const ref = identifier ? `${identifier} (${handoff.title})` : handoff.title;
+      await ctx.issues.createComment(
+        handoff.source_issue_id,
+        `<!-- partner-handoff-sync:${handoff.id} -->\n**Partner handoff status update from ${providerName}:** **${ref}** is now \`${newStatus}\`${nextHandoffStatus === "completed" ? " (handoff completed)" : nextHandoffStatus === "cancelled" ? " (handoff cancelled)" : ""}.`,
+        handoff.requester_company_id,
+      );
+    }
+  }
+}
+
+async function requireHandoff(ctx: PluginContext, id: string): Promise<HandoffRow> {
+  const rows = await ctx.db.query<HandoffRow>(
+    `SELECT ${HANDOFF_COLS} FROM ${table(ctx, "handoffs")} WHERE id = $1 LIMIT 1`,
+    [id],
+  );
+  const handoff = rows[0];
+  if (!handoff) throw new PartnerError("Work handoff was not found");
+  return handoff;
+}
+
+function optionalString(params: Record<string, unknown>, key: string): string | null {
+  const value = params[key];
+  if (value == null || value === "") return null;
+  if (typeof value !== "string") throw new PartnerError(`${key} must be a string`);
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
 }
 
 function table(ctx: PluginContext, name: string): string {

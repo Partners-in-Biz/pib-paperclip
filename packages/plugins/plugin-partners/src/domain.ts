@@ -8,6 +8,8 @@ export class PartnerError extends Error {
 export type LinkStatus = "pending" | "active";
 export type GrantStatus = "proposed" | "active";
 export type ShareRecordType = "contact" | "company" | "deal" | "invoice";
+export type HandoffStatus = "proposed" | "active" | "completed" | "cancelled";
+export type HandoffPriority = "critical" | "high" | "medium" | "low";
 
 export function orderCompanies(left: string, right: string): [string, string] {
   if (left === right) throw new PartnerError("A company cannot link to itself");
@@ -47,4 +49,47 @@ export function assertRecordType(value: string): ShareRecordType {
     throw new PartnerError("Record type must be contact, company, deal, or invoice");
   }
   return value;
+}
+
+export function assertHandoffPriority(value: string): HandoffPriority {
+  if (value !== "critical" && value !== "high" && value !== "medium" && value !== "low") {
+    throw new PartnerError("priority must be critical, high, medium, or low");
+  }
+  return value;
+}
+
+export function proposeHandoff(input: { linkStatus: LinkStatus; title: string }): { title: string; status: "proposed" } {
+  if (input.linkStatus !== "active") throw new PartnerError("Both companies must accept the link before handing off work");
+  const title = input.title.trim();
+  if (!title) throw new PartnerError("title is required");
+  return { title, status: "proposed" };
+}
+
+export function acceptHandoff(input: {
+  linkStatus: LinkStatus;
+  providerCompanyId: string;
+  actorCompanyId: string;
+  status: HandoffStatus;
+}): { status: "active" } {
+  if (input.linkStatus !== "active") throw new PartnerError("Both companies must accept the link before accepting a handoff");
+  if (input.actorCompanyId !== input.providerCompanyId) {
+    throw new PartnerError("Only the receiving partner company can accept a work handoff");
+  }
+  if (input.status !== "proposed") throw new PartnerError(`Cannot accept a handoff in status ${input.status}`);
+  return { status: "active" };
+}
+
+export function cancelHandoff(input: {
+  requesterCompanyId: string;
+  providerCompanyId: string;
+  actorCompanyId: string;
+  status: HandoffStatus;
+}): { status: "cancelled" } {
+  if (input.actorCompanyId !== input.requesterCompanyId && input.actorCompanyId !== input.providerCompanyId) {
+    throw new PartnerError("This workspace is not on that handoff");
+  }
+  if (input.status === "completed" || input.status === "cancelled") {
+    throw new PartnerError(`Cannot cancel a handoff that is already ${input.status}`);
+  }
+  return { status: "cancelled" };
 }

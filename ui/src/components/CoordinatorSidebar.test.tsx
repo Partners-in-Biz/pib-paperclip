@@ -11,7 +11,7 @@ import { queryKeys } from "@/lib/queryKeys";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const fixture = vi.hoisted(() => ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), pathname: "/COO/issues", collapsed: false, isMobile: false, sessionLoaded: true, setCollapseScope: vi.fn(), toggleCollapsed: vi.fn(), userId: "reviewer", chats: [] as Array<{ isUnreadForMe: boolean }>,
-  recentTasks: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, projectTasks: vi.fn(), enableCases: false, agents: [] as Agent[],
+  recentTasks: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, projectTasks: vi.fn(), enableCases: false, enableGoalsSidebarLink: false, agents: [] as Agent[],
   pluginSlots: [] as unknown[], pluginLaunchers: [] as unknown[], mountProps: [] as Array<{ className?: string }>, setSidebarOpen: vi.fn() }));
 vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () => ({
   companyId: "company", userId: fixture.userId, agents: { data: fixture.agents }, chats: { data: fixture.chats }, session: { isSuccess: fixture.sessionLoaded },
@@ -22,7 +22,7 @@ vi.mock("@/context/DialogContext", () => ({ useDialogActions: () => ({ openNewIs
 vi.mock("@/context/SidebarContext", () => ({ useSidebar: () => ({ collapsed: fixture.collapsed, peeking: false, isMobile: fixture.isMobile, setSidebarOpen: fixture.setSidebarOpen, setCollapseScope: fixture.setCollapseScope, toggleCollapsed: fixture.toggleCollapsed }) }));
 vi.mock("@/api/auth", () => ({ authApi: { getSession: async () => ({ session: { id: "s", userId: "u" }, user: null, memberRestrictions: [] }) } }));
 vi.mock("@/api/attention", () => ({ attentionApi: { list: fixture.attention, summary: fixture.summary } }));
-vi.mock("@/api/instanceSettings", () => ({ instanceSettingsApi: { getExperimental: async () => ({ enableCases: fixture.enableCases }) } }));
+vi.mock("@/api/instanceSettings", () => ({ instanceSettingsApi: { getExperimental: async () => ({ enableCases: fixture.enableCases, enableGoalsSidebarLink: fixture.enableGoalsSidebarLink }) } }));
 vi.mock("@/api/projects", () => ({ projectsApi: { list: async () => fixture.projects } }));
 vi.mock("./SidebarCompanyMenu", () => ({ SidebarCompanyMenu: () => null }));
 vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: { id: "company", issuePrefix: "COO" } }) }));
@@ -63,7 +63,7 @@ function summary(items: AttentionItem[]) {
 let root: Root, container: HTMLDivElement, client: QueryClient;
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); fixture.collapsed = false; fixture.isMobile = false; fixture.sessionLoaded = true; fixture.userId = "reviewer"; fixture.pathname = "/COO/issues";
-  fixture.chats = []; fixture.recentTasks = []; fixture.projects = []; fixture.enableCases = false; fixture.agents = []; fixture.pluginSlots = []; fixture.pluginLaunchers = []; fixture.mountProps = [];
+  fixture.chats = []; fixture.recentTasks = []; fixture.projects = []; fixture.enableCases = false; fixture.enableGoalsSidebarLink = false; fixture.agents = []; fixture.pluginSlots = []; fixture.pluginLaunchers = []; fixture.mountProps = [];
   fixture.summary.mockResolvedValue(summary([pending("question"), pending("review")]));
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -141,6 +141,16 @@ describe("Coordinator pinned pages", () => {
     await renderSidebar();
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!.click());
     expect(document.querySelector('a[href="/cases"]') !== null).toBe(enabled);
+  });
+  it.each([false, true])("keeps Goals reachable in More and pinnable only when enableGoalsSidebarLink is %s", async enabled => {
+    fixture.enableGoalsSidebarLink = enabled;
+    await renderSidebar();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!.click());
+    expect(document.querySelector('a[href="/goals"]') !== null).toBe(enabled);
+    if (enabled) {
+      await click("Pin Goals");
+      expect(pinnedPage("/goals")?.textContent).toBe("Goals");
+    }
   });
   it("announces unread chat totals in expanded and collapsed navigation", async () => {
     fixture.chats = [{ isUnreadForMe: true }, { isUnreadForMe: false }, { isUnreadForMe: true }];
