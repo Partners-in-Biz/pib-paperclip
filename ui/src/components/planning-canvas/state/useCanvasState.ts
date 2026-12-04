@@ -1,7 +1,7 @@
 // PAR-13933: moved verbatim from pages/PlanningCanvas.tsx; no behaviour change.
 import { useMemo, useRef, useState } from "react";
 import { useSearchParams } from "@/lib/router";
-import { type CanvasConnector, type CanvasNode, type CanvasNodeColor, type CanvasStroke, type PersonalNote } from "@paperclipai/shared";
+import { type PlanningCanvasSharedWithUs, type CanvasConnector, type CanvasNode, type CanvasNodeColor, type CanvasStroke, type PersonalNote } from "@paperclipai/shared";
 import { type ToolMode } from "@/components/planning-canvas/canvas-constants";
 import { type WorldRect } from "@/lib/planning-canvas-helpers";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
@@ -17,6 +17,9 @@ export function useCanvasState(ctx: CanvasData) {
     () => boards.find((b) => b.id === activeBoardId) ?? boards[0] ?? null,
     [boards, activeBoardId],
   );
+
+  /** A board a partner company shared with us, open read-only instead of the editable board (M5c). */
+  const [partnerBoard, setPartnerBoard] = useState<PlanningCanvasSharedWithUs | null>(null);
 
   // Local canvas state for 60fps interaction
   const [boardTitle, setBoardTitle] = useState("Canvas");
@@ -95,6 +98,8 @@ export function useCanvasState(ctx: CanvasData) {
   } | null>(null);
 
   return {
+    partnerBoard,
+    setPartnerBoard,
     activeBoardId,
     setActiveBoardId,
     activeBoard,

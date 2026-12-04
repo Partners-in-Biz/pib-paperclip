@@ -11,6 +11,10 @@ import type {
   PlanningCanvasIssueQuery,
   PlanningCanvasItemsRead,
   PlanningCanvasOpBatch,
+  PlanningCanvasPartnerAccess,
+  PlanningCanvasPartnerShare,
+  PlanningCanvasPartnerSharesRead,
+  PlanningCanvasSharedWithUs,
   PlanningCanvasOpBatchResponse,
   UpdatePlanningCanvasSharing,
   UpdatePlanningCanvas,
@@ -104,6 +108,20 @@ export const planningCanvasesApi = {
   /** Owner widens; owner or admin narrows. Leaving `personal` needs an explicit `memberAccess` (Q15). */
   setSharing: (companyId: string, boardId: string, body: UpdatePlanningCanvasSharing) =>
     api.patch<PlanningCanvasBoardSharing & { id: string; userId: string | null }>(`${boardPath(companyId, boardId)}/sharing`, body),
+
+  /** Direct partner shares of a board and the linked partners it could still be shared with (owner view). */
+  partnerShares: (companyId: string, boardId: string) =>
+    api.get<PlanningCanvasPartnerSharesRead>(`${boardPath(companyId, boardId)}/partner-shares`, { cache: "no-store" }),
+
+  setPartnerShare: (companyId: string, boardId: string, partnerCompanyId: string, access: PlanningCanvasPartnerAccess) =>
+    api.put<PlanningCanvasPartnerShare>(`${boardPath(companyId, boardId)}/partner-shares/${partnerCompanyId}`, { access }),
+
+  removePartnerShare: (companyId: string, boardId: string, partnerCompanyId: string) =>
+    api.delete<unknown>(`${boardPath(companyId, boardId)}/partner-shares/${partnerCompanyId}`),
+
+  /** Boards other (linked) companies shared with this company. */
+  sharedWithUs: (companyId: string) =>
+    api.get<PlanningCanvasSharedWithUs[]>(`/companies/${companyId}/planning-canvases/shared-with-us`, { cache: "no-store" }),
 
   agentGrants: (companyId: string, boardId: string) =>
     api.get<PlanningCanvasAgentGrantsRead>(`${boardPath(companyId, boardId)}/agent-grants`, { cache: "no-store" }),
