@@ -319,7 +319,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/companies/import/transfers/:transferId", class: "closed" },
   { method: "POST", path: "/api/companies/import/transfers/:transferId/preview", class: "closed" },
   { method: "POST", path: "/api/companies/import/transfers/:transferId/apply", class: "closed" },
-  { method: "POST", path: "/api/companies", class: "closed" },
+  // PAR-16382: Creating a brand-new organization touches no data of any
+  // existing organization. The route enforces instance_admin or explicit
+  // `company_creator` grant itself and marks non-admin orgs hostAiLoginAllowed=false,
+  // allowing restricted members to own a separate org while staying restricted in existing ones.
+  { method: "POST", path: "/api/companies", class: "open", test: ACCOUNT_TEST },
   { method: "PATCH", path: "/api/companies/:companyId", class: "closed" },
   { method: "PATCH", path: "/api/companies/:companyId/branding", class: "closed" },
   { method: "POST", path: "/api/companies/:companyId/archive", class: "closed" },

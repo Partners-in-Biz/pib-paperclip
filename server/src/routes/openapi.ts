@@ -244,6 +244,7 @@ import {
   archiveCompanyMemberSchema,
   updateMemberPermissionsSchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   // Instance settings
   patchInstanceGeneralSettingsSchema,
   patchInstanceExperimentalSettingsSchema,
@@ -1612,6 +1613,7 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
   "POST /api/admin/users/{userId}/promote-instance-admin",
   "POST /api/admin/users/{userId}/demote-instance-admin",
   "PUT /api/admin/users/{userId}/company-access",
+  "PUT /api/admin/users/{userId}/company-creation",
 ]);
 
 const CREATED_OPERATIONS = new Set([
@@ -10492,6 +10494,24 @@ registry.registerPath({
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,
+  },
+});
+
+registry.registerPath({
+  method: "put",
+  path: "/api/admin/users/{userId}/company-creation",
+  tags: ["admin"],
+  summary: "Grant or revoke per-member organization creation permission (admin)",
+  request: {
+    params: z.object({ userId: z.string() }),
+    body: jsonBody(updateUserCompanyCreationSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
   },
 });
 

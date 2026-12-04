@@ -173,6 +173,14 @@ export const updateUserCompanyAccessSchema = z.object({
 
 export type UpdateUserCompanyAccess = z.infer<typeof updateUserCompanyAccessSchema>;
 
+export const updateUserCompanyCreationSchema = z
+  .object({
+    enabled: z.boolean(),
+  })
+  .strict();
+
+export type UpdateUserCompanyCreation = z.infer<typeof updateUserCompanyCreationSchema>;
+
 /** PUT /companies/:companyId/members/:memberId/restriction (PAR-12608 4.2). */
 export const updateMemberRestrictionSchema = z.object({
   restricted: z.boolean(),

@@ -86,7 +86,14 @@ describe("Companies page", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    if (cloud) queryClient.setQueryData(queryKeys.health, CLOUD_HEALTH);
+    if (cloud) {
+      queryClient.setQueryData(queryKeys.health, CLOUD_HEALTH);
+    } else {
+      queryClient.setQueryData(queryKeys.health, {
+        status: "ok",
+        deploymentMode: "local_trusted",
+      });
+    }
     const root = createRoot(container);
     act(() => {
       root.render(

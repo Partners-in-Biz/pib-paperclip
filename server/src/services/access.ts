@@ -18,6 +18,7 @@ import {
   connectionGrantDelegations,
   connectionGrantMembers,
   connectionGrants,
+  instanceRoleEvents,
   instanceUserRoles,
   issues,
   principalPermissionGrants,
@@ -827,6 +828,83 @@ export function accessService(db: Db) {
       .then((rows) => rows[0] ?? null);
   }
 
+  async function isCompanyCreator(userId: string | null | undefined): Promise<boolean> {
+    if (!userId) return false;
+    const row = await db
+      .select({ id: instanceUserRoles.id })
+      .from(instanceUserRoles)
+      .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "company_creator")))
+      .then((rows) => rows[0] ?? null);
+    return Boolean(row);
+  }
+
+  /**
+   * True when the user may create new organizations on this instance:
+   * either an `instance_admin` or a member granted `company_creator`
+   * (restricted members of existing organizations may hold this grant so they
+   * can create and own a separate organization while staying restricted in
+   * existing ones; PAR-16382).
+   */
+  async function canCreateCompanies(userId: string | null | undefined): Promise<boolean> {
+    if (!userId) return false;
+    const row = await db
+      .select({ id: instanceUserRoles.id })
+      .from(instanceUserRoles)
+      .where(
+        and(
+          eq(instanceUserRoles.userId, userId),
+          inArray(instanceUserRoles.role, ["instance_admin", "company_creator"]),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+    return Boolean(row);
+  }
+
+  async function setCompanyCreator(
+    userId: string,
+    enabled: boolean,
+    actorUserId: string | null = null,
+  ): Promise<{ userId: string; enabled: boolean; changed: boolean }> {
+    return db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: instanceUserRoles.id })
+        .from(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "company_creator")))
+        .then((rows) => rows[0] ?? null);
+
+      if (enabled) {
+        if (existing) {
+          return { userId, enabled: true, changed: false };
+        }
+        await tx
+          .insert(instanceUserRoles)
+          .values({ userId, role: "company_creator" })
+          .onConflictDoNothing();
+        await tx.insert(instanceRoleEvents).values({
+          userId,
+          role: "company_creator",
+          action: "granted",
+          actorUserId,
+        });
+        return { userId, enabled: true, changed: true };
+      }
+
+      if (!existing) {
+        return { userId, enabled: false, changed: false };
+      }
+      await tx
+        .delete(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "company_creator")));
+      await tx.insert(instanceRoleEvents).values({
+        userId,
+        role: "company_creator",
+        action: "revoked",
+        actorUserId,
+      });
+      return { userId, enabled: false, changed: true };
+    });
+  }
+
   async function listUserCompanyAccess(userId: string) {
     return db
       .select()
@@ -1256,6 +1334,9 @@ export function accessService(db: Db) {
     updateMemberAndPermissions,
     promoteInstanceAdmin,
     demoteInstanceAdmin,
+    isCompanyCreator,
+    canCreateCompanies,
+    setCompanyCreator,
     listUserCompanyAccess,
     setUserCompanyAccess,
     setPrincipalGrants,

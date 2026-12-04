@@ -22,6 +22,7 @@ const companySnapshotSchema: z.ZodType<Company> = z.object({
   feedbackDataSharingConsentAt: z.coerce.date().nullable(),
   feedbackDataSharingConsentByUserId: z.string().nullable(),
   feedbackDataSharingTermsVersion: z.string().nullable(),
+  hostAiLoginAllowed: z.boolean().optional(),
   logoAssetId: z.string().nullable(),
   logoUrl: z.string().nullable(),
   createdAt: z.coerce.date(),
@@ -34,6 +35,7 @@ const bootstrapSchema: z.ZodType<BoardBootstrap> = z.object({
   boardAccess: z.object({
     userId: z.string().min(1),
     isInstanceAdmin: z.boolean(),
+    canCreateCompanies: z.boolean().optional(),
     companyIds: z.array(z.string().min(1)),
   }),
 });

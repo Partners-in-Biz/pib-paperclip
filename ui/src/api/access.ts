@@ -230,6 +230,7 @@ export type AdminUserDirectoryEntry = {
   name: string | null;
   image: string | null;
   isInstanceAdmin: boolean;
+  canCreateCompanies?: boolean;
   activeCompanyMembershipCount: number;
 };
 
@@ -261,6 +262,7 @@ export type CurrentBoardAccess = {
   user: { id: string; email: string | null; name: string | null; image: string | null } | null;
   userId: string;
   isInstanceAdmin: boolean;
+  canCreateCompanies?: boolean;
   companyIds: string[];
   memberships?: Array<{
     companyId: string;
@@ -448,6 +450,12 @@ export const accessApi = {
 
   setUserCompanyAccess: (userId: string, companyIds: string[]) =>
     api.put<UserCompanyAccessResponse>(`/admin/users/${userId}/company-access`, { companyIds }),
+
+  setUserCompanyCreation: (userId: string, enabled: boolean) =>
+    api.put<{ userId: string; isInstanceAdmin: boolean; canCreateCompanies: boolean }>(
+      `/admin/users/${userId}/company-creation`,
+      { enabled },
+    ),
 
   getCurrentBoardAccess: () =>
     api.get<CurrentBoardAccess>("/cli-auth/me"),

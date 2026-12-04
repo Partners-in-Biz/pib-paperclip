@@ -41,6 +41,7 @@ import {
 } from "./lib/onboarding-route";
 import { filterHiddenInstanceSettingsPath, normalizeRememberedInstanceSettingsPath } from "./lib/instance-settings";
 import { useCloudInstance } from "./hooks/useCloudInstance";
+import { useCanCreateCompanies } from "./hooks/useCanCreateCompanies";
 import { useStreamlinedUiEnabled } from "./hooks/useStreamlinedUiEnabled";
 import { cloudStackCreateUrl } from "./lib/cloudLinks";
 import { navigateTopLevel } from "@/lib/browserNavigation";
@@ -580,6 +581,7 @@ export function OnboardingRoutePage() {
   const { openOnboarding } = useDialogActions();
   const { t } = useTranslation();
   const cloudInstance = useCloudInstance();
+  const { canCreateCompanies, loaded: canCreateCompaniesLoaded } = useCanCreateCompanies();
   const createStackUrl = cloudStackCreateUrl(cloudInstance?.cloudBaseUrl ?? null);
   const { onboardingOpen, onboardingRouteDismissed } = useDialogState();
   const { companyPrefix } = useParams<{ companyPrefix?: string }>();
@@ -622,6 +624,10 @@ export function OnboardingRoutePage() {
                 defaultValue:
                   "Organizations are created in Paperclip Cloud. This instance can't reach it right now — try again from your Cloud portfolio.",
               })}
+            </p>
+          ) : !matchedCompany && !cloudInstance && canCreateCompaniesLoaded && !canCreateCompanies ? (
+            <p className="text-sm text-muted-foreground" data-testid="onboarding-no-create-permission">
+              You do not have permission to create organizations. Ask an instance administrator.
             </p>
           ) : (
             <Button
@@ -731,7 +737,21 @@ function NoCompaniesStartPage() {
   // A managed stack with no visible companies is a loading or error state, not
   // an invitation to create one in-app — creation lives on Cloud (403 floor).
   const cloudInstance = useCloudInstance();
+  const { canCreateCompanies, loaded: canCreateCompaniesLoaded } = useCanCreateCompanies();
   const createStackUrl = cloudStackCreateUrl(cloudInstance?.cloudBaseUrl ?? null);
+
+  if (!cloudInstance && canCreateCompaniesLoaded && !canCreateCompanies) {
+    return (
+      <div className="mx-auto max-w-xl py-10">
+        <div className="rounded-lg border border-border bg-card p-6" data-testid="no-companies-empty-state">
+          <h1 className="text-xl font-semibold">No organizations yet</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            You are not a member of an organization yet. Ask an administrator for an invitation.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-xl py-10">

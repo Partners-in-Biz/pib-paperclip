@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -70,7 +70,7 @@ export function boardAuthService(db: Db) {
     }
   }
   async function resolveBoardAccess(userId: string, authorityDb: Pick<Db, "select"> = db) {
-    const [user, memberships, adminRole] = await Promise.all([
+    const [user, memberships, roles] = await Promise.all([
       authorityDb
         .select({
           id: authUsers.id,
@@ -82,17 +82,25 @@ export function boardAuthService(db: Db) {
         .then((rows) => rows[0] ?? null),
       loadActorMemberships(authorityDb, { userId, activeOnly: true }),
       authorityDb
-        .select({ id: instanceUserRoles.id })
+        .select({ role: instanceUserRoles.role })
         .from(instanceUserRoles)
-        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
-        .then((rows) => rows[0] ?? null),
+        .where(
+          and(
+            eq(instanceUserRoles.userId, userId),
+            inArray(instanceUserRoles.role, ["instance_admin", "company_creator"]),
+          ),
+        ),
     ]);
+
+    const isInstanceAdmin = roles.some((row) => row.role === "instance_admin");
+    const isCompanyCreator = roles.some((row) => row.role === "company_creator");
 
     return {
       user,
       companyIds: memberships.map((row) => row.companyId),
       memberships,
-      isInstanceAdmin: Boolean(adminRole),
+      isInstanceAdmin,
+      canCreateCompanies: isInstanceAdmin || isCompanyCreator,
     };
   }
 

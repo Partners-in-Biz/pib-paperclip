@@ -2396,6 +2396,7 @@ export {
   updateMemberPermissionsSchema,
   searchAdminUsersQuerySchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   updateMemberRestrictionSchema,
   updateMemberRestrictionModeSchema,
   type CreateCostEvent,

@@ -29,6 +29,25 @@ const mockSidebarPreferencesApi = vi.hoisted(() => ({
   updateCompanyOrder: vi.fn(),
 }));
 const mockNavigateTopLevel = vi.hoisted(() => vi.fn());
+const mockCanCreateCompanies = vi.hoisted(() => ({ value: true, loaded: true }));
+const mockMemberRestriction = vi.hoisted(() => ({ enforced: false }));
+
+vi.mock("@/hooks/useCanCreateCompanies", () => ({
+  useCanCreateCompanies: () => ({
+    canCreateCompanies: mockCanCreateCompanies.value,
+    loaded: mockCanCreateCompanies.loaded,
+  }),
+}));
+
+vi.mock("../context/MemberRestrictionContext", () => ({
+  useMemberRestriction: () => ({
+    restricted: mockMemberRestriction.enforced,
+    mode: mockMemberRestriction.enforced ? "enforce" : "off",
+    enforced: mockMemberRestriction.enforced,
+    loading: false,
+    isPageHidden: () => false,
+  }),
+}));
 
 vi.mock("@/api/auth", () => ({
   authApi: mockAuthApi,
@@ -158,6 +177,9 @@ describe("SidebarCompanyMenu", () => {
       updatedAt: null,
     });
     mockLocation.pathname = "/PAP/dashboard";
+    mockCanCreateCompanies.value = true;
+    mockCanCreateCompanies.loaded = true;
+    mockMemberRestriction.enforced = false;
     mockCompanyState.companies = null;
     mockCompanyState.companyListUnavailable = false;
   });
@@ -617,6 +639,30 @@ describe("SidebarCompanyMenu", () => {
       expect(mockSetSelectedCompanyId).toHaveBeenCalledWith("company-3");
       expect(mockNavigate).toHaveBeenCalledWith("/ANA/dashboard");
       expect(mockNavigateTopLevel).not.toHaveBeenCalled();
+      act(() => root.unmount());
+    });
+  });
+
+  describe("company_creator grant visibility (PAR-16382)", () => {
+    it("hides Create organization when canCreateCompanies is false", async () => {
+      mockCanCreateCompanies.value = false;
+      const { root } = renderMenu();
+      await flushReact();
+      await flushReact();
+      await openMenu("Open Acme Labs organization switcher");
+      expect(document.body.textContent).not.toContain("Create organization");
+      act(() => root.unmount());
+    });
+
+    it("shows Create organization for a restricted member granted company_creator while keeping Invite people hidden", async () => {
+      mockCanCreateCompanies.value = true;
+      mockMemberRestriction.enforced = true;
+      const { root } = renderMenu();
+      await flushReact();
+      await flushReact();
+      await openMenu("Open Acme Labs organization switcher");
+      expect(document.body.textContent).toContain("Create organization");
+      expect(document.body.textContent).not.toContain("Invite people");
       act(() => root.unmount());
     });
   });

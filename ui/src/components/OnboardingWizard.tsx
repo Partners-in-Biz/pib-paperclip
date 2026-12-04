@@ -2390,6 +2390,9 @@ function OnboardingWizardInner({
       setSelectedCompanyId(company.id);
       setStep(3);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
+      }
       setError(err instanceof Error ? err.message : "Failed to create organization");
     } finally {
       creatingCompanyRef.current = false;
