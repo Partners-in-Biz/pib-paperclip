@@ -17,7 +17,7 @@ export function ProjectCanvasTab({ companyId, projectId }: { companyId: string; 
     <section aria-label="Project canvas boards" data-testid="project-canvas-tab" className="flex flex-col gap-2">
       {boards.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No board is shared with this project yet. Open a board in the Planning Canvas and share it with a project.
+          No canvas is shared with this project yet. Open a board in Canvases and share it with a project.
         </p>
       ) : null}
       <ul className="flex flex-col gap-1.5">

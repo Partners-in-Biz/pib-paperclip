@@ -46,7 +46,7 @@ export function PlanningCanvas() {
   if (!selectedCompanyId) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-        Select a company to open the Planning Canvas.
+        Select a company to open Canvases.
       </div>
     );
   }

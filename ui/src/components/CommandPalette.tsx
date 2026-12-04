@@ -383,7 +383,7 @@ export function CommandPalette() {
             }}
           >
             <PenTool className="mr-2 h-4 w-4" />
-            Go to Planning Canvas
+            Go to Canvases
           </CommandItem>
           {onIssueDetail && fileViewerEnabled && (
             <CommandItem

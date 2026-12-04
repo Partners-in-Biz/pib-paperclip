@@ -288,7 +288,7 @@ export function exportBoardToMarkdown(
   connectors: CanvasConnector[],
   notesById: Map<string, PersonalNote>,
 ): string {
-  const sections: string[] = [`# ${boardTitle.trim() || "Planning Canvas"}`];
+  const sections: string[] = [`# ${boardTitle.trim() || "Canvas"}`];
   const frames = nodes.filter((n) => n.kind === "frame");
   const claimedIds = new Set<string>();
   const nodeById = new Map(nodes.map((n) => [n.id, n]));

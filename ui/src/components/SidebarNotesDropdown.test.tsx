@@ -55,7 +55,7 @@ describe("SidebarNotesDropdown", () => {
     container.remove();
   });
 
-  it("expands to show Note list, Planning Canvas, and New note actions", () => {
+  it("expands to show Note list, Canvases, and New note actions", () => {
     const root = createRoot(container);
     act(() => {
       root.render(<SidebarNotesDropdown coordinator />);
@@ -72,7 +72,7 @@ describe("SidebarNotesDropdown", () => {
 
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector('a[href="/notes"]')?.textContent).toContain("Note list");
-    expect(container.querySelector('a[href="/planning-canvas"]')?.textContent).toContain("Planning Canvas");
+    expect(container.querySelector('a[href="/planning-canvas"]')?.textContent).toContain("Canvases");
 
     const inlineNewNoteBtn = container.querySelector('button[aria-label="New note"]') as HTMLButtonElement | null;
     expect(inlineNewNoteBtn).not.toBeNull();

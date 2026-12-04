@@ -484,14 +484,14 @@ export function Notes() {
     onSuccess: (board) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.planningCanvases.list(selectedCompanyId!) });
       pushToast({
-        title: "Added to Planning Canvas",
+        title: "Added to Canvas",
         body: `Placed on “${board.title}”`,
         tone: "success",
       });
     },
     onError: (err) => {
       pushToast({
-        title: "Could not add to Planning Canvas",
+        title: "Could not add to Canvas",
         body: err instanceof Error ? err.message : String(err),
         tone: "error",
       });
@@ -1650,7 +1650,7 @@ function NoteEditorPane({
             variant="ghost"
             disabled={isSendingToCanvas}
             onClick={onSendToCanvas}
-            title="Place this note onto your Planning Canvas board"
+            title="Place this note onto your Canvas board"
           >
             <LayoutGrid className="size-3.5 text-blue-500" />
             {isSendingToCanvas ? "Placing…" : "Send to Canvas"}
