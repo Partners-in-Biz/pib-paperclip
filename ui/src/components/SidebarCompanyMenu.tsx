@@ -34,6 +34,7 @@ import {
 import { useCompany } from "@/context/CompanyContext";
 import { useDialogActions } from "@/context/DialogContext";
 import { useCloudInstance } from "@/hooks/useCloudInstance";
+import { useCanCreateCompanies } from "@/hooks/useCanCreateCompanies";
 import { useHiddenSettings } from "@/hooks/useHiddenSettings";
 import { useCompanyOrder } from "@/hooks/useCompanyOrder";
 import { useSignOut } from "@/hooks/useSignOut";
@@ -204,6 +205,7 @@ function BuiltinCompanyMenu({ open: controlledOpen, onOpenChange, showChevron = 
   const currentName = selectedCompany?.name ?? null;
   // Managed hosts forbid local company creation. Their extension owns that action.
   const companyCreationManaged = Boolean(useCloudInstance());
+  const { canCreateCompanies } = useCanCreateCompanies();
 
   const signOutMutation = useSignOut({ onSignedOut: closeNavigationChrome });
 
@@ -366,7 +368,7 @@ function BuiltinCompanyMenu({ open: controlledOpen, onOpenChange, showChevron = 
           ) : null}
         </FlyoutOptions>
         <FlyoutOptions className="flex flex-col gap-0.5 border-t border-border px-2.5 pb-2.5 pt-2">
-          {!companyCreationManaged && !memberRestricted && (
+          {!companyCreationManaged && canCreateCompanies && (
             <DropdownMenuItem
               onClick={addCompany}
               className={ORGANIZATION_ACTION_CLASS}

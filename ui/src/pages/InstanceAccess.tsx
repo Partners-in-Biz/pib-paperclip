@@ -88,10 +88,33 @@ export function InstanceAccess() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.access.adminUsers(search) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
       if (selectedUserId) {
         await queryClient.invalidateQueries({ queryKey: queryKeys.access.userCompanyAccess(selectedUserId) });
       }
       pushToast({ title: "Instance role updated", tone: "success" });
+    },
+  });
+
+  const setCompanyCreationMutation = useMutation({
+    mutationFn: async (enabled: boolean) => {
+      if (!selectedUserId) throw new Error("No user selected");
+      return accessApi.setUserCompanyCreation(selectedUserId, enabled);
+    },
+    onSuccess: async (_data, enabled) => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.access.adminUsers(search) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.access.currentBoardAccess });
+      pushToast({
+        title: enabled ? "Organization creation enabled" : "Organization creation revoked",
+        tone: "success",
+      });
+    },
+    onError: (error) => {
+      pushToast({
+        title: "Failed to update organization creation permission",
+        body: error instanceof Error ? error.message : "Request failed",
+        tone: "error",
+      });
     },
   });
 
@@ -214,6 +237,31 @@ export function InstanceAccess() {
                   {selectedUser?.isInstanceAdmin ? "Remove instance admin" : "Promote to instance admin"}
                 </Button>
               </div>
+
+              {!selectedUser?.isInstanceAdmin && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border px-4 py-3"
+                  data-testid="instance-access-company-creation-card"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="text-sm font-medium">May create organizations</div>
+                    <p className="text-xs text-muted-foreground">
+                      Allows this member to create and own their own organizations without granting admin access to other organizations. Organizations they create require their own API keys and cannot use this server&apos;s AI sign-ins or host commands.
+                    </p>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium">
+                    <Checkbox
+                      aria-label="May create organizations"
+                      checked={selectedUser?.canCreateCompanies === true}
+                      disabled={setCompanyCreationMutation.isPending}
+                      onCheckedChange={(checked) => {
+                        setCompanyCreationMutation.mutate(Boolean(checked));
+                      }}
+                    />
+                    <span>{selectedUser?.canCreateCompanies ? "Enabled" : "Disabled"}</span>
+                  </label>
+                </div>
+              )}
 
               <div className="space-y-3">
                 <div>

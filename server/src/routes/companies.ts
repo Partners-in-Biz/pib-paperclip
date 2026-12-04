@@ -1231,13 +1231,41 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
     next();
   }, validate(createCompanySchema), async (req, res) => {
     assertBoard(req);
-    if (!(req.actor.source === "local_implicit" || req.actor.isInstanceAdmin)) {
-      throw forbidden("Instance admin required");
+    const isLocalBoard = req.actor.source === "local_implicit";
+    let creatorIsProvenAdmin = isLocalBoard;
+    if (!creatorIsProvenAdmin && req.actor.isInstanceAdmin === true) {
+      // Positive admin proof for hostAiLoginAllowed: any error fails closed to false.
+      try {
+        creatorIsProvenAdmin = req.actor.userId
+          ? await access.isInstanceAdmin(req.actor.userId)
+          : false;
+      } catch {
+        creatorIsProvenAdmin = false;
+      }
     }
+    if (!creatorIsProvenAdmin) {
+      const eligibleGrantSource =
+        req.actor.type === "board" &&
+        (req.actor.source === "session" || req.actor.source === "board_key") &&
+        Boolean(req.actor.userId);
+      const allowedByGrant = eligibleGrantSource
+        ? await access.canCreateCompanies(req.actor.userId)
+        : false;
+      if (!allowedByGrant) {
+        throw forbidden("You do not have permission to create organizations. Ask an instance administrator.");
+      }
+    }
+    const createdVia = isLocalBoard
+      ? "local_board"
+      : creatorIsProvenAdmin
+        ? "instance_admin"
+        : "company_creator_grant";
     const ownerPrincipalId = req.actor.userId ?? "local-board";
     const company = await svc.create({
       ...req.body,
       defaultResponsibleUserId: req.body.defaultResponsibleUserId ?? ownerPrincipalId,
+      // Explicitly written after req.body spread so a grant holder cannot mass-assign true.
+      hostAiLoginAllowed: creatorIsProvenAdmin,
     });
     await access.ensureMembership(company.id, "user", ownerPrincipalId, "owner", "active");
     await access.ensureRoleDefaultGrants(
@@ -1253,7 +1281,7 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
       action: "company.created",
       entityType: "company",
       entityId: company.id,
-      details: { name: company.name },
+      details: { name: company.name, createdVia },
     });
     if (company.budgetMonthlyCents > 0) {
       await budgets.upsertPolicy(

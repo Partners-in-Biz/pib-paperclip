@@ -3235,6 +3235,13 @@
       "when": 1796378800000,
       "tag": "0463_company_host_ai_login_allowed",
       "breakpoints": true
+    },
+    {
+      "idx": 464,
+      "version": "7",
+      "when": 1796381500000,
+      "tag": "0464_instance_role_events",
+      "breakpoints": true
     }
   ]
 }

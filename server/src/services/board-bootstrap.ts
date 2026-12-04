@@ -21,6 +21,7 @@ export async function loadBoardBootstrap(db: Db, principal: {
     boardAccess: {
       userId: principal.userId,
       isInstanceAdmin: access.isInstanceAdmin,
+      canCreateCompanies: access.canCreateCompanies,
       companyIds: access.companyIds,
     },
   };

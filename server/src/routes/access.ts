@@ -51,6 +51,7 @@ import {
   archiveCompanyMemberSchema,
   updateMemberPermissionsSchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   updateMemberRestrictionSchema,
   updateMemberRestrictionModeSchema,
   PERMISSION_KEYS,
@@ -2955,6 +2956,7 @@ export function accessRoutes(
       user: accessSnapshot.user,
       userId: req.actor.userId,
       isInstanceAdmin: accessSnapshot.isInstanceAdmin,
+      canCreateCompanies: accessSnapshot.canCreateCompanies,
       companyIds: accessSnapshot.companyIds,
       memberships: accessSnapshot.memberships,
       source: req.actor.source ?? "none",
@@ -4897,18 +4899,31 @@ export function accessRoutes(
         (membershipCountByUserId.get(membership.principalId) ?? 0) + 1,
       );
     }
-    const adminIds = new Set(
-      await Promise.all(
+    const [adminIds, companyCreatorIds] = await Promise.all([
+      Promise.all(
         userIds.map(async (userId) =>
           (await access.isInstanceAdmin(userId)) ? userId : null,
         ),
-      ).then((values) => values.filter((value): value is string => Boolean(value))),
-    );
+      ).then((values) => new Set(values.filter((value): value is string => Boolean(value)))),
+      userIds.length
+        ? db
+            .select({ userId: instanceUserRoles.userId })
+            .from(instanceUserRoles)
+            .where(
+              and(
+                inArray(instanceUserRoles.userId, userIds),
+                eq(instanceUserRoles.role, "company_creator"),
+              ),
+            )
+            .then((rows) => new Set(rows.map((row) => row.userId)))
+        : Promise.resolve(new Set<string>()),
+    ]);
 
     res.json(
       filteredUsers.slice(0, 50).map((user) => ({
         ...toUserProfile(user),
         isInstanceAdmin: adminIds.has(user.id),
+        canCreateCompanies: adminIds.has(user.id) || companyCreatorIds.has(user.id),
         activeCompanyMembershipCount:
           membershipCountByUserId.get(user.id) ?? 0,
       })),
@@ -4948,6 +4963,27 @@ export function accessRoutes(
       );
       res.json(await loadUserCompanyAccessResponse(db, access, userId));
     }
+  );
+
+  router.put(
+    "/admin/users/:userId/company-creation",
+    validate(updateUserCompanyCreationSchema),
+    async (req, res) => {
+      await assertInstanceAdmin(req);
+      assertAccessAdminVisible();
+      const userId = req.params.userId as string;
+      const result = await access.setCompanyCreator(
+        userId,
+        req.body.enabled === true,
+        req.actor.userId ?? null,
+      );
+      const isAdmin = await access.isInstanceAdmin(userId);
+      res.json({
+        userId: result.userId,
+        isInstanceAdmin: isAdmin,
+        canCreateCompanies: isAdmin || result.enabled,
+      });
+    },
   );
 
   router.put(

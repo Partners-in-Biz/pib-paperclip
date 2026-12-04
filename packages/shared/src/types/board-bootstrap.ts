@@ -8,6 +8,7 @@ export interface BoardBootstrap {
   boardAccess: {
     userId: string;
     isInstanceAdmin: boolean;
+    canCreateCompanies?: boolean;
     companyIds: string[];
   };
 }

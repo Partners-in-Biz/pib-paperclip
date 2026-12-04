@@ -24,7 +24,12 @@ export function boardAccessQueryOptions(
         onAccountChanged();
         throw new ApiError("The signed-in account changed. Checking your session again.", 401, { code: "session_changed" });
       }
-      return { userId: access.userId, isInstanceAdmin: access.isInstanceAdmin, companyIds: access.companyIds };
+      return {
+        userId: access.userId,
+        isInstanceAdmin: access.isInstanceAdmin,
+        canCreateCompanies: access.canCreateCompanies,
+        companyIds: access.companyIds,
+      };
     },
   };
 }
