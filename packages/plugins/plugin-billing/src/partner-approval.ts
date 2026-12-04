@@ -9,21 +9,35 @@
  * to the CRM), is safe to run twice (Partners re-sends a decision until it is acknowledged) and never moves a quote that
  * has since been converted, declined or edited away.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { formatMoneyMinor, partnerApprovalKey, requestPartnerApproval, type PartnerApprovalDecided } from "@partnersinbiz/pib-plugin-kit";
-import { getQuote, saveQuoteStatus, table, type QuoteRow } from "./db.js";
+import { getQuote, quoteLinesFor, saveQuoteStatus, table, type QuoteRow } from "./db.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+
+const CHANGES_MARKER = "Partner requested changes [";
+
+/** What the partner approves: the total, every line, and how many times they already asked for changes. A quote re-sent after a change request is a new version, so it gets a new card. */
+export async function quoteVersion(ctx: PluginContext, quote: QuoteRow): Promise<string> {
+  const lines = (await quoteLinesFor(ctx, quote.id)).map((l) => [l.description, Number(l.quantity), Number(l.unit_amount_minor), l.tax_code ?? null]);
+  const asked = await ctx.db.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM ${table(ctx, "follow_ups")} WHERE company_id = $1 AND subject_kind = 'quote' AND subject_id = $2 AND created_by LIKE $3`,
+    [quote.company_id, quote.id, `${CHANGES_MARKER}%`],
+  );
+  return createHash("sha256").update(JSON.stringify([Number(quote.total_minor), quote.currency, lines, Number(asked[0]?.n ?? 0)])).digest("hex").slice(0, 16);
+}
 
 export async function offerQuoteToPartner(ctx: PluginContext, quote: QuoteRow): Promise<boolean> {
   // A contact is a person, not a company a partner org can be bound to.
   if (quote.customer_kind !== "company" || !quote.customer_ref) return false;
   const number = invoiceNumberLabel(quote.number);
   const total = formatMoneyMinor(Number(quote.total_minor), quote.currency);
+  const version = await quoteVersion(ctx, quote);
   return requestPartnerApproval(ctx, quote.company_id, {
-    key: partnerApprovalKey("quote", quote.id),
+    key: partnerApprovalKey("quote", quote.id, version),
     kind: "quote",
     originRef: quote.id,
+    version,
     crmCompanyId: quote.customer_ref,
     title: `Quote ${number}`,
     summary: `Quote ${number} for ${total} is waiting for your acceptance.`,
@@ -42,7 +56,7 @@ export async function applyPartnerQuoteDecision(
   const who = decided.partnerCompanyName ?? "The partner";
   if (decided.decision === "changes_requested") {
     // Billing cannot edit a sent quote on the client's say-so: the note lands where the account manager looks (follow-ups).
-    const marker = `Partner requested changes [${decided.key}]`;
+    const marker = `${CHANGES_MARKER}${decided.key}]`;
     const have = await ctx.db.query<{ id: string }>(
       `SELECT id FROM ${table(ctx, "follow_ups")} WHERE company_id = $1 AND subject_kind = 'quote' AND subject_id = $2 AND created_by = $3 LIMIT 1`,
       [companyId, quote.id, marker.slice(0, 120)],
@@ -55,6 +69,8 @@ export async function applyPartnerQuoteDecision(
     return "applied";
   }
   if (quote.status === "accepted" || quote.status === "converted") return "already_applied";
+  // The quote was revised or re-sent after this card: the partner approved an older version.
+  if (decided.version && decided.version !== (await quoteVersion(ctx, quote))) return "stale";
   if (quote.status !== "sent" && quote.status !== "draft" && quote.status !== "expired") return "not_open";
   quote.status = "accepted";
   quote.accepted_at = decided.decidedAt;

@@ -50,7 +50,24 @@ describe.skipIf(!available)("partner quote approval (postgres)", () => {
   it("offers a sent quote of a CRM company to Partners, once per send", async () => {
     const id = await sentQuote("company", "co-acme");
     expect(requests()).toHaveLength(1);
-    expect(requests()[0]!.payload).toMatchObject({ key: `quote:${id}`, kind: "quote", originRef: id, crmCompanyId: "co-acme", title: expect.stringContaining("Quote") });
+    expect(requests()[0]!.payload).toMatchObject({ key: `quote:${id}:${requests()[0]!.payload && (requests()[0]!.payload as { version: string }).version}`, kind: "quote", originRef: id, crmCompanyId: "co-acme", title: expect.stringContaining("Quote") });
+  });
+
+  it("a revised quote re-sent after a change request gets a NEW card key; a decision on the old version is stale", async () => {
+    const id = await sentQuote("company", "co-acme");
+    const first = requests()[0]!.payload as { key: string; version: string };
+    await decide(id, { key: first.key, version: first.version, decision: "changes_requested", note: "Lower it" });
+    await h.call("billing.set-quote-status", { quoteId: id, status: "expired" });
+    h.emitted.length = 0;
+    await h.call("billing.set-quote-status", { quoteId: id, status: "sent" });
+    const second = requests()[0]!.payload as { key: string; version: string };
+    expect(second.key).not.toBe(first.key);
+    expect(second.version).not.toBe(first.version);
+    await decide(id, { key: first.key, version: first.version });
+    expect(applied().at(-1)!.payload).toMatchObject({ key: first.key, outcome: "stale" });
+    expect((await q(`SELECT status FROM ${NAMESPACE}.quotes WHERE id = $1`, [id]))[0]).toMatchObject({ status: "sent" });
+    await decide(id, { key: second.key, version: second.version });
+    expect((await q(`SELECT status FROM ${NAMESPACE}.quotes WHERE id = $1`, [id]))[0]).toMatchObject({ status: "accepted" });
   });
 
   it("does not offer a quote to a person (a contact): only companies can be bound to a partner org", async () => {

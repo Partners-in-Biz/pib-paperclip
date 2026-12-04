@@ -21,6 +21,7 @@ CREATE TABLE plugin_partners_f5013a90fc.partner_approvals (
   decided_by_user_id text,
   decided_at timestamptz,
   applied_at timestamptz,
+  outcome text,
   deliveries integer NOT NULL DEFAULT 0,
   last_delivery_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),

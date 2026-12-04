@@ -5,7 +5,7 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { readPartnerApprovalDecided } from "@partnersinbiz/pib-plugin-kit";
-import { resendDelayMinutes } from "../src/approvals.js";
+import { notAppliedMessage, resendDelayMinutes, sweepStaleCreating } from "../src/approvals.js";
 import { createFakeDb, type Row, type Store } from "./helpers/fake-db.js";
 
 const PAR = "co-par"; // the company asking (Billing, Social, SEO or Studio runs here)
@@ -109,7 +109,7 @@ describe("In-Paperclip partner approvals (M6)", () => {
     expect(readPartnerApprovalDecided(decided[0]!, ["quote"])).toMatchObject({ key: "quote:q-1", decision: "approved" });
     expect(decided[0]!.payload).toMatchObject({ key: "quote:q-1", kind: "quote", originRef: "q-1", decision: "approved", version: "v1", partnerCompanyId: PARA });
     expect(store.partner_approvals![0]).toMatchObject({ status: "decided", decision: "approved", deliveries: 1 });
-    expect((await harness.ctx.issues.get(issue!.id, PARA))!.status).toBe("done");
+    expect((await harness.ctx.issues.get(issue!.id, PARA))!.status).not.toBe("done");
 
     // Not yet acknowledged, but inside the backoff window: no second send.
     await harness.runJob("approval-sync");
@@ -122,7 +122,8 @@ describe("In-Paperclip partner approvals (M6)", () => {
 
     // The origin applied it: acknowledged, never sent again.
     await harness.emit(BILLING_APPLIED as never, { key: "quote:q-1", outcome: "applied" }, { companyId: PAR });
-    expect(store.partner_approvals![0]).toMatchObject({ status: "applied" });
+    expect(store.partner_approvals![0]).toMatchObject({ status: "applied", outcome: "applied" });
+    expect((await harness.ctx.issues.get(issue!.id, PARA))!.status).toBe("done");
     store.partner_approvals![0]!.last_delivery_at = new Date(Date.now() - 3 * 3_600_000).toISOString();
     await harness.runJob("approval-sync");
     expect(decided).toHaveLength(2);
@@ -137,6 +138,40 @@ describe("In-Paperclip partner approvals (M6)", () => {
     await harness.runJob("approval-sync");
     expect(decided).toHaveLength(1);
     expect(decided[0]!.payload).toMatchObject({ decision: "changes_requested" });
+  });
+
+  it.each(["not_open", "stale", "gone"])("a decision the sender could not apply (%s) is stored, said so in plain words, and the issue stays open", async (outcome) => {
+    const { harness, store } = await boot();
+    await harness.emit(BILLING_REQUESTED as never, request(), { companyId: PAR });
+    const [issue] = await partnerIssues(harness);
+    const [card] = await harness.ctx.issues.listInteractions(issue!.id, PARA);
+    await harness.ctx.issues.respondInteraction(issue!.id, card!.id, { action: "accept", actorUserId: "u-books" }, PARA);
+    await harness.runJob("approval-sync");
+    // Recorded, not yet "sent" or finished.
+    let comments = await harness.ctx.issues.listComments(issue!.id, PARA);
+    expect(comments.map((c) => c.body).join("\n")).toContain("was recorded");
+    expect(comments.map((c) => c.body).join("\n")).not.toContain("was sent to the sender");
+    expect((await harness.ctx.issues.get(issue!.id, PARA))!.status).not.toBe("done");
+
+    await harness.emit(BILLING_APPLIED as never, { key: "quote:q-1", outcome }, { companyId: PAR });
+    await harness.emit(BILLING_APPLIED as never, { key: "quote:q-1", outcome }, { companyId: PAR }); // a repeat says nothing new
+    expect(store.partner_approvals![0]).toMatchObject({ status: "applied", outcome });
+    comments = await harness.ctx.issues.listComments(issue!.id, PARA);
+    const notApplied = comments.filter((c) => c.body.includes("NOT applied"));
+    expect(notApplied).toHaveLength(1);
+    expect(notApplied[0]!.body).toBe(notAppliedMessage(outcome, "Partners in Biz"));
+    expect((await harness.ctx.issues.get(issue!.id, PARA))!.status).not.toBe("done");
+  });
+
+  it("frees a request whose card creation crashed (creating for over 10 minutes) so it can be asked again", async () => {
+    const { harness, store } = await boot();
+    store.partner_approvals!.push({ id: "old", origin_company_id: PAR, key: "quote:q-1", status: "creating", created_at: new Date(Date.now() - 20 * 60_000).toISOString() });
+    store.partner_approvals!.push({ id: "fresh", origin_company_id: PAR, key: "quote:q-9", status: "creating", created_at: new Date().toISOString() });
+    await harness.runJob("approval-sync");
+    expect(store.partner_approvals!.map((r) => r.id)).toEqual(["fresh"]);
+    await harness.emit(BILLING_REQUESTED as never, request(), { companyId: PAR });
+    expect(await partnerIssues(harness)).toHaveLength(1);
+    expect(await sweepStaleCreating(harness.ctx)).toBe(0);
   });
 
   it("backs off 1, 2, 4 … 60 minutes", () => {

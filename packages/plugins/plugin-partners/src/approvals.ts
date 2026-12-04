@@ -45,12 +45,13 @@ interface ApprovalRow {
   decided_by_user_id: string | null;
   decided_at: unknown;
   applied_at: unknown;
+  outcome: string | null;
   deliveries: number | string | null;
   last_delivery_at: unknown;
 }
 
 const COLS = `id, origin_company_id, key, kind, origin_ref, crm_company_id, link_id, partner_company_id, title, version, issue_id,
-  interaction_id, status, decision, note, decided_by_user_id, decided_at, applied_at, deliveries, last_delivery_at`;
+  interaction_id, status, decision, note, decided_by_user_id, decided_at, applied_at, outcome, deliveries, last_delivery_at`;
 /** After this many unanswered re-sends the decision stays recorded but is no longer re-sent (the origin plugin is not listening). */
 export const MAX_DELIVERIES = 30;
 
@@ -242,10 +243,10 @@ export async function syncApproval(ctx: PluginContext, row: ApprovalRow): Promis
   if (fresh) await send(ctx, fresh);
   if (row.issue_id) {
     const verdict = outcome.decision === "approved" ? "approved" : "asked for changes";
+    // Only "recorded": whether the sender could apply it is told when it answers (onApprovalApplied).
     await ctx.issues
-      .createComment(row.issue_id, `Your decision (${verdict}) was sent to the sender.`, row.partner_company_id)
+      .createComment(row.issue_id, `Your decision (${verdict}) was recorded. It is being sent to the sender.`, row.partner_company_id)
       .catch(() => undefined);
-    await ctx.issues.update(row.issue_id, { status: "done" }, row.partner_company_id).catch(() => undefined);
   }
   return "decided";
 }
@@ -257,6 +258,7 @@ async function loadRow(ctx: PluginContext, id: string): Promise<ApprovalRow | nu
 
 /** The job: sync every open card, re-send every decision the origin has not acknowledged. */
 export async function syncAllApprovals(ctx: PluginContext, now: Date = new Date()): Promise<{ decided: number; resent: number }> {
+  await sweepStaleCreating(ctx, now).catch(() => 0);
   let decided = 0;
   let resent = 0;
   const open = await ctx.db.query<ApprovalRow>(`SELECT ${COLS} FROM ${table(ctx)} WHERE status = 'open' LIMIT 200`);
@@ -283,15 +285,53 @@ export async function syncAllApprovals(ctx: PluginContext, now: Date = new Date(
   return { decided, resent };
 }
 
-/** The origin applied (or could not apply) the decision: stop re-sending. */
+/** What the origin answered. These two mean the decision is in force at the sender. */
+export const APPLIED_OUTCOMES = ["applied", "already_applied"] as const;
+
+/** Plain words for a decision the origin could not apply, shown to the person who decided. */
+export function notAppliedMessage(outcome: string, senderName: string): string {
+  const why =
+    outcome === "stale" ? "it was changed after it was sent to you"
+    : outcome === "gone" ? "it no longer exists"
+    : "it was no longer open (answered another way, expired, declined or already finished)";
+  return `Your decision was NOT applied: ${why}. Ask ${senderName} to send it again.`;
+}
+
+/** The origin answered: store the outcome, stop re-sending, and tell the partner the truth on the card's issue. */
 export async function onApprovalApplied(ctx: PluginContext, event: PluginEvent): Promise<void> {
   const p = event.payload as Record<string, unknown> | null | undefined;
   const key = str(p?.key, 200);
+  const outcome = str(p?.outcome, 60) ?? "applied";
   if (!key || !event.companyId) return;
-  await ctx.db.execute(
-    `UPDATE ${table(ctx)} SET status = 'applied', applied_at = now(), updated_at = now() WHERE origin_company_id = $1 AND key = $2 AND status = 'decided'`,
-    [event.companyId, key],
+  const moved = await ctx.db.execute(
+    `UPDATE ${table(ctx)} SET status = 'applied', applied_at = now(), outcome = $3, updated_at = now() WHERE origin_company_id = $1 AND key = $2 AND status = 'decided'`,
+    [event.companyId, key, outcome],
   );
+  if ((moved.rowCount ?? 0) !== 1) return; // an acknowledgement seen before: its comment is already on the issue
+  const rows = await ctx.db.query<ApprovalRow>(`SELECT ${COLS} FROM ${table(ctx)} WHERE origin_company_id = $1 AND key = $2 LIMIT 1`, [event.companyId, key]);
+  const row = rows[0];
+  if (!row?.issue_id) return;
+  if ((APPLIED_OUTCOMES as readonly string[]).includes(outcome)) {
+    await ctx.issues.createComment(row.issue_id, "The sender confirmed your decision is in force.", row.partner_company_id).catch(() => undefined);
+    await ctx.issues.update(row.issue_id, { status: "done" }, row.partner_company_id).catch(() => undefined);
+    return;
+  }
+  // Not applied: say so and keep the issue open so it is not read as finished.
+  const sender = ((await ctx.companies.get(row.origin_company_id).catch(() => null)) as { name?: string } | null)?.name ?? "the sender";
+  await ctx.issues.createComment(row.issue_id, notAppliedMessage(outcome, sender), row.partner_company_id).catch(() => undefined);
+}
+
+/** Open cards whose creation crashed half way hold their key forever: free them so a re-request can open the card. */
+export async function sweepStaleCreating(ctx: PluginContext, now: Date = new Date()): Promise<number> {
+  const cutoff = now.getTime() - 10 * 60_000;
+  const rows = await ctx.db.query<{ id: string; created_at: unknown }>(`SELECT id, created_at FROM ${table(ctx)} WHERE status = 'creating' LIMIT 200`);
+  let freed = 0;
+  for (const row of rows) {
+    if (new Date(String(row.created_at)).getTime() >= cutoff) continue;
+    const res = await ctx.db.execute(`DELETE FROM ${table(ctx)} WHERE id = $1 AND status = 'creating'`, [row.id]);
+    freed += res.rowCount ?? 0;
+  }
+  return freed;
 }
 
 /** `issue.updated` on a card's issue: look at it now instead of waiting for the job. */
