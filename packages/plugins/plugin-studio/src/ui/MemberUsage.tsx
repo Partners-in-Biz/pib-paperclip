@@ -4,11 +4,9 @@ import { Coins, EmptyState, errorText, MetricCard, MetricRow, PageMessage, Scrol
 import type { MemberUsagePayload } from "../member-usage.js";
 import { USD_PER_CREDIT } from "../seedance-price.js";
 import { useStudioAction } from "./action.js";
-import { deltaText, FOOTER_NOTE, memberLabel, pctChange, share, sortRows, teamAverage, UNATTRIBUTED, type SortDir, type SortKey } from "./member-usage-view.js";
+import { deltaText, FOOTER_NOTE, isRefusedForMember, memberLabel, pctChange, share, sortRows, teamAverage, UNATTRIBUTED, type SortDir, type SortKey } from "./member-usage-view.js";
 import { loadDirectoryChecked } from "./people.js";
 
-/** The worker's refusal (`forbidden`), as `useStudioAction` throws it. */
-const isForbidden = (err: unknown) => err instanceof Error && (err as { code?: string }).code === "forbidden";
 const muted = { fontSize: 13, color: tokens.muted } as const;
 const cell = { padding: "8px 10px", textAlign: "left", verticalAlign: "top", borderBottom: `1px solid ${tokens.border}` } as const;
 const providerTotal = (r: MemberUsagePayload["members"][number]) => r.providers.reduce((a, p) => a + Math.max(0, p.credits), 0);
@@ -41,7 +39,7 @@ export function MemberUsage({ companyId }: { companyId: string }) {
       .then((out) => live && setData(out as MemberUsagePayload))
       .catch((err) => {
         if (!live) return;
-        if (isForbidden(err)) setRefused(true);
+        if (isRefusedForMember(err)) setRefused(true);
         else setError(errorText(err));
       });
     return () => {

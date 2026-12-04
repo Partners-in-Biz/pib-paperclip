@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { MemberUsageRow } from "../src/member-usage.js";
-import { deltaText, FORMER_USER, memberLabel, pctChange, share, sortRows, teamAverage, UNATTRIBUTED } from "../src/ui/member-usage-view.js";
+import { AccessRefused } from "@partnersinbiz/pib-plugin-ui";
+import { deltaText, FORMER_USER, isRefusedForMember, memberLabel, pctChange, share, sortRows, teamAverage, UNATTRIBUTED } from "../src/ui/member-usage-view.js";
 import { loadDirectoryChecked } from "../src/ui/people.js";
 
 const row = (userId: string | null, credits: number, previousCredits = 0): MemberUsageRow => ({ userId, credits, previousCredits, providers: [] });
 
 describe("spend by member, page helpers (PAR-16280)", () => {
+  it("a refusal hides the section; any other error stays an error", () => {
+    // The guard refuses a restricted owner before the handler runs: PERMISSION_DENIED (probed on the real worker).
+    expect(isRefusedForMember(new AccessRefused("Your access is restricted", "PERMISSION_DENIED"))).toBe(true);
+    // The handler refuses an admin who is not the owner: forbidden.
+    expect(isRefusedForMember(new AccessRefused("Only the owner", "forbidden"))).toBe(true);
+    expect(isRefusedForMember(new Error("Failed to fetch"))).toBe(false);
+    expect(isRefusedForMember(undefined)).toBe(false);
+  });
+
   it("labels: names, Unattributed, Former user only when the directory loaded", () => {
     const names = new Map([["u-1234567890", "Ada"]]);
     expect(memberLabel("u-1234567890", names, true)).toBe("Ada");

@@ -55,3 +55,14 @@ export function sortRows(rows: MemberUsageRow[], key: SortKey, dir: SortDir, lab
 export const FOOTER_NOTE =
   "Credits are what Studio charged in the month, net of refunds and price changes, to the person responsible for each generation: the person who started it or, for an agent's run, the person responsible for that run. " +
   "A person who commented on a task can be charged for an agent's later run on it. Routine runs with no person, and the local board, are shown as Unattributed.";
+
+/**
+ * True when the server refused this caller rather than failed. The access guard refuses a restricted owner before the
+ * handler runs (`AccessRefused`, code `PERMISSION_DENIED`); the handler refuses others with `forbidden`. Either way the
+ * section renders nothing. Any other error (network, bad answer) stays an error.
+ */
+export function isRefusedForMember(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const { name, code } = err as { name?: unknown; code?: unknown };
+  return name === "AccessRefused" || code === "forbidden" || code === "PERMISSION_DENIED";
+}
