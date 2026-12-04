@@ -83,6 +83,13 @@ const mockLogActivity = vi.hoisted(() => vi.fn());
 const mockAntigravityModels = vi.hoisted(() => vi.fn());
 vi.mock("../services/antigravity-connection-models.js", () => ({ antigravityConnectionModels: mockAntigravityModels }));
 
+vi.mock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+  companyMayUseHostAiLogin: vi.fn(async () => true),
+  assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+  assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+}));
+
 vi.mock("../services/index.js", () => ({
   agentService: () => mockAgentService,
   agentInstructionsService: () => mockAgentInstructionsService,

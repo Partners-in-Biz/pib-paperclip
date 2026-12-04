@@ -100,6 +100,7 @@ import {
   updateProjectWorkspaceSchema,
   // Company
   createCompanySchema,
+  updateCompanyHostAiLoginSchema,
   updateCompanySchema,
   updateCompanyBrandingSchema,
   companyArtifactsQuerySchema,
@@ -1607,6 +1608,7 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
   "POST /api/companies",
   "POST /api/plugins/install",
   "POST /api/instance/database-backups",
+  "PUT /api/admin/companies/{companyId}/host-ai-login",
   "POST /api/admin/users/{userId}/promote-instance-admin",
   "POST /api/admin/users/{userId}/demote-instance-admin",
   "PUT /api/admin/users/{userId}/company-access",
@@ -10448,6 +10450,24 @@ registry.registerPath({
 });
 
 // ─── Admin ────────────────────────────────────────────────────────────────────
+
+registry.registerPath({
+  method: "put",
+  path: "/api/admin/companies/{companyId}/host-ai-login",
+  tags: ["admin"],
+  summary: "Allow or disallow host AI sign-ins and host commands for a company (admin)",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(updateCompanyHostAiLoginSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
 
 registry.registerPath({
   method: "get",

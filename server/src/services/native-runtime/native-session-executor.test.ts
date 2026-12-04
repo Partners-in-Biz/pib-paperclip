@@ -47,6 +47,7 @@ import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import {
   activityLog,
   budgetReservations,
+  companies,
   heartbeatRuns,
   environmentLeases,
   executionWorkspaces,
@@ -5391,7 +5392,9 @@ describe("retained native cleanup activation", () => {
       select: () => ({
         from: (table: unknown) => {
           const rows =
-            table === environmentLeases && mode === "active_environment" && !environmentReleased ? [{ id: "active-environment" }] :
+            table === companies
+              ? [{ id: run.companyId, hostAiLoginAllowed: true }]
+              : table === environmentLeases && mode === "active_environment" && !environmentReleased ? [{ id: "active-environment" }] :
             table === heartbeatRuns
               ? [run]
               : table === nativeRunFinalizations
@@ -5418,6 +5421,7 @@ describe("retained native cleanup activation", () => {
                       : [identityRow]
                     : [];
           const query = {
+            then: Promise.resolve(rows).then.bind(Promise.resolve(rows)),
             where: () => query,
             for: () => query,
             orderBy: () => query,
@@ -7312,7 +7316,9 @@ function leaseDb(
   const select = () => ({
     from: (table: unknown) => {
       const rows =
-        table === nativeRunFinalizations
+        table === companies
+          ? [{ id: boundExecution.binding.companyId, hostAiLoginAllowed: true }]
+          : table === nativeRunFinalizations
           ? [coordinator]
           : table === heartbeatRuns
             ? [

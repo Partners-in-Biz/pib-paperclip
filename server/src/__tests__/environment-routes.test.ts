@@ -124,6 +124,13 @@ vi.mock("../services/execution-workspaces.js", () => ({
   executionWorkspaceService: () => mockExecutionWorkspaceService,
 }));
 
+vi.mock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+  companyMayUseHostAiLogin: vi.fn(async () => true),
+  assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+  assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+}));
+
 const mockAssertAgentsReadyForEnvironmentChange = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("../services/plugin-environment-driver.js", () => ({

@@ -118,6 +118,13 @@ vi.mock("../services/dot-runner-broker.js", () => ({
   dotRunnerBroker: () => ({ enabled: async () => true, bindingForAgent: async () => null }),
 }));
 
+vi.mock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+  companyMayUseHostAiLogin: vi.fn(async () => true),
+  assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+  assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+}));
+
 const testEnvironmentSpy = vi.fn();
 
 const externalAdapter: ServerAdapterModule = {
