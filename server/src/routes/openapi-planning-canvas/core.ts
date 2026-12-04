@@ -81,7 +81,8 @@ const PLANNING_CANVAS_CORE_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute[] = [
     tags,
     summary: "Apply a batch of merge-safe ops to a planning canvas board",
     description:
-      "Ops: add, update, delete, restore and the table cell ops (table.setCell, addRow, removeRow, addColumn, removeColumn, moveRow). Up to 500 ops per batch; `atomic` applies all or none; `clientBatchId` makes a retry idempotent. Send `baseVersion` (the item `version` you read) on update and delete. Each op answers `applied {key, version, revision}`, `conflict {key, current, conflictingFields}` or `rejected {key, reason}`. On `conflict`, re-read the item and re-send against `current.version`. Use cell ops for tables, never a whole-table update.",
+      "Ops: add, update, delete, restore and the table cell ops (table.setCell, addRow, removeRow, addColumn, removeColumn, moveRow). Up to 500 ops per batch; `atomic` applies all or none; `clientBatchId` makes a retry idempotent. Send `baseVersion` (the item `version` you read) on update and delete. Each op answers `applied {key, version, revision}`, `conflict {key, current, conflictingFields}` or `rejected {key, reason}`. On `conflict`, re-read the item and re-send against `current.version`. Use cell ops for tables, never a whole-table update. " +
+      "A person of a linked partner company with edit on a direct share may apply ops too, only to what people write: no embed, entity or query nodes, no table `source`, no `ref`, `noteId` or `links`, and on a node it reads redacted only position, size, color, delete and restore. Any other op refuses the whole batch with 403 `PLANNING_CANVAS_PARTNER_OP_REFUSED` and a `reason`.",
     body: planningCanvasOpBatchSchema,
   },
   {

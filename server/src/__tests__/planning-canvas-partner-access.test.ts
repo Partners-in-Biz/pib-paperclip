@@ -269,9 +269,10 @@ describe("planning canvas partner database support", () => {
     expect((await share(board.id, P, "edit")).status).toBe(200);
     expect((await request(app).get(boardUrl(board.id)).set(as(PUSER))).body.access).toBe("edit");
     const missing = await request(app).post(`${boardUrl(randomUUID())}/ops`).set(as(PUSER)).send({ ops: [] });
+    // Ops and comments opt in since M5b (PAR-16424); see planning-canvas-partner-writes.test.ts.
     const routes: Array<[string, string, unknown?]> = [
-      ["post", "/ops", { ops: [] }], ["patch", "", { title: "x" }], ["delete", ""], ["post", "/archive"], ["patch", "/sharing", { scope: "personal" }],
-      ["get", "/partner-shares"], ["put", `/partner-shares/${P}`, { access: "edit" }], ["get", "/comments"], ["post", "/comments", { body: "hi" }],
+      ["post", "/import", { format: "markdown", source: "# x" }], ["patch", "", { title: "x" }], ["delete", ""], ["post", "/archive"],
+      ["patch", "/sharing", { scope: "personal" }], ["get", "/partner-shares"], ["put", `/partner-shares/${P}`, { access: "edit" }],
       ["post", "/chat", { agentId: agentH, body: "hi", clientRequestId: "r" }], ["get", "/refs"], ["post", "/query", { kind: "issues", filter: {}, limit: 5 }],
       ["post", "/handoff", { keys: ["n"], mode: "single", idempotencyKey: "k" }], ["post", "/unfurl", { nodeId: "n" }],
       ["get", `/agents/${agentH}/read-actions`], ["post", "/items/n/refresh", { clientRequestId: "r" }],

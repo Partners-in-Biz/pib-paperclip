@@ -136,6 +136,94 @@ export function redactPlanningCanvasItemForPartner<
   return { ...row, data: safe, updatedByAgentId: null, updatedByUserId: null } as T;
 }
 
+/** Whether a partner reads this item's content, not only its shape (the same allowlist as the redaction). */
+export function planningCanvasPartnerReadsContent(row: { itemType: string; data: unknown }) {
+  if (row.itemType !== "node") return row.itemType === "connector" || row.itemType === "stroke";
+  const data = row.data && typeof row.data === "object" ? (row.data as Record<string, unknown>) : {};
+  const kind = typeof data.kind === "string" ? data.kind : "";
+  const typed = data.data && typeof data.data === "object" ? (data.data as Record<string, unknown>) : undefined;
+  return PEOPLE_TEXT_KINDS.has(kind) && !(kind === "table" && typed?.source !== undefined);
+}
+
+/** The 403 code of a partner op the server refuses (M5b, PAR-16424). */
+export const PLANNING_CANVAS_PARTNER_OP_REFUSED = "PLANNING_CANVAS_PARTNER_OP_REFUSED";
+export type PlanningCanvasPartnerOpRefusal =
+  | "kind_not_allowed"
+  | "source_not_allowed"
+  | "ref_not_allowed"
+  | "links_not_allowed"
+  | "hidden_item";
+
+/** What a partner may change on an item it reads only as a shape: where it sits and its color. */
+const PARTNER_SHAPE_FIELDS = new Set(["x", "y", "width", "height", "zIndex", "color"]);
+
+function partnerFieldRefusal(fields: Record<string, unknown>): PlanningCanvasPartnerOpRefusal | null {
+  // `ref`, `noteId` and `legacyId` point at host entities; `links` at host issues.
+  if (fields.ref !== undefined || (fields.noteId !== undefined && fields.noteId !== null) || fields.legacyId !== undefined) {
+    return "ref_not_allowed";
+  }
+  if (fields.links !== undefined) return "links_not_allowed";
+  if (fields.kind !== undefined && !PEOPLE_TEXT_KINDS.has(String(fields.kind))) return "kind_not_allowed";
+  const typed = fields.data && typeof fields.data === "object" ? (fields.data as Record<string, unknown>) : undefined;
+  if (typed?.source !== undefined) return "source_not_allowed";
+  return null;
+}
+
+/**
+ * Why a partner may not send `op`, or null. A partner writes only what
+ * people write (the kinds it reads in full): no `embed`, entity, query or
+ * other kind, no table connector `source`, no `ref`, note or issue `links`.
+ * On an item it reads only as a shape (`planningCanvasPartnerReadsContent`)
+ * it may move, resize, recolor, delete and restore, never change content.
+ * `current` is the stored row of the op's key, when there is one.
+ */
+export function planningCanvasPartnerOpRefusal(
+  op: { op: string; key?: string; item?: Record<string, unknown>; set?: Record<string, unknown> },
+  current: { itemType: string; data: unknown } | undefined,
+): PlanningCanvasPartnerOpRefusal | null {
+  if (op.op === "add") {
+    const item = op.item ?? {};
+    return item.itemType === "node" ? partnerFieldRefusal(item) : item.legacyId !== undefined ? "ref_not_allowed" : null;
+  }
+  if (op.op === "delete" || op.op === "restore") return null;
+  if (op.op === "update") {
+    const set = op.set ?? {};
+    const refusal = partnerFieldRefusal(set);
+    if (refusal) return refusal;
+    if (current && !planningCanvasPartnerReadsContent(current) && Object.keys(set).some((field) => !PARTNER_SHAPE_FIELDS.has(field))) {
+      return "hidden_item";
+    }
+    return null;
+  }
+  // Table cell ops change content.
+  return current && !planningCanvasPartnerReadsContent(current) ? "hidden_item" : null;
+}
+
+/**
+ * One board comment as a partner may read it: the text and thread shape.
+ * No host user or agent ids (only the reader's own), no linked issue, no
+ * mention states.
+ */
+export function redactPlanningCanvasCommentForPartner<
+  T extends {
+    authorUserId: string | null;
+    authorAgentId: string | null;
+    linkedIssueId: string | null;
+    mentionState: Record<string, unknown>;
+    resolvedByUserId: string | null;
+  },
+>(comment: T, readerUserId: string | null): T {
+  const own = (id: string | null) => (id !== null && id === readerUserId ? id : null);
+  return {
+    ...comment,
+    authorUserId: own(comment.authorUserId),
+    authorAgentId: null,
+    linkedIssueId: null,
+    mentionState: {},
+    resolvedByUserId: own(comment.resolvedByUserId),
+  };
+}
+
 function shareBody(row: ShareRow, name: string | null, linkActive: boolean): PlanningCanvasPartnerShare {
   return {
     id: row.id,

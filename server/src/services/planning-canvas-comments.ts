@@ -74,6 +74,11 @@ export interface PlanningCanvasCommentContext {
   actor: AuthorizationActor;
   author: PlanningCanvasCommentAuthor;
   guard: PlanningCanvasMentionGuard;
+  /**
+   * M5b (PAR-16424): the author is a person of a linked partner company. Its
+   * mentions never create an issue, grant or wake: each is `not_sent:partner_author`.
+   */
+  partner?: boolean;
   now?: Date;
 }
 
@@ -279,6 +284,12 @@ export function planningCanvasCommentsService(db: Db, deps: PlanningCanvasCommen
    * transaction, so one refused or failed mention never loses another.
    */
   async function sendMentions(ctx: PlanningCanvasCommentContext, comment: CommentRow) {
+    if (ctx.partner) {
+      // No agent lookup either: a partner learns nothing about the host's agents from a comment.
+      const ids = extractAgentMentionIds(comment.body).filter((id) => !(id in comment.mentionState));
+      for (const agentId of ids) await setMentionState(db, comment.id, agentId, "not_sent:partner_author");
+      return;
+    }
     const plans = planMentions(comment.body, ctx.author, comment.mentionState);
     if (plans.length === 0) return;
     const { board } = ctx;
@@ -513,7 +524,7 @@ export function planningCanvasCommentsService(db: Db, deps: PlanningCanvasCommen
      * only for issues the reader passes `issue:read` on; the others show as
      * `{ id, hidden: true }` with nothing of their content.
      */
-    async list(board: BoardRow, actor: AuthorizationActor, opts: { thread?: { itemKey: string | null } } = {}) {
+    async list(board: BoardRow, actor: AuthorizationActor, opts: { thread?: { itemKey: string | null }; partner?: boolean } = {}) {
       const filters = [eq(planningCanvasComments.boardId, board.id), eq(planningCanvasComments.companyId, board.companyId)];
       if (opts.thread) {
         filters.push(
@@ -529,7 +540,8 @@ export function planningCanvasCommentsService(db: Db, deps: PlanningCanvasCommen
         .orderBy(asc(planningCanvasComments.createdAt), asc(planningCanvasComments.id))
         .limit(THREAD_COMMENTS_MAX);
       const comments = rows.map(serializePlanningCanvasComment);
-      if (!opts.thread) return { comments, linkedIssues: [], issueComments: [] };
+      // A partner (M5b) never reads the host's issues, not even ones the thread links.
+      if (!opts.thread || opts.partner) return { comments, linkedIssues: [], issueComments: [] };
 
       // Linked issues: the thread's own links plus every canvas-origin issue of this node.
       const originId = planningCanvasIssueOriginId(board.id, opts.thread.itemKey);

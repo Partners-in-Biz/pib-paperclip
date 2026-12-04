@@ -25,6 +25,7 @@ import { planningCanvasOpsService, type PlanningCanvasOpsActor } from "../servic
 import {
   listPlanningCanvasesSharedWithUs,
   planningCanvasPartnerLevel,
+  redactPlanningCanvasItemForPartner,
   type PlanningCanvasPartnerGrant,
 } from "../services/planning-canvas-partner-access.js";
 import { planningCanvasService } from "../services/planning-canvases.js";
@@ -223,11 +224,23 @@ export function planningCanvasRoutes(db: Db) {
   });
 
   router.post("/companies/:companyId/planning-canvases/:boardId/ops", async (req, res) => {
-    const { board } = await planningCanvasForRequest(db, req, "edit");
+    // M5b (PAR-16424): a partner with `edit` on a direct share writes too, within `planningCanvasPartnerOpRefusal`.
+    const { board, partner } = await planningCanvasForRequest(db, req, "edit", { partner: true });
     const actor = opsActor(req);
-    // A table `source` only from a board chat run of this board with a person (PAR-14282 s.3).
-    const sourceWriter = await planningCanvasSourceWriterFor(db, req.actor, board);
-    res.json(await ops.applyOps({ companyId: board.companyId, boardId: board.id, actor, batch: req.body, sourceWriter }));
+    // A table `source` only from a board chat run of this board with a person (PAR-14282 s.3); never a partner.
+    const sourceWriter = partner ? null : await planningCanvasSourceWriterFor(db, req.actor, board);
+    const result = await ops.applyOps({ companyId: board.companyId, boardId: board.id, actor, batch: req.body, sourceWriter, partner: partner !== null });
+    if (!partner) {
+      res.json(result);
+      return;
+    }
+    // A conflict carries the stored item: a partner gets it redacted like a read.
+    res.json({
+      ...result,
+      results: result.results.map((item) =>
+        item.status === "conflict" ? { ...item, current: redactPlanningCanvasItemForPartner(item.current) } : item,
+      ),
+    });
   });
 
   /** Markdown outline or Mermaid flowchart to frames, stickies and connectors (C9). One atomic batch. */
