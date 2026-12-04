@@ -22,7 +22,7 @@ const manifest: PaperclipPluginManifestV1 = {
   apiVersion: 1,
   version: PLUGIN_VERSION,
   displayName: "Partners",
-  description: "Bilateral company links, shareable partner invites, CRM company bindings, named record grants, and cross-company work handoffs.",
+  description: "Bilateral company links, shareable partner invites, CRM company bindings, in-Paperclip partner approvals, named record grants, and cross-company work handoffs.",
   author: "Partners in Biz",
   categories: ["workspace"],
   instanceConfigSchema,
@@ -32,6 +32,10 @@ const manifest: PaperclipPluginManifestV1 = {
     "access.members.read",
     "issues.read",
     "issues.create",
+    // 0.6 (M6): partner approvals open a one-click confirmation card in the partner org and close its issue. New capabilities: a stop-first deploy.
+    "issues.update",
+    "issue.interactions.create",
+    "issue.interactions.read",
     "issue.comments.read",
     "issue.comments.create",
     "database.namespace.migrate",
@@ -54,6 +58,12 @@ const manifest: PaperclipPluginManifestV1 = {
   tools: PARTNER_TOOLS,
   skills: SKILLS,
   jobs: [
+    {
+      jobKey: "approval-sync",
+      displayName: "Sync partner approvals",
+      description: "Reads the partner's decision on each open approval card and sends it back to the plugin that asked, until that plugin confirms.",
+      schedule: "*/2 * * * *",
+    },
     {
       jobKey: "setup-status",
       displayName: "Report setup status",

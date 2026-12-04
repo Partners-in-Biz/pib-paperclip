@@ -30,6 +30,7 @@ import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Ac
 import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { commentOn, patchIssue } from "./issues.js";
 import { closeNeedsYouItems, addNeedsYou } from "./needs-you.js";
+import { offerPreviewsToPartner } from "./partner-approval.js";
 import { previewLink } from "./preview-links.js";
 import { syncApplyWindow } from "./signoff.js";
 
@@ -261,6 +262,10 @@ export async function draftApprovalRequests(env: Env): Promise<number> {
       try {
         await env.ctx.events.emit(MAIL_EVENTS.draftRequested, sprint.companyId, request as unknown as Record<string, unknown>);
         requested += 1;
+        // M6: a client that is a bound partner organization can also approve each page inside its own Paperclip. Never blocks the email.
+        await offerPreviewsToPartner(env, sprint, batch.map((p) => ({ id: p.id, title: p.title, pageUrl: p.pageUrl, link: previewLink(p.pageUrl, p.id), why: p.why }))).catch((error) =>
+          env.ctx.logger.info("SEO partner approval not offered", { sprintId: sprint.id, error: errorMessage(error) }),
+        );
       } catch (error) {
         // Not sent: free the new previews so the next run asks again; carried ones keep only the draft they are still in.
         await releaseBatch(env, sprint.companyId, key, carriedJson(carried));

@@ -42,6 +42,7 @@ import {
   trackJob,
   registerCrmProjection,
   registerHireWatch,
+  onPartnerApprovalDecided,
   registerDoneChecks,
   registerModuleWatch,
   rememberPluginUiBase,
@@ -87,6 +88,7 @@ import {
 } from "./growth/service.js";
 import { spaceOf } from "./space.js";
 import { registerStudioImport } from "./studio-import.js";
+import { applyPartnerPostDecision } from "./partner-approval.js";
 import { registerSocialBrandKit } from "./brand-kit.js";
 import { registerMonthlyFocusProvider } from "./focus.js";
 import { storeRenderedAsset } from "./asset-path.js";
@@ -802,6 +804,8 @@ const plugin = definePlugin({
     registerClientProjectWatch(ctx);
     // Studio's hand-off: an approved Studio asset is imported into the client's media library.
     registerStudioImport(ctx);
+    // M6: a partner org approved (or asked changes to) a post inside Paperclip: it is applied as a client answer, once.
+    onPartnerApprovalDecided(ctx, ["social_post"], (decided, companyId) => applyPartnerPostDecision(ctx, companyId, decided));
     // Client brand kit replies from the CRM over the event bus (for get-playbook and review banned-word checks).
     registerSocialBrandKit(ctx);
     // Shared monthly focus provider for Ads, Campaigns and SEO over the event bus (PAR-15466).

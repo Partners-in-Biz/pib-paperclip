@@ -27,6 +27,7 @@ description: Generate images and short videos (Higgsfield models) through the St
 
 When a task asks you to write the words for a Text card on a canvas, deliver them with `canvas-write-text` (canvasId, cardId and text, all from the task). They land on the card for a person to check, and nothing is published. Keep them plain and short, because they get set over pictures. For a card feeding several pages, put a line holding only `---` between each page's words.
 - `studio-review-asset`: `approved` sends the asset to Social's media library for its client (or own work), where `list-media-assets` shows it for a post. `rejected` keeps it out. This files the asset; it does not approve or publish a post.
+- `studio-request-partner-signoff`: for a draft asset of a client COMPANY that is a partner organization on Paperclip, puts a one-click Approve / Request changes card in their Inbox; their answer approves or rejects the asset through `studio-review-asset`. Nothing happens for a client that is not on Paperclip.
 
 Scope: pass the same `client` (`company:<id>` or `contact:<id>`) on every call, or leave it out to use the client of the issue's project (own work when it has none). Never use another scope's brand or media.
 

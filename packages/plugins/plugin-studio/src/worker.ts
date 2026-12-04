@@ -1,6 +1,6 @@
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext, type ToolRunContext } from "@paperclipai/plugin-sdk";
 import { registerSocialMediaSync } from "./social-media-sync.js";
-import { actingRestriction, createAccessGuard, normalizeToolResult, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { actingRestriction, createAccessGuard, normalizeToolResult, onPartnerApprovalDecided, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { boardLibrary } from "./board-library.js";
 import { boardScopeInput, boardTarget } from "./board-scope.js";
 import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
@@ -24,6 +24,7 @@ import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
+import { applyPartnerSignoffDecision, requestPartnerSignoff } from "./partner-signoff.js";
 import { saveAssetToDrive } from "./drive.js";
 import { getTransfer } from "./drive-jobs.js";
 import { importFromDrive, driveThumbs, listDriveFiles } from "./drive-import.js";
@@ -186,6 +187,12 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       const row = await getAssetRow(ctx, companyId, String(params.assetId ?? "").trim());
       await assertReachable(ctx, companyId, scopeOfRow(row), work.projectId);
       return reviewAsset(ctx, companyId, params, { agentId: run.agentId });
+    }
+    case "studio-request-partner-signoff": {
+      const work = await workOf(ctx, run, {});
+      const row = await getAssetRow(ctx, companyId, String(params.assetId ?? "").trim());
+      await assertReachable(ctx, companyId, scopeOfRow(row), work.projectId);
+      return requestPartnerSignoff(ctx, companyId, params);
     }
     case "studio-brand-kit": {
       const work = await workOf(ctx, run, params);
@@ -369,6 +376,15 @@ const plugin = definePlugin({
       if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't approve or reject.", "forbidden");
       return reviewAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
+
+    // M6: ask a partner organization (a client that is on Paperclip) to sign the asset off inside its own Inbox. People only; viewers can't.
+    action("request-partner-signoff", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't ask for a sign-off.", "forbidden");
+      return requestPartnerSignoff(ctx, me.companyId, objectParams(params), me.restriction);
+    });
+    // The partner's decision comes back through the same review handler, once.
+    onPartnerApprovalDecided(ctx, ["studio_signoff"], (decided, companyId) => applyPartnerSignoffDecision(ctx, companyId, decided));
 
     // Save to Drive (PAR-8106): into the asset's own client folder, `02 Assets`. Viewers can't.
     action("drive-save", async (params, context) => {

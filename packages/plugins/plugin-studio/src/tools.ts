@@ -325,6 +325,13 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "studio-request-partner-signoff",
+    displayName: "Ask a partner organization to sign off an asset",
+    description:
+      "For a draft asset that belongs to a client COMPANY: if that company is a partner organization on Paperclip, a one-click Approve / Request changes card appears in their Inbox, and their answer approves the asset (it goes to Social) or rejects it. If the client is not on Paperclip nothing happens: use the normal review. Asking twice does nothing the second time.",
+    parametersSchema: schema(["assetId"], { assetId: text("The Studio asset (a draft of a client company)") }),
+  },
+  {
     name: "studio-usage",
     displayName: "Studio usage",
     description: "This month's credits used, the monthly cap that applies, and what's left. Read-only: only a company owner can change a cap, on the Studio page.",
