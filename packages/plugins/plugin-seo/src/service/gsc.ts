@@ -494,12 +494,43 @@ export async function gscPull(env: Env, info: CompanyInfo, sprint: db.Sprint) {
       });
       contentUpdated += 1;
     }
+    const tracked = new Set(keywords.map((k) => k.phrase.trim().toLowerCase()));
+    const byQuery = new Map<string, { query: string; impressions: number; clicks: number; posWeighted: number; topPage: string | null; topPageImp: number }>();
+    for (const row of rows) {
+      const page = row.keys[0] ?? null;
+      const rawQuery = (row.keys[1] ?? "").trim();
+      if (!rawQuery) continue;
+      const norm = rawQuery.toLowerCase();
+      if (tracked.has(norm)) continue;
+      const cur = byQuery.get(norm) ?? { query: rawQuery, impressions: 0, clicks: 0, posWeighted: 0, topPage: null, topPageImp: -1 };
+      cur.impressions += row.impressions;
+      cur.clicks += row.clicks;
+      cur.posWeighted += row.position * Math.max(row.impressions, 1);
+      if (page && row.impressions > cur.topPageImp) {
+        cur.topPage = page;
+        cur.topPageImp = row.impressions;
+      }
+      byQuery.set(norm, cur);
+    }
+    const unmatchedQueries = [...byQuery.values()]
+      .filter((q) => q.impressions >= 25)
+      .map((q) => ({
+        query: q.query,
+        impressions: q.impressions,
+        clicks: q.clicks,
+        position: Math.round((q.posWeighted / Math.max(q.impressions, 1)) * 10) / 10,
+        topPage: q.topPage,
+      }))
+      .sort((a, b) => b.impressions - a.impressions)
+      .slice(0, 50);
+
     const stats = {
       window: { startDate, endDate },
       rows: rows.length,
       matchedKeywords: byKeyword.size,
       trackedKeywords: keywords.length,
       siteTotals: totals ? { ...totals, startDate, endDate } : null,
+      unmatchedQueries,
       pulledOn: info.today,
     };
     await db.updateIntegration(env.ctx.db, sprint.companyId, integration.id, { last_pull_at: now, last_error: null, status: "connected", stats });

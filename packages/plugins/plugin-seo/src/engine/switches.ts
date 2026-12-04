@@ -7,12 +7,12 @@
  */
 import { GEO_TASKS } from "../templates/geo.js";
 
-export const SWITCH_FEATURES = ["geo", "ga4", "chunks"] as const;
+export const SWITCH_FEATURES = ["geo", "ga4", "chunks", "geoWeekly", "growthScout", "videoRepurpose"] as const;
 export type SwitchFeature = (typeof SWITCH_FEATURES)[number];
 
 export type Switches = Record<SwitchFeature, boolean>;
 
-export const ALL_OFF: Switches = { geo: false, ga4: false, chunks: false };
+export const ALL_OFF: Switches = { geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false };
 
 export interface FeatureCopy {
   key: SwitchFeature;
@@ -58,6 +58,33 @@ export const FEATURES: Record<SwitchFeature, FeatureCopy> = {
     needs: null,
     off: "Stops new splits. Groups that are already open are finished as planned.",
   },
+  geoWeekly: {
+    key: "geoWeekly",
+    label: "Weekly AI visibility checks",
+    adds: "Opens a weekly AI visibility check (instead of monthly after day 90) so AI-cited listicles and rival mentions become a weekly outreach to-do list.",
+    detail:
+      "Works alongside AI search (GEO): once a week the daily run opens a fresh AI-mention check task. Any third-party listicle or review page an assistant cites that does not mention this business is surfaced for citation outreach.",
+    needs: "AI search (GEO) must also be switched on for this sprint.",
+    off: "Stops opening weekly AI visibility tasks. Recorded mentions and monthly post-day-90 checks stay.",
+  },
+  growthScout: {
+    key: "growthScout",
+    label: "Competitor & trend scout",
+    adds: "Runs the weekly competitor watch and weekday morning trend/free-tool scout, proposing 3 concrete page or mini-tool ideas via Cockpit Decide.",
+    detail:
+      "Every weekday morning the SEO Specialist scans timely news, trends and autocomplete queries tied to this business and puts 3 ideas (trend page, comparison, or free mini-tool) on Cockpit Decide. Nothing gets built until you tap an option. Once a week it also checks configured competitor sites for strategy moves.",
+    needs: null,
+    off: "Stops competitor watch and morning scout runs for this sprint. Recorded ideas and already-opened PRs stay.",
+  },
+  videoRepurpose: {
+    key: "videoRepurpose",
+    label: "Article & feature video repurposing",
+    adds: "Tells Social & Studio to also produce short/YouTube video drafts when comparison, pillar or tool pages go live.",
+    detail:
+      "Extends the SEO → Social live-page hand-off so key published pages (comparisons, pillars, free tools) trigger a Studio video script and render alongside social posts, subject to this scope's Studio credit cap and Social review approval.",
+    needs: "Social accounts (YouTube, X, Instagram or TikTok) and Studio credits in this scope.",
+    off: "Returns SEO → Social hand-offs to text/image posts only. Existing video drafts stay.",
+  },
 };
 
 export function isSwitchFeature(value: unknown): value is SwitchFeature {
@@ -65,8 +92,24 @@ export function isSwitchFeature(value: unknown): value is SwitchFeature {
 }
 
 /** The switches of a sprint (or a company default) from its row; anything that is not exactly true is off. */
-export function switchesOf(source: { geoEnabled?: boolean; ga4Enabled?: boolean; chunksEnabled?: boolean } | null | undefined): Switches {
-  return { geo: source?.geoEnabled === true, ga4: source?.ga4Enabled === true, chunks: source?.chunksEnabled === true };
+export function switchesOf(
+  source: {
+    geoEnabled?: boolean;
+    ga4Enabled?: boolean;
+    chunksEnabled?: boolean;
+    geoWeeklyEnabled?: boolean;
+    growthScoutEnabled?: boolean;
+    videoRepurposeEnabled?: boolean;
+  } | null | undefined,
+): Switches {
+  return {
+    geo: source?.geoEnabled === true,
+    ga4: source?.ga4Enabled === true,
+    chunks: source?.chunksEnabled === true,
+    geoWeekly: source?.geoWeeklyEnabled === true,
+    growthScout: source?.growthScoutEnabled === true,
+    videoRepurpose: source?.videoRepurposeEnabled === true,
+  };
 }
 
 /**

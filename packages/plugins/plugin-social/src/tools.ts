@@ -550,4 +550,55 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
     description: `Engagement totals per account of one scope (latest snapshot per destination).${OWN}`,
     parametersSchema: schema([], { ...scope }),
   },
+  // Reddit Watch & Opportunity Queue (0.21.0)
+  {
+    name: "get-reddit-watch",
+    displayName: "Get Reddit watch rule",
+    description: `Read this scope's Reddit Watch settings (enabled flag, connected Reddit account, subreddits, keywords, pitch, daily cap). Only a signed-in person can turn Reddit Watch on or edit it.${OWN}`,
+    parametersSchema: schema([], { ...scope }),
+  },
+  {
+    name: "list-reddit-opportunities",
+    displayName: "List Reddit thread opportunities",
+    description: `List discovered Reddit threads for this scope (Google Page-1 threads first, then highest match score). Draft genuinely helpful replies via create-post with replyToUrl set to the threadUrl and link them with link-reddit-reply.${OWN}`,
+    parametersSchema: schema([], {
+      status: choice(["new", "drafted", "replied", "dismissed"], "Filter by status"),
+      source: choice(["reddit_search", "google_p1"], "Filter by discovery source"),
+      limit: int("Max opportunities to return (1–100, default 30)"),
+      ...scope,
+    }),
+  },
+  {
+    name: "upsert-reddit-opportunity",
+    displayName: "Record Reddit thread opportunity",
+    description: `Record or upgrade a discovered Reddit thread (e.g. a Google Page-1 ranking thread from site:reddit.com search) into this scope's Reddit opportunity queue (deduped by thread).${OWN}`,
+    parametersSchema: schema(["threadUrl"], {
+      threadUrl: text("Canonical reddit.com thread or comment URL"),
+      title: text("Thread title"),
+      snippet: text("Short relevant excerpt from the thread"),
+      source: choice(["reddit_search", "google_p1"], "Discovery source (default reddit_search)"),
+      googleQuery: text("For google_p1: the search query that surfaced this thread"),
+      googlePosition: int("For google_p1: Google ranking position (1–100)"),
+      matchScore: int("Match score 0–100"),
+      ...scope,
+    }),
+  },
+  {
+    name: "dismiss-reddit-opportunity",
+    displayName: "Dismiss Reddit opportunity",
+    description: "Mark a Reddit thread opportunity dismissed (archived, off-topic, or self-promo disallowed by subreddit rules).",
+    parametersSchema: schema(["opportunityId"], {
+      opportunityId: text("Opportunity id from list-reddit-opportunities"),
+    }),
+  },
+  {
+    name: "link-reddit-reply",
+    displayName: "Link Reddit reply draft to opportunity",
+    description: "Link a created Social draft/published reply post (with replyToUrl) to its Reddit opportunity so it is not drafted twice.",
+    parametersSchema: schema(["opportunityId", "postId"], {
+      opportunityId: text("Opportunity id"),
+      postId: POST_ID,
+      replied: { type: "boolean", description: "True once published (default false = drafted)" },
+    }),
+  },
 ];

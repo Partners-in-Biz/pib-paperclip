@@ -4,10 +4,14 @@ export const AGENT_KEY = "seo-specialist";
 export const PROJECT_KEY = "seo";
 export const DAILY_ROUTINE_KEY = "seo-run-today";
 export const WEEKLY_ROUTINE_KEY = "seo-weekly-review";
-export const ROUTINE_KEYS = [DAILY_ROUTINE_KEY, WEEKLY_ROUTINE_KEY] as const;
+export const COMPETITOR_ROUTINE_KEY = "seo-competitor-watch";
+export const SCOUT_ROUTINE_KEY = "seo-trend-tool-scout";
+export const ROUTINE_KEYS = [DAILY_ROUTINE_KEY, WEEKLY_ROUTINE_KEY, COMPETITOR_ROUTINE_KEY, SCOUT_ROUTINE_KEY] as const;
 export const ROUTINE_TITLES: Record<(typeof ROUTINE_KEYS)[number], string> = {
   [DAILY_ROUTINE_KEY]: "Run today's SEO",
   [WEEKLY_ROUTINE_KEY]: "Weekly SEO review",
+  [COMPETITOR_ROUTINE_KEY]: "Weekly competitor watch",
+  [SCOUT_ROUTINE_KEY]: "Weekday trend & free-tool scout",
 };
 export const AGENT_DISPLAY_NAME = "SEO Specialist";
 export const AGENT_CAPABILITIES =

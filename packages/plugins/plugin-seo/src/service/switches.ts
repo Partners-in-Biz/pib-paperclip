@@ -34,7 +34,11 @@ export function signedInPerson(actor: Actor): string {
 }
 
 /** An agent tool's guard: the extra must be on for this sprint. */
-export function requireOn(sprint: Pick<db.Sprint, "geoEnabled" | "ga4Enabled" | "chunksEnabled">, feature: SwitchFeature, message: string): void {
+export function requireOn(
+  sprint: Pick<db.Sprint, "geoEnabled" | "ga4Enabled" | "chunksEnabled" | "geoWeeklyEnabled" | "growthScoutEnabled" | "videoRepurposeEnabled">,
+  feature: SwitchFeature,
+  message: string,
+): void {
   if (!switchesOf(sprint)[feature]) throw new SeoError(message);
 }
 
@@ -48,9 +52,21 @@ export function isGeoTask(task: Pick<db.SprintTask, "templateKey">): boolean {
  * is now (without this, the run could bring back the tasks the switch had just retired). A sprint that cannot be found is
  * returned as it is.
  */
-export async function withCurrentSwitches<T extends Pick<db.Sprint, "id" | "companyId" | "geoEnabled" | "ga4Enabled" | "chunksEnabled">>(env: Env, sprint: T): Promise<T> {
+export async function withCurrentSwitches<
+  T extends Pick<db.Sprint, "id" | "companyId" | "geoEnabled" | "ga4Enabled" | "chunksEnabled" | "geoWeeklyEnabled" | "growthScoutEnabled" | "videoRepurposeEnabled">,
+>(env: Env, sprint: T): Promise<T> {
   const now = await db.getSprintSwitches(env.ctx.db, sprint.companyId, sprint.id);
-  return now ? { ...sprint, geoEnabled: now.geo, ga4Enabled: now.ga4, chunksEnabled: now.chunks } : sprint;
+  return now
+    ? {
+        ...sprint,
+        geoEnabled: now.geo,
+        ga4Enabled: now.ga4,
+        chunksEnabled: now.chunks,
+        geoWeeklyEnabled: now.geoWeekly,
+        growthScoutEnabled: now.growthScout,
+        videoRepurposeEnabled: now.videoRepurpose,
+      }
+    : sprint;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +171,14 @@ export async function sprintSwitchViews(env: Env, sprint: db.Sprint): Promise<Sw
 
 export async function companySwitchViews(env: Env, companyId: string): Promise<{ views: SwitchView[]; defaults: Switches }> {
   const defaults = await db.getCompanySwitches(env.ctx.db, companyId);
-  const state: Switches = { geo: defaults.geo, ga4: defaults.ga4, chunks: defaults.chunks };
+  const state: Switches = {
+    geo: defaults.geo,
+    ga4: defaults.ga4,
+    chunks: defaults.chunks,
+    geoWeekly: defaults.geoWeekly,
+    growthScout: defaults.growthScout,
+    videoRepurpose: defaults.videoRepurpose,
+  };
   return { views: viewOf(state, await db.latestSwitchChanges(env.ctx.db, companyId, null).catch(() => [])), defaults: state };
 }
 
@@ -168,7 +191,17 @@ export async function startingSwitches(env: Env, companyId: string, actor: Actor
   if (Object.keys(explicit).length > 0 && actor.kind !== "user") throw new SeoError("Only a person can choose the extras when a sprint is created. They are off unless a person turns them on.");
   // Turning one on needs a signed-in person; choosing "off" for all of them (what the page sends untouched) needs nobody.
   if (Object.values(explicit).some((value) => value === true)) signedInPerson(actor);
-  return { switches: { geo: explicit.geo ?? defaults.geo, ga4: explicit.ga4 ?? defaults.ga4, chunks: explicit.chunks ?? defaults.chunks }, explicit };
+  return {
+    switches: {
+      geo: explicit.geo ?? defaults.geo,
+      ga4: explicit.ga4 ?? defaults.ga4,
+      chunks: explicit.chunks ?? defaults.chunks,
+      geoWeekly: explicit.geoWeekly ?? defaults.geoWeekly,
+      growthScout: explicit.growthScout ?? defaults.growthScout,
+      videoRepurpose: explicit.videoRepurpose ?? defaults.videoRepurpose,
+    },
+    explicit,
+  };
 }
 
 /** A new sprint that starts with an extra on: the trail says by whom (the person who chose it, or the company default). */
@@ -248,9 +281,24 @@ export async function setSwitchTool(env: Env, companyId: string, actor: Actor, p
   assertWritable(sprint);
   const current = switchesOf(sprint)[feature];
   if (current === enabled) return { scope: "sprint" as const, sprintId: sprint.id, feature, enabled, changed: false, note: "Already set." };
-  const column = { geo: "geo_enabled", ga4: "ga4_enabled", chunks: "chunks_enabled" }[feature];
+  const column = {
+    geo: "geo_enabled",
+    ga4: "ga4_enabled",
+    chunks: "chunks_enabled",
+    geoWeekly: "geo_weekly_enabled",
+    growthScout: "growth_scout_enabled",
+    videoRepurpose: "video_repurpose_enabled",
+  }[feature];
   await db.updateSprint(env.ctx.db, companyId, sprint.id, { [column]: enabled });
-  const fresh = { ...sprint, geoEnabled: feature === "geo" ? enabled : sprint.geoEnabled, ga4Enabled: feature === "ga4" ? enabled : sprint.ga4Enabled, chunksEnabled: feature === "chunks" ? enabled : sprint.chunksEnabled };
+  const fresh = {
+    ...sprint,
+    geoEnabled: feature === "geo" ? enabled : sprint.geoEnabled,
+    ga4Enabled: feature === "ga4" ? enabled : sprint.ga4Enabled,
+    chunksEnabled: feature === "chunks" ? enabled : sprint.chunksEnabled,
+    geoWeeklyEnabled: feature === "geoWeekly" ? enabled : sprint.geoWeeklyEnabled,
+    growthScoutEnabled: feature === "growthScout" ? enabled : sprint.growthScoutEnabled,
+    videoRepurposeEnabled: feature === "videoRepurpose" ? enabled : sprint.videoRepurposeEnabled,
+  };
   const effect: Record<string, unknown> = {};
   let note: string;
   if (feature === "geo" && enabled) {
@@ -276,8 +324,20 @@ export async function setSwitchTool(env: Env, companyId: string, actor: Actor, p
   } else if (feature === "ga4") {
     effect.needsYouClosed = await closeNeedsYouItems(env, info, fresh, ["ga4_access", "ga4_api"], by, "Google Analytics was switched off for this sprint.").catch(() => 0);
     note = "Google Analytics is off: nothing is looked up or pulled any more. The numbers already pulled stay.";
-  } else {
+  } else if (feature === "chunks") {
     note = enabled ? "Page groups are on: big site-wide tasks are split from now on." : "Page groups are off: no new splits. Groups that are already open are finished as planned.";
+  } else if (feature === "geoWeekly") {
+    note = enabled
+      ? "Weekly AI visibility checks are on: while AI search (GEO) is on, a weekly re-check task opens every ISO week."
+      : "Weekly AI visibility checks are off: recorded mentions stay and post-day-90 monthly checks carry on when AI search is on.";
+  } else if (feature === "growthScout") {
+    note = enabled
+      ? "Competitor & trend scout is on: the weekly competitor watch and weekday morning trend/free-tool scout now include this sprint."
+      : "Competitor & trend scout is off: scout routines skip this sprint from now on.";
+  } else {
+    note = enabled
+      ? "Article & feature video repurposing is on: live comparison, pillar and tool pages will also ask Social & Studio for a video draft."
+      : "Article & feature video repurposing is off: live pages go back to text/image social posts only.";
   }
   await db.insertSwitchLog(env.ctx.db, { id: randomUUID(), companyId, sprintId: sprint.id, feature, scope: "sprint", enabled, changedBy: by, effect });
   if (sprint.rootIssueId) {

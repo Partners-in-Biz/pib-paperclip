@@ -154,6 +154,18 @@ const CANDIDATES: Record<HealthSignal["type"], (s: HealthSignal) => Candidate[]>
       tasks: [agentTask("Pick a new keyword cluster theme and plan a pillar + 3 posts", "cluster-pick", "opt:cluster-pick")],
     },
   ],
+  unmatched_query: (s) => {
+    const query = str(s.evidence.query, "the search query");
+    const impressions = typeof s.evidence.impressions === "number" ? s.evidence.impressions : null;
+    return [
+      {
+        hypothesis: `Google already shows the site for "${query}"${impressions ? ` (${impressions} impressions)` : ""} with no dedicated page answering it`,
+        hypothesisType: "unmatched_query:new-page",
+        proposedAction: `Track "${query}" and publish a dedicated page (or comparison/FAQ section) answering it directly`,
+        tasks: [agentTask(`Create a dedicated page for unmatched GSC query "${query}"`, "content-brief", "opt:unmatched-query-page")],
+      },
+    ];
+  },
 };
 
 const SEVERITY_ORDER: Record<Severity, number> = { high: 0, medium: 1, low: 2 };

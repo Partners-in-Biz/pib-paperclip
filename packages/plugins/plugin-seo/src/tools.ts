@@ -974,6 +974,153 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       note: text("Decision note (max 1000 chars)"),
     }),
   },
+
+  // Citation / listicle outreach ledger (0.56.0)
+  {
+    group: "Outreach & Growth Scout",
+    name: "add-outreach-target",
+    displayName: "Add listicle outreach target",
+    description:
+      "Add a third-party listicle, comparison or review URL to this sprint's ongoing citation outreach ledger (deduped by URL per sprint). Use for uncited AI-visibility sources and w3-geo-queries ranking pages.",
+    parametersSchema: schema(["sprintId", "targetUrl"], {
+      sprintId,
+      targetUrl: text("Third-party listicle/review http(s) URL (cannot be the sprint's own domain)"),
+      querySource: text("Buyer query or AI-visibility question that surfaced this page"),
+      currentPosition: int("Current position of this business on the list, if already listed"),
+      targetPosition: int("Target spot (default 1; aim for #1 or #2)"),
+      domainRating: int("Observed domain rating if known (never invent)"),
+      contactEmail: text("Verified editor/author email found on the site"),
+      contactName: text("Editor or author name"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Outreach angle: editorial, swap or sponsored (default editorial)"),
+      notes: text("Short context or personal first-line notes"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "list-outreach-targets",
+    displayName: "List outreach targets",
+    description: "List citation/listicle outreach targets for this sprint, with status, live verification state, and outreachMaxAutoUsd.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      status: choice(["found", "drafted", "pitched", "negotiating", "agreed_pending_live", "live_verified", "paid", "declined", "skipped"], "Filter by status"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Filter by offer type"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "update-outreach-target",
+    displayName: "Update outreach target",
+    description:
+      "Update an outreach target's status, contact, quote, campaign/mailbox link or Decide ask id. Refuses moving a paid placement to 'paid' before verify-outreach-live confirms a live link.",
+    parametersSchema: schema(["sprintId", "targetId"], {
+      sprintId,
+      targetId: text("Outreach target id from add-outreach-target or list-outreach-targets"),
+      status: choice(["found", "drafted", "pitched", "negotiating", "agreed_pending_live", "live_verified", "paid", "declined", "skipped"], "New status"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Offer type"),
+      contactEmail: text("Editor/author email"),
+      contactName: text("Editor/author name"),
+      querySource: text("Query source"),
+      currentPosition: int("Current list position"),
+      targetPosition: int("Target spot"),
+      domainRating: int("Domain rating"),
+      quotedAmountMinor: int("Quoted price in minor units (e.g. cents)"),
+      quotedCurrency: text("ISO currency code (e.g. USD, ZAR)"),
+      campaignId: text("Linked plugin-campaigns campaign id"),
+      mailboxThreadId: text("Linked plugin-mailbox thread id"),
+      decideAskId: text("Linked cockpit:ask-owner id for price or payment approval"),
+      notes: text("Notes"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "verify-outreach-live",
+    displayName: "Verify outreach link is live",
+    description:
+      "Fetch the outreach target URL and confirm it contains a live <a href> link to this sprint's domain. Moves agreed_pending_live targets to live_verified when found; required before paying any placement.",
+    parametersSchema: schema(["sprintId", "targetId"], {
+      sprintId,
+      targetId: text("Outreach target id"),
+    }),
+  },
+
+  // Growth Scout (0.56.0)
+  {
+    group: "Outreach & Growth Scout",
+    name: "record-scout-ideas",
+    displayName: "Record trend & free-tool scout ideas",
+    description:
+      "Requires the sprint's growthScout switch to be ON. Records up to 5 timely trend-page, comparison, data-page, free-tool or competitor-response ideas backed by real evidence and returns ready-to-use options for partnersinbiz.cockpit:ask-owner.",
+    parametersSchema: schema(["sprintId", "ideas"], {
+      sprintId,
+      batchDate: text("YYYY-MM-DD batch date (defaults to today)"),
+      decideAskId: text("Optional cockpit:ask-owner id if already created"),
+      ideas: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            kind: choice(["trend_page", "comparison", "data_page", "free_tool", "competitor_response"], "Idea kind"),
+            title: text("Short concrete page or free-tool title (max 140 chars)"),
+            targetKeyword: text("Primary search query"),
+            rationale: text("Real trend, search-volume or competitor evidence (max 600 chars)"),
+            sourceUrls: list("Evidence URLs (news, trends, competitor pages)"),
+          },
+          required: ["title", "rationale"],
+        },
+        description: "1 to 5 ideas (pick the best 3 for the morning Cockpit Decide card)",
+      },
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "list-scout-ideas",
+    displayName: "List scout ideas",
+    description: "Requires growthScout ON. Lists recorded trend-page, free-tool and competitor-response ideas for this sprint.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      status: choice(["proposed", "approved", "rejected", "building", "live"], "Filter by status"),
+      kind: choice(["trend_page", "comparison", "data_page", "free_tool", "competitor_response"], "Filter by kind"),
+      limit: int("Max rows (default 50, max 200)"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "update-scout-idea",
+    displayName: "Update scout idea",
+    description: "Requires growthScout ON. Updates a scout idea's status (approved, rejected, building, live), Decide ask id, build issue id or live URL.",
+    parametersSchema: schema(["sprintId", "ideaId"], {
+      sprintId,
+      ideaId: text("Scout idea id"),
+      status: choice(["proposed", "approved", "rejected", "building", "live"], "New status"),
+      decideAskId: text("Cockpit Decide ask id"),
+      buildIssueId: text("Build issue id"),
+      liveUrl: text("Live http(s) URL once published"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "set-competitors",
+    displayName: "Set sprint competitors to watch",
+    description: "Store up to 20 competitor sites (name, url, optional blogUrl, changelogUrl, rssUrl) on this sprint for the weekly Competitor Watch routine.",
+    parametersSchema: schema(["sprintId", "competitors"], {
+      sprintId,
+      competitors: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: text("Competitor name"),
+            url: text("Competitor home http(s) URL"),
+            blogUrl: text("Optional blog URL"),
+            changelogUrl: text("Optional changelog URL"),
+            rssUrl: text("Optional RSS feed URL"),
+          },
+          required: ["name", "url"],
+        },
+        description: "Competitors to watch for this sprint",
+      },
+    }),
+  },
 ];
 
 /** Manifest form (without the doc-only `group`). */

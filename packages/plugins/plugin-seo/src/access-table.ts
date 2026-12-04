@@ -39,11 +39,13 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
     "internal-link-audit", "crawler-sim", "check-soft404", "check-thin-content", "check-byline", "run-pagespeed",
     "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "setup-checklist",
     "audit-summary", "list-ai-mentions", "list-ga4-summary", "list-optimizations", "get-playbook",
+    "list-outreach-targets", "list-scout-ideas",
   ]),
   ...rows(work("create"), [
     "create-sprint", "add-task", "split-task", "request-build", "create-preview", "draft-progress-report",
     "propose-client-facts", "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add",
     "record-finding", "record-ai-mentions", "propose-playbook-change", "add-redesign",
+    "add-outreach-target", "record-scout-ideas",
   ]),
   ...rows(work("edit"), [
     "update-sprint", "change-plan", "pause-sprint", "resume-sprint", "post-digest", "check-site-live", "start-task", "attach-task-issue", "complete-task",
@@ -51,6 +53,7 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
     "update-keyword", "retire-keyword", "update-backlink", "update-content", "link-social-post", "gsc-pull",
     "gsc-submit-sitemap", "request-indexing", "bing-submit", "needs-you-resolve", "needs-you-give", "run-audit-snapshot",
     "resolve-finding", "geo-audit", "detect-signals",
+    "update-outreach-target", "verify-outreach-live", "update-scout-idea", "set-competitors",
   ]),
   "archive-sprint": work("delete"),
   ...rows(work("approve"), [

@@ -64,7 +64,7 @@ export type SprintSummary = {
   lastDailyOn: string | null;
   notes: string | null;
   /** The extras a person switched on for this sprint; all off until then (engine/switches.ts). */
-  switches?: { geo: boolean; ga4: boolean; chunks: boolean };
+  switches?: { geo: boolean; ga4: boolean; chunks: boolean; geoWeekly?: boolean; growthScout?: boolean; videoRepurpose?: boolean };
   site?: SiteLink;
   /** The site-live gate's record (service/launch.ts); null before the first check. pausedByGate = held as Waiting for launch. */
   launch?: LaunchInfo | null;
@@ -76,7 +76,7 @@ export type LaunchInfo = { verdict?: string; reason?: string; checkedAt?: string
 
 /** One extra (AI search, Google Analytics, page groups): its plain words, whether it is on, and who changed it last (service/switches.ts). */
 export type SwitchState = {
-  key: "geo" | "ga4" | "chunks";
+  key: "geo" | "ga4" | "chunks" | "geoWeekly" | "growthScout" | "videoRepurpose";
   label: string;
   /** One sentence: what turning it on adds. */
   adds: string;

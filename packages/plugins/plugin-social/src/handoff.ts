@@ -47,8 +47,13 @@ function text(value: unknown, max: number): string | null {
   return typeof value === "string" && value.trim() ? clip(value.trim(), max) : null;
 }
 
+export type ExtendedContentPublished = ContentPublished & {
+  contentType?: string | null;
+  videoRepurposeEnabled?: boolean;
+};
+
 /** A usable payload, or null. Only http(s) URLs are accepted. */
-export function parseContentPublished(payload: unknown): ContentPublished | null {
+export function parseContentPublished(payload: unknown): ExtendedContentPublished | null {
   if (!payload || typeof payload !== "object") return null;
   const p = payload as Record<string, unknown>;
   const key = text(p.key, 200);
@@ -56,6 +61,8 @@ export function parseContentPublished(payload: unknown): ContentPublished | null
   if (!key || !url || !/^https?:\/\//i.test(url)) return null;
   const clientKind = isClientKind(p.clientKind) ? p.clientKind : null;
   const clientRef = clientKind ? text(p.clientRef, 200) : null;
+  const contentType = text(p.contentType, 40);
+  const videoRepurposeEnabled = p.videoRepurposeEnabled === true;
   return {
     key,
     url,
@@ -65,6 +72,8 @@ export function parseContentPublished(payload: unknown): ContentPublished | null
     clientKind: clientRef ? clientKind : null,
     clientRef,
     publishedAt: text(p.publishedAt, 40) ?? new Date().toISOString(),
+    ...(contentType ? { contentType } : {}),
+    ...(videoRepurposeEnabled ? { videoRepurposeEnabled: true } : {}),
   };
 }
 
@@ -81,7 +90,8 @@ function withUtm(url: string, source: string): string {
 }
 
 /** Issue text for the Social agent. Pure. */
-export function repurposeDescription(content: ContentPublished, row: { client_kind: string | null; client_ref: string | null; client_name: string | null }): string {
+export function repurposeDescription(content: ExtendedContentPublished, row: { client_kind: string | null; client_ref: string | null; client_name: string | null }): string {
+  const wantsVideo = content.videoRepurposeEnabled === true && (!content.contentType || ["comparison", "pillar", "tool", "listicle"].includes(content.contentType));
   return [
     `A new page went live from the SEO sprint: **${content.title}**`,
     "",
@@ -95,6 +105,9 @@ export function repurposeDescription(content: ContentPublished, row: { client_ki
     `1. A LinkedIn post that gives the page's main point and links to it (${withUtm(content.url, "linkedin")}).`,
     `2. An X post (280 characters; the link counts as 23) with the link (${withUtm(content.url, "x")}), plus a first-comment reply (\`firstComment\`) that adds one more point. X takes one post and one reply, not a thread.`,
     "3. An Instagram post: the visual, the caption and where the link goes (bio link or story), as a draft post.",
+    wantsVideo
+      ? `4. Video version (Article → Video, enabled on this sprint): write a 45–60s spoken script strictly from the live page's verified facts (for comparisons: side-by-side verdict), render via \`partnersinbiz.studio\` (\`video-edit-create\`, TTS, captions, brand kit, \`video-edit-render\`) inside this same scope after checking Studio balance, and draft a YouTube post (title matching the target keyword + ${withUtm(content.url, "youtube")} in the description) plus a 9:16 short for connected video channels.`
+      : null,
     "",
     "Rules:",
     `- Drafts with a proposed time: \`create-post\` with \`handoffKey: "${content.key}"\` (links the draft to this page) and \`scheduledAt\`, \`validate-post\`, then \`request-review\`. Never approve; who approves is the scope's policy (a person by default), and approval schedules it at its proposed time.`,

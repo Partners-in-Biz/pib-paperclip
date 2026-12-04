@@ -47,7 +47,16 @@ export function isMonthlyGeoKey(key: string | null | undefined): boolean {
   return Boolean(key && /^geo-recheck:\d{4}-\d{2}$/.test(key));
 }
 
-/** Whether a task key belongs to the AI-search add-on: its eight tasks and the monthly re-checks. No plan owns these keys. */
+/** The weekly re-check key for an ISO week (`2026-W49`). */
+export function weeklyGeoKey(isoWeek: string): string {
+  return `geo-recheck:${isoWeek}`;
+}
+
+export function isWeeklyGeoKey(key: string | null | undefined): boolean {
+  return Boolean(key && /^geo-recheck:\d{4}-W\d{2}$/.test(key));
+}
+
+/** Whether a task key belongs to the AI-search add-on: its eleven tasks plus monthly/weekly re-checks. No plan owns these keys. */
 export function isGeoTemplateKey(key: string | null | undefined): boolean {
-  return Boolean(key && (GEO_TASK_KEYS.includes(key) || isMonthlyGeoKey(key)));
+  return Boolean(key && (GEO_TASK_KEYS.includes(key) || isMonthlyGeoKey(key) || isWeeklyGeoKey(key)));
 }

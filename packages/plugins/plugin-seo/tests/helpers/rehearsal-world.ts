@@ -117,8 +117,8 @@ export function world(input: WorldInput = {}) {
   const execute = host.ctx.db.execute.bind(host.ctx.db);
   host.ctx.db.execute = async (sql: string, params: unknown[] = []) => {
     if (/^INSERT INTO plugin_seo_8099f8879a\.sprints /.test(sql)) {
-      const [id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled] = params;
-      sprints.push({ ...SPRINT_OFF, id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, seeded_at: null, root_issue_id: null, root_issue_identifier: null, project_id: null, site_project_id: null, client_project_id: null, site_access: "unlinked", repo_url: null });
+      const [id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled] = params;
+      sprints.push({ ...SPRINT_OFF, id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled: Boolean(geo_weekly_enabled), growth_scout_enabled: Boolean(growth_scout_enabled), video_repurpose_enabled: Boolean(video_repurpose_enabled), seeded_at: null, root_issue_id: null, root_issue_identifier: null, project_id: null, site_project_id: null, client_project_id: null, site_access: "unlinked", repo_url: null });
     }
     if (/^INSERT INTO plugin_seo_8099f8879a\.needs_you /.test(sql)) {
       const [id, company_id, sprint_id, week_start, items, status] = params;

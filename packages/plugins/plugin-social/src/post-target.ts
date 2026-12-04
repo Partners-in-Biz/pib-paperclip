@@ -1,6 +1,6 @@
 /**
  * Reply and quote targets on a draft (`replyToUrl`, `quoteUrl`) and the
- * internal `note`. X is the only platform that publishes a target today.
+ * internal `note`. X supports replies and quotes; Reddit supports thread/comment replies (`replyToUrl`).
  */
 import { SocialError } from "./domain.js";
 
@@ -38,9 +38,42 @@ export function parseTweetUrl(raw: string): TweetRef | null {
   return { id: match[2]!, handle, url: `https://x.com/${handle ?? "i/web"}/status/${match[2]}` };
 }
 
+export interface RedditRef {
+  /** Reddit fullname: `t3_<postId>` for a thread or `t1_<commentId>` for a comment. */
+  thingId: string;
+  subreddit: string;
+  postId: string;
+  commentId: string | null;
+  url: string;
+}
+
+const REDDIT_HOSTS = new Set(["reddit.com", "old.reddit.com", "np.reddit.com", "m.reddit.com"]);
+
+/** The Reddit thread or comment a reddit.com link points at, or null when it is not one. */
+export function parseRedditUrl(raw: string): RedditRef | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (!REDDIT_HOSTS.has(url.hostname.toLowerCase().replace(/^www\./, ""))) return null;
+  const match = /^\/r\/([A-Za-z0-9_]{2,32})\/comments\/([a-z0-9]{4,16})(?:\/[^/]*\/([a-z0-9]{4,16}))?/i.exec(url.pathname);
+  if (!match) return null;
+  const subreddit = match[1]!;
+  const postId = match[2]!.toLowerCase();
+  const commentId = match[3] ? match[3].toLowerCase() : null;
+  const thingId = commentId ? `t1_${commentId}` : `t3_${postId}`;
+  const canonical = commentId
+    ? `https://www.reddit.com/r/${subreddit}/comments/${postId}/comment/${commentId}/`
+    : `https://www.reddit.com/r/${subreddit}/comments/${postId}/`;
+  return { thingId, subreddit, postId, commentId, url: canonical };
+}
+
 export interface TargetSummary {
   kind: "reply" | "quote";
-  /** "Replying to @handle" / "Quoting @handle" ("an X post" when the link carries no handle). */
+  /** "Replying to @handle" / "Replying in r/subreddit" / "Quoting @handle". */
   label: string;
   url: string;
 }
@@ -49,9 +82,14 @@ export interface TargetSummary {
 export function summarizeTarget(post: { reply_to_url?: string | null; quote_url?: string | null }): TargetSummary | null {
   const pick = (raw: string | null | undefined, kind: "reply" | "quote", verb: string): TargetSummary | null => {
     if (!raw) return null;
-    const ref = parseTweetUrl(raw);
-    const who = ref?.handle ? `@${ref.handle}` : "an X post";
-    return { kind, label: `${verb} ${who}`, url: ref?.url ?? raw };
+    const tweet = parseTweetUrl(raw);
+    if (tweet) {
+      const who = tweet.handle ? `@${tweet.handle}` : "an X post";
+      return { kind, label: `${verb} ${who}`, url: tweet.url };
+    }
+    const reddit = kind === "reply" ? parseRedditUrl(raw) : null;
+    if (reddit) return { kind, label: `Replying in r/${reddit.subreddit}`, url: reddit.url };
+    return { kind, label: `${verb} a post`, url: raw };
   };
   return pick(post.reply_to_url, "reply", "Replying to") ?? pick(post.quote_url, "quote", "Quoting");
 }
@@ -67,9 +105,14 @@ function targetParam(params: Record<string, unknown>, key: "replyToUrl" | "quote
   if (params[key] === undefined) return undefined;
   const value = optionalString(params, key);
   if (value == null || value === "") return null;
-  const ref = parseTweetUrl(value);
-  if (!ref) throw new SocialError(`${key} must be an x.com post link like https://x.com/<handle>/status/<id>. Only X replies and quotes are supported.`);
-  return ref.url;
+  const tweet = parseTweetUrl(value);
+  if (tweet) return tweet.url;
+  if (key === "replyToUrl") {
+    const reddit = parseRedditUrl(value);
+    if (reddit) return reddit.url;
+    throw new SocialError("replyToUrl must be an x.com post link or a reddit.com thread/comment link.");
+  }
+  throw new SocialError("quoteUrl must be an x.com post link like https://x.com/<handle>/status/<id>. Only X quotes are supported.");
 }
 
 /** The reply, quote and note a create or update call sets. `undefined` = not passed (keep), `null` = cleared. */

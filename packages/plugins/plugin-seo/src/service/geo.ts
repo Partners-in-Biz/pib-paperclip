@@ -32,7 +32,7 @@ import { offMessage } from "../engine/switches.js";
 import { isRunning, sprintClock } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
 import { phaseForWeek } from "../templates/outrank-90.js";
-import { monthlyGeoKey } from "../templates/geo.js";
+import { monthlyGeoKey, weeklyGeoKey } from "../templates/geo.js";
 import { businessTypeOf } from "../templates/plans.js";
 import { actorId, bool, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, urlParam, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
 import { requireSprint } from "./context.js";
@@ -254,13 +254,28 @@ export async function recordAiMentionsTool(env: Env, companyId: string, actor: A
   }
   const rows = await db.listMentions(env.ctx.db, companyId, sprint.id);
   const stats = mentionStats(rows);
+  const siteHost = hostOf(sprint.siteUrl);
+  const uncitedSources = [...new Set(
+    parsed.samples
+      .filter((s) => !s.mentioned)
+      .flatMap((s) => s.citedUrls)
+      .filter((u) => {
+        const h = hostOf(u);
+        return Boolean(h && (!siteHost || (h !== siteHost && !h.endsWith(`.${siteHost}`))));
+      }),
+  )];
   return {
     sprintId: sprint.id,
     recorded: parsed.samples.length,
     ...(parsed.errors.length > 0 ? { rejected: parsed.errors } : {}),
+    ...(uncitedSources.length > 0 ? { uncitedSources } : {}),
     stats: { sampled: stats.sampled, questions: stats.questions, mentioned: stats.mentioned, cited: stats.cited, visible: stats.visible, rate: stats.rate },
     trend: mentionTrend(rows),
-    next: parsed.errors.length > 0 ? "Fix the rejected samples and send them again. Everything else is recorded." : "Recorded. list-ai-mentions shows the rate, the trend and the competitors named instead.",
+    next: parsed.errors.length > 0
+      ? "Fix the rejected samples and send them again. Everything else is recorded."
+      : uncitedSources.length > 0
+        ? "Recorded. Add uncitedSources to the outreach ledger with add-outreach-target, and review list-ai-mentions for rival comparison gaps."
+        : "Recorded. list-ai-mentions shows the rate, the trend and the competitors named instead.",
   };
 }
 
@@ -330,13 +345,55 @@ export async function scheduledGeo(env: Env, info: CompanyInfo, sprint: db.Sprin
   return { audited: Boolean(outcome.audit), change: outcome.change };
 }
 
+export function isoWeekOf(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, (m! - 1), d!));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+/**
+ * When `geoWeeklyEnabled` is switched on (alongside `geoEnabled`), opens one weekly AI visibility check per ISO week
+ * so uncited listicles and rival mentions become a weekly outreach to-do list.
+ */
+export async function ensureWeeklyGeoTask(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<string | null> {
+  if (!sprint.geoEnabled || !sprint.geoWeeklyEnabled || !isRunning(sprint.status) || !sprint.seededAt) return null;
+  const clock = sprintClock(sprint.startDate, info.today);
+  if (clock.day < 0) return null;
+  const isoWeek = isoWeekOf(info.today);
+  const id = randomUUID();
+  const inserted = await db.insertTasks(env.ctx.db, [{
+    id,
+    companyId: sprint.companyId,
+    sprintId: sprint.id,
+    templateKey: weeklyGeoKey(isoWeek),
+    week: clock.week,
+    phase: phaseForWeek(clock.week),
+    dueDay: clock.day,
+    focus: "AI search",
+    title: `Weekly AI visibility check (${isoWeek}): sample buyer questions, log uncited listicles & rival gaps`,
+    description: null,
+    taskType: "geo-mention-check",
+    owner: "agent",
+    autopilotEligible: true,
+    playbookKey: "w8-geo-recheck",
+    source: "template",
+    parentOptimizationId: null,
+    context: "Weekly AI visibility cadence: record answers with record-ai-mentions, add uncited third-party listicles with add-outreach-target, and flag newly named rivals for comparison pages.",
+  }]);
+  return inserted > 0 ? id : null;
+}
+
 /**
  * After day 90 (compounding) the plan has no GEO tasks left: open a monthly re-check, once per calendar month, due at
  * once. The playbook is the week-8 re-check's. Returns the new task's id or null.
  */
 export async function ensureMonthlyGeoTask(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<string | null> {
   const clock = sprintClock(sprint.startDate, info.today);
-  if (!sprint.geoEnabled || clock.runningStatus !== "compounding" || !isRunning(sprint.status) || !sprint.seededAt) return null;
+  if (!sprint.geoEnabled || sprint.geoWeeklyEnabled || clock.runningStatus !== "compounding" || !isRunning(sprint.status) || !sprint.seededAt) return null;
   const month = info.today.slice(0, 7);
   const id = randomUUID();
   const inserted = await db.insertTasks(env.ctx.db, [{

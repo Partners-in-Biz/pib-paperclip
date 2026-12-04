@@ -5,10 +5,12 @@ import {
   AGENT_CAPABILITIES,
   AGENT_DISPLAY_NAME,
   AGENT_KEY,
+  COMPETITOR_ROUTINE_KEY,
   DAILY_JOB_KEY,
   PREVIEW_JOB_KEY,
   DAILY_ROUTINE_KEY,
   PROJECT_KEY,
+  SCOUT_ROUTINE_KEY,
   SKILL_CANONICAL_KEY,
   WEEKLY_JOB_KEY,
   WEEKLY_ROUTINE_KEY,
@@ -61,6 +63,27 @@ Procedure:
 5. Numbers beyond rankings: detect-signals returns numbers (organic traffic and key events from GA4, AI-search readiness). Only for a sprint with Google Analytics switched on (today shows switches.ga4) and connected: call partnersinbiz.seo:list-ga4-summary and put in the digest the organic sessions with the change on the week before, the key events and the share that landed on the sprint's pages; quote only what the tools return. Skip this for a sprint where it is off: never call connect-ga4 there.
 6. Review measured optimizations (list-optimizations status measured) and note wins and losses in a post-digest on the sprint root issue. Each win or loss has a drafted playbook change: propose a clearer rule with partnersinbiz.seo:propose-playbook-change when one fits, and keep or discard pending changes with decide-playbook-change only when autopilot is full.
 7. Close this routine issue with a summary: proposals per sprint, your recommendations, results measured this week.`;
+
+const COMPETITOR_ROUTINE_DESCRIPTION = `Weekly competitor watch across active sprints with Growth Scout switched on.
+
+Procedure:
+1. Call partnersinbiz.seo:list-sprints (status active and compounding) and partnersinbiz.seo:get-switches. Work ONLY sprints where switches.growthScout is true.
+2. For each qualifying sprint (strictly within its own client scope): call partnersinbiz.seo:get-sprint to read its configured competitors list. Skip sprints with no competitors configured.
+3. Inspect each competitor's blog, changelog and key landing pages for meaningful new moves (new comparison/alternative pages, new product surfaces/integrations/app store listings, new keyword clusters). Never invent moves.
+4. When a concrete move matters: record 1–2 counter-ideas with partnersinbiz.seo:record-scout-ideas (kind "competitor_response", backed by sourceUrls), then send ONE summary card with partnersinbiz.cockpit:ask-owner (kind "decision", options to build top counter-page, defer, or ignore).
+5. Close this routine issue with a one-line summary per sprint checked.`;
+
+const SCOUT_ROUTINE_DESCRIPTION = `Weekday morning trend page & free-tool scout across active sprints with Growth Scout switched on.
+
+Procedure:
+1. Call partnersinbiz.seo:list-sprints (status active and compounding) and partnersinbiz.seo:get-switches. Work ONLY sprints where switches.growthScout is true. (If more than 3 sprints qualify, rotate by weekday so the owner gets concise morning picks.)
+2. For each qualifying sprint (strictly within its client scope and its monthlyFocus from get-playbook):
+   - Scan timely news, trends, autocomplete (discover-keywords) and recent rival mentions (list-ai-mentions when GEO is on).
+   - Filter down to the best 3 concrete ideas: a timely trend/data page, a high-intent comparison/alternative page, and a free mini-tool/calculator/checker that people and AI assistants can link directly to.
+   - Dedupe against list-content and list-scout-ideas.
+   - Save them with partnersinbiz.seo:record-scout-ideas and present them as ONE Cockpit Decide card via partnersinbiz.cockpit:ask-owner (kind "decision", using the returned decideOptions). Store the decideAskId with update-scout-idea.
+3. Do NOT build any idea until the owner approves it (unless the sprint's autopilot is full). When an approval arrives, build in the sprint's linked site repo following its changePolicy, mark content live once 200, and update the scout idea with liveUrl.
+4. Close this routine issue with a one-line summary per sprint.`;
 
 /** Skills only the instance's own company receives; the kit contract test skips them. */
 export const PIB_ONLY_SKILLS = PIB_ONLY_SKILL_DECLARATIONS;
@@ -220,6 +243,34 @@ const manifest: PaperclipPluginManifestV1 = {
       catchUpPolicy: "skip_missed",
       triggers: [
         { kind: "schedule", label: "Mondays 07:00 SAST", enabled: true, cronExpression: "0 7 * * 1", timezone: "Africa/Johannesburg", signingMode: null, replayWindowSec: null },
+      ],
+    },
+    {
+      routineKey: COMPETITOR_ROUTINE_KEY,
+      title: "Weekly competitor watch",
+      description: COMPETITOR_ROUTINE_DESCRIPTION,
+      status: "active",
+      priority: "medium",
+      assigneeRef: { resourceKind: "agent", resourceKey: AGENT_KEY },
+      projectRef: { resourceKind: "project", resourceKey: PROJECT_KEY },
+      concurrencyPolicy: "skip_if_active",
+      catchUpPolicy: "skip_missed",
+      triggers: [
+        { kind: "schedule", label: "Tuesdays 07:30 SAST", enabled: true, cronExpression: "30 7 * * 2", timezone: "Africa/Johannesburg", signingMode: null, replayWindowSec: null },
+      ],
+    },
+    {
+      routineKey: SCOUT_ROUTINE_KEY,
+      title: "Weekday trend & free-tool scout",
+      description: SCOUT_ROUTINE_DESCRIPTION,
+      status: "active",
+      priority: "medium",
+      assigneeRef: { resourceKind: "agent", resourceKey: AGENT_KEY },
+      projectRef: { resourceKind: "project", resourceKey: PROJECT_KEY },
+      concurrencyPolicy: "skip_if_active",
+      catchUpPolicy: "skip_missed",
+      triggers: [
+        { kind: "schedule", label: "Weekdays 05:30 SAST", enabled: true, cronExpression: "30 5 * * 1-5", timezone: "Africa/Johannesburg", signingMode: null, replayWindowSec: null },
       ],
     },
   ],

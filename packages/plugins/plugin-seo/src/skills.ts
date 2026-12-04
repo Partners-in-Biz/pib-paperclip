@@ -87,7 +87,7 @@ A person switches each one on per sprint (SEO page → the sprint → Integratio
 
 The \`seo-weekly\` job runs the detectors and puts up to 2 proposals (first 4 weeks; 5 later) on one approval issue for the owner. In the "Weekly SEO review" routine: \`list-optimizations\` (status proposed) and \`detect-signals\` per active sprint, comment your recommendation per proposal on the approval issue, approve only when autopilot is \`full\`, then turn last week's measured results into playbook proposals (step 7). Details: \`references/optimization-loop.md\`.
 
-References: \`tools.md\` (every tool), \`site-changes.md\` (repo procedure), \`wordpress.md\`, \`clients-and-plans.md\` (plans, timeline), \`search-console-and-indexing.md\`, \`geo.md\`, \`analytics.md\`, \`page-groups.md\`, \`growth-lab.md\` (Growth Lab A/B experiments).
+References: \`tools.md\`, \`site-changes.md\`, \`wordpress.md\`, \`clients-and-plans.md\`, \`search-console-and-indexing.md\`, \`geo.md\`, \`analytics.md\`, \`page-groups.md\`, \`growth-lab.md\`, \`ai-traffic-engine.md\`.
 `;
 
 /** Where a task key appears: its title in each plan that has it. */
@@ -502,6 +502,30 @@ SEO learns from experiments one change at a time. The unit is a page with a cont
 - A verdict never publishes or launches a change. Publication still goes through a normal Paperclip approval.
 `;
 
+export const AI_TRAFFIC_ENGINE_DOC = `# AI-Traffic Growth Engine (0.56.0)
+
+Works identically for your own organization (\`client: null\`) and for each CRM client sprint (\`client: "company:<id>" | "contact:<id>"\`). Never mix keywords, outreach targets, competitors, or scout ideas across scopes.
+
+## 1. Weekly GSC fixes (automatic)
+- \`gsc-pull\` captures high-impression queries with no tracked keyword into GSC stats.
+- The weekly detector loop raises \`stuck_page\` (page-two rescue + internal links from strong pages) AND \`unmatched_query\` (dedicated page briefs for searches Google already shows the site for).
+
+## 2. Weekly AI visibility & ongoing listicle outreach
+- When a person turns on **AI search (GEO)** + **Weekly AI visibility checks** (\`geoWeekly\`), a \`geo-mention-check\` task opens every ISO week.
+- \`record-ai-mentions\` returns \`uncitedSources\`: third-party listicles/reviews cited by AI assistants that did not name this business.
+- Add qualified listicles via \`add-outreach-target\` (deduped per sprint), track status with \`list-outreach-targets\` / \`update-outreach-target\`, and draft pitches through \`plugin-campaigns\` (≤10/day, human-approved) or \`needs-you-add\`.
+- **Live-before-pay rule:** Never pay upfront. Once a placement is live, run \`verify-outreach-live\` to confirm an \`<a href>\` to this sprint's domain; \`update-outreach-target\` refuses \`status: "paid"\` until \`verifiedLiveAt\` is recorded. Any quoted fee above \`outreachMaxAutoUsd\` goes to \`partnersinbiz.cockpit:ask-owner\` (\`kind: "money"\`).
+
+## 3. Competitor watch & weekday trend / free-tool scout
+- Off by default per sprint until a person turns on **Competitor & trend scout** (\`growthScout\`).
+- Configure watched rivals with \`set-competitors\`; read them from \`get-sprint\`.
+- Record 1–3 concrete ideas (\`trend_page\`, \`comparison\`, \`data_page\`, \`free_tool\`, \`competitor_response\`) with \`record-scout-ideas\` and present the returned \`decideOptions\` on one Cockpit Decide card (\`partnersinbiz.cockpit:ask-owner\`, \`kind: "decision"\`). Track progress with \`list-scout-ideas\` and \`update-scout-idea\`.
+- Never build a scout idea until the owner taps an option (unless autopilot is \`full\`).
+
+## 4. Article & feature video repurposing
+- When a person turns on **Article & feature video repurposing** (\`videoRepurpose\`), marking comparison, pillar or tool pages \`live\` signals Social & Studio to also draft a short/YouTube video alongside social posts.
+`;
+
 export const OUTRANK_DOC = renderOutrank();
 export const SITE_CHANGES_REF = renderSiteChanges();
 export const TOOLS_DOC = renderTools();
@@ -525,6 +549,7 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
       { path: "references/analytics.md", content: ANALYTICS_DOC },
       { path: "references/page-groups.md", content: PAGE_GROUPS_DOC },
       { path: "references/growth-lab.md", content: GROWTH_LAB_DOC },
+      { path: "references/ai-traffic-engine.md", content: AI_TRAFFIC_ENGINE_DOC },
     ],
   },
 ];

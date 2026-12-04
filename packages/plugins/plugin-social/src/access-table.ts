@@ -101,6 +101,10 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.growth-retire-question": settings("edit"),
   "social.set-cadence": settings("edit"),
   "social.routine-report": settings("edit"),
+  "social.reddit-watch-load": settings("view"),
+  "social.reddit-watch-save": settings("edit"),
+  "social.reddit-opportunities-list": posts("view"),
+  "social.reddit-opportunity-dismiss": posts("edit"),
   // ── owner or admin only ──
   "social.hire-options": ADMIN_ONLY,
   "social.start-hire": ADMIN_ONLY,
@@ -181,6 +185,11 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:resume-rss-feed": settings("edit"),
   "tool:set-focus": settings("edit"),
   "tool:decide-playbook-change": settings("edit"),
+  "tool:get-reddit-watch": posts("view"),
+  "tool:list-reddit-opportunities": posts("view"),
+  "tool:upsert-reddit-opportunity": posts("create"),
+  "tool:dismiss-reddit-opportunity": posts("edit"),
+  "tool:link-reddit-reply": posts("edit"),
 
   // ── API routes ──
   "api:oauth-complete": ownAccounts("create"),

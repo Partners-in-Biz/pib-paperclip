@@ -36,7 +36,7 @@ describe("manifest", () => {
       expect.objectContaining({ routeKey: "setup-status", method: "GET", path: "/setup-status", auth: "board", companyResolution: { from: "query", key: "companyId" } }),
       expect.objectContaining({ routeKey: "cockpit", method: "GET", path: "/cockpit", auth: "board", companyResolution: { from: "query", key: "companyId" } }),
     ]);
-    expect(manifest.version).toBe("0.55.6"); // Hardcoded check catches manual typos in version bumps
+    expect(manifest.version).toBe("0.56.0"); // Hardcoded check catches manual typos in version bumps
     expect(manifest.version).toBe(pkg.version);
   });
 
@@ -72,7 +72,7 @@ describe("manifest", () => {
 
   it("ships the routines on: active, with their SAST schedules enabled", () => {
     const routines = manifest.routines!;
-    expect(routines.map((r) => r.title)).toEqual(["Run today's SEO", "Weekly SEO review"]);
+    expect(routines.map((r) => r.title)).toEqual(["Run today's SEO", "Weekly SEO review", "Weekly competitor watch", "Weekday trend & free-tool scout"]);
     for (const routine of routines) {
       expect(routine).toMatchObject({ status: "active", concurrencyPolicy: "skip_if_active", catchUpPolicy: "skip_missed" });
       expect(routine.assigneeRef).toEqual({ resourceKind: "agent", resourceKey: "seo-specialist" });
@@ -81,6 +81,8 @@ describe("manifest", () => {
     }
     expect(routines[0]!.triggers![0]!.cronExpression).toBe("30 6 * * *");
     expect(routines[1]!.triggers![0]!.cronExpression).toBe("0 7 * * 1");
+    expect(routines[2]!.triggers![0]!.cronExpression).toBe("30 7 * * 2");
+    expect(routines[3]!.triggers![0]!.cronExpression).toBe("30 5 * * 1-5");
   });
 });
 
@@ -110,7 +112,7 @@ describe("skill", () => {
   it("is the pib- prefixed multi-file skill", () => {
     expect(skill).toMatchObject({ skillKey: "seo-sprint", slug: "pib-seo-sprint" });
     expect(skill.markdown).toMatch(/^---\nname: pib-seo-sprint\nslug: pib-seo-sprint\n/);
-    expect(skill.files?.map((f) => f.path)).toEqual(["references/outrank-90.md", "references/optimization-loop.md", "references/tools.md", "references/site-changes.md", "references/wordpress.md", "references/clients-and-plans.md", "references/search-console-and-indexing.md", "references/geo.md", "references/analytics.md", "references/page-groups.md", "references/growth-lab.md"]);
+    expect(skill.files?.map((f) => f.path)).toEqual(["references/outrank-90.md", "references/optimization-loop.md", "references/tools.md", "references/site-changes.md", "references/wordpress.md", "references/clients-and-plans.md", "references/search-console-and-indexing.md", "references/geo.md", "references/analytics.md", "references/page-groups.md", "references/growth-lab.md", "references/ai-traffic-engine.md"]);
     expect(skill.markdown).toContain("complete-task");
     expect(skill.markdown).toContain("references/wordpress.md");
     const wp = skill.files!.find((f) => f.path === "references/wordpress.md")!.content;

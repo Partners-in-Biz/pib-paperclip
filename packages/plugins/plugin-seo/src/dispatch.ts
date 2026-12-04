@@ -15,6 +15,8 @@ import * as pageTools from "./service/page-tools.js";
 import * as setup from "./service/setup.js";
 import * as site from "./service/site.js";
 import * as optimize from "./service/optimize.js";
+import * as outreach from "./service/outreach.js";
+import * as scout from "./service/scout.js";
 import * as facts from "./service/facts.js";
 import * as geo from "./service/geo.js";
 import * as redesign from "./service/redesign.js";
@@ -157,6 +159,16 @@ export const HANDLERS: Record<string, Handler> = {
   "get-playbook": (env, c, a, p) => playbook.getPlaybookTool(env, c, a, p),
   "propose-playbook-change": (env, c, a, p) => playbook.proposePlaybookChangeTool(env, c, a, p),
   "decide-playbook-change": (env, c, a, p) => playbook.decidePlaybookChangeTool(env, c, a, p),
+  // Citation / listicle outreach ledger (0.56.0)
+  "add-outreach-target": (env, c, a, p) => outreach.addOutreachTargetTool(env, c, a, p),
+  "list-outreach-targets": (env, c, _a, p) => outreach.listOutreachTargetsTool(env, c, p),
+  "update-outreach-target": (env, c, a, p) => outreach.updateOutreachTargetTool(env, c, a, p),
+  "verify-outreach-live": (env, c, a, p) => outreach.verifyOutreachLiveTool(env, c, a, p),
+  // Growth Scout: trend pages, free tools & competitor watch (0.56.0)
+  "record-scout-ideas": (env, c, a, p) => scout.recordScoutIdeasTool(env, c, a, p),
+  "list-scout-ideas": (env, c, _a, p) => scout.listScoutIdeasTool(env, c, p),
+  "update-scout-idea": (env, c, a, p) => scout.updateScoutIdeaTool(env, c, a, p),
+  "set-competitors": (env, c, a, p) => scout.setCompetitorsTool(env, c, a, p),
 };
 
 /** Page-only actions (people press a button; no agent tool): reached through the UI's `seo.call*` action of their permission. */

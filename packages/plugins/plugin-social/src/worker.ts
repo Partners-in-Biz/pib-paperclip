@@ -103,6 +103,15 @@ import { PLAN_ROUTINE_KEY, PLUGIN_ID } from "./platforms.js";
 import { saveRoutineReport } from "./routine-state.js";
 import { ownClientsFor, ownsScope } from "./own-clients.js";
 import { limitToOwnClients } from "./own-scope.js";
+import {
+  dismissRedditOpportunityRecord,
+  getRedditWatchRecord,
+  linkRedditReplyRecord,
+  listRedditOpportunitiesRecord,
+  saveRedditWatchRecord,
+  scanRedditJob,
+  upsertRedditOpportunityRecord,
+} from "./reddit-watch.js";
 import { pollRssJob } from "./rss.js";
 import {
   accountAnalyticsRecord,
@@ -345,6 +354,17 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return hookBoardRecord(growthEnv(ctx), viewer, p);
     case "get-cadence":
       return getCadenceRecord(ctx, viewer, p);
+    // Reddit Watch & Opportunity Queue (0.21.0)
+    case "get-reddit-watch":
+      return getRedditWatchRecord(ctx, viewer, p);
+    case "list-reddit-opportunities":
+      return listRedditOpportunitiesRecord(ctx, viewer, p);
+    case "upsert-reddit-opportunity":
+      return upsertRedditOpportunityRecord(ctx, viewer, p);
+    case "dismiss-reddit-opportunity":
+      return dismissRedditOpportunityRecord(ctx, viewer, p);
+    case "link-reddit-reply":
+      return linkRedditReplyRecord(ctx, viewer, p);
     default:
       throw new SocialError(`Unknown social tool ${name}`);
   }
@@ -519,6 +539,10 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.hook-give-prepare": growthAction((ctx, v, p) => hookGivePrepareRecord(growthEnv(ctx), v, p)),
   "social.get-cadence": (ctx, v, p) => getCadenceRecord(ctx, v, p),
   "social.set-cadence": (ctx, v, p) => setCadenceRecord(ctx, v, p),
+  "social.reddit-watch-load": (ctx, v, p) => getRedditWatchRecord(ctx, v, p),
+  "social.reddit-watch-save": (ctx, v, p) => saveRedditWatchRecord(ctx, v, p),
+  "social.reddit-opportunities-list": (ctx, v, p) => listRedditOpportunitiesRecord(ctx, v, p),
+  "social.reddit-opportunity-dismiss": (ctx, v, p) => dismissRedditOpportunityRecord(ctx, v, p),
   "social.growth-save-playbook": growthAction((ctx, v, p) => savePlaybookRecord(growthEnv(ctx), v, p)),
   "social.growth-set-focus": growthAction((ctx, v, p) => {
     requireUser(v, "set the monthly focus");
@@ -779,6 +803,7 @@ const plugin = definePlugin({
     registerJob(ctx, "collect-metrics", () => collectMetricsJob(ctx, ensure));
     registerJob(ctx, "poll-inbox", () => pollInboxJob(ctx, ensure));
     registerJob(ctx, "poll-rss", () => pollRssJob(ctx));
+    registerJob(ctx, "scan-reddit", () => scanRedditJob(ctx));
     registerJob(ctx, "score-posts", () => scorePostsJob(ctx, ensure));
     registerJob(ctx, "measure-experiments", () => measureExperimentsJob(ctx, ensure));
     // Leads the CRM has not answered yet are re-sent with backoff (kit outbox).

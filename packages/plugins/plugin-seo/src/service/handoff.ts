@@ -166,6 +166,7 @@ interface Target {
   title: string;
   keyword: string | null;
   publishedAt: string;
+  contentType: string | null;
   sprint: db.Sprint;
 }
 
@@ -189,6 +190,7 @@ async function resolveTarget(env: Env, a: db.Announcement): Promise<{ target: Ta
         title: content.title,
         keyword: await keywordPhrase(env, a.companyId, content.targetKeywordId),
         publishedAt: publishedAt(content.publishedOn ?? task?.completedAt?.slice(0, 10) ?? null),
+        contentType: content.type ?? null,
         sprint,
       },
     };
@@ -197,7 +199,7 @@ async function resolveTarget(env: Env, a: db.Announcement): Promise<{ target: Ta
   const merge = a.waitTaskId ? await db.getTask(env.ctx.db, a.companyId, a.waitTaskId) : null;
   const url = liveUrlFromEvidence(task, sprint.siteUrl) ?? (merge ? liveUrlFromEvidence(merge, sprint.siteUrl) : null);
   if (!url) return { wait: "No live URL yet: mark the page's content row live with its URL (update-content), or put the live URL in the task's evidence." };
-  return { target: { url, title: task.title, keyword: null, publishedAt: task.completedAt ?? new Date().toISOString(), sprint } };
+  return { target: { url, title: task.title, keyword: null, publishedAt: task.completedAt ?? new Date().toISOString(), contentType: task.taskType === "pseo-comparison" ? "comparison" : null, sprint } };
 }
 
 /**
@@ -239,7 +241,7 @@ export async function processAnnouncement(env: Env, a: db.Announcement): Promise
     const page = await checkPage(env, target.url);
     if ("error" in page) return await wait(`It could not be fetched: ${page.error}.`, null, target.url);
     if (page.status !== 200) return await wait(`It answers ${page.status}, not 200: the deploy may not be done.`, page.status, target.url);
-    const payload: ContentPublished = {
+    const payload: ContentPublished & { contentType?: string; videoRepurposeEnabled?: boolean } = {
       key: a.key,
       url: target.url,
       title: target.title,
@@ -248,6 +250,7 @@ export async function processAnnouncement(env: Env, a: db.Announcement): Promise
       clientKind: target.sprint.clientRef ? target.sprint.clientKind : null,
       clientRef: target.sprint.clientRef ?? null,
       publishedAt: target.publishedAt,
+      ...(target.sprint.videoRepurposeEnabled ? { videoRepurposeEnabled: true, ...(target.contentType ? { contentType: target.contentType } : {}) } : {}),
     };
     if (!(await emitContentPublished(env, a.companyId, payload))) return await wait("Sending to Social failed; retried shortly.", 200, target.url);
     await store.update(a.companyId, a.key, {
