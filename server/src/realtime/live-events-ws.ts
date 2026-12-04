@@ -150,6 +150,13 @@ async function authorizeUpgrade(
     deploymentMode: DeploymentMode;
     resolveSessionFromHeaders?: (headers: Headers) => Promise<BetterAuthSessionResult | null>;
     resolveCloudActor?: (req: IncomingMessage) => Promise<CloudUpgradeActor | null>;
+    /**
+     * M5b (PAR-16424): a Planning Canvas socket. A signed-in person who is not
+     * a member of the path's company still gets an actor here (it may be a
+     * linked partner with a direct share); the canvas hub resolves the board
+     * and refuses everyone else with the unknown-id bytes. Agent keys are unchanged.
+     */
+    crossCompanyPerson?: boolean;
   },
 ): Promise<UpgradeContext | null> {
   const queryToken = url.searchParams.get("token")?.trim() ?? "";
@@ -177,7 +184,7 @@ async function authorizeUpgrade(
     if (opts.resolveCloudActor) {
       const cloudActor = await opts.resolveCloudActor(req);
       if (cloudActor) {
-        if (!cloudActor.companyIds.includes(companyId)) return null;
+        if (!cloudActor.companyIds.includes(companyId) && !opts.crossCompanyPerson) return null;
         return {
           companyId,
           actorType: "board",
@@ -214,7 +221,7 @@ async function authorizeUpgrade(
     ]);
 
     const hasCompanyMembership = memberships.some((row) => row.companyId === companyId);
-    if (!roleRow && !hasCompanyMembership) return null;
+    if (!roleRow && !hasCompanyMembership && !(opts.crossCompanyPerson && memberships.length > 0)) return null;
 
     return {
       companyId,
@@ -487,6 +494,7 @@ export function setupLiveEventsWebSocketServer(
       deploymentMode: opts.deploymentMode,
       resolveSessionFromHeaders: opts.resolveSessionFromHeaders,
       resolveCloudActor: opts.resolveCloudActor,
+      crossCompanyPerson: canvasTarget !== null,
     })
       .then(async (context) => {
         if (canvasTarget && opts.planningCanvasHub) {

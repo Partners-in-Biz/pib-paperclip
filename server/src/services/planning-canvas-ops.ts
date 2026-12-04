@@ -23,13 +23,14 @@ import {
   type PlanningCanvasConnectorSource,
   type PlanningCanvasTableData,
 } from "@paperclipai/shared";
-import { badRequest, conflict, notFound } from "../errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import {
   publishPlanningCanvasEvent,
   type PlanningCanvasEventActor,
   type PlanningCanvasOpsAppliedEvent,
 } from "./planning-canvas-events.js";
 import { catchUpLegacyBlobInTx, upsertPlanningCanvasItemRows } from "./planning-canvas-legacy.js";
+import { PLANNING_CANVAS_PARTNER_OP_REFUSED, planningCanvasPartnerOpRefusal } from "./planning-canvas-partner-access.js";
 
 /**
  * Planning Canvas ops engine (plan PAR-13925 B.2-B.4, C ops, J.5).
@@ -69,6 +70,12 @@ export interface ApplyPlanningCanvasOpsInput {
   actor: PlanningCanvasOpsActor;
   batch: unknown;
   sourceWriter?: PlanningCanvasSourceWriter | null;
+  /**
+   * M5b (PAR-16424): the actor is a person of a linked partner company. Every
+   * op passes `planningCanvasPartnerOpRefusal` first, or the whole batch is
+   * refused with 403 `PLANNING_CANVAS_PARTNER_OP_REFUSED` and nothing applies.
+   */
+  partner?: boolean;
   /** Clock override for tests (tombstone and batch retention). */
   now?: Date;
 }
@@ -650,6 +657,14 @@ export function planningCanvasOpsService(db: Db) {
         const state = new BatchState(tx, board, board.revision + 1, input.actor, now, input.sourceWriter ?? null);
         await state.loadCounts();
         await state.ensureLoaded(batch.ops.flatMap((op) => referencedKeys(op as PlanningCanvasOp)));
+        if (input.partner) {
+          for (const op of batch.ops as PlanningCanvasOp[]) {
+            const key = op.op === "add" ? op.item.key : op.key;
+            const reason = planningCanvasPartnerOpRefusal(op as never, state.items.get(key));
+            // Thrown inside the transaction: it rolls back, so nothing of the batch applies.
+            if (reason) throw forbidden("A partner may not make this change", { code: PLANNING_CANVAS_PARTNER_OP_REFUSED, reason, key });
+          }
+        }
 
         let results: PlanningCanvasOpResult[] = [];
         for (const op of batch.ops as PlanningCanvasOp[]) {
