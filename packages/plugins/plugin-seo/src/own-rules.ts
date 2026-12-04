@@ -22,7 +22,7 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
       "page-for-keyword", "check-canonical", "validate-schema", "internal-link-audit", "crawler-sim", "check-soft404",
       "check-thin-content", "check-byline", "run-pagespeed", "gsc-query", "gsc-inspect-url", "get-site-link",
       "check-change-scope", "needs-you", "setup-checklist", "audit-summary", "list-ai-mentions", "list-ga4-summary",
-      "list-optimizations",
+      "list-optimizations", "list-outreach-targets", "list-scout-ideas",
       // Writes on a sprint or one of its records
       "add-task", "split-task", "request-build", "create-preview", "draft-progress-report", "propose-client-facts",
       "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add", "record-finding",
@@ -31,6 +31,8 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
       "review-preview", "set-rehearsal-preview", "cancel-previews", "update-keyword", "retire-keyword", "update-backlink",
       "update-content", "link-social-post", "gsc-pull", "gsc-submit-sitemap", "request-indexing", "bing-submit",
       "needs-you-resolve", "needs-you-give", "run-audit-snapshot", "resolve-finding", "geo-audit", "detect-signals",
+      "add-outreach-target", "update-outreach-target", "verify-outreach-live",
+      "record-scout-ideas", "update-scout-idea", "set-competitors",
       "archive-sprint", "approve-page-apply", "revoke-page-apply", "confirm-client-facts", "set-client-facts",
       "approve-optimization", "reject-optimization", "decide-playbook-change", "approve-site-writes", "decide-preview",
       "undo-preview-decision", "confirm-preview-approval",

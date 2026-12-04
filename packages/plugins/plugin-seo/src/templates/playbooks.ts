@@ -963,6 +963,18 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "A pillar and 3 cluster ideas exist with keywords.",
     evidence: "Theme and content ids.",
   },
+  "opt:unmatched-query-page": {
+    goal: "Capture an existing Google Search Console query that earns impressions without a dedicated page answering it.",
+    steps: [
+      "Track the query with `add-keywords` and confirm with `gsc-query` which URL currently shows for it.",
+      "Create a content row (`add-content`, choosing comparison, pillar, or post as fits) and draft a focused page with a direct 2–3 sentence answer block, clear headings and internal links from strong pages.",
+      SITE_CHANGE,
+      "Once live (200), mark the content row `live` (`update-content`) so Social repurposing and indexing fire.",
+    ],
+    tools: ["gsc-query", "add-keywords", "add-content", "update-content", "check-meta", "validate-schema", "check-change-scope"],
+    done: "The query is tracked and a dedicated page is live or submitted for approval.",
+    evidence: "Keyword id, content id, PR or live URL.",
+  },
   custom: {
     goal: "Complete the task as described.",
     steps: [

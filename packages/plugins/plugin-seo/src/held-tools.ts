@@ -124,6 +124,15 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "get-playbook": "allowed",
   "propose-playbook-change": "refused",
   "decide-playbook-change": "refused",
+  // Outreach ledger & Growth Scout (0.56.0)
+  "list-outreach-targets": "allowed",
+  "add-outreach-target": "refused",
+  "update-outreach-target": "refused",
+  "verify-outreach-live": "refused",
+  "list-scout-ideas": "allowed",
+  "record-scout-ideas": "refused",
+  "update-scout-idea": "refused",
+  "set-competitors": "refused",
 };
 
 const idParam = (params: Params, key: string): string => (typeof params[key] === "string" ? String(params[key]).trim() : "");

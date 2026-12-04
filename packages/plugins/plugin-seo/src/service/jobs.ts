@@ -25,7 +25,7 @@ import { actionableCompanyIds, configSaved } from "@partnersinbiz/pib-plugin-kit
 import { ensureProject, linkPendingHire, resolveAgent } from "./agent.js";
 import { ga4Daily } from "./analytics.js";
 import { healChunks } from "./chunks.js";
-import { ensureMonthlyGeoTask, scheduledGeo } from "./geo.js";
+import { ensureMonthlyGeoTask, ensureWeeklyGeoTask, scheduledGeo } from "./geo.js";
 import { addGeoTasks, withCurrentSwitches } from "./switches.js";
 import { savePageHealth } from "./checks.js";
 import { companyInfo, errorMessage, type CompanyInfo, type Env } from "./common.js";
@@ -307,6 +307,7 @@ export async function runDailyForSprint(
       // The switch adds the tasks itself; this puts back any it could not (idempotent on the task key).
       if (sprint.seededAt) await addGeoTasks(env, sprint);
       geoAudited = (await scheduledGeo(env, info, sprint, clock.day)).audited;
+      await ensureWeeklyGeoTask(env, info, sprint);
       await ensureMonthlyGeoTask(env, info, sprint);
     } catch (error) {
       warnings.push(`AI search: ${errorMessage(error)}`);

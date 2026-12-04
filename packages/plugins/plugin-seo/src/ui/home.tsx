@@ -383,7 +383,7 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
   const [owner, setOwner] = useState<"me" | "none">("me");
   const [mode, setMode] = useState(data.settings.defaultAutopilotMode);
   const [notes, setNotes] = useState("");
-  const [extras, setExtras] = useState<Record<SwitchState["key"], boolean>>({ geo: false, ga4: false, chunks: false });
+  const [extras, setExtras] = useState<Record<SwitchState["key"], boolean>>({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const chosen: ClientRef | null = fixedClient ?? (forClient === "own" ? null : parseClientParam(forClient));
@@ -403,7 +403,7 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
     setMode(data.settings.defaultAutopilotMode);
     setNotes("");
     // Everything off, or what the company chose for new sprints.
-    setExtras({ geo: false, ga4: false, chunks: false, ...Object.fromEntries((data.newSprintExtras ?? []).map((e) => [e.key, e.enabled])) });
+    setExtras({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false, ...Object.fromEntries((data.newSprintExtras ?? []).map((e) => [e.key, e.enabled])) });
     setError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

@@ -62,6 +62,18 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
     points[id] = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([on, position]) => ({ on, position }));
   }
   const gsc = integrations.find((i) => i.provider === "gsc");
+  const rawUnmatched = Array.isArray((gsc?.stats as { unmatchedQueries?: unknown } | null)?.unmatchedQueries)
+    ? ((gsc!.stats as { unmatchedQueries: unknown[] }).unmatchedQueries)
+        .filter((u): u is Record<string, unknown> => Boolean(u) && typeof u === "object")
+        .map((u) => ({
+          query: String(u.query ?? ""),
+          impressions: Number(u.impressions ?? 0),
+          clicks: Number(u.clicks ?? 0),
+          position: Number(u.position ?? 0),
+          topPage: typeof u.topPage === "string" ? u.topPage : null,
+        }))
+        .filter((u) => u.query && Number.isFinite(u.impressions) && Number.isFinite(u.position))
+    : [];
   return {
     today: info.today,
     day: clock.day,
@@ -74,6 +86,7 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
     backlinks: backlinks.map((b) => ({ id: b.id, source: b.source, domain: b.domain, status: b.status, submittedOn: localDateOf(b.submittedAt, info.timezone) })),
     pageHealth: health.filter((h) => h.strategy === "mobile").map((h) => ({ url: h.url, lcpMs: h.lcpMs, cls: h.cls, inpMs: h.inpMs })),
     snapshots: snapshots.map((s) => ({ day: s.day, impressions: typeof s.traffic.impressions === "number" ? (s.traffic.impressions as number) : null })),
+    unmatchedQueries: rawUnmatched,
   };
 }
 

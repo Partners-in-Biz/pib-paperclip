@@ -425,6 +425,8 @@ export async function getSprintTool(env: Env, companyId: string, params: Params)
     snapshots: snapshots.map((s) => ({ day: s.day, kind: s.kind, capturedOn: s.capturedOn, traffic: s.traffic, rankings: s.rankings, ...(on.geo ? { geo: s.geo } : {}), ...(on.ga4 ? { analytics: s.analytics } : {}) })),
     // AI-search readiness and how often sampled AI answers named the business (geo-audit, record-ai-mentions): only where a person switched AI search on.
     ...(on.geo ? { geo: await geoSummary(env, ctx.sprint).catch(() => null) } : {}),
+    ...(on.growthScout ? { competitors: ctx.sprint.competitorUrls } : {}),
+    outreachMaxAutoUsd: ctx.sprint.outreachMaxAutoUsd,
     scoreboard: ctx.sprint.scoreboard,
   };
 }

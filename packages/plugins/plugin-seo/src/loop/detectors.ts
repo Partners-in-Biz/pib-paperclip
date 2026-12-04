@@ -13,7 +13,16 @@ export type SignalType =
   | "cwv_regression"
   | "keyword_misalignment"
   | "pillar_orphan"
-  | "compound_stagnation";
+  | "compound_stagnation"
+  | "unmatched_query";
+
+export interface UnmatchedQuery {
+  query: string;
+  impressions: number;
+  clicks: number;
+  position: number;
+  topPage: string | null;
+}
 
 export type Severity = "low" | "medium" | "high";
 
@@ -63,6 +72,8 @@ export interface DetectorInput {
   pageHealth: Array<{ url: string; lcpMs: number | null; cls: number | null; inpMs: number | null }>;
   /** Audit snapshots, oldest first. */
   snapshots: Array<{ day: number; impressions: number | null }>;
+  /** High-impression GSC queries not matching a tracked keyword (from gscPull stats). */
+  unmatchedQueries?: UnmatchedQuery[];
 }
 
 export const STUCK_MIN = 8;
@@ -238,6 +249,25 @@ export function compoundStagnation(input: DetectorInput): HealthSignal[] {
   return [];
 }
 
+export function unmatchedQuery(input: DetectorInput): HealthSignal[] {
+  if (!input.gscConnected || !input.unmatchedQueries?.length) return [];
+  const tracked = new Set(input.keywords.map((k) => k.phrase.trim().toLowerCase()));
+  const out: HealthSignal[] = [];
+  for (const q of input.unmatchedQueries) {
+    const norm = q.query.trim().toLowerCase();
+    if (!norm || tracked.has(norm)) continue;
+    if (q.impressions < 50 || q.position <= 5) continue;
+    out.push({
+      type: "unmatched_query",
+      severity: q.impressions >= 200 ? "high" : "medium",
+      subject: `query:${norm}`,
+      evidence: { query: q.query, impressions: q.impressions, clicks: q.clicks, position: q.position, url: q.topPage },
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 export const DETECTORS: Array<(input: DetectorInput) => HealthSignal[]> = [
   stuckPage,
   lostKeyword,
@@ -248,6 +278,7 @@ export const DETECTORS: Array<(input: DetectorInput) => HealthSignal[]> = [
   keywordMisalignment,
   pillarOrphan,
   compoundStagnation,
+  unmatchedQuery,
 ];
 
 export function runDetectors(input: DetectorInput): HealthSignal[] {
