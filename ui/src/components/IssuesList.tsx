@@ -2025,7 +2025,7 @@ function StreamlinedIssuesList({
             enableAgentCreatedVisibilityFilter={enableAgentCreatedVisibilityFilter}
             defaultShowAgentCreatedTasks={defaultShowAgentCreatedTasks}
             iconOnly
-            presentation={rowPresentation === "task" ? "streamlined" : "legacy"}
+            presentation="streamlined"
           />
 
           {/* Sort (list view only) */}
