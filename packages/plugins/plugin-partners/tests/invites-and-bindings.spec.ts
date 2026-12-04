@@ -365,6 +365,31 @@ describe("Partner invite links & CRM company bindings (0.5.0)", () => {
     expect(ok.acceptorBinding).toMatchObject({ crmCompanyId: "crm-free" });
   });
 
+  it("a CRM binding conflict that appears after the invite is used comes back as a warning, not an error", async () => {
+    const store: Store = { links: [], grants: [], handoffs: [], invites: [openInvite("late")], link_crm_bindings: [] };
+    const harness = await boot(store);
+    // Another tab binds crm-late to a different partner while this accept is creating the link.
+    const db = (harness.ctx as unknown as { db: { execute: (sql: string, params?: unknown[]) => Promise<{ rowCount: number }> } }).db;
+    const realExecute = db.execute.bind(db);
+    db.execute = async (sql, params) => {
+      const result = await realExecute(sql, params);
+      if (/INSERT INTO \S+\.links/.test(sql)) {
+        store.link_crm_bindings!.push({ id: "b-other", link_id: "l-elsewhere", company_id: PARA, crm_company_id: "crm-late", crm_company_name: null, auto_mirror_invoices: true, bound_by_user_id: null, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z" });
+      }
+      return result;
+    };
+
+    const accepted = (await harness.performAction(
+      "partners.accept-invite",
+      { token: "pib_inv_late", crmCompanyId: "crm-late" },
+      asUser(PARA, "u-books"),
+    )) as Record<string, unknown>;
+    expect(accepted).toMatchObject({ status: "active", acceptorBinding: null });
+    expect(String(accepted.acceptorBindingWarning)).toMatch(/already linked to another partner/);
+    expect(store.invites?.[0]).toMatchObject({ status: "accepted", link_id: accepted.linkId });
+    expect(store.links).toHaveLength(1);
+  });
+
   it("rejects a second open invite with the same CRM company and records a skipped inviter pre-binding", async () => {
     const store: Store = {
       links: [{ id: "l-par-other", company_a_id: OTHER, company_b_id: PAR, accepted_a: true, accepted_b: true, status: "active", created_at: "2026-12-01T08:00:00Z" }],
