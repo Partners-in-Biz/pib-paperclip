@@ -219,7 +219,7 @@ export function planningCanvasRoutes(db: Db) {
       res.type(result.contentType).send(result.body);
       return;
     }
-    res.json(result.kind === "board" ? { ...result.body, access, ...(partner ? { partnerView: true } : {}) } : result.body);
+    res.json(result.kind === "board" ? { ...result.body, access } : result.body);
   });
 
   router.post("/companies/:companyId/planning-canvases/:boardId/ops", async (req, res) => {

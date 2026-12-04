@@ -45,7 +45,15 @@ export type PlanningCanvasRefMap = Record<string, PlanningCanvasRefSummary>;
 
 /** Full board read: the legacy `data` (built from live items) plus the items. */
 export type PlanningCanvasBoardRead = PlanningCanvasBoard &
-  PlanningCanvasBoardSharing & { items: PlanningCanvasItem[] };
+  PlanningCanvasBoardSharing & {
+    items: PlanningCanvasItem[];
+    /**
+     * Set when a person of a linked partner company reads the board (M5, PAR-16414).
+     * Items are redacted, and `userId`, `projectId` and `createdByAgentId` are null.
+     * Partners are read-only for now: every write route answers them 404, whatever `access` says.
+     */
+    partnerView?: boolean;
+  };
 
 /** Filtered JSON read (`keys`, `area`, `q`, `since`). */
 export type PlanningCanvasItemsRead =

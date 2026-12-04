@@ -301,7 +301,10 @@ export function planningCanvasService(db: Db) {
     if (query.since === undefined && !query.keys && !query.area && !query.q) {
       const refs = await hydrateRefs(db, companyId, reader.partner ? null : reader.actor, rows);
       const summary = boardSummary(row, rows, refs);
-      if (reader.partner) summary.createdByAgentId = null;
+      if (reader.partner) {
+        // No host-internal ids for a partner: not the owner, the project or the creating agent.
+        Object.assign(summary, { userId: null, projectId: null, createdByAgentId: null, partnerView: true });
+      }
       return { kind: "board", body: { ...summary, items: rows.map(serializePlanningCanvasItem) } };
     }
     return {

@@ -17,6 +17,7 @@ import {
   pluginCompanySettings,
   pluginDatabaseNamespaces,
   plugins,
+  projects,
 } from "@paperclipai/db";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -57,7 +58,9 @@ describe("partner item redaction", () => {
     expect(issue.data).toMatchObject({ title: "", content: "" });
     expect((issue.data as Record<string, unknown>).links).toBeUndefined();
     const embed = redactPlanningCanvasItemForPartner(node("embed", { data: { plugin: "partnersinbiz.crm", type: "note", assetId: "a1", props: { body: "private note" } } }));
-    expect((embed.data as { data: unknown }).data).toEqual({ plugin: "partnersinbiz.crm", type: "note", props: {}, redacted: true });
+    expect(embed.data).toMatchObject({ kind: "embed", title: "", content: "", data: { redacted: true } });
+    expect(JSON.stringify(embed)).not.toContain("private note");
+    expect((issue.data as Record<string, unknown>).ref).toBeUndefined();
     const kanban = redactPlanningCanvasItemForPartner(node("kanban", { data: { source: { kind: "issues", filter: {} }, groupBy: "status", collapsed: [] } }));
     expect((kanban.data as { data: unknown }).data).toEqual({ redacted: true });
     const fed = redactPlanningCanvasItemForPartner(node("table", {
@@ -66,8 +69,26 @@ describe("partner item redaction", () => {
     expect((fed.data as { data: unknown }).data).toEqual({ columns: [{ id: "c", name: "Cost", type: "number" }], rows: [], redacted: true });
     const typed = node("table", { data: { columns: [], rows: [{ id: "r", cells: {} }] } });
     expect((redactPlanningCanvasItemForPartner(typed).data as { data: unknown }).data).toEqual(typed.data.data);
-    const sticky = redactPlanningCanvasItemForPartner(node("sticky", {}));
+    const sticky = redactPlanningCanvasItemForPartner({ ...node("sticky", { noteId: "n1", legacyId: "l1" }), updatedByUserId: "host-user" });
     expect(sticky.data).toMatchObject({ title: "Secret title", content: "Secret body" });
+    expect(sticky.updatedByUserId).toBeNull();
+    expect(sticky.data).not.toHaveProperty("noteId");
+    expect(sticky.data).not.toHaveProperty("legacyId");
+  });
+
+  it("an unknown kind (newer build or rollback) keeps only its shape: allowlist, not denylist", () => {
+    const unknown = redactPlanningCanvasItemForPartner(
+      node("hologram", { secretField: "Secret extra", data: { budget: "R1.2m margin", rows: [{ id: "r", cells: { c: "Secret cell" } }] } }),
+    );
+    expect(unknown.data).toEqual({ kind: "hologram", x: 0, y: 0, width: 1, height: 1, zIndex: 1, color: "yellow", title: "", content: "", data: { redacted: true } });
+    const text = JSON.stringify(unknown);
+    for (const secret of ["Secret title", "Secret body", "Secret extra", "R1.2m", "Secret cell"]) expect(text).not.toContain(secret);
+    // Unknown fields on a known kind and an unknown item type are dropped too.
+    const sticky = redactPlanningCanvasItemForPartner(node("sticky", { secretField: "Secret extra" }));
+    expect(JSON.stringify(sticky)).not.toContain("Secret extra");
+    expect(redactPlanningCanvasItemForPartner({ itemType: "sound", data: { secret: "Secret" } }).data).toEqual({ redacted: true });
+    const connector = redactPlanningCanvasItemForPartner({ itemType: "connector", data: { fromKey: "a", toKey: "b", label: "next", secret: "Secret" } });
+    expect(connector.data).toEqual({ fromKey: "a", toKey: "b", label: "next" });
   });
 });
 
@@ -204,12 +225,14 @@ describe("planning canvas partner database support", () => {
   });
 
   it("a shared board reads redacted for the partner, and lists under shared-with-us", async () => {
-    const board = await makeBoard();
+    const [project] = await db.insert(projects).values({ companyId: H, name: "Internal project", privacyOwnerUserId: OWNER }).returning();
+    const board = await makeBoard({ scope: "project", projectId: project!.id, memberAccess: "edit" });
     const [issue] = await db.insert(issues).values({ companyId: H, title: "Internal pricing task", status: "todo", createdByUserId: OWNER }).returning();
     const base = { companyId: H, boardId: board.id, itemType: "node" as const, revision: 1 };
     const geo = { x: 0, y: 0, width: 100, height: 80, zIndex: 1, color: "yellow" };
     await db.insert(planningCanvasItems).values([
-      { ...base, itemKey: "sticky", kind: "sticky", data: { ...geo, kind: "sticky", title: "Shared plan", content: "Launch in May" } as never },
+      { ...base, itemKey: "sticky", kind: "sticky", updatedByUserId: OWNER, data: { ...geo, kind: "sticky", title: "Shared plan", content: "Launch in May" } as never },
+      { ...base, itemKey: "future", kind: "hologram" as never, data: { ...geo, kind: "hologram", title: "Future secret", content: "", data: { budget: "R1.2m margin" } } as never },
       { ...base, itemKey: "issue", kind: "issue", updatedByAgentId: agentH, data: { ...geo, kind: "issue", title: "Internal pricing task", content: "margin 40%", ref: { id: issue!.id } } as never },
       { ...base, itemKey: "crm", kind: "embed", data: { ...geo, kind: "embed", title: "", content: "", data: { plugin: "partnersinbiz.crm", type: "note", props: { body: "private note" } } } as never },
     ]);
@@ -217,9 +240,13 @@ describe("planning canvas partner database support", () => {
 
     const res = await request(app).get(boardUrl(board.id)).set(as(PUSER));
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ access: "view", partnerView: true, createdByAgentId: null });
+    expect(res.body).toMatchObject({ access: "view", partnerView: true, createdByAgentId: null, userId: null, projectId: null });
     const text = JSON.stringify(res.body);
-    for (const secret of ["Internal pricing task", "margin 40%", "private note", agentH]) expect(text).not.toContain(secret);
+    const secrets = ["Internal pricing task", "margin 40%", "private note", "Future secret", "R1.2m margin", agentH, OWNER, project!.id, issue!.id];
+    for (const secret of secrets) expect(text).not.toContain(secret);
+    expect(text).toContain("Launch in May");
+    const filtered = JSON.stringify((await request(app).get(`${boardUrl(board.id)}?keys=sticky,issue,future`).set(as(PUSER))).body);
+    for (const secret of secrets) expect(filtered).not.toContain(secret);
     expect(text).toContain("Launch in May");
     expect(res.body.data.refs?.[issue!.id] ?? { hidden: true }).toEqual({ hidden: true });
 

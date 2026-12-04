@@ -2,7 +2,6 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { companies, planningCanvasPartnerShares, planningCanvases, type Db } from "@paperclipai/db";
 import type {
   ActorCompanyMembership,
-  PlanningCanvasNodeFields,
   PlanningCanvasPartnerAccess,
   PlanningCanvasPartnerShare,
   PlanningCanvasSharedWithUs,
@@ -83,36 +82,58 @@ export async function planningCanvasPartnerLevel(
   return best;
 }
 
-const REF_KINDS = new Set(["issue", "agent", "project", "goal"]);
+/** Node kinds whose title and content a person writes; a partner reads them as they are. */
+const PEOPLE_TEXT_KINDS = new Set(["sticky", "note", "frame", "shape", "text", "markdown", "weblink", "table"]);
+/** Of those, the kinds whose typed `data` is people's own content too (a table only without a connector `source`). */
+const PEOPLE_DATA_KINDS = new Set(["markdown", "weblink", "table"]);
+const GEOMETRY = ["x", "y", "width", "height", "zIndex", "color"] as const;
+
+function pick(from: Record<string, unknown>, keys: readonly string[]) {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) if (from[key] !== undefined) out[key] = from[key];
+  return out;
+}
+
+function redactNode(data: Record<string, unknown>) {
+  const kind = typeof data.kind === "string" ? data.kind : "";
+  const typed = data.data && typeof data.data === "object" ? (data.data as Record<string, unknown>) : undefined;
+  const node: Record<string, unknown> = { kind, ...pick(data, GEOMETRY), title: "", content: "" };
+  if (!PEOPLE_TEXT_KINDS.has(kind) || (kind === "table" && typed?.source !== undefined)) {
+    // Entity cards, plugin cards, issue queries, connector-fed tables and every
+    // kind this build does not know: nothing but the shape and a marker.
+    if (kind === "table") node.data = { columns: Array.isArray(typed?.columns) ? typed!.columns : [], rows: [], redacted: true };
+    else node.data = { redacted: true };
+    return node;
+  }
+  node.title = typeof data.title === "string" ? data.title : "";
+  node.content = typeof data.content === "string" ? data.content : "";
+  if (kind === "shape" && data.shape !== undefined) node.shape = data.shape;
+  if (PEOPLE_DATA_KINDS.has(kind) && typed) {
+    node.data =
+      kind === "markdown" ? pick(typed, ["markdown"]) : kind === "weblink" ? pick(typed, ["url", "preview"]) : pick(typed, ["columns", "rows"]);
+  }
+  return node;
+}
 
 /**
- * One item as a partner may read it. Kept: geometry, people's own text
- * (stickies, notes, shapes, markdown, typed tables, web links), connectors and
- * strokes. Removed: titles and content of entity cards (refs are hidden by
- * the hydrator too), issue links, issue queries behind kanban and timeline
- * nodes, connector-fed table rows and their source, plugin card props (CRM,
- * finance), and the host's agent ids.
+ * One item as a partner may read it. An allowlist: a node keeps its shape
+ * and, only for the kinds people write (sticky, note, frame, shape, text,
+ * markdown, web link, and a table without a connector `source`), its title,
+ * content and typed data. Every other kind, a kind this build does not know
+ * included, keeps only its shape and `{ redacted: true }`. Refs, issue links,
+ * note ids, legacy ids and the host's user and agent ids are never sent.
+ * Connectors keep their ends, label and style; strokes their points and color.
  */
-export function redactPlanningCanvasItemForPartner<T extends { itemType: string; kind?: string | null; data: unknown; updatedByAgentId?: string | null }>(
-  row: T,
-): T {
-  const out = { ...row, updatedByAgentId: null } as T;
-  if (row.itemType !== "node") return out;
-  const node = { ...(row.data as PlanningCanvasNodeFields) } as PlanningCanvasNodeFields & Record<string, unknown>;
-  delete node.links;
-  delete node.noteId;
-  const typed = node.data as unknown as Record<string, unknown> | undefined;
-  if (REF_KINDS.has(node.kind)) {
-    node.title = "";
-    node.content = "";
-  } else if (node.kind === "embed" && typed) {
-    node.data = { plugin: typed.plugin, type: typed.type, props: {}, redacted: true } as never;
-  } else if ((node.kind === "kanban" || node.kind === "timeline") && typed) {
-    node.data = { redacted: true } as never;
-  } else if (node.kind === "table" && typed && typed.source) {
-    node.data = { columns: typed.columns ?? [], rows: [], redacted: true } as never;
-  }
-  return { ...out, data: node } as T;
+export function redactPlanningCanvasItemForPartner<
+  T extends { itemType: string; kind?: string | null; data: unknown; updatedByAgentId?: string | null; updatedByUserId?: string | null },
+>(row: T): T {
+  const data = row.data && typeof row.data === "object" ? (row.data as Record<string, unknown>) : {};
+  let safe: Record<string, unknown>;
+  if (row.itemType === "node") safe = redactNode(data);
+  else if (row.itemType === "connector") safe = pick(data, ["fromKey", "toKey", "label", "color", "dashed"]);
+  else if (row.itemType === "stroke") safe = pick(data, ["points", "color"]);
+  else safe = { redacted: true };
+  return { ...row, data: safe, updatedByAgentId: null, updatedByUserId: null } as T;
 }
 
 function shareBody(row: ShareRow, name: string | null, linkActive: boolean): PlanningCanvasPartnerShare {
