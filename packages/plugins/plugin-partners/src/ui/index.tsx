@@ -653,12 +653,13 @@ function PartnersPageBody({ context }: PluginPageProps) {
               <div style={{ display: "grid", gap: 8 }}>
                 {openInvites.map((inv) => {
                   const crmLabel = inv.inviter_crm_company_id ? crmCompanyNameOf(inv.inviter_crm_company_id, inv.inviter_crm_company_name) : null;
+                  const expired = Boolean(inv.expires_at && Date.parse(inv.expires_at) <= Date.now());
                   return (
                     <div key={inv.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "10px 12px", borderRadius: 8, border: `1px solid ${tokens.border}` }}>
                       <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
                         <strong style={{ fontSize: 13 }}>{inv.invitee_label || "Partner invite link"}</strong>
                         <span style={{ fontSize: 12, color: tokens.muted }}>
-                          Expires {formatShortDate(inv.expires_at)}
+                          {expired ? "Expired" : "Expires"} {formatShortDate(inv.expires_at)}
                           {crmLabel ? ` · Pre-bound CRM: ${crmLabel}` : ""}
                         </span>
                       </div>
@@ -924,7 +925,7 @@ function PartnersPageBody({ context }: PluginPageProps) {
       <Modal
         open={Boolean(incomingToken)}
         title="Partner organization invite"
-        description={incomingPreview ? `${incomingPreview.inviterCompanyName} invited ${nameOf(me)} to connect as a partner organization.` : "Checking partner invite…"}
+        description={incomingPreview?.selfInvite ? `This invite link was created by ${incomingPreview.inviterCompanyName}.` : incomingPreview ? `${incomingPreview.inviterCompanyName} invited ${nameOf(me)} to connect as a partner organization.` : "Checking partner invite…"}
         onClose={() => { setIncomingToken(null); hostNavigation.navigate("/partners?tab=links"); }}
         footer={(
           <>
