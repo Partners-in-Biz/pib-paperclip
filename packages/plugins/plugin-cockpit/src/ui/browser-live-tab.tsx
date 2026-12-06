@@ -18,7 +18,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PluginTaskSidePanelTabProps } from "@paperclipai/plugin-sdk/ui";
-import { AccessRefused, Button, errorText, tokens } from "@partnersinbiz/pib-plugin-ui";
+import { AccessRefused, Button, Pill, errorText, tokens } from "@partnersinbiz/pib-plugin-ui";
+import type { BrowserView } from "../browser-status.js";
 import { useCockpitAction } from "./actions.js";
 import { BrowserLiveView, Notice, TakeoverPanel, doneLabel, finishedRecently, markFinished, unmarkFinished, type TakeoverPhase, type WaitingTask } from "./browser-live-drawer.js";
 
@@ -235,12 +236,58 @@ function OtherTakeover({ identity }: { identity: string }) {
   return <TakeoverPanel identity={identity} phase={{ kind: "other", identity }} secondsLeft={null} tasks={tasks} result={null} />;
 }
 
+/** Idle state: no active session/waiting login on this task, so offer Watch live and configured logins right here. */
+function IdleBrowserPanel({ setting, onWatchLive, onTakeOver }: { setting: LiveSetting; onWatchLive: () => void; onTakeOver: (identity: string) => void }) {
+  const loadStatus = useCockpitAction("browser.status");
+  const loadRef = useRef(loadStatus);
+  loadRef.current = loadStatus;
+  const [status, setStatus] = useState<BrowserView | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void (loadRef.current({}) as Promise<BrowserView>).then((v) => { if (alive && v && typeof v === "object") setStatus(v); }, () => undefined);
+    return () => { alive = false; };
+  }, []);
+  const identities = status?.state === "read" ? status.identities : [];
+  return (
+    <>
+      <div style={box}>
+        <span style={muted}>No live browser for this task right now.</span>
+        <div style={row}>
+          <Button type="button" variant="secondary" onClick={onWatchLive}>Watch live</Button>
+        </div>
+      </div>
+      {identities.length > 0 ? (
+        <div style={box}>
+          <div style={heading}>Browser logins</div>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 8, minWidth: 0 }}>
+            {identities.map((i) => {
+              const working = i.ok && !status?.stale;
+              return (
+                <li key={i.identity} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+                  <Pill tone={working ? "ok" : "bad"} dot>{working ? "Working" : "Expired"}</Pill>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: tokens.fg, flex: "1 1 120px", overflowWrap: "anywhere", minWidth: 0 }}>{i.identity}</span>
+                  {!working && i.reason ? <span style={muted}>{i.reason}</span> : null}
+                  {setting === "takeover" ? (
+                    <Button type="button" variant="secondary" onClick={() => onTakeOver(i.identity)}>Take over browser</Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function BrowserLiveTabBody({ context }: PluginTaskSidePanelTabProps) {
   const companyId = context.companyId;
   const issueId = context.entityType === "issue" ? context.entityId : null;
   const { state, error, refused, refresh } = useTaskBrowserState(companyId ? issueId : null);
   // The control screen this tab shows, from a click (or state 3's re-attach). `n` remounts it for a fresh take-over.
   const [attached, setAttached] = useState<{ identity: string; n: number } | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [selectedSession, setSelectedSession] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   // Closed here by the person: state 3 does not re-attach it by itself in this tab.
@@ -250,6 +297,7 @@ export function BrowserLiveTabBody({ context }: PluginTaskSidePanelTabProps) {
   const attach = useCallback((identity: string) => {
     setResult(null);
     setConfirming(null);
+    setWatching(false);
     closed.current.delete(identity);
     setAttached((a) => ({ identity, n: (a?.n ?? 0) + 1 }));
   }, []);
@@ -274,29 +322,40 @@ export function BrowserLiveTabBody({ context }: PluginTaskSidePanelTabProps) {
   }, [liveMine]);
   // The confirm is for the session it was asked on.
   useEffect(() => {
-    if (confirming && !(view.kind === "session" && view.identity === confirming)) setConfirming(null);
-  }, [view, confirming]);
+    if (confirming && !(view.kind === "session" && state?.sessions.some((s) => s.identity === confirming))) setConfirming(null);
+  }, [view, state, confirming]);
 
   if (!companyId) return null;
   let content;
   if (refused) content = <span style={muted}>Only the owner or an admin of the owner company can see the live browser.</span>;
   else if (attached) {
     content = <BrowserLiveView key={attached.n} inline open companyId={companyId} identity={attached.identity} mode="control" onClose={detach} />;
+  } else if (watching) {
+    content = <BrowserLiveView inline open companyId={companyId} identity={null} mode="view" onClose={() => setWatching(false)} />;
   } else if (!state) content = error ? null : <span style={muted}>Loading…</span>;
   else if (view.kind === "login") {
     content = <>{view.rows.map((r) => <LoginRow key={r.identity} identity={r.identity} reason={r.reason} setting={state.setting} onTakeOver={attach} />)}</>;
   } else if (view.kind === "session") {
+    const sessionIdentities = [...new Set(state.sessions.map((s) => s.identity))];
+    const activeIdentity = selectedSession && sessionIdentities.includes(selectedSession) ? selectedSession : view.identity;
     content = (
       <>
-        {confirming === view.identity ? (
-          <TakeoverConfirm identity={view.identity} onConfirm={() => attach(view.identity)} onCancel={() => setConfirming(null)} />
+        {sessionIdentities.length > 1 ? (
+          <div style={row} role="tablist" aria-label="Task browser sessions">
+            {sessionIdentities.map((id) => (
+              <Button key={id} type="button" variant={id === activeIdentity ? "primary" : "secondary"} onClick={() => setSelectedSession(id)}>{id}</Button>
+            ))}
+          </div>
+        ) : null}
+        {confirming === activeIdentity ? (
+          <TakeoverConfirm identity={activeIdentity} onConfirm={() => attach(activeIdentity)} onCancel={() => setConfirming(null)} />
         ) : (
           <div style={row}>
-            <span style={{ ...muted, flex: "1 1 160px" }}>An agent is using the browser for this task ({view.identity}).</span>
-            <TakeOverButton setting={state.setting} label="Take over" onClick={() => setConfirming(view.identity)} />
+            <span style={{ ...muted, flex: "1 1 160px" }}>An agent is using the browser for this task ({activeIdentity}).</span>
+            <TakeOverButton setting={state.setting} label="Take over" onClick={() => setConfirming(activeIdentity)} />
           </div>
         )}
-        <BrowserLiveView inline open companyId={companyId} identity={view.identity} mode="view" />
+        <BrowserLiveView key={activeIdentity} inline open companyId={companyId} identity={activeIdentity} mode="view" />
       </>
     );
   } else if (view.kind === "reattach" || view.kind === "elsewhere") {
@@ -309,7 +368,9 @@ export function BrowserLiveTabBody({ context }: PluginTaskSidePanelTabProps) {
     );
   } else if (view.kind === "confirm") content = <ConfirmLogin key={view.identity} identity={view.identity} reason={view.reason} onResult={onResult} />;
   else if (view.kind === "other") content = <OtherTakeover identity={view.identity} />;
-  else content = result ? null : <span style={muted}>No live browser for this task right now.</span>;
+  else content = state.visible && state.setting !== "off"
+    ? <IdleBrowserPanel setting={state.setting} onWatchLive={() => setWatching(true)} onTakeOver={attach} />
+    : (result ? null : <span style={muted}>No live browser for this task right now.</span>);
 
   // `full-bleed`: the host's panel body does not scroll (overflow hidden), so the tab fills it and scrolls itself.
   return (

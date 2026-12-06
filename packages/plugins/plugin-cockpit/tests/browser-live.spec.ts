@@ -136,6 +136,12 @@ describe("GET /browser/live (websocket route, worker half)", () => {
     expect(await route({ ticket: t })).toEqual(refusal);
   });
 
+  it("redeems an identity-targeted view ticket with &identity=<id> on the stream path", async () => {
+    const { ticket, person, route } = await cockpit();
+    const { ticket: t } = await ticket(person(OWNER), { mode: "view", identity: "pib:meta" });
+    expect(await route({ ticket: t })).toEqual({ websocket: { local: { socket: "/run/pib-browser/live.sock", path: "/stream?mode=view&identity=pib:meta" } } });
+  });
+
   it("uses PIB_BROWSER_LIVE_SOCKET when set, as the daemon does", async () => {
     vi.stubEnv("PIB_BROWSER_LIVE_SOCKET", "/run/test/live.sock");
     const { ticket, person, route } = await cockpit();
@@ -338,7 +344,7 @@ describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR
     expect((await state(ok.env, status)).visible).toBe(true);
     for (const issue of [{ status: "done" }, { assigneeAgentId: null }]) {
       const { env } = await setup("view", issue);
-      expect(await state(env, status), JSON.stringify(issue)).toEqual({ ...hidden, setting: "view" });
+      expect(await state(env, status), JSON.stringify(issue)).toEqual({ ...hidden, visible: true, setting: "view" });
     }
     // Another task's row is never shown.
     expect((await state(ok.env, { ...status, waiting: [wait({ issue: "PAR-9" })] })).waiting).toEqual([]);
@@ -349,7 +355,7 @@ describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR
     const mine = await state(env, { sessions: [], waiting: [], lease: lease({ userId: ADMIN }) }, ADMIN);
     expect(mine).toMatchObject({ visible: true, lease: { identity: "pib:paperclip", state: "live", mine: true, controlConnected: true, secondsLeft: 600, reason: null } });
     const other = await state(env, { sessions: [], waiting: [], lease: lease({ userId: ADMIN }) }, OWNER);
-    expect(other).toMatchObject({ visible: false, lease: { mine: false } });
+    expect(other).toMatchObject({ visible: true, lease: { mine: false } });
     expect(JSON.stringify([mine, other])).not.toContain(ADMIN);
     const ended = await state(env, { sessions: [], waiting: [], lease: { state: "ended", confirmed: false, identity: "pib:paperclip", userId: OWNER, reason: "expired", endedAt: 1 } }, OWNER);
     expect(ended.lease).toEqual({ identity: "pib:paperclip", state: "ended", mine: true, controlConnected: false, secondsLeft: null, reason: "expired" });

@@ -221,7 +221,12 @@ export async function handleBrowserLiveRoute(env: Env, input: PluginApiRequestIn
     env.ctx.logger.info(control ? "Browser take-over stream started" : "Browser live watch started", { companyId: input.companyId, userId: who.userId, mode: entry.mode });
     if (control) noteTakeoverStream(env, entry.identity!, who.userId);
     // The identity matches the daemon's own rule (isBrowserIdentity), so it needs no escaping; core signs this exact path.
-    return { websocket: { local: { socket: browserLiveSocket(), path: control ? `/stream?mode=control&identity=${entry.identity}` : `/stream?mode=view` } } };
+    const path = control
+      ? `/stream?mode=control&identity=${entry.identity}`
+      : entry.identity
+        ? `/stream?mode=view&identity=${entry.identity}`
+        : `/stream?mode=view`;
+    return { websocket: { local: { socket: browserLiveSocket(), path } } };
   } catch (error) {
     env.ctx.logger.warn("Browser live route refused after an error", { error: message(error) });
     return refused();
@@ -392,7 +397,7 @@ export async function taskBrowserState(env: Env, input: { companyId: string; use
     }
 
     const lease = leaseOf(status.lease, userId);
-    return { visible: sessions.length > 0 || waiting.length > 0 || lease?.mine === true, setting, sessions, waiting, lease };
+    return { visible: true, setting, sessions, waiting, lease };
   } catch {
     return hiddenTaskState();
   }

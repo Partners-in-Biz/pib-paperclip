@@ -341,6 +341,77 @@ describe("Live browser tab", () => {
     const screen = container.querySelector('[aria-label="Server browser screen"]') as HTMLElement;
     expect(screen.style.width).toBe("100%");
   });
+
+  it("idle state: offers Watch live and configured browser logins with Take over browser", async () => {
+    answer(state());
+    h.answers["browser.status"] = () => ({
+      state: "read",
+      live: "takeover",
+      checkedAt: "2026-12-06T10:00:00.000Z",
+      stale: false,
+      identities: [
+        { identity: "pib:paperclip", ok: true, reason: null },
+        { identity: "pib:paperclip-qa", ok: false, reason: "session_expired" },
+      ],
+    });
+    await mount();
+    expect(text()).toContain("Browser logins");
+    expect(text()).toContain("pib:paperclip");
+    expect(text()).toContain("pib:paperclip-qa");
+    expect(text()).toContain("Working");
+    expect(text()).toContain("Expired");
+    expect(tickets()).toEqual([]);
+
+    // Watch live opens a view-only screen right in the tab.
+    await click("Watch live");
+    expect(tickets()).toEqual([{ mode: "view" }]);
+    expect(h.screens).toHaveLength(1);
+    expect(h.screens[0]!.viewOnly).toBe(true);
+    await click("Close");
+
+    // Take over browser opens a control screen for the chosen identity.
+    const takeOvers = [...container.querySelectorAll("button")].filter((b) => b.textContent === "Take over browser");
+    expect(takeOvers).toHaveLength(2);
+    await act(async () => { takeOvers[1]!.click(); });
+    await flush();
+    await flush();
+    expect(tickets().at(-1)).toEqual({ mode: "control", identity: "pib:paperclip-qa" });
+    expect(h.screens.at(-1)!.viewOnly).toBe(false);
+  });
+
+  it("idle state at view setting: offers Watch live without Take over browser buttons", async () => {
+    answer(state({ setting: "view" }));
+    h.answers["browser.status"] = () => ({
+      state: "read",
+      live: "view",
+      checkedAt: "2026-12-06T10:00:00.000Z",
+      stale: false,
+      identities: [{ identity: "pib:paperclip", ok: true, reason: null }],
+    });
+    await mount();
+    expect(button("Watch live")).not.toBeNull();
+    expect(button("Take over browser")).toBeNull();
+  });
+
+  it("switches between multiple active browser sessions on the same task", async () => {
+    answer(state({
+      sessions: [
+        { agentId: "a1", identity: "pib:paperclip" },
+        { agentId: "a2", identity: "pib:meta" },
+      ],
+    }));
+    await mount();
+    expect(tickets()).toEqual([{ mode: "view", identity: "pib:paperclip" }]);
+    expect(button("pib:paperclip")).not.toBeNull();
+    expect(button("pib:meta")).not.toBeNull();
+
+    await click("pib:meta");
+    expect(tickets()).toEqual([
+      { mode: "view", identity: "pib:paperclip" },
+      { mode: "view", identity: "pib:meta" },
+    ]);
+    expect(text()).toContain("An agent is using the browser for this task (pib:meta).");
+  });
 });
 
 describe("Cockpit → Browser drawer (unchanged)", () => {
