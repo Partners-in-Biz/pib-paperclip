@@ -208,7 +208,7 @@ Per-platform rules for social copy. Limits are hard limits enforced by the platf
 ## TikTok
 - Exactly one vertical video (9:16 MP4, 3-10 minutes allowed; 15-60 seconds performs best). Hosted on the R2 media domain.
 - Caption up to 2,200 characters with 3-5 hashtags.
-- Privacy override (\`overrides.tiktok.privacy\`): SELF_ONLY, MUTUAL_FOLLOW_FRIENDS, FOLLOWER_OF_CREATOR, PUBLIC_TO_EVERYONE. Until the TikTok app passes audit, only SELF_ONLY works.
+- Privacy override (\`overrides.tiktok.privacy\`): SELF_ONLY, MUTUAL_FOLLOW_FRIENDS, FOLLOWER_OF_CREATOR, PUBLIC_TO_EVERYONE. Until the TikTok app passes audit, only SELF_ONLY works. TikTok has no default: a post without \`privacy\` fails validation. Also: allowComment, allowDuet, allowStitch (\`"true"\` to allow; off otherwise), brandOrganic (Your brand), brandContent (Branded content, never with SELF_ONLY).
 
 ## YouTube
 - Exactly one video. Title up to 100 characters (\`overrides.youtube.title\`), description up to 5,000.

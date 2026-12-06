@@ -109,6 +109,7 @@ export interface MediaAsset extends Scoped {
   kind: "image" | "video";
   mime: string | null;
   bytes: number | null;
+  durationS?: number | null;
   altText: string | null;
 }
 

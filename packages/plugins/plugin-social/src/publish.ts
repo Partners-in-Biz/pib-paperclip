@@ -62,6 +62,7 @@ import { xWeightedLength } from "./oauth/providers/x.js";
 import { ProviderHttpError } from "./oauth/http.js";
 import { providerFor } from "./oauth/registry.js";
 import type { PublishOutcome, PublishRequest } from "./oauth/types.js";
+import { tiktokOptionsOf, tiktokRequestProblems } from "./oauth/providers/tiktok-post.js";
 import { moduleGate } from "./modules.js";
 import { isSocialPlatform, PLATFORM_LABELS, PLATFORM_LIMITS, type SocialPlatform } from "./platforms.js";
 
@@ -74,6 +75,7 @@ export function buildPublishRequest(post: Pick<PostRow, "body" | "media" | "over
     title: pick(override.title),
     link: pick(override.link),
     privacy: pick(override.privacy),
+    tiktok: platform === "tiktok" ? tiktokOptionsOf(override) : undefined,
     subreddit: pick(override.subreddit),
     boardId: pick(override.boardId),
     firstComment: pick(post.first_comment),
@@ -127,6 +129,7 @@ export function validateDestination(platform: SocialPlatform, request: PublishRe
   if (platform === "reddit" && !redditReply && !(request.title ?? request.text.split("\n")[0] ?? "").trim()) problems.push("Reddit needs a title");
   if (redditReply && !request.text.trim()) problems.push("Reddit reply needs text");
   if (!request.text && request.media.length === 0 && !request.link) problems.push(`${label} needs text or media`);
+  if (platform === "tiktok") problems.push(...tiktokRequestProblems(request, accountMeta.manual === true));
   return problems;
 }
 

@@ -12,6 +12,7 @@ import {
 } from "../platforms.js";
 import { ExperimentSelect } from "./growth.js";
 import { MediaViewer } from "./media-viewer.js";
+import { TikTokPanel } from "./tiktok-panel.js";
 import { AccountPicker } from "./post-tools.js";
 import { NO_ACCOUNT, PostPreview } from "./preview.js";
 import { Banner, Muted, PlatformBadge, Row, scopeName, scopeParams, SmallButton, platformLabel, toLocalInput } from "./parts.js";
@@ -24,6 +25,11 @@ const FIELD_LABEL: Record<keyof PlatformOverride, string> = {
   title: "Title",
   link: "Link",
   privacy: "Privacy",
+  allowComment: "Allow comments",
+  allowDuet: "Allow Duet",
+  allowStitch: "Allow Stitch",
+  brandOrganic: "Your brand",
+  brandContent: "Branded content",
   subreddit: "Subreddit",
   boardId: "Board id",
 };
@@ -144,6 +150,7 @@ export function Composer({ snapshot, post, run, onClose }: {
   const initialTag = post?.experimentId && post.experimentArm ? `${post.experimentId}|${post.experimentArm}` : "";
   const [tag, setTag] = useState(initialTag);
   const [uploading, setUploading] = useState("");
+  const [tiktokBlockers, setTiktokBlockers] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -247,6 +254,11 @@ export function Composer({ snapshot, post, run, onClose }: {
     }
   }
 
+  const tiktokSelected = selectedPlatforms.includes("tiktok");
+  const tiktokAccountId = accounts.find((a) => a.platform === "tiktok" && accountIds.has(a.id))?.id;
+  const tiktokVideoS = mediaIds.map((id) => assets.find((a) => a.id === id) ?? extraAssets.find((a) => a.id === id)).find((a) => a?.kind === "video")?.durationS;
+  // TikTok's guidelines: no review or post until the creator has made the choices on the TikTok step.
+  const blockedByTikTok = tiktokSelected && tiktokBlockers.length > 0;
   const effectiveText = (platform: SocialPlatform) => overrides[platform]?.text?.trim() || body;
   // The draft as it stands in this form, for the live preview.
   const previewSource = {
@@ -269,7 +281,7 @@ export function Composer({ snapshot, post, run, onClose }: {
           <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
           <Button type="button" variant="secondary" disabled={saving || !body.trim()} onClick={() => void save(false)}>Save draft</Button>
           {snapshot.space === "me" ? null : (
-            <Button type="button" disabled={saving || !body.trim() || accountIds.size === 0} onClick={() => void save(true)}>
+            <Button type="button" disabled={saving || !body.trim() || accountIds.size === 0 || blockedByTikTok} title={blockedByTikTok ? "Finish the TikTok step first" : undefined} onClick={() => void save(true)}>
               {saving ? "Saving…" : "Save & send for review"}
             </Button>
           )}
@@ -362,7 +374,17 @@ export function Composer({ snapshot, post, run, onClose }: {
           <Tabs tabs={selectedPlatforms.map((p) => ({ id: p, label: PLATFORM_LABELS[p] }))} active={activeTab ?? ""} onChange={setOverrideTab} />
           {activeTab ? (
             <div style={{ display: "grid", gap: 8 }}>
-              {OVERRIDE_FIELDS[activeTab].map((field) => {
+              {activeTab === "tiktok" ? (
+                <TikTokPanel
+                  accountId={tiktokAccountId}
+                  entry={overrides.tiktok}
+                  onChange={(next) => setOverrides((prev) => ({ ...prev, tiktok: next }))}
+                  videoDurationS={tiktokVideoS}
+                  run={run}
+                  onBlockers={setTiktokBlockers}
+                />
+              ) : null}
+              {OVERRIDE_FIELDS[activeTab].filter((f) => activeTab !== "tiktok" || f === "text" || f === "title").map((field) => {
                 const value = overrides[activeTab]?.[field] ?? "";
                 if (field === "text") {
                   const length = Array.from(effectiveText(activeTab)).length;

@@ -16,6 +16,7 @@ import {
   type PublishRequest,
   type SocialProvider,
 } from "../types.js";
+import { buildTikTokPostInfo, tiktokRequestProblems, type TikTokCreator } from "./tiktok-post.js";
 import { count, guard, images, requireCode, videos } from "./common.js";
 
 const API = "https://open.tiktokapis.com/v2";
@@ -116,23 +117,26 @@ export function chooseTikTokPrivacy(requested: string | undefined, options: stri
   return options.includes("SELF_ONLY") ? "SELF_ONLY" : options[0]!;
 }
 
+/** Who is posting and what they may choose: shown in the composer and checked again at publish. */
+export async function tiktokCreatorInfo(account: ProviderAccount): Promise<TikTokCreator> {
+  const auth = { Authorization: `Bearer ${account.token.accessToken}`, ...TIKTOK_JSON };
+  return unwrap(await postJson<TikTokEnvelope<TikTokCreator>>(`${API}/post/publish/creator_info/query/`, {}, auth, "TikTok creator info"), "TikTok creator info");
+}
+
 async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: PublishRequest): Promise<PublishOutcome> {
   const auth = { Authorization: `Bearer ${account.token.accessToken}`, ...TIKTOK_JSON };
   const vids = videos(req.media);
   if (vids.length !== 1 || images(req.media).length) throw new PublishRejected("TikTok needs exactly one video");
-  const creator = unwrap(await postJson<TikTokEnvelope<{
-    privacy_level_options?: string[];
-    comment_disabled?: boolean;
-    duet_disabled?: boolean;
-    stitch_disabled?: boolean;
-    max_video_post_duration_sec?: number;
-    creator_username?: string;
-  }>>(`${API}/post/publish/creator_info/query/`, {}, auth, "TikTok creator info"), "TikTok creator info");
+  const creator = await tiktokCreatorInfo(account);
   const video = vids[0]!;
   if (creator.max_video_post_duration_sec && video.durationS && video.durationS > creator.max_video_post_duration_sec) {
     throw new PublishRejected(`This TikTok account allows videos up to ${creator.max_video_post_duration_sec}s`);
   }
+  // TikTok's guidelines: no default privacy. The person (or agent) must have chosen one.
+  const problems = tiktokRequestProblems(req);
+  if (problems.length) throw new PublishRejected(problems.join(". "));
   const privacy = chooseTikTokPrivacy(req.privacy, creator.privacy_level_options ?? []);
+  if (req.tiktok?.brandContent && privacy === "SELF_ONLY") throw new PublishRejected("Branded content cannot be private (Only me)");
   const source = await fetchPublic(video.url, { label: "Video URL", timeoutMs: 3_600_000 });
   const mime = (source.headers.get("content-type") ?? video.mime ?? "video/mp4").split(";")[0]!.trim() || "video/mp4";
   let size = Number(source.headers.get("content-length") ?? "0");
@@ -147,13 +151,12 @@ async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: Pu
   if (size > MAX_TOTAL) throw new PublishRejected("TikTok video is larger than 4 GB");
   const plan = tiktokChunkPlan(size);
   const init = unwrap(await postJson<TikTokEnvelope<{ publish_id?: string; upload_url?: string }>>(`${API}/post/publish/video/init/`, {
-    post_info: {
+    post_info: buildTikTokPostInfo({
       title: clip(req.title ? `${req.title}\n\n${req.text}` : req.text, 2200),
-      privacy_level: privacy,
-      disable_comment: creator.comment_disabled ?? false,
-      disable_duet: creator.duet_disabled ?? false,
-      disable_stitch: creator.stitch_disabled ?? false,
-    },
+      privacy,
+      options: req.tiktok,
+      creator,
+    }),
     source_info: { source: "FILE_UPLOAD", video_size: size, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
   }, auth, "TikTok publish init"), "TikTok publish init");
   const publishId = init.publish_id;
