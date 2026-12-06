@@ -39,6 +39,10 @@ export const issues = pgTable(
     goalId: uuid("goal_id").references(() => goals.id),
     parentId: uuid("parent_id").references((): AnyPgColumn => issues.id),
     visibility: text("visibility").notNull().default("open"),
+    // M4 Shared Projects (migration 0465). Free text, no CHECK: the application
+    // treats anything other than 'shared' as internal. Grants nothing by itself;
+    // a partner reads a task only through its issue_external_shares row.
+    externalVisibility: text("external_visibility").notNull().default("internal"),
     privacyRootIssueId: uuid("privacy_root_issue_id").references((): AnyPgColumn => issues.id),
     privacyParentIssueId: uuid("privacy_parent_issue_id").references((): AnyPgColumn => issues.id, { onDelete: "set null" }),
     title: text("title").notNull(),

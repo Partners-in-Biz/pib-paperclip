@@ -287,3 +287,7 @@ export { planningCanvasComments } from "./planning_canvas_comments.js";
 export { planningCanvasAgentGrants } from "./planning_canvas_agent_grants.js";
 export { planningCanvasOpBatches } from "./planning_canvas_op_batches.js";
 export { planningCanvasPartnerShares } from "./planning_canvas_partner_shares.js";
+export { projectPartnerShares } from "./project_partner_shares.js";
+export { issueExternalShares } from "./issue_external_shares.js";
+export { issuePartnerComments } from "./issue_partner_comments.js";
+export { projectPartnerTaskRequests } from "./project_partner_task_requests.js";
