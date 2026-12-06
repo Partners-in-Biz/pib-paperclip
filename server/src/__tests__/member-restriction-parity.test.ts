@@ -94,6 +94,7 @@ const LATER_ADDITIONS: Array<{ call: string; path: string[]; commit: string }> =
   { call: "agent list", path: ["*", "lifecycleStatusDetail"], commit: "d93a195e6 (PAR-9962, #1184)" },
   { call: "agent (strip)", path: ["lifecycleStatusDetail"], commit: "d93a195e6 (PAR-9962, #1184)" },
   { call: "dashboard", path: ["taskActivity"], commit: "cc4f8d2b2 (#1353)" },
+  { call: "company record", path: ["hostAiLoginAllowed"], commit: "53405cde39 (PAR-16382, #1547)" },
 ];
 const dropPath = (node: unknown, [key, ...rest]: string[]): void => {
   if (!node || typeof node !== "object") return;
