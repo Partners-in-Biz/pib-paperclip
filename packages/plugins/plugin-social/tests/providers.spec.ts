@@ -4,7 +4,7 @@ import { bridgeRedirectUri, type SocialPlatform } from "../src/platforms.js";
 import { blueskyProvider, buildFacets, detectFacets, graphemeLength } from "../src/oauth/providers/bluesky.js";
 import { facebookProvider, instagramProvider, threadsProvider } from "../src/oauth/providers/meta.js";
 import { escapeLinkedInText, linkedinProvider, linkedinVersions } from "../src/oauth/providers/linkedin.js";
-import { chooseTikTokPrivacy, tiktokProvider } from "../src/oauth/providers/tiktok.js";
+import { chooseTikTokPrivacy, tiktokChunkPlan, tiktokProvider } from "../src/oauth/providers/tiktok.js";
 import { xProvider, xWeightedLength } from "../src/oauth/providers/x.js";
 import { redditProvider } from "../src/oauth/providers/reddit.js";
 import type { ProviderAccount, ProviderEnv, PublishRequest } from "../src/oauth/types.js";
@@ -365,18 +365,54 @@ describe("X", () => {
 });
 
 describe("TikTok", () => {
-  it("queries creator info, pulls from the R2 URL and polls the status", async () => {
+  function ttRoutes(sizeMb: number, onPut?: (n: number) => Response | undefined) {
     let polls = 0;
-    const { calls } = mockFetch([
+    let puts = 0;
+    return mockFetch([
+      ["GET https://media.example.com/c.mp4", () => bytes(Math.round(sizeMb * 1_048_576), "video/mp4")],
       ["POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/", () => json({ data: { privacy_level_options: ["SELF_ONLY", "PUBLIC_TO_EVERYONE"], creator_username: "pib" }, error: { code: "ok" } })],
-      ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => json({ data: { publish_id: "pub-1" }, error: { code: "ok" } })],
-      ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: ++polls < 2 ? { status: "PROCESSING_DOWNLOAD" } : { status: "PUBLISH_COMPLETE", publicaly_available_post_id: [7123] }, error: { code: "ok" } })],
+      ["POST https://open.tiktokapis.com/v2/post/publish/video/init/", () => json({ data: { publish_id: "pub-1", upload_url: "https://upload.tiktokapis.com/u/1" }, error: { code: "ok" } })],
+      ["PUT https://upload.tiktokapis.com/u/1", () => { puts += 1; return onPut?.(puts) ?? new Response(null, { status: 206 }); }],
+      ["POST https://open.tiktokapis.com/v2/post/publish/status/fetch/", () => json({ data: ++polls < 2 ? { status: "PROCESSING_UPLOAD" } : { status: "PUBLISH_COMPLETE", publicaly_available_post_id: [7123] }, error: { code: "ok" } })],
     ]);
-    const out = await tiktokProvider.publish(env("tiktok"), account("tiktok"), req({ text: "Clip #fyp", privacy: "public", media: [video("https://media.example.com/c.mp4")] }));
+  }
+  const publishTt = () => tiktokProvider.publish(env("tiktok"), account("tiktok"), req({ text: "Clip #fyp", privacy: "public", media: [video("https://media.example.com/c.mp4")] }));
+
+  it("queries creator info, uploads the file in one chunk under 5 MB and polls the status", async () => {
+    const { calls } = ttRoutes(3);
+    const out = await publishTt();
     expect(out).toMatchObject({ ok: true, externalId: "7123", url: "https://www.tiktok.com/@pib/video/7123" });
-    const init = jsonOf(calls[1]!) as { post_info: { privacy_level: string }; source_info: { source: string; video_url: string } };
+    const init = jsonOf(calls.find((c) => c.url.endsWith("/video/init/"))!) as { post_info: { privacy_level: string }; source_info: unknown };
     expect(init.post_info.privacy_level).toBe("PUBLIC_TO_EVERYONE");
-    expect(init.source_info).toEqual({ source: "PULL_FROM_URL", video_url: "https://media.example.com/c.mp4" });
+    const size = 3 * 1_048_576;
+    expect(init.source_info).toEqual({ source: "FILE_UPLOAD", video_size: size, chunk_size: size, total_chunk_count: 1 });
+    const puts = calls.filter((c) => c.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.headers.get("content-range")).toBe(`bytes 0-${size - 1}/${size}`);
+  });
+
+  it("splits a larger file into 10 MB chunks with the remainder on the last one", async () => {
+    const { calls } = ttRoutes(25);
+    expect(await publishTt()).toMatchObject({ ok: true });
+    const size = 25 * 1_048_576;
+    const init = jsonOf(calls.find((c) => c.url.endsWith("/video/init/"))!) as { source_info: unknown };
+    expect(init.source_info).toEqual({ source: "FILE_UPLOAD", video_size: size, chunk_size: 10 * 1_048_576, total_chunk_count: 2 });
+    const ranges = calls.filter((c) => c.method === "PUT").map((c) => c.headers.get("content-range"));
+    expect(ranges).toEqual([`bytes 0-${10 * 1_048_576 - 1}/${size}`, `bytes ${10 * 1_048_576}-${size - 1}/${size}`]);
+  });
+
+  it("computes chunk plans", () => {
+    expect(tiktokChunkPlan(1_000)).toEqual({ chunkSize: 1_000, totalChunks: 1 });
+    expect(tiktokChunkPlan(7 * 1_048_576)).toEqual({ chunkSize: 7 * 1_048_576, totalChunks: 1 });
+    expect(tiktokChunkPlan(100 * 1_048_576)).toEqual({ chunkSize: 10 * 1_048_576, totalChunks: 10 });
+    expect(() => tiktokChunkPlan(0)).toThrow(/empty/);
+  });
+
+  it("reports a failed chunk PUT as non-retryable", async () => {
+    ttRoutes(25, (n) => (n === 2 ? new Response("boom", { status: 500 }) : undefined));
+    const out = await publishTt();
+    expect(out).toMatchObject({ ok: false, retryable: false });
+    expect((out as { error: string }).error).toMatch(/upload failed/i);
   });
 
   it("exchanges the code with a form body", async () => {
