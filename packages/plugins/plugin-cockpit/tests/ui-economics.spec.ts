@@ -22,7 +22,7 @@ function data(over: Partial<EconomicsData> = {}): EconomicsData {
     priorTotalZarMinor: 7_500 * 100,
     otherCurrencies: [{ currency: "USD", totalMinor: 12_345, invoices: 1 }],
   }));
-  const report = { activeUserCount: 2, rows: [costRow("u1", "Peet", 100), costRow("u2", "Anna", 400), costRow(null, null, 10)], team: { avgBilledCents: 25_250, medianBilledCents: 0, avgNotionalCents: 5000, companyTotalBilledCents: 100_000, companyTotalNotionalCents: 15_000, notionalUnpricedRunCount: 3 } };
+  const report = { activeUserCount: 2, rows: [costRow("u1", "Peet", 100), costRow("u2", "Anna", 400), costRow(null, null, 10)], team: { avgBilledCents: 25_250, medianBilledCents: 0, avgNotionalCents: 5000, companyTotalBilledCents: 51_750, companyTotalNotionalCents: 15_000, notionalUnpricedRunCount: 3 } };
   return { generatedAt: NOW.toISOString(), usdRate: 18, windows, cost: { "30d": report, month: report, "90d": report } as never, costError: null, ...over };
 }
 
@@ -36,7 +36,35 @@ describe("economics view model", () => {
     expect(u1.notionalUsd).toBe(50);
     expect(u1.originatedZar).toBe(3_000);
     expect(view.kpis.totalPaidZar).toBe(12_500);
-    expect(view.kpis.totalBilledUsd).toBe(1000);
+    expect(view.kpis.totalBilledUsd).toBe(517.5);
+  });
+  it("reconciles members + Former users + House to the company total, exactly, in USD and ZAR", () => {
+    const d = data({ usdRate: 18.37 });
+    const mk = (id: string | null, name: string | null, cents: number) => costRow(id, name, 0, { totalBilledCents: cents });
+    // u1 is the only active member; "susp" (suspended) and "gone" (removed) have no member bucket; null = no user.
+    const report = { activeUserCount: 1, rows: [mk("u1", "Peet", 10_001), mk("susp", "Sue", 3_333), mk("gone", null, 777), mk(null, null, 1_234)], team: { avgBilledCents: 10_001, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 10_001 + 3_333 + 777 + 1_234, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } };
+    d.cost = { "30d": report, month: report, "90d": report } as never;
+    d.windows = d.windows.map((w) => ({ ...w, members: [bucket("u1", 10_000)] }));
+    const view = economicsView(d, "30d");
+    const former = view.rows.find((r) => r.former)!;
+    const house = view.rows.find((r) => r.house)!;
+    expect(former.name).toBe("Former users");
+    expect(former.billedUsd).toBe(41.1);
+    expect(house.billedUsd).toBe(12.34);
+    expect(view.costReconciled).toBe(true);
+    const cents = view.rows.reduce((s, r) => s + Math.round(r.billedUsd * 100), 0);
+    expect(cents).toBe(Math.round(view.kpis.totalBilledUsd * 100));
+    const zarCents = view.rows.reduce((s, r) => s + Math.round(r.billedZar * 100), 0);
+    expect(zarCents).toBe(Math.round(view.kpis.totalBilledZar * 100));
+    expect(view.rows.map((r) => Math.round(r.billedZar * 100))).toEqual([10_001, 3_333 + 777, 1_234].map((c, i) => (i === 1 ? Math.round(4_110 * 18.37) : Math.round(c * 18.37))));
+    expect(sortRows(view.rows, "billed", "asc").map((r) => r.key)).toEqual(["u1", "former", "house"]);
+    expect(view.kpis.highestSpend?.name).toBe("Peet");
+  });
+  it("flags a company total that does not match the rows", () => {
+    const d = data();
+    const base = d.cost["30d"]!;
+    d.cost = { ...d.cost, "30d": { ...base, team: { ...base.team, companyTotalBilledCents: 1 } } };
+    expect(economicsView(d, "30d").costReconciled).toBe(false);
   });
   it("picks highest ROI, highest spend and the team average ratio from members only", () => {
     const { kpis } = economicsView(data(), "30d");

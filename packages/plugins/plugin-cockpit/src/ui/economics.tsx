@@ -82,7 +82,7 @@ const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
 function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onToggle: () => void }) {
   return (
     <tr>
-      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}</td>
+      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}</td>
       <td style={num}>
         {zar(r.paidZar)}
         {r.otherCurrencies.length ? <div style={{ fontSize: 11.5, color: tokens.muted, whiteSpace: "normal" }}>+ {currencyText(r.otherCurrencies)}, not converted</div> : null}
@@ -98,7 +98,7 @@ function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onTog
       <td style={{ ...num, color: r.netZar < 0 ? tokens.tones.bad.fg : undefined }}>{zar(r.netZar)}</td>
       <td style={num}>{pct(r.ratio)}</td>
       <td style={num}>{pct(r.sharePct)}</td>
-      <td style={num}>{r.house ? "n/a" : signed(r.vsTeamPct)}</td>
+      <td style={num}>{r.house || r.former ? "n/a" : signed(r.vsTeamPct)}</td>
       <td style={{ ...num, color: tokens.muted }} title="Revenue of the clients this person closed. Shown for information; never added to a total.">
         {r.originatedClients ? <>{zar(r.originatedZar)}<div style={{ fontSize: 11.5 }}>{r.originatedClients} {r.originatedClients === 1 ? "client" : "clients"}</div></> : "none"}
       </td>
@@ -182,6 +182,7 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
         <div style={{ display: "grid", gap: 6 }}>
           <Muted>Retainer timing: revenue counts when the invoice is paid, so a prepaid or annual invoice lands in one window and a month's retainer can fall in either side of a boundary.</Muted>
           <Muted>House accounts: clients with no owner, contacts, and owners who have left are shown as Unassigned / House. Members plus House equal total paid ZAR.</Muted>
+          <Muted>Billed cost of removed or suspended members is shown as Former users, with no revenue. Members, Former users and House add up to the total billed cost; each row's ZAR is its USD cents at R{data.usdRate}, rounded to the cent, and the ZAR total is the sum of the rows.{view.costReconciled ? "" : " The host's company total differs from the sum of the rows; treat the cost figures as incomplete."}</Muted>
           <Muted>Billed cost is cash and credits (LLM API plus studio and plugin spend), converted at R{data.usdRate} per USD. Notional is the flat-plan list price, not billed, and is never part of billed cost, net contribution or the ratios.{view.notionalUnpriced ? ` ${view.notionalUnpriced} flat-plan runs have no readable price and are not counted.` : ""}</Muted>
           <Muted>Cost trend compares with an equal-length window just before; revenue trend compares with {prior}. vs team avg is billed cost against the average of members with spend.</Muted>
           <Muted>Originated by is the revenue of clients a member closed first. It is information only and never adds to a total.</Muted>
