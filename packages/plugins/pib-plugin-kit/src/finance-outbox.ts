@@ -14,8 +14,12 @@
  * - on any other error it adds 1 to `finance_attempts` and stores the error. After 5 failed attempts the row is parked:
  *   no longer selected, so it cannot hold back newer rows. Each tick warns with the number of parked rows. An operator
  *   un-parks a row by setting its attempts back to 0;
- * - an error that looks like the host itself is unwell (no HTTP status, 429 or 5xx) also ends the tick, so an outage
- *   costs each outbox one attempt per tick instead of parking every queued row within 5 ticks;
+ * - an error that may say more about the host than about the row (no HTTP status, 429 or 5xx) is only counted
+ *   against the row when the host answered another row in the same tick (sent, 409 or a 4xx): then the host is up and
+ *   the row is at fault. After such an error the next row is tried as a probe; when the probe fails the same way the
+ *   host looks down and the tick stops without counting anything. While it stays down, only the oldest row is counted,
+ *   once every 60 such ticks (about an hour), so a host outage does not park the queue and a row that always fails
+ *   that way still parks in the end instead of holding back newer rows forever;
  * - a host with no finance client is skipped without counting an attempt;
  * - two overlapping ticks in one worker do not both run: the second returns `{ skipped: true }`. The idempotency key
  *   covers two workers, since the host answers `created: false` for a replay.
@@ -33,6 +37,8 @@ import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin
 export const FINANCE_OUTBOX_LIMIT = 50;
 /** Failed attempts after which a row is parked (no longer selected). */
 export const FINANCE_OUTBOX_MAX_ATTEMPTS = 5;
+/** Ticks in a row in which the host looked down after which the oldest row is counted one attempt. */
+export const FINANCE_OUTBOX_DOWN_TICKS = 60;
 
 export interface FinanceOutboxOptions<Row extends Record<string, unknown>> {
   /** Names the outbox; two overlapping ticks of the same name in one worker do not both run. */
@@ -77,9 +83,13 @@ export interface FinanceOutboxResult {
   parked: number | null;
   /** True when another tick of this outbox was still running, or the host has no finance client. */
   skipped: boolean;
+  /** True when the host gave no answer to any row this tick (no status, 429 or 5xx only). */
+  hostDown: boolean;
 }
 
 const running = new Set<string>();
+/** Ticks in a row, per outbox, in which the host looked down. In memory: a worker restart starts again at 0. */
+const downTicks = new Map<string, number>();
 
 /** The HTTP status the host attached to a failed host call, or null. */
 export function financeErrorStatus(error: unknown): number | null {
@@ -98,7 +108,7 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 
 /** One tick of a finance outbox. Throws only when reading the rows fails. */
 export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx: PluginContext, options: FinanceOutboxOptions<Row>): Promise<FinanceOutboxResult> {
-  const result: FinanceOutboxResult = { sent: 0, conflicts: 0, failed: 0, parked: 0, skipped: false };
+  const result: FinanceOutboxResult = { sent: 0, conflicts: 0, failed: 0, parked: 0, skipped: false, hostDown: false };
   if (running.has(options.name)) return { ...result, skipped: true };
   if (typeof ctx.finance?.recordEvent !== "function") {
     // An older host: nothing can be sent and no row is at fault, so no attempt is counted.
@@ -122,18 +132,24 @@ export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx:
     const where = `${options.keys.map((k, i) => `${k} = $${i + 1}`).join(" AND ")} AND ${col} IS NULL`;
     const keyValues = (row: Row) => options.keys.map((k) => row[k]);
     const mark = (row: Row) => ctx.db.execute(`UPDATE ${options.table} SET ${col} = now() WHERE ${where}`, keyValues(row));
-    const recordFailure = async (row: Row, key: string, error: unknown) => {
+    /** Stores the error; adds 1 to the attempts only when `count`. */
+    const recordFailure = async (row: Row, key: string, error: unknown, count = true) => {
       const status = financeErrorStatus(error);
       const text = (status === null ? errorText(error) : `${status}: ${errorText(error)}`).slice(0, 300);
       try {
         await ctx.db.execute(
-          `UPDATE ${options.table} SET ${attempts} = ${attempts} + 1, ${errorCol} = $${options.keys.length + 1} WHERE ${where}`,
+          `UPDATE ${options.table} SET ${count ? `${attempts} = ${attempts} + 1, ` : ""}${errorCol} = $${options.keys.length + 1} WHERE ${where}`,
           [...keyValues(row), text],
         );
       } catch (writeError) {
         ctx.logger.warn("Finance outbox could not record a failed attempt", { outbox: options.name, key, error: errorText(writeError) });
       }
     };
+    // Rows that failed with no status, 429 or 5xx. They count only once the host has answered another row.
+    const unclear: { row: Row; key: string; error: unknown }[] = [];
+    let hostAnswered = false;
+    let unclearInARow = 0;
+    let stoppedForHost = false;
     for (const row of rows.slice(0, limit)) {
       let key = "";
       let event: PluginFinanceEventInput;
@@ -152,6 +168,8 @@ export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx:
       } catch (error) {
         if (financeErrorStatus(error) === 409) {
           // Same key, other payload: final. Never retry with a changed payload.
+          hostAnswered = true;
+          unclearInARow = 0;
           ctx.logger.warn("Finance event key already used with a different payload; marked sent", { outbox: options.name, key });
           try {
             await mark(row);
@@ -163,14 +181,24 @@ export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx:
           continue;
         }
         result.failed += 1;
-        await recordFailure(row, key, error);
         if (financeErrorIsTransient(error)) {
-          ctx.logger.warn("Finance event not sent; the host looks unwell, so this tick stops here", { outbox: options.name, key, error: errorText(error) });
-          break;
+          unclear.push({ row, key, error });
+          unclearInARow += 1;
+          ctx.logger.warn("Finance event not sent; the host may be unwell", { outbox: options.name, key, error: errorText(error) });
+          if (unclearInARow >= 2) {
+            stoppedForHost = true;
+            break;
+          }
+          continue; // the next row is the probe
         }
+        hostAnswered = true;
+        unclearInARow = 0;
+        await recordFailure(row, key, error);
         ctx.logger.warn("Finance event not sent; it is retried until it is parked", { outbox: options.name, key, error: errorText(error) });
         continue;
       }
+      hostAnswered = true;
+      unclearInARow = 0;
       try {
         await mark(row);
         result.sent += 1;
@@ -181,6 +209,19 @@ export async function runFinanceOutbox<Row extends Record<string, unknown>>(ctx:
         ctx.logger.warn("Finance outbox could not mark a sent row; it is re-sent next tick", { outbox: options.name, key, error: errorText(markError) });
         break;
       }
+    }
+    if (hostAnswered) {
+      // The host is up: the unclear failures belong to their rows.
+      downTicks.delete(options.name);
+      for (const u of unclear) await recordFailure(u.row, u.key, u.error);
+    } else if (unclear.length > 0) {
+      result.hostDown = true;
+      const ticks = (downTicks.get(options.name) ?? 0) + 1;
+      downTicks.set(options.name, ticks);
+      // While the host looks down, count only the oldest row, once every 60 ticks; the rest keep their error only.
+      const countOldest = ticks % FINANCE_OUTBOX_DOWN_TICKS === 0;
+      for (const [i, u] of unclear.entries()) await recordFailure(u.row, u.key, u.error, countOldest && i === 0);
+      ctx.logger.warn("Finance outbox: the host gave no answer this tick", { outbox: options.name, ticksDown: ticks, stoppedEarly: stoppedForHost, countedOldest: countOldest });
     }
     try {
       const parked = await ctx.db.query<{ n: unknown }>(

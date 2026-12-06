@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
-import { FINANCE_OUTBOX_LIMIT, FINANCE_OUTBOX_MAX_ATTEMPTS, forEachFinanceCompany, runFinanceOutbox, type FinanceOutboxOptions } from "../src/index.js";
+import { FINANCE_OUTBOX_DOWN_TICKS, FINANCE_OUTBOX_LIMIT, FINANCE_OUTBOX_MAX_ATTEMPTS, forEachFinanceCompany, runFinanceOutbox, type FinanceOutboxOptions } from "../src/index.js";
 
 type Row = { id: string; created_at: string; synced: boolean; attempts: number; error: string | null };
 
@@ -26,10 +26,11 @@ function fake(rows: Row[], recordEvent: (input: PluginFinanceEventInput) => Prom
       execute: async (statement: string, params: unknown[]) => {
         sql.push(statement);
         const row = rows.find((r) => r.id === params[0] && !r.synced);
-        if (row && statement.includes("finance_attempts + 1")) {
-          row.attempts += 1;
+        if (row && statement.includes("SET finance_synced_at")) row.synced = true;
+        else if (row) {
+          if (statement.includes("finance_attempts + 1")) row.attempts += 1;
           row.error = String(params[1]);
-        } else if (row) row.synced = true;
+        }
         return { rowCount: row ? 1 : 0 };
       },
     },
@@ -123,17 +124,72 @@ describe("runFinanceOutbox", () => {
     expect(sql.find((q) => q.includes("count(*)"))).toContain(`finance_attempts >= ${FINANCE_OUTBOX_MAX_ATTEMPTS}`);
   });
 
-  it("stops the tick at a host-side error (no status, 429, 5xx) so an outage does not park the whole queue", async () => {
+  it("stops the tick without counting when the probe row fails the same way (no status, 429, 5xx)", async () => {
     for (const error of [new Error("socket hang up"), Object.assign(new Error("busy"), { status: 429 }), Object.assign(new Error("down"), { data: { httpStatus: 503 } })]) {
-      const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z")];
+      const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z"), rowAt("c", "2026-12-01T12:00:00Z")];
       const recordEvent = vi.fn(async () => {
         throw error;
       });
       const { ctx } = fake(rows, recordEvent);
-      expect(await runFinanceOutbox(ctx, options("outage"))).toMatchObject({ sent: 0, failed: 1 });
-      expect(recordEvent).toHaveBeenCalledTimes(1);
-      expect(rows.map((r) => r.attempts)).toEqual([1, 0]);
+      expect(await runFinanceOutbox(ctx, options(`outage-${String(error.message)}`))).toMatchObject({ sent: 0, failed: 2, hostDown: true });
+      expect(recordEvent).toHaveBeenCalledTimes(2);
+      expect(rows.map((r) => r.attempts)).toEqual([0, 0, 0]);
+      expect(rows[0]!.error).toContain(error.message);
     }
+  });
+
+  it("counts a failure without status once the host answers another row in the same tick", async () => {
+    const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z")];
+    const { ctx } = fake(rows, async (e) => {
+      if (e.idempotencyKey === "t:a") throw new Error("host bug for this row");
+      return { id: "x", created: true };
+    });
+    expect(await runFinanceOutbox(ctx, options("probe-ok"))).toMatchObject({ sent: 1, failed: 1, hostDown: false });
+    expect(rows.map((r) => [r.synced, r.attempts])).toEqual([[false, 1], [true, 0]]);
+  });
+
+  it("a long host outage parks nothing; only the oldest row is counted, once per 60 down ticks", async () => {
+    const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z")];
+    const { ctx } = fake(rows, async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    for (let t = 1; t < FINANCE_OUTBOX_DOWN_TICKS; t += 1) await runFinanceOutbox(ctx, options("long-outage"));
+    expect(rows.map((r) => r.attempts)).toEqual([0, 0]);
+    await runFinanceOutbox(ctx, options("long-outage"));
+    expect(rows.map((r) => r.attempts)).toEqual([1, 0]);
+  });
+
+  it("two rows that always fail without status at the head still park in the end, and the good row behind them is sent", async () => {
+    const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z"), rowAt("good", "2026-12-02T00:00:00Z")];
+    const { ctx } = fake(rows, async (e) => {
+      if (e.idempotencyKey !== "t:good") throw new Error("no status");
+      return { id: "x", created: true };
+    });
+    let ticks = 0;
+    while (!rows[2]!.synced && ticks < 1000) {
+      await runFinanceOutbox(ctx, options("two-poison"));
+      ticks += 1;
+    }
+    expect(rows[2]!.synced).toBe(true);
+    expect(ticks).toBe(FINANCE_OUTBOX_DOWN_TICKS * FINANCE_OUTBOX_MAX_ATTEMPTS + 1);
+    expect(rows[0]!.attempts).toBe(FINANCE_OUTBOX_MAX_ATTEMPTS);
+  });
+
+  it("an answer from the host resets the down-tick count", async () => {
+    let down = true;
+    const rows = [rowAt("a", "2026-12-01T10:00:00Z"), rowAt("b", "2026-12-01T11:00:00Z")];
+    const { ctx } = fake(rows, async (e) => {
+      if (down || e.idempotencyKey === "t:a") throw new Error("no status");
+      return { id: "x", created: true };
+    });
+    for (let t = 1; t < FINANCE_OUTBOX_DOWN_TICKS; t += 1) await runFinanceOutbox(ctx, options("reset"));
+    down = false;
+    await runFinanceOutbox(ctx, options("reset")); // b is sent: the host is up, a is counted once
+    expect(rows.map((r) => [r.synced, r.attempts])).toEqual([[false, 1], [true, 0]]);
+    rows.push(rowAt("c", "2026-12-01T12:00:00Z"));
+    down = true;
+    await runFinanceOutbox(ctx, options("reset")); // down again: tick 1 of a new count, nothing counted
+    expect(rows.map((r) => r.attempts)).toEqual([1, 0, 0]);
   });
 
   it("counts a row whose event cannot be built and goes on", async () => {
