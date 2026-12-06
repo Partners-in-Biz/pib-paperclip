@@ -63,7 +63,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(VIEW, [
     "tool:company-brief", "tool:health-issues", "tool:waiting-on-owner", "tool:agent-scorecards", "tool:repairs-list",
     "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:memory-recall", "tool:memory-search",
-    "tool:memory-review", "tool:measure-report", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
+    "tool:memory-review", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
     "tool:acceptance-report", "tool:skill-eval",
   ]),
   ...rows(SETTINGS_VIEW, ["tool:company-profile", "tool:credential-list", "tool:access-check"]),

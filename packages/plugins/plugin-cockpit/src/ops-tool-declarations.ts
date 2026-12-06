@@ -15,6 +15,7 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 
 export const OPS_TOOL_NAMES = {
   measure: "measure-report",
+  verificationMonth: "verification-month",
   closeout: "open-closeout-review",
   improvementPropose: "improvement-propose",
   improvementList: "improvement-list",
@@ -41,6 +42,16 @@ export const OPS_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema([], {
       windowHours: { type: "integer", minimum: 1, maximum: 1440, description: "How far back to measure, in hours (default 168, one week)." },
       parts: { type: "array", items: { type: "string", enum: ["agents", "projects", "trees", "review", "limits", "clients"] }, description: "Which parts to read (default all but clients). Ask for \"clients\" for effort against revenue." },
+    }),
+  },
+  {
+    name: OPS_TOOL_NAMES.verificationMonth,
+    displayName: "Verification month",
+    description:
+      "Figures for one CLOSED UTC month, per repo (issue -> project -> workspace repo): merged PRs (promote PRs excluded), PRs titled Revert and the revert rate (GitHub search), first-pass review rate per reviewer seat (Vera is the headline; Toby and Quinn alongside) with up to 3 issue ids per seat to check against, and notional USD spend by seat class build / verify / plan / other. A figure that could not be read says unknown, never 0. Returns rows and a markdown report. GitHub is read for at most 3 repos (the ones you pass, else the 3 with the most spend) within 20 seconds; the other repos show not read.",
+    parametersSchema: schema(["month"], {
+      month: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$", description: "The month, YYYY-MM (UTC). Must have ended: not the current or a future month." },
+      repos: { type: "array", maxItems: 3, items: { type: "string", maxLength: 140 }, description: "Up to 3 GitHub repos as owner/repo to read merged and reverted PRs for." },
     }),
   },
   {
