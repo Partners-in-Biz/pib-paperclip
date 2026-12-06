@@ -23,6 +23,7 @@ import { listImprovements, proposeImprovement, resolveImprovement } from "./impr
 import { measureReport } from "./measure.js";
 import { formatUsd } from "./measure-model.js";
 import { metricCatalog } from "./metrics.js";
+import { verificationMonthTool } from "./verification-month.js";
 import { OPS_TOOL_NAMES } from "./ops-tool-declarations.js";
 
 export { OPS_TOOL_SET } from "./ops-tool-declarations.js";
@@ -50,6 +51,12 @@ export async function runOpsTool(env: Env, name: string, raw: unknown, run: Tool
         `Last ${report.windowHours} h: ${c.runs} runs (${c.failed} failed, ${c.cancelled} cancelled${c.modelFallbacks ? `, ${c.modelFallbacks} model fallbacks` : ""}), notional spend ${formatUsd(c.notionalUsd ?? 0)}${c.usdPerDone !== null ? `, ${formatUsd(c.usdPerDone)} per finished issue` : ""}${report.reviewCoverage?.coverage != null ? `; ${Math.round(report.reviewCoverage.coverage * 100)}% of finished code work reviewed` : ""}${report.firstPassReview?.rate != null ? `; ${Math.round(report.firstPassReview.rate * 100)}% first-pass approval (${report.firstPassReview.firstPassApproved}/${report.firstPassReview.reviewed})` : ""}${report.limitFailures.total ? `; ${report.limitFailures.total} runs hit the plan limit` : ""}.`,
         { ...report, ...(clients ? { clients: effortBrief(clients.rows, clients.settings.usdRate), clientNotes: `Notional spend over 30 days against what each client paid in 30 days (Billing publishes no retainer amounts). Rate used: ${clients.settings.usdRate} ZAR per USD.` } : {}) },
       );
+    }
+    if (name === OPS_TOOL_NAMES.verificationMonth) {
+      const repos = Array.isArray(p.repos) ? p.repos.filter((x): x is string => typeof x === "string") : undefined;
+      const roles = await getRoles(env.ctx, companyId);
+      const out = await verificationMonthTool(env, companyId, { month: String(p.month ?? ""), repos }, roles?.reviewerAgentId ?? null);
+      return ok(`Verification figures for ${out.month}: ${out.rows.length} repo rows. Spend is notional USD; unknown means not readable, not zero.`, out);
     }
     if (name === OPS_TOOL_NAMES.closeout) {
       const projectId = typeof p.projectId === "string" && p.projectId.trim() ? p.projectId.trim() : undefined;

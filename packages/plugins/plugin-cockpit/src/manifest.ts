@@ -331,6 +331,9 @@ const manifest: PaperclipPluginManifestV1 = {
     "ui.action.register",
     // PAR-16238 T3: the task side panel's "Live browser" tab (taskSidePanelTab slot). A new capability, so the release is stop-first (DEPLOY.md).
     "ui.detailTab.register",
+    // PAR-16646: the monthly verification report maps each project to its workspace repo URL (ctx.projects.listWorkspaces). The shared
+    // coreReadTables list has no project_workspaces, so this is the plugin-only way. A new capability, so the release is stop-first.
+    "project.workspaces.read",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] },
@@ -396,6 +399,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Weekly business review",
       description: "Mondays before the Weekly retro: records each active goal's number and opens one business review issue for the Operator comparing the week's actuals to the targets.",
       schedule: "30 4 * * 1",
+    },
+    {
+      jobKey: JOBS.verificationMonth,
+      displayName: "Monthly verification report",
+      description: "The 1st of each month, 05:00 UTC: for the month that just ended, per repo, the merged PRs, the Revert PRs and revert rate (GitHub search), the first-pass review rate per reviewer seat and the notional spend by build / verify / plan / other seats. Opens one issue for the Operator per company-month; a rerun updates it. Does nothing for a company without an Operator.",
+      schedule: "0 5 1 * *",
     },
     {
       jobKey: JOBS.growthReview,

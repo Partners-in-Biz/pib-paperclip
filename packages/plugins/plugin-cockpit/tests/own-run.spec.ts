@@ -219,9 +219,9 @@ describe("the own-checks run line", () => {
 describe("the trigger label", () => {
   it("wraps every handler passed to ctx.jobs.register", async () => {
     const s = await setup();
-    expect(s.registered()).toBe(15);
-    expect(s.jobs.size).toBe(15);
-    expect([...s.jobs.values()].filter(isJobHandler)).toHaveLength(15);
+    expect(s.registered()).toBe(16);
+    expect(s.jobs.size).toBe(16);
+    expect([...s.jobs.values()].filter(isJobHandler)).toHaveLength(16);
   });
 
   it("is job for the healthAlerts and credentialsCheck job handlers", async () => {
