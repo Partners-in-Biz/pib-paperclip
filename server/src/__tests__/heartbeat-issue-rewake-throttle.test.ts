@@ -423,6 +423,29 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
     expect((await latestWakeRequest(agentId))?.reason).toBe("issue_run_cap");
   });
 
+  it("allows human/board comment wakes on a regular ticket past the hourly cap", async () => {
+    const { companyId, agentId, issueId } = await seedCompanyAgentIssue();
+
+    await seedTerminalRun({ companyId, agentId, issueId, finishedSecondsAgo: 70 });
+    await seedTerminalRun({ companyId, agentId, issueId, finishedSecondsAgo: 40 });
+    await seedTerminalRun({ companyId, agentId, issueId, status: "failed", finishedSecondsAgo: 10 });
+
+    const commentId = randomUUID();
+    const humanWake = await heartbeat.wakeup(agentId, {
+      causingActor: "user",
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_commented",
+      payload: { issueId, commentId },
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId },
+      requestedByActorType: "user",
+      requestedByActorId: "board-user-1",
+    });
+
+    expect(humanWake).not.toBeNull();
+    expect((await latestWakeRequest(agentId))?.reason).not.toBe("issue_run_cap");
+  });
+
   it("starts every wake on a chat conversation issue past the hourly cap", async () => {
     const { companyId, agentId, issueId } = await seedCompanyAgentConversationIssue();
 
