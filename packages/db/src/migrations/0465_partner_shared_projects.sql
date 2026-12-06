@@ -6,13 +6,54 @@ SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 -- timeout above makes a busy table fail this migration instead of queueing every writer behind it.
 -- Values in the three new columns are checked in the application; anything other than 'shared' is internal.
 -- Forward only: there is no rollback SQL. Reverting the code leaves these objects in place, unread.
--- Removing them is a NEW migration with the next number (drop the three columns and the four tables),
--- never a hand-run script. Export project_partner_shares, issue_external_shares, issue_partner_comments
+-- Removing them is a NEW migration with the next number (drop the three columns and the four tables, and
+-- recreate the two plugin_core_read views below without the columns), never a hand-run script. Export project_partner_shares, issue_external_shares, issue_partner_comments
 -- and project_partner_task_requests first: dropping deletes every share, shared copy, partner comment and
 -- task proposal.
 ALTER TABLE "issues" ADD COLUMN IF NOT EXISTS "external_visibility" text DEFAULT 'internal' NOT NULL;--> statement-breakpoint
 ALTER TABLE "issue_comments" ADD COLUMN IF NOT EXISTS "visibility" text DEFAULT 'internal' NOT NULL;--> statement-breakpoint
 ALTER TABLE "issue_comments" ADD COLUMN IF NOT EXISTS "external_shared_project_id" uuid;--> statement-breakpoint
+-- The plugin_core_read views list every column of their table in table order (0450, drift guard AC-P16 in
+-- server/src/__tests__/plugin-core-read-views.test.ts), so both are recreated with the new columns appended.
+-- Same bodies and chat filter as 0450; CREATE OR REPLACE keeps the REVOKE from PUBLIC.
+CREATE OR REPLACE VIEW "plugin_core_read"."issues" AS
+SELECT
+  i."id", i."company_id", i."project_id", i."goal_id", i."parent_id", i."title", i."description",
+  i."status", i."priority", i."assignee_agent_id", i."created_by_agent_id", i."created_by_user_id",
+  i."request_depth", i."billing_code", i."started_at", i."completed_at", i."cancelled_at",
+  i."created_at", i."updated_at", i."issue_number", i."identifier", i."hidden_at",
+  i."checkout_run_id", i."execution_run_id", i."execution_agent_name_key", i."execution_locked_at",
+  i."assignee_user_id", i."assignee_adapter_overrides", i."execution_workspace_settings",
+  i."project_workspace_id", i."execution_workspace_id", i."execution_workspace_preference",
+  i."origin_kind", i."origin_id", i."origin_run_id", i."execution_policy", i."execution_state",
+  i."origin_fingerprint", i."monitor_next_check_at", i."monitor_wake_requested_at",
+  i."monitor_last_triggered_at", i."monitor_attempt_count", i."monitor_notes",
+  i."monitor_scheduled_by", i."work_mode", i."source_trust", i."responsible_user_id",
+  i."harness_kind", i."unblock_descriptor", i."blocked_transition_at",
+  i."blocked_owner_notified_at", i."review_policy", i."status_version",
+  i."last_status_decision_id", i."origin_identity_context_id",
+  i."continuation_identity_context_id", i."conversation_agent_id", i."conversation_user_id",
+  i."conversation_state", i."conversation_session_generation",
+  i."conversation_boundary_comment_id", i."title_needs_generation", i."visibility",
+  i."privacy_root_issue_id", i."privacy_parent_issue_id", i."workspace_binding_revision",
+  i."workspace_selection", i."workspace_pending_selection", i."origin_issue_id",
+  i."external_visibility"
+FROM "public"."issues" i
+WHERE i."conversation_agent_id" IS NULL;--> statement-breakpoint
+CREATE OR REPLACE VIEW "plugin_core_read"."issue_comments" AS
+SELECT
+  c."id", c."company_id", c."issue_id", c."author_agent_id", c."author_user_id", c."body",
+  c."created_at", c."updated_at", c."created_by_run_id", c."author_type", c."presentation",
+  c."metadata", c."deleted_at", c."deleted_by_type", c."deleted_by_agent_id",
+  c."deleted_by_user_id", c."deleted_by_run_id", c."source_trust", c."derived_author_agent_id",
+  c."derived_created_by_run_id", c."derived_author_source", c."on_behalf_of_user_id",
+  c."client_request_id", c."conversation_session_generation", c."origin",
+  c."fast_response_request_id", c."visibility", c."external_shared_project_id"
+FROM "public"."issue_comments" c
+WHERE NOT EXISTS (
+  SELECT 1 FROM "public"."issues" ci
+  WHERE ci."id" = c."issue_id" AND ci."conversation_agent_id" IS NOT NULL
+);--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "project_partner_shares" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "company_id" uuid NOT NULL,

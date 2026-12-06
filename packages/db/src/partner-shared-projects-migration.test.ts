@@ -8,6 +8,10 @@ import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, getEmbeddedPostgresTestSupport, star
 const migrationName = "0465_partner_shared_projects.sql";
 const migrationSql = await readFile(new URL(`./migrations/${migrationName}`, import.meta.url), "utf8");
 const migrationHash = createHash("sha256").update(migrationSql).digest("hex");
+const pluginViewsOf0450 = (await readFile(new URL("./migrations/0450_plugin_core_read_views.sql", import.meta.url), "utf8"))
+  .split("--> statement-breakpoint").map((statement) => statement.trim())
+  .filter((statement) => /^CREATE OR REPLACE VIEW "plugin_core_read"\."(issues|issue_comments)"/.test(statement)
+    || statement.startsWith("REVOKE ALL ON \"plugin_core_read\".\"issues\""));
 const newTables = ["project_partner_shares", "issue_external_shares", "issue_partner_comments", "project_partner_task_requests"];
 const support = await getEmbeddedPostgresTestSupport();
 const describePostgres = support.supported ? describe : describe.skip;
@@ -17,8 +21,10 @@ type Sql = ReturnType<typeof postgres>;
 /** Put the database back to the state before 0465, as on a server that has not deployed it yet. */
 async function unapply(sql: Sql) {
   await sql.unsafe(`DROP TABLE ${[...newTables].reverse().map((t) => `"${t}"`).join(", ")}`);
-  await sql`ALTER TABLE issue_comments DROP COLUMN visibility, DROP COLUMN external_shared_project_id`;
-  await sql`ALTER TABLE issues DROP COLUMN external_visibility`;
+  // The plugin_core_read views of 0465 read the new columns: drop them with the columns and put back 0450's.
+  await sql`ALTER TABLE issue_comments DROP COLUMN visibility CASCADE, DROP COLUMN external_shared_project_id CASCADE`;
+  await sql`ALTER TABLE issues DROP COLUMN external_visibility CASCADE`;
+  for (const statement of pluginViewsOf0450) await sql.unsafe(statement);
   await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash = ${migrationHash}`;
 }
 
@@ -102,6 +108,13 @@ describePostgres("partner shared projects migration (0465)", () => {
       for (const table of newTables) {
         expect(await sql.unsafe(`SELECT count(*)::int AS count FROM "${table}"`)).toEqual([{ count: 0 }]);
       }
+      // The plugin views carry the new columns (drift guard AC-P16) and still hide chats.
+      for (const [view, added] of [["issues", ["external_visibility"]], ["issue_comments", ["visibility", "external_shared_project_id"]]] as const) {
+        const viewColumns = (await sql`SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'plugin_core_read' AND table_name = ${view} ORDER BY ordinal_position`).map((r) => r.column_name);
+        expect(viewColumns.slice(-added.length)).toEqual([...added]);
+      }
+      expect(await sql`SELECT count(*)::int AS n FROM plugin_core_read.issues WHERE id = ${seeded.issueId}`).toEqual([{ n: 1 }]);
       expect(await inspectMigrations(database.connectionString)).toMatchObject({ status: "upToDate" });
     } finally {
       await sql.end();
