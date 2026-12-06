@@ -41,7 +41,7 @@ describe("economics view model", () => {
   it("reconciles members + Former users + House to the company total, exactly, in USD and ZAR", () => {
     const d = data({ usdRate: 18.37 });
     const mk = (id: string | null, name: string | null, cents: number) => costRow(id, name, 0, { totalBilledCents: cents });
-    // u1 active, u2 active-but-suspended is not a member bucket (absent), gone = removed, null = no user.
+    // u1 is the only active member; "susp" (suspended) and "gone" (removed) have no member bucket; null = no user.
     const report = { activeUserCount: 1, rows: [mk("u1", "Peet", 10_001), mk("susp", "Sue", 3_333), mk("gone", null, 777), mk(null, null, 1_234)], team: { avgBilledCents: 10_001, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 10_001 + 3_333 + 777 + 1_234, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } };
     d.cost = { "30d": report, month: report, "90d": report } as never;
     d.windows = d.windows.map((w) => ({ ...w, members: [bucket("u1", 10_000)] }));
@@ -62,7 +62,8 @@ describe("economics view model", () => {
   });
   it("flags a company total that does not match the rows", () => {
     const d = data();
-    (d.cost["30d"] as any).team.companyTotalBilledCents = 1;
+    const base = d.cost["30d"]!;
+    d.cost = { ...d.cost, "30d": { ...base, team: { ...base.team, companyTotalBilledCents: 1 } } };
     expect(economicsView(d, "30d").costReconciled).toBe(false);
   });
   it("picks highest ROI, highest spend and the team average ratio from members only", () => {
