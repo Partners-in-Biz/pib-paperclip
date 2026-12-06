@@ -8,9 +8,12 @@
  * prices later rows. The payload is built from stored columns plus that rate; the key makes a replay idempotent.
  *
  * Inbound calls are stored with user_id 'unknown': sent as null, they land in Unattributed.
+ *
+ * A row the host keeps rejecting is parked after 5 attempts (PAR-16727); a recording counts its transcript and summary
+ * attempts apart. Companies are visited in id order, page by page, within a time budget (`forEachFinanceCompany`).
  */
 import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
-import { runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
+import { forEachFinanceCompany, runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
 import { NAMESPACE } from "./namespace.js";
 import { readSettings } from "./settings.js";
 
@@ -100,57 +103,65 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
     const cutover = state[0]?.cutover;
     if (!cutover) return { sent }; // no cutover, no emitting: never send history
     const cutoverIso = iso(cutover);
-    const companies = await ctx.db.query<{ company_id: string }>(
-      `SELECT company_id FROM (
-         SELECT company_id FROM ${ns("tel_calls")} WHERE finance_synced_at IS NULL AND created_at >= $1::timestamptz AND ended_at IS NOT NULL AND duration_s > 0
-         UNION
-         SELECT COALESCE(r.company_id::text, c.company_id) AS company_id FROM ${REC_FROM()}
-           WHERE (r.finance_synced_at IS NULL OR r.finance_summary_synced_at IS NULL) AND r.created_at >= $1::timestamptz AND r.state IN ('transcribed', 'summarised', 'noted') AND c.duration_s > 0
-       ) x WHERE company_id IS NOT NULL LIMIT 100`,
-      [cutoverIso],
-    );
-    for (const { company_id: companyId } of companies) {
-      try {
-        const s = await readSettings(ctx, companyId);
-        const rates: FinanceRates = { callCentsPerMinute: s.callCentsPerMinute, transcribeCentsPerMinute: s.transcribeCentsPerMinute, summaryCentsPerMinute: s.summaryCentsPerMinute };
-        const calls = await runFinanceOutbox<CallFinanceRow>(ctx, {
-          name: `tel-call:${companyId}`,
-          cutover: cutoverIso,
-          table: ns("tel_calls"),
-          keys: ["id"],
-          from: ns("tel_calls"),
-          select: CALL_SELECT,
-          extraWhere: "company_id = $2 AND ended_at IS NOT NULL AND duration_s > 0",
-          extraParams: [companyId],
-          toEvent: (row) => callEvent(row, rates),
-        });
-        const recordingBase = {
-          cutover: cutoverIso,
-          table: ns("tel_recordings"),
-          keys: ["id"],
-          from: REC_FROM(),
-          alias: "r",
-          select: REC_SELECT,
-          extraParams: [companyId],
-        };
-        const transcripts = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
-          ...recordingBase,
-          name: `tel-transcribe:${companyId}`,
-          extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('transcribed', 'summarised', 'noted')",
-          toEvent: (row) => transcribeEvent(row, rates),
-        });
-        const summaries = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
-          ...recordingBase,
-          name: `tel-summary:${companyId}`,
-          syncedColumn: "finance_summary_synced_at",
-          extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('summarised', 'noted')",
-          toEvent: (row) => summaryEvent(row, rates),
-        });
-        sent += calls.sent + transcripts.sent + summaries.sent;
-      } catch (error) {
-        ctx.logger.warn("Telephony finance sync failed for a company", { companyId, error: error instanceof Error ? error.message : String(error) });
-      }
-    }
+    await forEachFinanceCompany({
+      name: "telephony",
+      page: async (after, limit) =>
+        (
+          await ctx.db.query<{ company_id: string }>(
+            `SELECT company_id FROM (
+               SELECT company_id FROM ${ns("tel_calls")} WHERE finance_synced_at IS NULL AND created_at >= $1::timestamptz AND ended_at IS NOT NULL AND duration_s > 0
+               UNION
+               SELECT COALESCE(r.company_id::text, c.company_id) AS company_id FROM ${REC_FROM()}
+                 WHERE (r.finance_synced_at IS NULL OR r.finance_summary_synced_at IS NULL) AND r.created_at >= $1::timestamptz AND r.state IN ('transcribed', 'summarised', 'noted') AND c.duration_s > 0
+             ) x WHERE company_id IS NOT NULL AND company_id > $2 ORDER BY company_id LIMIT ${limit}`,
+            [cutoverIso, after],
+          )
+        ).map((c) => c.company_id),
+      visit: async (companyId) => {
+        try {
+          const s = await readSettings(ctx, companyId);
+          const rates: FinanceRates = { callCentsPerMinute: s.callCentsPerMinute, transcribeCentsPerMinute: s.transcribeCentsPerMinute, summaryCentsPerMinute: s.summaryCentsPerMinute };
+          const calls = await runFinanceOutbox<CallFinanceRow>(ctx, {
+            name: `tel-call:${companyId}`,
+            cutover: cutoverIso,
+            table: ns("tel_calls"),
+            keys: ["id"],
+            from: ns("tel_calls"),
+            select: CALL_SELECT,
+            extraWhere: "company_id = $2 AND ended_at IS NOT NULL AND duration_s > 0",
+            extraParams: [companyId],
+            toEvent: (row) => callEvent(row, rates),
+          });
+          const recordingBase = {
+            cutover: cutoverIso,
+            table: ns("tel_recordings"),
+            keys: ["id"],
+            from: REC_FROM(),
+            alias: "r",
+            select: REC_SELECT,
+            extraParams: [companyId],
+          };
+          const transcripts = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
+            ...recordingBase,
+            name: `tel-transcribe:${companyId}`,
+            extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('transcribed', 'summarised', 'noted')",
+            toEvent: (row) => transcribeEvent(row, rates),
+          });
+          const summaries = await runFinanceOutbox<RecordingFinanceRow>(ctx, {
+            ...recordingBase,
+            name: `tel-summary:${companyId}`,
+            syncedColumn: "finance_summary_synced_at",
+            attemptsColumn: "finance_summary_attempts",
+            errorColumn: "finance_summary_error",
+            extraWhere: "COALESCE(r.company_id::text, c.company_id) = $2 AND c.duration_s > 0 AND r.state IN ('summarised', 'noted')",
+            toEvent: (row) => summaryEvent(row, rates),
+          });
+          sent += calls.sent + transcripts.sent + summaries.sent;
+        } catch (error) {
+          ctx.logger.warn("Telephony finance sync failed for a company", { companyId, error: error instanceof Error ? error.message : String(error) });
+        }
+      },
+    });
   } catch (error) {
     ctx.logger.warn("Telephony finance sync failed", { error: error instanceof Error ? error.message : String(error) });
   }
