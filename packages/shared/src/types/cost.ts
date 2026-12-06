@@ -103,27 +103,37 @@ export interface CostByUser {
   runCount: number;
   /** Flat-plan list price of the person's subscription runs. Not billed: never part of `totalBilledCents`. */
   notionalCents: number;
+  /** `notionalCents` as an exact numeric(24,7) string. Optional for older fixtures; the server always sends it. */
+  notionalCentsExact?: string;
   /** Subscription runs without a readable per-run list price (missing, malformed or session-cumulative). */
   notionalUnpricedRunCount: number;
   /** Net USD `finance_events` (debit minus credit), without provider cost reports. */
   externalCostCents: number;
+  /** `externalCostCents` as an exact string; reconciles with `finance.summary` `netCentsExact`. */
+  externalCostCentsExact?: string;
   /** The part of `externalCostCents` from events marked estimated. */
   externalEstimatedCents: number;
+  externalEstimatedCentsExact?: string;
   /** `externalCostCents` by biller, highest first; `estimated` when any event of the biller is. */
   externalByBiller: CostByUserBiller[];
   /** `costCents + externalCostCents`. */
   totalBilledCents: number;
+  /** `totalBilledCents` as an exact string: `costCentsExact + externalCostCentsExact`. */
+  totalBilledCentsExact?: string;
   /** Unrounded 0-100 share of `team.companyTotalBilledCents`; 0 when that total is not above 0. */
   shareOfBilledPct: number;
   /** Unrounded 0-100 share of the company's input + cached + output tokens. */
   shareOfTokensPct: number;
   /** Billed total in the equal-length window just before the range; null when the range is not bounded. */
   prevPeriodBilledCents: number | null;
+  /** `prevPeriodBilledCents` as an exact string; null when that is null. */
+  prevPeriodBilledCentsExact?: string | null;
 }
 
 export interface CostByUserBiller {
   biller: string;
   netCents: number;
+  netCentsExact?: string;
   estimated: boolean;
 }
 
@@ -136,6 +146,9 @@ export interface CostByUserTeamSummary {
   avgNotionalCents: number;
   companyTotalBilledCents: number;
   companyTotalNotionalCents: number;
+  /** Exact strings of the two company totals (PAR-16728). */
+  companyTotalBilledCentsExact?: string;
+  companyTotalNotionalCentsExact?: string;
   notionalUnpricedRunCount: number;
 }
 

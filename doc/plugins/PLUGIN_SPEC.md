@@ -880,7 +880,7 @@ The host enforces capabilities in the SDK layer and refuses calls outside the gr
 - `goals.read`
 - `activity.read`
 - `costs.read`
-- `costs.by-user.read` (`ctx.costs.byUser({ companyId, from?, to? })`: the same `CostByUserReport` as `GET /companies/:companyId/costs/by-user`, for the invocation's company only; no `from`/`to` means the current UTC month; bad dates 422. Not granted by `costs.read`. Only the plugins named in `server/src/__tests__/plugin-costs-by-user-host.test.ts` may declare it (Cockpit). The host knows no person here, so the plugin checks the viewer is an owner before it shows the report.)
+- `costs.by-user.read` (`ctx.costs.byUser({ companyId, from?, to? })`: the same `CostByUserReport` as `GET /companies/:companyId/costs/by-user`, for the invocation's company only; no `from`/`to` means the current UTC month; bad dates 422. Not granted by `costs.read`. Only Cockpit (`partnersinbiz.cockpit`) may use it: the host refuses every other plugin key with 403, even when it declares the capability (`COSTS_BY_USER_PLUGIN_KEYS` in `server/src/services/plugin-host-services.ts`), and a repo test keeps other plugins from declaring it. Each money field has an exact `*Exact` string beside the number. The host knows no person here, so the plugin checks the viewer is an owner before it shows the report.)
 - `issues.orchestration.read`
 - `database.namespace.read`
 
