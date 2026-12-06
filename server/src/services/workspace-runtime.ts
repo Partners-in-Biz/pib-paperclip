@@ -1,5 +1,6 @@
 import { formatCommandForDisplay } from "./workspace-command-display.js";
 import { assertCompanyAllowsHostCommands } from "./host-ai-login-policy.js";
+import { logger } from "../middleware/logger.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { insertIssueComment } from "./issue-comment-writes.js";
 import { restoreGitWorkspaceContents } from "./git-workspace-contents.js";
@@ -3514,6 +3515,32 @@ async function recordWorkspaceCommandOperation(
   );
 }
 
+/**
+ * Host-command guard (PAR-16382 / PAR-16742). Runs right before a workspace
+ * provision, cleanup, job, runtime provision or runtime service command starts
+ * on the host.
+ *
+ * Every production caller passes a database handle (pinned by
+ * `host-command-db-call-sites.test.ts`). A call without one cannot read the
+ * organization policy; it is logged, not refused, because many unit fixtures
+ * run these helpers without a database (PAR-16742 kept fail-closed out for that
+ * reason).
+ */
+async function assertHostCommandAllowed(
+  db: Db | null | undefined,
+  companyId: string,
+  phase: "workspace_provision" | "workspace_cleanup" | "workspace_job" | "runtime_provision" | "runtime_service",
+) {
+  if (!db) {
+    logger.warn(
+      { companyId, phase },
+      "host command started without a database handle; organization host-command policy not checked",
+    );
+    return;
+  }
+  await assertCompanyAllowsHostCommands(db, companyId);
+}
+
 async function provisionExecutionWorktree(input: {
   db?: Db | null;
   strategy: Record<string, unknown>;
@@ -3530,9 +3557,7 @@ async function provisionExecutionWorktree(input: {
   if (input.skipHostProvision) return;
   const provisionCommand = resolveWorkspaceProvisionCommand(input.strategy, input.repoRoot);
   if (!provisionCommand) return;
-  if (input.db) {
-    await assertCompanyAllowsHostCommands(input.db, input.agent.companyId);
-  }
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "workspace_provision");
   const resolvedProvisionCommand = resolveRepoManagedWorkspaceCommand(provisionCommand, input.repoRoot);
 
   await recordWorkspaceCommandOperation(input.recorder, {
@@ -4706,8 +4731,8 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         .map((value) => asString(value, "").trim())
         .filter(Boolean);
 
-  if (input.db && cleanupCommands.length > 0) {
-    await assertCompanyAllowsHostCommands(input.db, input.workspace.companyId);
+  if (cleanupCommands.length > 0) {
+    await assertHostCommandAllowed(input.db, input.workspace.companyId, "workspace_cleanup");
   }
   for (const command of cleanupCommands) {
     try {
@@ -5667,9 +5692,7 @@ export async function runWorkspaceJobForControl(input: {
   recorder?: WorkspaceOperationRecorder | null;
   metadata?: Record<string, unknown> | null;
 }) {
-  if (input.db) {
-    await assertCompanyAllowsHostCommands(input.db, input.actor.companyId);
-  }
+  await assertHostCommandAllowed(input.db, input.actor.companyId, "workspace_job");
   const resolved = resolveWorkspaceCommandExecution({
     command: input.command,
     workspace: input.workspace,
@@ -6479,9 +6502,7 @@ function runtimeProvisionWorkspaceKey(input: StartLocalRuntimeServiceInput) {
 async function runRuntimeProvisionWithWorkspaceMutex(input: StartLocalRuntimeServiceInput) {
   const command = asString(input.runtimeProvisionCommand, "").trim();
   if (!command) return;
-  if (input.db) {
-    await assertCompanyAllowsHostCommands(input.db, input.agent.companyId);
-  }
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "runtime_provision");
 
   const workspaceKey = runtimeProvisionWorkspaceKey(input);
   const existing = runtimeProvisionByWorkspace.get(workspaceKey);
@@ -6589,9 +6610,7 @@ function createProvisioningRuntimeServiceRecord(
 }
 
 async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): Promise<LocalRuntimeServiceStart> {
-  if (input.db) {
-    await assertCompanyAllowsHostCommands(input.db, input.agent.companyId);
-  }
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "runtime_service");
   const leaseRunId = input.leaseRunId === undefined ? input.runId : input.leaseRunId;
   const startedByRunId = input.startedByRunId === undefined ? input.runId : input.startedByRunId;
   const identity = resolveRuntimeServiceReuseIdentity({
