@@ -5092,6 +5092,7 @@ const issueListSelect = {
   goalId: issues.goalId,
   parentId: issues.parentId,
   visibility: issues.visibility,
+  externalVisibility: issues.externalVisibility,
   privacyRootIssueId: issues.privacyRootIssueId,
   privacyParentIssueId: issues.privacyParentIssueId,
   title: issues.title,
