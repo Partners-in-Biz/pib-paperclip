@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import type { Duplex } from "node:stream";
+import { clearInterval as clearNodeInterval, setInterval as setNodeInterval } from "node:timers";
 import { and, eq, isNull } from "drizzle-orm";
 import { agentApiKeys, agents, authUsers, planningCanvases, type Db } from "@paperclipai/db";
 import type { LiveEvent, PlanningCanvasAccessLevel } from "@paperclipai/shared";
@@ -556,14 +557,15 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     }
     return Promise.all(checks).then(() => undefined);
   }
-  const timer = setInterval(() => void tick(), opts.tickMs ?? 15_000);
+  // node:timers binding: keeps this hub poll out of startup tests that spy on globalThis.setInterval.
+  const timer = setNodeInterval(() => void tick(), opts.tickMs ?? 15_000);
   timer.unref?.();
 
   let closed = false;
   function close() {
     if (closed) return;
     closed = true;
-    clearInterval(timer);
+    clearNodeInterval(timer);
     unsubscribeActivity();
     unsubscribeCanvas();
     for (const client of [...allClients()]) {
