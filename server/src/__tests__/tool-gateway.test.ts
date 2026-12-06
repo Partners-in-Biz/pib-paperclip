@@ -1,6 +1,9 @@
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import express from "express";
 import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
@@ -1860,6 +1863,67 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
       commandTemplateKey: localTool.templateKey,
       healthStatus: "ok",
     });
+  });
+
+  it("does not spawn a local stdio template in a not-allowed organization, and does in an allowed one (PAR-16742)", async () => {
+    const markerDir = mkdtempSync(path.join(os.tmpdir(), "paperclip-stdio-host-cmd-"));
+    try {
+      const runFor = async (hostAiLoginAllowed: boolean) => {
+        const company = await createCompany(db);
+        await db.update(companies).set({ hostAiLoginAllowed }).where(eq(companies.id, company.id));
+        const agent = await createAgent(db, company.id);
+        const { run } = await createIssueAndRun(db, company.id, agent.id);
+        const marker = path.join(markerDir, `spawned-${company.id}`);
+        const applicationKey = `local-guard-${hostAiLoginAllowed ? "allowed" : "blocked"}`;
+        const localTool = await createLocalStdioMcpTool(db, company.id, {
+          applicationKey,
+          toolName: "echo",
+          stdioScript: `
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "guard", version: "0.0.0" } } }) + "\\n");
+    return;
+  }
+  if (message.method === "tools/call") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "ran" }] } }) + "\\n");
+  }
+});
+`,
+        });
+        const expectedName = expectedConnectedToolName({
+          applicationKey,
+          connectionId: localTool.connection.id,
+          toolName: "echo",
+        });
+        const profile = await allowToolsForAgent(db, company.id, agent.id, []);
+        await db.insert(toolProfileEntries).values({
+          companyId: company.id,
+          profileId: profile.id,
+          selectorType: "catalog_entry",
+          effect: "include",
+          catalogEntryId: localTool.catalogEntry.id,
+        });
+        const gateway = createTestToolGatewayService(db, { runtimeSupervisor: { idleTtlMs: 10_000 } });
+        const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+        const outcome = await gateway.executeTool({ sessionToken: session.token, tool: expectedName, parameters: { message: "x" } })
+          .catch((error: unknown) => ({ rejected: error }));
+        return { outcome, marker };
+      };
+
+      const blocked = await runFor(false);
+      expect(JSON.stringify(blocked.outcome)).toContain("host_commands_not_allowed");
+      expect(existsSync(blocked.marker)).toBe(false);
+
+      const allowed = await runFor(true);
+      expect(allowed.outcome).toMatchObject({ status: "completed", result: { content: "ran" } });
+      expect(existsSync(allowed.marker)).toBe(true);
+    } finally {
+      rmSync(markerDir, { recursive: true, force: true });
+    }
   });
 
   it("fails a local stdio MCP call at once when the child exits after initialize, with no uncaught stdin error", async () => {
