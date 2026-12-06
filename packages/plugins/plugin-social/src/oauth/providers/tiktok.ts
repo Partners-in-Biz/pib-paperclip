@@ -1,10 +1,11 @@
 /**
- * TikTok Content Posting API: direct post with PULL_FROM_URL from the R2
- * public domain (verify that domain in the TikTok developer portal).
+ * TikTok Content Posting API: direct post with FILE_UPLOAD. The video is
+ * fetched from its public URL and PUT to TikTok in chunks, so no URL prefix
+ * has to be verified in the developer portal (r2.dev hosts cannot be).
  * Unaudited apps can only post SELF_ONLY.
  */
 import { clip } from "../../domain.js";
-import { expiresAtFrom, getJson, pollUntil, postForm, postJson, ProviderHttpError, PublishRejected, str } from "../http.js";
+import { downloadMedia, expiresAtFrom, fetchPublic, getJson, pollUntil, postForm, postJson, ProviderHttpError, PublishRejected, request, readText, str } from "../http.js";
 import {
   scopesFor,
   type ExchangeResult,
@@ -42,6 +43,62 @@ interface PublishStatus {
 
 const TIKTOK_JSON = { "Content-Type": "application/json; charset=UTF-8" };
 
+const MB = 1_048_576;
+const MIN_CHUNK = 5 * MB;
+const DEFAULT_CHUNK = 10 * MB;
+const MAX_CHUNK = 64 * MB;
+const MAX_TOTAL = 4096 * MB;
+const MAX_BUFFERED = 512 * MB;
+
+/**
+ * TikTok chunk rules: a file under 5 MB goes as one chunk; otherwise chunks are
+ * 5-64 MB and the last chunk absorbs the remainder (up to 128 MB), so the count
+ * is floor(size / chunk_size).
+ */
+export function tiktokChunkPlan(size: number): { chunkSize: number; totalChunks: number } {
+  if (!Number.isFinite(size) || size <= 0) throw new PublishRejected("TikTok video is empty");
+  if (size <= DEFAULT_CHUNK) return { chunkSize: size, totalChunks: 1 };
+  const chunkSize = Math.min(MAX_CHUNK, Math.max(MIN_CHUNK, DEFAULT_CHUNK));
+  return { chunkSize, totalChunks: Math.floor(size / chunkSize) };
+}
+
+/** Yield the body as the exact chunks TikTok expects (last one carries the remainder). */
+async function* chunked(body: ReadableStream<Uint8Array>, size: number, plan: { chunkSize: number; totalChunks: number }): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader();
+  let pending: Uint8Array[] = [];
+  let have = 0;
+  let sent = 0;
+  const take = (n: number): Uint8Array => {
+    const out = new Uint8Array(n);
+    let off = 0;
+    while (off < n) {
+      const head = pending[0]!;
+      const need = n - off;
+      if (head.byteLength <= need) { out.set(head, off); off += head.byteLength; pending.shift(); }
+      else { out.set(head.subarray(0, need), off); pending[0] = head.subarray(need); off += need; }
+    }
+    have -= n;
+    return out;
+  };
+  try {
+    for (let i = 0; i < plan.totalChunks; i += 1) {
+      const last = i === plan.totalChunks - 1;
+      const target = last ? size - sent : plan.chunkSize;
+      while (have < target) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error(`TikTok source video ended early (${sent + have} of ${size} bytes)`);
+        pending.push(value);
+        have += value.byteLength;
+      }
+      const piece = take(target);
+      sent += target;
+      yield piece;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 /** Map a friendly privacy value onto the options this creator allows. */
 export function chooseTikTokPrivacy(requested: string | undefined, options: string[]): string {
   const aliases: Record<string, string> = {
@@ -76,7 +133,20 @@ async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: Pu
     throw new PublishRejected(`This TikTok account allows videos up to ${creator.max_video_post_duration_sec}s`);
   }
   const privacy = chooseTikTokPrivacy(req.privacy, creator.privacy_level_options ?? []);
-  const init = unwrap(await postJson<TikTokEnvelope<{ publish_id?: string }>>(`${API}/post/publish/video/init/`, {
+  const source = await fetchPublic(video.url, { label: "Video URL", timeoutMs: 3_600_000 });
+  const mime = (source.headers.get("content-type") ?? video.mime ?? "video/mp4").split(";")[0]!.trim() || "video/mp4";
+  let size = Number(source.headers.get("content-length") ?? "0");
+  let stream: ReadableStream<Uint8Array> | null = source.body;
+  if (!size || !stream) {
+    // No length header: buffer (capped) so init can declare video_size.
+    await source.body?.cancel().catch(() => undefined);
+    const media = await downloadMedia(video.url, { maxBytes: MAX_BUFFERED, label: "Video URL", fallbackMime: mime });
+    size = media.size;
+    stream = new Response(media.bytes).body;
+  }
+  if (size > MAX_TOTAL) throw new PublishRejected("TikTok video is larger than 4 GB");
+  const plan = tiktokChunkPlan(size);
+  const init = unwrap(await postJson<TikTokEnvelope<{ publish_id?: string; upload_url?: string }>>(`${API}/post/publish/video/init/`, {
     post_info: {
       title: clip(req.title ? `${req.title}\n\n${req.text}` : req.text, 2200),
       privacy_level: privacy,
@@ -84,11 +154,32 @@ async function tiktokPublish(env: ProviderEnv, account: ProviderAccount, req: Pu
       disable_duet: creator.duet_disabled ?? false,
       disable_stitch: creator.stitch_disabled ?? false,
     },
-    source_info: { source: "PULL_FROM_URL", video_url: video.url },
+    source_info: { source: "FILE_UPLOAD", video_size: size, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
   }, auth, "TikTok publish init"), "TikTok publish init");
   const publishId = init.publish_id;
   if (!publishId) throw new Error("TikTok did not return a publish id");
-  // From here on, never report a retryable failure: a retry would post twice.
+  if (!init.upload_url || !stream) throw new Error("TikTok did not return an upload URL");
+  // The publish id exists now: every failure from here on is non-retryable (a retry would post twice).
+  try {
+    let start = 0;
+    for await (const piece of chunked(stream, size, plan)) {
+      const end = start + piece.byteLength - 1;
+      const res = await request(init.upload_url, {
+        method: "PUT",
+        headers: { "Content-Type": mime, "Content-Length": String(piece.byteLength), "Content-Range": `bytes ${start}-${end}/${size}` },
+        body: piece as unknown as BodyInit,
+        timeoutMs: 600_000,
+      });
+      // 201 for the final chunk, 206 for the others.
+      if (res.status !== 201 && res.status !== 206 && res.status !== 200) {
+        throw new Error(`TikTok upload failed (${res.status}) ${(await readText(res)).slice(0, 200)}`.trim());
+      }
+      await res.body?.cancel().catch(() => undefined);
+      start = end + 1;
+    }
+  } catch (err) {
+    return { ok: false, retryable: false, error: `TikTok upload failed after init (not retried, it could post twice): ${err instanceof Error ? err.message : String(err)}` };
+  }
   let status: PublishStatus = {};
   try {
     status = await pollUntil<PublishStatus>(async () => {
