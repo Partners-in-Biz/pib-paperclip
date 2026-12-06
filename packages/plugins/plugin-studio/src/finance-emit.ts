@@ -5,9 +5,14 @@
  * (`sync-finance`): generating never waits on the host call and never fails with it. The payload is built only from
  * stored columns (the ledger row and its generation row), so a re-send carries the same bytes; the key
  * `studio:<generationId>:<kind>` makes it idempotent.
+ *
+ * The cutover is applied per generation (PAR-16727): a ledger row is sent only when its generation's `reserve` row was
+ * written on or after the cutover. A refund or adjust of a generation reserved before the cutover is never sent alone,
+ * so it cannot show up as a lone credit. Companies are visited in id order, page by page, within a time budget
+ * (`forEachFinanceCompany`).
  */
 import type { PluginContext, PluginFinanceEventInput } from "@paperclipai/plugin-sdk";
-import { runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
+import { forEachFinanceCompany, runFinanceOutbox } from "@partnersinbiz/pib-plugin-kit";
 import { StudioConfig } from "./config.js";
 import { table } from "./db.js";
 import { USD_PER_CREDIT } from "./seedance-price.js";
@@ -85,30 +90,42 @@ export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }>
     const cutover = state[0]?.cutover;
     if (!cutover) return { sent }; // no cutover, no emitting: never send history
     const cutoverIso = new Date(cutover as string | number | Date).toISOString();
-    const companies = await ctx.db.query<{ company_id: string }>(
-      `SELECT DISTINCT company_id FROM ${table(ctx, "credit_ledger")} WHERE finance_synced_at IS NULL AND created_at >= $1::timestamptz AND credits <> 0 LIMIT 100`,
-      [cutoverIso],
-    );
-    for (const { company_id: companyId } of companies) {
-      try {
-        if (!(await new StudioConfig(ctx, companyId).financeEmitOn())) continue;
-        const result = await runFinanceOutbox<LedgerFinanceRow>(ctx, {
-          name: `studio:${companyId}`,
-          cutover: cutoverIso,
-          table: table(ctx, "credit_ledger"),
-          keys: ["generation_id", "kind"],
-          from: `${table(ctx, "credit_ledger")} l JOIN ${table(ctx, "generations")} g ON g.id = l.generation_id`,
-          alias: "l",
-          select: SELECT,
-          extraWhere: "l.company_id = $2 AND l.credits <> 0",
-          extraParams: [companyId],
-          toEvent: financeEventOf,
-        });
-        sent += result.sent;
-      } catch (error) {
-        ctx.logger.warn("Studio finance sync failed for a company", { companyId, error: error instanceof Error ? error.message : String(error) });
-      }
-    }
+    const ledger = table(ctx, "credit_ledger");
+    // The generation's reserve row decides whether its ledger rows are sent: cutover per generation, not per row.
+    const from = `${ledger} l JOIN ${ledger} r ON r.generation_id = l.generation_id AND r.kind = 'reserve' JOIN ${table(ctx, "generations")} g ON g.id = l.generation_id`;
+    await forEachFinanceCompany({
+      name: "studio",
+      page: async (after, limit) =>
+        (
+          await ctx.db.query<{ company_id: string }>(
+            `SELECT DISTINCT l.company_id FROM ${ledger} l JOIN ${ledger} r ON r.generation_id = l.generation_id AND r.kind = 'reserve'
+             WHERE l.finance_synced_at IS NULL AND r.created_at >= $1::timestamptz AND l.credits <> 0 AND l.company_id > $2
+             ORDER BY l.company_id LIMIT ${limit}`,
+            [cutoverIso, after],
+          )
+        ).map((c) => c.company_id),
+      visit: async (companyId) => {
+        try {
+          if (!(await new StudioConfig(ctx, companyId).financeEmitOn())) return;
+          const result = await runFinanceOutbox<LedgerFinanceRow>(ctx, {
+            name: `studio:${companyId}`,
+            cutover: cutoverIso,
+            cutoverExpr: "r.created_at",
+            table: ledger,
+            keys: ["generation_id", "kind"],
+            from,
+            alias: "l",
+            select: SELECT,
+            extraWhere: "l.company_id = $2 AND l.credits <> 0",
+            extraParams: [companyId],
+            toEvent: financeEventOf,
+          });
+          sent += result.sent;
+        } catch (error) {
+          ctx.logger.warn("Studio finance sync failed for a company", { companyId, error: error instanceof Error ? error.message : String(error) });
+        }
+      },
+    });
   } catch (error) {
     ctx.logger.warn("Studio finance sync failed", { error: error instanceof Error ? error.message : String(error) });
   }

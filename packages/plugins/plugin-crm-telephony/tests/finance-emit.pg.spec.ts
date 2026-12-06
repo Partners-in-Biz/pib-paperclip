@@ -178,6 +178,46 @@ describe.skipIf(!available)("syncFinance (real Postgres)", () => {
     expect(recordEvent).toHaveBeenCalledTimes(1);
   });
 
+  it("parks a call the host keeps rejecting after 5 attempts and keeps its error; a later call is still sent", async () => {
+    await call("p", { durationS: 60, at: "2026-12-02T09:00:00Z" });
+    const sent: string[] = [];
+    const recordEvent = vi.fn(async (e: PluginFinanceEventInput) => {
+      if (e.idempotencyKey === "tel:call:p") throw Object.assign(new Error("user not found"), { data: { httpStatus: 422 } });
+      sent.push(e.idempotencyKey);
+      return { id: "x", created: true };
+    });
+    const ctx = makeCtx(recordEvent);
+    for (let i = 0; i < 6; i += 1) await syncFinance(ctx);
+    await call("q", { durationS: 60, at: "2026-12-02T09:30:00Z" });
+    await syncFinance(ctx);
+    expect(sent).toContain("tel:call:q");
+    const row = await db.db.query<{ finance_attempts: number; finance_error: string }>(`SELECT finance_attempts, finance_error FROM ${NAMESPACE}.tel_calls WHERE call_sid = 'p'`);
+    expect(row[0]).toMatchObject({ finance_attempts: 5, finance_error: "422: user not found" });
+    expect(recordEvent.mock.calls.filter(([e]) => e.idempotencyKey === "tel:call:p")).toHaveLength(5);
+  });
+
+  it("counts transcript and summary attempts apart on a recording", async () => {
+    await call("CS", { durationS: 60 });
+    await recording("RS", "CS", "summarised");
+    const ctx = makeCtx(async (e) => {
+      if (e.idempotencyKey === "tel:summary:RS") throw Object.assign(new Error("bad"), { status: 422 });
+      return { id: "x", created: true };
+    });
+    await syncFinance(ctx);
+    const rec = await db.db.query<Record<string, unknown>>(
+      `SELECT finance_synced_at IS NOT NULL AS transcript_sent, finance_attempts, finance_summary_attempts, finance_summary_error FROM ${NAMESPACE}.tel_recordings WHERE recording_sid = 'RS'`,
+    );
+    expect(rec[0]).toMatchObject({ transcript_sent: true, finance_attempts: 0, finance_summary_attempts: 1, finance_summary_error: "422: bad" });
+  });
+
+  it("visits every company when more than 100 have calls to send", async () => {
+    const companies = Array.from({ length: 105 }, (_, i) => `c${String(i).padStart(3, "0")}0000-0000-4000-8000-000000000000`);
+    for (const [i, company] of companies.entries()) await call(`many-${i}`, { company, durationS: 60 });
+    const sent: PluginFinanceEventInput[] = [];
+    await syncFinance(makeCtx(async (e) => (sent.push(e), { id: "x", created: true })));
+    expect(new Set(sent.map((e) => e.companyId))).toEqual(new Set(companies));
+  });
+
   it("a host with no finance client never throws", async () => {
     await call("n", { durationS: 60 });
     const ctx = makeCtx(async () => ({ id: "x", created: true }));
