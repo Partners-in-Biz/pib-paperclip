@@ -182,3 +182,58 @@ describe("needs-you-add refuses page changes the agent can make", () => {
     expect(itemsNow(w).some((i) => i.key === "og")).toBe(true);
   });
 });
+
+describe("needs-you-give-prepare", () => {
+  it("is a page button for people, not an agent tool", async () => {
+    expect(UI_ONLY_HANDLERS["needs-you-give-prepare"]).toBeDefined();
+    expect(HANDLERS["needs-you-give-prepare"]).toBeUndefined();
+    const w = setup([item("reviews", "Google review request (email + WhatsApp) and review link")]);
+    await expect(dispatch(w.env, "co-1", agentActor, "needs-you-give-prepare", { sprintId: "sp-real", key: "reviews" })).rejects.toThrow(/people/);
+  });
+
+  it("prepares a New Task popup prefill for any open item and leaves the item open", async () => {
+    const w = setup([
+      item("reviews", "Google review request (email + WhatsApp) and review link", {
+        why: "Needs the Business Profile review short link.",
+        steps: ["Open business.google.com", "Paste the link below"],
+        links: [{ label: "Google Maps listing", url: "https://maps.google.com/?cid=1" }],
+        copy: "Subject: Thank you\n\nPlease leave a review.",
+        after: "Add /review page on the site.",
+      }),
+    ]);
+    const out = (await dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "reviews" })) as {
+      title: string;
+      description: string;
+      projectId?: string;
+    };
+    expect(out.projectId).toBe("proj-agri");
+    expect(out.title).toBe("[Agri Studies] Google review request (email + WhatsApp) and review link");
+    expect(out.description).toContain("(Write here what the agent should do.)");
+    expect(out.description).toContain("Needs the Business Profile review short link.");
+    expect(out.description).toContain("1. Open business.google.com");
+    expect(out.description).toContain("[Google Maps listing](https://maps.google.com/?cid=1)");
+    expect(out.description).toContain("```text\nSubject: Thank you\n\nPlease leave a review.\n```");
+    expect(out.description).toContain("**Then the agent:** Add /review page on the site.");
+    expect(out.description).toContain("tab=integrations");
+    expect(out.description).toContain("Needs you key `reviews`");
+    // Read-only: item stays open, no issue created yet (the host popup creates it on submit).
+    expect(itemsNow(w)[0]!.status).toBe("open");
+    expect(w.created).toHaveLength(0);
+  });
+
+  it("prefixes the title with the client name when the sprint belongs to a client", async () => {
+    const w = world({
+      sprints: [wpSprint({ client_name: "AHS Law", site_name: "AHS Law" })],
+      needsYouRecent: [digestRow([item("cases", "Publish 2 case studies or client stories (with permission)")])],
+      routes: [sites],
+    });
+    const out = (await dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "cases" })) as { title: string };
+    expect(out.title).toBe("[AHS Law] Publish 2 case studies or client stories (with permission)");
+  });
+
+  it("refuses an unknown or already-done item", async () => {
+    const w = setup([item("done-1", "Already done", { status: "done" })]);
+    await expect(dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "missing" })).rejects.toThrow(/No open Needs you item/);
+    await expect(dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "done-1" })).rejects.toThrow(/No open Needs you item/);
+  });
+});

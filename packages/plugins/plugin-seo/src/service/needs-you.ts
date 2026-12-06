@@ -47,7 +47,8 @@ import { assertNotFrozen, PAUSED_SPRINT_REFUSAL, requireSprint, sprintCopy } fro
 import { loadServiceAccount } from "./google-access.js";
 import { bingKeyItem, githubTokenItem, linkSiteItem, serviceAccountItem } from "../engine/items.js";
 import { settingsPath } from "./settings-path.js";
-import { agentInstruction, agentRouteFor, isPageChangeTitle, needsPageWindow, type AgentRoute, type HandoffSite } from "../engine/needs-you-handoff.js";
+import { agentInstruction, agentRouteFor, isPageChangeTitle, needsPageWindow, prepareNeedsYouHandoff, type AgentRoute, type HandoffSite } from "../engine/needs-you-handoff.js";
+import { sprintPagePath, sprintScope } from "../engine/scope.js";
 import { findSeoClientProject } from "./site.js";
 import { commentOn, getIssue, OPEN_ISSUE_STATUSES, openIssue, patchIssue, readIssueStrict } from "./issues.js";
 import { routePrReview } from "./review.js";
@@ -936,6 +937,30 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
 
   const left = open.length - picked.length;
   return { sprintId: sprint.id, given: picked.length, tasksResumed, issueId: createdIssueId, issueIds: issues, stillNeedYou: left };
+}
+
+/**
+ * Prefill for the host's New Task popup when a person clicks "Give to agent" on any open Needs you item.
+ * Read-only: the host creates the task if the person submits the popup, and the Needs you item stays open.
+ */
+export async function prepareNeedsYouGive(env: Env, companyId: string, actor: Actor, params: Params) {
+  if (actor.kind !== "user") throw new SeoError("Give to agent is a button for people on the SEO page.");
+  const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  if (isRehearsalSprint(sprint)) throw new SeoError("A rehearsal sprint hands nothing to anybody.");
+  const info = await companyInfo(env, companyId);
+  const digest = await currentDigest(env, info, sprint, "read");
+  const key = reqStr(params, "key", { max: 200 });
+  const item = (digest ? openItems(digest.items) : []).find((i) => i.key === key) ?? null;
+  if (!item) throw new SeoError(`No open Needs you item ${key} on this sprint.`);
+  const projectId = sprint.clientProjectId ?? (await findSeoClientProject(env, sprint).catch(() => null));
+  const base = info.prefix ? `/${info.prefix}/seo` : "/seo";
+  const pagePath = sprintPagePath(base, sprint.id, sprintScope(sprint), { tab: "integrations" });
+  return prepareNeedsYouHandoff({
+    sprint: { id: sprint.id, siteName: sprint.siteName, clientName: sprint.clientName, siteUrl: sprint.siteUrl },
+    item,
+    pagePath,
+    projectId,
+  });
 }
 
 /** Loaded on use: signoff-delegate reaches page-apply (via cockpit), which imports this module, so a static import would be a cycle. */

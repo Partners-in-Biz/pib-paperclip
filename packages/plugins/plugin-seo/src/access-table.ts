@@ -37,7 +37,7 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
     "list-keywords", "keyword-history", "discover-keywords", "list-backlinks", "list-content",
     "check-robots", "check-sitemap", "check-meta", "page-diff", "page-for-keyword", "check-canonical", "validate-schema",
     "internal-link-audit", "crawler-sim", "check-soft404", "check-thin-content", "check-byline", "run-pagespeed",
-    "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "setup-checklist",
+    "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "needs-you-give-prepare", "setup-checklist",
     "audit-summary", "list-ai-mentions", "list-ga4-summary", "list-optimizations", "get-playbook",
     "list-outreach-targets", "list-scout-ideas",
   ]),
@@ -101,7 +101,7 @@ const KIT_GROWTH_TOOLS: Readonly<Record<string, AccessTableEntry>> = Object.free
 /** Handlers the page reaches but no agent tool has (`dispatch.ts` UI_ONLY_HANDLERS). */
 export const PAGE_ONLY_HANDLERS = Object.freeze([
   "approve-site-writes", "add-redesign", "set-client-facts", "set-switch", "set-pacing", "set-signoff-mode",
-  "set-release-through", "needs-you-give", "decide-preview", "undo-preview-decision", "confirm-preview-approval",
+  "set-release-through", "needs-you-give", "needs-you-give-prepare", "decide-preview", "undo-preview-decision", "confirm-preview-approval",
 ]);
 
 const TOOL_ROWS = Object.fromEntries(

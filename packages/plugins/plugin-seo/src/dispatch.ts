@@ -186,6 +186,8 @@ export const UI_ONLY_HANDLERS: Record<string, Handler> = {
   "set-release-through": (env, c, a, p) => sprints.setReleaseThrough(env, c, a, p),
   // A signed-in person gives Needs you items the SEO agent can do back to it (the handler checks the actor itself).
   "needs-you-give": (env, c, a, p) => needsYou.giveNeedsYouToAgent(env, c, a, p),
+  // A signed-in person opens the host's New Task popup prefilled from any open Needs you item.
+  "needs-you-give-prepare": (env, c, a, p) => needsYou.prepareNeedsYouGive(env, c, a, p),
   // A signed-in person decides previews, undoes an unapplied decision, or confirms a client's email approval (PAR-9131 T1c).
   // The handlers take the actor only from the authenticated context and refuse anyone else with "Do not retry".
   "decide-preview": (env, c, a, p) => previewDecisions.decidePreview(env, c, a, p),

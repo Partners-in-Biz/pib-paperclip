@@ -21,7 +21,7 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
       "discover-keywords", "list-backlinks", "list-content", "check-robots", "check-sitemap", "check-meta", "page-diff",
       "page-for-keyword", "check-canonical", "validate-schema", "internal-link-audit", "crawler-sim", "check-soft404",
       "check-thin-content", "check-byline", "run-pagespeed", "gsc-query", "gsc-inspect-url", "get-site-link",
-      "check-change-scope", "needs-you", "setup-checklist", "audit-summary", "list-ai-mentions", "list-ga4-summary",
+      "check-change-scope", "needs-you", "needs-you-give-prepare", "setup-checklist", "audit-summary", "list-ai-mentions", "list-ga4-summary",
       "list-optimizations", "list-outreach-targets", "list-scout-ideas",
       // Writes on a sprint or one of its records
       "add-task", "split-task", "request-build", "create-preview", "draft-progress-report", "propose-client-facts",

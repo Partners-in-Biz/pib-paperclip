@@ -106,7 +106,7 @@ export function IntegrationsTab({ companyId, bundle, load, call, reload, onMessa
   const gscLabel = gsc ? `${STATUS_WORDS[gsc.status] ?? gsc.status}${gsc.auth === "service_account" ? " · service account" : gsc.auth === "oauth" ? " · Google sign-in" : ""}` : null;
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
-      <NeedsYouSection sprintId={sprintId} view={bundle.needsYou} call={call} issueLink={bundle.needsYou?.issueId ? <IssueLink id={bundle.needsYou.issueId} identifier={bundle.needsYou.issueIdentifier} /> : null} />
+      <NeedsYouSection sprintId={sprintId} view={bundle.needsYou} call={call} onMessage={onMessage} issueLink={bundle.needsYou?.issueId ? <IssueLink id={bundle.needsYou.issueId} identifier={bundle.needsYou.issueIdentifier} /> : null} />
       {bundle.sprint.site ? <SiteRepoSection sprintId={sprintId} site={bundle.sprint.site} projects={bundle.projects ?? []} wordpressSites={bundle.wordpressSites ?? []} prefix={bundle.prefix} call={call} /> : null}
       <Section title="Extras (off until you turn them on)" icon={Plug}>
         <span style={{ fontSize: 13, color: tokens.muted }}>

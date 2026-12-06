@@ -6,6 +6,8 @@
  * DNS, billing, emails a person sends, or a judgement (the playbook) stays a person's, and so does a client change set
  * on a pr_only site with manual client sign-off (the person approves it there).
  */
+import { capText, fenceFor, HANDOFF_DEFAULT_CAP, HANDOFF_NOTE_PLACEHOLDER, handoffTitle } from "@partnersinbiz/pib-plugin-kit/handoff";
+import { sprintLabel, withClientPrefix, type SprintCopy } from "./copy.js";
 import type { NeedsYouItem } from "./needs-you.js";
 
 /** What kind of work the agent takes over. */
@@ -83,4 +85,57 @@ export function agentInstruction(route: AgentRoute, site: HandoffSite, sprintId:
     case "theme":
       return `Template markup is yours on this site: follow references/wordpress.md section 11 (check-change-scope with category theme_markup, backup, php -l, upload, checksum readback, live check, rollback on any doubt). Markup only: never logic, scripts, forms or styling. ${never}`;
   }
+}
+
+/**
+ * New Task popup prefill for any open Needs you item (the host popup lets a person write instructions,
+ * choose any agent, and create the task). Pure.
+ */
+export function prepareNeedsYouHandoff(input: {
+  sprint: Pick<SprintCopy, "siteName" | "clientName"> & { id: string; siteUrl: string };
+  item: Pick<NeedsYouItem, "key" | "title" | "why" | "steps" | "links" | "copy" | "after" | "taskIds">;
+  pagePath: string | null;
+  projectId: string | null;
+}): { title: string; description: string; projectId?: string } {
+  const { sprint, item, pagePath, projectId } = input;
+  const cleanTitle = item.title.replace(/\s+/g, " ").trim() || "Needs you item";
+  const title = handoffTitle("", withClientPrefix(cleanTitle, sprint.clientName), "Needs you item");
+  const lines: string[] = [
+    HANDOFF_NOTE_PLACEHOLDER,
+    "",
+    "---",
+    "",
+    `**From SEO Needs you** (${sprintLabel(sprint)} — ${sprint.siteUrl}).`,
+    "",
+    `**Item:** ${cleanTitle}`,
+  ];
+  if (item.why.trim()) lines.push("", item.why.trim());
+  if (item.steps.length > 0) {
+    lines.push("", "**Steps**", ...item.steps.map((step, i) => `${i + 1}. ${step}`));
+  }
+  if (item.links.length > 0) {
+    lines.push("", "**Links**", ...item.links.map((l) => `- [${l.label}](${l.url})`));
+  }
+  if (item.copy && item.copy.trim()) {
+    const capped = capText(item.copy, HANDOFF_DEFAULT_CAP);
+    const fence = fenceFor(capped.text);
+    lines.push("", "**Copy-ready text**", `${fence}text`, capped.text, fence);
+    if (capped.cut) {
+      lines.push(`_Text cut at ${capped.text.length.toLocaleString("en-US")} of ${capped.total.toLocaleString("en-US")} characters. Read the rest with \`partnersinbiz.seo:needs-you\` (sprintId \`${sprint.id}\`, key \`${item.key}\`)._`);
+    }
+  }
+  if (item.after.trim()) lines.push("", `**Then the agent:** ${item.after.trim()}`);
+  if ((item.taskIds ?? []).length > 0) lines.push("", `Sprint tasks: ${(item.taskIds ?? []).map((id) => `\`${id}\``).join(", ")}`);
+  lines.push(
+    "",
+    "---",
+    "",
+    pagePath ? `Open on the SEO page: [SEO → Integrations](${pagePath})` : "Open on the SEO page → Integrations.",
+    `<sub>Sprint \`${sprint.id}\` · Needs you key \`${item.key}\`. This hand-off leaves the Needs you item open until resolved (\`partnersinbiz.seo:needs-you-resolve\` or Done on the SEO page). Any outward email or message still goes through normal approval.</sub>`,
+  );
+  return {
+    title,
+    description: lines.join("\n"),
+    ...(projectId ? { projectId } : {}),
+  };
 }

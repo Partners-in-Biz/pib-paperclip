@@ -2,9 +2,10 @@
  * Setup checklist, Needs you items and the site link (0.6.0): a repo project,
  * a client's WordPress site through the PiB Connector (0.10.0), or none.
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { useHostNavigation } from "@paperclipai/plugin-sdk/ui";
-import { Button, Field, InlineText, Input, ListChecks, Pill, UserRound, ProgressBar, Section, SectionCard, Select, breakAnywhere, fluidColumns, tokens, type ToneName } from "@partnersinbiz/pib-plugin-ui";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useHostNavigation, useHostNewIssue } from "@paperclipai/plugin-sdk/ui";
+import { Button, Field, GiveToAgentButton, InlineText, Input, ListChecks, Pill, UserRound, ProgressBar, Section, SectionCard, Select, breakAnywhere, fluidColumns, tokens, type HandoffIssueDefaults, type ToneName } from "@partnersinbiz/pib-plugin-ui";
+import { useSeoCall } from "./actions.js";
 import { shownBranch as branchShown, siteLinkParams, WORDPRESS_PREFIX } from "./site-link.js";
 
 export type UiLink = { label: string; url: string };
@@ -151,8 +152,11 @@ const AGENT_ROUTE_TEXT: Record<NonNullable<NeedsYouItem["agent"]>, string> = {
   theme: "Template markup: the agent edits it over SFTP with a backup",
 };
 
-export function NeedsYouSection({ sprintId, view, call, issueLink }: { sprintId: string; view: NeedsYouView | null; call: CallFn; issueLink?: ReactNode }) {
+export function NeedsYouSection({ sprintId, view, call, issueLink, onMessage }: { sprintId: string; view: NeedsYouView | null; call: CallFn; issueLink?: ReactNode; onMessage?: (message: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const hostNewIssue = useHostNewIssue();
+  const newIssue = useMemo(() => ({ open: (defaults?: Parameters<typeof hostNewIssue.open>[0]) => hostNewIssue.open(defaults) }), [hostNewIssue]);
+  const seoCall = useSeoCall();
   if (!view) return null;
   const done = async (key: string) => {
     setBusy(key);
@@ -207,7 +211,18 @@ export function NeedsYouSection({ sprintId, view, call, issueLink }: { sprintId:
                     <Button type="button" variant="secondary" style={small} disabled={busy !== null} title={AGENT_ROUTE_TEXT[item.agent]} onClick={() => void give(item.key)}>
                       {busy === `give:${item.key}` ? "Giving…" : "Give to agent"}
                     </Button>
-                  ) : null}
+                  ) : (
+                    <GiveToAgentButton
+                      newIssue={newIssue}
+                      variant="secondary"
+                      style={small}
+                      disabled={busy !== null}
+                      prepare={async () => (await seoCall({ tool: "needs-you-give-prepare", params: { sprintId, key: item.key } })) as HandoffIssueDefaults}
+                      record={async () => undefined}
+                      onDone={(out) => onMessage?.(`${out.message} This Needs you item stays open until you mark it Done.`)}
+                      onError={(message) => onMessage?.(message)}
+                    />
+                  )}
                   <Button type="button" variant="secondary" style={small} disabled={busy !== null} onClick={() => void done(item.key)}>
                     {busy === item.key ? "Checking…" : "Done"}
                   </Button>
