@@ -380,7 +380,9 @@ test('buildDaemon - wires Playwright browser and does not return no_browser', as
       PIB_BROWSER_PROFILES: profilesDir
     };
 
+    // displayPool: null so the test never spawns a real Xvfb (an unreleased child keeps the runner process alive).
     const { dispatch, browser, policyResult } = buildDaemon(env, {
+      displayPool: null,
       playwright: fakePlaywright,
       fetch: async () => ({ ok: true, json: async () => ({ ok: true, agentId: 'a1', companyId: 'ca' }) })
     });
