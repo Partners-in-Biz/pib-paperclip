@@ -223,12 +223,11 @@ describeEmbeddedPostgres("execution workspace run route host-command guard (PAR-
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      (req as any).actor = {
+      req.actor = {
         type: "agent",
         agentId,
         companyId,
         source: "agent_key",
-        runId: null,
       };
       next();
     });

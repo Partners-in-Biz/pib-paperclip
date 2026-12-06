@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { companies, createDb } from "@paperclipai/db";
 import { HOST_COMMANDS_NOT_ALLOWED_CODE } from "@paperclipai/shared";
 import {
+  cleanupExecutionWorkspaceArtifacts,
   realizeExecutionWorkspace,
   resetRuntimeServicesForTests,
   runWorkspaceJobForControl,
@@ -172,9 +173,10 @@ describeEmbeddedPostgres("host-command start refusals (PAR-16742)", () => {
   });
 
   describe("(b) runtime service", () => {
-    async function startService(input: { companyId: string }) {
+    async function startService(input: { companyId: string; runtimeProvision?: boolean }) {
       const workspaceRoot = await tempDir("paperclip-host-cmd-service-");
       const marker = path.join(workspaceRoot, "service-started");
+      const provisionMarker = path.join(workspaceRoot, "runtime-provisioned");
       const nodeCommand = shellQuote(process.execPath);
       const script = [
         "const fs=require('node:fs');",
@@ -188,6 +190,7 @@ describeEmbeddedPostgres("host-command start refusals (PAR-16742)", () => {
         issue: null,
         workspace: { ...buildWorkspace(workspaceRoot), source: "agent_home" },
         config: {
+          ...(input.runtimeProvision ? { runtimeProvisionCommand: `touch ${shellQuote(provisionMarker)}` } : {}),
           workspaceRuntime: {
             services: [{
               name: "web",
@@ -202,7 +205,7 @@ describeEmbeddedPostgres("host-command start refusals (PAR-16742)", () => {
         },
         adapterEnv: {},
       });
-      return { promise, marker };
+      return { promise, marker, provisionMarker };
     }
 
     it("does not start in a not-allowed organization", async () => {
@@ -217,6 +220,21 @@ describeEmbeddedPostgres("host-command start refusals (PAR-16742)", () => {
       const services = await promise;
       expect(services).toHaveLength(1);
       expect(services[0]?.status).toBe("running");
+      expect(existsSync(marker)).toBe(true);
+    }, 30_000);
+
+    it("does not run the runtime provision command in a not-allowed organization", async () => {
+      const { promise, marker, provisionMarker } = await startService({ companyId: blockedCompanyId, runtimeProvision: true });
+      const error = await promise.then(() => null, (caught: unknown) => caught);
+      expectHttpCode(error, 403, HOST_COMMANDS_NOT_ALLOWED_CODE);
+      expect(existsSync(provisionMarker)).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("runs the runtime provision command in an allowed organization (positive control)", async () => {
+      const { promise, marker, provisionMarker } = await startService({ companyId: allowedCompanyId, runtimeProvision: true });
+      await promise;
+      expect(existsSync(provisionMarker)).toBe(true);
       expect(existsSync(marker)).toBe(true);
     }, 30_000);
 
@@ -249,5 +267,44 @@ describeEmbeddedPostgres("host-command start refusals (PAR-16742)", () => {
       expect(existsSync(marker)).toBe(true);
     });
 
+  });
+
+  describe("(e) workspace cleanup command", () => {
+    async function cleanup(input: { companyId: string }) {
+      const workspaceRoot = await tempDir("paperclip-host-cmd-cleanup-");
+      const marker = path.join(await tempDir("paperclip-host-cmd-cleanup-marker-"), "cleaned");
+      const promise = cleanupExecutionWorkspaceArtifacts({
+        db,
+        workspace: {
+          id: randomUUID(),
+          companyId: input.companyId,
+          cwd: workspaceRoot,
+          providerType: "local_fs",
+          providerRef: null,
+          branchName: null,
+          repoUrl: null,
+          baseRef: null,
+          projectId: null,
+          projectWorkspaceId: null,
+          sourceIssueId: null,
+          metadata: null,
+        },
+        cleanupCommand: `touch ${shellQuote(marker)}`,
+      });
+      return { promise, marker };
+    }
+
+    it("does not run in a not-allowed organization", async () => {
+      const { promise, marker } = await cleanup({ companyId: blockedCompanyId });
+      const error = await promise.then(() => null, (caught: unknown) => caught);
+      expectHttpCode(error, 403, HOST_COMMANDS_NOT_ALLOWED_CODE);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("runs in an allowed organization (positive control)", async () => {
+      const { promise, marker } = await cleanup({ companyId: allowedCompanyId });
+      await promise;
+      expect(existsSync(marker)).toBe(true);
+    });
   });
 });
