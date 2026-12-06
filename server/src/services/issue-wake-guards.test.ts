@@ -226,6 +226,30 @@ describe("isTicketRunCapExempt", () => {
     ).toBe(true);
   });
 
+  it("exempts human/board wakes on regular tickets while keeping agent wakes capped", () => {
+    expect(
+      isTicketRunCapExempt({
+        chatConversation: false,
+        wakeReason: "issue_commented",
+        requestedByActorType: "user",
+      }),
+    ).toBe(true);
+    expect(
+      isTicketRunCapExempt({
+        chatConversation: false,
+        wakeReason: "issue_commented",
+        requestedByActorType: "board",
+      }),
+    ).toBe(true);
+    expect(
+      isTicketRunCapExempt({
+        chatConversation: false,
+        wakeReason: "issue_commented",
+        requestedByActorType: "agent",
+      }),
+    ).toBe(false);
+  });
+
   it("does not exempt a non-chat conversation with ordinary wake reasons", () => {
     expect(isTicketRunCapExempt({ chatConversation: false, wakeReason: "issue_commented" })).toBe(
       false,

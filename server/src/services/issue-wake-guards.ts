@@ -28,7 +28,7 @@ export function readTicketRunsPerHourCap(
 }
 
 export function wakeLoopFlagBody(maxRuns: number = readTicketRunsPerHourCap()): string {
-  return `Wake loop guard: this ticket already had ${maxRuns} runs in the last hour, so this run was skipped and will not retry on its own. Further runs stay skipped until that hour window moves. A board comment or a cleared blocker can wake it again once there is room under the cap.`;
+  return `Wake loop guard: this ticket already had ${maxRuns} runs in the last hour, so this run was skipped and will not retry on its own. Further automated runs stay skipped until that hour window moves. A board comment wakes it immediately, or a cleared blocker can wake it once there is room under the cap.`;
 }
 export const WAKE_LOOP_GUARD_ACTION = "issue.wake_loop_guard";
 export const ISSUE_RUN_CAP_SKIP_REASON = "issue_run_cap";
@@ -281,6 +281,10 @@ export function isTicketRunCapExempt(input: {
   if (input.retryOfRunId) return true;
   if (input.chatConversation) return true;
   if (input.executionStageHandoff) return true;
+  // Human/board wakes (comments, assignments, manual nudges) are user-driven,
+  // not an automated wake loop; requestedByActorType is derived server-side
+  // from req.actor so agents cannot forge it.
+  if (isHumanBoardActor(input.requestedByActorType)) return true;
   if (input.requestedByActorType !== "system") return false;
   return (
     input.wakeReason === DISPOSITION_REPAIR_WAKE_REASON ||
