@@ -11,7 +11,8 @@
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, withClientParam } from "@partnersinbiz/pib-plugin-kit";
-import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken } from "./accounts.js";
+import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken, toProviderAccount } from "./accounts.js";
+import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
 import { approvalView, approvePostByDelegate, changeNotesFor, requestChangesByPerson, handBackFromDelegate, approvePostByPerson, returnPostByDelegate, completeApproval, tryAutoApprove, recordClientApprovalByPerson, recordReviewerVerdict, recordSignoff, routeWaitingPost, signoffState, supersedePendingLinks } from "./approval-flow.js";
 import { getPolicy, policyOut, savePolicy, scopeKeyOf } from "./approval-policy.js";
@@ -109,6 +110,7 @@ import {
   createInboxItem,
   createRssFeed,
   createTemplate,
+  needsRefreshBeforePublish,
   normalizeSubreddit,
   SocialError,
   type AccountScope,
@@ -1226,6 +1228,33 @@ export async function refreshAccountRecord(ctx: PluginContext, viewer: Viewer, a
   } catch (error) {
     if (error instanceof AccountUnavailable) throw new SocialError(error.message);
     throw error;
+  }
+}
+
+/** What the TikTok compose step shows: who posts, which privacy options exist, which interactions are switched off. */
+export async function tiktokCreatorRecord(ctx: PluginContext, viewer: Viewer, accountId: string) {
+  const account = await requireAccount(ctx, viewer, accountId);
+  if (account.platform !== "tiktok") throw new SocialError("That is not a TikTok account");
+  if (isManual(account)) throw new SocialError("A manual account has no TikTok connection to ask");
+  const config = await loadSocialConfig(ctx, viewer.companyId);
+  try {
+    let current = toProviderAccount(account, await config.keyring());
+    if (needsRefreshBeforePublish(iso(account.token_expires_at))) current = (await refreshAccountToken(ctx, config, account)).account;
+    const creator = await tiktokCreatorInfo(current);
+    return {
+      accountId: account.id,
+      nickname: creator.creator_nickname ?? account.display_name,
+      username: creator.creator_username ?? account.handle,
+      avatarUrl: creator.creator_avatar_url ?? null,
+      privacyOptions: creator.privacy_level_options ?? [],
+      commentDisabled: Boolean(creator.comment_disabled),
+      duetDisabled: Boolean(creator.duet_disabled),
+      stitchDisabled: Boolean(creator.stitch_disabled),
+      maxVideoDurationSec: creator.max_video_post_duration_sec ?? null,
+    };
+  } catch (error) {
+    if (error instanceof AccountUnavailable) throw new SocialError(error.message);
+    throw new SocialError(`TikTok did not answer the creator query: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

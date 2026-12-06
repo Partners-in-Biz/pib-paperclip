@@ -88,7 +88,7 @@ export const OWN_SCOPE_RULES: Readonly<Record<string, Rule>> = Object.freeze(
     ]),
     ...rules("posts", ["tool:bulk-schedule"]),
     ...rules("post-or-client", ["social.post-analytics", "tool:post-analytics"]),
-    ...rules("account", ["social.update-account", "social.refresh-account", "social.disconnect-account", "social.delete-account", "tool:refresh-account"]),
+    ...rules("account", ["social.update-account", "social.refresh-account", "social.tiktok-creator", "social.disconnect-account", "social.delete-account", "tool:refresh-account"]),
     ...rules("account-or-client", ["tool:record-inbox-item"]),
     ...rules("inbox", [
       "social.mark-inbox-read",

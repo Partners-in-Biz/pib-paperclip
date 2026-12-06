@@ -152,6 +152,7 @@ import {
   requestChangesRecord,
   changeNotesRecord,
   refreshAccountRecord,
+  tiktokCreatorRecord,
   replyInboxRecord,
   requestClientApprovalRecord,
   requiredString,
@@ -519,6 +520,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.delete-account": (ctx, v, p) => deleteAccountRecord(ctx, v, requiredString(p, "accountId")),
   "social.update-account": (ctx, v, p) => updateAccountRecord(ctx, v, p),
   "social.refresh-account": (ctx, v, p) => refreshAccountRecord(ctx, v, requiredString(p, "accountId")),
+  "social.tiktok-creator": (ctx, v, p) => tiktokCreatorRecord(ctx, v, requiredString(p, "accountId")),
   "social.media-presign": (ctx, v, p) =>
     presignUpload(ctx, v.companyId, { fileName: requiredString(p, "fileName"), mime: requiredString(p, "mime"), bytes: Number(p.bytes) }),
   "social.create-media-asset": (ctx, v, p) => registerAsset(ctx, v.companyId, p, undefined, personalOwner(v, p)),

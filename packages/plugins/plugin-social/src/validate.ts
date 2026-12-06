@@ -33,7 +33,7 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
       results.push({ accountId: account.id, platform: account.platform, accountName: account.display_name, problems: [], published: true });
       continue;
     }
-    const list = validateDestination(account.platform, buildPublishRequest(post, account.platform), accountMeta(account));
+    const list = validateDestination(account.platform, buildPublishRequest(post, account.platform), { ...accountMeta(account), manual: isManual(account) });
     if (!inScope(account, scopeOfRow(post))) list.unshift(`${account.display_name} belongs to ${scopeLabel(account)}, not ${scopeLabel(post)}. Remove it from this post`);
     if (account.status === "disabled" || (!isManual(account) && !account.token_enc)) list.push(`${account.display_name} is disconnected`);
     else if (account.status === "needs_reconnect") list.push(`${account.display_name} needs to be reconnected`);

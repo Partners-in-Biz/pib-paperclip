@@ -86,6 +86,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.add-manual-account": ownAccounts("create"),
   "social.update-account": ownAccounts("edit"),
   "social.refresh-account": ownAccounts("edit"),
+  "social.tiktok-creator": ownAccounts("view"),
   "social.disconnect-account": ownAccounts("edit"),
   "social.delete-account": ownAccounts("delete"),
   // ── page actions: settings ──

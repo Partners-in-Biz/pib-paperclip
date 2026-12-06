@@ -70,11 +70,21 @@ export interface ProviderAccount {
   token: TokenBundle;
 }
 
+export interface TikTokOptions {
+  allowComment: boolean;
+  allowDuet: boolean;
+  allowStitch: boolean;
+  brandOrganic: boolean;
+  brandContent: boolean;
+}
+
 export interface PublishRequest {
   text: string;
   title?: string;
   link?: string;
   privacy?: string;
+  /** TikTok Direct Post options, from the compose step. Unticked = false. */
+  tiktok?: TikTokOptions;
   subreddit?: string;
   boardId?: string;
   firstComment?: string;
