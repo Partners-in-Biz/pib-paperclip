@@ -561,4 +561,15 @@ describe("Shared Costs surfaces", () => {
     queryClient.clear();
   });
 
+  // PAR-16728: the "all" range is unbounded, so the per-member report never polls.
+  it("does not poll the By user report", async () => {
+    boardAccessMock.mockResolvedValue(boardAccess("owner"));
+    const queryClient = await renderOverview(async () => ({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } }));
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("By user")));
+    const byUserQuery = queryClient.getQueryCache().getAll().find((query) => query.queryKey.at(-1) === "by-user");
+    expect(byUserQuery).toBeDefined();
+    expect((byUserQuery!.options as { refetchInterval?: unknown }).refetchInterval).toBeUndefined();
+    queryClient.clear();
+  });
+
 });
