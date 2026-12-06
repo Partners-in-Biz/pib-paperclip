@@ -613,7 +613,10 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       },
       run: async (reportProgress) => {
         const ensureWorkspaceAvailable = async () =>
-          await withExecutionWorkspaceLifecycleLock(db, existing.id, () => ensurePersistedExecutionWorkspaceAvailable({
+          await withExecutionWorkspaceLifecycleLock(db, existing.id, (tx) => ensurePersistedExecutionWorkspaceAvailable({
+            // The provision command's host-command guard reads the organization
+            // policy through this handle; without it the check is skipped (PAR-16742).
+            db: tx as unknown as Db,
             base: {
               baseCwd: projectWorkspace?.cwd ?? workspaceCwd,
               source: existing.mode === "shared_workspace" ? "project_primary" : "task_session",
