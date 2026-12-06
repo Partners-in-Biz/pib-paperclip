@@ -158,6 +158,7 @@ function createHandoffSessions({
     start,
     close,
     isOpen: (identityStr) => open.has(identityStr),
+    displayOf: (identityStr) => open.get(identityStr)?.ctx?.display?.() || null,
     // For tests and shutdown: resolves to why the window closed (logged_in, flag_removed, timeout, window_closed).
     done: (identityStr) => lastDone.get(identityStr) || Promise.resolve(null)
   };

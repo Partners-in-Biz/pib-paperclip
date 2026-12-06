@@ -185,7 +185,7 @@ function isClosedTargetError(e) {
     || /Target page, context or browser has been closed|Browser has been closed|browser has disconnected/i.test(String(e?.message || ''));
 }
 
-function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
+function createPlaywrightBrowser({ playwright, env = {}, profileRoot, displayPool = null } = {}) {
   const pw = playwright || require('playwright-core');
   const defaultProfileRoot = profileRoot || env.PIB_BROWSER_PROFILES || '/var/lib/pib-browser/profiles';
 
@@ -214,6 +214,7 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
       const netLog = createNetLog();
       let context = null;
       let page = null;
+      let displayLease = null;
       const violations = [];
       let initialized = false;
 
@@ -246,9 +247,19 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
           }
         }
 
+        const headless = env.PIB_BROWSER_HEADLESS !== '0';
+        if (!headless && displayPool) {
+          try {
+            displayLease = await displayPool.acquire();
+          } catch (e) {
+            // Fall back to the daemon's default display if per-session Xvfb cannot start.
+            displayLease = null;
+          }
+        }
+
         try {
           context = await pw.chromium.launchPersistentContext(profilePath, {
-            headless: env.PIB_BROWSER_HEADLESS !== '0',
+            headless,
             executablePath: env.PIB_BROWSER_CHROMIUM || undefined,
             acceptDownloads: false,
             serviceWorkers: 'block',
@@ -256,6 +267,7 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
             args: env.PIB_BROWSER_FAKE_MIC === '1'
               ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
               : [],
+            ...(displayLease ? { env: { ...process.env, ...env, DISPLAY: displayLease.display } } : {}),
             ...(env.PIB_BROWSER_MOBILE === '1'
               ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
                   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }
@@ -263,6 +275,11 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
             ...(viewport ? { viewport } : {})
           });
         } catch (e) {
+          if (displayLease) {
+            const lease = displayLease;
+            displayLease = null;
+            try { await lease.release(); } catch (relErr) {}
+          }
           const err = new Error(e.message);
           err.code = 'NO_BROWSER';
           throw err;
@@ -480,15 +497,28 @@ function createPlaywrightBrowser({ playwright, env = {}, profileRoot } = {}) {
         },
 
         close: async () => {
-          if (context) {
-            await context.close();
-            context = null;
-            page = null;
+          try {
+            if (context) {
+              await context.close();
+              context = null;
+              page = null;
+            }
+          } finally {
+            if (displayLease) {
+              const lease = displayLease;
+              displayLease = null;
+              try { await lease.release(); } catch (e) {}
+            }
           }
         },
 
         violations: () => violations
       };
+
+      Object.defineProperty(ctx, 'display', {
+        value: () => displayLease?.display || null,
+        enumerable: false
+      });
 
       if (!loginTools) return ctx;
 

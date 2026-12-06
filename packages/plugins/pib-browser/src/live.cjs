@@ -300,7 +300,14 @@ function createLiveService(opts) {
     if (!v.ok) { logger(`pib-browser live: stream refused (${v.reason})`); return reject(socket, 401); }
     const mode = url.searchParams.get('mode');
     if (mode === 'control') return onControl(req, socket, head, url, v.userId);
-    if (mode !== 'view' || [...url.searchParams.keys()].length !== 1) return reject(socket, 400);
+    if (mode !== 'view') return reject(socket, 400);
+    const keys = [...url.searchParams.keys()];
+    const identity = url.searchParams.get('identity');
+    if (keys.length === 2) {
+      if (!url.searchParams.has('identity') || !parseIdentity(identity)) return reject(socket, 400);
+    } else if (keys.length !== 1) {
+      return reject(socket, 400);
+    }
     if (closing) { logger('pib-browser live: stream refused (viewer_limit)'); return reject(socket, 503); }
     // At the cap: end the oldest open view (a Set keeps insertion order) and wait for its x11vnc to exit, so the
     // cap on concurrent x11vnc processes holds. Refuse only when no open view can be ended (all slots still starting).
@@ -312,7 +319,8 @@ function createLiveService(opts) {
       if (closing) return reject(socket, 503);
     }
     starting++;
-    return openStream(req, socket, head, { kind: 'view', args: viewArgs(config.display), set: views, onStarted: () => { starting--; } });
+    const display = (typeof opts.displayFor === 'function' ? opts.displayFor(identity, 'view') : null) || config.display;
+    return openStream(req, socket, head, { kind: 'view', display, args: viewArgs(display), set: views, onStarted: () => { starting--; } });
   }
 
   // GET /stream?mode=control&identity=<id>: starts a lease for the signed person when none exists (and opens
@@ -344,10 +352,11 @@ function createLiveService(opts) {
       }
     }
     if (lease.current() !== l || closing) { detach(); return reject(socket, 409); }
-    return openStream(req, socket, head, { kind: 'control', args: controlArgs(config.display), set: controls, lease: l, detach });
+    const display = (typeof opts.displayFor === 'function' ? opts.displayFor(identity, 'control') : null) || config.display;
+    return openStream(req, socket, head, { kind: 'control', display, args: controlArgs(display), set: controls, lease: l, detach });
   }
 
-  async function openStream(req, socket, head, { kind, args, set, lease: l = null, detach = () => {}, onStarted = () => {} }) {
+  async function openStream(req, socket, head, { kind, display = config.display, args, set, lease: l = null, detach = () => {}, onStarted = () => {} }) {
     let ends;
     try { ends = await handover(config.tmpDir); } catch (e) { onStarted(); detach(); return reject(socket, 502); }
     let child;
@@ -355,7 +364,7 @@ function createLiveService(opts) {
       // Only DISPLAY and XAUTHORITY reach the child, nothing else from the daemon's env.
       child = spawn(config.x11vnc, args, {
         stdio: [ends.childEnd, 'ignore', 'ignore'],
-        env: { PATH: '/usr/bin:/bin', ...config.childEnv }
+        env: { PATH: '/usr/bin:/bin', ...config.childEnv, ...(display ? { DISPLAY: display } : {}) }
       });
     } catch (e) {
       ends.parentEnd.destroy();

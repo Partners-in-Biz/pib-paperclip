@@ -215,10 +215,14 @@ function buildDaemon(env = process.env, deps = {}) {
     PIB_BROWSER_HEADLESS: env.PIB_BROWSER_HEADLESS ?? '0'
   };
 
+  const { createDisplayPoolFromEnv } = require('./displays.cjs');
+  const displayPool = deps.displayPool !== undefined ? deps.displayPool : createDisplayPoolFromEnv(browserEnv, { logger: logLine });
+
   const { createPlaywrightBrowser } = require('./driver-playwright.cjs');
   const browser = createPlaywrightBrowser({
     env: browserEnv,
-    playwright: deps.playwright
+    playwright: deps.playwright,
+    displayPool
   });
 
   const { createDispatcher } = require('./dispatch.cjs');
@@ -247,19 +251,42 @@ function buildDaemon(env = process.env, deps = {}) {
 
   const takeover = { lease, waiting, open: (identity) => handoffs.start(identity), release, canStart };
 
+  // Resolve the Xvfb display for a live stream (per-session display when active, else fallback in live.cjs).
+  const displayFor = (identity, mode) => {
+    if (mode === 'control') {
+      return identity ? (handoffs.displayOf(identity) || null) : null;
+    }
+    if (identity) {
+      for (const [k, s] of sessions) {
+        if (k.endsWith(`|${identity}`)) {
+          const d = s.ctx?.display?.();
+          if (d) return d;
+        }
+      }
+      return handoffs.displayOf(identity) || null;
+    }
+    let best = null;
+    for (const s of sessions.values()) {
+      const d = s.ctx?.display?.();
+      if (!d) continue;
+      if (!best || (s.lastActiveAt || 0) > best.at) best = { display: d, at: s.lastActiveAt || 0 };
+    }
+    return best?.display || null;
+  };
+
   // GET /status `autoLogin` rows; null (field left out) with no `autoLogin` key.
   const autoLoginStatus = () => (autoLogin ? autoLogin.status() : null);
 
-  return { config, dispatch, browser, policyResult, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus };
+  return { config, dispatch, browser, displayPool, displayFor, policyResult, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus };
 }
 
 // The live service (PAR-14514 S2) on its own socket. It never takes the agent
 // socket down with it: a failure here (even a missing `ws` package) leaves it off.
-async function startLive({ env, apiBase, agentIdentities, agentSessionsDetail, fetch, takeover, autoLoginStatus }) {
+async function startLive({ env, apiBase, agentIdentities, agentSessionsDetail, fetch, takeover, autoLoginStatus, displayFor }) {
   try {
     const { loadLiveConfig, createLiveService } = require('./live.cjs');
     const config = loadLiveConfig(env);
-    const live = createLiveService({ config, apiBase, agentIdentities, agentSessionsDetail, fetch, takeover, autoLoginStatus });
+    const live = createLiveService({ config, apiBase, agentIdentities, agentSessionsDetail, fetch, takeover, autoLoginStatus, displayFor });
     await listen(live.server, config.socketPath, config.socketMode);
     console.log(`Live service listening on ${config.socketPath}`);
     return live;
@@ -269,19 +296,23 @@ async function startLive({ env, apiBase, agentIdentities, agentSessionsDetail, f
   }
 }
 
-// Ends every live stream and its x11vnc before the process goes, then dies of the signal as before.
-function closeLiveOnSignal(live) {
+// Ends every live stream, x11vnc and per-session Xvfb before the process goes, then dies of the signal as before.
+function closeLiveOnSignal(live, displayPool) {
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.once(signal, () => {
       const bound = new Promise((resolve) => setTimeout(resolve, 3000).unref());
-      Promise.race([live.close(), bound]).catch(() => {}).finally(() => process.kill(process.pid, signal));
+      const shutdown = Promise.all([
+        live ? live.close().catch(() => {}) : Promise.resolve(),
+        displayPool ? displayPool.closeAll().catch(() => {}) : Promise.resolve()
+      ]);
+      Promise.race([shutdown, bound]).catch(() => {}).finally(() => process.kill(process.pid, signal));
     });
   }
 }
 
 async function main() {
   try {
-    const { config, dispatch, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus } = buildDaemon(process.env);
+    const { config, dispatch, displayPool, displayFor, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus } = buildDaemon(process.env);
     // A stray rejection from the browser driver must not take every open session
     // down with the process (PAR-9187). Record it where agents can read it.
     const { createErrorLog } = require('./errlog.cjs');
@@ -299,8 +330,8 @@ async function main() {
       console.error('Failed to start daemon:', err.message);
       process.exit(1);
     }
-    const live = await startLive({ env: process.env, apiBase: config.apiBase, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus });
-    if (live) closeLiveOnSignal(live);
+    const live = await startLive({ env: process.env, apiBase: config.apiBase, agentIdentities, agentSessionsDetail, takeover, autoLoginStatus, displayFor });
+    if (live || displayPool) closeLiveOnSignal(live, displayPool);
   } catch (err) {
     console.error('Daemon error:', err.message);
     process.exit(1);
