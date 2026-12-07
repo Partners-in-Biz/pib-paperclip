@@ -316,7 +316,7 @@ export function Costs({
     queryKey: [...queryKeys.costs(companyId, reportQueryFrom, reportQueryTo), "by-user"],
     queryFn: () => costsApi.byUser(companyId, from || undefined, to || undefined),
     enabled: isOwner && !!selectedCompanyId && customReady && showSummaryChrome && mainTab === "overview",
-    refetchInterval: 30_000,
+    // No polling (PAR-16728): the "all" range is unbounded. It refetches on focus and on range change.
   });
 
   const { data: financeData, isLoading: financeLoading, error: financeError } = useQuery({

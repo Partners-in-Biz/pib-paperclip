@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ReplyFeed } from "../src/ui/reply-feed.js";
+import { describeRunActivity, ReplyFeed, type AgentActivityEvent } from "../src/ui/reply-feed.js";
 
 class FakeSocket {
   onopen: ((e: unknown) => void) | null = null;
@@ -100,5 +100,33 @@ describe("ReplyFeed", () => {
     feed.close();
     expect(sockets[0]!.closed).toBe(true);
     expect(timers).toHaveLength(0);
+  });
+
+  it("maps live run status and tool events into safe activity labels and ignores unrelated runs", () => {
+    const { feed, sockets } = setup();
+    const events: AgentActivityEvent[] = [];
+    feed.onActivity((e) => events.push(e));
+    feed.watch("chat-1");
+    feed.watchAgent("a-ceo");
+    const s = sockets[0]!;
+    s.onopen?.({});
+
+    s.send({ type: "heartbeat.run.status", payload: { issueId: "chat-1", agentId: "a-ceo", status: "queued" } });
+    s.send({ type: "heartbeat.run.event", payload: { issueId: "chat-1", agentId: "a-ceo", toolName: "google_calendar_list_events", args: { secret: "nope" } } });
+    // Unrelated issue is ignored even for same agent.
+    s.send({ type: "heartbeat.run.event", payload: { issueId: "chat-other", agentId: "a-ceo", toolName: "gmail_search" } });
+    // Agent-level event without issueId matches watchedAgentId.
+    s.send({ type: "heartbeat.run.event", payload: { agentId: "a-ceo", eventType: "agent_message_chunk" } });
+    s.send({ type: "heartbeat.run.status", payload: { issueId: "chat-1", agentId: "a-ceo", status: "succeeded" } });
+
+    expect(events.map((e) => e.label)).toEqual([
+      "Starting lookup…",
+      "Checking calendar…",
+      "Writing reply…",
+      null,
+    ]);
+    expect(JSON.stringify(events)).not.toContain("nope");
+    expect(describeRunActivity("heartbeat.run.event", { toolName: "mcp_tasks_list" })).toBe("Checking tasks…");
+    expect(describeRunActivity("heartbeat.run.event", { toolName: "gmail_list" })).toBe("Checking email…");
   });
 });

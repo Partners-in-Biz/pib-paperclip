@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, authUsers, companies, companyMemberships, costEvents, createDb, financeEvents, heartbeatRuns } from "@paperclipai/db";
+import { addCents } from "@paperclipai/shared";
 import { costService } from "../services/costs.ts";
 import { financeService } from "../services/finance.ts";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -123,6 +124,45 @@ describe("costs by-user buckets database support", () => {
     expect(report.rows.reduce((sum, row) => sum + row.totalBilledCents, 0)).toBe(1115);
   });
 
+  // PAR-16728: the same reconciliation on exact strings, so a rounding drift
+  // in numeric(24,7) amounts (Studio 6.25 c per credit, Voice micro-USD) shows.
+  it("reconciles exact strings: rows + Unattributed against costs.summary and finance.summary netCentsExact", async () => {
+    const report = await costService(db).byUser(companyId, range);
+    const costSummary = await costService(db).summary(companyId, range);
+    const financeSummary = await financeService(db).summary(companyId, range);
+    expect(report.rows.every(row => row.notionalCentsExact !== undefined && row.externalCostCentsExact !== undefined && row.totalBilledCentsExact !== undefined)).toBe(true);
+    expect(addCents(...report.rows.map(row => row.costCentsExact))).toBe(costSummary.spendCentsExact);
+    expect(addCents(...report.rows.map(row => row.externalCostCentsExact!))).toBe(financeSummary.netCentsExact);
+    const billed = addCents(costSummary.spendCentsExact!, financeSummary.netCentsExact);
+    expect(addCents(...report.rows.map(row => row.totalBilledCentsExact!))).toBe(billed);
+    expect(report.team.companyTotalBilledCentsExact).toBe(billed);
+    expect(report.team.companyTotalNotionalCentsExact).toBe(addCents(...report.rows.map(row => row.notionalCentsExact!)));
+    for (const row of report.rows) {
+      expect(row.totalBilledCentsExact).toBe(addCents(row.costCentsExact, row.externalCostCentsExact!));
+      expect(addCents(...row.externalByBiller.map(biller => biller.netCentsExact!))).toBe(row.externalCostCentsExact);
+    }
+  });
+
+  it("keeps sub-cent amounts exact (6.25 c per credit, micro-USD)", async () => {
+    const [company] = await db.insert(companies).values({ name: "Fractions", issuePrefix: `F${randomUUID().slice(0, 6).toUpperCase()}` }).returning();
+    const fractionCompanyId = company!.id;
+    const person = `frank-${randomUUID()}`;
+    const now = new Date();
+    await db.insert(authUsers).values({ id: person, name: "frank", email: `${person}@example.test`, emailVerified: true, createdAt: now, updatedAt: now });
+    await db.insert(companyMemberships).values({ companyId: fractionCompanyId, principalType: "user", principalId: person, status: "active", membershipRole: "member" });
+    const fe = (amountCents: string, biller: string) => ({
+      companyId: fractionCompanyId, biller, eventKind: "inference_charge", direction: "debit", amountCents, currency: "USD", estimated: false, occurredAt: inWindow, responsibleUserId: person,
+    });
+    // Three Studio credits at 6.25 c, plus 1 micro-USD (0.0001 c) and 0.1 + 0.2 c from Voice.
+    await db.insert(financeEvents).values([fe("6.25", "higgsfield"), fe("6.25", "higgsfield"), fe("6.25", "higgsfield"), fe("0.0001", "gemini"), fe("0.1", "gemini"), fe("0.2", "gemini")] as never);
+    const report = await costService(db).byUser(fractionCompanyId, range);
+    const row = byId(report).get(person)!;
+    expect(row.externalCostCentsExact).toBe("19.0501000");
+    expect(row.totalBilledCentsExact).toBe("19.0501000");
+    expect(row.externalByBiller.map(biller => [biller.biller, biller.netCentsExact])).toEqual([["higgsfield", "18.7500000"], ["gemini", "0.3001000"]]);
+    expect(report.team.companyTotalBilledCentsExact).toBe((await financeService(db).summary(fractionCompanyId, range)).netCentsExact);
+  });
+
   it("splits each person's buckets and folds local-board, non-members and missing people into Unattributed", async () => {
     const rows = byId(await costService(db).byUser(companyId, range));
     expect(rows.get(alice)).toMatchObject({
@@ -149,6 +189,7 @@ describe("costs by-user buckets database support", () => {
     expect(report.team).toEqual({
       avgBilledCents: 280, medianBilledCents: 300, avgNotionalCents: 150,
       companyTotalBilledCents: 1115, companyTotalNotionalCents: 150, notionalUnpricedRunCount: 2,
+      companyTotalBilledCentsExact: "1115.0000000", companyTotalNotionalCentsExact: "150.0000000",
     });
     expect(rows.get(alice)!.shareOfBilledPct).toBe((300 * 100) / 1115);
     expect(rows.get(null)!.shareOfBilledPct).toBe((175 * 100) / 1115);
@@ -162,11 +203,24 @@ describe("costs by-user buckets database support", () => {
     expect(report.rows.map(row => row.userId)).toEqual([bob, alice, null, dave, erin, carol]);
   });
 
+  it("prevPeriodBilledCents equals costs.summary + finance.summary of the prior window", async () => {
+    const report = await costService(db).byUser(companyId, range);
+    // Prior window: same length, ends just before `from` (the summaries' `to` is inclusive).
+    const prior = { from: new Date(2 * range.from.getTime() - range.to.getTime()), to: new Date(range.from.getTime() - 1) };
+    const priorBilled = addCents(
+      (await costService(db).summary(companyId, prior)).spendCentsExact!,
+      (await financeService(db).summary(companyId, prior)).netCentsExact,
+    );
+    expect(priorBilled).toBe("200.0000000");
+    expect(addCents(...report.rows.map(row => row.prevPeriodBilledCentsExact!))).toBe(priorBilled);
+    expect(report.rows.reduce((sum, row) => sum + row.prevPeriodBilledCents!, 0)).toBe(Number(priorBilled));
+  });
+
   it("gives no prior period for an unbounded range", async () => {
     for (const unbounded of [{ allTime: true }, { from: range.from }]) {
       const report = await costService(db).byUser(companyId, unbounded);
       expect(report.rows.length).toBeGreaterThan(0);
-      expect(report.rows.every(row => row.prevPeriodBilledCents === null)).toBe(true);
+      expect(report.rows.every(row => row.prevPeriodBilledCents === null && row.prevPeriodBilledCentsExact === null)).toBe(true);
     }
   });
 });

@@ -405,11 +405,11 @@ export async function socialSetupStatus(ctx: PluginContext, companyId: string, n
     status: jev ? "done" : "optional",
     required: false,
     detail: jev
-      ? "Smart sorting (Jev by TypeSafe) triages the inbox, reading context the built-in rules miss, and tags Growth Lab post features."
-      : "Optional. Without it, built-in keyword rules triage the inbox (leads, questions, complaints, spam and risky items), so leads, the reply queue and escalations already work. Smart sorting (Jev by TypeSafe) reads context better and also tags Growth Lab post features (hook, call to action, topic, tone and your own questions); without it only format, length and posting time are tagged.",
+      ? "Smart sorting (Gemini Decisions) triages the inbox, reading context the built-in rules miss, and tags Growth Lab post features."
+      : "Optional. Without it, built-in keyword rules triage the inbox (leads, questions, complaints, spam and risky items), so leads, the reply queue and escalations already work. Smart sorting (Gemini Decisions) reads context better and also tags Growth Lab post features (hook, call to action, topic, tone and your own questions); without it only format, length and posting time are tagged.",
     href: settingsHref(uiBase),
     hrefLabel: "Open settings",
-    steps: jev ? undefined : settingsSteps(["Under **Smart sorting (Jev by TypeSafe)**, pick the API key (a Paperclip secret) and keep it switched on."]),
+    steps: jev ? undefined : settingsSteps(["Under **Smart sorting (Gemini Decisions)**, pick the GEMINI_API_KEY Paperclip secret and keep it switched on."]),
     agentNext: jev ? null : "Smart sorting triages new inbox items and tags post features from the next runs.",
   });
 

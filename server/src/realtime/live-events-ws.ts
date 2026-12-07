@@ -17,7 +17,7 @@ import { memberRestrictionEnforcedCompanyIdsForActor, restrictionPersonIds } fro
 import { trackIdleWork } from "../services/task-admission.js";
 import { createLiveRunEventRedactor } from "../services/live-run-event-redaction.js";
 import { refusedOnlyByMemberRestriction } from "../services/member-restriction/action-list.js";
-import { actorPersonMembership } from "../services/member-restriction/actor-memberships.js";
+import { actorMembershipFromRow, actorPersonMembership, membershipCompanyModeSql } from "../services/member-restriction/actor-memberships.js";
 import { hasHostKeys, withoutHostKeys } from "../services/member-restriction/response-strip.js";
 import { parsePlanningCanvasWsPath, type PlanningCanvasHub } from "./planning-canvas-ws.js";
 
@@ -316,12 +316,17 @@ export function setupLiveEventsWebSocketServer(
       // membership row read below rules it out for an unrestricted signed-in
       // user without an extra query; the resolver decides every other case.
       let mayBeRestricted = true;
+      // The actor this delivery decides with. A signed-in user carries the
+      // membership row read below (flag and company mode), so the restriction
+      // resolver behind every decision answers without its own company read.
+      let actor: AuthorizationActor = context!.actor;
       if (context!.apiKeyId) {
         const active = await db.select({ id: agentApiKeys.id }).from(agentApiKeys)
           .where(and(eq(agentApiKeys.id, context!.apiKeyId), isNull(agentApiKeys.revokedAt))).limit(1);
         if (!active.length) return null;
       } else {
-        const membership = await db.select({ id: companyMemberships.id, restricted: companyMemberships.restricted }).from(companyMemberships)
+        const membership = await db.select({ id: companyMemberships.id, restricted: companyMemberships.restricted,
+          membershipRole: companyMemberships.membershipRole, companyMode: membershipCompanyModeSql() }).from(companyMemberships)
           .where(and(eq(companyMemberships.companyId, context!.companyId), eq(companyMemberships.principalType, "user"),
             eq(companyMemberships.principalId, context!.actorId), eq(companyMemberships.status, "active"))).limit(1);
         const admin = context!.actor.source !== "cloud_tenant" && await db.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
@@ -329,6 +334,12 @@ export function setupLiveEventsWebSocketServer(
         if (!membership.length && !admin) return null;
         mayBeRestricted = membership[0]?.restricted !== false
           || restrictionPersonIds(context!.actor).some(personId => personId !== context!.actorId);
+        if (membership[0] && context!.actor.type === "board" && context!.actor.userId === context!.actorId) {
+          actor = { ...context!.actor, memberships: [actorMembershipFromRow({
+            companyId: context!.companyId, membershipRole: membership[0].membershipRole, status: "active",
+            restrictedFlag: membership[0].restricted, companyMode: membership[0].companyMode,
+          })] };
+        }
       }
       const payload = event.payload;
       const issueId = typeof payload.issueId === "string" ? payload.issueId
@@ -340,11 +351,11 @@ export function setupLiveEventsWebSocketServer(
       // read that works for him.
       let runMustWorkFor: string | null = null;
       if (event.type === "heartbeat.run.event" || event.type === "heartbeat.run.log") {
-        const decision = await access.decide({ actor: context!.actor, action: "company_scope:read",
+        const decision = await access.decide({ actor, action: "company_scope:read",
           resource: { type: "company", companyId: event.companyId } });
         if (!decision.allowed) {
           runMustWorkFor = refusedOnlyByMemberRestriction(decision)
-            ? actorPersonMembership(context!.actor, event.companyId)?.personId ?? null : null;
+            ? actorPersonMembership(actor, event.companyId)?.personId ?? null : null;
           if (!runMustWorkFor || !runId) return null;
         }
       }
@@ -363,10 +374,10 @@ export function setupLiveEventsWebSocketServer(
         if (runMustWorkFor && (run.scopeKind === "company" || !run.issueId || run.responsibleUserId !== runMustWorkFor)) return null;
         readBindings.push(run);
       }
-      if ((await getHeartbeatRunReadDecisions(db, access, context!.actor, readBindings)).some(allowed => !allowed)) return null;
+      if ((await getHeartbeatRunReadDecisions(db, access, actor, readBindings)).some(allowed => !allowed)) return null;
       if (["company_skill", "company_skill_source"].includes(String(payload.entityType)) && typeof payload.entityId === "string") {
         try {
-          const skills = skillAccessService(db, context!.actor);
+          const skills = skillAccessService(db, actor);
           if (payload.entityType === "company_skill") await skills.assertSkill(event.companyId, payload.entityId);
           else await skills.assertSource(event.companyId, payload.entityId);
         } catch { return null; }
@@ -374,7 +385,7 @@ export function setupLiveEventsWebSocketServer(
       if (payload.entityType === "project" && typeof payload.entityId === "string") {
         const [project] = await db.select({ id: projects.id }).from(projects)
           .where(and(eq(projects.id, payload.entityId), eq(projects.companyId, event.companyId))).limit(1);
-        if (!project || !(await access.decide({ actor: context!.actor, action: "project:read",
+        if (!project || !(await access.decide({ actor, action: "project:read",
           resource: { type: "project", companyId: event.companyId, projectId: project.id } })).allowed) return null;
       }
       // PAR-12608 4.6: a caller who works for a person restricted under `enforce`
@@ -387,7 +398,7 @@ export function setupLiveEventsWebSocketServer(
       // bound frame without one needs no restriction read.
       const hostKeys = boundToTaskProjectOrRun && hasHostKeys(event.payload);
       const enforcedHere = mayBeRestricted && (!boundToTaskProjectOrRun || hostKeys)
-        && (await memberRestrictionEnforcedCompanyIdsForActor(db, context!.actor)).includes(event.companyId);
+        && (await memberRestrictionEnforcedCompanyIdsForActor(db, actor)).includes(event.companyId);
       if (!boundToTaskProjectOrRun && enforcedHere) return null;
       if (hostKeys && enforcedHere) event = withoutHostKeys(event);
       if (event.type.startsWith("heartbeat.run.")) return runId ? event : null;

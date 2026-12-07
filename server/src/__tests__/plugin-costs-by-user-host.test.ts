@@ -9,7 +9,7 @@ import {
   createHostClientHandlers,
   InvocationScopeDeniedError,
 } from "../../../packages/plugins/sdk/src/host-client-factory.js";
-import { buildHostServices } from "../services/plugin-host-services.js";
+import { buildHostServices, COSTS_BY_USER_PLUGIN_KEYS } from "../services/plugin-host-services.js";
 import { costService } from "../services/costs.js";
 import { HttpError } from "../errors.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -68,8 +68,9 @@ describe("costs.by-user.read fixed list", () => {
     expect(outside).toEqual([]);
   });
 
-  it("the fixed list is Cockpit only", () => {
+  it("the fixed list is Cockpit only, in the repo scan and in the host's runtime allowlist", () => {
     expect(ALLOWED_TO_DECLARE).toEqual(["plugin-cockpit"]);
+    expect([...COSTS_BY_USER_PLUGIN_KEYS]).toEqual(["partnersinbiz.cockpit"]);
   });
 
   it("the scan sees a declaration, so the guard cannot pass by missing one", () => {
@@ -152,9 +153,9 @@ function eventBusStub() {
     await tempDb?.cleanup();
   });
 
-  function handler(capabilities: string[] = [CAPABILITY]) {
-    const pluginId = "plugin-row-cockpit";
-    const services = buildHostServices(db, pluginId, "pib.cockpit", eventBusStub());
+  function handler(capabilities: string[] = [CAPABILITY], pluginKey = "partnersinbiz.cockpit") {
+    const pluginId = `plugin-row-${pluginKey}`;
+    const services = buildHostServices(db, pluginId, pluginKey, eventBusStub());
     disposers.push(() => services.dispose());
     return createHostClientHandlers({ pluginId, capabilities: capabilities as never, services })["costs.byUser"];
   }
@@ -169,6 +170,22 @@ function eventBusStub() {
   it("requires costs.by-user.read; costs.read does not grant it", async () => {
     await expect(handler([])({ companyId }, scope())).rejects.toBeInstanceOf(CapabilityDeniedError);
     await expect(handler(["costs.read", "companies.read"])({ companyId }, scope())).rejects.toBeInstanceOf(CapabilityDeniedError);
+  });
+
+  // PAR-16728. Mutation check: deleting the COSTS_BY_USER_PLUGIN_KEYS check in
+  // plugin-host-services.ts makes the non-allowlisted calls below resolve, and this test fails.
+  it("refuses a plugin outside the runtime allowlist even when it declares costs.by-user.read", async () => {
+    const hostileKeys = [
+      "acme.zip-upload", "partnersinbiz.studio", "partnersinbiz.cockpit.evil", "evil.partnersinbiz.cockpit",
+      "PARTNERSINBIZ.COCKPIT", " partnersinbiz.cockpit", "partnersinbiz.cockpit ", "partnersinbiz-cockpit", "pib.cockpit", "",
+    ];
+    for (const pluginKey of hostileKeys) {
+      const err = await refusal(handler([CAPABILITY], pluginKey)({ companyId }, scope()));
+      expect(err.status).toBe(403);
+    }
+    // Cockpit, the one allowlisted key, gets the report.
+    const allowed = await handler([CAPABILITY], "partnersinbiz.cockpit")({ companyId }, scope());
+    expect(allowed.rows.some((row) => row.userId === alice)).toBe(true);
   });
 
   it("refuses another company, a call with no invocation company, and a call with no companyId", async () => {

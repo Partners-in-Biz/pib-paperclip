@@ -5,6 +5,7 @@ import { PERMISSION_DENIED, accessCompanyScope, accessGrantScope } from "@partne
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { GEMINI_VOICES, XAI_VOICES } from "../src/config.js";
+import { defaultVoiceMode } from "../src/actions.js";
 
 const COMPANY = "a4f00000-0000-4000-8000-000000000001";
 const OTHER_COMPANY = "a4f00000-0000-4000-8000-000000000002";
@@ -151,10 +152,47 @@ describe("my voice mode", () => {
     expect(await get({ geminiApiKey: REF("g"), defaultProvider: "grok" })).toMatchObject({ mode: "direct", provider: "grok" });
   });
 
+  it("unsaved + liveProvider gemini + key opens Live (classic); a saved explicit Direct stays Direct (PAR-16826)", async () => {
+    const cfg = { geminiApiKey: "k", liveProvider: "gemini" };
+    expect(await act(await setup(cfg), "get-my-voice-mode")).toMatchObject({ mode: "classic", geminiConfigured: true });
+    // No key: nothing to run Live on, so the old default stays.
+    expect(await act(await setup({ liveProvider: "gemini" }), "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+    const h = await setup(cfg);
+    await act(h, "set-my-voice-mode", { mode: "direct", provider: "grok" });
+    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+  });
+
   it("a saved gemini choice falls back to grok if the key is later removed", async () => {
     const h = await setup({ xaiApiKey: REF("x") });
     await h.ctx.state.set(modeScope(OWNER), { mode: "direct", provider: "gemini" });
     expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
+  });
+});
+
+describe("default mode: the live conversation (PAR-16828)", () => {
+  const GEMINI_LIVE = { xaiApiKey: REF("x"), geminiApiKey: REF("g"), liveProvider: "gemini" };
+
+  it("pure rule: classic only with live on, liveProvider gemini and a Gemini key", () => {
+    const base = { configured: true, defaultProvider: "grok" as const, liveProvider: "gemini" as const, liveEnabled: true };
+    expect(defaultVoiceMode(base)).toEqual({ mode: "classic" });
+    expect(defaultVoiceMode({ ...base, configured: false })).toEqual({ mode: "direct", provider: "grok" });
+    expect(defaultVoiceMode({ ...base, liveEnabled: false })).toEqual({ mode: "direct", provider: "grok" });
+    expect(defaultVoiceMode({ ...base, liveProvider: "grok" })).toEqual({ mode: "direct", provider: "grok" });
+    expect(defaultVoiceMode({ ...base, liveProvider: "grok", defaultProvider: "gemini" })).toEqual({ mode: "direct", provider: "gemini" });
+  });
+
+  it("nothing saved: Gemini Live is the default", async () => {
+    expect(await act(await setup(GEMINI_LIVE), "get-my-voice-mode")).toMatchObject({ mode: "classic", liveProvider: "gemini", geminiConfigured: true });
+  });
+
+  it("a saved pick still wins over the default", async () => {
+    const h = await setup(GEMINI_LIVE);
+    await act(h, "set-my-voice-mode", { mode: "direct", provider: "gemini" });
+    expect(await act(h, "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "gemini" });
+  });
+
+  it("live switched off: Direct, even with Gemini Live set", async () => {
+    expect(await act(await setup({ ...GEMINI_LIVE, liveEnabled: false }), "get-my-voice-mode")).toMatchObject({ mode: "direct", provider: "grok" });
   });
 });
 

@@ -9,7 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -1344,6 +1344,32 @@ function registerCurrentRoute(input: {
 }
 
 for (const route of PLANNING_CANVAS_OPENAPI_ROUTES) registerCurrentRoute(route);
+
+// M4 stage 1 (PAR-16428): share lifecycle with linked partner companies. Signed-in owners and admins only
+// (members may list on the partner side); every refusal is `404 {"error":"Shared project not found"}`.
+const PARTNER_SHARES = "/api/companies/{companyId}/projects/{projectId}/partner-shares";
+const SHARED_PROJECTS = "/api/companies/{companyId}/shared-projects";
+for (const [method, path, summary, body] of [
+  ["get", PARTNER_SHARES, "List a project's partner shares, invitable partners and what is marked shared", undefined],
+  ["post", PARTNER_SHARES, "Invite a linked partner company to a project (pending until it accepts)", createProjectPartnerShareSchema],
+  ["patch", `${PARTNER_SHARES}/{shareId}`, "Change the role of a project partner share", updateProjectPartnerShareSchema],
+  ["delete", `${PARTNER_SHARES}/{shareId}`, "Revoke a project partner share", undefined],
+  ["get", SHARED_PROJECTS, "List projects linked partner companies share with this company", undefined],
+  ["post", `${SHARED_PROJECTS}/{shareId}/accept`, "Accept a pending project share", undefined],
+  ["post", `${SHARED_PROJECTS}/{shareId}/decline`, "Decline a pending project share", undefined],
+  ["delete", `${SHARED_PROJECTS}/{shareId}`, "Leave an active project share", undefined],
+] as const) {
+  registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
+}
+
+// M4 stage 2 (PAR-16429): a signed-in, unrestricted, non-viewer member marks a task or comment shared with
+// the project's partners. Agents get 403; a private, chat or project-less task answers 422.
+for (const [path, summary, body] of [
+  ["/api/issues/{id}/external-visibility", "Share a task with the project's partners, update its shared copy, or make it internal", setIssueExternalVisibilitySchema],
+  ["/api/issues/{id}/comments/{commentId}/visibility", "Share a comment with the project's partners or make it internal", setIssueCommentVisibilitySchema],
+] as const) {
+  registerCurrentRoute({ method: "put", path, tags: ["issues"], summary, body });
+}
 
 // Routes that landed without an OpenAPI entry (the route scan in
 // __tests__/openapi-routes.test.ts failed on development without these).

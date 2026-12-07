@@ -188,4 +188,53 @@ describe.skipIf(!available)("syncFinance (real Postgres)", () => {
     const off = await pg.db.query(`SELECT count(*)::text AS n FROM ${ns()}.credit_ledger WHERE generation_id = 'g-off' AND finance_synced_at IS NULL`);
     expect(off[0]!.n).toBe("1");
   });
+
+  it("applies the cutover per generation: a refund of a reserve from before the cutover is never sent alone", async () => {
+    await pg.db.execute(`UPDATE ${ns()}.finance_emit_state SET cutover = '2026-12-04T00:00:00Z' WHERE id = 1`, []);
+    await generation("g-straddle", { user: "u5" });
+    await ledger("g-straddle", "reserve", 6, "2026-12-03T23:59:00Z");
+    await ledger("g-straddle", "refund", -6, "2026-12-04T00:01:00Z");
+    await ledger("g-straddle", "adjust", 1, "2026-12-04T00:02:00Z");
+    await generation("g-after", { user: "u5" });
+    await ledger("g-after", "reserve", 6, "2026-12-04T00:00:00Z");
+    await ledger("g-after", "refund", -6, "2026-12-04T00:03:00Z");
+    const sent: PluginFinanceEventInput[] = [];
+    await syncFinance(makeCtx(async (e) => (sent.push(e), { id: "x", created: true })));
+    const keys = sent.map((e) => e.idempotencyKey);
+    expect(keys.filter((k) => k.includes("g-straddle"))).toEqual([]);
+    expect(keys.filter((k) => k.includes("g-after"))).toEqual(["studio:g-after:reserve", "studio:g-after:refund"]);
+  });
+
+  it("parks a row the host keeps rejecting after 5 attempts, keeps its error, and still sends newer rows", async () => {
+    await generation("g-poison", { agent: "gone" });
+    await ledger("g-poison", "reserve", 2, "2026-12-05T09:00:00Z");
+    await generation("g-fine", { user: "u6" });
+    await ledger("g-fine", "reserve", 2, "2026-12-05T09:01:00Z");
+    const sent: string[] = [];
+    const recordEvent = vi.fn(async (e: PluginFinanceEventInput) => {
+      if (e.idempotencyKey === "studio:g-poison:reserve") throw Object.assign(new Error("agent not found"), { data: { httpStatus: 422 } });
+      sent.push(e.idempotencyKey);
+      return { id: "x", created: true };
+    });
+    const ctx = makeCtx(recordEvent);
+    for (let i = 0; i < 6; i += 1) await syncFinance(ctx);
+    expect(sent).toContain("studio:g-fine:reserve");
+    const poison = await pg.db.query(
+      `SELECT finance_attempts, finance_error, finance_synced_at FROM ${ns()}.credit_ledger WHERE generation_id = 'g-poison'`,
+    );
+    expect(poison[0]).toMatchObject({ finance_attempts: 5, finance_error: "422: agent not found", finance_synced_at: null });
+    expect(recordEvent.mock.calls.filter(([e]) => e.idempotencyKey === "studio:g-poison:reserve")).toHaveLength(5);
+    expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining("parked"), expect.objectContaining({ outbox: `studio:${CO}`, parked: 1 }));
+  });
+
+  it("visits every company when more than 100 have rows to send", async () => {
+    const companies = Array.from({ length: 105 }, (_, i) => `c${String(i).padStart(3, "0")}0000-0000-4000-8000-000000000000`);
+    for (const [i, company] of companies.entries()) {
+      await generation(`g-many-${i}`, { company, user: "u7" });
+      await ledger(`g-many-${i}`, "reserve", 1, "2026-12-05T10:00:00Z", company);
+    }
+    const sent: PluginFinanceEventInput[] = [];
+    await syncFinance(makeCtx(async (e) => (sent.push(e), { id: "x", created: true })));
+    expect(new Set(sent.filter((e) => e.idempotencyKey.startsWith("studio:g-many-")).map((e) => e.companyId))).toEqual(new Set(companies));
+  });
 });

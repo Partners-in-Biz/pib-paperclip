@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BoardSelect } from "@/components/planning-canvas/panels/sharing/BoardSections";
 import { BoardMenu } from "@/components/planning-canvas/panels/BoardMenu";
+import { SharedWithUsMenu } from "@/components/planning-canvas/partner/SharedWithUsMenu";
 import { ShareControls } from "@/components/planning-canvas/panels/sharing/ShareControls";
 import { CANVAS_BOARD_TEMPLATES } from "@/lib/planning-canvas-helpers";
 
@@ -46,6 +47,8 @@ export function BoardBar({ c }: { c: CanvasController }) {
     boards,
     personalNotes,
     setActiveBoardId,
+    setPartnerBoard,
+    selectedCompanyId,
     activeBoard,
     nodes,
     setViewport,
@@ -74,6 +77,8 @@ export function BoardBar({ c }: { c: CanvasController }) {
         <BoardSelect boards={boards} activeId={activeBoard?.id ?? ""} onSelect={setActiveBoardId} />
 
         <BoardMenu c={c} />
+
+        {selectedCompanyId ? <SharedWithUsMenu companyId={selectedCompanyId} onOpen={setPartnerBoard} /> : null}
 
         <Button
           type="button"

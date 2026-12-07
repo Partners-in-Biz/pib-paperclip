@@ -572,6 +572,24 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/personal-notes/:noteId/record-handoff"],
     ["POST", "/api/companies/:companyId/personal-notes/:noteId/split-tasks"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PERSONAL_NOTES_TEST })),
+  // PAR-16428 (M4 B1): share lifecycle with linked partner companies, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode, with the one 404 of plan 5.2.
+  ...([
+    ["GET", "/api/companies/:companyId/projects/:projectId/partner-shares"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-shares"],
+    ["PATCH", "/api/companies/:companyId/projects/:projectId/partner-shares/:shareId"],
+    ["DELETE", "/api/companies/:companyId/projects/:projectId/partner-shares/:shareId"],
+    ["GET", "/api/companies/:companyId/shared-projects"],
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/accept"],
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/decline"],
+    ["DELETE", "/api/companies/:companyId/shared-projects/:shareId"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
+  // PAR-16429 (M4 B2): host marking of tasks and comments as shared, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode (403), and every agent credential.
+  ...([
+    ["PUT", "/api/issues/:id/external-visibility"],
+    ["PUT", "/api/issues/:id/comments/:commentId/visibility"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
 ];
 
 /**

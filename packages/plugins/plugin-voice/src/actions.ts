@@ -345,14 +345,31 @@ const modeScope = (companyId: string, userId: string) => ({
 async function geminiConfigured(ctx: PluginContext, companyId: string) {
   const loaded = await loadVoiceConfig(ctx, companyId);
   const raw = loaded.config.geminiApiKey;
-  return { configured: raw != null && raw !== "", defaultProvider: loaded.settings.defaultProvider, liveProvider: loaded.settings.liveProvider };
+  return {
+    configured: raw != null && raw !== "",
+    defaultProvider: loaded.settings.defaultProvider,
+    liveProvider: loaded.settings.liveProvider,
+    liveEnabled: loaded.settings.liveEnabled,
+  };
+}
+
+/**
+ * The mode for a person who has not picked one (PAR-16826, PAR-16828): the live conversation when live calls are on
+ * and run on Gemini with a Gemini key saved; else Direct, with the company's default voice engine.
+ */
+export function defaultVoiceMode(input: { configured: boolean; defaultProvider: VoiceProvider; liveProvider: VoiceProvider; liveEnabled: boolean }): VoiceMode {
+  if (input.liveEnabled && input.liveProvider === "gemini" && input.configured) return { mode: "classic" };
+  return { mode: "direct", provider: input.configured && input.defaultProvider === "gemini" ? "gemini" : "grok" };
 }
 
 /** The caller's own mode. Nothing saved, or a state that cannot be read, answers the default and writes nothing. */
 export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPerformActionContext): Promise<VoiceMode & { geminiConfigured: boolean; liveProvider: VoiceProvider }> {
   const { companyId, userId } = requireBoardUser(context);
-  const { configured, defaultProvider, liveProvider } = await geminiConfigured(ctx, companyId);
-  const fallback: VoiceMode = { mode: "direct", provider: configured && defaultProvider === "gemini" ? "gemini" : "grok" };
+  const setup = await geminiConfigured(ctx, companyId);
+  const { configured, liveProvider } = setup;
+  // Nothing saved means the person never chose (only `set-my-voice-mode` writes the state), so the default may move:
+  // with Gemini Live on and its key set the call opens in Live; a saved explicit Direct choice is kept below.
+  const fallback = defaultVoiceMode(setup);
   let saved: unknown = null;
   try {
     saved = await ctx.state.get(modeScope(companyId, userId));

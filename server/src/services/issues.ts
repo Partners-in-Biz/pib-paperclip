@@ -11,6 +11,7 @@ import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { notifyIssueAttentionRetentionWork } from "./retention-work-notifications.js";
 import { notifyRoutineExecutionStatus } from "./routine-execution-status-notifications.js";
 import { notifyMergeConfirmationWork } from "./merged-pr-confirmation-notifications.js";
+import { resetIssueExternalShares, sharedCommentColumns } from "./issue-external-shares.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
 import { notifyNativeHarnessBackupExpiration } from "./native-harness-backup-expiration-notifications.js";
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
@@ -57,6 +58,7 @@ import { loadRunBoundIssue } from "./issue-creation-source.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
 import type { ExecutionProjection } from "@paperclipai/shared";
 import type { IssueParentAdjustment } from "@paperclipai/shared";
+import { normalizeIssueExternalVisibility } from "@paperclipai/shared";
 import {
   confirmPlacement,
   planIssueParentChange,
@@ -5092,6 +5094,7 @@ const issueListSelect = {
   goalId: issues.goalId,
   parentId: issues.parentId,
   visibility: issues.visibility,
+  externalVisibility: issues.externalVisibility,
   privacyRootIssueId: issues.privacyRootIssueId,
   privacyParentIssueId: issues.privacyParentIssueId,
   title: issues.title,
@@ -10811,6 +10814,11 @@ export function issueService(db: Db) {
           ...issueData,
           workspaceSelection: workspaceIntent,
           visibility,
+          // Plan PAR-16416 5.3: a task under a private parent or project, or a chat, is never shared.
+          // Sub-tasks do not inherit: only a caller that names `shared` gets it.
+          externalVisibility: visibility === "open" && !isChat
+            ? normalizeIssueExternalVisibility(issueData.externalVisibility)
+            : "internal",
           privacyRootIssueId,
           privacyParentIssueId,
           // Audit-only provenance; never read for hierarchy or authorization.
@@ -11622,7 +11630,7 @@ export function issueService(db: Db) {
         issueData.executionWorkspacePreference !== undefined
           ? issueData.executionWorkspacePreference
           : existing.executionWorkspacePreference;
-      const nextExecutionWorkspaceSettings =
+      let nextExecutionWorkspaceSettings =
         issueData.executionWorkspaceSettings !== undefined
           ? parseIssueExecutionWorkspaceSettings(
               issueData.executionWorkspaceSettings,
@@ -11634,6 +11642,48 @@ export function issueService(db: Db) {
         patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
           ? { ...nextExecutionWorkspaceSettings }
           : null;
+      } else if (
+        projectChanged &&
+        !nextProjectWorkspaceId &&
+        !nextExecutionWorkspaceId &&
+        (nextExecutionWorkspaceSettings?.mode === "isolated_workspace" ||
+          nextExecutionWorkspaceSettings?.mode === "operator_branch") &&
+        (!nextExecutionWorkspaceSettings.workspaceStrategy?.type ||
+          nextExecutionWorkspaceSettings.workspaceStrategy.type ===
+            "git_worktree")
+      ) {
+        const targetHasProjectWorkspace = nextProjectId
+          ? Boolean(
+              await dbOrTx
+                .select({ id: projectWorkspaces.id })
+                .from(projectWorkspaces)
+                .where(
+                  and(
+                    eq(projectWorkspaces.companyId, existing.companyId),
+                    eq(projectWorkspaces.projectId, nextProjectId),
+                  ),
+                )
+                .limit(1)
+                .then((rows: Array<{ id: string }>) => rows[0] ?? null),
+            )
+          : false;
+        if (!targetHasProjectWorkspace) {
+          const downgraded: Record<string, unknown> = {
+            ...nextExecutionWorkspaceSettings,
+            mode: "shared_workspace",
+          };
+          if (
+            nextExecutionWorkspaceSettings.workspaceStrategy?.type ===
+            "git_worktree"
+          ) {
+            delete downgraded.workspaceStrategy;
+          }
+          nextExecutionWorkspaceSettings =
+            parseIssueExecutionWorkspaceSettings(downgraded);
+          patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
+            ? { ...nextExecutionWorkspaceSettings }
+            : null;
+        }
       }
       if (nextProjectWorkspaceId) {
         await assertValidProjectWorkspace(
@@ -11976,6 +12026,11 @@ export function issueService(db: Db) {
         if (patch.originKind !== undefined || patch.originRunId !== undefined || patch.originId !== undefined) {
           await notifyRoutineExecutionStatus(tx, id);
         }
+        // Plan PAR-16416 5.3: a move to another project, or a change to private (forced included), takes the
+        // task and its comments back to internal and deletes the shared copy, in this transaction.
+        const externalReset = projectChanged ? "project_changed" as const
+          : patch.visibility === "private" && existing.visibility !== "private" ? "made_private" as const : null;
+        if (externalReset) patch.externalVisibility = "internal";
         const updated = await tx
           .update(issues)
           .set(patch)
@@ -11983,6 +12038,13 @@ export function issueService(db: Db) {
           .returning()
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!updated) return null;
+        if (externalReset) {
+          await resetIssueExternalShares(tx, {
+            companyId: updated.companyId, issueIds: [updated.id], reason: externalReset,
+            actor: { agentId: actorAgentId, userId: actorUserId, runId: actorRunId },
+            previouslyShared: existing.externalVisibility === "shared" ? new Set([updated.id]) : undefined,
+          });
+        }
         if (updated.status === "done") {
           await completeTerminalCaseHandoffsForIssue(tx, { companyId: updated.companyId, issueId: updated.id,
             publications: activityPublications });
@@ -12010,6 +12072,10 @@ export function issueService(db: Db) {
               privacy_parent_issue_id = coalesce(i.privacy_parent_issue_id, i.parent_id), updated_at = now()
             from descendants d where i.id = d.id and i.id <> ${updated.id} returning i.id`);
           if (protectedRows.length) {
+            await resetIssueExternalShares(tx, {
+              companyId: updated.companyId, issueIds: protectedRows.map((row: { id: string }) => row.id), reason: "made_private",
+              actor: { agentId: actorAgentId, userId: actorUserId, runId: actorRunId },
+            });
             const descendants = await tx.select().from(issues).where(inArray(issues.id, protectedRows.map((row: { id: string }) => row.id)));
             for (const descendant of descendants) await ensureAssignmentIssueAccessGrant(tx, descendant, null, {
               agentId: actorAgentId ?? null, userId: actorUserId ?? null,
@@ -13342,6 +13408,11 @@ export function issueService(db: Db) {
         proactiveChatMessage?: { sourceTaskId: string; userId: string };
         /** Server-only: authenticated Paperclip messages also belong in the Slack thread. */
         mirrorToSlack?: boolean;
+        /**
+         * Server-only (plan PAR-16416 5.3): a person shares the new comment with the partners of this
+         * project, the task's current project, checked by the route. Ignored for an agent author.
+         */
+        externalSharedProjectId?: string | null;
       },
       dbOrTx: any = db,
     ): Promise<IssueComment> {
@@ -13649,6 +13720,8 @@ export function issueService(db: Db) {
           presentation,
           metadata,
           sourceTrust: options?.sourceTrust ?? null,
+          // An agent's comment is always stored internal (plan 5.3).
+          ...sharedCommentColumns(actor.agentId ? null : options?.externalSharedProjectId),
           createdAt: validCreatedAt ?? currentInsertTimestamp!,
           ...(currentInsertTimestamp
             ? { updatedAt: currentInsertTimestamp }

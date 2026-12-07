@@ -90,7 +90,7 @@ export const DIRECT_AWAIT_POLL_MS = 2_000;
 export const DIRECT_AWAIT_FAST_MS = 90_000;
 
 /** PAR-15051 T1a: the local "One moment" line plays for a turn with no reply audio this long after its end of speech. */
-export const FILLER_AFTER_MS = 4_000;
+export const FILLER_AFTER_MS = 300;
 
 /**
  * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { isBalanced, pluginEvent } from "../src/contracts.js";
 import { backoffMinutes, enqueue, receiveOnce, redeliver, settleOutbox } from "../src/outbox.js";
-import { amountBucket, confidenceOf, decide, isYes, jevEvaluate, shouldAct, type JevQuestions } from "../src/decisions.js";
+import { amountBucket, confidenceOf, decide, decisionMediaPart, DECISION_PRESETS, isYes, jevEvaluate, shouldAct, summarizeQaAnswers, type JevQuestions } from "../src/decisions.js";
 import { engagementRate, experimentVerdict, featureLifts, rankHypothesisTypes, recordVerdict } from "../src/experiments.js";
 import { formatMoneyMinor, pdfSafe, renderDocumentPdf } from "../src/pdf.js";
 
@@ -98,29 +98,31 @@ describe("decisions", () => {
     team: { type: "choice", instructions: "Which team?", criteria: { billing: "Money", tech: "Bugs" } },
   };
   const okResponse = {
-    model: "jev-1.13.0",
     answers: {
-      urgent: { type: "noul", noul: 0.95 },
+      urgent: { type: "noul", noul: 0.95, confidence: 0.95 },
       team: { type: "choice", choice: "billing", probabilities: { billing: 0.9, tech: 0.1 }, confidence: 0.85 },
     },
-    usage: { input_tokens: 120 },
+    usage: { total_input_tokens: 120 },
   };
 
-  it("calls the API with the pinned model and retries 429", async () => {
-    const calls: Array<{ url: string; body: Record<string, unknown>; auth: string }> = [];
+  it("calls the Gemini Decisions API with gemini-decision-1 and retries 429", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown>; apiKey: string }> = [];
     let n = 0;
     const fetchImpl = (async (url: string, init: RequestInit) => {
-      calls.push({ url, body: JSON.parse(String(init.body)), auth: String((init.headers as Record<string, string>).authorization) });
+      calls.push({ url, body: JSON.parse(String(init.body)), apiKey: String((init.headers as Record<string, string>)["x-goog-api-key"]) });
       n += 1;
       if (n === 1) return new Response("slow down", { status: 429, headers: { "retry-after": "0" } });
       return new Response(JSON.stringify(okResponse), { status: 200 });
     }) as unknown as typeof fetch;
-    const res = await jevEvaluate({ apiKey: "k" }, { text: "Help" }, questions, { fetchImpl });
+    const res = await jevEvaluate({ apiKey: "k", model: "jev-1.13.0" }, { text: "Help" }, questions, { fetchImpl });
     expect(res.answers.team).toMatchObject({ choice: "billing" });
+    expect(res.model).toBe("gemini-decision-1");
+    expect(res.usage?.input_tokens).toBe(120);
     expect(calls).toHaveLength(2);
-    expect(calls[0]!.url).toBe("https://api.typesafe.ai/v1/systemone");
-    expect(calls[0]!.body.model).toBe("jev-1.13.0");
-    expect(calls[0]!.auth).toBe("Bearer k");
+    expect(calls[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+    expect(calls[0]!.body.model).toBe("gemini-decision-1");
+    expect(calls[0]!.body.input).toBe(JSON.stringify({ text: "Help" }));
+    expect(calls[0]!.apiKey).toBe("k");
   });
 
   it("does not retry client errors", async () => {
@@ -149,6 +151,65 @@ describe("decisions", () => {
     expect(await decide(ctx, "co", { config: null, purpose: "p", subject: { kind: "k", id: "1" }, state: "x", questions })).toBeNull();
     const failing = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
     expect(await decide(ctx, "co", { config: { apiKey: "k" }, purpose: "p", subject: { kind: "k", id: "1" }, state: "x", questions, fetchImpl: failing })).toBeNull();
+  });
+
+  it("normalizes noul criteria to true_description/false_description and passes multimodal input arrays intact", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ answers: { visual_artifacts: { type: "noul", noul: 0.91 } } }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const parts = [
+      { type: "text" as const, text: "Brief: sleek coffee pour" },
+      decisionMediaPart({ mimeType: "video/quicktime", data: "AAAA", resolution: "medium" }),
+      decisionMediaPart({ mimeType: "application/pdf", uri: "https://example.com/doc.pdf" }),
+    ];
+    await jevEvaluate(
+      { apiKey: "k" },
+      parts,
+      { visual_artifacts: { type: "noul", instructions: "Any defects?", criteria: { true: "Warped", false: "Clean" } } },
+      { fetchImpl },
+    );
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.input).toEqual([
+      { type: "text", text: "Brief: sleek coffee pour" },
+      { type: "video", mime_type: "video/mov", data: "AAAA", resolution: "medium" },
+      { type: "document", mime_type: "application/pdf", uri: "https://example.com/doc.pdf" },
+    ]);
+    expect((sent[0]!.questions as Record<string, unknown>).visual_artifacts).toEqual({
+      type: "noul",
+      instructions: "Any defects?",
+      criteria: { true_description: "Warped", false_description: "Clean" },
+    });
+  });
+
+  it("summarizes video-qa preset answers into pass/warn/fail with exact failing checks", () => {
+    expect(Object.keys(DECISION_PRESETS["video-qa"].questions)).toContain("lip_sync_off");
+    const failed = summarizeQaAnswers("video-qa", {
+      visual_artifacts: { type: "noul", noul: 0.05 },
+      garbled_text: { type: "noul", noul: 0.92 },
+      lip_sync_off: { type: "noul", noul: 0.84 },
+      matches_brief: { type: "noul", noul: 0.9 },
+      client_ready: { type: "score", score: 1.0, probabilities: { "1": 0.8, "2": 0.2 }, confidence: 0.8 },
+    });
+    expect(failed.verdict).toBe("fail");
+    expect(failed.failedChecks.map((f) => f.key)).toEqual(["garbled_text", "lip_sync_off"]);
+    expect(failed.score).toMatchObject({ key: "client_ready", value: 1, max: 3 });
+
+    const passed = summarizeQaAnswers("video-qa", {
+      visual_artifacts: { type: "noul", noul: 0.04 },
+      garbled_text: { type: "noul", noul: 0.03 },
+      flicker_or_glitch: { type: "noul", noul: 0.05 },
+      lip_sync_off: { type: "noul", noul: 0.02 },
+      audio_defect: { type: "noul", noul: 0.04 },
+      watermark_or_border: { type: "noul", noul: 0.02 },
+      matches_brief: { type: "noul", noul: 0.94 },
+      client_ready: { type: "score", score: 2.85, probabilities: { "3": 0.85, "2": 0.15 }, confidence: 0.85 },
+    });
+    expect(passed.verdict).toBe("pass");
+    expect(passed.failedChecks).toEqual([]);
   });
 });
 

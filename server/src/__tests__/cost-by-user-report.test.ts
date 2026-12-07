@@ -10,7 +10,7 @@ const llm = (userId: string | null, costCentsExact: string, tokens = 0): ByUserL
 describe("assembleCostByUserReport", () => {
   it("returns zero team figures and no prior period for an empty company", () => {
     const report = assembleCostByUserReport({ members: [member("a")], llm: [], notional: [], external: [], prior: null });
-    expect(report.team).toEqual({ avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 });
+    expect(report.team).toEqual({ avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, companyTotalBilledCentsExact: "0.0000000", companyTotalNotionalCentsExact: "0.0000000", notionalUnpricedRunCount: 0 });
     expect(report.rows).toEqual([expect.objectContaining({ userId: "a", userName: "A", shareOfBilledPct: 0, shareOfTokensPct: 0, prevPeriodBilledCents: null, totalBilledCents: 0 })]);
   });
 

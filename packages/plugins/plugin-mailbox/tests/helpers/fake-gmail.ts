@@ -138,9 +138,17 @@ export class FakeGmail {
       if (res) return res;
     }
     if (url.host === "oauth2.googleapis.com") return this.tokenResponse();
-    if (url.host === "api.typesafe.ai") {
+    if (url.host === "generativelanguage.googleapis.com" && url.pathname.endsWith("/decisions")) {
       if (!this.jevResponse) return json({ error: "no jev" }, 500);
-      return this.jevResponse(JSON.parse(body ?? "{}") as Record<string, unknown>);
+      const parsed = JSON.parse(body ?? "{}") as Record<string, unknown>;
+      if (typeof parsed.input === "string" && parsed.state === undefined) {
+        try {
+          parsed.state = JSON.parse(parsed.input);
+        } catch {
+          parsed.state = parsed.input;
+        }
+      }
+      return this.jevResponse(parsed);
     }
     if (url.host === "files.example.com") {
       const file = this.files.get(url.pathname);

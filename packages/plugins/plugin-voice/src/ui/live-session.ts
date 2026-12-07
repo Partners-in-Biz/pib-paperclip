@@ -1,9 +1,12 @@
 import { MicCapture, Player } from "./audio.js";
+import type { UnheardReply } from "./pending-reply.js";
 import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
+import { ReplyFeed, type AgentActivityEvent } from "./reply-feed.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
-import type { LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import type { LiveToolCall, LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import { GEMINI_OPEN_IN_APP, GEMINI_POST_TO_AGENT } from "../namespace.js";
 import { GeminiLiveTransport } from "./live-transport-gemini.js";
 import { XaiLiveTransport } from "./live-transport-xai.js";
 import type { CallRecord, LiveTurnRow, LogEntry, SaveTarget } from "./transcript-report.js";
@@ -66,6 +69,13 @@ export interface LiveSessionInfo {
   companyVoice?: string;
   /** Gemini: the company allows screen share (`liveScreenShareEnabled`, plan T5). */
   screenShare?: boolean;
+  /** Gemini: the model the token is locked to (for the transcript stamp). */
+  model?: string;
+}
+
+/** What the transcript stamp calls the engine that spoke. */
+export function engineLabel(info: LiveSessionInfo, onGemini: boolean): string {
+  return onGemini ? `Gemini Live (${info.model ?? "gemini"})` : "Grok live";
 }
 
 export interface LiveSessionOptions {
@@ -90,6 +100,8 @@ export interface LiveSessionOptions {
   onError: (message: string) => void;
   /** Once, when the call ends for any reason, with the whole call (the panel keeps only the last 60 lines). */
   onEnd?: (call: CallRecord, targets: SaveTarget[]) => void;
+  /** The call ended while an agent reply was still awaited; the panel keeps it to offer as audio on the next open. */
+  onUnheard?: (items: UnheardReply[]) => void;
   /** Screen lock started in the opening tap; released when the call ends or fails. */
   wakeLock?: WakeGuard;
   /**
@@ -121,6 +133,26 @@ export interface LiveSessionOptions {
    * socket the call opens; false as soon as the call moves to Grok.
    */
   onScreenShare?: (available: boolean) => void;
+  /**
+   * PAR-16828: on a Gemini socket the voice is a real conversation. Gemini answers by itself with these instructions
+   * (the call-start briefing), what the person says is not posted, and only a `post_to_agent` call goes to the agent.
+   * A call that moves to Grok goes back to `instructions` and passes every utterance on, as before.
+   */
+  conversation?: { instructions: string };
+  /** Optional live-events feed override for tests; defaults to `ReplyFeed`. */
+  feed?: {
+    watch(issueId: string | null): void;
+    watchAgent?(agentId: string | null): void;
+    onComment(cb: (issueId: string) => void): () => void;
+    onActivity?(cb: (event: AgentActivityEvent) => void): () => void;
+    close(): void;
+  };
+  /** Live human-readable agent lookup status (e.g. "Checking calendar…"), or null when idle. */
+  onActivity?: (label: string | null) => void;
+  /** Safe same-origin SPA navigation triggered by `open_in_app` (0.5.0). */
+  onNavigate?: (path: string) => void;
+  /** Called when the person ends the call hands-free via a stop phrase (0.5.0). */
+  onAutoClose?: () => void;
 }
 
 /** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
@@ -144,6 +176,33 @@ interface Watched {
   lastSeenAt: string;
 }
 
+/** Agent comments are markdown; the voice gets plain whole sentences, never a cut-off list. */
+export function speakable(body: string | null | undefined, max = 800): string {
+  const t = (body ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, "")
+    .replace(/^\s*\|?[-:| ]{3,}\|?\s*$/gm, " ")
+    .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1")
+    .replace(/\|/g, ", ")
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => (/[.!?:;]$/.test(l) ? l : `${l}.`))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  return `${end > max / 3 ? cut.slice(0, end + 1) : cut.replace(/\s\S*$/, "")} The rest is on the task.`;
+}
+
 /** Hang up after this much silence on both sides, so a pocketed phone does not run up a bill. */
 const IDLE_HANGUP_MS = 4 * 60 * 1000;
 /** Earlier turns replayed into a new session after a drop. */
@@ -155,6 +214,90 @@ const AUTOSAVE_MS = 30_000;
 const SEND_DELAY_MS = 1_200;
 const WORKING_NOTICE_MS = 40_000;
 const SEND_ATTEMPTS = 3;
+/** Findings budget passed into Gemini Live `[Update]` turns (fuller than 800 so findings are spoken aloud cleanly). */
+const CONVERSATION_UPDATE_CHARS = 2_400;
+/** Minimum gap between quiet `[Activity]` context pushes into Gemini Live. */
+const ACTIVITY_CONTEXT_MIN_MS = 8_000;
+/** Re-reads after a live comment event if Postgres commit visibility lags slightly behind the WS broadcast. */
+const FEED_REFETCH_MS = [1_000, 3_000] as const;
+/** Grace period after a hands-free stop phrase so Gemini can finish saying goodbye before closing. */
+const STOP_PHRASE_CLOSE_MS = 2_500;
+
+const STOP_PHRASES = new Set([
+  "goodbye",
+  "bye",
+  "bye bye",
+  "end call",
+  "end the call",
+  "hang up",
+  "stop voice",
+  "stop call",
+  "stop listening",
+]);
+
+/** Strict whole-utterance match (mirrors Hermes Voice Mode stop_phrases): never fires mid-sentence. */
+export function isStopPhrase(text: string): boolean {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return STOP_PHRASES.has(normalized);
+}
+
+const APP_VIEW_ROUTES: Record<string, string> = {
+  dashboard: "dashboard",
+  inbox: "inbox",
+  tasks: "issues",
+  issues: "issues",
+  agents: "agents",
+  projects: "projects",
+  goals: "goals",
+  costs: "costs",
+};
+
+/** Company URL prefix from the current pathname (e.g. `/PAR/chats/pib` -> `PAR`). */
+export function companyPrefixFromPath(pathname: string): string | null {
+  const m = /^\/([A-Za-z][A-Za-z0-9_-]{0,15})(?:\/|$)/.exec(pathname);
+  return m ? m[1]! : null;
+}
+
+/**
+ * Strictly validates an `open_in_app` navigation target into a safe same-origin Paperclip path.
+ * Never returns external URLs, protocol schemes, double-slash paths, or traversal segments.
+ */
+export function resolveAppNavigation(rawTarget: string, companyPrefix: string | null): string | null {
+  const target = rawTarget.trim();
+  if (!target || target.length > 120) return null;
+  if (/^[a-z]+:/i.test(target) && !/^chat:/i.test(target)) return null;
+  if (target.includes("..") || target.includes("?") || target.includes("#") || target.includes("\\")) return null;
+
+  // Task identifier, e.g. "PAR-16648" -> "/PAR/issues/PAR-16648"
+  const taskMatch = /^([A-Za-z][A-Za-z0-9]{0,9})-(\d{1,8})$/.exec(target);
+  if (taskMatch) {
+    const prefix = taskMatch[1]!.toUpperCase();
+    return `/${prefix}/issues/${prefix}-${taskMatch[2]}`;
+  }
+
+  // Chat target, e.g. "chat:marcus" -> "/PAR/chats/marcus"
+  const chatMatch = /^chat:([A-Za-z0-9._-]{1,64})$/i.exec(target);
+  if (chatMatch && companyPrefix) {
+    return `/${companyPrefix}/chats/${encodeURIComponent(chatMatch[1]!.toLowerCase())}`;
+  }
+
+  // Named workspace view, e.g. "inbox", "dashboard", "tasks"
+  const mappedView = APP_VIEW_ROUTES[target.toLowerCase()];
+  if (mappedView && companyPrefix) {
+    return `/${companyPrefix}/${mappedView}`;
+  }
+
+  // Explicit relative Paperclip path, e.g. "/PAR/issues/PAR-16648"
+  if (target.startsWith("/") && !target.startsWith("//") && /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)*$/.test(target)) {
+    return target;
+  }
+
+  return null;
+}
 
 /** The token still has a moment left (no `expiresAt`: assume it does). */
 function tokenLive(info: LiveSessionInfo): boolean {
@@ -179,6 +322,8 @@ export class LiveSession {
   private workingSaid = false;
   private responseActive = false;
   private queuedUpdates: string[] = [];
+  private heldNoted = false;
+  private lastTarget: ChatTarget | null = null;
   private watched = new Map<string, Watched>();
   private pollTimer: number | null = null;
   private autosaveTimer: number | null = null;
@@ -226,6 +371,21 @@ export class LiveSession {
   private userSpeaking = false;
   /** Last value given to `onScreenShare` (null: not told yet). */
   private screenAvailable: boolean | null = null;
+  /** Engines that spoke in this call, in order (the transcript stamp). */
+  private readonly engines: string[] = [];
+  /** `post_to_agent` calls answered in this call. */
+  private handOffs = 0;
+  private readonly feed: NonNullable<LiveSessionOptions["feed"]>;
+  private unsubComment: (() => void) | null = null;
+  private unsubActivity: (() => void) | null = null;
+  private readonly seenReplies = new Set<string>();
+  private polling: Promise<number> | null = null;
+  private pollAgain = false;
+  private readonly refetchTimers = new Set<number>();
+  private lastActivityLabel: string | null = null;
+  private lastActivitySentAt = 0;
+  private pendingAutoClose = false;
+  private autoCloseTimer: number | null = null;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -237,6 +397,7 @@ export class LiveSession {
       if (lvl === 0) this.maybeSwitch();
     };
     this.chat = new AgentChat({ api: opts.api, companyId: opts.companyId, agentRef: opts.agentRef ?? null, context: opts.context });
+    this.feed = opts.feed ?? new ReplyFeed({ companyId: opts.companyId });
   }
 
   get muted(): boolean {
@@ -268,9 +429,15 @@ export class LiveSession {
     this.mic = this.makeMic();
     const micReady = this.mic.start();
     this.openSocket(this.info);
+    this.unsubComment = this.feed.onComment((issueId) => this.onFeedComment(issueId));
+    this.unsubActivity = this.feed.onActivity?.((evt) => this.onFeedActivity(evt)) ?? null;
     // Warm the chat issue so the first turn goes out at once; a failure is retried on that send.
     for (const note of this.opts.context.notes) this.addNote(note);
-    void this.chat.begin().then((target) => this.announceTarget(target), () => undefined);
+    void this.chat.begin().then((target) => {
+      this.announceTarget(target);
+      this.feed.watchAgent?.(target.agentId);
+      if (target.kind !== "task") void this.chat.startCall(target);
+    }, () => undefined);
     if (this.opts.refreshInfo) document.addEventListener("visibilitychange", this.onVisibility);
 
     try {
@@ -309,8 +476,61 @@ export class LiveSession {
     });
   }
 
-  private turnRows(): { liveTurns?: LiveTurnRow[] } {
-    return this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {};
+  private turnRows(): { liveTurns?: LiveTurnRow[]; liveEngine?: string; handOffs?: number } {
+    return {
+      ...(this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {}),
+      ...(this.engines.length > 0 ? { liveEngine: this.engines.join(", then ") } : {}),
+      ...(this.handOffs > 0 ? { handOffs: this.handOffs } : {}),
+    };
+  }
+
+  /** The current socket is the Gemini conversation (not the pass-everything-on voice). */
+  private conversing(): boolean {
+    return !!this.opts.conversation && this.info.provider === "gemini" && !this.geminiOff;
+  }
+
+  /**
+   * Handles locked Gemini Live tools:
+   * - `post_to_agent` (PAR-16828): answered at once so Gemini keeps talking; posts in background.
+   * - `open_in_app` (0.5.0): navigates Paperclip to a safe same-origin task/chat/view above the waveform bar.
+   */
+  private onToolCall(transport: LiveTransport, call: LiveToolCall): void {
+    const answer = (response: Record<string, unknown>) => transport.sendToolResponse?.(call.id, call.name, response);
+    if (call.name === GEMINI_OPEN_IN_APP) {
+      const raw = typeof call.args.target === "string" ? call.args.target.trim() : "";
+      const prefix =
+        (typeof window !== "undefined" ? companyPrefixFromPath(window.location.pathname) : null) ??
+        (this.lastTarget?.ref ? /^([A-Za-z][A-Za-z0-9]{0,9})-\d+$/.exec(this.lastTarget.ref)?.[1]?.toUpperCase() ?? null : null);
+      const path = resolveAppNavigation(raw, prefix);
+      if (!path) {
+        answer({ error: "Invalid screen target. Use a task id like PAR-123, chat:<agent>, or inbox/dashboard/tasks." });
+        return;
+      }
+      try {
+        this.opts.onNavigate?.(path);
+      } catch {
+        answer({ error: "Could not open that screen right now." });
+        return;
+      }
+      this.addNote(`Opened ${path} on screen.`);
+      answer({ result: `Opened ${path} on screen for the person.` });
+      return;
+    }
+    if (call.name !== GEMINI_POST_TO_AGENT) {
+      answer({ error: "Unknown function." });
+      return;
+    }
+    const text = typeof call.args.text === "string" ? call.args.text.trim() : "";
+    if (!text) {
+      answer({ error: "Nothing to pass on: ask what they want done." });
+      return;
+    }
+    this.handOffs += 1;
+    this.setActivity("Looking that up…", false);
+    answer({
+      result: "Lookup started in the background. Speak naturally in first person while checking; your findings will arrive as an [Update].",
+    });
+    void this.sendTurn(text);
   }
 
   /** Handlers ignore a transport that is no longer `this.transport`, so a replaced one cannot end the call. */
@@ -391,6 +611,8 @@ export class LiveSession {
       audio: (pcm, sampleRate) => {
         if (!live()) return;
         if (gemini) this.geminiHeard = true;
+        const engine = engineLabel(info, gemini);
+        if (this.engines[this.engines.length - 1] !== engine) this.engines.push(engine);
         this.player.enqueue(pcm, sampleRate);
         this.markFirstAudio();
         this.setState("speaking");
@@ -423,7 +645,12 @@ export class LiveSession {
       transcriptIn: (itemId, text, final) => {
         if (!live()) return;
         if (text.trim()) this.upsert(itemId, "you", text, final);
-        if (final && text.trim()) this.queueTurn(itemId, text.trim());
+        if (final && text.trim() && isStopPhrase(text)) {
+          this.armAutoClose();
+          return;
+        }
+        // In the conversation Gemini answers itself; only `post_to_agent` reaches the agent.
+        if (final && text.trim() && !(gemini && this.opts.conversation)) this.queueTurn(itemId, text.trim());
       },
       transcriptOut: (id, text, final) => {
         if (live()) this.upsert(id, "voice", text, final);
@@ -440,6 +667,9 @@ export class LiveSession {
       },
       error: (text, code) => {
         if (live()) this.onProviderError(text, code);
+      },
+      toolCall: (call) => {
+        if (live()) this.onToolCall(transport, call);
       },
       goAway: (timeLeftMs) => {
         if (!live() || !gemini) return;
@@ -790,15 +1020,41 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearAutoClose();
+    this.clearRefetchTimers();
+    this.unsubComment?.();
+    this.unsubActivity?.();
+    this.feed.close();
+    this.setActivity(null, false);
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
+    this.noteUnheardReplies();
     this.mic?.stop();
     this.player.flush();
     this.transport?.close(1000, "done");
     void this.opts.audioContext.close().catch(() => undefined);
     this.setState("ended");
     this.finish();
+  }
+
+  /** A reply the call never spoke stays on the task; say so in the transcript. */
+  private noteUnheardReplies(): void {
+    if (this.awaitingSince !== null || this.queuedUpdates.some((u) => u.startsWith("[Update]"))) {
+      this.addNote("Call ended before the agent's reply was spoken. It will be offered to play when you open the call again.");
+      const items = [...this.watched].map(([issueId, w]) => ({
+        issueId,
+        ref: w.ref,
+        agentId: this.lastTarget?.agentId ?? null,
+        agentName: this.lastTarget?.agentName ?? "The agent",
+        since: w.lastSeenAt,
+      }));
+      try {
+        this.opts.onUnheard?.(items);
+      } catch {
+        // Keeping the reply for later must never break hanging up.
+      }
+    }
   }
 
   /** Hands the whole call to the host once, however the call ended. */
@@ -831,9 +1087,16 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearAutoClose();
+    this.clearRefetchTimers();
+    this.unsubComment?.();
+    this.unsubActivity?.();
+    this.feed.close();
+    this.setActivity(null, false);
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
+    this.noteUnheardReplies();
     this.mic?.stop();
     this.player.flush();
     this.transport?.close();
@@ -861,7 +1124,8 @@ export class LiveSession {
     const transport = this.transport;
     if (!transport) return;
     const resumeHandle = this.openMode === "resume" ? this.lastHandle : null;
-    transport.configure({ info: this.info, instructions: this.opts.instructions, ...(resumeHandle ? { resumeHandle } : {}) });
+    const instructions = this.conversing() ? this.opts.conversation!.instructions : this.opts.instructions;
+    transport.configure({ info: this.info, instructions, ...(resumeHandle ? { resumeHandle } : {}) });
     if (resumeHandle) {
       // The same Gemini session goes on: no greeting and no replay; it already has the conversation.
       this.replayOnOpen = false;
@@ -907,8 +1171,13 @@ export class LiveSession {
     this.addNote(`Voice service: ${clip(text, 200)}`);
   }
 
-  /** Speaks replies that arrived while the voice was talking. */
+  /** Speaks replies that arrived while the voice was talking; finishes hands-free stop phrases cleanly. */
   private async afterResponse(): Promise<void> {
+    if (this.pendingAutoClose) {
+      await this.player.idle();
+      if (!this.closed) this.finishAutoClose();
+      return;
+    }
     if (this.queuedUpdates.length > 0) {
       await this.player.idle();
       this.deliverUpdates();
@@ -916,6 +1185,28 @@ export class LiveSession {
     }
     if (!this.player.playing) this.setState("listening");
     this.maybeSwitch();
+  }
+
+  private armAutoClose(): void {
+    if (this.closed || this.pendingAutoClose) return;
+    this.pendingAutoClose = true;
+    this.addNote("Ending voice chat.");
+    this.autoCloseTimer = window.setTimeout(() => {
+      this.autoCloseTimer = null;
+      if (!this.closed) this.finishAutoClose();
+    }, STOP_PHRASE_CLOSE_MS);
+  }
+
+  private clearAutoClose(): void {
+    this.pendingAutoClose = false;
+    if (this.autoCloseTimer !== null) window.clearTimeout(this.autoCloseTimer);
+    this.autoCloseTimer = null;
+  }
+
+  private finishAutoClose(): void {
+    this.clearAutoClose();
+    this.stop();
+    this.opts.onAutoClose?.();
   }
 
   /** Code, not the model, sends every finished utterance; a short quiet window joins a sentence split by a pause. */
@@ -965,13 +1256,67 @@ export class LiveSession {
   }
 
   private watch(issueId: string, ref: string): void {
-    if (this.watched.has(issueId)) return;
-    this.watched.set(issueId, { ref, lastSeenId: null, lastSeenAt: new Date().toISOString() });
+    if (!this.watched.has(issueId)) {
+      this.watched.set(issueId, { ref, lastSeenId: null, lastSeenAt: new Date().toISOString() });
+    }
+    this.feed.watch(issueId);
+  }
+
+  private clearRefetchTimers(): void {
+    for (const id of this.refetchTimers) window.clearTimeout(id);
+    this.refetchTimers.clear();
+  }
+
+  private setActivity(label: string | null, pushContext: boolean): void {
+    if (label !== this.lastActivityLabel) {
+      this.lastActivityLabel = label;
+      this.opts.onActivity?.(label);
+    }
+    if (!pushContext || !label || !this.conversing() || this.awaitingSince === null) return;
+    const now = Date.now();
+    if (now - this.lastActivitySentAt < ACTIVITY_CONTEXT_MIN_MS) return;
+    if (this.transport?.state !== "open" || !this.transport.sendContext) return;
+    this.lastActivitySentAt = now;
+    this.transport.sendContext(`[Activity] ${label}`);
+  }
+
+  private onFeedActivity(evt: AgentActivityEvent): void {
+    if (this.closed) return;
+    if (evt.label === null) {
+      this.setActivity(null, false);
+      // A run just finished: check right away in case the comment landed before the activity.logged event.
+      if (this.watched.size > 0) void this.pollReplies();
+      return;
+    }
+    if (this.awaitingSince !== null || this.watched.size > 0) {
+      this.setActivity(evt.label, true);
+    }
+  }
+
+  private onFeedComment(issueId: string): void {
+    if (this.closed || !this.watched.has(issueId)) return;
+    void (async () => {
+      if ((await this.pollReplies()) > 0) return;
+      let waited = 0;
+      for (const at of FEED_REFETCH_MS) {
+        const delay = at - waited;
+        waited = at;
+        await new Promise<void>((resolve) => {
+          const id = window.setTimeout(() => {
+            this.refetchTimers.delete(id);
+            resolve();
+          }, delay);
+          this.refetchTimers.add(id);
+        });
+        if (this.closed || (await this.pollReplies()) > 0) return;
+      }
+    })();
   }
 
   /** New agent comments on watched tasks since the last check. */
   private async collectReplies(): Promise<Array<{ ref: string; from: string; text: string }>> {
     const found: Array<{ ref: string; from: string; text: string }> = [];
+    const maxChars = this.conversing() ? CONVERSATION_UPDATE_CHARS : 800;
     for (const [issueId, w] of this.watched) {
       const query = w.lastSeenId ? `after=${encodeURIComponent(w.lastSeenId)}&order=asc&limit=10` : "order=desc&limit=10";
       const rows = await this.opts.api.get<Array<{ id: string; body: string; authorAgentId?: string | null; createdAt?: string | null }>>(
@@ -979,9 +1324,11 @@ export class LiveSession {
       );
       const ordered = w.lastSeenId ? rows : [...rows].reverse();
       for (const row of ordered) {
+        if (!row?.id || this.seenReplies.has(row.id)) continue;
         const isNew = w.lastSeenId !== null || (row.createdAt ?? "") > w.lastSeenAt;
         if (isNew && row.authorAgentId) {
-          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: clip(row.body, 800) });
+          this.seenReplies.add(row.id);
+          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: speakable(row.body, maxChars) });
         }
       }
       const last = ordered[ordered.length - 1];
@@ -1000,29 +1347,63 @@ export class LiveSession {
     return this.agentNames.get(agentId) ?? "An agent";
   }
 
-  private async pollReplies(): Promise<void> {
-    if (this.closed || this.watched.size === 0) return;
+  /** Nothing is speaking and the person is not talking: an update can go out now. */
+  private canDeliver(): boolean {
+    return !this.responseActive && !this.player.playing && !this.userSpeaking;
+  }
+
+  private pollReplies(): Promise<number> {
+    if (this.closed || this.watched.size === 0) return Promise.resolve(0);
+    if (this.polling) {
+      this.pollAgain = true;
+      return this.polling;
+    }
+    const run = (async () => {
+      let total = 0;
+      do {
+        this.pollAgain = false;
+        total += await this.pollRepliesOnce();
+      } while (this.pollAgain && !this.closed);
+      return total;
+    })();
+    this.polling = run.finally(() => {
+      this.polling = null;
+    });
+    return this.polling;
+  }
+
+  private async pollRepliesOnce(): Promise<number> {
+    if (this.closed || this.watched.size === 0) return 0;
+    // Updates held while the person was talking go out at the next quiet tick.
+    if (this.queuedUpdates.length > 0 && this.canDeliver()) this.deliverUpdates();
     let replies: Array<{ ref: string; from: string; text: string }>;
     try {
       replies = await this.collectReplies();
     } catch {
-      return; // A missed poll is retried on the next tick.
+      return 0; // A missed poll is retried on the next tick.
     }
     if (replies.length === 0) {
       this.noteStillWorking();
-      return;
+      return 0;
     }
     this.awaitingSince = null;
+    this.setActivity(null, false);
     for (const r of replies) {
-      this.queuedUpdates.push(`[Update] ${r.from} replied on ${r.ref}: ${r.text}`);
+      this.queuedUpdates.push(
+        r.text
+          ? `[Update] ${r.from} replied on ${r.ref}: ${r.text}`
+          : `[Update] ${r.from} replied on ${r.ref}. The reply is not speakable; tell the person in one sentence that the details are visible on screen.`,
+      );
       this.addNote(`${r.from} replied on ${r.ref}.`);
     }
-    if (!this.responseActive && !this.player.playing) this.deliverUpdates();
+    if (this.canDeliver()) this.deliverUpdates();
+    return replies.length;
   }
 
   /** Long runs: once per wait, the voice says the agent is still on it (the reply is spoken when it lands). */
   private noteStillWorking(): void {
-    if (this.awaitingSince === null || this.workingSaid) return;
+    // The conversation already said it passed the request on, and talks about other things meanwhile.
+    if (this.awaitingSince === null || this.workingSaid || this.conversing()) return;
     if (Date.now() - this.awaitingSince < (this.opts.workingNoticeMs ?? WORKING_NOTICE_MS)) return;
     this.workingSaid = true;
     this.queuedUpdates.push("[Status] The agent is still working on it. Say so in a few words; you will tell them when it replies.");
@@ -1032,7 +1413,15 @@ export class LiveSession {
   private deliverUpdates(): void {
     // While the socket is down the queue stays: `send` drops frames, and the greeting after a reconnect
     // ends in `afterResponse`, which delivers what was kept.
-    if (this.closed || this.transport?.state !== "open") return;
+    if (this.closed) return;
+    if (this.transport?.state !== "open") {
+      if (this.queuedUpdates.length > 0 && !this.heldNoted) {
+        this.heldNoted = true;
+        this.addNote("A reply arrived while the connection was down; it will be spoken when the call reconnects.");
+      }
+      return;
+    }
+    this.heldNoted = false;
     const updates = this.queuedUpdates.splice(0);
     if (updates.length === 0) return;
     this.transport.sendUpdate(updates.join("\n\n"));
@@ -1059,6 +1448,7 @@ export class LiveSession {
 
   /** Says once that the call is with the default agent because the asked-for one could not be reached. */
   private announceTarget(target: ChatTarget): void {
+    this.lastTarget = target;
     if (!this.closed) this.opts.onTarget?.(target);
     if (!target.fellBack || this.fellBackSaid || this.closed) return;
     this.fellBackSaid = true;

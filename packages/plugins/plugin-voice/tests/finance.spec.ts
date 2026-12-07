@@ -57,7 +57,7 @@ describe("Gemini Live slice", () => {
       direction: "debit",
       estimated: true,
       biller: "google",
-      amountCents: "43",
+      amountCents: "61",
       responsibleUserId: OWNER,
       agentId: AGENT,
       billingCode: "voice_live",
@@ -74,7 +74,7 @@ describe("Gemini Live slice", () => {
     // The fallback to Grok adds its own xAI row; this test is about the Google slice rows.
     const rows = h.financeEvents.filter((r) => r.biller === "google");
     expect(rows.map((r) => r.direction)).toEqual(["debit", "credit", "debit", "credit"]);
-    expect(rows[1]).toMatchObject({ estimated: true, eventKind: "inference_charge", amountCents: "43", responsibleUserId: OWNER, billingCode: "voice_live" });
+    expect(rows[1]).toMatchObject({ estimated: true, eventKind: "inference_charge", amountCents: "61", responsibleUserId: OWNER, billingCode: "voice_live" });
     expect(rows[1]!.idempotencyKey).toBe(`${rows[0]!.idempotencyKey}:release`);
     expect(new Set(rows.map((r) => r.idempotencyKey)).size).toBe(4);
   });

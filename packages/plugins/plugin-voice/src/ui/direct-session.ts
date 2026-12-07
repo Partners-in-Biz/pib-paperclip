@@ -10,6 +10,7 @@
  * comment is a reply only when the run that wrote it was woken by one of this call's turns.
  */
 import { base64ToArrayBuffer, floatToPcm16, MicCapture, Player } from "./audio.js";
+import type { UnheardReply } from "./pending-reply.js";
 import { ONE_MOMENT_MP3_BASE64 } from "./assets/one-moment.js";
 import { AgentChat, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import type { CallContext } from "./call-context.js";
@@ -150,6 +151,8 @@ export interface DirectSessionOptions {
   /** When the latest turn was posted and the agent's reply began to be awaited, or null once a reply is read. */
   onWaiting?: (since: number | null) => void;
   onEnd?: (call: CallRecord, targets: SaveTarget[]) => void;
+  /** The call ended while an agent reply was still awaited; the panel keeps it to offer as audio on the next open. */
+  onUnheard?: (items: UnheardReply[]) => void;
   onAutosave?: (call: CallRecord) => void | Promise<void>;
   autosaveMs?: number;
   wakeLock?: WakeGuard;
@@ -905,6 +908,22 @@ export class DirectSession {
     if (this.ended) return;
     this.ended = true;
     this.closeOutcomes();
+    if (this.awaitingSince !== null) {
+      this.addNote("Call ended before the agent's reply was spoken. It will be offered to play when you open the call again.");
+      try {
+        this.opts.onUnheard?.(
+          [...this.watched].map(([issueId, w]) => ({
+            issueId,
+            ref: w.target.ref,
+            agentId: w.target.agentId ?? null,
+            agentName: w.target.agentName,
+            since: new Date(w.anchorAt ?? this.awaitingSince ?? Date.now()).toISOString(),
+          })),
+        );
+      } catch {
+        // Keeping the reply for later must never break hanging up.
+      }
+    }
     if (this.autosaveTimer !== null) window.clearInterval(this.autosaveTimer);
     try {
       this.opts.onEnd?.({ entries: [...this.fullLog.values()], startedAt: this.startedAt, endedAt: Date.now(), ...this.timing() }, []);

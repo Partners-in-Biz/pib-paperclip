@@ -55,7 +55,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
 
   // Agent tools: the person the run works for needs the same permission as the matching page action.
   ...rows(VIEW, [
-    "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset",
+    "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset", "tool:studio-qa-asset",
     "tool:studio-drive-transfer", "tool:studio-brand-kit",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
     "tool:video-edit-template-list",

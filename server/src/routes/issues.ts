@@ -309,6 +309,8 @@ import {
   getAccessibleResource,
   getActorInfo,
 } from "./authz.js";
+import { assertExternalMarkingPerson } from "./issue-external-visibility.js";
+import { externalShareProblem, hostIssueExternalShareFields } from "../services/issue-external-shares.js";
 import {
   assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
@@ -10069,8 +10071,9 @@ export function issueRoutes(
         timing.time("documents", () => documentsSvc.getIssueDocumentPayload(issue)),
         timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       ]);
+      const externalShare = await timing.time("external_share", () => hostIssueExternalShareFields(db, issue));
       res.setHeader("Server-Timing", timing.header());
-      res.json({ ...issue, ...documentPayload, workProducts });
+      res.json({ ...issue, ...externalShare, ...documentPayload, workProducts });
       return;
     }
     const inboxArchiveFieldsPromise =
@@ -10094,6 +10097,7 @@ export function issueRoutes(
       currentExecutionWorkspace,
       workProducts,
       createdFrom,
+      externalShare,
     ] = await Promise.all([
       timing.time("project_goal", () => resolveIssueProjectAndGoal(issue)),
       timing.time("ancestors", () => svc.getAncestors(issue.id)),
@@ -10117,6 +10121,7 @@ export function issueRoutes(
         : Promise.resolve(null)),
       timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       timing.time("created_from", () => resolveVisibleIssueCreationSource(req, issue)),
+      timing.time("external_share", () => hostIssueExternalShareFields(db, issue)),
     ]);
     const [recoveryActionsByRelationIssue, revalidatedActiveRecoveryAction, mentionedProjects] = await Promise.all([
       timing.time("relation_recovery", () => relationRecoveryActionMap(recoveryActionsSvc, issue.companyId, relations)),
@@ -10147,6 +10152,7 @@ export function issueRoutes(
     res.setHeader("Server-Timing", timing.header());
     res.json({
       ...issue,
+      ...externalShare,
       ...inboxArchiveFields,
       goalId: goal?.id ?? issue.goalId,
       ancestors: visibleAncestry.ancestors,
@@ -19809,6 +19815,16 @@ export function issueRoutes(
         "Issue not found",
       );
       if (!issue) return;
+      // Plan PAR-16416 5.3: only a signed-in, unrestricted, non-viewer member shares a new comment with the
+      // project's partners (agents 403, before anything is written); a private, chat or project-less task is 422.
+      let externalSharedProjectId: string | null = null;
+      if (req.body.visibility === "shared") {
+        await assertExternalMarkingPerson(db, req, issue.companyId);
+        if (!(await assertIssueReadAllowed(req, res, issue))) return;
+        const problem = await externalShareProblem(db, issue);
+        if (problem) throw unprocessable(problem);
+        externalSharedProjectId = issue.projectId;
+      }
       if (issue.conversationAgentId && req.actor.type === "board") {
         // A person who cannot read the chat gets "not found" (PAR-12942, AC-G3).
         if (!(await assertIssueReadAllowed(req, res, issue))) return;
@@ -20276,6 +20292,8 @@ export function issueRoutes(
           clientRequestId: actor.actorType === "user" ? req.body.clientRequestId : undefined,
           mirrorToSlack: actor.actorType === "user",
           sourceTrust,
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         let txResult: {
           comment: Awaited<ReturnType<typeof svc.addComment>>;
@@ -20390,6 +20408,8 @@ export function issueRoutes(
           mirrorToSlack: actor.actorType === "user",
           authorizationReason: commentAuthorizationReason,
           sourceTrust: await sourceTrustForActorWrite(currentIssue, actor),
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         const add = (dbOrTx: Db = db) =>
           svc.addComment(
@@ -20440,6 +20460,8 @@ export function issueRoutes(
           identifier: currentIssue.identifier,
           issueTitle: currentIssue.title,
           authorizationReason: commentAuthorizationReason,
+          // Plan PAR-16416 5.3: a comment created shared records the mark (new: shared) here.
+          ...(externalSharedProjectId ? { visibility: "shared", externalSharedProjectId } : {}),
           ...(isDirectParentReportDecision(commentAccessDecision)
             ? { directParentReportGrant: true }
             : {}),

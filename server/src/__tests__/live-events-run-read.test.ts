@@ -164,7 +164,8 @@ describe("live-event run read boundaries", () => {
 
       expect(reads).toHaveLength(deliveries);
       for (const query of reads) {
-        expect(query).toMatch(/^select "company_id", "scope_kind", "issue_id" from "heartbeat_runs"/);
+        // responsible_user_id is a binding too: PAR-12608 4.6a row 17 checks the run works for the person.
+        expect(query).toMatch(/^select "company_id", "scope_kind", "issue_id", "responsible_user_id" from "heartbeat_runs"/);
         expect(query).not.toMatch(/context_snapshot|runner_profile_json|stdout_excerpt|result_json/);
       }
       expect(JSON.stringify(messages)).not.toMatch(/private-context|private-profile|private-output/);

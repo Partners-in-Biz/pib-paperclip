@@ -1,6 +1,6 @@
 import { base64ToArrayBuffer, LIVE_SAMPLE_RATE } from "./audio.js";
 import type { LiveSessionInfo } from "./live-session.js";
-import type { LiveConfig, LiveTransport, LiveTransportEvents, LiveTransportState } from "./live-transport.js";
+import type { LiveConfig, LiveToolCall, LiveTransport, LiveTransportEvents, LiveTransportState } from "./live-transport.js";
 
 /** Google closes a Live session after about 120 s without a client frame (T0, PAR-16210: 1008 inactivity). */
 export const GEMINI_KEEPALIVE_CHECK_MS = 5_000;
@@ -29,6 +29,18 @@ export function durationMs(value: unknown): number | null {
 }
 
 const obj = (value: unknown): Json | null => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : null);
+
+/** The function calls in a `toolCall` frame; a call without an id or a name is dropped. */
+export function toolCalls(frame: Json): LiveToolCall[] {
+  const list = Array.isArray(frame.functionCalls) ? frame.functionCalls : [];
+  const out: LiveToolCall[] = [];
+  for (const raw of list) {
+    const call = obj(raw);
+    if (!call || typeof call.id !== "string" || typeof call.name !== "string" || !call.id || !call.name) continue;
+    out.push({ id: call.id, name: call.name, args: obj(call.args) ?? {} });
+  }
+  return out;
+}
 
 /**
  * Gemini Live (BidiGenerateContentConstrained) behind `LiveTransport` (plan PAR-16196, Approach and T3a).
@@ -118,6 +130,17 @@ export class GeminiLiveTransport implements LiveTransport {
     this.pendingTexts.push(text);
   }
 
+  /** Quiet background context (`turnComplete: false`): keeps Gemini aware of live lookups without interrupting. */
+  sendContext(text: string): void {
+    if (!this.setupDone || !text.trim()) return;
+    this.send({ clientContent: { turns: [{ role: "user", parts: [{ text }] }], turnComplete: false } });
+  }
+
+  /** `toolResponse` for one function call; sent at once (the model waits for it). */
+  sendToolResponse(id: string, name: string, response: Record<string, unknown>): void {
+    this.queue({ toolResponse: { functionResponses: [{ id, name, response }] } });
+  }
+
   close(code?: number, reason?: string): void {
     this.stopKeepAlive();
     try {
@@ -186,6 +209,8 @@ export class GeminiLiveTransport implements LiveTransport {
     if (content) this.onContent(content, events);
     if (activity?.type === "ACTIVITY_END") events.speechStopped();
     if (msg.goAway !== undefined) events.goAway?.(durationMs(obj(msg.goAway)?.timeLeft));
+    const toolCall = obj(msg.toolCall);
+    if (toolCall) for (const call of toolCalls(toolCall)) events.toolCall?.(call);
     // `usageMetadata` is not used for money (plan Approach, alternative b).
   }
 

@@ -1,4 +1,5 @@
 import type { JsonSchema, PluginToolDeclaration } from "@paperclipai/plugin-sdk";
+import { DECISION_PRESET_NAMES } from "@partnersinbiz/pib-plugin-kit";
 import { LINK_TARGETS } from "./assets.js";
 import { MAX_BRIEF_ASSETS, MAX_BRIEF_PROMPTS } from "./canvas-brief.js";
 import { MAX_TEXT } from "./canvas-rules.js";
@@ -447,6 +448,19 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     description:
       "The client's brand kit from the CRM: voice, audience, tone, banned words, colours and fonts, plus promptText, the exact text to add to a studio-generate prompt. Free. Nothing is added for you: put promptText in your prompt yourself, and say so on the issue.",
     parametersSchema: schema([], { client: CLIENT, issueId: ISSUE }),
+  },
+  {
+    name: "studio-qa-asset",
+    displayName: "QA a Studio video or image with Gemini Decisions",
+    description:
+      "Grade a Studio library video, image, or audio asset directly from storage using Google Gemini Decisions API (gemini-decision-1, $0 output tokens). Automatically pairs the asset with its original generation prompt and runs a calibrated QA preset (defaults to video-qa for videos and image-qa for images; also supports ad-compliance and screenshot-qa) plus optional extra questions. Returns a pass/warn/fail verdict with exact failing defects (visual_artifacts, garbled_text, flicker_or_glitch, lip_sync_off, audio_defect, watermark_or_border, matches_brief, client_ready).",
+    parametersSchema: schema(["assetId"], {
+      assetId: text("Studio library asset id to inspect"),
+      preset: { type: "string", enum: [...DECISION_PRESET_NAMES], description: "Optional QA preset (default: video-qa for video, image-qa for image)." } as JsonSchema,
+      brief: text("Optional extra brief or requirements to check the asset against (appended to the original generation prompt)."),
+      resolution: { type: "string", enum: ["low", "medium", "high"], description: "Visual inspection resolution (default: medium for video, high for image)." } as JsonSchema,
+      questions: { type: "object", description: "Optional extra custom noul/choice/score questions keyed by name (up to 30)." } as JsonSchema,
+    }),
   },
   {
     name: "canvas-write-text",

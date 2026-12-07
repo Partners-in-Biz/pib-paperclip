@@ -14,17 +14,26 @@ function fakeCtx() {
   };
 }
 
-const config = { apiKey: "k", model: "jev-1.13.0", endpoint: "https://jev.test/x" };
+const config = { apiKey: "k", model: "gemini-decision-1", endpoint: "https://decisions.test/v1beta/decisions" };
 const questions: JevQuestions = { intent: { type: "choice", instructions: "Which bucket?", criteria: { a: "A", b: "B" } } };
 
-function jevFetch(handler: (body: { state: any; questions: Record<string, any> }) => Record<string, unknown> | "fail") {
-  const calls: Array<{ state: any; questions: Record<string, any> }> = [];
+function jevFetch(handler: (body: { input: any; questions: Record<string, any> }) => Record<string, unknown> | "fail") {
+  const calls: Array<{ input: any; questions: Record<string, any> }> = [];
   const fetchImpl = (async (_url: string, init: { body: string }) => {
-    const body = JSON.parse(init.body);
+    const raw = JSON.parse(init.body);
+    let parsedInput = raw.input;
+    if (typeof raw.input === "string") {
+      try {
+        parsedInput = JSON.parse(raw.input);
+      } catch {
+        parsedInput = raw.input;
+      }
+    }
+    const body = { ...raw, input: parsedInput };
     calls.push(body);
     const answers = handler(body);
     if (answers === "fail") return new Response("nope", { status: 400 });
-    return new Response(JSON.stringify({ model: "jev-1.13.0", answers, usage: { input_tokens: 100 } }), { status: 200 });
+    return new Response(JSON.stringify({ answers, usage: { total_input_tokens: 100 } }), { status: 200 });
   }) as unknown as typeof fetch;
   return { fetchImpl, calls };
 }
@@ -35,7 +44,7 @@ describe("decideBatch", () => {
   it("asks once for many items, sends the shared context once and splits the answers back per item", async () => {
     const { ctx, rows } = fakeCtx();
     const items = ["x", "y", "z"];
-    const jev = jevFetch((body) => Object.fromEntries(Object.keys(body.questions).map((name) => [name, choiceFor(body.state.items[name.endsWith("__0") ? "x" : name.endsWith("__1") ? "y" : "z"] === "bee" ? "b" : "a")])));
+    const jev = jevFetch((body) => Object.fromEntries(Object.keys(body.questions).map((name) => [name, choiceFor(body.input.items[name.endsWith("__0") ? "x" : name.endsWith("__1") ? "y" : "z"] === "bee" ? "b" : "a")])));
     const results = await decideBatch(ctx, "co-1", {
       config,
       purpose: "test.batch",
@@ -48,7 +57,7 @@ describe("decideBatch", () => {
       fetchImpl: jev.fetchImpl,
     });
     expect(jev.calls).toHaveLength(1);
-    expect(jev.calls[0]!.state.context).toEqual({ site: "Acme" });
+    expect(jev.calls[0]!.input.context).toEqual({ site: "Acme" });
     expect(Object.keys(jev.calls[0]!.questions)).toEqual(["intent__0", "intent__1", "intent__2"]);
     expect(jev.calls[0]!.questions.intent__1.instructions).toContain('"y"');
     expect(results.map((r) => (r!.answers.intent as { choice: string }).choice)).toEqual(["a", "b", "a"]);

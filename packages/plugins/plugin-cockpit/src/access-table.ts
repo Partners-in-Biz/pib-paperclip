@@ -75,7 +75,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Carries out a decision on access: only for a run working for an owner or admin.
   "tool:access-grant": ADMIN_ONLY,
   ...rows(OWN_TASK_STEP, [
-    "tool:ask-owner", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
+    "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
   ]),
   "tool:post-daily-brief": paper("create"),
   "tool:paper-assignment": paper("view"),

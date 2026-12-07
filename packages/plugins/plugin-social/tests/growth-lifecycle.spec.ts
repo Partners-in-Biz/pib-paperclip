@@ -304,8 +304,7 @@ describe("feature tagging", () => {
     addPost(w, "p1", { days: 3, body: long, media: [{ kind: "video" }], hour: 16 });
     addPost(w, "p2", { days: 4, body: "Book your spot today" });
     await updateProgramRecord(w.env, PERSON, { topics: "pricing, team" });
-    const fetchMock = mockFetch([["POST https://api.typesafe.ai/v1/systemone", () => json({
-      model: "jev-1.13.0",
+    const fetchMock = mockFetch([["POST https://generativelanguage.googleapis.com/v1beta/decisions", () => json({
       answers: {
         hook: { type: "choice", choice: "question", probabilities: {}, confidence: 0.9 },
         cta: { type: "noul", noul: 0.9 },
@@ -318,11 +317,11 @@ describe("feature tagging", () => {
     expect(fetchMock.calls).toHaveLength(2);
     for (const call of fetchMock.calls) {
       const body = jsonOf(call);
-      expect(Object.keys(body).sort()).toEqual(["model", "questions", "state"]);
-      expect(typeof body.state).toBe("string");
+      expect(Object.keys(body).sort()).toEqual(["input", "model", "questions"]);
+      expect(typeof body.input).toBe("string");
       expect(Object.keys(body.questions as object)).toEqual(["hook", "cta", "topic", "tone"]);
     }
-    const states = fetchMock.calls.map((c) => jsonOf(c).state as string);
+    const states = fetchMock.calls.map((c) => jsonOf(c).input as string);
     expect(states).toContain("Book your spot today");
     expect(Array.from(states.find((s) => s.startsWith("Why"))!)).toHaveLength(1000);
     const p1 = Object.fromEntries(w.db.features.filter((f) => f.postId === "p1").map((f) => [f.key, f.value]));
@@ -333,7 +332,7 @@ describe("feature tagging", () => {
     expect(fetchMock.calls).toHaveLength(2);
     // A new question backfills: one call per post with only that question.
     await proposeFeatureQuestion(w.env, AGENT, { key: "emoji_use", type: "noul", question: "Does the caption use emojis?" });
-    const backfill = mockFetch([["POST https://api.typesafe.ai/v1/systemone", () => json({ model: "jev-1.13.0", answers: { emoji_use: { type: "noul", noul: 0.1 } } })]]);
+    const backfill = mockFetch([["POST https://generativelanguage.googleapis.com/v1beta/decisions", () => json({ answers: { emoji_use: { type: "noul", noul: 0.1 } } })]]);
     await tagCompany(w.env, w.social);
     expect(backfill.calls).toHaveLength(2);
     for (const call of backfill.calls) expect(Object.keys(jsonOf(call).questions as object)).toEqual(["emoji_use"]);

@@ -107,8 +107,8 @@ export async function setupStatus(ctx: PluginContext, companyId: string): Promis
     href: settings,
     hrefLabel: "Open settings",
     steps: jev ? undefined : [
-      "An admin creates an API key with the smart sorting service (typesafe.ai → API keys).",
-      "In the Campaigns settings, find **Smart sorting (Jev by TypeSafe)** and pick or create a Paperclip secret for the API key.",
+      "An admin creates a Gemini API key at Google AI Studio (aistudio.google.com → API keys).",
+      "In the Campaigns settings, find **Smart sorting (Gemini Decisions)** and pick or create a Paperclip secret (GEMINI_API_KEY).",
       "Click **Save Configuration**.",
     ],
     agentNext: "Stops a contact's campaign when they reply, and hands interested replies to a person.",

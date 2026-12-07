@@ -1388,9 +1388,10 @@ export const PLUGIN_CAPABILITIES = [
   "activity.read",
   "costs.read",
   // Read the per-member cost report (CostByUserReport) for the invocation's
-  // company through ctx.costs.byUser. Money data per person: a fixed list in
-  // server/src/__tests__/plugin-costs-by-user-host.test.ts names the plugins
-  // allowed to declare it (Cockpit only). Not granted by costs.read.
+  // company through ctx.costs.byUser. Money data per person: the host refuses
+  // every plugin key outside COSTS_BY_USER_PLUGIN_KEYS in
+  // server/src/services/plugin-host-services.ts (Cockpit only), even when it
+  // declares this. Not granted by costs.read.
   "costs.by-user.read",
   "issues.orchestration.read",
   "access.members.read",

@@ -67,7 +67,7 @@ describe("CRM setup status", () => {
     expect(manifest.jobs?.map((job) => job.jobKey)).toContain("setup-status");
     expect(manifest.capabilities).toEqual(expect.arrayContaining(["api.routes.register", "events.emit", "plugin.state.read"]));
     expect(manifest.version).toBe(PLUGIN_VERSION);
-    expect(PLUGIN_VERSION).toBe("0.59.6");
+    expect(PLUGIN_VERSION).toBe("0.59.9");
   });
 
   it("an unconfigured company: settings missing, the rest optional, settings link falls back to the plugin list", async () => {
@@ -77,7 +77,7 @@ describe("CRM setup status", () => {
     expect(status.items.map((row) => row.key)).toEqual(["settings", "agent", "jev", "clients", "shared", "mailbox", "client-reports", "site-monitoring", "data-processing", "esign"]);
     expect(item(status, "settings")).toMatchObject({ status: "missing", required: true, href: "/company/settings/instance/plugins" });
     expect(item(status, "jev")).toMatchObject({ status: "optional", required: false });
-    expect(item(status, "jev").detail).toMatch(/lead scoring and reply classification/);
+    expect(item(status, "jev").detail).toMatch(/lead spam filtering, scoring, and reply classification/);
     expect(item(status, "clients")).toMatchObject({ status: "optional", required: false, href: "/crm" });
     expect(item(status, "shared")).toMatchObject({ status: "optional", required: false, action: null });
     expect(item(status, "mailbox")).toMatchObject({ status: "optional", href: "/mailbox" });

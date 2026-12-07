@@ -5015,6 +5015,7 @@ describe("retained native cleanup activation", () => {
 
   it.each([
     "settled",
+    "host_ai_login_not_allowed",
     "provider_transport_failed",
     "canonical_source",
     "canonical_live_owner",
@@ -5393,7 +5394,7 @@ describe("retained native cleanup activation", () => {
         from: (table: unknown) => {
           const rows =
             table === companies
-              ? [{ id: run.companyId, hostAiLoginAllowed: true }]
+              ? [{ id: run.companyId, hostAiLoginAllowed: mode !== "host_ai_login_not_allowed" }]
               : table === environmentLeases && mode === "active_environment" && !environmentReleased ? [{ id: "active-environment" }] :
             table === heartbeatRuns
               ? [run]
@@ -6192,6 +6193,12 @@ describe("retained native cleanup activation", () => {
         releaseMaintenance();
       }
       const outcome = await pendingOutcome;
+      if (mode === "host_ai_login_not_allowed") {
+        // PAR-16389 (H10): cleanup resumes the provider with the host home, so a not-allowed organization stops here.
+        expect(outcome).toEqual({ runId: run.id, status: "operator_required" });
+        expect(state.cleanup).not.toHaveBeenCalled();
+        return;
+      }
       if (mode === "legacy_busy_copy") {
         expect(maintenanceReleased).toHaveBeenCalledExactlyOnceWith(
           { companyId: run.companyId, runId: run.id },
