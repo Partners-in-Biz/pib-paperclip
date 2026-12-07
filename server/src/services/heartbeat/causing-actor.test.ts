@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import type { heartbeatService } from "../heartbeat.js";
 import {
   AGENT_SERVICE_WAKE_ORIGINS,
-  classedWakeCausingActor,
   coalescedWakeCause,
   EVERY_WAKE_ORIGIN_DECIDED,
   REFUSED_WAKE_ORIGINS,
@@ -30,6 +29,10 @@ function wakeCallsThatMustNotCompile(heartbeat: Heartbeat) {
   void heartbeat.wakeup("agent-1");
   // @ts-expect-error PAR-16697: an origin outside the closed union does not compile
   void heartbeat.wakeup("agent-1", { causingActor: systemCausingActor("made_up_origin") });
+  // @ts-expect-error PAR-17144: the legacy literal without an origin does not compile
+  void heartbeat.wakeup("agent-1", { causingActor: "system" });
+  // @ts-expect-error PAR-17144: nor does a system actor without its origin
+  void heartbeat.wakeup("agent-1", { causingActor: { type: "system" } });
   // @ts-expect-error PAR-16697: the actor-ref fallback must name its origin
   void wakeCausingActorFromActorRef({ actorType: "user", actorId: "user-1" });
   void heartbeat.wakeup("agent-1", { source: "on_demand", causingActor: systemCausingActor("routine_schedule") });
@@ -105,9 +108,8 @@ describe("system wake origins (PAR-16697 structural)", () => {
 });
 
 // PAR-16697 stage 1: every system site in server source names its origin. The
-// legacy literal `"system"` still compiles (older tests pass it as a wake
-// input) and is read as `unattributed`, which is refused; outside tests it
-// fails here.
+// legacy literal `"system"` no longer compiles (PAR-17144, see
+// `wakeCallsThatMustNotCompile`); this scan also catches a cast around it.
 describe("system wake sites name their origin (PAR-16697 structural)", () => {
   const SERVER_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -118,12 +120,6 @@ describe("system wake sites name their origin (PAR-16697 structural)", () => {
       return /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name) ? [full] : [];
     });
   }
-
-  it("reads the legacy literal as the refused origin `unattributed`", () => {
-    expect(classedWakeCausingActor("system")).toEqual({ type: "system", origin: "unattributed" });
-    expect(classedWakeCausingActor({ type: "user", userId: "u-1" })).toEqual({ type: "user", userId: "u-1" });
-    expect(classedWakeCausingActor(null)).toBeNull();
-  });
 
   const legacy = /causingActor\??\s*[:=]\s*"system"|causingActor\b[^;,\n]*?(\?\?|\|\|)\s*"system"|:\s*WakeCausingActor\s*=\s*"system"|"system"\s+as\s+const\s+satisfies\s+WakeCausingActor|SYSTEM_CAUSING_ACTOR/;
 
