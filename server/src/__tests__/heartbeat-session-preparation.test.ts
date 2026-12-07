@@ -12,6 +12,7 @@ import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import * as environmentOrchestrator from "../services/environment-run-orchestrator.js";
 import { createPluginWorkspaceFixture } from "./helpers/plugin-workspaces.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 const describePostgres = support.supported ? describe : describe.skip;
@@ -73,7 +74,7 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
   async function execute(f: Awaited<ReturnType<typeof seed>>, context: Record<string, unknown> = {}) {
     await db.update(issues).set({ status: "todo" }).where(eq(issues.id, f.issueId));
     const run = await heartbeat.wakeup(f.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand", triggerDetail: "manual", reason: "manual",
       payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, ...context },
     });
@@ -225,7 +226,7 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
       order.length = 0;
       runStatusesAtRelease.length = 0;
       const run = await heartbeat.wakeup(f.agentId, {
-        causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+        causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual",
         payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, source: "issue.comment", wakeCommentId: comment.id },
       });
       expect(run).not.toBeNull();
