@@ -346,6 +346,29 @@ describe("mark-site-live", () => {
     expect(launch.override).toMatchObject({ by: "user-peet", note: "Launched on Friday" });
   });
 
+  // PAR-17088: the person who marks the site live causes the wake that hands the parked task back.
+  it("PAR-17088: the wake that hands a parked task back names the person who marked the site live", async () => {
+    const { w } = runningWithIssues("enforce");
+    await daily(w);
+    const before = w.wakeups.length;
+    await HANDLERS["mark-site-live"]!(w.env, "co-1", user, { sprintId: "sp-real" });
+    const i = w.wakeups.slice(before).indexOf("issue-1");
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(w.wakeOptions[before + i]).toMatchObject({ actorUserId: "user-peet" });
+  });
+
+  // PAR-17088: an agent run's check that finds the site live causes the wake that hands the parked task back.
+  it("PAR-17088: the wake a check-site-live tool call causes names the agent run", async () => {
+    const { w, home } = runningWithIssues("enforce");
+    await daily(w);
+    home.current = liveHome;
+    const before = w.wakeups.length;
+    await HANDLERS["check-site-live"]!(w.env, "co-1", agent, { sprintId: "sp-real" });
+    const i = w.wakeups.slice(before).indexOf("issue-1");
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(w.wakeOptions[before + i]).toMatchObject({ actorRunId: "run-1", actorAgentId: "agent-1" });
+  });
+
   it("during a running check: the check's write returns 0 and nothing is parked", async () => {
     const { w, home, issues } = runningWithIssues("enforce");
     // The fetch is slow; a person marks the site live while it runs.

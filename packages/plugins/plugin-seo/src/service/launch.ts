@@ -108,19 +108,19 @@ export async function checkLaunch(
   env: Env,
   info: CompanyInfo,
   sprint: db.Sprint,
-  opts: { force?: boolean; resuming?: boolean; timeoutMs?: number } = {},
+  opts: { force?: boolean; resuming?: boolean; timeoutMs?: number; actor?: Actor } = {},
 ): Promise<LaunchOutcome> {
   const gate = info.loaded.config.launchGate;
   const prev = launchOf(sprint);
   const base = { sprintId: sprint.id, gate };
   if (isRehearsalSprint(sprint)) return { ...base, checked: false, skipped: "rehearsal", held: false, launch: prev };
   if (gate === "off") {
-    if (isGateHeld(sprint)) return { ...base, checked: false, skipped: "off", ...(await releaseHold(env, info, sprint, { live: false, gate })) };
+    if (isGateHeld(sprint)) return { ...base, checked: false, skipped: "off", ...(await releaseHold(env, info, sprint, { live: false, gate, actor: opts.actor })) };
     return { ...base, checked: false, skipped: "off", held: false, launch: prev };
   }
   if (prev?.liveAt) {
     // A release that stopped half way (liveAt written, status not): finish it.
-    if (isGateHeld(sprint)) return { ...base, checked: false, skipped: "live", ...(await releaseHold(env, info, sprint, { live: true, gate })) };
+    if (isGateHeld(sprint)) return { ...base, checked: false, skipped: "live", ...(await releaseHold(env, info, sprint, { live: true, gate, actor: opts.actor })) };
     if (!opts.force) return { ...base, checked: false, skipped: "live", held: false, launch: prev };
   }
 
@@ -169,7 +169,7 @@ export async function checkLaunch(
   if (rows === 0) return raced(env, sprint, base, verdict);
 
   if (held && (result.verdict === "live" || gate !== "enforce")) {
-    return { ...base, checked: true, ...verdict, ...(await releaseHold(env, info, { ...sprint, verification: { ...sprint.verification, launch: state } }, { live: result.verdict === "live", gate })) };
+    return { ...base, checked: true, ...verdict, ...(await releaseHold(env, info, { ...sprint, verification: { ...sprint.verification, launch: state } }, { live: result.verdict === "live", gate, actor: opts.actor })) };
   }
   if (held) {
     const notified = await noticeLongWait(env, info, sprint, state);
@@ -215,7 +215,7 @@ export async function releaseHold(
   env: Env,
   info: CompanyInfo,
   sprint: db.Sprint,
-  opts: { live: boolean; gate: LaunchGate },
+  opts: { live: boolean; gate: LaunchGate; actor?: Actor },
 ): Promise<Pick<LaunchOutcome, "held" | "released" | "status" | "tasksRestored" | "issuesOpened" | "launch">> {
   const today = info.today;
   const startDate = sprint.startDate < today ? today : sprint.startDate;
@@ -235,7 +235,7 @@ export async function releaseHold(
   let restored = 0;
   let opened = 0;
   try {
-    restored = (await restoreParkedTasks(env, fresh, { agent })).restored;
+    restored = (await restoreParkedTasks(env, fresh, { agent, actor: opts.actor })).restored;
   } catch (error) {
     env.ctx.logger.info("SEO launch release: parked tasks not restored", { sprintId: sprint.id, error: errorMessage(error) });
   }
@@ -286,11 +286,11 @@ export async function checkWaitingLaunches(
 }
 
 /** Tool `check-site-live` (person or agent): check the site now and act on the verdict. */
-export async function checkSiteLiveTool(env: Env, companyId: string, _actor: Actor, params: Params) {
+export async function checkSiteLiveTool(env: Env, companyId: string, actor: Actor, params: Params) {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   if (sprint.status === "archived") throw new SeoError("This sprint is archived: nothing is checked for it.");
   const info = await companyInfo(env, companyId);
-  const outcome = await checkLaunch(env, info, sprint, { force: true });
+  const outcome = await checkLaunch(env, info, sprint, { force: true, actor });
   const fresh = (await db.getSprint(env.ctx.db, companyId, sprint.id)) ?? sprint;
   return {
     ...outcome,
@@ -327,7 +327,7 @@ export async function markSiteLive(env: Env, companyId: string, actor: Actor, pa
     override: { by: actor.userId ?? "user", at: now, note },
   });
   const fresh = (await db.getSprint(env.ctx.db, companyId, sprint.id)) ?? sprint;
-  const release = isGateHeld(fresh) ? await releaseHold(env, info, fresh, { live: true, gate: info.loaded.config.launchGate }) : null;
+  const release = isGateHeld(fresh) ? await releaseHold(env, info, fresh, { live: true, gate: info.loaded.config.launchGate, actor }) : null;
   if (!release && fresh.rootIssueId) {
     await commentOn(env, companyId, fresh.rootIssueId, `Site marked live by ${actorLabel(actor)}${note ? `: ${note}` : ""}. The site-live check stops for this sprint.`).catch(() => false);
   }

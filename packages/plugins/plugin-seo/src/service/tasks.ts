@@ -717,7 +717,7 @@ export async function blockTask(env: Env, companyId: string, actor: Actor, param
     after: review ? "Publishes / sends it and closes the task." : "Picks the task up again (its issue goes back to the SEO Specialist).",
     check: review ? "task_done" : "manual",
     taskIds: [task.id],
-  }, { reopen: true }).catch((error: unknown) => {
+  }, { reopen: true, actor }).catch((error: unknown) => {
     env.ctx.logger.info("SEO needs-you add failed", { taskId: task.id, error: errorMessage(error) });
     return null;
   });

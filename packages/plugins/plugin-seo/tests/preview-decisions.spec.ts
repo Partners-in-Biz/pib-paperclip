@@ -272,6 +272,28 @@ describePg("cockpit decisions on previews", () => {
     expect(h.wakeOptions[0]).toMatchObject({ actorUserId: "u1" });
   });
 
+  // PAR-17088: a person's decision hands the task over: the wake that hands it over names that person.
+  it("PAR-17088: the wake that hands a person's decision over names that person", async () => {
+    await reset();
+    await put("a");
+    const h = host(AUTO);
+    await decide(h, USER, { previewIds: ["a"], decision: "approved" });
+    expect((await one("a")).handed_at).not.toBeNull();
+    expect(h.wakeOptions.length).toBeGreaterThan(0);
+    for (const o of h.wakeOptions) expect(o).toMatchObject({ actorUserId: "u1" });
+  });
+
+  it("PAR-17088: the wake that hands a person's confirmation over names that person", async () => {
+    await reset();
+    await put("e", { decision_source: "email", decided_by: "client:email-link", decided_at: ago(HOURS), confirmed_at: null });
+    await sql.unsafe(`UPDATE ${SCHEMA}.previews SET status = 'approved' WHERE id = 'e'`);
+    const h = host(MANUAL);
+    const c = (await dispatch(h.env, "co-1", USER, "confirm-preview-approval", { sprintId: "sp-1", previewIds: ["e"] })) as Row;
+    expect(c).toMatchObject({ confirmed: ["e"] });
+    expect(h.wakeOptions.length).toBeGreaterThan(0);
+    for (const o of h.wakeOptions) expect(o).toMatchObject({ actorUserId: "u1" });
+  });
+
   it("Undo of a handed-over decision clears the hand-over and tells the agent not to apply", async () => {
     await reset();
     await put("a");

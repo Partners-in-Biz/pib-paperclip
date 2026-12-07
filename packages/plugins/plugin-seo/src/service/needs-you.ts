@@ -257,7 +257,7 @@ export async function lastNeedsYouItem(env: Env, sprint: db.Sprint, key: string)
  * Add (or update) one item on this week's digest. A rehearsal sprint asks nobody for anything: nothing is recorded and no
  * issue is opened (engine/rehearsal.ts), whichever job or tool raised the item.
  */
-export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, item: NewNeedsYouItem, opts: { reopen?: boolean } = {}): Promise<{ issueId: string | null; added: boolean; key: string }> {
+export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, item: NewNeedsYouItem, opts: { reopen?: boolean; actor?: Actor } = {}): Promise<{ issueId: string | null; added: boolean; key: string }> {
   if (isRehearsalSprint(sprint)) return { issueId: null, added: false, key: item.key };
   const digest = await currentDigest(env, info, sprint, "write");
   if (!digest) return { issueId: null, added: false, key: item.key };
@@ -269,7 +269,7 @@ export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint
   if (merged.added && issueId && digest.issueId && !item.quiet) {
     await commentOn(env, sprint.companyId, issueId, `New item for ${sprintLabel(sprint)}: **${item.title}**. ${item.why}`, { pointer: "the whole item is on the client's SEO page" });
   }
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(opts.actor));
   return { issueId, added: merged.added, key: item.key };
 }
 
@@ -311,7 +311,7 @@ export async function parkTasksWaitingOnYou(env: Env): Promise<number> {
  * The client asked for changes: the sign-off items that waited on that answer for this one task are no longer
  * waiting (and must not park the task again). Setup items (logins, repo links) are left alone.
  */
-export async function closeSignoffItems(env: Env, companyId: string, sprintId: string, taskId: string, note: string, by = "client"): Promise<number> {
+export async function closeSignoffItems(env: Env, companyId: string, sprintId: string, taskId: string, note: string, by = "client", actor?: Actor): Promise<number> {
   const sprint = await requireSprint(env, companyId, sprintId);
   const info = await companyInfo(env, companyId);
   const digest = await currentDigest(env, info, sprint, "read");
@@ -327,7 +327,7 @@ export async function closeSignoffItems(env: Env, companyId: string, sprintId: s
   const next = { ...digest, items };
   await db.upsertNeedsYou(env.ctx.db, next);
   await syncDigestIssue(env, info, sprint, next);
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(actor));
   return closed;
 }
 
@@ -709,12 +709,12 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
     if (key === "wp_connector") {
       if (sprint.siteAccess !== "wordpress") throw new SeoError("wp_connector is for a sprint linked to a WordPress site (link-site with wordpressSiteId).");
       const item = wpConnectorItemFor(info, sprint, await sprintWordPressSite(env, sprint), taskIds);
-      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
     }
     if (key === "wp_sftp") {
       if (sprint.siteAccess !== "wordpress") throw new SeoError("wp_sftp is for a sprint linked to a WordPress site (link-site with wordpressSiteId).");
       const item = wpSftpItemFor(info, sprint, await sprintWordPressSite(env, sprint), taskIds);
-      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
     }
     const settings = await settingsPath(env, info);
     const item =
@@ -725,7 +725,7 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
           : key === "service_account"
             ? serviceAccountItem({ prefix: info.prefix, settingsPath: settings }, taskIds)
             : bingKeyItem({ prefix: info.prefix, settingsPath: settings }, taskIds);
-    return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+    return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
   }
   const kind = (str(params, "kind") ?? "grant") as NeedsYouItem["kind"];
   if (!KINDS.includes(kind as (typeof KINDS)[number])) throw new SeoError(`kind must be one of: ${KINDS.join(", ")}`);
@@ -782,7 +782,7 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
     }
     item.why = `${item.why}\n\nOnly a person: ${personOnly}`.slice(0, 2600);
   }
-  const result = await addNeedsYou(env, info, sprint, item, { reopen: true });
+  const result = await addNeedsYou(env, info, sprint, item, { reopen: true, actor });
   // A page change set on a pr_only manual sign-off WordPress sprint is opened for applying by needs-you-resolve with pageUrls,
   // which needs the task: without it the resolver must pass taskId. A wording heuristic, so a warning, never a refusal.
   const warning = taskIds.length === 0 && needsPageWindow(sprint) && isPageChangeTitle(item.title) ? PAGE_CHANGE_NO_TASK_WARNING : null;

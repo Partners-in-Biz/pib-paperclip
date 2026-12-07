@@ -988,7 +988,7 @@ async function escalateStuckPreview(env: Env, companyId: string, sprintId: strin
       after: "Sends the task back to the SEO Specialist.",
       check: "manual",
       taskIds: [taskId],
-    });
+    }, { actor });
     return true;
   } catch (error) {
     env.ctx.logger.info("SEO stuck preview escalation failed", { taskId, error: errorMessage(error) });
@@ -1037,7 +1037,7 @@ export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: strin
     taskIds: [],
     optional: true,
     quiet: true,
-  }).catch(() => undefined);
+  }, { actor }).catch(() => undefined);
   await commentOn(env, companyId, task.issueId, `The page ${pageUrl} failed the Reviewer's check ${rounds} times, the Senior Developer's fix included, so it is DROPPED from this task: its previews are withdrawn and the client never sees them. Do not make another preview for it. Carry on with the task's other pages and complete the task when every other page is applied or dropped. Reason: ${notes.replace(/\s+/g, " ").slice(0, 400)}`, { dedupeKey: `dropped:${task.id}:${commentFingerprint(pageUrl)}` });
   // If everything else of the task is looked at and waiting for the client, park it there; otherwise the agent carries on.
   const outcome = await afterPreviewPassed(env, sprint, taskId, task.issueId);
