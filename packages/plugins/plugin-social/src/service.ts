@@ -1085,7 +1085,7 @@ export async function recordReviewVerdictRecord(ctx: PluginContext, viewer: View
   if (toneScore != null && (!Number.isInteger(toneScore) || toneScore < 0 || toneScore > 20)) {
     throw new SocialError("toneScore must be a whole number from 0 to 20");
   }
-  return recordReviewerVerdict(ctx, viewer.companyId, post, { agentId: viewer.agentId, verdict, notes: optionalString(params, "notes") ?? null, toneScore, toneReason: optionalString(params, "toneReason") ?? null });
+  return recordReviewerVerdict(ctx, viewer.companyId, post, { agentId: viewer.agentId, runId: viewer.runId, verdict, notes: optionalString(params, "notes") ?? null, toneScore, toneReason: optionalString(params, "toneReason") ?? null });
 }
 
 /** `approve-post-as-delegate`: only the agent a person named as the scope's delegated approver (checks in `approvePostByDelegate`). */

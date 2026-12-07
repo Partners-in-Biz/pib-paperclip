@@ -269,6 +269,8 @@ export interface DelegateCaller {
   companyId: string;
   agentId: string | null;
   isAgent: boolean;
+  /** The delegate's run: a wake its return or approval causes names the agent and this run (PAR-17088). */
+  runId?: string | null;
 }
 
 function stampOf(value: unknown): number {
@@ -400,7 +402,7 @@ export async function approvePostByDelegate(ctx: PluginContext, caller: Delegate
   if (!written) throw new SocialError("Your approval could not be recorded, so the post was not approved and stays in review. Try again.");
   const signoffs = currentSignoffs(rows, hash);
   const state: SignoffState = { policy, hash, accountIds: [], signoffs, missing: missingStages(policy, signoffs) };
-  const actor: ReviewActor = { companyId, userId: null, isAgent: true };
+  const actor: ReviewActor = { companyId, userId: null, isAgent: true, agentId, runId: caller.runId ?? null };
   let progress: ApprovalProgress;
   try {
     progress = await afterSignoff(ctx, actor, post, withSignoff(state, "owner"), "The delegated approver");
@@ -436,7 +438,7 @@ export async function returnPostByDelegate(ctx: PluginContext, caller: DelegateC
     ctx.logger.warn("Social delegated return not recorded", { postId: post.id, error: error instanceof Error ? error.message : String(error) });
   }
   if (!written) throw new SocialError("Your return could not be recorded, so the post stays in review. Try again.");
-  await sendBackForChanges(ctx, companyId, post, "The delegated approver", notes, false);
+  await sendBackForChanges(ctx, companyId, post, "The delegated approver", notes, false, wakeCauseOf({ isAgent: true, agentId, runId: caller.runId }));
   return { returned: true, next: "The post is back in draft and the Social agent has your notes." };
 }
 
@@ -446,6 +448,8 @@ export interface VerdictInput {
   notes: string | null;
   toneScore?: number | null;
   toneReason?: string | null;
+  /** The Reviewer's run: a wake its verdict causes names the agent and this run (PAR-17088). */
+  runId?: string | null;
 }
 
 /** The Reviewer's verdict on a post in review. Only the company's Reviewer may record it. */
@@ -531,6 +535,8 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
   const notes = input.notes?.trim() || null;
   if (input.verdict === "changes" && !notes) throw new SocialError("Say what has to change (notes): the Social agent works from your list.");
   const before = await signoffState(ctx, companyId, post);
+  // The Reviewer's own call: a wake it causes names this agent and its run (PAR-17088).
+  const actor: ReviewActor = { companyId, userId: null, isAgent: true, agentId: input.agentId, runId: input.runId ?? null };
 
   // A picture that was on another post cannot pass: a feed that repeats its images looks abandoned.
   if (input.verdict === "pass") {
@@ -554,7 +560,6 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
       if (!written) {
         return { recorded: false, verdict: "pass", next: "The pass could not be recorded. Try again.", warnings: ["No destinations to check"] };
       }
-      const actor: ReviewActor = { companyId, userId: null, isAgent: true };
       const progress = await afterSignoff(ctx, actor, post, withSignoff(before, "reviewer"), "A person");
       return {
         recorded: true,
@@ -654,7 +659,6 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
     if (!written) {
       return { recorded: false, verdict: "pass", score: minScore, next: "The pass could not be recorded. Try again." };
     }
-    const actor: ReviewActor = { companyId, userId: null, isAgent: true };
     const progress = await afterSignoff(ctx, actor, post, withSignoff(before, "reviewer"), "A person");
 
     const warnings = Array.from(allWarnings);
@@ -677,7 +681,7 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
 
   // For "changes", don't run the rubric
   const changesWritten = await recordSignoff(ctx, companyId, post, before.hash, "reviewer", "changes", "tool", { agentId: input.agentId }, notes);
-  await sendBackForChanges(ctx, companyId, post, "The Reviewer", notes ?? "", false);
+  await sendBackForChanges(ctx, companyId, post, "The Reviewer", notes ?? "", false, wakeCauseOf(actor));
   return { recorded: changesWritten, verdict: "changes", next: "The post is back in draft and the Social agent has your notes." };
 }
 
