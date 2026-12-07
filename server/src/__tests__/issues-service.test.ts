@@ -5202,7 +5202,9 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(moved?.projectWorkspaceId).toBe(workspaceBId);
     expect(moved?.executionWorkspaceId).toBeNull();
 
-    // 5. update() moving an isolated_workspace issue to a project with no project_workspaces downgrades mode to shared_workspace
+    // 5. update() moving an isolated_workspace issue to a project with no project_workspaces downgrades mode to shared_workspace.
+    // Isolated workspace settings only persist when the experiment is on.
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: true });
     const projectNoWsId = randomUUID();
     await db.insert(projects).values({
       id: projectNoWsId,
@@ -5216,6 +5218,7 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
       projectWorkspaceId: workspaceAId,
       executionWorkspaceSettings: { mode: "isolated_workspace" },
     });
+    expect(isolatedInA.executionWorkspaceSettings).toEqual({ mode: "isolated_workspace" });
     const movedToNoWs = await svc.update(isolatedInA.id, {
       projectId: projectNoWsId,
     });
