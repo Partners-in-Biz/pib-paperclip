@@ -26,6 +26,7 @@ import {
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 // Hold one run in host preparation, before the legacy adapter is entered, so a
 // subtree pause can interrupt it exactly where the staging retry was stopped.
@@ -157,7 +158,7 @@ describeEmbeddedPostgres("subtree pause and release of an in-flight child run", 
 
   function wakeChild(fixture: Awaited<ReturnType<typeof seedTree>>) {
     return heartbeat.wakeup(fixture.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment", triggerDetail: "system", reason: "issue_assigned",
       payload: { issueId: fixture.childId }, requestedByActorType: "system", requestedByActorId: "system",
       contextSnapshot: { issueId: fixture.childId, taskId: fixture.childId, wakeReason: "issue_assigned" },
@@ -463,7 +464,7 @@ describeEmbeddedPostgres("subtree pause and release of an in-flight child run", 
     const prepared = new Promise<void>((resolve) => { preparationGate.reached = resolve; });
     preparationGate.blockNext = true;
     await heartbeat.wakeup(fixture.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment", triggerDetail: "system", reason: "issue_assigned", payload: { issueId: otherIssueId },
       requestedByActorType: "system", requestedByActorId: "system",
       contextSnapshot: { issueId: otherIssueId, taskId: otherIssueId, wakeReason: "issue_assigned" },

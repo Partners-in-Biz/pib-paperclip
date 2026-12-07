@@ -29,6 +29,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { deliverAgentUnblockNotification } from "../services/routable-blocked.ts";
 import { createUnblockOwnerWakeup } from "../services/unblock-owner-wakeup.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async (_ctx: unknown) => ({
   exitCode: 0, signal: null, timedOut: false, errorMessage: null,
@@ -184,7 +185,7 @@ describeEmbeddedPostgres("unblock-owner wake reaches its owner and starts (PAR-9
     await vi.waitFor(() => expect(mockAdapterExecute).toHaveBeenCalledTimes(1), { timeout: 15_000 });
 
     const assigneeRun = await heartbeat.wakeup(ids.assigneeId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_commented",
       requestedByActorType: "user", requestedByActorId: "responsible-user",
       payload: { issueId: ids.issueId },
@@ -377,7 +378,7 @@ describeEmbeddedPostgres("unblock-owner wake reaches its owner and starts (PAR-9
       expect(notifiedAt).toBeNull();
     } else {
       const run = await heartbeat.wakeup(ids.ownerId, {
-        causingActor: "system",
+        causingActor: systemCausingActor("unattributed"),
         source: "automation", triggerDetail: "system", reason: wake!.reason,
         requestedByActorType: wake!.requestedByActorType,
         requestedByActorId: "requestedByActorId" in wake! ? wake!.requestedByActorId
