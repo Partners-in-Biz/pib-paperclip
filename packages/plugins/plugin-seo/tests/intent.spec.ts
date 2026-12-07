@@ -37,15 +37,16 @@ function host(options: { jev?: boolean; answers?: Answers; suggestions?: string[
       const list = q === "plumber" ? options.suggestions ?? [] : [];
       return new Response(JSON.stringify([q, list]), { status: 200 });
     }
-    if (url === "https://api.typesafe.ai/v1/systemone") {
+    if (url === "https://generativelanguage.googleapis.com/v1beta/decisions") {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((resolve) => setTimeout(resolve, 5));
       inFlight -= 1;
-      const body = JSON.parse(String(init?.body)) as { state: { items: Record<string, { keyword: string }>; context?: unknown }; questions: Record<string, unknown> };
-      jevContexts.push(body.state.context);
+      const body = JSON.parse(String(init?.body)) as { input: string; questions: Record<string, unknown> };
+      const parsedInput = JSON.parse(body.input) as { items: Record<string, { keyword: string }>; context?: unknown };
+      jevContexts.push(parsedInput.context);
       jevQuestionCounts.push(Object.keys(body.questions).length);
-      const items = Object.values(body.state.items);
+      const items = Object.values(parsedInput.items);
       const answers: Record<string, unknown> = {};
       for (const name of Object.keys(body.questions)) {
         const item = items[Number(name.split("__")[1])]!;
@@ -53,7 +54,7 @@ function host(options: { jev?: boolean; answers?: Answers; suggestions?: string[
         const [choice, confidence] = options.answers?.[item.keyword] ?? ["solution", 0.9];
         answers[name] = { type: "choice", choice, probabilities: { [choice]: confidence }, confidence };
       }
-      return new Response(JSON.stringify({ model: "jev-1.13.0", answers }), { status: 200 });
+      return new Response(JSON.stringify({ answers }), { status: 200 });
     }
     return new Response("not found", { status: 404 });
   });
@@ -80,7 +81,7 @@ function host(options: { jev?: boolean; answers?: Answers; suggestions?: string[
     skills: { managed: { reconcile: vi.fn(), reset: vi.fn() } },
   } as unknown as PluginContext;
   const env = createEnv(ctx, { now: () => new Date("2026-09-26T08:00:00Z"), fetch: fetchMock as never, site: vi.fn() as never });
-  const jevCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("typesafe")).length;
+  const jevCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("generativelanguage.googleapis.com")).length;
   return { env, executes, jevStates, jevContexts, jevQuestionCounts, jevCalls, maxInFlight: () => maxInFlight };
 }
 

@@ -32,6 +32,7 @@ import { configSaved, HANDOFF_EVENTS, isModuleEnabled, pluginEvent, PIB_PLUGINS,
 import { recordConsent } from "./consent.js";
 import { asRecord, getAccount, getContact } from "./db.js";
 import { CrmError, type Viewer } from "./domain.js";
+import { checkLeadSpam } from "./jev.js";
 import { curlExample, DEFAULT_CONSENT_TEXT, embedUrls, installSteps, leadSnippet, signedCurlExample, type EmbedUrls } from "./lead-embed.js";
 import {
   cleanText,
@@ -382,6 +383,20 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
     const submission = parsed.submission;
     // Spam bots put web addresses in the name and company fields too.
     if (!signed && (looksLikeSpam(submission.message) || /https?:\/\/|www\./i.test(`${submission.name ?? ""} ${submission.company ?? ""}`))) return await dropped(ctx, source, ipHash, "spam");
+    if (source.intake !== "issue") {
+      const spamVerdict = await checkLeadSpam(ctx, source.companyId, {
+        key: `form:${source.id}:${submission.email ?? ""}`,
+        email: submission.email,
+        name: submission.name,
+        company: submission.company,
+        source: "form",
+        text: submission.message ?? "",
+      });
+      if (spamVerdict.spam) {
+        ctx.logger.info("CRM lead form dropped: spam", { sourceId: source.id, reason: spamVerdict.reason, by: spamVerdict.source, probability: spamVerdict.probability });
+        return await dropped(ctx, source, ipHash, "spam");
+      }
+    }
 
     // A server may pass the visitor's own address, so the consent record names the visitor, not the web server.
     const visitorHash = signed && submission.visitorIp && /^[0-9a-f:.]{3,45}$/i.test(submission.visitorIp) ? hashIp(salt, submission.visitorIp.toLowerCase()) : ipHash;

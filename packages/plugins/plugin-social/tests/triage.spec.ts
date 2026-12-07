@@ -46,14 +46,15 @@ function answers(kind: "spam" | "reply" | "risk" | "chat" | "unsure-spam") {
 
 /** Jev now gets a whole batch in one request: answer each `<question>__<n>` for the n-th item with that item's answers. */
 function batchReply(init: RequestInit, kindOf: (text: string) => Parameters<typeof answers>[0]): Response {
-  const body = JSON.parse(String(init.body)) as { state: { items: Record<string, { text: string }> }; questions: Record<string, unknown> };
-  const items = Object.values(body.state.items);
+  const body = JSON.parse(String(init.body)) as { input: string; questions: Record<string, unknown> };
+  const parsedInput = JSON.parse(body.input) as { items: Record<string, { text: string }> };
+  const items = Object.values(parsedInput.items);
   const out: Record<string, unknown> = {};
   for (const name of Object.keys(body.questions)) {
     const [key, n] = name.split("__");
     out[name] = (answers(kindOf(items[Number(n)]!.text)) as Record<string, unknown>)[key!];
   }
-  return json({ model: "jev-1.13.0", answers: out, usage: { input_tokens: 90 } });
+  return json({ answers: out, usage: { total_input_tokens: 90 } });
 }
 
 function world(items: InboxItemRow[], options: { jev?: boolean; digest?: string | null; agent?: boolean } = {}) {
@@ -191,7 +192,7 @@ describe("triage job", () => {
   });
 
   it("an item Jev keeps failing on falls back to the rules on its last try", async () => {
-    mockFetch([["POST https://api.typesafe.ai/v1/systemone", () => json({ error: "bad" }, 400)]]);
+    mockFetch([["POST https://generativelanguage.googleapis.com/v1beta/decisions", () => json({ error: "bad" }, 400)]]);
     const w = world([item("i1", "What time do you open?", { triage_attempts: 2 })], { agent: true });
     expect(await triageInbox(w.ctx, w.config, { now: NOW })).toMatchObject({ triaged: 1, failed: 0, rules: 1, queued: 1 });
   });
@@ -199,7 +200,7 @@ describe("triage job", () => {
   it("marks spam read, queues replies in one digest per account per day, and escalates risk to the post owner", async () => {
     const items = [item("spam", "Free followers!!!"), item("q1", "What time do you open?"), item("q2", "Do you deliver to Ballito?"), item("risk", "I got food poisoning and I am calling my lawyer")];
     const fetchMock = mockFetch([
-      ["POST https://api.typesafe.ai/v1/systemone", (_url, init) => batchReply(init, (text) => (text.startsWith("Free") ? "spam" : text.includes("lawyer") ? "risk" : "reply"))],
+      ["POST https://generativelanguage.googleapis.com/v1beta/decisions", (_url, init) => batchReply(init, (text) => (text.startsWith("Free") ? "spam" : text.includes("lawyer") ? "risk" : "reply"))],
     ]);
     const w = world(items, { agent: true });
     const summary = await triageInbox(w.ctx, w.config, { now: NOW });
@@ -208,13 +209,13 @@ describe("triage job", () => {
     // Minimal data: named fields only, one request for the whole batch with all four questions per item.
     expect(fetchMock.calls).toHaveLength(1);
     const request = jsonOf(fetchMock.calls[0]!);
-    expect(request.model).toBe("jev-1.13.0");
-    const sent = (request.state as { items: Record<string, unknown> }).items;
+    expect(request.model).toBe("gemini-decision-1");
+    const sent = (JSON.parse(String(request.input)) as { items: Record<string, unknown> }).items;
     expect(Object.keys(sent)).toEqual(["spam", "q1", "q2", "risk"]);
     expect(sent.spam).toEqual({ platform: "Facebook", kind: "comment", text: "Free followers!!!", post: "Our new winter menu is here" });
     expect(Object.keys(request.questions as object)).toHaveLength(16);
     expect(Object.keys(request.questions as object).slice(0, 4)).toEqual(["needs_reply__0", "intent__0", "sentiment__0", "escalate__0"]);
-    expect(fetchMock.calls[0]!.headers.get("authorization")).toBe("Bearer tsk-test");
+    expect(fetchMock.calls[0]!.headers.get("x-goog-api-key")).toBe("tsk-test");
 
     // Spam → read.
     expect(w.ctx.fakeDb.executes.some((x) => x.sql.includes(`UPDATE ${T("inbox_items")} SET status = $3`) && x.params[0] === "spam" && x.params[2] === "read")).toBe(true);
@@ -238,7 +239,7 @@ describe("triage job", () => {
   });
 
   it("adds later replies to today's digest as a comment and wakes the agent", async () => {
-    mockFetch([["POST https://api.typesafe.ai/v1/systemone", (_url, init) => batchReply(init, () => "reply")]]);
+    mockFetch([["POST https://generativelanguage.googleapis.com/v1beta/decisions", (_url, init) => batchReply(init, () => "reply")]]);
     const w = world([item("q3", "Are you open on Sunday?")], { agent: true, digest: "iss-today" });
     await triageInbox(w.ctx, w.config, { now: NOW });
     expect(w.created).toHaveLength(0);
@@ -247,7 +248,7 @@ describe("triage job", () => {
   });
 
   it("counts a failed call and leaves the item for the next run", async () => {
-    mockFetch([["POST https://api.typesafe.ai/v1/systemone", () => json({ error: "bad" }, 400)]]);
+    mockFetch([["POST https://generativelanguage.googleapis.com/v1beta/decisions", () => json({ error: "bad" }, 400)]]);
     const w = world([item("i1", "Hello")]);
     expect(await triageInbox(w.ctx, w.config, { now: NOW })).toMatchObject({ triaged: 0, failed: 1 });
     expect(w.ctx.fakeDb.executes.map((x) => x.sql)).toEqual([expect.stringContaining("SET triage_attempts = triage_attempts + 1")]);

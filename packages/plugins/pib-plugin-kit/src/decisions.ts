@@ -1,28 +1,30 @@
 /**
- * Typed decisions with Jev (TypeSafe's System One model).
+ * Typed decisions with the Google Gemini Decisions API (`gemini-decision-1`).
  *
- * Jev reads a `state` (text or JSON) and answers typed questions: `noul`
- * (probability yes), `choice` (one of your options, with a distribution) and
- * `score` (a level on your rubric). It never writes text. Everything goes in
- * one call per item; the state is sent once.
+ * Evaluates a shared `input` (string or serialized JSON) against structured
+ * questions: `noul` (probability yes), `choice` (one of your options, with a
+ * distribution) and `score` (a level on your rubric). Zero output tokens.
+ * Everything goes in one call per item; the input is sent once.
  *
- * Rules we keep (see wiki `jev-laya-decision-models`):
+ * Rules we keep:
  * - Send only the fields a decision needs, never whole documents.
- * - Deterministic code keeps authority: Jev labels, routes and ranks; money
- *   moves and destructive actions still need a person or an approval.
+ * - Deterministic code keeps authority: decisions label, route and rank;
+ *   money moves and destructive actions still need a person or an approval.
  * - Act only above a threshold that rises with the stakes (`shouldAct`).
- * - Log every decision so people can correct it; corrections become labelled
- *   data (for a future self-hosted Laya).
+ * - Log every decision so people can correct it; corrections become labelled data.
  * - With no API key configured, `decide` returns null and callers fall back.
  *
- * API: POST https://api.typesafe.ai/v1/systemone (docs.typesafe.ai/api).
+ * API: POST https://generativelanguage.googleapis.com/v1beta/decisions
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { secretField, SecretResolver } from "./config.js";
 
-export const JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
-/** Pinned so thresholds tuned on one version do not drift when the alias moves. */
-export const JEV_MODEL_DEFAULT = "jev-1.13.0";
+export const GEMINI_DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions";
+export const GEMINI_DECISION_MODEL_DEFAULT = "gemini-decision-1";
+/** @deprecated Use GEMINI_DECISIONS_ENDPOINT. Kept for backward compatibility. */
+export const JEV_ENDPOINT = GEMINI_DECISIONS_ENDPOINT;
+/** @deprecated Use GEMINI_DECISION_MODEL_DEFAULT. Kept for backward compatibility. */
+export const JEV_MODEL_DEFAULT = GEMINI_DECISION_MODEL_DEFAULT;
 
 type Rubric = string | Record<string, unknown> | unknown[];
 
@@ -60,7 +62,51 @@ export class JevError extends Error {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** One Jev call with retries on 429/529/5xx and network errors (exponential backoff, honours retry-after). */
+function resolveDecisionModel(model?: string | null): string {
+  const trimmed = typeof model === "string" ? model.trim() : "";
+  if (!trimmed || /^jev-/i.test(trimmed)) return GEMINI_DECISION_MODEL_DEFAULT;
+  return trimmed;
+}
+
+function serializeDecisionInput(state: unknown): string {
+  if (typeof state === "string") return state;
+  return JSON.stringify(state ?? null);
+}
+
+function normalizeRubric(rubric: Rubric): string {
+  return typeof rubric === "string" ? rubric : JSON.stringify(rubric);
+}
+
+function normalizeQuestions(questions: JevQuestions): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [key, q] of Object.entries(questions)) {
+    if (q.type === "noul") {
+      const normalized: Record<string, unknown> = { type: "noul", instructions: normalizeRubric(q.instructions) };
+      if (q.criteria) {
+        const criteria: Record<string, string> = {};
+        if (q.criteria.true !== undefined) criteria.true = normalizeRubric(q.criteria.true);
+        if (q.criteria.false !== undefined) criteria.false = normalizeRubric(q.criteria.false);
+        if (Object.keys(criteria).length > 0) normalized.criteria = criteria;
+      }
+      out[key] = normalized;
+    } else if (q.type === "choice") {
+      const criteria: Record<string, string> = {};
+      for (const [opt, desc] of Object.entries(q.criteria)) {
+        criteria[opt] = desc == null ? "" : normalizeRubric(desc);
+      }
+      out[key] = { type: "choice", instructions: normalizeRubric(q.instructions), criteria };
+    } else {
+      out[key] = {
+        type: "score",
+        instructions: normalizeRubric(q.instructions),
+        criteria: q.criteria.map((level) => normalizeRubric(level)),
+      };
+    }
+  }
+  return out;
+}
+
+/** One Gemini Decisions API call with retries on 429/529/5xx and network errors (exponential backoff, honours retry-after). */
 export async function jevEvaluate(
   config: DecisionClientConfig,
   state: unknown,
@@ -70,22 +116,46 @@ export async function jevEvaluate(
   if (Object.keys(questions).length === 0) throw new JevError("No questions to ask", null, false);
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxRetries = options.maxRetries ?? 3;
-  const body = JSON.stringify({ state, model: config.model || JEV_MODEL_DEFAULT, questions });
+  const model = resolveDecisionModel(config.model);
+  const body = JSON.stringify({
+    model,
+    input: serializeDecisionInput(state),
+    questions: normalizeQuestions(questions),
+  });
   let lastError: JevError | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs ?? 30_000);
     try {
-      const res = await fetchImpl(config.endpoint || JEV_ENDPOINT, {
+      const res = await fetchImpl(config.endpoint || GEMINI_DECISIONS_ENDPOINT, {
         method: "POST",
-        headers: { authorization: `Bearer ${config.apiKey}`, "content-type": "application/json" },
+        headers: { "x-goog-api-key": config.apiKey, "content-type": "application/json" },
         body,
         signal: controller.signal,
       });
-      if (res.ok) return (await res.json()) as JevResponse;
+      if (res.ok) {
+        const raw = (await res.json()) as {
+          model?: string;
+          answers?: Record<string, JevAnswer>;
+          prompt_feedback?: { block_reason?: string };
+          usage?: { input_tokens?: number; total_input_tokens?: number; output_tokens?: number };
+        };
+        const answers = raw.answers ?? {};
+        if (raw.prompt_feedback?.block_reason && Object.keys(answers).length === 0) {
+          throw new JevError(`Gemini Decisions blocked input: ${raw.prompt_feedback.block_reason}`, res.status, false);
+        }
+        return {
+          model: raw.model || model,
+          answers,
+          usage: {
+            input_tokens: raw.usage?.total_input_tokens ?? raw.usage?.input_tokens ?? 0,
+            output_tokens: raw.usage?.output_tokens ?? 0,
+          },
+        };
+      }
       const text = await res.text().catch(() => "");
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
-      lastError = new JevError(`Jev returned ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, retryable);
+      lastError = new JevError(`Gemini Decisions returned ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, retryable);
       if (!retryable) throw lastError;
       const retryAfter = Number(res.headers.get("retry-after"));
       await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 20_000) : 500 * 2 ** attempt);
@@ -97,8 +167,10 @@ export async function jevEvaluate(
       clearTimeout(timer);
     }
   }
-  throw lastError ?? new JevError("Jev call failed", null, true);
+  throw lastError ?? new JevError("Gemini Decisions call failed", null, true);
 }
+
+export const decisionEvaluate = jevEvaluate;
 
 // ---------------------------------------------------------------------------
 // Reading answers
@@ -146,24 +218,24 @@ export function isYes(answer: JevAnswer | undefined | null, risk: DecisionRisk =
 export function jevConfigSchema() {
   return {
     type: "object",
-    title: "Smart sorting (Jev by TypeSafe)",
+    title: "Smart sorting (Gemini Decisions)",
     description:
-      "Optional smarter sorting and routing (triage, categories, lead scoring) with TypeSafe's Jev. Pick the same Paperclip secret in every PiB plugin. Leave it empty and the built-in rules are used.",
+      "Optional smarter sorting, spam filtering, and routing (triage, categories, lead scoring) powered by Google Gemini Decisions API (gemini-decision-1). Pick the same GEMINI_API_KEY Paperclip secret in every PiB plugin. Leave it empty and the built-in rules are used.",
     properties: {
-      apiKey: secretField("TypeSafe API key", "From typesafe.ai → API keys. Stored as a Paperclip secret."),
-      model: { type: "string", title: "Model", default: JEV_MODEL_DEFAULT, description: "Pinned version, e.g. jev-1.13.0. Change it on purpose; thresholds are tuned per version." },
+      apiKey: secretField("Gemini API key", "From Google AI Studio (aistudio.google.com → API keys). Stored as a Paperclip secret (GEMINI_API_KEY)."),
+      model: { type: "string", title: "Model", default: GEMINI_DECISION_MODEL_DEFAULT, description: "Gemini Decisions model, e.g. gemini-decision-1." },
       enabled: { type: "boolean", title: "Use smart sorting", default: true },
     },
   } as const;
 }
 
-/** Resolves the Jev settings for a company, or null when no key is set or it is switched off. */
+/** Resolves the Gemini Decisions settings for a company, or null when no key is set or it is switched off. */
 export async function decisionConfig(resolver: SecretResolver, config: Record<string, unknown> | null | undefined): Promise<DecisionClientConfig | null> {
   const jev = (config?.jev ?? null) as { enabled?: boolean; model?: string } | null;
   if (jev?.enabled === false) return null;
-  const apiKey = await resolver.get("jev.apiKey");
+  const apiKey = (await resolver.get("jev.apiKey")) ?? (await resolver.get("gemini.apiKey"));
   if (!apiKey) return null;
-  return { apiKey, model: typeof jev?.model === "string" && jev.model.trim() ? jev.model.trim() : JEV_MODEL_DEFAULT };
+  return { apiKey, model: resolveDecisionModel(jev?.model) };
 }
 
 export function decisionsMigration(ns: string): string {
@@ -268,7 +340,7 @@ export async function decide(ctx: PluginContext, companyId: string, input: Decid
   try {
     response = await jevEvaluate(input.config, input.state, input.questions, { fetchImpl: input.fetchImpl });
   } catch (error) {
-    ctx.logger.warn("Jev decision failed; falling back", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
+    ctx.logger.warn("Gemini decision failed; falling back", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
     return null;
   }
   const ids = await logAnswers(ctx, companyId, { ...input, config: input.config }, response.answers ?? {}, response.model);
@@ -351,7 +423,7 @@ export async function decideBatch<T>(ctx: PluginContext, companyId: string, inpu
     try {
       response = await jevEvaluate(config, state, questions, { fetchImpl: input.fetchImpl });
     } catch (error) {
-      ctx.logger.warn("Jev batch failed; asking one item at a time", { purpose: input.purpose, items: chunk.length, error: error instanceof Error ? error.message : String(error) });
+      ctx.logger.warn("Gemini decision batch failed; asking one item at a time", { purpose: input.purpose, items: chunk.length, error: error instanceof Error ? error.message : String(error) });
     }
     if (!response) {
       // One bad item or a long request can fail a whole chunk: retry singly so nothing is lost.

@@ -98,29 +98,31 @@ describe("decisions", () => {
     team: { type: "choice", instructions: "Which team?", criteria: { billing: "Money", tech: "Bugs" } },
   };
   const okResponse = {
-    model: "jev-1.13.0",
     answers: {
-      urgent: { type: "noul", noul: 0.95 },
+      urgent: { type: "noul", noul: 0.95, confidence: 0.95 },
       team: { type: "choice", choice: "billing", probabilities: { billing: 0.9, tech: 0.1 }, confidence: 0.85 },
     },
-    usage: { input_tokens: 120 },
+    usage: { total_input_tokens: 120 },
   };
 
-  it("calls the API with the pinned model and retries 429", async () => {
-    const calls: Array<{ url: string; body: Record<string, unknown>; auth: string }> = [];
+  it("calls the Gemini Decisions API with gemini-decision-1 and retries 429", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown>; apiKey: string }> = [];
     let n = 0;
     const fetchImpl = (async (url: string, init: RequestInit) => {
-      calls.push({ url, body: JSON.parse(String(init.body)), auth: String((init.headers as Record<string, string>).authorization) });
+      calls.push({ url, body: JSON.parse(String(init.body)), apiKey: String((init.headers as Record<string, string>)["x-goog-api-key"]) });
       n += 1;
       if (n === 1) return new Response("slow down", { status: 429, headers: { "retry-after": "0" } });
       return new Response(JSON.stringify(okResponse), { status: 200 });
     }) as unknown as typeof fetch;
-    const res = await jevEvaluate({ apiKey: "k" }, { text: "Help" }, questions, { fetchImpl });
+    const res = await jevEvaluate({ apiKey: "k", model: "jev-1.13.0" }, { text: "Help" }, questions, { fetchImpl });
     expect(res.answers.team).toMatchObject({ choice: "billing" });
+    expect(res.model).toBe("gemini-decision-1");
+    expect(res.usage?.input_tokens).toBe(120);
     expect(calls).toHaveLength(2);
-    expect(calls[0]!.url).toBe("https://api.typesafe.ai/v1/systemone");
-    expect(calls[0]!.body.model).toBe("jev-1.13.0");
-    expect(calls[0]!.auth).toBe("Bearer k");
+    expect(calls[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+    expect(calls[0]!.body.model).toBe("gemini-decision-1");
+    expect(calls[0]!.body.input).toBe(JSON.stringify({ text: "Help" }));
+    expect(calls[0]!.apiKey).toBe("k");
   });
 
   it("does not retry client errors", async () => {

@@ -183,7 +183,7 @@ const instanceConfigSchema: JsonSchema = {
       ...jevConfigSchema(),
       title: "Smart matching for company memory (optional)",
       description:
-        "An AI service (Jev, from TypeSafe) picks which remembered facts each task needs, so agents get a short, relevant brief. Only the task's title and description and the candidate facts are sent. Without a key, briefs use keyword and recency matching (same size limit). Pick the same Paperclip secret you use in the other PiB plugins.",
+        "Google Gemini Decisions API picks which remembered facts each task needs, so agents get a short, relevant brief. Only the task's title and description and the candidate facts are sent. Without a key, briefs use keyword and recency matching (same size limit). Pick the same GEMINI_API_KEY Paperclip secret you use in the other PiB plugins.",
     },
     governor: {
       type: "object",

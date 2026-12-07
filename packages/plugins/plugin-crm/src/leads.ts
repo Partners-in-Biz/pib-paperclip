@@ -36,6 +36,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { asRecord, contactsByEmail, contactsByHandle, getAccount, getContact, insertActivityOnce, insertContact, insertLink, saveContact, table } from "./db.js";
 import { createContact, fillContact, isNewsletterOrigin, linkContact, normalizeEmail, type ContactDraft } from "./domain.js";
+import { checkLeadSpam } from "./jev.js";
 import { oneLine, type Attribution } from "./lead-form.js";
 import { settleCapture } from "./lead-store.js";
 import { leadBand } from "./lead-levels.js";
@@ -271,6 +272,19 @@ export async function intakeLead(ctx: PluginContext, companyId: string, eventTyp
   }
 
   if (await ownAddress(ctx, companyId, lead)) return { key, status: "ignored", contactId: null, reason: "The lead is our own sending address." };
+
+  const spam = await checkLeadSpam(ctx, companyId, {
+    key: lead.key,
+    email: lead.email ?? null,
+    name: lead.name ?? null,
+    company: extras?.company ?? null,
+    source: lead.source,
+    text: extras?.message || lead.text,
+  });
+  if (spam.spam) {
+    ctx.logger.info("CRM lead intake ignored: spam", { key: lead.key, source: lead.source, reason: spam.reason, by: spam.source, probability: spam.probability });
+    return { key, status: "ignored", contactId: null, reason: `Filtered as spam (${spam.reason ?? "spam"}).` };
+  }
 
   const seen = await inboxResult(ctx, `lead:${lead.key}`);
   if (seen) return { key, status: "stored", contactId: typeof seen.contactId === "string" ? seen.contactId : null };

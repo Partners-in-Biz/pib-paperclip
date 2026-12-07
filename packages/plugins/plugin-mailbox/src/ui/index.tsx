@@ -851,7 +851,27 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const failedSends = (snapshot?.sendCounts.failed ?? 0) + (snapshot?.sendCounts.retrying ?? 0);
   const reconnects = accounts.filter((a) => a.status === "needs_reconnect").length;
   const hasData = Boolean(snapshot && (accounts.length || allDrafts.length || snapshot.unreadCount || Object.keys(snapshot.sendCounts).length || Object.keys(snapshot.categoryCounts).length));
-  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? "An agent that was removed";
+  const pluginDrafterLabel = (id: string): string | null => {
+    const known: Record<string, string> = {
+      "partnersinbiz.crm": "CRM",
+      "partnersinbiz.seo": "SEO",
+      "partnersinbiz.billing": "Billing",
+      "partnersinbiz.campaigns": "Campaigns",
+      "partnersinbiz.social": "Social",
+      "partnersinbiz.accounting": "Accounting",
+      "partnersinbiz.ads": "Ads",
+      "partnersinbiz.mailbox": "Mailbox",
+      "partnersinbiz.cockpit": "Cockpit",
+      "partnersinbiz.studio": "Studio",
+    };
+    if (known[id]) return known[id]!;
+    if (id.startsWith("partnersinbiz.")) {
+      const slug = id.slice("partnersinbiz.".length);
+      return slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : null;
+    }
+    return null;
+  };
+  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? pluginDrafterLabel(id) ?? "An agent that was removed";
   const drafterName = (by: Draft["drafted_by"]) => !by ? "Not recorded" : by.kind === "agent" ? agentName(by.id) : by.id === context.userId ? "You" : people.get(by.id) ?? "A person";
   const addressOf = (id: string) => accounts.find((account) => account.id === id)?.address ?? "A removed mailbox";
 

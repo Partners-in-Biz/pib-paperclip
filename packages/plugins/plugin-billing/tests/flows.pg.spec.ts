@@ -620,10 +620,10 @@ describe.skipIf(!available)("billing flows (postgres)", () => {
           expect(body.messages[0].content[0].type).toBe("image");
           return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ vendor: "Takealot", date: "2026-09-10", totalMinor: 115_000, vatMinor: 15_000, currency: "ZAR" }) }] });
         }
-        if (String(url).includes("typesafe.ai")) {
+        if (String(url).includes("generativelanguage.googleapis.com/v1beta/decisions")) {
           const body = JSON.parse(String(init?.body));
-          expect(JSON.stringify(body.state)).not.toContain("115000");
-          return Response.json({ model: "jev-1.13.0", answers: { category: { type: "choice", choice: "equipment", probabilities: { equipment: 0.93 }, confidence: 0.93 }, vat_claimable: { type: "noul", noul: 0.97 } } });
+          expect(String(body.input)).not.toContain("115000");
+          return Response.json({ answers: { category: { type: "choice", choice: "equipment", probabilities: { equipment: 0.93 }, confidence: 0.93 }, vat_claimable: { type: "noul", noul: 0.97, confidence: 0.97 } } });
         }
         return new Response("", { status: 404 });
       }) as typeof fetch;

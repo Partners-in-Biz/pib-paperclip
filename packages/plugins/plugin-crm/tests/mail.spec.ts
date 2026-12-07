@@ -99,8 +99,14 @@ interface JevReply {
 function stubJev(answer: JevReply) {
   const calls: Array<{ state: unknown; questions: string[] }> = [];
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
-    const body = JSON.parse(String(init.body)) as { state: unknown; questions: Record<string, unknown> };
-    calls.push({ state: body.state, questions: Object.keys(body.questions) });
+    const body = JSON.parse(String(init.body)) as { input: string; questions: Record<string, unknown> };
+    let state: unknown = body.input;
+    try {
+      state = JSON.parse(body.input);
+    } catch {
+      state = body.input;
+    }
+    calls.push({ state, questions: Object.keys(body.questions) });
     const answers: Record<string, unknown> = {};
     if (body.questions.reply_kind && answer.reply) {
       answers.reply_kind = { type: "choice", choice: answer.reply.choice, probabilities: { [answer.reply.choice]: answer.reply.confidence }, confidence: answer.reply.confidence };

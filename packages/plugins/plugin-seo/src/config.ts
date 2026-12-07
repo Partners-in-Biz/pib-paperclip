@@ -190,7 +190,7 @@ export function validateSeoConfig(raw: Record<string, unknown>): { ok: boolean; 
   }
   const jev = (raw.jev && typeof raw.jev === "object" ? raw.jev : {}) as Record<string, unknown>;
   if (typeof jev.apiKey === "string" && jev.apiKey.trim()) {
-    warnings.push("TypeSafe API key is stored as plain text; pick a Paperclip secret instead.");
+    warnings.push("Gemini API key is stored as plain text; pick a Paperclip secret instead.");
   }
   return { ok: errors.length === 0, errors, warnings };
 }
