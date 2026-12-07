@@ -210,16 +210,25 @@ describe.skipIf(!available)("Google Business Profile snapshots and checks on Pos
     expect(await keys()).toEqual(["gbp-record:2026-12", "gbp-record:2027-01", "gbp-reviews:2026-12", "gbp-reviews:2027-01"]);
   });
 
-  it("a v4 sprint and a software-plan sprint get no line; a sprint that is not seeded or is paused gets none", async () => {
+  it("a v4 sprint, a v5 software or ecommerce sprint and an unknown plan get no line; the local and professional plans do; an unseeded or paused sprint gets none", async () => {
     await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 4 WHERE id = 'sp-1'`);
     expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await seeded())).toEqual({ applies: false, added: [] });
-    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 5, template_id = 'outrank-90', seeded_at = now() WHERE id = 'sp-1'`);
-    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow())).toEqual({ applies: false, added: [] });
+    // Every plan is template version 5: the version alone does not decide, the plan does.
+    for (const templateId of [PLAN_TEMPLATE_IDS.saas, PLAN_TEMPLATE_IDS.ecommerce, "not-a-plan"]) {
+      await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 5, template_id = $1, seeded_at = now() WHERE id = 'sp-1'`, [templateId]);
+      expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow()), templateId).toEqual({ applies: false, added: [] });
+    }
     await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_id = $1, seeded_at = NULL WHERE id = 'sp-1'`, [PLAN_TEMPLATE_IDS.local]);
     expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow())).toEqual({ applies: false, added: [] });
     expect((await runMonthlyGbp(env, infoOn("2026-12-07"), await seeded("sp-p"))).applies).toBe(false);
     expect(await lines("sp-1")).toEqual([]);
     expect(await lines("sp-p")).toEqual([]);
+    // Controls: the local and the professional plan both get the record line.
+    for (const templateId of [PLAN_TEMPLATE_IDS.local, PLAN_TEMPLATE_IDS.professional]) {
+      await pg.client.query(`DELETE FROM ${NAMESPACE}.needs_you`);
+      await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_id = $1, seeded_at = now() WHERE id = 'sp-1'`, [templateId]);
+      expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow()), templateId).toEqual({ applies: true, added: ["gbp-record:2026-12"] });
+    }
   });
 
   it("the record line shows when there is no snapshot, or the newest is 30 days old; not when it is newer", async () => {

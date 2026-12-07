@@ -145,7 +145,7 @@ const SHOWME: DirectorySeed = { source: "Showme", domain: "showme.co.za", dr: nu
 
 /**
  * PAR-16197 T5b: free South African directories and listing sites, each answering HTTP 200 on its home page when checked live
- * (the check output is in the PR). They feed the 80-citation target; a site that later stops answering is dropped here.
+ * to a plain GET with no custom User-Agent (the check output is in the PR). They feed the 80-citation target; a site that later stops answering is dropped here.
  * Brabys, Cylex, Yell and Yellosa are real but answer a script with 403 (a bot wall), so they stay in the plans as before and
  * are not counted in this list.
  */
@@ -172,7 +172,7 @@ export const SA_DIRECTORY_SEEDS: DirectorySeed[] = [
   { source: "Bizcommunity", domain: "bizcommunity.com", dr: null },
   { source: "Tuugo South Africa", domain: "tuugo.co.za", dr: null },
   { source: "Find Us Here", domain: "find-us-here.com", dr: null },
-  { source: "Brownbook", domain: "brownbook.net", dr: null },
+  { source: "Business Directory (SA)", domain: "business-directory.co.za", dr: null },
   { source: "Tupalo", domain: "tupalo.com", dr: null },
   { source: "Express Business Directory", domain: "expressbusinessdirectory.com", dr: null },
 ];

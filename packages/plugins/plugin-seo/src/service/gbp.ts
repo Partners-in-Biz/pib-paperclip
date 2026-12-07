@@ -22,7 +22,7 @@ import {
 import { gbpRecordItem, gbpReviewsItem, monthlyGbpKeys } from "../engine/items.js";
 import { isRunning } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
-import { businessTypeOf } from "../templates/plans.js";
+import { PLAN_TEMPLATE_IDS } from "../templates/plans.js";
 import { recordCheckFindings } from "./checks.js";
 import { actorId, isoDateParam, num, oneOf, reqStr, SeoError, str, strList, bool, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
 import { assertWritable, requireSprint } from "./context.js";
@@ -116,6 +116,9 @@ export async function gbpCheckTool(env: Env, companyId: string, params: Params):
   return { sprintId: sprint.id, multiLocation, locations, findings: findings.map((f) => f.finding), ...stored };
 }
 
+/** The plans that have a Google Business Profile (the week-1 `w1-gbp-complete` task and the review engine). */
+const GBP_PLAN_TEMPLATE_IDS: readonly string[] = [PLAN_TEMPLATE_IDS.local, PLAN_TEMPLATE_IDS.professional];
+
 /**
  * PAR-16197 T5b: the monthly Google Business lines on the sprint's Needs you digest. Runs from the daily job and is idempotent
  * per sprint per month: a line whose key (`gbp-record:YYYY-MM`, `gbp-reviews:YYYY-MM`) is already on any recent digest, open or
@@ -125,10 +128,10 @@ export async function gbpCheckTool(env: Env, companyId: string, params: Params):
  * - Review line: the weakest location (engine/gbp.ts `weakestProfile`) when at least one snapshot exists. Nothing is sent to
  *   anyone: a person or the client asks the customers.
  *
- * Only for sprints seeded from template version 5, on a plan that has a Google Business Profile (not the software plan).
+ * Only for sprints seeded from template version 5, on the local and professional plans (the ones with a Google Business Profile; every plan is template version 5, so the version alone does not say).
  */
 export async function runMonthlyGbp(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<{ applies: boolean; added: string[] }> {
-  if (sprint.templateVersion < GBP_MONTHLY_MIN_VERSION || !sprint.seededAt || !isRunning(sprint.status) || businessTypeOf(sprint.templateId) === "saas") {
+  if (sprint.templateVersion < GBP_MONTHLY_MIN_VERSION || !sprint.seededAt || !isRunning(sprint.status) || !GBP_PLAN_TEMPLATE_IDS.includes(sprint.templateId)) {
     return { applies: false, added: [] };
   }
   const keys = monthlyGbpKeys(info.today.slice(0, 7));
