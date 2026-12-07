@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { liveSessionAction } from "../src/actions.js";
 import { settingsFrom } from "../src/config.js";
-import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS, POST_TO_AGENT_DECLARATION } from "../src/gemini-live.js";
+import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS, OPEN_IN_APP_DECLARATION, POST_TO_AGENT_DECLARATION } from "../src/gemini-live.js";
 import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_SCREEN_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
 import { reserveLiveSlice } from "../src/spend.js";
 
@@ -130,7 +130,7 @@ describe("the Gemini mint", () => {
         outputAudioTranscription: {},
         contextWindowCompression: { triggerTokens: "8000", slidingWindow: { targetTokens: "5000" } },
         proactivity: { proactiveAudio: true, proactiveVideo: false },
-        tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION] }],
+        tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION, OPEN_IN_APP_DECLARATION] }],
       },
     });
     expect(body.bidiGenerateContentSetup).not.toHaveProperty("sessionResumption");

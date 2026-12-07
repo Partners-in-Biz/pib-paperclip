@@ -40,15 +40,33 @@ export interface BriefingEvent {
   title: string;
 }
 
+export interface BriefingApproval {
+  type: string;
+  title: string;
+}
+
+export interface BriefingTeammate {
+  name: string;
+  role: string;
+}
+
 export interface BriefingInput {
   agentName: string;
   agentRole: string | null;
+  agentTitle?: string | null;
+  agentCapabilities?: string | null;
   personName: string | null;
   companyName: string | null;
   now: Date;
   /** IANA zone of the person's browser, e.g. "Africa/Johannesburg". */
   timeZone: string;
   pageIssueRef: string | null;
+  /** Short summary of the open task when the call started on a task page. */
+  currentTask?: string | null;
+  /** Active teammates (name + title/role) so the agent knows who else is in the company. */
+  team?: BriefingTeammate[] | null;
+  /** Pending board approvals waiting on the person. */
+  pendingApprovals?: BriefingApproval[] | null;
   /** Null: not read (no source or the read failed). */
   calendar: BriefingEvent[] | null;
   /** Null: not read. */
@@ -75,19 +93,43 @@ export function localNow(now: Date, timeZone: string): string {
 /** The briefing text: plain short lines, capped at BRIEFING_MAX_CHARS. */
 export function buildBriefing(input: BriefingInput): string {
   const lines: string[] = [];
-  const role = input.agentRole ? `, ${quoted(input.agentRole, 80)}` : "";
+  const roleText = input.agentTitle?.trim() || input.agentRole?.trim() || null;
+  const role = roleText ? `, ${quoted(roleText, 80)}` : "";
   lines.push(`You speak for ${quoted(input.agentName, 80)}${role}${input.companyName ? ` at ${quoted(input.companyName, 80)}` : ""}.`);
+  if (input.agentCapabilities?.trim()) {
+    lines.push(`Your remit: ${quoted(input.agentCapabilities, 280)}`);
+  }
   lines.push(input.personName ? `You are talking with ${quoted(input.personName, 80)}.` : "The person's name is not known.");
   lines.push(`Now: ${localNow(input.now, input.timeZone)}.`);
   if (input.pageIssueRef) {
     const ref = quoted(input.pageIssueRef, 20);
     lines.push(`They opened the call from task ${ref}; "this task" means ${ref}.`);
+    if (input.currentTask?.trim()) lines.push(`Current task: ${quoted(input.currentTask, 240)}`);
+  }
+
+  if (input.team && input.team.length > 0) {
+    const roster = input.team
+      .slice(0, 15)
+      .map((m) => (m.role ? `${quoted(m.name, 40)} (${quoted(m.role, 40)})` : quoted(m.name, 40)))
+      .join(", ");
+    lines.push(`Team: ${roster}`);
   }
 
   lines.push("", "Calendar today:");
-  if (input.calendar === null) lines.push("Not available to you on this call. For calendar questions, hand off to the agent.");
+  if (input.calendar === null) lines.push("Not available in this briefing yet. For calendar questions, check via post_to_agent.");
   else if (input.calendar.length === 0) lines.push("Nothing on the calendar today.");
   else for (const e of input.calendar.slice(0, 12)) lines.push(`${quoted(e.start, 20)} ${quoted(e.title, TITLE_CHARS)}`);
+
+  if (input.pendingApprovals !== undefined && input.pendingApprovals !== null) {
+    lines.push("", "Pending approvals waiting on them:");
+    if (input.pendingApprovals.length === 0) lines.push("None pending.");
+    else {
+      lines.push(`${input.pendingApprovals.length} pending. Top ${Math.min(5, input.pendingApprovals.length)}:`);
+      for (const a of input.pendingApprovals.slice(0, 5)) {
+        lines.push(`${quoted(a.type, 30)}: ${quoted(a.title, TITLE_CHARS)}`);
+      }
+    }
+  }
 
   lines.push("", "Their open Paperclip items:");
   if (input.openItems === null) lines.push("Not loaded. For questions about their items, hand off to the agent.");
@@ -130,6 +172,7 @@ export function buildGeminiInstructions(input: BriefingInput): string {
     "- A message starting with `[Activity]` is quiet live status of what your lookup is doing right now. Do not blurt it out on every tick; use it naturally if the person asks what is happening or if you want to give a brief reassurance (\"Still pulling up your calendar, one second\").",
     "- A message starting with `[Update]` contains the findings from your lookup (and the full details are also visible on screen in the chat above). Talk back the real findings conversationally out loud — walk through the key points, items, or answers clearly instead of saying \"it's in the chat\" or skipping details. Mention what is on screen only as a helpful complement (\"I've put the full table up on screen too\").",
     "- A message starting with `[Status]` is a system note: convey its point naturally in one short sentence.",
+    "- Because the screen above the voice bar stays open, you can call `open_in_app` whenever the person asks to see a task (e.g. \"PAR-16648\"), another chat (\"chat:marcus\"), or a workspace view (\"inbox\", \"dashboard\", \"tasks\", \"agents\", \"projects\", \"goals\", \"costs\") — or when pulling a task up on screen helps explain your findings.",
     "",
     "# Never",
     "- Never invent a status, a task id, a date, a meeting or a result. If it is not in the briefing or an `[Update]`, say you will check and call `post_to_agent`.",
@@ -217,6 +260,36 @@ export interface LoadBriefingOptions {
   timeoutMs?: number;
 }
 
+interface ApprovalRow {
+  type?: string | null;
+  payload?: { title?: string | null; name?: string | null; summary?: string | null; subject?: string | null } | null;
+}
+
+const INACTIVE_TEAM = new Set(["terminated", "archived", "deleted"]);
+
+/** Summarizes pending board approvals safely for the briefing. */
+export function summariseApprovals(rows: ApprovalRow[]): BriefingApproval[] {
+  return rows.slice(0, 10).map((r) => {
+    const p = r?.payload;
+    const rawTitle = p?.title ?? p?.name ?? p?.subject ?? p?.summary ?? r?.type ?? "Pending approval";
+    return {
+      type: String(r?.type ?? "approval").replace(/_/g, " "),
+      title: String(rawTitle),
+    };
+  });
+}
+
+/** Active teammates (excluding the current agent) so the voice knows who else is on the team. */
+export function teamRoster(agents: AgentRow[], selfId: string | null): BriefingTeammate[] {
+  return agents
+    .filter((a) => a && a.id !== selfId && !INACTIVE_TEAM.has(String(a.status ?? "").toLowerCase()))
+    .slice(0, 15)
+    .map((a) => ({
+      name: a.name,
+      role: (a.title?.trim() || a.role?.trim() || "").replace(/_/g, " "),
+    }));
+}
+
 /**
  * Reads everything the briefing needs in parallel under one deadline; a part that fails or is late is left out
  * (the briefing says so) and never stops the call.
@@ -225,9 +298,10 @@ export async function loadBriefing(opts: LoadBriefingOptions): Promise<BriefingI
   const deadlineAt = Date.now() + (opts.timeoutMs ?? BRIEFING_TIMEOUT_MS);
   const { api, companyId, context, agents } = opts;
   const chat = new AgentChat({ api, companyId, agentRef: context.agentRef, context });
-  const [session, items, target] = await Promise.all([
+  const [session, items, approvals, target] = await Promise.all([
     raceDeadline(api.get<{ user?: { name?: string | null } | null }>("/auth/get-session"), deadlineAt),
     raceDeadline(api.get<IssueRow[]>(`/companies/${companyId}/issues?assigneeUserId=me&status=${OPEN_STATUSES}&limit=100`), deadlineAt),
+    raceDeadline(api.get<ApprovalRow[]>(`/companies/${companyId}/approvals?status=pending`), deadlineAt),
     raceDeadline<ChatTarget>(chat.resolve(), deadlineAt),
   ]);
   const personName = session.ok ? (session.value?.user?.name ?? null) : null;
@@ -237,11 +311,16 @@ export async function loadBriefing(opts: LoadBriefingOptions): Promise<BriefingI
   return {
     agentName: (target.ok ? target.value.agentName : null) ?? agent?.name ?? "the agent",
     agentRole: agent?.role ?? null,
+    agentTitle: agent?.title ?? null,
+    agentCapabilities: agent?.capabilities ?? null,
     personName,
     companyName: opts.companyName,
     now: opts.now ?? new Date(),
     timeZone: opts.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
     pageIssueRef: context.kind === "task" ? context.issueRef : null,
+    currentTask: context.kind === "task" ? context.aboutLine : null,
+    team: teamRoster(agents, agent?.id ?? null),
+    pendingApprovals: approvals.ok && Array.isArray(approvals.value) ? summariseApprovals(approvals.value) : null,
     calendar: null,
     openItems: items.ok && Array.isArray(items.value) ? summariseItems(items.value) : null,
     chatComments: comments.ok && Array.isArray(comments.value) ? chatLines(comments.value, agents, personName) : null,

@@ -758,6 +758,12 @@ export function LivePanel({
           // On Gemini the call is a conversation with the briefing; on Grok it passes every utterance on, as before.
           ...(briefing ? { conversation: { instructions: buildGeminiInstructions({ ...briefing, companyName }) } } : {}),
           onActivity: setActivity,
+          onNavigate: (path: string) => {
+            if (window.location.pathname === path) return;
+            window.history.pushState({}, "", path);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          },
+          onAutoClose: () => onClose(),
           userId,
           refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
           // A Gemini call that fails before its first audio restarts here, and stays on Grok.

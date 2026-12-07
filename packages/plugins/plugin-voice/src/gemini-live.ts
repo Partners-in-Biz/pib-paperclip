@@ -1,11 +1,12 @@
 import { GEMINI_LIVE_NEW_SESSION_SECONDS } from "./limits.js";
 import { LIVE_CONTEXT_TARGET_TOKENS, LIVE_CONTEXT_TRIGGER_TOKENS, LIVE_SLICE_MINUTES, type LiveThinkingLevel } from "./live-price.js";
-import { GEMINI_AUTH_TOKENS_URL, GEMINI_LIVE_MODEL, GEMINI_POST_TO_AGENT } from "./namespace.js";
+import { GEMINI_AUTH_TOKENS_URL, GEMINI_LIVE_MODEL, GEMINI_OPEN_IN_APP, GEMINI_POST_TO_AGENT } from "./namespace.js";
 import { VoiceError } from "./xai.js";
 
 type FetchLike = typeof fetch;
 
 export const POST_TO_AGENT = GEMINI_POST_TO_AGENT;
+export const OPEN_IN_APP = GEMINI_OPEN_IN_APP;
 
 /**
  * Locked in the token like the rest of the setup, so a client cannot add tools. The browser does the post with the
@@ -21,6 +22,20 @@ export const POST_TO_AGENT_DECLARATION = {
       text: { type: "STRING", description: "The request in the person's own words, complete enough to act on without the call." },
     },
     required: ["text"],
+  },
+};
+
+/** Safe same-origin Paperclip SPA navigation so the agent can pull up a task, chat, or view on the open screen. */
+export const OPEN_IN_APP_DECLARATION = {
+  name: OPEN_IN_APP,
+  description:
+    "Open a Paperclip task, agent chat, or workspace screen for the person to see while the voice call continues. Accepts a task ref (e.g. 'PAR-16648'), a chat target (e.g. 'chat:marcus'), or a workspace view ('inbox', 'dashboard', 'tasks', 'agents', 'projects', 'goals', 'costs').",
+  parameters: {
+    type: "OBJECT",
+    properties: {
+      target: { type: "STRING", description: "Task ref (PAR-123), chat:<agent>, or view name (inbox, dashboard, tasks, agents, projects, goals, costs)." },
+    },
+    required: ["target"],
   },
 };
 
@@ -83,7 +98,7 @@ export function geminiLiveSetup(lock: GeminiLiveLock) {
     },
     // Inside the one top-level `proactivity` mask entry, never a nested mask path (T0 check 3).
     proactivity: { proactiveAudio: true, proactiveVideo: lock.proactiveVideo },
-    tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION] }],
+    tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION, OPEN_IN_APP_DECLARATION] }],
   };
 }
 
