@@ -730,6 +730,15 @@ const plugin = definePlugin({
       const where = await kitScope(me.companyId, p, me.restriction);
       return importStockAction(ctx, me.companyId, where, p, { projectId: typeof p.projectId === "string" ? p.projectId : null, issueId: null });
     });
+    action("studio-qa-asset", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      const assetId = String(p.assetId ?? "").trim();
+      if (!assetId) throw new StudioError("assetId is required.", "bad_input");
+      const row = await getAssetRow(ctx, me.companyId, assetId);
+      assertOpenToPerson(scopeOfRow(row), me.restriction);
+      return qaStudioAsset(ctx, me.companyId, p, null);
+    });
     // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
     const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
       const where = await resolveScope(ctx, companyId, scopeInput({ client: p.client ?? null }) ?? null);

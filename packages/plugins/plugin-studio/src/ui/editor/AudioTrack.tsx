@@ -225,13 +225,22 @@ function VoiceoverDialog({ busy, at, options, onSpeak, onWrite, onClose }: {
   );
 }
 
-function MusicDialog({ busy, at, provider, onMake, onClose }: {
+type MusicChoice = { key: string; label: string; isDefault?: boolean; configured?: boolean };
+
+function MusicDialog({ busy, at, provider: defaultProvider, options, onMake, onClose }: {
   busy: boolean;
   provider: string | undefined;
+  options?: readonly MusicChoice[];
   at: number;
-  onMake: (p: { prompt: string; duration: number; at: number }) => Promise<MusicOutcome>;
+  onMake: (p: { prompt: string; duration: number; at: number; provider?: string }) => Promise<MusicOutcome>;
   onClose: () => void;
 }) {
+  const choices = useMemo(() => {
+    const avail = (options ?? []).filter((o) => o.configured !== false);
+    if (avail.length > 0) return avail;
+    return defaultProvider ? [{ key: defaultProvider, label: defaultProvider === "gemini" ? "Google Lyria (Gemini)" : "Stable Audio 2.5", isDefault: true, configured: true }] : [];
+  }, [options, defaultProvider]);
+  const [provider, setProvider] = useState<string | undefined>(() => choices.find((c) => c.isDefault)?.key ?? choices[0]?.key ?? defaultProvider);
   const [text, setText] = useState("");
   const [seconds, setSeconds] = useState(String(MUSIC_DEFAULT_SECONDS));
   const [problem, setProblem] = useState<string | null>(null);
@@ -245,7 +254,7 @@ function MusicDialog({ busy, at, provider, onMake, onClose }: {
     if ("error" in made || busy || working || final) return;
     setWorking(true);
     setProblem(null);
-    const out = await onMake(made);
+    const out = await onMake(provider ? { ...made, provider } : made);
     setWorking(false);
     if (out.kind === "placed") return onClose();
     if (out.kind === "synthesizing") return setFinal(out.message);
@@ -268,6 +277,13 @@ function MusicDialog({ busy, at, provider, onMake, onClose }: {
     >
       {final ? <PageMessage tone="warning" message={final} /> : (
         <>
+          {choices.length > 0 ? (
+            <Field label="Provider">
+              <select aria-label="Music provider" data-music-provider value={provider ?? choices[0]!.key} onChange={(e) => setProvider(e.target.value)} style={input}>
+                {choices.map((c) => <option key={c.key} value={c.key}>{c.label}{c.isDefault ? " (default)" : ""}</option>)}
+              </select>
+            </Field>
+          ) : null}
           <Field label="Prompt"><textarea aria-label="Music prompt" data-music-text value={text} rows={5} onChange={(e) => setText(e.target.value)} style={{ ...input, resize: "vertical", font: "inherit" }} /></Field>
           <span data-music-count style={{ fontSize: 12, opacity: 0.75, overflowWrap: "anywhere", color: chars > MUSIC_MAX_PROMPT_CHARS ? "#e5484d" : undefined }}>{chars} / {MUSIC_MAX_PROMPT_CHARS} characters</span>
           <Field label="Length (seconds)"><input aria-label="Music length in seconds" type="number" min={1} max={180} step={1} value={seconds} onChange={(e) => setSeconds(e.target.value)} style={input} /></Field>
@@ -294,7 +310,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
   const [speaking, setSpeaking] = useState(false);
   const [composing, setComposing] = useState(false);
   // Only the music button depends on this read: Add audio and the rest work when it fails or music is off.
-  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[] }; geminiWrite?: boolean }>("overview", companyId ? { companyId } : undefined);
+  const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[]; music?: MusicChoice[] }; geminiWrite?: boolean }>("overview", companyId ? { companyId } : undefined);
   const writeAction = useStudioAction("gemini-write");
   const addSfxAction = useStudioAction("video-edit-add-sfx");
   const musicStatus = overview.data?.providers?.find((p) => p.capability === "music" && p.configured);
@@ -325,7 +341,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
         return out.text;
       }
     : undefined;
-  const makePicked = async (p: { prompt: string; duration: number; at: number }): Promise<MusicOutcome> => {
+  const makePicked = async (p: { prompt: string; duration: number; at: number; provider?: string }): Promise<MusicOutcome> => {
     const out = await store.music(p);
     if (out.kind === "placed") store.selectClip(out.clipId);
     return out;
@@ -400,7 +416,7 @@ export function AudioTrack({ store }: { store: EditorStore }) {
       {clip ? <BeatPanel store={store} clip={clip} /> : null}
       {error ? <div role="alert" style={{ color: "#e5484d", fontSize: 12, overflowWrap: "anywhere" }}>{error}</div> : null}
       {speaking ? <VoiceoverDialog busy={busy} at={playhead} options={overview.data?.providerOptions?.tts} onSpeak={speakPicked} onWrite={writeScript} onClose={() => setSpeaking(false)} /> : null}
-      {composing ? <MusicDialog busy={busy} at={playhead} provider={musicStatus?.provider} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
+      {composing ? <MusicDialog busy={busy} at={playhead} provider={musicStatus?.provider} options={overview.data?.providerOptions?.music} onMake={makePicked} onClose={() => setComposing(false)} /> : null}
       {adding ? <PickDialog companyId={companyId} client={client} busy={busy} onPick={addPicked} onClose={() => setAdding(false)} /> : null}
     </div>
   );
