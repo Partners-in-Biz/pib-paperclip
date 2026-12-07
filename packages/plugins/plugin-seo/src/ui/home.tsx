@@ -123,10 +123,10 @@ function NewSprintExtras({ data, onChanged, onMessage }: { data: LoadResult; onC
   }
   return (
     <details style={{ fontSize: 13 }}>
-      <summary style={{ cursor: "pointer", color: tokens.muted, minHeight: 32 }}>Extras for new sprints (all off unless you turn them on)</summary>
+      <summary style={{ cursor: "pointer", color: tokens.muted, minHeight: 32 }}>Extras for new sprints (AI search on by default, the rest off)</summary>
       <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
         <span style={{ color: tokens.muted }}>
-          AI search, Google Analytics and page groups are off for every sprint. What you set here is only what a sprint created from now on starts with; running sprints keep their own setting (turn those on one by one, on the sprint's Integrations tab).
+          AI search (GEO) is on for new sprints unless you switch it off here; Google Analytics and page groups stay off until you turn them on. What you set here is only what a sprint created from now on starts with; running sprints keep their own setting (turn those on one by one, on the sprint's Integrations tab).
         </span>
         <ExtrasList states={data.newSprintExtras ?? []} subject="company" serviceAccountReady={Boolean(data.settings.serviceAccountEmail)} busy={busy} onSet={set} />
       </div>

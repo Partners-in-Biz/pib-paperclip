@@ -79,6 +79,7 @@ export async function sprintAuditInput(env: Env, sprint: db.Sprint): Promise<Geo
     needsAddress: businessTypeOf(sprint.templateId) !== "saas",
     brandNames: [sprint.siteName, sprint.clientName].filter((n): n is string => Boolean(n && n.trim())),
     preferredPages: preferred,
+    templateVersion: sprint.templateVersion,
     directories: backlinks.filter((b) => (b.type === "directory" || b.type === "citation") && b.url).map((b) => ({ url: b.url!, source: b.source })).slice(0, 8),
   };
 }
