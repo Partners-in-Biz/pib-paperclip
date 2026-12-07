@@ -19,23 +19,11 @@ export type ClassedWakeCausingActor =
   | SystemCausingActor;
 
 /**
- * @deprecated The causing actor before PAR-16697: a system wake with no
- * origin. It is read as origin `unattributed`, which is refused (`none`).
- * Server source outside tests must name an origin; a structural test in
- * `causing-actor.test.ts` fails on this literal there.
+ * What a wake call passes. A system wake always names its origin: the legacy
+ * literal `"system"` (no origin) was removed in PAR-17144 and no longer
+ * compiles.
  */
-export type LegacySystemCausingActor = "system";
-
-/** What a wake call may pass: a classed actor, or the legacy system literal. */
-export type WakeCausingActor = ClassedWakeCausingActor | LegacySystemCausingActor;
-
-/** The classed form of a causing actor: the legacy literal is `unattributed`. */
-export function classedWakeCausingActor(actor: WakeCausingActor): ClassedWakeCausingActor;
-export function classedWakeCausingActor(actor: WakeCausingActor | null | undefined): ClassedWakeCausingActor | null;
-export function classedWakeCausingActor(actor: WakeCausingActor | null | undefined): ClassedWakeCausingActor | null {
-  if (!actor) return null;
-  return actor === "system" ? systemCausingActor("unattributed") : actor;
-}
+export type WakeCausingActor = ClassedWakeCausingActor;
 
 /**
  * Every system origin a wake can name (PAR-16697 stage 1, closed union). Each
@@ -240,7 +228,7 @@ export interface CausingPerson {
 /**
  * The person bound by H who caused a wake: the acting user, or the person the
  * acting run works for (read from the run row, scoped to its agent and
- * company). Null for "system", a run with no person, an agent with no run, or a
+ * company). Null for a system wake, a run with no person, an agent with no run, or a
  * person H does not bind. A failed read throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`.
  */
 export async function causingPersonFor(
@@ -248,7 +236,7 @@ export async function causingPersonFor(
   companyId: string,
   causingActor: WakeCausingActor | null | undefined,
 ): Promise<CausingPerson | null> {
-  const actor = classedWakeCausingActor(causingActor);
+  const actor = causingActor ?? null;
   if (!actor || actor.type === "system" || memberRestrictionKillSwitchOn()) return null;
   let personId: string | null = actor.type === "user" ? actor.userId : null;
   if (actor.type === "agent" && actor.runId) {
@@ -278,7 +266,7 @@ export async function stampWakeCausingActor(
   contexts: Array<Record<string, unknown>>,
   causingActor: WakeCausingActor | null | undefined,
 ): Promise<void> {
-  const actor = classedWakeCausingActor(causingActor);
+  const actor = causingActor ?? null;
   for (const context of contexts) {
     delete context[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
     delete context[WAKE_CAUSE_CONTEXT_KEY];
