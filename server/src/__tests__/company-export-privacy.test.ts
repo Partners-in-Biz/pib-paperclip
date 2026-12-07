@@ -65,7 +65,7 @@ describe("company export privacy database support", () => {
     server.use((req, _res, next) => {
       req.actor = {
         type: "board", source: "session", userId, companyIds: [companyId], isInstanceAdmin: false,
-        memberships: [{ companyId, membershipRole: "operator", status: "active" }],
+        memberships: [{ companyId, membershipRole: "operator", status: "active", restricted: false, restrictionMode: "off" }],
       };
       next();
     });

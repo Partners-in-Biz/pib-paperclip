@@ -49,7 +49,7 @@ describe("partner item redaction", () => {
     itemType: "node",
     kind,
     updatedByAgentId: randomUUID(),
-    data: { kind, title: "Secret title", content: "Secret body", x: 0, y: 0, width: 1, height: 1, zIndex: 1, color: "yellow", ...data },
+    data: { kind, title: "Secret title", content: "Secret body", x: 0, y: 0, width: 1, height: 1, zIndex: 1, color: "yellow", ...data } as Record<string, unknown>,
   });
 
   it("blanks entity cards, drops links, issue queries, connector rows, plugin props and agent ids; keeps people's text", () => {

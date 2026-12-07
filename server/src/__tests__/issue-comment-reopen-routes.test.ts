@@ -320,7 +320,7 @@ function makeIssue(
 }
 
 function makeIssueUpdateReceipt(
-  existing: ReturnType<typeof makeIssue>,
+  existing: Omit<ReturnType<typeof makeIssue>, "assigneeAgentId"> & { assigneeAgentId: string | null },
   patch: Record<string, unknown>,
 ) {
   const fields = Object.fromEntries(

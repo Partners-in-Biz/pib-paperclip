@@ -68,7 +68,7 @@ const NOT_FOUND = { error: "Connection management resource not found" };
   const localBoard: RequestActor = { type: "board", userId: "local-board", source: "local_implicit", isInstanceAdmin: true };
   const agent = (agentId: string, onBehalfOfUserId: string | null): RequestActor => ({
     type: "agent", agentId, companyId, source: "agent_jwt", onBehalfOfUserId,
-    onBehalfOfMemberships: onBehalfOfUserId ? [{ companyId, membershipRole: roles[onBehalfOfUserId], status: "active" }] : [],
+    onBehalfOfMemberships: onBehalfOfUserId ? [{ companyId, membershipRole: roles[onBehalfOfUserId], status: "active", restricted: false, restrictionMode: "off" }] : [],
   });
   const appFor = (actor: RequestActor, access?: ReturnType<typeof accessService>) => {
     const app = express();

@@ -124,7 +124,7 @@ it("the context reading, task browsers and the email thread are closed; the runn
     const [task] = await db.insert(issues).values({ companyId, title: `Task ${randomUUID().slice(0, 8)}`, status: "todo",
       createdByUserId: owner, responsibleUserId: owner }).returning();
     const [forR, forO] = await db.insert(heartbeatRuns).values([R, O].map((worksFor) => ({
-      companyId, agentId, issueId: task!.id, scopeKind: "issue", status: "running", responsibleUserId: worksFor,
+      companyId, agentId, issueId: task!.id, scopeKind: "issue" as const, status: "running", responsibleUserId: worksFor,
     }))).returning();
     return { issueId: task!.id, agentId, forR: forR!.id, forO: forO!.id };
   };

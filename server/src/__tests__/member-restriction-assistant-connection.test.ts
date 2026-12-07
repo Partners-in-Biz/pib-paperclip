@@ -616,6 +616,7 @@ describe("assistant connection database support", () => {
     await setMode(mode);
     try {
       const app = express(); app.use(transfers.router);
+      if (!("url" in prepared)) throw new Error("expected an upload URL");
       const url = new URL(prepared.url);
       const res = await request(app).put(url.pathname + url.search).set("Content-Type", "text/plain").send(bytes);
       expect(putSpy).toHaveBeenCalledTimes(1);

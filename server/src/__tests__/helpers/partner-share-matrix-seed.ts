@@ -20,6 +20,12 @@ import {
   toolStdioCommandTemplates, userSecretDefinitions, workflows, workspaceOperations, type Db,
 } from "@paperclipai/db";
 import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
+
+// Seed rows only need to exist: the matrix never reads these JSON documents, so
+// an empty object stands in for the stored shape (no runtime value depends on it).
+type AiConnectionPoolRow = typeof aiConnectionPools.$inferInsert;
+type RoutineRevisionRow = typeof routineRevisions.$inferInsert;
+type DecisionTrainingRow = typeof decisionTrainingExamples.$inferInsert;
 import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
 import { PARTNERS_PLUGIN_KEY } from "../../services/partner-links.js";
 import { derivePluginDatabaseNamespace, pluginDatabaseService } from "../../services/plugin-database.js";
@@ -201,14 +207,14 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
     name: "mx", command: "true" }).returning());
   const invocation = await one(db.insert(toolInvocations).values({ companyId, toolName: "mx_tool", connectionId }).returning());
   const actionRequest = await one(db.insert(toolActionRequests).values({ companyId, invocationId: invocation.id,
-    canonicalArgumentsHash: sha("{}"), canonicalArgumentsSummary: {} }).returning());
+    canonicalArgumentsHash: sha("{}"), canonicalArgumentsSummary: { summary: "mx" } }).returning());
   const gatewaySession = await one(db.insert(toolGatewaySessions).values({ companyId, agentId, runId, tokenHash: sha(`gws-${tag}`),
     expiresAt: later }).returning());
   // A pool is itself an AI connection (its id references `tool_connections`).
   const poolId = randomUUID();
   await db.insert(toolConnections).values({ id: poolId, companyId, applicationId: application.id, name: `mx-pool-${tag}`,
     uid: poolId, transport: "runtime_auth", connectionPurpose: "ai", status: "active" });
-  const pool = await one(db.insert(aiConnectionPools).values({ id: poolId, companyId, pluginKey: "mx", config: {} }).returning());
+  const pool = await one(db.insert(aiConnectionPools).values({ id: poolId, companyId, pluginKey: "mx", config: {} as AiConnectionPoolRow["config"] }).returning());
   const subscription = await one(db.insert(aiSubscriptions).values({ companyId, provider: "anthropic", accountKey: `mx-${tag}`,
     name: "mx" }).returning());
 
@@ -221,11 +227,11 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
   const delivery = await one(db.insert(chatDeliveries).values({ companyId, endpointId: endpoint.id, conversationId: conversation.id,
     providerEventId: `mx-${tag}`, deduplicationKey: `mx-${tag}`, eventKind: "message", normalizedEvent: {} }).returning());
   const publication = await one(db.insert(chatPublications).values({ companyId, endpointId: endpoint.id, conversationId: conversation.id,
-    issueId, idempotencyKey: `mx-${tag}`, payload: {} }).returning());
+    issueId, idempotencyKey: `mx-${tag}`, payload: { text: "mx" } }).returning());
   const emailConversation = await one(db.insert(chatConversations).values({ companyId, endpointId: emailEndpoint.id, issueId,
     externalConversationId: `mx-mail-${tag}`, externalLabel: "mx" }).returning());
   const emailPublication = await one(db.insert(chatPublications).values({ companyId, endpointId: emailEndpoint.id,
-    conversationId: emailConversation.id, issueId, idempotencyKey: `mx-mail-${tag}`, payload: {} }).returning());
+    conversationId: emailConversation.id, issueId, idempotencyKey: `mx-mail-${tag}`, payload: { text: "mx" } }).returning());
   const action = await one(db.insert(chatActions).values({ companyId, endpointId: endpoint.id, kind: "slash_command",
     providerActionId: `mx-${tag}` }).returning());
   const principal = await one(db.insert(chatExternalPrincipals).values({ companyId, provider: "slack", providerAccountId: `mx-${tag}`,
@@ -273,9 +279,9 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
   const routineTrigger = await one(db.insert(routineTriggers).values({ companyId, routineId: routine.id, kind: "webhook",
     publicId: `mx${tag}` }).returning());
   const routineRevision = await one(db.insert(routineRevisions).values({ companyId, routineId: routine.id, revisionNumber: 1,
-    title: "mx", snapshot: {} }).returning());
+    title: "mx", snapshot: {} as RoutineRevisionRow["snapshot"] }).returning());
   const workflow = await one(db.insert(workflows).values({ companyId, name: `mx-${tag}`, prompt: "mx" }).returning());
-  const statusCard = await one(db.insert(statusCards).values({ companyId, interestPrompt: "mx", refreshPolicy: { mode: "manual" } }).returning());
+  const statusCard = await one(db.insert(statusCards).values({ companyId, interestPrompt: "mx", refreshPolicy: { mode: "manual", triggers: { statusTransitions: false, membershipChanges: false, humanComments: false, assigneeChanges: false, anyUpdate: false } } }).returning());
   const executionWorkspace = await one(db.insert(executionWorkspaces).values({ companyId, projectId, mode: "shared_workspace",
     strategyType: "project_primary", name: "mx" }).returning());
   const workspace = await one(db.insert(projectWorkspaces).values({ companyId, projectId, name: "mx" }).returning());
@@ -301,7 +307,7 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
   const secretProviderConfig = await one(db.insert(companySecretProviderConfigs).values({ companyId, provider: "local_encrypted",
     displayName: "mx" }).returning());
   const decisionTraining = await one(db.insert(decisionTrainingExamples).values({ companyId, sourceKind: "approval",
-    sourceId: host.approvalId, issueId, cutoffAt: now, snapshot: {}, createdByUserId: hostUser }).returning());
+    sourceId: host.approvalId, issueId, cutoffAt: now, snapshot: {} as DecisionTrainingRow["snapshot"], createdByUserId: hostUser }).returning());
   const invite = await one(db.insert(invites).values({ companyId, tokenHash: sha(`inv-${tag}`), expiresAt: later }).returning());
   const joinRequest = await one(db.insert(joinRequests).values({ inviteId: invite.id, companyId, requestType: "agent",
     agentName: "mx", requestIp: "127.0.0.1" }).returning());
@@ -312,7 +318,7 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
   const skillVersion = await one(db.insert(companySkillVersions).values({ companyId, companySkillId: skill.id, revisionNumber: 1 }).returning());
   const skillComment = await one(db.insert(companySkillComments).values({ companyId, companySkillId: skill.id, body: "mx" }).returning());
   const skillInput = await one(db.insert(companySkillTestInputs).values({ companyId, skillId: skill.id, name: "mx", content: "mx" }).returning());
-  const skillTestRun = await one(db.insert(companySkillTestRuns).values({ companyId, skillId: skill.id, inputSnapshot: {},
+  const skillTestRun = await one(db.insert(companySkillTestRuns).values({ companyId, skillId: skill.id, inputSnapshot: "{}",
     skillVersionId: skillVersion.id, agentId, issueId }).returning());
   const skillSource = await one(db.insert(companySkillSources).values({ companyId, repositoryUrl: "https://github.com/mx/mx",
     fullName: "mx/mx", trackingRef: "main" }).returning());

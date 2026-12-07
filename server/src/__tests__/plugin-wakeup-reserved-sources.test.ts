@@ -172,6 +172,7 @@ describeEmbeddedPostgres("plugin wakeups and server-reserved wake sources (PAR-9
       source: "assignment", triggerDetail: "system", reason: "execution_review_requested",
       payload: { issueId: ids.issueId, mutation: "update", executionStage: { wakeRole: "reviewer" } },
       requestedByActorType: "agent", requestedByActorId: transitioningActorId,
+      causingActor: { type: "agent", agentId: transitioningActorId, runId: null },
       contextSnapshot: { issueId: ids.issueId, taskId: ids.issueId, wakeReason: "execution_review_requested",
         source: "issue.execution_stage", executionStage: { wakeRole: "reviewer" } },
     });

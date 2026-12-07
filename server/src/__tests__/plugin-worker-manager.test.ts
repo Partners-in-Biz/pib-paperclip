@@ -389,7 +389,7 @@ describe("plugin-worker-manager stderr failure context", () => {
   });
 
   it("records the host-computed acting person on the invocation scope (H6)", async () => {
-    const companiesGet = vi.fn(async (params: { companyId: string }) => ({ id: params.companyId }));
+    const companiesGet = vi.fn(async (params: { companyId: string }, _context?: unknown) => ({ id: params.companyId }));
     const handle = createPluginWorkerHandle("test.plugin", {
       entrypointPath: INVOCATION_SCOPE_WORKER_ENTRYPOINT,
       manifest: TEST_MANIFEST,
@@ -508,7 +508,7 @@ describe("plugin-worker-manager stderr failure context", () => {
   });
 
   it("rejects nested worker host calls that forge an unknown invocation id", async () => {
-    const companiesGet = vi.fn(async (params: { companyId: string }) => ({ id: params.companyId }));
+    const companiesGet = vi.fn(async (params: { companyId: string }, _context?: unknown) => ({ id: params.companyId }));
     const handlers = createHostClientHandlers({
       pluginId: "test.plugin",
       capabilities: ["companies.read"],
