@@ -9,7 +9,7 @@
  * done checks match on (`donechecks.ts`).
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { createWorkIssue, PIB_PLUGINS, wakeIssue, type WorkRoute } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, PIB_PLUGINS, wakeIssue, type WorkRoute, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { asObject, table } from "./db.js";
 import { assigneeOf } from "./routing.js";
 
@@ -55,6 +55,8 @@ export async function openWorkIssues(ctx: PluginContext, companyId: string, kind
 }
 
 export interface StandingIssueInput {
+  /** The person or agent run that caused this wake (PAR-17088). Leave it out for a job or an external party. */
+  wakeActor?: WakeActor | null;
   /** Stable key, also the issue's origin id: `billing:<kind>:<id>`. */
   key: string;
   companyId: string;
@@ -119,6 +121,7 @@ export async function upsertStandingIssue(ctx: PluginContext, input: StandingIss
       originId: input.key,
       ...assignee,
       wakeReason: input.wakeReason,
+      wakeActor: input.wakeActor,
     });
     await saveRow(ctx, input, issue.id, true);
     return { issueId: issue.id, created: true, reopened: false, updated: false };
@@ -147,7 +150,7 @@ export async function upsertStandingIssue(ctx: PluginContext, input: StandingIss
   if (reopen || (changed && input.wake)) await comment(ctx, existing.id, input.companyId, input.comment);
   // Wake the agent for new work, a reopened issue or a new owner; a plain refresh stays quiet.
   if (input.route.assigneeAgentId && (reopen || reassign || (changed && input.wake))) {
-    await wakeIssue(ctx, existing.id, input.companyId, input.wakeReason ?? "Billing work updated");
+    await wakeIssue(ctx, existing.id, input.companyId, input.wakeReason ?? "Billing work updated", input.wakeActor ?? undefined);
   }
   await saveRow(ctx, input, existing.id, reopen);
   return { issueId: existing.id, created: false, reopened: reopen, updated: changed };

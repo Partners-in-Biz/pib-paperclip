@@ -9,7 +9,7 @@ import { getInvoice, getQuote, table, type InvoiceRow, type QuoteRow } from "./d
 import { BillingError } from "./domain.js";
 import { syncDraftsDigest } from "./followups.js";
 import { publicInvoice, publicQuote, requireOwnInvoice, requireQuote } from "./invoices.js";
-import { requiredCompany, requiredString } from "./util.js";
+import { requiredCompany, requiredString, wakeCauseOf } from "./util.js";
 
 /**
  * Delete all child records of invoices, including work_issues.
@@ -119,7 +119,7 @@ export async function deleteDraftInvoice(ctx: PluginContext, context: PluginPerf
   }
 
   // Refresh the drafts digest to update standing issues
-  await syncDraftsDigest(ctx, companyId).catch(() => {
+  await syncDraftsDigest(ctx, companyId, new Date(), wakeCauseOf(context)).catch(() => {
     // Ignore if sync fails; deletion is done
   });
 
@@ -155,7 +155,7 @@ export async function deleteDraftQuote(ctx: PluginContext, context: PluginPerfor
   await ctx.db.execute(`DELETE FROM ${table(ctx, "quotes")} WHERE id = $1`, [quote.id]);
 
   // Refresh the drafts digest
-  await syncDraftsDigest(ctx, companyId).catch(() => {
+  await syncDraftsDigest(ctx, companyId, new Date(), wakeCauseOf(context)).catch(() => {
     // Ignore if sync fails
   });
 

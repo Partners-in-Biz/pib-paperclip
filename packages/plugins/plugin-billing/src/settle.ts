@@ -14,6 +14,7 @@
  *   amount reconciles that payment instead of counting the money twice.
  * - The invoice's own unapplied credit notes are applied.
  */
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { applyCredit, applyOwnCreditNotes, datedAfterToday, invoiceBalance, refreshInvoiceStatus, syncCreditNoteStatus } from "./balances.js";
@@ -44,6 +45,8 @@ export interface SettleInput {
   bankAccountCode?: string | null;
   popId?: string | null;
   createdBy?: string | null;
+  /** The person or agent run that caused this money to land (PAR-17088). None for a bank feed, a webhook or a job. */
+  cause?: WakeActor | null;
 }
 
 export interface SettleResult {
@@ -184,7 +187,7 @@ export async function settle(ctx: PluginContext, input: SettleInput, settings: B
   }
 
   if (!reconciled) await applyOwnCreditNotes(ctx, invoice.id, input.createdBy);
-  let refreshed = await refreshInvoiceStatus(ctx, invoice.id, now);
+  let refreshed = await refreshInvoiceStatus(ctx, invoice.id, now, input.cause ?? null);
   // Paid in full another way (recorded, approved): proofs still waiting are settled by this money.
   if (refreshed && refreshed.balance.outstandingMinor <= 0 && !input.popId) {
     await claimUnmatchedPops(ctx, invoice);
@@ -195,7 +198,7 @@ export async function settle(ctx: PluginContext, input: SettleInput, settings: B
       );
       if ((res.rowCount ?? 0) > 0) confirmedPopIds.push(popId);
     }
-    if (confirmedPopIds.length) refreshed = await refreshInvoiceStatus(ctx, invoice.id, now);
+    if (confirmedPopIds.length) refreshed = await refreshInvoiceStatus(ctx, invoice.id, now, input.cause ?? null);
   }
   if (!reconciled) await postPayment(ctx, invoice, payment, settings, { bankAccountRole: input.bankAccountRole, bankAccountCode: input.bankAccountCode });
   await emitInvoiceItem(ctx, invoice.id);
@@ -265,10 +268,11 @@ export async function afterCreditNote(
   invoice: InvoiceRow,
   settings: BillingSettings,
   createdBy?: string | null,
+  cause: WakeActor | null = null,
 ): Promise<{ appliedMinor: number; status: string }> {
   const applied = await applyOwnCreditNotes(ctx, invoice.id, createdBy);
   await syncCreditNoteStatus(ctx, note.id);
-  const refreshed = await refreshInvoiceStatus(ctx, invoice.id);
+  const refreshed = await refreshInvoiceStatus(ctx, invoice.id, new Date(), cause);
   await postCreditNote(ctx, note, invoice, settings);
   await emitInvoiceItem(ctx, invoice.id);
   return { appliedMinor: applied, status: refreshed?.status ?? invoice.status };
@@ -277,7 +281,7 @@ export async function afterCreditNote(
 /** Use a customer's credit (overpayment or credit-note remainder) on another invoice of theirs. */
 export async function applyCustomerCredit(
   ctx: PluginContext,
-  input: { companyId: string; invoiceId: string; sourceKind: "credit_note" | "payment"; sourceId: string; amountMinor?: number | null; createdBy?: string | null },
+  input: { companyId: string; invoiceId: string; sourceKind: "credit_note" | "payment"; sourceId: string; amountMinor?: number | null; createdBy?: string | null; cause?: WakeActor | null },
 ): Promise<{ appliedMinor: number; status: string }> {
   const balance = await invoiceBalance(ctx, input.invoiceId);
   if (!balance || balance.invoice.company_id !== input.companyId) throw new BillingError("Invoice was not found");
@@ -309,7 +313,7 @@ export async function applyCustomerCredit(
   });
   if (!ok) throw new BillingError("The credit could not be applied (the amounts changed). Try again.");
   if (input.sourceKind === "credit_note") await syncCreditNoteStatus(ctx, input.sourceId);
-  const refreshed = await refreshInvoiceStatus(ctx, input.invoiceId);
+  const refreshed = await refreshInvoiceStatus(ctx, input.invoiceId, new Date(), input.cause ?? null);
   await emitInvoiceItem(ctx, input.invoiceId);
   return { appliedMinor: amount, status: refreshed?.status ?? balance.invoice.status };
 }
@@ -329,7 +333,7 @@ async function availableOf(ctx: PluginContext, kind: "credit_note" | "payment", 
 /** Write off what is left on an invoice (bad debt). */
 export async function writeOff(
   ctx: PluginContext,
-  input: { companyId: string; invoiceId: string; reason?: string | null; createdBy?: string | null },
+  input: { companyId: string; invoiceId: string; reason?: string | null; createdBy?: string | null; cause?: WakeActor | null },
   settings: BillingSettings,
 ): Promise<{ amountMinor: number; status: string }> {
   const balance = await invoiceBalance(ctx, input.invoiceId);
@@ -346,7 +350,7 @@ export async function writeOff(
     createdBy: input.createdBy,
   });
   if (!ok) throw new BillingError("The write-off could not be recorded (the balance changed). Try again.");
-  const refreshed = await refreshInvoiceStatus(ctx, input.invoiceId);
+  const refreshed = await refreshInvoiceStatus(ctx, input.invoiceId, new Date(), input.cause ?? null);
   await postWriteOff(ctx, balance.invoice, amount, input.reason ?? null, settings);
   await emitInvoiceItem(ctx, input.invoiceId);
   return { amountMinor: amount, status: refreshed?.status ?? "written_off" };

@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { formatMoneyMinor, PIB_PLUGINS, type MailReceived } from "@partnersinbiz/pib-plugin-kit";
+import { formatMoneyMinor, PIB_PLUGINS, type MailReceived, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
 import { invoiceBalance, invoiceBalances, refreshInvoiceStatus, type InvoiceBalance } from "./balances.js";
 import type { BillingSettings } from "./config.js";
@@ -130,6 +130,8 @@ export interface NewPop {
   paidOn?: string | null;
   others?: string[];
   createdBy?: string | null;
+  /** The person or agent run that recorded this proof of payment (PAR-17088). */
+  cause?: WakeActor | null;
 }
 
 /**
@@ -175,7 +177,7 @@ export async function recordPop(ctx: PluginContext, pop: NewPop, settings: Billi
   }
   let balance: InvoiceBalance | null = null;
   if (pop.invoiceId) {
-    await refreshInvoiceStatus(ctx, pop.invoiceId);
+    await refreshInvoiceStatus(ctx, pop.invoiceId, new Date(), pop.cause ?? null);
     balance = await invoiceBalance(ctx, pop.invoiceId);
     await emitInvoiceItem(ctx, pop.invoiceId);
   }
@@ -258,7 +260,7 @@ export async function recordDecisionIssue(
 /** A person confirms the money is in: settle() with the POP as source. */
 export async function confirmPop(
   ctx: PluginContext,
-  input: { companyId: string; popId: string; invoiceId?: string | null; amountMinor?: number | null; paidAt?: string | null; reference?: string | null; createdBy?: string | null },
+  input: { companyId: string; popId: string; invoiceId?: string | null; amountMinor?: number | null; paidAt?: string | null; reference?: string | null; createdBy?: string | null; cause?: WakeActor | null },
   settings: BillingSettings,
 ): Promise<SettleResult> {
   const pop = await getPop(ctx, input.popId);
@@ -268,7 +270,7 @@ export async function confirmPop(
   if (!invoiceId) throw new BillingError("Pick the invoice this proof of payment is for");
   if (invoiceId !== pop.invoice_id) {
     await ctx.db.execute(`UPDATE ${table(ctx, "pops")} SET invoice_id = $2, match_basis = 'manual' WHERE id = $1 AND status = 'pending'`, [pop.id, invoiceId]);
-    if (pop.invoice_id) await refreshInvoiceStatus(ctx, pop.invoice_id);
+    if (pop.invoice_id) await refreshInvoiceStatus(ctx, pop.invoice_id, new Date(), input.cause ?? null);
   }
   const balance = await invoiceBalance(ctx, invoiceId);
   if (!balance || balance.invoice.company_id !== input.companyId) throw new BillingError("Invoice was not found");
@@ -287,6 +289,7 @@ export async function confirmPop(
     method: "eft",
     reference: input.reference ?? pop.reference ?? pop.subject ?? null,
     createdBy: input.createdBy ?? null,
+    cause: input.cause ?? null,
   }, settings);
 }
 
@@ -297,7 +300,7 @@ export async function confirmPop(
  */
 export async function linkPopToPayment(
   ctx: PluginContext,
-  input: { companyId: string; popId: string; invoiceId: string; reviewedBy?: string | null },
+  input: { companyId: string; popId: string; invoiceId: string; reviewedBy?: string | null; cause?: WakeActor | null },
 ): Promise<{ paymentId: string; invoiceId: string; invoiceNumber: string }> {
   const pop = await getPop(ctx, input.popId);
   if (!pop || pop.company_id !== input.companyId) throw new BillingError("Proof of payment was not found");
@@ -320,13 +323,13 @@ export async function linkPopToPayment(
   await ctx.db.execute(`UPDATE ${table(ctx, "payments")} SET pop_id = $2 WHERE id = $1 AND pop_id IS NULL`, [payment.id, pop.id]);
   // It may have held another invoice on "checking payment".
   if (pop.invoice_id && pop.invoice_id !== input.invoiceId) {
-    await refreshInvoiceStatus(ctx, pop.invoice_id);
+    await refreshInvoiceStatus(ctx, pop.invoice_id, new Date(), input.cause ?? null);
     await emitInvoiceItem(ctx, pop.invoice_id);
   }
   return { paymentId: payment.id, invoiceId: input.invoiceId, invoiceNumber: invoiceNumberLabel(balance.invoice.number) };
 }
 
-export async function rejectPop(ctx: PluginContext, input: { companyId: string; popId: string; reason?: string | null; reviewedBy?: string | null }): Promise<{ status: string | null }> {
+export async function rejectPop(ctx: PluginContext, input: { companyId: string; popId: string; reason?: string | null; reviewedBy?: string | null; cause?: WakeActor | null }): Promise<{ status: string | null }> {
   const pop = await getPop(ctx, input.popId);
   if (!pop || pop.company_id !== input.companyId) throw new BillingError("Proof of payment was not found");
   if (pop.status === "confirmed") throw new BillingError("This proof of payment is already confirmed");
@@ -335,7 +338,7 @@ export async function rejectPop(ctx: PluginContext, input: { companyId: string; 
     [pop.id, input.reason ?? null, input.reviewedBy ?? null],
   );
   if (!pop.invoice_id) return { status: null };
-  const refreshed = await refreshInvoiceStatus(ctx, pop.invoice_id);
+  const refreshed = await refreshInvoiceStatus(ctx, pop.invoice_id, new Date(), input.cause ?? null);
   await emitInvoiceItem(ctx, pop.invoice_id);
   return { status: refreshed?.status ?? null };
 }

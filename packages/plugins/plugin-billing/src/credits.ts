@@ -17,8 +17,8 @@ import { customerFrom, invoiceView, recipientsFor, requireOwnInvoice, senderFrom
 import { linesFor } from "./db.js";
 import { afterCreditNote, creditedOnInvoice } from "./settle.js";
 import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
-import { actorLabel, integer, optionalString, readClientScope, requiredCompany, requiredString, requirePerson } from "./util.js";
-import { renderDocumentPdf, type ClientRef } from "@partnersinbiz/pib-plugin-kit";
+import { actorLabel, integer, optionalString, readClientScope, requiredCompany, requiredString, requirePerson, wakeCauseOf } from "./util.js";
+import { renderDocumentPdf, type ClientRef, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { invoiceNumberLabel } from "./invoice-number.js";
 
 /** A person issues a credit note on the page (agents go through `requestCreditDecision`). */
@@ -30,6 +30,7 @@ export async function createCreditNoteAction(ctx: PluginContext, context: Plugin
     amountMinor: integer(params.amountMinor, "amountMinor"),
     reason: optionalString(params, "reason") ?? null,
     createdBy: actorLabel(context),
+    cause: wakeCauseOf(context),
   });
 }
 
@@ -51,14 +52,14 @@ export async function checkCreditNote(ctx: PluginContext, companyId: string, inv
  * it is idempotent: a repeat finishes what an interrupted run left undone
  * (applying, the journal, the open item) instead of issuing a second note.
  */
-export async function issueCreditNote(ctx: PluginContext, input: { companyId: string; invoiceId: string; amountMinor: number; reason: string | null; createdBy: string | null; id?: string }) {
+export async function issueCreditNote(ctx: PluginContext, input: { companyId: string; invoiceId: string; amountMinor: number; reason: string | null; createdBy: string | null; id?: string; cause?: WakeActor | null }) {
   const companyId = input.companyId;
   const existing = input.id ? await getCreditNote(ctx, input.id) : null;
   if (existing) {
     if (existing.company_id !== companyId || existing.invoice_id !== input.invoiceId) throw new BillingError("Credit note was not found");
     const invoice = await requireOwnInvoice(ctx, companyId, existing.invoice_id);
     const { settings } = await loadBilling(ctx, companyId);
-    const applied = await afterCreditNote(ctx, { id: existing.id, number: existing.number ?? `CN-${existing.id.slice(0, 8)}`, amount_minor: existing.amount_minor, created_at: existing.created_at }, invoice, settings, input.createdBy);
+    const applied = await afterCreditNote(ctx, { id: existing.id, number: existing.number ?? `CN-${existing.id.slice(0, 8)}`, amount_minor: existing.amount_minor, created_at: existing.created_at }, invoice, settings, input.createdBy, input.cause ?? null);
     const fresh = await getCreditNote(ctx, existing.id);
     return {
       id: existing.id,
@@ -94,7 +95,7 @@ export async function issueCreditNote(ctx: PluginContext, input: { companyId: st
     created_by: input.createdBy,
   };
   await insertCreditNote(ctx, row);
-  const applied = await afterCreditNote(ctx, { id: row.id, number, amount_minor: row.amount_minor, created_at: row.created_at }, invoice, settings, input.createdBy);
+  const applied = await afterCreditNote(ctx, { id: row.id, number, amount_minor: row.amount_minor, created_at: row.created_at }, invoice, settings, input.createdBy, input.cause ?? null);
   const fresh = await getCreditNote(ctx, row.id);
   return { ...draft, number, status: fresh?.status ?? draft.status, appliedMinor: applied.appliedMinor, creditMinor: draft.amountMinor - applied.appliedMinor, invoiceStatus: applied.status, repeat: false };
 }

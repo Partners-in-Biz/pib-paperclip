@@ -7,6 +7,7 @@
  * Every write is one statement. Credit is applied with a guarded
  * INSERT … SELECT … WHERE so it never exceeds what is owed or available.
  */
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { AS_AT_CUTOFF_SQL, INVOICE_COLUMNS, table, type CreditNoteRow, type InvoiceRow } from "./db.js";
@@ -146,7 +147,7 @@ export async function invoiceBalances(
  * Re-derive the invoice status from its sums and store it (one UPDATE).
  * Returns the status and whether it changed.
  */
-export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string, now = new Date()): Promise<{ status: InvoiceStatusValue; changed: boolean; balance: InvoiceBalance } | null> {
+export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string, now = new Date(), cause: WakeActor | null = null): Promise<{ status: InvoiceStatusValue; changed: boolean; balance: InvoiceBalance } | null> {
   const balance = await invoiceBalance(ctx, invoiceId);
   if (!balance) return null;
   const next = deriveInvoiceStatus(balance.state, now);
@@ -185,7 +186,7 @@ export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string
     } catch (error) {
       ctx.logger.info("invoice.paid hand-off not sent", { invoiceId, error: error instanceof Error ? error.message : String(error) });
     }
-    await openInvoiceFilingIssue(ctx, balance.invoice, paidAt).catch((error) =>
+    await openInvoiceFilingIssue(ctx, balance.invoice, paidAt, cause).catch((error) =>
       ctx.logger.info("Invoice filing issue not opened", { invoiceId, error: error instanceof Error ? error.message : String(error) }),
     );
     // Payment and reminder decisions still open for it are not needed any more.
