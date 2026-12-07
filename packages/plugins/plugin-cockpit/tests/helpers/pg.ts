@@ -204,9 +204,14 @@ export async function startPg(): Promise<PgHarness> {
   } as unknown as PluginContext;
 
   const fetchImpl = (async (_url: string, init: { body: string }) => {
-    const body = JSON.parse(init.body) as { state: unknown; questions: Record<string, unknown> };
-    fetchCalls.push({ state: body.state, questions: body.questions });
-    const answers = jev ? jev(body.state, body.questions) : null;
+    const body = JSON.parse(init.body) as { input: unknown; questions: Record<string, unknown> };
+    // The Gemini Decisions API takes `input` as a string; the state is serialized JSON.
+    let parsed: unknown = body.input;
+    if (typeof body.input === "string") {
+      try { parsed = JSON.parse(body.input); } catch { parsed = body.input; }
+    }
+    fetchCalls.push({ state: parsed, questions: body.questions });
+    const answers = jev ? jev(parsed, body.questions) : null;
     if (!answers) return new Response("down", { status: 503 });
     return new Response(JSON.stringify({ model: "jev-1.13.0", answers, usage: { input_tokens: 1234 } }), { status: 200, headers: { "content-type": "application/json" } });
   }) as unknown as typeof fetch;
