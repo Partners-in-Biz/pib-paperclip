@@ -85,6 +85,7 @@ const apiPrefixes: Record<string, string> = {
   "managed-agent-profiles.ts": "/api",
   "onboarding-seed.ts": "/api",
   "openapi.ts": "/api",
+  "partner-shares.ts": "/api",
   "plugin-ui-static.ts": "/api",
   "plugins.ts": "/api",
   "personal-notes.ts": "/api",
