@@ -8,6 +8,7 @@ import { cockpitPath } from "../src/service/common.js";
 import { scopeParam } from "../src/service/scope.js";
 import { sprintHeadline, summaryClient } from "../src/service/summary.js";
 import { SKILLS } from "../src/skills.js";
+import { PLANS } from "../src/templates/plans.js";
 import { SEO_TOOLS } from "../src/tools.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
@@ -232,8 +233,8 @@ describe("create-sprint scope", () => {
     const { harness, executes } = await boot([]);
     const client = await harness.executeTool<{ data?: Row; error?: string }>("create-sprint", { siteUrl: "https://jo.co.za", client: "contact:ct-1" }, { companyId: "co-1" });
     expect(client.data).toMatchObject({ businessType: "local", plan: "Local service business" });
-    // The 46 tasks of the local plan: the AI-search tasks are an add-on a person switches on, so a new sprint has none.
-    expect(seeded(executes)).toMatchObject({ templateId: "outrank-90-local", tasks: 46 });
+    // The tasks of the local plan: the AI-search tasks are an add-on a person switches on, so a new sprint has none.
+    expect(seeded(executes)).toMatchObject({ templateId: "outrank-90-local", tasks: PLANS.local.tasks.length });
     expect(seeded(executes).domains).toEqual(expect.arrayContaining(["business.google.com", "snupit.co.za"]));
     const own = await harness.executeTool<{ data?: Row }>("create-sprint", { siteUrl: "https://partnersinbiz.online" }, { companyId: "co-1" });
     expect(own.data).toMatchObject({ businessType: "saas" });
