@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import {
   activityLog,
@@ -49,8 +49,15 @@ type Actor = Express.Request["actor"];
     await tempDb?.cleanup();
   });
 
+  // A webhook trigger's URL is built from PAPERCLIP_API_URL (AC-H7 creates one). Set it here
+  // instead of relying on the process env or on another test file leaking it.
+  beforeEach(() => {
+    vi.stubEnv("PAPERCLIP_API_URL", "http://localhost:3100");
+  });
+
   afterEach(() => {
     delete process.env.PAPERCLIP_MEMBER_RESTRICTION;
+    vi.unstubAllEnvs();
   });
 
   async function fixture(mode: Mode = "enforce") {

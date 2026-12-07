@@ -99,7 +99,6 @@ export function InsertLinkPanel({ c }: { c: CanvasController }) {
   const cardResults = useQuery({
     queryKey: ["planning-canvas", "card-search", selectedCompanyId, pluginTab?.id, q],
     enabled: insertPanelOpen && !!pluginTab && !!selectedCompanyId,
-    retry: false,
     queryFn: async (): Promise<Row[]> => {
       try {
         const res = await pluginsApi.bridgePerformAction(

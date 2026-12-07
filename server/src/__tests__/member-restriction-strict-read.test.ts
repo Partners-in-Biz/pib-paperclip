@@ -249,8 +249,12 @@ describe("strict read database support", () => {
       expect(await listTasks(await issueReadSqlCondition(db, actor))).toEqual(expectedForR);
       expect(await listProjects(await projectReadSqlCondition(db, actor))).toEqual([p.mine]);
     }
-    // An unflagged person in that mode still gets "all rows", as today.
-    expect(sqlText(await issueReadSqlCondition(db, boardWithoutAuthorizer(U))).sql).toMatch(/where true$/);
+    // An unflagged person in that mode still gets "all rows", as today, except
+    // other people's chats: the chat rule is never softened by the privacy mode
+    // (f16c8f147e, PAR-12822). Nothing of the member restriction is added.
+    expect(sqlText(await issueReadSqlCondition(db, boardWithoutAuthorizer(U))).sql).toMatch(
+      /where \("issues"\."conversation_agent_id" is null or "issues"\."conversation_user_id" = \$1\)$/,
+    );
   });
 
   it("AC-L7: an agent run for R lists a subset of R's tasks; the same agent for O sees what it sees today", async () => {

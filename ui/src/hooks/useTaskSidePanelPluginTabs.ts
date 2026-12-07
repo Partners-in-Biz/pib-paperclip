@@ -41,7 +41,7 @@ export function useTaskSidePanelPluginTabs(issue: Pick<Issue, "id" | "companyId"
       retryDelay: 500,
     })),
   });
-  const visibleKey = results.map((result) => (!result.isError && result.data === true ? "1" : "0")).join("");
+  const visibleKey = results.map((result) => (!result.isError && result.data === true ? "1" : "0")).join(""); // query-error-ok: visibility flag, not rendered copy; a lasting error hides the tab on purpose
   // Re-derive only when the visible set changes, so callers can key effects on it.
   return useMemo(() => {
     const visible = candidates.filter((_, index) => visibleKey[index] === "1");

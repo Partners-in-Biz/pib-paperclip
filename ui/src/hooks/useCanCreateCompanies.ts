@@ -16,7 +16,6 @@ export function useCanCreateCompanies(): {
   const healthQuery = useQuery({
     queryKey: queryKeys.health,
     queryFn: () => healthApi.get(),
-    retry: false,
     staleTime: 60_000,
   });
   const isLocalTrusted = healthQuery.data?.deploymentMode === "local_trusted";
@@ -24,7 +23,6 @@ export function useCanCreateCompanies(): {
   const sessionQuery = useQuery({
     queryKey: queryKeys.auth.session,
     queryFn: () => authApi.getSession(),
-    retry: false,
   });
 
   const bootstrapAccess = sessionQuery.data?.boardBootstrap?.boardAccess;
@@ -34,7 +32,6 @@ export function useCanCreateCompanies(): {
     queryKey: queryKeys.access.currentBoardAccess,
     queryFn: () => accessApi.getCurrentBoardAccess(),
     enabled: hasSession && !isLocalTrusted,
-    retry: false,
     staleTime: 30_000,
     initialData: bootstrapAccess
       ? {

@@ -20,7 +20,8 @@ test("Unikraft uses the ordinary access and credential wizard", async ({ page, r
   await page.getByRole("button", { name: "Change", exact: true }).click();
   await expect(page.getByText("Which humans can use this credential?", { exact: true })).toBeVisible();
   await expect(page.getByText("Default metro", { exact: true })).toBeVisible();
-  await expect(page.locator("select").filter({ has: page.locator('option[value="fra"]') })).toHaveValue("fra");
+  // Select fields render as a searchable combobox (68924ee0a0); the default metro stays Frankfurt.
+  await expect(page.getByRole("combobox", { name: "Default metro", exact: true })).toHaveText(/Frankfurt \(fra\)/);
   // No token is submitted and no real provider connection is created. Gateway
   // lifecycle and provider reads are exercised in the database-backed suite.
 });

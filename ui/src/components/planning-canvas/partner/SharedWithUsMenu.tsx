@@ -12,7 +12,6 @@ export function SharedWithUsMenu({ companyId, activeId, onOpen }: { companyId: s
   const { data = [], isLoading, error } = useQuery({
     queryKey: queryKeys.planningCanvases.sharedWithUs(companyId),
     queryFn: () => planningCanvasesApi.sharedWithUs(companyId),
-    retry: false,
   });
   return <SharedWithUsList boards={data} loading={isLoading} failed={Boolean(error)} activeId={activeId} onOpen={onOpen} />;
 }

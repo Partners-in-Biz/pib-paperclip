@@ -1,11 +1,10 @@
 ---
 name: character-reels
 description: >
-  Render a 1080x1920 brand-character reel from pose PNGs + narration audio with
-  the Instagram/TikTok anti-compression preset (keyframe every 2 s, 48 kHz AAC,
-  no grain, life-size scale, safe-zone text). Use when making a code-rendered
-  short (Reels, TikTok, Shorts) with a brand character, or checking that an MP4
-  meets the preset.
+  Render a 1080x1920 brand-character reel from pose PNGs + narration with the
+  Instagram/TikTok anti-compression preset (2 s keyframes, 48 kHz AAC, no grain,
+  safe-zone text). Use for a code-rendered short (Reels, TikTok, Shorts) with a
+  brand character, or to check that an MP4 meets the preset.
 ---
 
 # Character reels

@@ -17,7 +17,8 @@ vi.mock("./environment-config.js", async () => ({
   resolveSandboxProviderSecretRefPaths: state.secretPaths,
 }));
 vi.mock("./plugin-registry.js", () => ({ pluginRegistryService: () => ({ getByKey: state.pluginByKey }) }));
-vi.mock("@paperclipai/adapter-utils/ssh", () => ({ runSshCommand: state.ssh }));
+// Partial mock: environment-config.ts also imports isSafeSshDestinationPart (PAR-14379, 74dd48e8d6), which the real module provides.
+vi.mock("@paperclipai/adapter-utils/ssh", async (original) => ({ ...await original<typeof import("@paperclipai/adapter-utils/ssh")>(), runSshCommand: state.ssh }));
 import { AGENT_RUNNER_SSH_PLATFORM_COMMAND, agentRunnerAvailability, resolveAgentRunnerTaskDriverForCompany, resolveAgentRunnerTargetForCompany, resolveNewAgentRunner, resolveNewAgentRunnerForCompany } from "./agent-runner-selection.js";
 import { buildCodexAcpConfig, resolveCodexExecutionEngine } from "@paperclipai/adapter-codex-local/server";
 import { secretService } from "./secrets.js";

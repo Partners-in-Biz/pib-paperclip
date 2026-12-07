@@ -187,7 +187,7 @@ import {
   WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
 } from "../execution-workspace-policy.js";
 import { readContinuationAttempt } from "../recovery/index.js";
-import { allowsIssueInteractionWake, isNonAssigneeWorkspaceBusyRetry, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
+import { allowsIssueInteractionWake, extractWakeCommentIds, isNonAssigneeWorkspaceBusyRetry, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
 import {
   BLOCKED_TICKET_NO_WAKE_REASON,
   evaluateTicketHourlyRunCap,
@@ -208,7 +208,6 @@ import {
   recordWakeLoopFlag,
 } from "../issue-wake-guard-store.js";
 import { withAgentStartLock } from "../agent-start-lock.js";
-import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
 import {
   VOICE_TURN_CLAIM_KEY,
   countRunningSlotsForAgent,
@@ -4766,7 +4765,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
                   // PAR-9390: the named unblock owner's run never holds the
                   // assignee's execution lock, so it must not be adopted here.
-                  sql`not (${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = ${ISSUE_UNBLOCK_REQUESTED_WAKE_REASON}
+                  // coalesce: a run without a wakeReason key yields NULL here, and
+                  // NOT (NULL AND TRUE) is NULL, which silently drops every such
+                  // run (including another agent's live lock holder).
+                  sql`not (coalesce(${heartbeatRuns.contextSnapshot} ->> 'wakeReason', '') = ${ISSUE_UNBLOCK_REQUESTED_WAKE_REASON}
                     and ${heartbeatRuns.agentId} is distinct from ${issue.assigneeAgentId})`,
                 ),
               )
@@ -5080,6 +5082,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             // its fresh-session contract into unrelated work or create a second
             // deferred wake that could later replay the same reconciliation.
             if (reconciledSourceRunId) return { kind: "deferred" as const };
+            // Invariant A (PAR-12608 4.7) before admission: a wake of an agent the
+            // run's person may not use is refused and recorded as skipped now,
+            // not parked behind another run where it could never start. A wake
+            // whose person is not known yet is parked as before; its run is
+            // checked when it is created.
+            const deferredPersonId = await resolveQueuedRunPerson().catch(() => null);
+            if (deferredPersonId && !(await runPersonMayUseAgent(db, {
+              companyId: agent.companyId, agentId, personId: deferredPersonId, target: "heartbeat.run_create",
+            }))) throw new MemberAgentNotListedError(deferredPersonId);
 
             // Offer the input to the active external agent, but keep a durable queued wake
             // until it reads the comment. A finish racing the event tick must

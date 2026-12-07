@@ -1,6 +1,6 @@
 {
-  "inputSha256": "0e9ac64dc1b8320c33bbd2fd4f786d645ceb5aa2dcaa84b357e1ade9a9fa844a",
-  "outputSha256": "b6e056c6563411359973609f4997c9fa789e58410af8c5040ef9fef6b9f0da4d",
-  "patchSha256": "024c83574cedd67700979c11a36eb89a135fe22f90ac9890c28aaa059418e0a6",
+  "inputSha256": "d76f483defb5bb425b2537cbc670afe8a774a12155e9ffbb741cde97ca9a25da",
+  "outputSha256": "7f9cef7065dbb1d6bc9f29f83210bd96c1baf7a9bf429b778514275dbfb73b30",
+  "patchSha256": "b30772acc33e8a1b3b5b9497a133e0581c1d96dc37e671e6c750f50f49ed1ea8",
   "basis": "PiB fork: the fork lockfile (pnpm 9.15.4, upstream lock plus the PiB plugin packages) already carries upstream's reviewed acpx patch-hash correction; input is that lock with the correction reversed. Recompute in any master PR that changes pnpm-lock.yaml."
 }

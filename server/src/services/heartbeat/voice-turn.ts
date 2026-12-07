@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { heartbeatRuns, issueComments, issues, type Db } from "@paperclipai/db";
 import { issueCommentMetadataSchema } from "@paperclipai/shared";
-import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
+import { extractWakeCommentIds } from "../../modules/run-dispatch/index.js";
 import { isConversation } from "../agent-conversations.js";
 import { instanceSettingsService } from "../instance-settings.js";
 import { restrictedAgentIdsForActor } from "../member-restriction/agent-read.js";

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns, instanceUserRoles, issues } from "@paperclipai/db";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -168,6 +168,9 @@ const NATIVE_403 = "Monitors require an in-progress or in-review task assigned t
       { companyId: X, name: "Agent X", role: "engineer", adapterType: "process", status: "active" },
     ]).returning();
     [agent.y, agent.yOther, agent.x] = rows.map((row) => row.id);
+    // R may instruct Agent Y (PAR-13142 checks a restricted member's agent list on create).
+    await db.update(companyMemberships).set({ restrictedAgentIds: [agent.y] })
+      .where(and(eq(companyMemberships.companyId, Y), eq(companyMemberships.principalId, R)));
   }, 120_000);
 
   afterAll(async () => {

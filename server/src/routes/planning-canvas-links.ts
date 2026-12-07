@@ -6,7 +6,7 @@ import { restrictedTaskBody } from "../services/member-restriction/body-allowlis
 import { assertPlanningCanvasBoardWritable } from "../services/planning-canvas-comments.js";
 import { planningCanvasLinksService, type PlanningCanvasLinksDeps } from "../services/planning-canvas-links.js";
 import type { PlanningCanvasOpsActor } from "../services/planning-canvas-ops.js";
-import { assertCompanyAccess } from "./authz.js";
+import { assertCompanyAccess, hasCompanyAccess } from "./authz.js";
 import { assertCanAssignTasks } from "./task-assignment-guard.js";
 import { planningCanvasRefsQuerySchema } from "./openapi-planning-canvas/links.js";
 import { logPlanningCanvasActivity, planningCanvasForRequest, planningCanvasNotFound } from "./planning-canvases.js";
@@ -55,6 +55,8 @@ export function planningCanvasLinkRoutes(db: Db, deps: PlanningCanvasLinksDeps =
       caller: caller(req),
       // Q11: the guards of `POST /companies/:companyId/issues`, on each body the handoff would create.
       guard: async (body: Record<string, unknown>) => {
+        // Existence-oracle gate (authz-existence-oracle-guard): planningCanvasForRequest already 404s non-members.
+        if (!hasCompanyAccess(req, board.companyId)) throw planningCanvasNotFound();
         assertCompanyAccess(req, board.companyId);
         await restrictedTaskBody(db, req, board.companyId, "createIssue", body, null);
         if (typeof body.assigneeAgentId === "string") {

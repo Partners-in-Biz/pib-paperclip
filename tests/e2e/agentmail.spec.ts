@@ -207,23 +207,30 @@ test("AgentMail setup and email work through the normal task conversation", asyn
   await expect(page.getByRole("button", { name: "Select Mail agent", exact: true }).locator('[data-slot="agent-avatar"]')).toBeVisible();
   await page.getByRole("button", { name: "Select Mail agent", exact: true }).click();
   await expect(page.locator('#email-agent [data-slot="agent-avatar"]')).toBeVisible();
-  await expect(page.getByLabel("API key", { exact: true })).toHaveValue(organizationConnectionId);
+  // Selects are searchable comboboxes (68924ee0a0): assert the shown label and pick options by name.
+  const pick = async (combobox: ReturnType<typeof page.getByRole>, option: string | RegExp) => {
+    await combobox.click();
+    await page.getByRole("option", { name: option, exact: typeof option === "string" }).click();
+  };
+  const apiKey = page.getByRole("combobox", { name: "API key", exact: true });
+  await expect(apiKey).toHaveText(/AgentMail account key/);
   // A deliberately selected restricted key stays at credentials until the user
   // chooses a usable account key or explicitly requests that existing inbox.
-  await page.getByLabel("API key", { exact: true }).selectOption(inbox.connectionId);
+  await pick(apiKey, /^AgentMail inbox key/);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByText(`That key only connects ${inbox.address}.`, { exact: false })).toBeVisible();
   await expect(page.getByLabel("Mail agent’s email address", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("agentmail-inbox-key-recovery.png"), fullPage: true });
-  await page.getByLabel("API key", { exact: true }).selectOption(organizationConnectionId);
+  await pick(apiKey, /^AgentMail account key/);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   const addressField = page.getByLabel("Mail agent’s email address", { exact: true });
   await expect(addressField).toBeEditable();
   await expect(page.getByRole("heading", { name: "How it Works", exact: true })).toBeVisible();
-  await expect(page.getByLabel("Email domain", { exact: true })).toHaveValue("verified.example.test");
-  await page.getByLabel("Email domain", { exact: true }).selectOption("agentmail.to");
-  await expect(page.getByLabel("Email domain", { exact: true })).toHaveValue("agentmail.to");
-  await page.getByLabel("Email domain", { exact: true }).selectOption("verified.example.test");
+  const emailDomain = page.getByRole("combobox", { name: "Email domain", exact: true });
+  await expect(emailDomain).toHaveText(/@verified\.example\.test/);
+  await pick(emailDomain, "@agentmail.to");
+  await expect(emailDomain).toHaveText(/@agentmail\.to/);
+  await pick(emailDomain, "@verified.example.test");
   await addressField.fill("taken");
   await expect(page.getByRole("alert")).toHaveText(addressTakenError);
   expect(setupRequests).toHaveLength(0);
@@ -233,16 +240,18 @@ test("AgentMail setup and email work through the normal task conversation", asyn
   await addressField.fill("mail-agent");
   await expect(page.getByRole("button", { name: "Review email address" })).toHaveCount(0);
   await page.getByText("Advanced options", { exact: true }).click();
-  await expect(page.getByLabel("Email domain", { exact: true }).locator("option", { hasText: "verified.example.test" })).toHaveCount(1);
+  await emailDomain.click();
+  await expect(page.getByRole("option", { name: "@verified.example.test", exact: true })).toHaveCount(1);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Review trust settings" }).click();
   const trustDialog = page.getByRole("dialog");
-  await trustDialog.getByRole("combobox").first().selectOption("low_trust_review");
-  await trustDialog.getByRole("combobox").nth(1).selectOption("root_issue");
-  await trustDialog.getByRole("combobox").nth(2).selectOption(task.id);
+  await pick(trustDialog.getByRole("combobox", { name: "Trust preset", exact: true }), "Low-trust review");
+  await pick(trustDialog.getByRole("combobox", { name: "Boundary type", exact: true }), "Root issue");
+  await pick(trustDialog.getByRole("combobox", { name: "Root issue", exact: true }), `${task.identifier} · ${task.title}`);
   await trustDialog.getByRole("button", { name: "Save trust settings" }).click();
   await expect(page.getByText("Low-trust review configured")).toBeVisible();
   await page.getByRole("button", { name: "Review trust settings" }).click();
-  await page.getByRole("dialog").getByRole("combobox").first().selectOption("standard");
+  await pick(page.getByRole("dialog").getByRole("combobox", { name: "Trust preset", exact: true }), "Standard");
   await page.getByRole("button", { name: "Save trust settings" }).click();
   await expect(trustDialog).not.toBeVisible();
   const savedAgent = await (await request.get(`/api/agents/${agent.id}`)).json();

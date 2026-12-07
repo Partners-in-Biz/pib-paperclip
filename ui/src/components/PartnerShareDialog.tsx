@@ -45,7 +45,7 @@ export function PartnerShareDialog(props: Props) {
 export function PartnerShareBody({ onOpenChange, companyId, projectId, projectName, onToast }: Props) {
   const queryClient = useQueryClient();
   const key = queryKeys.projects.partnerShares(companyId, projectId);
-  const { data } = useQuery({ queryKey: key, queryFn: () => partnerSharesApi.overview(companyId, projectId), retry: false });
+  const { data } = useQuery({ queryKey: key, queryFn: () => partnerSharesApi.overview(companyId, projectId) });
   const [partnerId, setPartnerId] = useState("");
   const [role, setRole] = useState<ProjectPartnerShareRole>("viewer");
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });

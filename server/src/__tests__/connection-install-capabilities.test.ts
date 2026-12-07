@@ -4,6 +4,7 @@ import type { SQL } from "drizzle-orm";
 import {
   agents,
   aiConnectionPools,
+  companies,
   companyMemberships,
   connectionGrants,
   principalPermissionGrants,
@@ -57,6 +58,9 @@ function fixture(count = 3) {
         from(table: unknown) {
           return {
             async where(condition: SQL) {
+              // The company's member-restriction mode (PAR-15261): this company has none.
+              // Not a capability read, so it is not counted.
+              if (table === companies) return [{ mode: "off" }];
               reads.total++;
               const query = dialect.sqlToQuery(condition);
               if (table === toolConnections) {
