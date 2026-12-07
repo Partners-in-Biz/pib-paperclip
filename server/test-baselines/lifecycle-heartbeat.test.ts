@@ -504,6 +504,7 @@ describe("LCA full heartbeat observation", () => {
             source: "automation",
             triggerDetail: "system",
             reason: "issue_commented",
+            causingActor: { type: "user", userId: "fixture-owner" },
             requestedByActorType: "user",
             requestedByActorId: "fixture-owner",
             payload: {
@@ -646,6 +647,7 @@ describe("LCA full heartbeat observation", () => {
         source: "on_demand",
         triggerDetail: "manual",
         reason: "issue_comment_created",
+        causingActor: { type: "user", userId: "fixture-owner" },
         requestedByActorType: "user",
         requestedByActorId: "fixture-owner",
         payload: { issueId, commentId },
