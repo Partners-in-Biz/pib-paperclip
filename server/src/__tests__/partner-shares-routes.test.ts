@@ -330,6 +330,40 @@ describe("partner shares database support", () => {
     ]));
   });
 
+  it("a partner cannot accept, decline or leave a share addressed to another partner company", async () => {
+    // Z needs no link: decline and leave do not read one, so only the partner_company_id predicate stops P here.
+    const [proj] = await db.insert(projects).values({ companyId: H, name: `For Z ${randomUUID().slice(0, 6)}` }).returning();
+    const [pending] = await db
+      .insert(projectPartnerShares)
+      .values({ companyId: H, projectId: proj!.id, partnerCompanyId: Z, partnerLinkId: `link-z-${randomUUID()}`, role: "collaborator", status: "pending" })
+      .returning();
+    const [proj2] = await db.insert(projects).values({ companyId: H, name: `For Z ${randomUUID().slice(0, 6)}` }).returning();
+    const [active] = await db
+      .insert(projectPartnerShares)
+      .values({ companyId: H, projectId: proj2!.id, partnerCompanyId: Z, partnerLinkId: `link-z-${randomUUID()}`, role: "collaborator", status: "active" })
+      .returning();
+    for (const [method, url] of [
+      ["post", `${partnerUrl()}/${pending!.id}/accept`],
+      ["post", `${partnerUrl()}/${pending!.id}/decline`],
+      ["delete", `${partnerUrl()}/${active!.id}`],
+    ] as const) {
+      const res = await send(method, url, as(POWNER), method === "post" ? {} : undefined);
+      expect({ url, status: res.status, body: res.body }).toEqual({ url, status: 404, body: REFUSAL });
+    }
+    expect(await shareRow(pending!.id)).toMatchObject({ partnerCompanyId: Z, status: "pending", revokedAt: null, acceptedAt: null });
+    expect(await shareRow(active!.id)).toMatchObject({ partnerCompanyId: Z, status: "active", revokedAt: null });
+  });
+
+  it("a host admin cannot change role or revoke a share of another project through this project's path", async () => {
+    const other = await seedShare("active");
+    const pathOfA = `${hostUrl(project.open)}/${other.id}`;
+    const role = await send("patch", pathOfA, as(HADMIN), { role: "viewer" });
+    expect({ status: role.status, body: role.body }).toEqual({ status: 404, body: REFUSAL });
+    const revoke = await send("delete", pathOfA, as(HADMIN));
+    expect({ status: revoke.status, body: revoke.body }).toEqual({ status: 404, body: REFUSAL });
+    expect(await shareRow(other.id)).toMatchObject({ projectId: other.projectId, role: "collaborator", status: "active", revokedAt: null });
+  });
+
   it("double accept and accept after revoke each change exactly one row", async () => {
     const twice = await seedShare("pending");
     expect((await send("post", `${partnerUrl()}/${twice.id}/accept`, as(POWNER), {})).status).toBe(200);
