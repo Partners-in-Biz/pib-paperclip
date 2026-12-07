@@ -1,4 +1,10 @@
-import type { SetIssueTitle } from "@paperclipai/shared";
+import type {
+  IssueCommentVisibility,
+  IssueCommentVisibilityResult,
+  IssueExternalVisibility,
+  IssueExternalVisibilityResult,
+  SetIssueTitle,
+} from "@paperclipai/shared";
 import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
 import type { IssueSummary } from "@paperclipai/shared";
 import type { ExecutionReconciliation } from "@paperclipai/shared";
@@ -707,10 +713,12 @@ export const issuesApi = {
     interrupt?: boolean,
     attachmentIds?: string[],
     clientRequestId?: string,
+    visibility?: "shared",
   ) =>
     confirmedCommentResponse(
       api.post<IssueComment>(`/issues/${id}/comments`, {
         body,
+        ...(visibility ? { visibility } : {}),
         ...(clientRequestId ? { clientRequestId } : {}),
         ...(reopen === undefined ? {} : { reopen }),
         ...(interrupt === undefined ? {} : { interrupt }),
@@ -794,6 +802,11 @@ export const issuesApi = {
   ) => api.post<IssueAccessGrant>(`/issues/${id}/access-grants`, data),
   revokeAccessGrant: (id: string, grantId: string) =>
     api.post<IssueAccessGrant>(`/issues/${id}/access-grants/${grantId}/revoke`, {}),
+  /** Host marking of M4 (PAR-16429): shares the task with the project's partners, updates the copy, or makes it internal. */
+  setExternalVisibility: (id: string, externalVisibility: IssueExternalVisibility) =>
+    api.put<IssueExternalVisibilityResult>(`/issues/${id}/external-visibility`, { externalVisibility }),
+  setCommentVisibility: (id: string, commentId: string, visibility: IssueCommentVisibility) =>
+    api.put<IssueCommentVisibilityResult>(`/issues/${id}/comments/${commentId}/visibility`, { visibility }),
   setVisibility: (id: string, visibility: IssueVisibility) =>
     api.patch<IssueUpdateResponse>(`/issues/${id}`, { visibility }),
   listApprovals: (id: string) => api.get<Approval[]>(`/issues/${id}/approvals`),

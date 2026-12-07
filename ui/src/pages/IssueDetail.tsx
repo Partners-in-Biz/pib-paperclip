@@ -372,6 +372,8 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
+import { IssuePartnerSharing } from "@/components/IssuePartnerSharing";
+import { usePartnerMarking } from "@/hooks/usePartnerMarking";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
   deriveOriginatingActor,
@@ -1288,6 +1290,7 @@ type IssueDetailChatTabProps = {
   composerPause?: TaskComposerPause | null;
   composerDisabledReason: string | null;
   composerHint: string | null;
+  canSharePartnerComment?: boolean;
   queuedCommentReason: "hold" | "active_run" | "other";
   /** Absent for a restricted member under `enforce`: feedback votes are closed to him. */
   onVote?: (
@@ -1434,6 +1437,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   composerPause,
   composerDisabledReason,
   composerHint,
+  canSharePartnerComment,
   queuedCommentReason,
   onVote,
   onAdd,
@@ -2733,6 +2737,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
             composerPause={composerPause}
             composerDisabledReason={composerDisabledReason}
             composerHint={composerHint}
+            canSharePartnerComment={canSharePartnerComment}
             onVote={onVote}
             onAdd={onAdd}
             imageUploadHandler={onImageUpload}
@@ -3683,6 +3688,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // Company live runs, feedback votes, the skill panel and the privacy menu are
   // closed to a restricted member under `enforce` (PAR-12608 4.6, AC-G10).
   const memberGate = useMemberRestrictionGate(resolvedCompanyId);
+  const partnerMarking = usePartnerMarking(resolvedCompanyId, issue?.projectId);
   const sharedCompanyLiveRuns = useSharedPollingQuery<LiveRunForIssue[]>({
     companyId: resolvedCompanyId,
     resourceKey: "live-runs",
@@ -5047,8 +5053,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   });
 
   const addComment = useAccountBoundMutation({
-    mutationFn: async ({ body, reopen, interrupt, attachmentIds, clientRequestId, runSettings }: {
-      body: string; reopen?: boolean; interrupt?: boolean; attachmentIds?: string[]; clientRequestId?: string; runSettings?: ComposerRunSettings;
+    mutationFn: async ({ body, reopen, interrupt, attachmentIds, clientRequestId, runSettings, visibility }: {
+      body: string; reopen?: boolean; interrupt?: boolean; attachmentIds?: string[]; clientRequestId?: string; runSettings?: ComposerRunSettings; visibility?: "shared";
     }, { assertCurrentAccount }) => {
       if (issue?.conversationAgentId) clearLegacyChatMessageRequests(`${issue.companyId}:${currentUserId}:${issue.conversationAgentId}`);
       const writableIssueId = await resolveWritableIssueId();
@@ -5070,7 +5076,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         assertCurrentAccount();
         queryClient.setQueryData(queryKeys.issues.detail(writableIssueId), updated);
       }
-      return issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, clientRequestId ?? crypto.randomUUID());
+      const requestId = clientRequestId ?? crypto.randomUUID();
+      return visibility
+        ? issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, requestId, visibility)
+        : issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, requestId);
     },
     onMutate: async ({ body, reopen, interrupt }) => {
       // Start cache cancellation immediately but do not put it in front of the
@@ -6917,6 +6926,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       attachmentIds?: string[],
       clientRequestId?: string,
       runSettings?: ComposerRunSettings,
+      visibility?: "shared",
     ) => {
       if (!issue?.conversationAgentId && (reassignment || runSettings)) {
         await addCommentAndReassign.mutateAsync({
@@ -6929,7 +6939,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         });
         return;
       }
-      await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings });
+      await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings, visibility });
     },
     [addComment, addCommentAndReassign, issue?.conversationAgentId],
   );
@@ -7715,6 +7725,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             Live
           </Badge>
         )}
+
+        <IssuePartnerSharing issue={issue} />
 
         {issue.originKind === "routine_execution" && issue.originId && (
           <Link
@@ -8699,6 +8711,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   suggestedAssigneeValue={suggestedAssigneeValue}
                   mentions={mentionOptions}
                   conversationMode={!!issue.conversationAgentId}
+                  canSharePartnerComment={!issue.conversationAgentId && partnerMarking.canMark && partnerMarking.projectShared}
                   composerPause={activePauseHold ? {
                     scope: activePauseHold.isRoot && childIssues.length === 0 ? "leaf" : "subtree",
                     pending: executeTreeControl.isPending && executeTreeControl.variables?.mode === "resume",

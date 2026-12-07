@@ -37,6 +37,9 @@ import { useToastActions } from "../context/ToastContext";
 import { assigneeValueFromSelection, currentUserAssigneeOption, parseAssigneeValue } from "../lib/assignees";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import { SharedCopyConfirmDialog } from "@/components/SharedCopyConfirmDialog";
+import { usePartnerMarking } from "@/hooks/usePartnerMarking";
 import { Paperclip, FileText, Flag, PauseCircle, ListTree, X, ShieldAlert, Folder, ChevronDown, Lock } from "lucide-react";
 import type { MentionOption } from "./MarkdownEditor";
 import { TaskChatComposer } from "./task-chat/TaskChatComposer";
@@ -606,6 +609,14 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
   const effectivePrivate = isPrivate || inheritsPrivateAccess
     || orderedProjects.some(project => project.id === projectId && project.visibility === "private");
 
+  // M4: marking a task shared needs a project with a partner share; private tasks are never shared.
+  const partnerMarking = usePartnerMarking(effectiveCompanyId, projectId || null);
+  const canShareWithPartners = Boolean(projectId) && !effectivePrivate && partnerMarking.canMark && partnerMarking.projectShared;
+  const [shareOnCreate, setShareOnCreate] = useState(false);
+  const [shareConfirm, setShareConfirm] = useState<{ title: string; description: string; submit: () => void } | null>(null);
+  const shareConfirmedRef = useRef(false);
+  const shareAfterCreateRef = useRef(false);
+
   const selectedAssignee = useMemo(() => parseAssigneeValue(assigneeValue), [assigneeValue]);
   const selectedAssigneeAgentId = selectedAssignee.assigneeAgentId;
   const selectedAssigneeUserId = selectedAssignee.assigneeUserId;
@@ -690,6 +701,19 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
           action: openIssueAction,
         });
       }
+      if (shareAfterCreateRef.current) {
+        shareAfterCreateRef.current = false;
+        // The task exists first; the same PUT as the task header marks it. A refusal leaves it internal.
+        issuesApi.setExternalVisibility(issue.id, "shared").catch((error: unknown) => {
+          pushToast({
+            title: `${issueRef} was created but not shared with partners`,
+            body: error instanceof Error ? error.message : "Share it from the task.",
+            tone: "warn",
+            action: openIssueAction,
+          });
+        });
+      }
+      setShareOnCreate(false);
       notifyNewIssueCreated({
         id: issue.id,
         identifier: issue.identifier ?? null,
@@ -1101,6 +1125,17 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
     const currentTitle = titleRef.current.trim();
     const currentDescription = body.trim();
     if (!effectiveCompanyId || filesRestoring || (!currentTitle && !currentDescription) || createIssue.isPending || durableCreate.pending || worktreeSelectionIncomplete || parentPrivacyUnresolved) return;
+    if (shareOnCreate && canShareWithPartners) {
+      if (!shareConfirmedRef.current) {
+        // One confirmation of the exact text the partner reads, before the task is created.
+        setShareConfirm({ title: currentTitle, description: currentDescription, submit: () => { shareConfirmedRef.current = true; void handleSubmit(body, mode, settings); } });
+        return;
+      }
+      shareConfirmedRef.current = false;
+      shareAfterCreateRef.current = true;
+    } else {
+      shareAfterCreateRef.current = false;
+    }
     const inheritedOverrides = buildAssigneeAdapterOverrides({
       adapterType: assigneeAdapterType,
       lane: sendChrome ? "custom" : assigneeModelLane,
@@ -1428,6 +1463,23 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
   });
 
   return (
+    <>
+    {shareConfirm ? (
+    <SharedCopyConfirmDialog
+      open
+      onOpenChange={(next) => { if (!next) setShareConfirm(null); }}
+      mode="share"
+      blocks={[
+        { label: "Title", text: shareConfirm?.title ?? "" },
+        { label: "Description", text: shareConfirm?.description ?? "" },
+      ]}
+      onConfirm={() => {
+        const pending = shareConfirm;
+        setShareConfirm(null);
+        pending?.submit();
+      }}
+    />
+    ) : null}
     <Dialog
       open={newIssueOpen}
       onOpenChange={(open) => {
@@ -1584,6 +1636,17 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
                   ) : undefined,
                 details: (
                   <>
+                    {canShareWithPartners ? (
+                      <label className="mb-2 flex items-center gap-2 text-xs text-muted-foreground" data-testid="new-issue-partner-share">
+                        <ToggleSwitch
+                          checked={shareOnCreate}
+                          disabled={createIssue.isPending}
+                          aria-label="Share this task with partners"
+                          onCheckedChange={setShareOnCreate}
+                        />
+                        {shareOnCreate ? "Shared with partners after it is created" : "Internal only"}
+                      </label>
+                    ) : null}
                     {parentPrivacyUnresolved ? (
                       <div role={parentPrivacyError ? "alert" : "status"} className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
                         <span>{parentPrivacyError ? "Couldn't check parent access." : "Checking parent access…"}</span>
@@ -1802,5 +1865,6 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }
