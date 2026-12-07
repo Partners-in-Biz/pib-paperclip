@@ -127,6 +127,29 @@ node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html 
 
 Migrations 001–032 are applied on installed instances; 0.59.0 adds `033_seo_2026_upgrades.sql` (stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
 
+## 0.60.0: Release A (crawl gate, no migration)
+
+Docs-only note; the plugin stays at 0.60.0. Release A adds no migration. Migration 033 shipped in the 0.59.0 line and is not rolled back.
+
+### Running sprints: what changes
+
+| Change | Reaches running (v4) sprints? | Approval |
+|---|---|---|
+| Crawl hold (T2a), city check (T3), key-page link blocker (T2b), citation finding and monthly lines (T5b), "no review profile in sameAs" finding (T6) | No: `template_version >= 5` only; test on a seeded v4 sprint per gate | Peet D |
+| New plan keys, playbooks, rubric (T4, T5a) | No: new keys only; existing playbook text unchanged | PiB row 6 |
+| 2 new GEO tasks on GEO-on sprints (T6) | Yes, via daily `addGeoTasks` (`jobs.ts:305`) | PiB row 1 and row 7 (explicit) |
+| `yelp` recognised as a profile host (T6) | Yes; it can only add a match. T6 test: every existing geo fixture scores the same | Ada: no score can fall |
+| `internal-link-audit` `crawlId` param (T2b) | Optional; without it the tool answers as today (test) | none needed |
+| GEO default (T6) | No: only sprints created after the release | Peet E |
+
+### Rollback A (revert 0.60.0 to 0.59.0)
+
+- Sprints seeded under v5 keep their new task keys. Their playbook lookup falls to `PLAYBOOKS.custom`, titles come from the stored title, and their order falls to the end.
+- `template_version` 5 is above 4, so the 0.59.0 upgrade job does nothing to them.
+- GEO-on sprints stay on (stored column) and their open GEO issues stay.
+- Open `crawl-gate` findings stay in `audits` and show as ordinary findings.
+- Migration 033 is already in the 0.59.0 line, so it is not rolled back and needs no revert step. No data revert is needed; re-deploying 0.60.0 restores the behaviour.
+
 ## 0.59.0: 2026 Official SEO / GEO / AEO Alignment (stop-first: migration 033)
 
 - **Core measurement & detector fixes:** `classifyOutcome` (`engine/measure.ts`) now evaluates CTR/click lift (±25% at ≥ 100 impressions & ≥ 5 clicks) alongside position and impressions; optimization measurement defaults to 28 days and re-anchors to `deployed_at` when generated tasks complete; `cwvRegression` (`loop/detectors.ts`) now flags INP regressions (> 200 ms / > 500 ms); `check-soft404`, `check-thin-content`, and `check-byline` are wired into the core playbooks; `parseRobots` parses `Crawl-delay` and warns when > 10 s throttles Bingbot / Claude-SearchBot.
