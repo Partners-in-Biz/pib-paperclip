@@ -147,9 +147,17 @@ describe.skipIf(!available)("Gemini write against real Postgres", () => {
   it("a fetch that never answers ends at the client's timeout with one call (real client, short budget)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const hang = client(() => new Promise<Response>(() => undefined));
+      // Not vi.waitFor: under fake timers it advances the fake clock by its poll interval, which can eat into the
+      // limit measured below. The fetch itself signals that the client has armed its timer and made the one call.
+      let called!: () => void;
+      const fetched = new Promise<void>((resolve) => (called = resolve));
+      const hang = client(() => {
+        called();
+        return new Promise<Response>(() => undefined);
+      });
       const pending = write({ brief: BRIEF }, hang).catch((e) => e);
-      await vi.waitFor(() => expect(hang.calls).toHaveLength(1));
+      await fetched;
+      expect(hang.calls).toHaveLength(1);
       let settled = false;
       void pending.then(() => (settled = true));
       await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS - 1);
