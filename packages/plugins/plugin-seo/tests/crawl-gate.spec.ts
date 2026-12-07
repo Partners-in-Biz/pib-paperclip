@@ -6,12 +6,14 @@
 import { describe, expect, it } from "vitest";
 import * as db from "../src/db.js";
 import { parseRobots } from "../src/checks/parse.js";
-import { crawlGate, crawlReasonPart, RANKING_TASK_TYPES, type CrawlProbe } from "../src/engine/crawl-gate.js";
-import { weeklyNeedsYouDescription } from "../src/engine/needs-you.js";
+import { crawlGate, crawlReasonPart, RANKING_TASK_TYPES, xRobotsNoindexForGoogle, type CrawlProbe } from "../src/engine/crawl-gate.js";
+import { weeklyNeedsYouDescription, type NewNeedsYouItem } from "../src/engine/needs-you.js";
+import { addNeedsYou } from "../src/service/needs-you.js";
+import { sprintOverviews } from "../src/service/overview.js";
 import { companyInfo, type Actor } from "../src/service/common.js";
 import { resolveFindingTool } from "../src/service/data.js";
 import { runDailyForSprint } from "../src/service/jobs.js";
-import { sprintToday } from "../src/service/sprints.js";
+import { getSprintTool, sprintToday } from "../src/service/sprints.js";
 import { materialiseDueTasks, openNextQueuedTask, reissueTask, startTasksNow } from "../src/service/tasks.js";
 import { reply } from "./helpers/geo-site.js";
 import { sprintFor, world } from "./helpers/rehearsal-world.js";
@@ -42,6 +44,18 @@ describe("crawlGate (pure)", () => {
     expect(unreachable).toEqual({ failing: false, reasons: [], unjudged: ["robots", "home"] });
     expect(crawlGate(probe({ robots: { status: 503, robots: { groups: [], sitemaps: [] } } })).unjudged).toEqual(["robots"]);
     expect(crawlGate(probe({ home: { ...home, status: 0 } })).unjudged).toEqual(["home"]);
+  });
+
+  it("reads X-Robots-Tag for Google only: unprefixed or googlebot: holds, another bot's prefix does not", () => {
+    expect(xRobotsNoindexForGoogle("noindex")).toBe(true);
+    expect(xRobotsNoindexForGoogle("googlebot: noindex")).toBe(true);
+    expect(xRobotsNoindexForGoogle("bingbot: noindex")).toBe(false);
+    expect(xRobotsNoindexForGoogle("bingbot: noindex, nofollow")).toBe(false);
+    expect(xRobotsNoindexForGoogle("bingbot: noindex, googlebot: none")).toBe(true);
+    expect(xRobotsNoindexForGoogle("max-snippet: 20, noindex")).toBe(true);
+    expect(xRobotsNoindexForGoogle("unavailable_after: 2027-01-01, nofollow")).toBe(false);
+    expect(xRobotsNoindexForGoogle(null)).toBe(false);
+    expect(crawlGate(probe({ home: { ...home, xRobotsTag: "bingbot: noindex" } })).failing).toBe(false);
   });
 
   it("tells a stored reason's part apart (a part we could not fetch keeps its reasons open)", () => {
@@ -205,6 +219,24 @@ describe("crawl gate hold on a v5 sprint", () => {
     expect(opened.held).toBeUndefined();
   });
 
+  it("start-now on a week opens its first task the gate does not hold (not the post ahead of it) and answers held", async () => {
+    const week = () => [
+      taskRow({ id: "post", sprint_id: "sp-real", template_key: "w6-post-2", title: "Publish post 2", task_type: "post-publish", week: 6, due_day: 40 }),
+      taskRow({ id: "tech", sprint_id: "sp-real", template_key: "w6-schema", title: "Add schema", task_type: "schema-add", week: 6, due_day: 41 }),
+    ];
+    const g = gateWorld({ tasks: week() });
+    g.audits.rows.push(gateRow());
+    const result = (await startTasksNow(g.w.env, "co-1", user, { sprintId: "sp-real", week: 6 })) as Record<string, unknown>;
+    expect(result).toMatchObject({ started: 2, issuesOpened: 1, held: expect.stringMatching(/^Ranking work waits: fix crawl first/) });
+    expect(g.issueOf("tech")).toBeTruthy();
+    expect(g.issueOf("post")).toBeNull();
+    // Control: no gate, the post is first and opens.
+    const control = gateWorld({ tasks: week() });
+    expect(await startTasksNow(control.w.env, "co-1", user, { sprintId: "sp-real", week: 6 })).toMatchObject({ issuesOpened: 1 });
+    expect(control.issueOf("post")).toBeTruthy();
+    expect(control.issueOf("tech")).toBeNull();
+  });
+
   it("re-issue reopens a held-type task that had started before the hold", async () => {
     const started = [taskRow({ id: "post", sprint_id: "sp-real", template_key: "w5-post-1", task_type: "post-publish", week: 5, due_day: 30, status: "in_progress", issue_id: "iss-old", assignee_kind: "agent" })];
     const g = gateWorld({ tasks: started });
@@ -220,6 +252,52 @@ describe("crawl gate hold on a v5 sprint", () => {
     g.audits.rows.push(gateRow(), gateRow({ id: "f-2", source: "check-robots", category: "robots" }));
     await expect(resolveFindingTool(g.w.env, "co-1", { findingId: "f-1" })).rejects.toThrow(/clears itself when the daily live check passes/);
     await expect(resolveFindingTool(g.w.env, "co-1", { findingId: "f-2" })).resolves.toMatchObject({ status: "resolved" });
+  });
+});
+
+describe("reason line at its entry points", () => {
+  /** sp-real (v5, gate open), sp-other (v5, no gate), sp-old (v4, a stale v5-era gate row would not count anyway). */
+  function threeSprints() {
+    const audits = auditsStore();
+    const w = world({
+      sprints: [
+        sprintFor("real", { root_issue_id: "root-1" }),
+        sprintFor("real", { id: "sp-other", name: "Other", root_issue_id: "root-2" }),
+        sprintFor("real", { id: "sp-old", name: "Old", root_issue_id: "root-3", template_version: 4 }),
+      ],
+      tasks: [],
+      routes: audits.routes,
+    });
+    audits.wrap(w.ctx as never);
+    audits.rows.push(gateRow(), gateRow({ id: "f-old", sprint_id: "sp-old" }));
+    return { w, audits };
+  }
+
+  it("sprintOverviews and get-sprint carry crawlHold for the held sprint only (not another sprint, not v4)", async () => {
+    const { w } = threeSprints();
+    const sprints = await Promise.all(["sp-real", "sp-other", "sp-old"].map(async (id) => (await db.getSprint(w.env.ctx.db, "co-1", id))!));
+    const overviews = await sprintOverviews(w.env.ctx.db, "co-1", sprints, "2026-12-07", { status: "idle" });
+    expect(overviews.get("sp-real")?.crawlHold).toBe("Ranking work waits: fix crawl first (robots.txt blocks Googlebot from the whole site (Disallow: /))");
+    expect(overviews.get("sp-other")?.crawlHold).toBeUndefined();
+    expect(overviews.get("sp-old")?.crawlHold).toBeUndefined();
+    // get-sprint (sprintView over the same overview) shows it to the agent and the page.
+    const view = async (sprintId: string) => (await getSprintTool(w.env, "co-1", { sprintId })) as { crawlHold?: string };
+    expect((await view("sp-real")).crawlHold).toMatch(/^Ranking work waits: fix crawl first \(robots\.txt/);
+    expect((await view("sp-other")).crawlHold).toBeUndefined();
+    expect((await view("sp-old")).crawlHold).toBeUndefined();
+  });
+
+  it("the weekly Needs you issue names the hold for the held sprint, not for a sprint without a gate", async () => {
+    const item: NewNeedsYouItem = { key: "manual-1", kind: "grant", title: "Give the agent Search Console access", why: "w", steps: [], links: [], after: "a", check: "manual" };
+    const held = threeSprints();
+    await addNeedsYou(held.w.env, await companyInfo(held.w.env, "co-1"), (await db.getSprint(held.w.env.ctx.db, "co-1", "sp-real"))!, item);
+    const issue = held.w.created.find((c) => /^SEO week of /.test(String(c.input.title)));
+    expect(String(issue?.input.description)).toMatch(/\*\*Ranking work waits: fix crawl first \(robots\.txt blocks Googlebot/);
+    const other = threeSprints();
+    await addNeedsYou(other.w.env, await companyInfo(other.w.env, "co-1"), (await db.getSprint(other.w.env.ctx.db, "co-1", "sp-other"))!, item);
+    const control = other.w.created.find((c) => /^SEO week of /.test(String(c.input.title)));
+    expect(control).toBeTruthy();
+    expect(String(control?.input.description)).not.toMatch(/Ranking work waits/);
   });
 });
 

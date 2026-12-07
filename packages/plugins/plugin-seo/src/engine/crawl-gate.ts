@@ -60,6 +60,29 @@ export function crawlReasonPart(reason: string): CrawlGatePart {
   return reason.startsWith(HOME_PREFIX) ? "home" : "robots";
 }
 
+/** X-Robots-Tag directives that carry a value after a colon; any other `name:` prefix names a user agent. */
+const VALUE_DIRECTIVES = new Set(["max-snippet", "max-image-preview", "max-video-preview", "unavailable_after", "indexifembedded"]);
+const NOINDEX = /^(noindex|none)$/;
+
+/**
+ * Whether an X-Robots-Tag value tells Google not to index the page. A directive counts when it has no user-agent prefix or
+ * a `googlebot:` one; `bingbot: noindex` is for another crawler and holds nothing. A prefix applies until the next one.
+ */
+export function xRobotsNoindexForGoogle(value: string | null): boolean {
+  if (!value) return false;
+  let agent: string | null = null;
+  for (const raw of value.toLowerCase().split(",")) {
+    let token = raw.trim();
+    const prefixed = /^([a-z0-9_-]+)\s*:\s*(.*)$/.exec(token);
+    if (prefixed && !VALUE_DIRECTIVES.has(prefixed[1]!)) {
+      agent = prefixed[1]!;
+      token = prefixed[2]!.trim();
+    }
+    if (NOINDEX.test(token) && (agent === null || agent === "googlebot")) return true;
+  }
+  return false;
+}
+
 function hostOf(url: string): string | null {
   try {
     return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
@@ -87,9 +110,9 @@ export function crawlGate(probe: CrawlProbe): CrawlGateResult {
     const finalHost = hostOf(home.finalUrl);
     if (siteHost && finalHost && siteHost !== finalHost) reasons.push(`${HOME_PREFIX} redirects to another site (${finalHost})`);
     else if (home.status < 200 || home.status >= 300) reasons.push(`${HOME_PREFIX} answers HTTP ${home.status}`);
-    else if (/\bnoindex\b|\bnone\b/.test(`${home.robotsMeta ?? ""},${home.xRobotsTag ?? ""}`.toLowerCase())) {
-      reasons.push(`${HOME_PREFIX} is set to noindex${home.xRobotsTag && /\bnoindex\b|\bnone\b/i.test(home.xRobotsTag) ? " (X-Robots-Tag)" : " (robots meta)"}`);
-    }
+    else if (xRobotsNoindexForGoogle(home.xRobotsTag)) reasons.push(`${HOME_PREFIX} is set to noindex (X-Robots-Tag)`);
+    // The robots meta here is `<meta name="robots">` and `<meta name="googlebot">` together: both apply to Google.
+    else if (/\bnoindex\b|\bnone\b/.test((home.robotsMeta ?? "").toLowerCase())) reasons.push(`${HOME_PREFIX} is set to noindex (robots meta)`);
   }
   return { failing: reasons.length > 0, reasons, unjudged };
 }
