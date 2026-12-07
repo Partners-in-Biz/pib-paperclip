@@ -28,6 +28,41 @@ export const PARTNER_SHARED_PROJECT_NOT_FOUND_ERROR = "Shared project not found"
 /** The instance switch (plan 5.6). Exactly `on` enables the feature. */
 export const PARTNER_SHARED_PROJECTS_SWITCH_ENV = "PAPERCLIP_PARTNER_SHARED_PROJECTS";
 
+/** One share of a project, as the host company sees it (plan 5.3). */
+export interface ProjectPartnerShare {
+  id: string;
+  projectId: string;
+  partnerCompanyId: string;
+  partnerCompanyName: string | null;
+  role: ProjectPartnerShareRole;
+  status: ProjectPartnerShareStatus;
+  /** False when the Partners link the share was made on is no longer active. */
+  linkActive: boolean;
+  invitedAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** `GET /api/companies/:companyId/projects/:projectId/partner-shares`. */
+export interface ProjectPartnerSharesOverview {
+  shares: ProjectPartnerShare[];
+  /** Actively linked partner companies with no pending or active share of this project. */
+  candidates: Array<{ companyId: string; name: string }>;
+  /** What in the project is already marked shared and becomes visible on accept. */
+  markedShared: { tasks: number; comments: number };
+}
+
+/** `GET /api/companies/:companyId/shared-projects`: one share of another company's project (plan 5.4). */
+export interface SharedProjectInvite {
+  shareId: string;
+  status: Exclude<ProjectPartnerShareStatus, "revoked">;
+  /** The share role, capped at `viewer` for a member whose own company role is `viewer`. */
+  partnerRole: ProjectPartnerShareRole;
+  projectName: string;
+  sharedFromCompanyName: string;
+  invitedAt: string;
+}
+
 export const PARTNER_SHARED_PROJECT_LIMITS = {
   titleMaxLength: 240,
   descriptionMaxLength: 20_000,
