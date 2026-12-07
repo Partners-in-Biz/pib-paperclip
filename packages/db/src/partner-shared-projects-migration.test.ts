@@ -8,6 +8,10 @@ import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, getEmbeddedPostgresTestSupport, star
 const migrationName = "0465_partner_shared_projects.sql";
 const migrationSql = await readFile(new URL(`./migrations/${migrationName}`, import.meta.url), "utf8");
 const migrationHash = createHash("sha256").update(migrationSql).digest("hex");
+// M4 B5 (PAR-16434): the agent author on the two partner-input tables, applied after 0465.
+const agentAuthorMigrationName = "0467_partner_input_agent_author.sql";
+const agentAuthorMigrationSql = await readFile(new URL(`./migrations/${agentAuthorMigrationName}`, import.meta.url), "utf8");
+const agentAuthorMigrationHash = createHash("sha256").update(agentAuthorMigrationSql).digest("hex");
 const pluginViewsOf0450 = (await readFile(new URL("./migrations/0450_plugin_core_read_views.sql", import.meta.url), "utf8"))
   .split("--> statement-breakpoint").map((statement) => statement.trim())
   .filter((statement) => /^CREATE OR REPLACE VIEW "plugin_core_read"\."(issues|issue_comments)"/.test(statement)
@@ -25,7 +29,7 @@ async function unapply(sql: Sql) {
   await sql`ALTER TABLE issue_comments DROP COLUMN visibility CASCADE, DROP COLUMN external_shared_project_id CASCADE`;
   await sql`ALTER TABLE issues DROP COLUMN external_visibility CASCADE`;
   for (const statement of pluginViewsOf0450) await sql.unsafe(statement);
-  await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash = ${migrationHash}`;
+  await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash IN (${migrationHash}, ${agentAuthorMigrationHash})`;
 }
 
 /** The insert shapes the server uses today, which name none of the new columns. */
@@ -74,7 +78,7 @@ describePostgres("partner shared projects migration (0465)", () => {
       };
       const shapeBefore = await hotTableShape(sql);
       expect(await inspectMigrations(database.connectionString))
-        .toMatchObject({ status: "needsMigrations", pendingMigrations: [migrationName] });
+        .toMatchObject({ status: "needsMigrations", pendingMigrations: [migrationName, agentAuthorMigrationName] });
 
       await applyPendingMigrations(database.connectionString);
 
@@ -92,6 +96,7 @@ describePostgres("partner shared projects migration (0465)", () => {
       expect(constraints).toEqual([
         "issue_external_shares_company_issue_fk:c",
         "issue_external_shares_proposed_by_company_fk:n",
+        "issue_partner_comments_author_check: ",
         "issue_partner_comments_company_issue_fk:c",
         "issue_partner_comments_share_fk:c",
         "project_partner_shares_company_fk:c",
@@ -101,6 +106,7 @@ describePostgres("partner shared projects migration (0465)", () => {
         "project_partner_shares_role_check: ",
         "project_partner_shares_status_check: ",
         "project_partner_task_requests_accepted_issue_fk:n",
+        "project_partner_task_requests_author_check: ",
         "project_partner_task_requests_company_fk:c",
         "project_partner_task_requests_share_fk:c",
         "project_partner_task_requests_status_check: ",
@@ -141,7 +147,7 @@ describePostgres("partner shared projects migration (0465)", () => {
       expect(await sql`SELECT 1 FROM information_schema.columns WHERE table_name = 'issues' AND column_name = 'external_visibility'`).toHaveLength(0);
       expect(await sql`SELECT to_regclass('project_partner_shares') AS t`).toEqual([{ t: null }]);
       expect(await inspectMigrations(database.connectionString))
-        .toMatchObject({ status: "needsMigrations", pendingMigrations: [migrationName] });
+        .toMatchObject({ status: "needsMigrations", pendingMigrations: [migrationName, agentAuthorMigrationName] });
 
       await held`ROLLBACK`;
       held.release();
@@ -163,6 +169,33 @@ describePostgres("partner shared projects migration (0465)", () => {
         .toEqual([{ external_visibility: "internal" }]);
       expect(await sql`SELECT visibility, external_shared_project_id FROM issue_comments WHERE id = ${seeded.commentId}`)
         .toEqual([{ visibility: "internal", external_shared_project_id: null }]);
+    } finally {
+      await sql.end();
+      await database.cleanup();
+    }
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
+
+  it("0467: a partner comment or proposal needs a person or an agent author; an agent alone is enough", async () => {
+    expect(agentAuthorMigrationSql.startsWith("SET LOCAL lock_timeout = '5s';")).toBe(true);
+    expect(agentAuthorMigrationSql).toMatch(/^-- .*Forward only/m);
+    const database = await startEmbeddedPostgresTestDatabase("paperclip-partner-input-agent-author-");
+    const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
+    try {
+      const host = await insertTodaysRows(sql);
+      const partnerId = randomUUID(), shareId = randomUUID(), agentId = randomUUID();
+      await sql`INSERT INTO companies (id, name, issue_prefix) VALUES (${partnerId}, 'Partner', ${`P${partnerId.slice(0, 5)}`})`;
+      await sql`INSERT INTO project_partner_shares (id, company_id, project_id, partner_company_id, partner_link_id, role, status)
+        VALUES (${shareId}, ${host.companyId}, ${host.projectId}, ${partnerId}, 'link-1', 'collaborator', 'active')`;
+      const comment = (user: string | null, agent: string | null) => sql`INSERT INTO issue_partner_comments
+        (company_id, issue_id, share_id, author_user_id, author_agent_id, body) VALUES (${host.companyId}, ${host.issueId}, ${shareId}, ${user}, ${agent}, 'x')`;
+      const request = (user: string | null, agent: string | null) => sql`INSERT INTO project_partner_task_requests
+        (company_id, share_id, author_user_id, author_agent_id, title, priority) VALUES (${host.companyId}, ${shareId}, ${user}, ${agent}, 'x', 'medium')`;
+      for (const insert of [comment, request]) {
+        await insert("partner-user", null);
+        await insert(null, agentId);
+        await insert("partner-user", agentId);
+        await expect(insert(null, null)).rejects.toMatchObject({ code: "23514" });
+      }
     } finally {
       await sql.end();
       await database.cleanup();
