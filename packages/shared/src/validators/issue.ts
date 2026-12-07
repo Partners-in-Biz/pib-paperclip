@@ -1,3 +1,4 @@
+import { ISSUE_COMMENT_VISIBILITIES } from "../types/partner-shared-projects.js";
 import { CHAT_PROVIDERS } from "../types/chat-channels.js";
 import { taskWorkspaceSelectionSchema } from "./task-workspace.js";
 import { z } from "zod";
@@ -1184,6 +1185,8 @@ export const addIssueCommentSchema = z.object({
   reopen: z.boolean().optional(),
   resume: z.boolean().optional(),
   interrupt: z.boolean().optional(),
+  /** `shared`: a signed-in person shares the comment with the project's partners (M4). Agents get 403. */
+  visibility: z.enum(ISSUE_COMMENT_VISIBILITIES).optional(),
 });
 
 export type AddIssueComment = z.infer<typeof addIssueCommentSchema>;

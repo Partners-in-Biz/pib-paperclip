@@ -1,3 +1,9 @@
+import type {
+  IssueCommentVisibility,
+  IssueExternalAuthor,
+  IssueExternalVisibility,
+  IssueSharedCopy,
+} from "./partner-shared-projects.js";
 import type { ChatProvider } from "./chat-channels.js";
 import type { TaskWorkspaceIntent, TaskWorkspacePendingSelection } from "./task-workspace.js";
 import type { ExecutionProjection, ExecutionBlocker, TaskInterruptionPresentation } from "./execution-projection.js";
@@ -909,6 +915,12 @@ export interface Issue {
   parentId: string | null;
   /** Present on current API responses; optional for compatibility with older plugin payloads. */
   visibility?: IssueVisibility;
+  /** Marked shared with the project's partners (M4). Anything but `shared` is internal. */
+  externalVisibility?: IssueExternalVisibility;
+  /** Single-task read only: the text partners read, or null when the task is not shared. */
+  sharedCopy?: IssueSharedCopy | null;
+  /** Single-task read only: present when the task came from a partner's accepted proposal. */
+  externalAuthor?: IssueExternalAuthor;
   privacyRootIssueId?: string | null;
   /** Immediate task from which private access flows downward, including chat handoffs. */
   privacyParentIssueId?: string | null;
@@ -1117,6 +1129,8 @@ export interface IssueComment {
   deletedByUserId?: string | null;
   deletedByRunId?: string | null;
   sourceTrust?: SourceTrustMetadata | null;
+  /** Marked shared with the task's project partners (M4). Anything but `shared` is internal. */
+  visibility?: IssueCommentVisibility;
   followUpRequested?: boolean;
   /**
    * Only on the answer to a new comment: the assignee is not on the list of
