@@ -21,6 +21,7 @@ import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import {
   configSaved,
   createWorkIssue,
+  type WakeActor,
   decide,
   enqueue,
   PIB_PLUGINS,
@@ -122,7 +123,7 @@ export async function campaignAssignee(ctx: PluginContext, companyId: string, ca
 
 export async function openIssueOnce(
   ctx: PluginContext,
-  input: { companyId: string; originId: string; title: string; description: string; assignee: { assigneeAgentId?: string; assigneeUserId?: string }; wakeReason: string; projectId?: string },
+  input: { companyId: string; originId: string; title: string; description: string; assignee: { assigneeAgentId?: string; assigneeUserId?: string }; wakeReason: string; projectId?: string; wakeActor?: WakeActor },
 ): Promise<string> {
   try {
     const existing = await ctx.issues.list({ companyId: input.companyId, originKind: ORIGIN, originId: input.originId, limit: 1 });
@@ -138,6 +139,7 @@ export async function openIssueOnce(
     originId: input.originId,
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...input.assignee,
+    wakeActor: input.wakeActor,
     wakeReason: input.wakeReason,
   });
   return issue.id;
