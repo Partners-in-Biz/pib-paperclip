@@ -42,6 +42,32 @@ function restrictionFields(flag: unknown, mode: unknown): Pick<ActorCompanyMembe
 }
 
 /**
+ * The company's restriction mode for a `company_memberships` row, as a
+ * correlated subquery, so a membership read carries it without a second query.
+ */
+export function membershipCompanyModeSql() {
+  return sql<string | null>`(select ${companies.memberRestrictionMode} from ${companies} where ${companies.id} = ${companyMemberships.companyId})`;
+}
+
+/**
+ * One stored row (its flag and its company's mode) as the membership an actor
+ * carries. Without readable fields it stays "unknown", so the resolver reads.
+ */
+export function actorMembershipFromRow(row: {
+  companyId: string;
+  membershipRole?: string | null;
+  status?: string;
+  restrictedFlag: unknown;
+  companyMode: unknown;
+}): ActorCompanyMembership {
+  const { restrictedFlag, companyMode, ...membership } = row;
+  const fields = restrictionFields(restrictedFlag, companyMode);
+  // Without readable fields the membership is deliberately "unknown" (see
+  // `memberRestrictionForMembership`); this is the one place that may omit them.
+  return (fields ? { ...membership, ...fields } : membership) as ActorCompanyMembership;
+}
+
+/**
  * Load one person's user memberships with both restriction fields. The company
  * mode is a correlated subquery so the query keeps the shape
  * `select().from(companyMemberships).where()` of the loaders it replaces.
@@ -62,16 +88,11 @@ export async function loadActorMemberships(
       membershipRole: companyMemberships.membershipRole,
       status: companyMemberships.status,
       restrictedFlag: companyMemberships.restricted,
-      companyMode: sql<string | null>`(select ${companies.memberRestrictionMode} from ${companies} where ${companies.id} = ${companyMemberships.companyId})`,
+      companyMode: membershipCompanyModeSql(),
     })
     .from(companyMemberships)
     .where(and(...conditions));
-  return rows.map(({ restrictedFlag, companyMode, ...membership }) => {
-    const fields = restrictionFields(restrictedFlag, companyMode);
-    // Without readable fields the membership is deliberately "unknown" (see
-    // `memberRestrictionForMembership`); this is the one place that may omit them.
-    return (fields ? { ...membership, ...fields } : membership) as ActorCompanyMembership;
-  });
+  return rows.map(actorMembershipFromRow);
 }
 
 /**

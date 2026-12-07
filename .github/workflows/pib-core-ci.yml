@@ -5,9 +5,26 @@
 # pib-plugins-ci.yml. The core job installs, typechecks the workspace and runs the vitest tests related to the files
 # the PR changes (vitest --changed against the base branch). A hub PR whose related set is huge (PAR-14647) runs
 # that set in the related-sharded job instead, split over parallel shards.
+# PAR-16832: it also runs on every push to development, against the previous development tip (`github.event.before`),
+# so a regression merged by an unrelated PR (whose related set did not hold the broken test) shows on development
+# itself instead of on the next PR that happens to select that test.
 name: PiB core CI
 
 on:
+  push:
+    branches: [development]
+    paths:
+      - 'server/**'
+      - 'ui/**'
+      - 'cli/**'
+      - 'packages/**'
+      - '!packages/plugins/**'
+      - 'packages/plugins/sdk/**'
+      - 'patches/**'
+      - 'pnpm-lock.yaml'
+      - 'scripts/ci/pib-core-related-tests.sh'
+      - '.github/workflows/pib-core-ci.yml'
+      - '!**/*.md'
   pull_request:
     branches: [development]
     paths:
@@ -34,7 +51,9 @@ env:
   RELATED_SHARD_COUNT: 16
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A push run tests only the commits since the push before it, so a cancelled or replaced one would leave those
+  # unchecked: each push gets its own group (a pending run in a shared group is replaced even without cancel-in-progress).
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -48,12 +67,40 @@ jobs:
       large: ${{ steps.related.outputs.large }}
       chat: ${{ steps.related.outputs.chat }}
       mode: ${{ steps.scope.outputs.mode }}
+      base_ref: ${{ steps.base.outputs.ref }}
+      base_sha: ${{ steps.base.outputs.sha }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 (same pin as upstream's workflows)
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # PAR-16832: every step below compares against origin/<BASE_REF>. A pull request uses its base branch and
+      # workflow_dispatch uses development. A push to development uses the tip before the push, pinned as
+      # origin/pib-push-base, so the diff, `vitest --changed` and the base re-run all see only the pushed commits.
+      - name: Resolve the base
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            ref="$PR_BASE"
+          elif [ "$EVENT" = "push" ]; then
+            ref=pib-push-base
+            sha="$BEFORE"
+            # A new branch or a force push leaves no usable before: fall back to the first parent.
+            if ! git cat-file -e "${sha}^{commit}" 2>/dev/null || [ -z "${sha//0/}" ]; then sha="$(git rev-parse HEAD^1)"; fi
+            git update-ref "refs/remotes/origin/${ref}" "$sha"
+          else
+            ref=development
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "origin/${ref}")" >> "$GITHUB_OUTPUT"
+          echo "base: origin/${ref} ($(git rev-parse --short "origin/${ref}"))"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
@@ -75,11 +122,11 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
         run: |
           set -euo pipefail
           mode=full
-          if [ "$EVENT" = "pull_request" ]; then
+          if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "push" ]; then
             mode=affected
             changed="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
             if echo "$changed" | grep -Eq '^(tsconfig[^/]*\.json|pnpm-workspace\.yaml|\.github/workflows/pib-core-ci\.yml)$'; then
@@ -98,7 +145,7 @@ jobs:
       - name: Typecheck
         env:
           MODE: ${{ steps.scope.outputs.mode }}
-          BASE_REF: ${{ github.base_ref || 'development' }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
         run: |
           # No Rust step here (written for the pib-vps runner, which had no cargo). paperclip-runner's `typecheck` runs
           # `typecheck:rust` (cargo fmt/check) and server's `typecheck` first runs the runner's full `build`
@@ -141,7 +188,7 @@ jobs:
       # PiB plugin tests run in their own workflows). A timeout (exit 124) fails the step like a red test.
       - name: Test files changed in this PR
         env:
-          BASE_REF: ${{ github.base_ref || 'development' }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
           CI: 'true'
           VITE_CONFIG_NATIVE_IGNORE_WARNING: 'true'
         run: |
@@ -188,7 +235,7 @@ jobs:
         id: related
         env:
           MODE: ${{ steps.scope.outputs.mode }}
-          BASE_REF: ${{ github.base_ref || 'development' }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
         run: |
           set -euo pipefail
           # Through a file: the exit status of a process substitution is lost, so a failed `vitest list` would read as
@@ -249,6 +296,13 @@ jobs:
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile --prefer-offline
 
+      # The base the core job resolved (PAR-16832): a push pins the tip before it, which this checkout has no ref for.
+      - name: Pin the base
+        env:
+          BASE_REF: ${{ needs.core.outputs.base_ref }}
+          BASE_SHA: ${{ needs.core.outputs.base_sha }}
+        run: git update-ref "refs/remotes/origin/${BASE_REF}" "$BASE_SHA"
+
       # Same prerequisite the typecheck step has: server imports the runner's emitted d.ts.
       - name: Build runner types
         run: |
@@ -260,7 +314,7 @@ jobs:
       - name: Related tests, shard ${{ matrix.shard }} of ${{ env.RELATED_SHARD_COUNT }}
         env:
           MODE: ${{ needs.core.outputs.mode }}
-          BASE_REF: ${{ github.base_ref || 'development' }}
+          BASE_REF: ${{ needs.core.outputs.base_ref }}
           SHARD: ${{ matrix.shard }}
           CI: 'true'
           VITE_CONFIG_NATIVE_IGNORE_WARNING: 'true'
