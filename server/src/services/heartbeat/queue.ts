@@ -5084,8 +5084,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             if (reconciledSourceRunId) return { kind: "deferred" as const };
             // Invariant A (PAR-12608 4.7) before admission: a wake of an agent the
             // run's person may not use is refused and recorded as skipped now,
-            // not parked behind another run where it could never start.
-            await resolveQueuedResponsibleUserId();
+            // not parked behind another run where it could never start. A wake
+            // whose person is not known yet is parked as before; its run is
+            // checked when it is created.
+            const deferredPersonId = await resolveQueuedRunPerson().catch(() => null);
+            if (deferredPersonId && !(await runPersonMayUseAgent(db, {
+              companyId: agent.companyId, agentId, personId: deferredPersonId, target: "heartbeat.run_create",
+            }))) throw new MemberAgentNotListedError(deferredPersonId);
 
             // Offer the input to the active external agent, but keep a durable queued wake
             // until it reads the comment. A finish racing the event tick must
