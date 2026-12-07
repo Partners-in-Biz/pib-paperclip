@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import * as db from "../db.js";
 import { contentWentLive } from "./handoff.js";
 import { keywordStatusForPosition } from "../engine/sprint.js";
+import { CRAWL_GATE_SELF_CLEARS, CRAWL_GATE_SOURCE } from "../engine/crawl-gate.js";
 import { discoverKeywords, inferIntent, type Intent } from "../integrations/autocomplete.js";
 import {
   actorId,
@@ -527,6 +528,8 @@ export async function recordFinding(env: Env, companyId: string, actor: Actor, p
 
 export async function resolveFindingTool(env: Env, companyId: string, params: Params) {
   const id = reqStr(params, "findingId");
+  // The crawl gate is the daily live probe's own finding: it resolves only when the site passes again (PAR-16197 T2a).
+  if ((await db.findingSource(env.ctx.db, companyId, id))?.source === CRAWL_GATE_SOURCE) throw new SeoError(CRAWL_GATE_SELF_CLEARS);
   const count = await db.resolveFinding(env.ctx.db, companyId, id);
   if (count === 0) throw new SeoError(`Finding ${id} was not found`);
   return { findingId: id, status: "resolved" };

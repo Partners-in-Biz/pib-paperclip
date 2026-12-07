@@ -17,6 +17,7 @@
 import { comparableUrl } from "../checks/parse.js";
 import * as db from "../db.js";
 import { isRehearsalSprint, REHEARSAL_NOTE } from "../engine/rehearsal.js";
+import { gateApplies } from "../engine/crawl-gate.js";
 import { dailyStaggerHours, isRunning, issueRoom, nextSprintStatus, type AgentAvailability } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
 import { fetchBingLinkCounts, fetchBingPageStats, fetchBingQueryStats } from "../integrations/bing.js";
@@ -27,7 +28,7 @@ import { ga4Daily } from "./analytics.js";
 import { healChunks } from "./chunks.js";
 import { ensureMonthlyGeoTask, ensureWeeklyGeoTask, scheduledGeo } from "./geo.js";
 import { addGeoTasks, withCurrentSwitches } from "./switches.js";
-import { savePageHealth } from "./checks.js";
+import { runCrawlGateProbe, savePageHealth } from "./checks.js";
 import { companyInfo, errorMessage, type CompanyInfo, type Env } from "./common.js";
 import { clockFor } from "./context.js";
 import { gscCheckAccess, gscPull, GscUnavailable, settingsPath } from "./gsc.js";
@@ -336,6 +337,16 @@ export async function runDailyForSprint(
   if (sprint.ga4Enabled && clock.day >= 1) {
     const ga4Warning = await ga4Daily(env, info, sprint);
     if (ga4Warning) warnings.push(ga4Warning);
+  }
+
+  // PAR-16197 T2a: a live probe of the site (robots.txt, home page) before anything new opens; while it fails, ranking tasks wait.
+  if (gateApplies(sprint) && isRunning(sprint.status)) {
+    try {
+      const gate = await runCrawlGateProbe(env, sprint);
+      if (gate.failing) env.ctx.logger.info("SEO daily run: crawl gate holds ranking work", { sprintId: sprint.id, reasons: gate.reasons });
+    } catch (error) {
+      warnings.push(`Crawl gate: ${errorMessage(error)}`);
+    }
   }
 
   // Task issues a pause parked come back before anything new opens; what does not fit waits for the next run (PAR-15785, PAR-9922).

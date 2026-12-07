@@ -5,6 +5,7 @@
  */
 import * as db from "../db.js";
 import { agentCanWork, isOpenTask, nextTask, stuckCause, tallyTasks, WORKSPACE_FAILURE_CODE, type NextTask, type TaskTally } from "../engine/due.js";
+import { CRAWL_GATE_CATEGORY, CRAWL_GATE_MAX_AGE_HOURS, CRAWL_GATE_SOURCE, crawlHoldLine, gateApplies } from "../engine/crawl-gate.js";
 import { countOpenNeedsYou } from "../engine/needs-you.js";
 import { isRunning, sprintClock } from "../engine/sprint.js";
 import { planTask } from "../templates/plans.js";
@@ -25,6 +26,8 @@ export interface SprintNumbers extends TaskTally {
 export interface SprintOverview {
   numbers: SprintNumbers;
   next: NextTask | null;
+  /** "Ranking work waits: fix crawl first (<top reason>)" while the crawl gate holds a v5 sprint (PAR-16197 T2a). */
+  crawlHold?: string | null;
 }
 
 /** An active sprint runs its plan: running (pre-launch, active or compounding) and seeded with a 90-day plan. */
@@ -43,7 +46,7 @@ export function displayTitle(task: Pick<db.SprintTask, "title" | "templateKey" |
 
 export function overviewFor(
   sprint: db.Sprint,
-  input: { today: string; openTasks: Array<db.SprintTask & { runsFailing?: boolean | null }>; totals?: db.SprintTotals; needsYou?: number; agent: { status?: string | null } | null },
+  input: { today: string; openTasks: Array<db.SprintTask & { runsFailing?: boolean | null }>; totals?: db.SprintTotals; needsYou?: number; agent: { status?: string | null } | null; crawlHold?: string | null },
 ): SprintOverview {
   const day = sprintClock(sprint.startDate, input.today).day;
   // A paused or archived sprint waits on purpose: its work is not stuck.
@@ -66,7 +69,8 @@ export function overviewFor(
     runsProjectIds,
   };
   const tasks = openTasks.map((task) => ({ ...task, title: displayTitle(task, sprint.templateId) }));
-  return { numbers, next: nextTask(tasks, day, sprint.startDate, canWork) };
+  const crawlHold = input.crawlHold && gateApplies(sprint) ? crawlHoldLine(input.crawlHold) : null;
+  return { numbers, next: nextTask(tasks, day, sprint.startDate, canWork), ...(crawlHold ? { crawlHold } : {}) };
 }
 
 /**
@@ -119,11 +123,18 @@ export async function sprintOverviews(
 ): Promise<Map<string, SprintOverview>> {
   const out = new Map<string, SprintOverview>();
   if (sprints.length === 0) return out;
-  const [totals, listed, digests] = await Promise.all([
+  const gated = sprints.some(gateApplies);
+  const [totals, listed, digests, gates] = await Promise.all([
     db.sprintTotals(sdb, companyId),
     db.listOpenTasksForCompany(sdb, companyId),
     db.openNeedsYouDigests(sdb, companyId).catch(() => [] as Array<{ sprintId: string; items: [] }>),
+    gated
+      ? db.openCrawlGateFindings(sdb, companyId, { source: CRAWL_GATE_SOURCE, category: CRAWL_GATE_CATEGORY, maxAgeHours: CRAWL_GATE_MAX_AGE_HOURS }).catch(() => [])
+      : Promise.resolve([] as Array<{ sprintId: string; finding: string }>),
   ]);
+  // Newest first: the first finding of a sprint is its top reason.
+  const crawlHolds = new Map<string, string>();
+  for (const gate of gates) if (!crawlHolds.has(gate.sprintId)) crawlHolds.set(gate.sprintId, gate.finding);
   // Runs that stop at the workspace check make due work stuck, like an agent that cannot work.
   const open = await withRunFailures(sdb, companyId, listed);
   const needs = countOpenNeedsYou(digests);
@@ -134,7 +145,7 @@ export async function sprintOverviews(
     else bySprint.set(task.sprintId, [task]);
   }
   for (const sprint of sprints) {
-    out.set(sprint.id, overviewFor(sprint, { today, openTasks: bySprint.get(sprint.id) ?? [], totals: totals[sprint.id], needsYou: needs.get(sprint.id) ?? 0, agent }));
+    out.set(sprint.id, overviewFor(sprint, { today, openTasks: bySprint.get(sprint.id) ?? [], totals: totals[sprint.id], needsYou: needs.get(sprint.id) ?? 0, agent, crawlHold: crawlHolds.get(sprint.id) ?? null }));
   }
   return out;
 }

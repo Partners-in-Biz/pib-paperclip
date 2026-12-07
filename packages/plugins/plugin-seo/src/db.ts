@@ -1604,6 +1604,37 @@ export async function listFindings(db: SeoDb, companyId: string, sprintId: strin
   return rows.map(findingFrom);
 }
 
+/** One finding's source (the resolve-finding tool refuses some sources); null when the company has no such finding. */
+export async function findingSource(db: SeoDb, companyId: string, id: string): Promise<{ source: string | null } | null> {
+  const rows = await db.query(`SELECT source FROM ${t("audits")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+  return rows[0] ? { source: s(rows[0].source) } : null;
+}
+
+/**
+ * Open crawl-gate findings (PAR-16197 T2a) the daily live probe refreshed within `maxAgeHours`, newest first, per sprint.
+ * Only source `crawl-gate` counts: nothing but the daily probe writes it. With `sprintId` one sprint, else every sprint of the company.
+ */
+export async function openCrawlGateFindings(
+  db: SeoDb,
+  companyId: string,
+  input: { sprintId?: string; source: string; category: string; maxAgeHours: number },
+): Promise<Array<{ sprintId: string; finding: string; updatedAt: string | null }>> {
+  const params: unknown[] = [companyId, input.source, input.category, input.maxAgeHours];
+  let sprintSql = "";
+  if (input.sprintId) {
+    params.push(input.sprintId);
+    sprintSql = `AND sprint_id = $${params.length}`;
+  }
+  const rows = await db.query(
+    `SELECT sprint_id, finding, updated_at FROM ${t("audits")}
+      WHERE company_id = $1 AND source = $2 AND category = $3 AND status = 'open' ${sprintSql}
+        AND updated_at > now() - ($4::int * interval '1 hour')
+      ORDER BY updated_at DESC, finding LIMIT 50`,
+    params,
+  );
+  return rows.map((row) => ({ sprintId: String(row.sprint_id), finding: String(row.finding ?? ""), updatedAt: iso(row.updated_at) }));
+}
+
 export async function resolveFinding(db: SeoDb, companyId: string, id: string): Promise<number> {
   const result = await db.execute(
     `UPDATE ${t("audits")} SET status = 'resolved', resolved_at = now(), updated_at = now() WHERE id = $1 AND company_id = $2`,
