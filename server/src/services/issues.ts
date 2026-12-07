@@ -2037,6 +2037,18 @@ async function assertParentInCompany(db: Pick<Db, "select">, companyId: string, 
   if (!parent) throw notFound("Parent issue not found");
 }
 
+/**
+ * A task's goal must be in the task's company. The foreign key checks only existence, and task reads load
+ * the goal by id (ancestors, issue context), so a foreign goal id would show another company's goal
+ * (PAR-16450, N9: reachable through the plugin `issues.create`/`issues.update` host services).
+ */
+async function assertGoalInCompany(db: Pick<Db, "select">, companyId: string, goalId: string | null | undefined) {
+  if (!goalId) return;
+  const [goal] = await db.select({ id: goals.id }).from(goals)
+    .where(and(eq(goals.id, goalId), eq(goals.companyId, companyId)));
+  if (!goal) throw notFound("Goal not found");
+}
+
 /** The 422 text for opening a chat or granting access to it (PAR-12774 4.1). */
 export const CHAT_ALWAYS_PRIVATE = "A chat is always private";
 
@@ -10331,6 +10343,7 @@ export function issueService(db: Db) {
         parentAdjustment = parentResolution.adjustment;
         issueData.parentId = parentResolution.effectiveParentId;
         await assertParentInCompany(tx, companyId, issueData.parentId);
+        await assertGoalInCompany(tx, companyId, issueData.goalId);
         await assertExecutionTaskParent(tx as unknown as Db, companyId, issueData.parentId);
         if (issueData.conversationAgentId && issueData.conversationUserId) {
           const identity = `conversation:${companyId}:${issueData.conversationAgentId}:${issueData.conversationUserId}`;
@@ -11780,6 +11793,7 @@ export function issueService(db: Db) {
         const changesPrivacy = issueData.visibility !== undefined || issueData.parentId !== undefined || issueData.projectId !== undefined;
         if (changesPrivacy) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue-privacy-tree:${existing.companyId}`}, 0))`);
         if (issueData.parentId) await assertParentInCompany(tx, existing.companyId, issueData.parentId);
+        if (issueData.goalId) await assertGoalInCompany(tx, existing.companyId, issueData.goalId);
         if (lockedParentPlan && issueData.parentId !== undefined) {
           const relocked = await planIssueParentChange(tx, existing, lockedParentPlan.requestedParentId, lockedParentPlan.policy);
           const relockedParentId = relocked.parentId === undefined ? existing.parentId : relocked.parentId;
