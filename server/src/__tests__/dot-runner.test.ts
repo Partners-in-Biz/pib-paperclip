@@ -44,6 +44,7 @@ import { heartbeatService } from "../services/heartbeat.js";
 import { consumeDotHistoryReceipt, publishActiveDotComment } from "../services/dot-assignment-follow-up.js";
 import { createPostgresWakeQueueAdapter } from "../modules/wake-queue/adapters/postgres.js";
 import { createReleaseIssueExecution } from "../modules/wake-queue/application/use-cases.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_DOT_RUNNER_TEST_DATABASE_URL");
 
@@ -472,7 +473,7 @@ describe("durable Dot Runner integration", () => {
     const [comment] = await db.insert(issueComments).values({ companyId: f.company.id, issueId: task!.id,
       authorUserId: f.userId, body: "Continue the same assignment" }).returning();
     try {
-      const admitted = await heartbeatService(db).wakeup(f.agent.id, { causingActor: "system", source: "assignment", triggerDetail: "system",
+      const admitted = await heartbeatService(db).wakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system",
         reason: "issue_commented", payload: { issueId: task!.id, commentId: comment!.id },
         requestedByActorType: "user", requestedByActorId: f.userId,
         contextSnapshot: { issueId: task!.id, wakeCommentId: comment!.id, wakeReason: "issue_commented" } });
@@ -523,7 +524,7 @@ describe("durable Dot Runner integration", () => {
       try {
         if (scenario === "read before wake admission") await consumeDotHistoryReceipt(db, history!);
         for (const comment of comments) await heartbeatService(db).wakeup(f.agent.id, {
-          causingActor: "system",
+          causingActor: systemCausingActor("unattributed"),
           source: "assignment", triggerDetail: "system", reason: "issue_commented",
           payload: { issueId: task!.id, commentId: comment.id }, requestedByActorType: "user", requestedByActorId: f.userId,
           contextSnapshot: { issueId: task!.id, wakeCommentId: comment.id, wakeReason: "issue_commented" },
