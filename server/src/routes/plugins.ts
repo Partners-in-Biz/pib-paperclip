@@ -856,7 +856,7 @@ export function pluginRoutes(
 
   /** The acting person a plugin receives (PAR-12608 4.10, H3); a failed restriction read throws 503. */
   function actingPerson(req: Request, companyId: string | null | undefined): Promise<PluginActingPerson> {
-    return pluginActingPersonForActor(resolveMemberRestriction, req.actor, companyId);
+    return pluginActingPersonForActor(resolveMemberRestriction, req.actor, companyId, db);
   }
 
   async function performActionActorContext(req: Request, companyId: string | undefined): Promise<PluginPerformActionActorContext> {
@@ -1185,9 +1185,12 @@ export function pluginRoutes(
     }
     // A run can have no project. Plugins then get an empty projectId, the same
     // value the tool gateway sends, so both paths give plugins one contract.
-    // The acting person is core's to compute; a value in the request body is dropped.
-    const { onBehalfOfUserId: _requestedPerson, onBehalfOfRestricted: _requestedMark, ...requestedIds } =
-      requestedRunContext as ToolRunContext;
+    // The acting person and the caller class are core's to compute; a value in
+    // the request body is dropped (PAR-16697: kind and origin too).
+    const {
+      onBehalfOfUserId: _requestedPerson, onBehalfOfRestricted: _requestedMark,
+      onBehalfOfKind: _requestedKind, onBehalfOfOrigin: _requestedOrigin, ...requestedIds
+    } = requestedRunContext as ToolRunContext;
     const runContext: ToolRunContext = { ...requestedIds, projectId: requestedProjectId ?? "" };
 
     assertCompanyAccess(req, runContext.companyId);

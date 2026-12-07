@@ -38,6 +38,14 @@ export const runIdentityContexts = pgTable(
       grantId?: string;
       authenticationMode?: "managed" | "host" | "anonymous";
     }>(),
+    // PAR-16697 stage 1: the run's plugin caller, classed once per context
+    // revision in the transaction that writes the row. Null on rows written
+    // before the classification existed; a reader treats null as `none`.
+    pluginCallerKind: text("plugin_caller_kind").$type<"person" | "agent_service" | "none">(),
+    pluginCallerOrigin: text("plugin_caller_origin"),
+    // The person of a `person` class (rules 2 to 5 may name someone other than
+    // `responsible_user_id`, which stays the run's person in core).
+    pluginCallerUserId: text("plugin_caller_user_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

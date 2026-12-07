@@ -1,7 +1,7 @@
 import type { DeadlineReconciliationSnapshot } from "./deadline-reconciliation.js";
 import { idleDeadlineRowLimit, type IdleDeadlineSnapshot } from "./idle-deadline-types.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
-import { SYSTEM_CAUSING_ACTOR, type WakeCausingActor } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type WakeCausingActor } from "./heartbeat/causing-actor.js";
 import { notifyIssueRecovery } from "./issue-recovery-notifications.js";
 import { createHash } from "node:crypto";
 import { and, asc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
@@ -1637,7 +1637,7 @@ export function taskWatchdogService(db: Db, deps: TaskWatchdogServiceDeps = {}) 
         payload: context,
         contextSnapshot: context,
         idempotencyKey: taskWatchdogWakeIdempotencyKey(watchdog.id, classification.stopFingerprint),
-        causingActor: SYSTEM_CAUSING_ACTOR,
+        causingActor: systemCausingActor("sla_watchdog_timer"),
         requestedByActorType: "system",
         requestedByActorId: null,
       })

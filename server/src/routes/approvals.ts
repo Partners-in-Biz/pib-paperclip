@@ -1,5 +1,5 @@
 import { Router, type Request } from "express";
-import { SYSTEM_CAUSING_ACTOR } from "../services/heartbeat/causing-actor.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 import { eq } from "drizzle-orm";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import {
@@ -349,7 +349,7 @@ export function approvalRoutes(
               issueIds: linkedIssueIds,
               ...(primaryReviewPathContext ?? {}),
             },
-            causingActor: req.actor.userId ? { type: "user", userId: req.actor.userId } : SYSTEM_CAUSING_ACTOR,
+            causingActor: req.actor.userId ? { type: "user", userId: req.actor.userId } : systemCausingActor("approval_decided"),
             requestedByActorType: "user",
             requestedByActorId: req.actor.userId ?? "board",
             contextSnapshot: {

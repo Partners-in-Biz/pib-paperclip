@@ -651,6 +651,13 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   }
 
+  /** The caller class (PAR-16697), passed on as the host does: only a known kind. */
+  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+    const kind = raw.onBehalfOfKind;
+    if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
+  }
+
   function actorTypeOrSystem(value: unknown): PluginPerformActionActorContext["type"] {
     return value === "user" || value === "agent" || value === "system" ? value : "system";
   }
@@ -668,7 +675,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       runId: stringOrNull(actorInput?.runId),
       companyId,
       ...(actorInput && "onBehalfOfUserId" in actorInput
-        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true }
+        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true,
+            ...harnessCallerClass(actorInput) }
         : {}),
     });
     return Object.freeze({ actor, companyId });
@@ -2774,7 +2782,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       if (!handler) throw new Error(`No data handler registered for '${key}'`);
       const actorInput = options?.actor ?? null;
       const actor = Object.freeze(actorInput && "onBehalfOfUserId" in actorInput
-        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true }
+        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true,
+            ...harnessCallerClass(actorInput) }
         : {});
       return await handler(params, Object.freeze({ actor })) as T;
     },
@@ -2797,7 +2806,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         companyId: runCtx.companyId ?? "company-test",
         projectId: runCtx.projectId ?? "project-test",
         ...("onBehalfOfUserId" in runCtx
-          ? { onBehalfOfUserId: runCtx.onBehalfOfUserId ?? null, onBehalfOfRestricted: runCtx.onBehalfOfRestricted === true }
+          ? { onBehalfOfUserId: runCtx.onBehalfOfUserId ?? null, onBehalfOfRestricted: runCtx.onBehalfOfRestricted === true,
+              ...harnessCallerClass(runCtx) }
           : {}),
       };
       return await handler(params, ctxToPass) as T;

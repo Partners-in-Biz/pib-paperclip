@@ -102,6 +102,10 @@ function createSelectQueueDb(rows: Array<Array<Record<string, unknown>>>) {
         where: vi.fn(() => ({
           limit: vi.fn(() => Promise.resolve(rows.shift() ?? [])),
         })),
+        // PAR-16697: the plugin caller reader (run joined to its identity
+        // context). It finds no run here, so the caller class is `none`; it
+        // does not take a row from the queue.
+        leftJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
       })),
     })),
   };
@@ -129,8 +133,12 @@ function boardActor(overrides: Record<string, unknown> = {}) {
 }
 
 /** The acting person core adds to every plugin caller (PAR-12715, H3). */
-const noPerson = { onBehalfOfUserId: null, onBehalfOfRestricted: false };
-const boardPerson = (userId = "user-1") => ({ onBehalfOfUserId: userId, onBehalfOfRestricted: false });
+// PAR-16697: plus the caller class. An agent's run that the reader cannot find
+// is `none`; a signed-in person without a run is `person`.
+const noPerson = { onBehalfOfUserId: null, onBehalfOfRestricted: false, onBehalfOfKind: "none", onBehalfOfOrigin: null };
+const boardPerson = (userId = "user-1") => ({
+  onBehalfOfUserId: userId, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfOrigin: null,
+});
 
 function agentActor(overrides: Record<string, unknown> = {}) {
   return {
@@ -1015,6 +1023,8 @@ describe("plugin tool and bridge authz", () => {
     readyPlugin();
     const call = vi.fn().mockResolvedValue({ ok: true });
     const { app } = await createApp(agentActor(), {}, {
+      // The agent names a run: the caller reader looks it up (PAR-16697).
+      db: createSelectQueueDb([]),
       bridgeDeps: {
         workerManager: { call },
       },

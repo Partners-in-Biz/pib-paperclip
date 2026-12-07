@@ -278,6 +278,15 @@ export interface PluginActingPersonContext {
    * enforces member restrictions. False in every other case.
    */
   onBehalfOfRestricted?: boolean;
+  /**
+   * Who the call works for, as core classed the run (PAR-16697): `person`
+   * (a person's request), `agent_service` (system work of a listed origin) or
+   * `none` (could not be classed). A host older than this SDK leaves it out;
+   * treat a missing value as unknown, never as `agent_service`.
+   */
+  onBehalfOfKind?: "person" | "agent_service" | "none";
+  /** The system origin the class came from (e.g. `routine_schedule`), or null. */
+  onBehalfOfOrigin?: string | null;
 }
 
 /**

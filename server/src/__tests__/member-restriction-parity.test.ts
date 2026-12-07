@@ -104,6 +104,7 @@ const LATER_ADDITIONS: Array<{ call: string; path: string[]; commit: string }> =
   { call: "task patch (strip)", path: ["externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
   { call: "open task of somebody else", path: ["sharedCopy"], commit: "cdaf9d5467 (PAR-16429, #1571)" },
   { call: "own task (strip: task)", path: ["sharedCopy"], commit: "cdaf9d5467 (PAR-16429, #1571)" },
+  { call: "wake", path: ["contextSnapshot", "wakeCause"], commit: "PAR-16711 (PAR-16697 stage 1a, #1605)" },
 ];
 const dropPath = (node: unknown, [key, ...rest]: string[]): void => {
   if (!node || typeof node !== "object") return;

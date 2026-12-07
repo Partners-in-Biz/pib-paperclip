@@ -1,5 +1,5 @@
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
-import { SYSTEM_CAUSING_ACTOR } from "./heartbeat/causing-actor.js";
+import { systemCausingActor } from "./heartbeat/causing-actor.js";
 import { createLiveEventDelivery } from "../realtime/live-event-delivery.js";
 import { createLiveRunEventRedactor } from "./live-run-event-redaction.js";
 import { projectInstanceSecretService } from "./project-instance-secrets.js";
@@ -2657,7 +2657,7 @@ export function buildHostServices(
         }
         const contextSource = params.contextSource ?? "plugin.issue.requestWakeup";
         const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: systemCausingActor("plugin_request"),
           source: "assignment",
           triggerDetail: "system",
           reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -2727,7 +2727,7 @@ export function buildHostServices(
           }
           const contextSource = params.contextSource ?? "plugin.issue.requestWakeups";
           const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-            causingActor: SYSTEM_CAUSING_ACTOR,
+            causingActor: systemCausingActor("plugin_request"),
             source: "assignment",
             triggerDetail: "system",
             reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -3327,7 +3327,7 @@ export function buildHostServices(
         const agent = await agents.getById(params.agentId);
         requireInCompany("Agent", agent, companyId);
         const run = await heartbeat.wakeup(params.agentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: systemCausingActor("plugin_job"),
           source: "automation",
           triggerDetail: "system",
           reason: params.reason ?? null,
@@ -3824,7 +3824,7 @@ export function buildHostServices(
         if (!session) throw new Error(`Session not found: ${params.sessionId}`);
 
         const run = await heartbeat.wakeup(session.agentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: systemCausingActor("plugin_session_message"),
           source: "automation",
           triggerDetail: "system",
           reason: params.reason ?? null,

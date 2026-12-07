@@ -46,8 +46,10 @@ export { HONEST_PERSON_RUN_RULE_ID, honestPersonRuleFor, type HonestPersonRule }
 export {
   isMemberRestrictionUnavailable,
   pluginActingPersonForActor,
+  pluginCallerForRun,
   pluginActingPersonForUser,
   type PluginActingPerson,
+  type PluginCaller,
 } from "./plugin-acting-person.js";
 export {
   AGENT_KEY_RUN_NOT_OWNED_CODE,
