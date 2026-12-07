@@ -11657,7 +11657,7 @@ export function issueService(db: Db) {
                   ),
                 )
                 .limit(1)
-                .then((rows) => rows[0] ?? null),
+                .then((rows: Array<{ id: string }>) => rows[0] ?? null),
             )
           : false;
         if (!targetHasProjectWorkspace) {
