@@ -126,7 +126,7 @@ describe.skipIf(!available)("key-page link crawls on Postgres", () => {
     const crawlId = (first as { crawlId?: string }).crawlId!;
     const slice = { sprintId: "sp-1", maxPages: 2, startAt: first.nextStartAt!, crawlId };
     await internalLinkAuditTool(env, "co-1", slice);
-    const edges = async () => Number((await pg.client.query(`SELECT count(*) AS n FROM ${NS}.link_key_edges WHERE crawl_id = $1`, [crawlId])).rows[0].n);
+    const edges = async () => Number(((await pg.client.query(`SELECT count(*) AS n FROM ${NS}.link_key_edges WHERE crawl_id = $1`, [crawlId])).rows[0] as { n: string }).n);
     const once = await edges();
     await internalLinkAuditTool(env, "co-1", slice);
     clearLinkAuditCache();
@@ -218,7 +218,7 @@ describe.skipIf(!available)("key-page link crawls on Postgres", () => {
     expect(noId).not.toHaveProperty("crawlId");
     const noSprint = await internalLinkAuditTool(env, "co-1", { url: SITE, maxPages: 2 });
     expect(noSprint).not.toHaveProperty("crawlId");
-    expect(Number((await pg.client.query(`SELECT count(*) AS n FROM ${NS}.link_crawls WHERE sprint_id = 'sp-v4'`)).rows[0].n)).toBe(0);
+    expect(Number(((await pg.client.query(`SELECT count(*) AS n FROM ${NS}.link_crawls WHERE sprint_id = 'sp-v4'`)).rows[0] as { n: string }).n)).toBe(0);
   });
 
   it("complete-task by an agent is refused with the command until a complete crawl finds 2+ links; a person is not held", async () => {
