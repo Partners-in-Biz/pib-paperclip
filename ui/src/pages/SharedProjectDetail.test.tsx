@@ -97,8 +97,7 @@ describe("SharedProjectDetail", () => {
   });
 
   it("refetches on a short interval and never imports ProjectDetail or IssueDetail", async () => {
-    const { readFileSync } = await import("node:fs");
-    const src = readFileSync(`${process.cwd()}/src/pages/SharedProjectDetail.tsx`, "utf8");
+    const { default: src } = await import("./SharedProjectDetail.tsx?raw");
     expect(src).toMatch(/refetchInterval: REFRESH_MS/);
     expect(src).not.toMatch(/from "[^"]*\/(ProjectDetail|IssueDetail)"/);
   });
