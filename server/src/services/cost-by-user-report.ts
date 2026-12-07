@@ -4,7 +4,8 @@ import { centsToUnits, normalizeCents, unitsToCents, type CostByUser, type CostB
  * one snapshot; all maths lives here. `userId: null` is Unattributed: the SQL
  * join already folds non-members, `local-board` and missing users into it.
  *
- * Money is summed in exact 1e-7 cent units and converted to a number once.
+ * Money is summed in exact 1e-7 cent units and converted to a number once;
+ * each money field also has an exact `*Exact` string (PAR-16728).
  * Shares are unrounded: `(row units * 100) / company units`, one IEEE double
  * division of exact integers; the UI rounds for display. */
 
@@ -29,6 +30,7 @@ export interface ByUserReportInput {
 const UNATTRIBUTED = "\u0000unattributed";
 const keyOf = (userId: string | null) => userId ?? UNATTRIBUTED;
 const toNumber = (units: bigint) => Number(unitsToCents(units));
+const toExact = (units: bigint) => unitsToCents(units);
 
 function share(part: number | bigint, total: number | bigint): number {
   if (typeof total === "bigint" ? total <= 0n : total <= 0) return 0;
@@ -122,16 +124,21 @@ export function assembleCostByUserReport(input: ByUserReportInput): CostByUserRe
       outputTokens: llm?.outputTokens ?? 0,
       runCount: llm?.runCount ?? 0,
       notionalCents: toNumber(entry.notionalUnits),
+      notionalCentsExact: toExact(entry.notionalUnits),
       notionalUnpricedRunCount: entry.notionalUnpricedRunCount,
       externalCostCents: toNumber(entry.externalUnits),
+      externalCostCentsExact: toExact(entry.externalUnits),
       externalEstimatedCents: toNumber(entry.externalEstimatedUnits),
+      externalEstimatedCentsExact: toExact(entry.externalEstimatedUnits),
       externalByBiller: [...entry.billers.entries()]
         .sort(([nameA, a], [nameB, b]) => (a.units > b.units ? -1 : a.units < b.units ? 1 : nameA.localeCompare(nameB)))
-        .map(([biller, value]) => ({ biller, netCents: toNumber(value.units), estimated: value.estimated })),
+        .map(([biller, value]) => ({ biller, netCents: toNumber(value.units), netCentsExact: toExact(value.units), estimated: value.estimated })),
       totalBilledCents: toNumber(billed),
+      totalBilledCentsExact: toExact(billed),
       shareOfBilledPct: share(billed, companyBilledUnits),
       shareOfTokensPct: share(tokens(entry), companyTokens),
       prevPeriodBilledCents: input.prior ? toNumber(prior.get(keyOf(entry.userId)) ?? 0n) : null,
+      prevPeriodBilledCentsExact: input.prior ? toExact(prior.get(keyOf(entry.userId)) ?? 0n) : null,
     };
   };
 
@@ -164,6 +171,8 @@ export function assembleCostByUserReport(input: ByUserReportInput): CostByUserRe
       avgNotionalCents: mean(notionalPeers),
       companyTotalBilledCents: toNumber(companyBilledUnits),
       companyTotalNotionalCents: toNumber(companyNotionalUnits),
+      companyTotalBilledCentsExact: toExact(companyBilledUnits),
+      companyTotalNotionalCentsExact: toExact(companyNotionalUnits),
       notionalUnpricedRunCount: all.reduce((sum, entry) => sum + entry.notionalUnpricedRunCount, 0),
     },
   };

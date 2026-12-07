@@ -77,7 +77,7 @@ import {
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
-import { badRequest, unprocessable } from "../errors.js";
+import { badRequest, forbidden, unprocessable } from "../errors.js";
 import { financeService } from "./finance.js";
 import { costService } from "./costs.js";
 import { z } from "zod";
@@ -129,6 +129,14 @@ const DNS_LOOKUP_TIMEOUT_MS = 5_000;
 /** Only these protocols are allowed for plugin HTTP requests. */
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const TELEMETRY_EVENT_NAME_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * PAR-16728: the plugin keys that may call `costs.byUser`, whatever their manifest declares.
+ * The report is every member's spend, so declaring `costs.by-user.read` is not enough: a plugin
+ * installed from a zip could declare it. Plugin keys are unique per instance. Adding a key here
+ * is a product decision (PAR-16278), not a code fix.
+ */
+export const COSTS_BY_USER_PLUGIN_KEYS: ReadonlySet<string> = new Set(["partnersinbiz.cockpit"]);
 
 /**
  * Validate a URL for plugin fetch: protocol whitelist + private IP blocking.
@@ -1974,8 +1982,12 @@ export function buildHostServices(
     costs: {
       // PAR-16298 (plan PAR-16281 D4): the route's own aggregation, so the report cannot drift from
       // Costs -> By user. The SDK gate already holds the company to the invocation's; the owner
-      // check stays in the plugin, because a worker-to-host call carries no person.
+      // check stays in the plugin, because a worker-to-host call carries no person. Only the
+      // plugin keys in COSTS_BY_USER_PLUGIN_KEYS get past the first line (PAR-16728).
       async byUser(params) {
+        if (!COSTS_BY_USER_PLUGIN_KEYS.has(pluginKey)) {
+          throw forbidden(`Plugin ${pluginKey} may not read spend per member`);
+        }
         const input = (params ?? {}) as unknown as Record<string, unknown>;
         const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
         if (!companyId) throw unprocessable("companyId is required");
