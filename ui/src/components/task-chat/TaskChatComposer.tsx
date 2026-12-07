@@ -151,6 +151,10 @@ interface TaskChatComposerProps {
   mentions?: MentionOption[];
   enableReassign?: boolean;
   conversationMode?: boolean;
+  /** Allow the model/effort override picker in conversationMode outside coordinator presentation. */
+  allowModelOverride?: boolean;
+  /** Optional header rendered inside the composer surface above the editor (e.g. context chips). */
+  header?: ReactNode;
   reassignOptions?: InlineEntityOption[];
   agentMap?: ReadonlyMap<string, import("../AgentAvatar").AvatarAgent & { icon?: string | null }>;
   modelAgents?: ReadonlyMap<string, Agent>;
@@ -404,6 +408,8 @@ export function TaskChatComposer({
   mentions,
   enableReassign = false,
   conversationMode = false,
+  allowModelOverride = false,
+  header,
   reassignOptions,
   agentMap,
   modelAgents,
@@ -665,7 +671,7 @@ export function TaskChatComposer({
     enableReassign && reassignOptions && reassignOptions.length > 0,
   );
   const assigneeValue = creation || conversationMode ? currentAssigneeValue : pendingAssignee ?? suggestedAssigneeValue ?? currentAssigneeValue;
-  const showConversationModel = coordinator && conversationMode && supportsComposerModel(modelAgents?.get(assigneeValue.slice(6)));
+  const showConversationModel = (coordinator || allowModelOverride) && conversationMode && supportsComposerModel(modelAgents?.get(assigneeValue.slice(6)));
   const assigneeLabel =
     reassignOptions?.find((o) => o.id === assigneeValue)?.label ?? "Unassigned";
   const assigneeName =
@@ -912,7 +918,7 @@ export function TaskChatComposer({
       }
       return;
     }
-    if (!onAdd) return;
+    if (!onAdd || submittingRef.current) return;
     const retained =
       draftKey && !queuedEdit ? loadDraftSubmission(draftKey) : null;
     if (retained && !submitting) {
@@ -1030,6 +1036,7 @@ export function TaskChatComposer({
       else clearDraft(draftKey);
     }
     setBody("");
+    submittingRef.current = true;
     setSubmitting(true);
     let attemptId: string | null = null;
     let request: ComposerSendRequest | null = null;
@@ -1133,6 +1140,7 @@ export function TaskChatComposer({
       setBody(restoredBody);
     } finally {
       if (pendingDraftRef.current?.attemptId === attemptId) pendingDraftRef.current = null;
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -1348,7 +1356,7 @@ export function TaskChatComposer({
       }}
         onPasteCapture={handlePasteCapture}
       >
-        {creation?.header}
+        {header ?? creation?.header}
         {uncertainSubmission ? (
           <PendingSendNotice
             className="mb-3"
