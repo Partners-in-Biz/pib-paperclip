@@ -260,6 +260,18 @@ describePg("cockpit decisions on previews", () => {
     expect(h.wakeups).toEqual([]);
   });
 
+  // PAR-17088: a person's undo tells the agent by a wake that names that person (not the agent service).
+  it("PAR-17088: the wake that tells the agent of a person's undo names that person", async () => {
+    await reset();
+    await put("a");
+    const h = host(AUTO);
+    await decide(h, USER, { previewIds: ["a"], decision: "approved" });
+    h.wakeOptions.length = 0;
+    expect(await undo(h, ["a"])).toMatchObject({ undone: ["a"], agentTold: ["a"] });
+    expect(h.wakeOptions).toHaveLength(1);
+    expect(h.wakeOptions[0]).toMatchObject({ actorUserId: "u1" });
+  });
+
   it("Undo of a handed-over decision clears the hand-over and tells the agent not to apply", async () => {
     await reset();
     await put("a");

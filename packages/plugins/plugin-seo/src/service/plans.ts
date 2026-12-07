@@ -145,7 +145,7 @@ export async function changePlan(env: Env, companyId: string, actor: Actor, para
   if (fresh.rootIssueId && fresh.status !== "paused") {
     try {
       const info = await companyInfo(env, companyId);
-      const result = await materialiseDueTasks(env, { info, sprint: fresh, day: clockFor(fresh, info.today).day, agent: await resolveAgent(env, companyId), projectId: fresh.projectId }, { limit: 12 });
+      const result = await materialiseDueTasks(env, { info, sprint: fresh, day: clockFor(fresh, info.today).day, agent: await resolveAgent(env, companyId), projectId: fresh.projectId, actor }, { limit: 12 });
       opened = result.created;
       warnings.push(...result.errors);
     } catch (error) {

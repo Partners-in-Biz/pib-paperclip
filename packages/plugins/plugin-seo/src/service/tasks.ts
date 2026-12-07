@@ -45,6 +45,7 @@ import {
   type CompanyInfo,
   type Env,
   type Params,
+  wakeActorOf,
 } from "./common.js";
 import { assertNotFrozen, assertWritable, loadSprintContext, sprintCopy } from "./context.js";
 import { commentOn, getIssue, OPEN_ISSUE_STATUSES, openIssue, patchIssue, readIssueStrict } from "./issues.js";
@@ -81,6 +82,8 @@ export interface MaterialiseContext {
   day: number;
   agent: AgentAvailability;
   projectId: string | null;
+  /** The person or agent run whose action opens these issues (PAR-17088); a job leaves it out. */
+  actor?: Actor;
 }
 
 /** Site repo facts for a code task's issue, or null when the task does not change the site. */
@@ -163,6 +166,7 @@ export async function createTaskIssue(env: Env, mc: MaterialiseContext, task: db
       assigneeUserId: assignment.kind === "user" ? assignment.userId : null,
       wake: assignment.kind === "agent" ? assignment.wake && !split : false,
       wakeReason: `SEO task due: ${task.title}`,
+      wakeActor: wakeActorOf(mc.actor),
     });
     // Agent work that ended up unassigned (agent missing, or the create fell back) is adopted on activation.
     const assigneeKind = created.assigned !== "none" ? created.assigned : assignment.kind === "user" ? "none" : "unassigned";
@@ -172,7 +176,7 @@ export async function createTaskIssue(env: Env, mc: MaterialiseContext, task: db
       const fresh = (await db.getTask(env.ctx.db, sprint.companyId, task.id)) ?? { ...task, issueId: created.id, issueProjectId: projectId ?? null };
       await openGroups(env, fresh, created.id, split).catch((error: unknown) => {
         env.ctx.logger.info("SEO page groups not opened; waking the agent on the task instead", { taskId: task.id, error: errorMessage(error) });
-        return wakeIssue(env.ctx, created.id, sprint.companyId, `SEO task due: ${task.title}`);
+        return wakeIssue(env.ctx, created.id, sprint.companyId, `SEO task due: ${task.title}`, wakeActorOf(mc.actor));
       });
     }
     return created.id;
@@ -241,7 +245,7 @@ export async function parkSprintTasks(env: Env, sprint: db.Sprint, reason: Parke
  * to the agent (blocked stays blocked, anything else todo and woken); otherwise it becomes unassigned (todo, which adopt takes, or
  * blocked, which the Needs you resolve hands to the agent).
  */
-export async function restoreParkedTasks(env: Env, sprint: db.Sprint, opts: { agent?: AgentAvailability } = {}): Promise<{ restored: number; remaining: number }> {
+export async function restoreParkedTasks(env: Env, sprint: db.Sprint, opts: { agent?: AgentAvailability; actor?: Actor } = {}): Promise<{ restored: number; remaining: number }> {
   if (!isRunning(sprint.status) || isRehearsalSprint(sprint)) return { restored: 0, remaining: 0 };
   const open = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress", "blocked"] });
   const candidates = open
@@ -280,7 +284,7 @@ export async function restoreParkedTasks(env: Env, sprint: db.Sprint, opts: { ag
         await db.updateTask(env.ctx.db, sprint.companyId, task.id, { assignee_kind: task.assigneeKind, issue_status: task.issueStatus, evidence: task.evidence });
         continue;
       }
-      if (toAgent && target === "todo") await wakeIssue(env.ctx, issueId, sprint.companyId, `SEO sprint resumed: ${task.title}`);
+      if (toAgent && target === "todo") await wakeIssue(env.ctx, issueId, sprint.companyId, `SEO sprint resumed: ${task.title}`, wakeActorOf(opts.actor));
       room -= 1;
       restored += 1;
     } catch (error) {
@@ -540,7 +544,7 @@ export async function startTask(env: Env, companyId: string, actor: Actor, param
   if (!task.startedAt) patch.started_at = new Date().toISOString();
   await db.updateTask(env.ctx.db, companyId, task.id, patch);
   // A task with no issue (add-task could not open one, PAR-13216) gets its issue now, so approve-page-apply has one to tell.
-  const opened = task.issueId ? { issueId: task.issueId, why: null } : await openMissingTaskIssue(env, companyId, task);
+  const opened = task.issueId ? { issueId: task.issueId, why: null } : await openMissingTaskIssue(env, companyId, task, actor);
   const issueId = opened.issueId;
   const note = str(params, "note", { max: 2000 });
   if (note && issueId) await commentOn(env, companyId, issueId, `Started by ${actorLabel(actor)}: ${note}`);
@@ -556,13 +560,13 @@ export async function startTask(env: Env, companyId: string, actor: Actor, param
 }
 
 /** Open the issue of a task that has none. Never throws: the task still starts; the reason comes back as a note. */
-async function openMissingTaskIssue(env: Env, companyId: string, task: db.SprintTask): Promise<{ issueId: string | null; why: string | null }> {
+async function openMissingTaskIssue(env: Env, companyId: string, task: db.SprintTask, actor?: Actor): Promise<{ issueId: string | null; why: string | null }> {
   try {
     const ctx = await loadSprintContext(env, companyId, task.sprintId);
     if (isRehearsalSprint(ctx.sprint)) return { issueId: null, why: "This is a rehearsal sprint: no issue is opened." };
     if (!ctx.sprint.rootIssueId) return { issueId: null, why: "The sprint has no root issue yet, so no task issue could be opened." };
     if (ctx.sprint.status === "paused") return { issueId: null, why: "The sprint is paused, so no task issue was opened." };
-    const issueId = await createTaskIssue(env, { info: ctx.info, sprint: ctx.sprint, day: ctx.clock.day, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId }, task);
+    const issueId = await createTaskIssue(env, { info: ctx.info, sprint: ctx.sprint, day: ctx.clock.day, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId, actor }, task);
     if (issueId) return { issueId, why: null };
     const fresh = await db.getTask(env.ctx.db, companyId, task.id);
     if (fresh?.issueId) return { issueId: fresh.issueId, why: null };
@@ -738,7 +742,7 @@ export async function blockTask(env: Env, companyId: string, actor: Actor, param
       await db.updateTask(env.ctx.db, companyId, task.id, { issue_status: issueStatus, assignee_kind: reviewer ? "reviewer" : owner ? "user" : task.assigneeKind });
       if (reviewer) {
         await commentOn(env, companyId, task.issueId, signoffReviewBrief(task.title, owner));
-        await wakeIssue(env.ctx, task.issueId, companyId, "SEO sign-off needs a review");
+        await wakeIssue(env.ctx, task.issueId, companyId, "SEO sign-off needs a review", wakeActorOf(actor));
       }
     }
   }
@@ -827,6 +831,7 @@ export async function addTask(env: Env, companyId: string, actor: Actor, params:
         day: ctx.clock.day,
         agent: await resolveAgent(env, companyId),
         projectId: ctx.sprint.projectId,
+        actor,
       }, task);
     }
   }
@@ -974,7 +979,7 @@ export async function startTasksNow(env: Env, companyId: string, actor: Actor, p
   const materialised = first
     ? await materialiseDueTasks(
       env,
-      { info: ctx.info, sprint: ctx.sprint, day: today, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId },
+      { info: ctx.info, sprint: ctx.sprint, day: today, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId, actor },
       // One task at a time for a week (the next opens when it finishes); a single task starts on its own.
       { onlyTaskIds: [first.id] },
     )

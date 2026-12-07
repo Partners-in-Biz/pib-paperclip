@@ -11,7 +11,7 @@ import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { PREVIEW_LIVE_SQL } from "../constants.js";
 import * as db from "../db.js";
 import { t } from "../db.js";
-import { companyInfo, errorMessage, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
+import { companyInfo, errorMessage, oneOf, reqStr, SeoError, str, wakeActorOf, type Actor, type Env, type Params, type WakeCause } from "./common.js";
 import { loadSprintContext } from "./context.js";
 import { commentOn } from "./issues.js";
 import { quoted, recheckTaskAnswers } from "./client-signoff.js";
@@ -267,13 +267,13 @@ export async function undoPreviewDecision(env: Env, companyId: string, actor: Ac
       env.ctx.logger.info("SEO undo: window sync failed; the 5-minute job retries it", { sprintId: sprint.id, error: errorMessage(error) }),
     );
   }
-  for (const r of handed) await tellAgent(env, sprint, r).then((ok) => ok && told.push(r.id));
+  for (const r of handed) await tellAgent(env, sprint, r, wakeActorOf(actor)).then((ok) => ok && told.push(r.id));
   audit(env, "undo", companyId, sprint.id, userId, undone, skipped, { agentTold: told });
   return { sprintId: sprint.id, undone, skipped, agentTold: told };
 }
 
 /** The agent had this decision: do not apply it, revert if it already did. The page has left the page window (T3). */
-async function tellAgent(env: Env, sprint: db.Sprint, r: Row): Promise<boolean> {
+async function tellAgent(env: Env, sprint: db.Sprint, r: Row, wake: WakeCause): Promise<boolean> {
   try {
     const task = r.taskId ? await db.getTask(env.ctx.db, sprint.companyId, r.taskId) : null;
     const issueId = task?.issueId ?? r.issueId;
@@ -284,7 +284,7 @@ async function tellAgent(env: Env, sprint: db.Sprint, r: Row): Promise<boolean> 
       `The decision undone was ${r.status} at ${r.decidedAt ?? "-"}. The write lock no longer lets this page through (at the latest within 5 minutes). You are woken again when it is decided.`,
     ].join("\n");
     if (!(await commentOn(env, sprint.companyId, issueId, body))) return false;
-    await wakeIssue(env.ctx, issueId, sprint.companyId, "Preview decision undone");
+    await wakeIssue(env.ctx, issueId, sprint.companyId, "Preview decision undone", wake);
     return true;
   } catch (error) {
     env.ctx.logger.info("SEO undo: the agent was not told", { previewId: r.id, error: errorMessage(error) });

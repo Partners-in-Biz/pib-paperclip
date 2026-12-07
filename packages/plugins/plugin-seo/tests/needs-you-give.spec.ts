@@ -156,6 +156,15 @@ describe("needs-you-give", () => {
     expect(String(issue.description)).not.toContain("Open Graph");
   });
 
+  // PAR-17088: a person gives an item back to the agent: the issue it opens wakes the agent naming that person.
+  it("PAR-17088: the issue a person's give opens names that person on the agent's wake", async () => {
+    const w = setup([item("par-7468", "Approve page refresh: crop production course (Agri Studies)")]);
+    await dispatch(w.env, "co-1", user, "needs-you-give", { sprintId: "sp-real", key: "par-7468" });
+    const newId = String(w.created[0]!.id);
+    const wake = (w.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === newId);
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-peet" });
+  });
+
   it("one item without a task becomes one issue named after it", async () => {
     const w = setup([item("par-7468", "Approve page refresh: crop production course (Agri Studies)")]);
     await dispatch(w.env, "co-1", user, "needs-you-give", { sprintId: "sp-real", key: "par-7468" });

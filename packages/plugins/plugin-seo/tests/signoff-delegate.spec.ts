@@ -85,6 +85,16 @@ describe("syncSignoffDelegateIssue", () => {
     expect(h.wakeups).toEqual(["issue-200"]);
   });
 
+  // PAR-17088: a person's Needs you decision raises a new sign-off: the delegate's wake names that person.
+  it("PAR-17088: the new sign-off wake names the person whose decision raised it", async () => {
+    const first = setup([item(1)]);
+    await syncSignoffDelegateIssue(first.h.env, "co-1", "sp-1");
+    const { h } = setup([item(1), item(2)], first.issues);
+    await syncSignoffDelegateIssue(h.env, "co-1", "sp-1", { actorUserId: "user-1" });
+    const wake = (h.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "issue-200");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-1" });
+  });
+
   it("a shrinking set updates the description with no comment and no wake", async () => {
     const first = setup([item(1), item(2)]);
     await sync(first.h);

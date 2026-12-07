@@ -62,6 +62,7 @@ export function seoHost(options: HostOptions = {}) {
   const updates: Array<{ id: string; patch: Row }> = [];
   const comments: Array<{ id: string; body: string }> = [];
   const wakeups: string[] = [];
+  const wakeOptions: Array<Record<string, unknown>> = [];
   const state = new Map<string, unknown>([["plugin-ui-base", "/_plugins/051bbf0b-aeb5-42d7-b0b6-c4cabd271cdc/ui/"]]);
   const routes: Route[] = options.routes ?? [];
   const googleCalls: Array<{ url: string; method: string; body: unknown; scope?: string }> = [];
@@ -109,8 +110,9 @@ export function seoHost(options: HostOptions = {}) {
         comments.push({ id, body });
         return { id: "c" };
       }),
-      requestWakeup: vi.fn(async (id: string) => {
+      requestWakeup: vi.fn(async (id: string, _companyId?: string, options?: Record<string, unknown>) => {
         wakeups.push(id);
+        wakeOptions.push(options ?? {});
         return { queued: true, runId: null };
       }),
     },
@@ -141,7 +143,7 @@ export function seoHost(options: HostOptions = {}) {
     throw new Error("unexpected site fetch");
   }) as SiteFetcher);
   const env: Env = createEnv(ctx, { now: () => new Date(options.now ?? "2026-10-03T08:00:00Z"), fetch: fetchImpl as never, site: site as never });
-  return { env, ctx, executes, queries, created, updates, comments, wakeups, state, googleCalls, fetchImpl, routes };
+  return { env, ctx, executes, queries, created, updates, comments, wakeups, wakeOptions, state, googleCalls, fetchImpl, routes };
 }
 
 /** An integration row as the database returns it. */

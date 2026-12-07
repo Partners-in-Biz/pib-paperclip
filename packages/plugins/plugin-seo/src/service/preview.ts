@@ -18,7 +18,7 @@ import { buildPreviewHtml, checkLinkText, countBySelector, MIN_KEPT_PCT, parseCo
 import { ORIGIN } from "../constants.js";
 import { IN_FLIGHT_MAX_MS, previewRequestKey, REUSE_RECHECK_MS, REUSE_WINDOW_MINUTES } from "../engine/request-key.js";
 import { capComment, commentFingerprint } from "../engine/thread.js";
-import { actorId, assignableUser, bool, errorMessage, num, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
+import { actorId, assignableUser, bool, errorMessage, num, oneOf, reqStr, SeoError, str, wakeActorOf, type Actor, type Env, type Params } from "./common.js";
 import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { companyInfo } from "./common.js";
 import { seniorTried, startPreviewFix } from "./build.js";
@@ -757,7 +757,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
   let forcedSenior = false;
   const escalateToOwner = async () => {
     const rounds = await env.ctx.db.query(`SELECT count(*)::int AS n FROM ${t("previews")} WHERE company_id = $1 AND task_id = $2 AND page_url = $3 AND review_status = 'changes_needed' AND status <> 'cancelled'`, [companyId, taskId, pageUrl]);
-    const escalated = await escalateStuckPreview(env, companyId, sprintId, taskId!, pageUrl, String(row.title), notes!, Number(rounds[0]?.n), previewId);
+    const escalated = await escalateStuckPreview(env, companyId, sprintId, taskId!, pageUrl, String(row.title), notes!, Number(rounds[0]?.n), previewId, actor);
     if (!escalated) return null;
     const owning = await db.getSprint(env.ctx.db, companyId, sprintId);
     if (owning && isAutoSignoff(owning)) return { previewId, reviewStatus: "changes_needed", clientCanOpen: false, pageDropped: true, next: "Set your review issue to done. The page failed the check repeatedly and was dropped from the task; the SEO agent carries on with the task's other pages." };
@@ -798,6 +798,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
       level: fixBy,
       reviewUrl: row.review_key ? `${previewLink(pageUrl, previewId)}/review?key=${String(row.review_key)}` : null,
       changes,
+      wakeActor: wakeActorOf(actor),
     });
   }
   if (forcedSenior && fix && "fallback" in fix) {
@@ -822,7 +823,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
           ? `The Reviewer sent the preview of ${pageUrl} (${String(row.title)}) back for a BUILD problem:\n\n${reviewNoteExcerpt(notes!, sprintId, previewId)}\n\n${(fix as { builder: string }).builder} is fixing it (issue ${(fix as { issueId: string }).issueId}) and makes the corrected preview. This task stays parked; you are woken when the corrected preview passes the Reviewer. Do not make another preview meanwhile.`
           : `The Reviewer asked for changes to the preview of ${pageUrl} (${String(row.title)}):\n\n${reviewNoteExcerpt(notes!, sprintId, previewId)}\n\n${fix && "fallback" in fix ? `(It was meant for a developer but ${fix.fallback}.) ` : ""}Fix this and make a new preview; the client has not seen the old one.`;
     const woke = !handedToDeveloper;
-    if ((await commentOn(env, companyId, issueId, text)) && woke) await wakeIssue(env.ctx, issueId, companyId, `Preview ${verdict === "pass" ? "passed" : "needs changes"}`);
+    if ((await commentOn(env, companyId, issueId, text)) && woke) await wakeIssue(env.ctx, issueId, companyId, `Preview ${verdict === "pass" ? "passed" : "needs changes"}`, wakeActorOf(actor));
   }
   return { previewId, reviewStatus: verdict === "pass" ? "passed" : "changes_needed", clientCanOpen: verdict === "pass", next: verdict === "pass" ? "Set your review issue to done." : handedToDeveloper ? "Set your review issue to done; a developer fixes the build problems and makes a new preview for you to check." : "Set your review issue to done; the SEO Specialist revises.", ...(handedToDeveloper ? { fixIssueId: (fix as { issueId: string }).issueId, fixedBy: (fix as { builder: string }).builder } : {}) };
 }
@@ -970,12 +971,12 @@ async function resumeTaskAfterReview(env: Env, companyId: string, taskId: string
 /** Rounds of Reviewer changes on one page before the owner is asked instead. */
 export const MAX_REVIEW_ROUNDS = 2;
 
-async function escalateStuckPreview(env: Env, companyId: string, sprintId: string, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string): Promise<boolean> {
+async function escalateStuckPreview(env: Env, companyId: string, sprintId: string, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string, actor?: Actor): Promise<boolean> {
   try {
     const { sprint } = await loadSprintContext(env, companyId, sprintId);
     // Automatic client sign-off: the plugin decides. A page that has failed the Senior Developer's go too is dropped from the task, and the
     // task finishes with the other pages (one quiet line for the owner to revisit), instead of stopping everything for a person.
-    if (isAutoSignoff(sprint)) return await dropFailingPage(env, sprint, taskId, pageUrl, title, notes, rounds, reviewedPreviewId);
+    if (isAutoSignoff(sprint)) return await dropFailingPage(env, sprint, taskId, pageUrl, title, notes, rounds, reviewedPreviewId, actor);
     const info = await companyInfo(env, companyId);
     await addNeedsYou(env, info, sprint, {
       key: `preview-stuck:${taskId}:${pageUrl}`.slice(0, 120),
@@ -1000,7 +1001,7 @@ async function escalateStuckPreview(env: Env, companyId: string, sprintId: strin
  * withdrawn (expired, so the client never sees them), the task carries on with its other pages and the agent is told not to try the page
  * again. The owner gets one quiet, optional line to revisit it later; nothing waits for a person.
  */
-export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string): Promise<boolean> {
+export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string, actor?: Actor): Promise<boolean> {
   const companyId = sprint.companyId;
   const task = await db.getTask(env.ctx.db, companyId, taskId);
   if (!task || !task.issueId) return false;
@@ -1042,7 +1043,7 @@ export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: strin
   const outcome = await afterPreviewPassed(env, sprint, taskId, task.issueId);
   if (outcome !== "parked" && outcome !== "waiting") {
     await resumeTaskAfterReview(env, companyId, taskId);
-    await wakeIssue(env.ctx, task.issueId, companyId, "A page was dropped from the task: carry on");
+    await wakeIssue(env.ctx, task.issueId, companyId, "A page was dropped from the task: carry on", wakeActorOf(actor));
   }
   return true;
 }

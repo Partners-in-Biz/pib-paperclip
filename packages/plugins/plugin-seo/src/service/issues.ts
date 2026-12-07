@@ -6,7 +6,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { createWorkIssue } from "@partnersinbiz/pib-plugin-kit";
 import { isRehearsalSprint, REHEARSAL_REFUSAL, type RehearsalSubject } from "../engine/rehearsal.js";
 import { capComment, commentFingerprint, isRepeatNotice, rememberNotice, type CommentMemory } from "../engine/thread.js";
-import type { Env } from "./common.js";
+import type { Env, WakeCause } from "./common.js";
 import { errorMessage, SeoError } from "./common.js";
 
 type CreateInput = Parameters<PluginContext["issues"]["create"]>[0];
@@ -31,6 +31,8 @@ export interface OpenIssueInput {
   priority?: CreateInput["priority"];
   wake?: boolean;
   wakeReason?: string;
+  /** The person or agent run that caused the wake (PAR-17088); leave it out for a job. */
+  wakeActor?: WakeCause;
   /** Share this issue's checkout / worktree (a follow-up that carries on the same work). */
   inheritWorkspaceFromIssueId?: string;
 }
@@ -42,7 +44,7 @@ export interface OpenIssueInput {
  */
 export async function openIssue(env: Env, input: OpenIssueInput): Promise<{ id: string; woke: boolean; assigned: "agent" | "user" | "none" }> {
   if (isRehearsalSprint(input.sprint)) throw new SeoError(`${REHEARSAL_REFUSAL} (not opened: ${input.title.slice(0, 80)})`);
-  const base: CreateInput & { wake?: boolean; wakeReason?: string } = {
+  const base: CreateInput & { wake?: boolean; wakeReason?: string; wakeActor?: WakeCause } = {
     companyId: input.companyId,
     title: input.title.slice(0, 250),
     description: input.description,
@@ -55,6 +57,7 @@ export async function openIssue(env: Env, input: OpenIssueInput): Promise<{ id: 
     ...(input.inheritWorkspaceFromIssueId ? { inheritExecutionWorkspaceFromIssueId: input.inheritWorkspaceFromIssueId } : {}),
     wake: input.wake ?? Boolean(input.assigneeAgentId),
     wakeReason: input.wakeReason,
+    ...(input.wakeActor ? { wakeActor: input.wakeActor } : {}),
   };
   const attempts: Array<{ patch: Partial<CreateInput>; assigned: "agent" | "user" | "none" }> = [];
   if (input.assigneeAgentId) attempts.push({ patch: { assigneeAgentId: input.assigneeAgentId }, assigned: "agent" });

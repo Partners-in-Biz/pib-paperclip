@@ -31,7 +31,9 @@ export const LOCAL_BOARD_USER_ID = "local-board";
  * The cause a wake carries when this actor's call leads to it (PAR-17088): the
  * person, or the agent's run. Nothing for the plugin itself (a job).
  */
-export function wakeActorOf(actor: Actor | null | undefined): { actorUserId?: string; actorRunId?: string; actorAgentId?: string } {
+export type WakeCause = { actorUserId?: string; actorRunId?: string; actorAgentId?: string };
+
+export function wakeActorOf(actor: Actor | null | undefined): WakeCause {
   if (actor?.kind === "user" && actor.userId) return { actorUserId: actor.userId };
   if (actor?.kind === "agent" && actor.runId) return { actorRunId: actor.runId, actorAgentId: actor.agentId };
   return {};

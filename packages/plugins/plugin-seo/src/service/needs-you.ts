@@ -43,6 +43,7 @@ import {
   str,
   strList,
   wakeActorOf,
+  type WakeCause,
   type Actor,
   type CompanyInfo,
   type Env,
@@ -546,7 +547,7 @@ export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sp
   const tasksContinued = (await continueTasks(env, fresh, item.taskIds ?? [], by, note, opts.actor)) + (key.startsWith("chunk:") ? await continueGroup(env, fresh, key.slice("chunk:".length), by, opts.actor) : 0);
   const issueId = await syncDigestIssue(env, info, fresh, next);
   if (issueId && openItems(next.items).length > 0) await commentOn(env, sprint.companyId, issueId, `Done: **${item.title}** (${by}). ${item.after}`);
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(opts.actor));
   return { resolved: true, stillOpen: null, tasksContinued };
 }
 
@@ -946,6 +947,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
       priority: "medium",
       wake: true,
       wakeReason: "Needs you items given to the SEO Specialist",
+      wakeActor: wakeActorOf(actor),
     });
     createdIssueId = created.id;
     issues.push(created.id);
@@ -980,7 +982,7 @@ export async function prepareNeedsYouGive(env: Env, companyId: string, actor: Ac
 }
 
 /** Loaded on use: signoff-delegate reaches page-apply (via cockpit), which imports this module, so a static import would be a cycle. */
-async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string): Promise<void> {
+async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string, wake: WakeCause = {}): Promise<void> {
   const { tellSignoffDelegate: tell } = await import("./signoff-delegate.js");
-  await tell(env, companyId, sprintId);
+  await tell(env, companyId, sprintId, wake);
 }

@@ -33,6 +33,18 @@ describe("a paused or archived sprint opens no task issue", () => {
     expect((await daily(control)).issuesOpened).toBeGreaterThan(0);
   });
 
+  // PAR-17088: a task issue a person's action opens (launch, plan change, start now) names that person on its wake.
+  it("PAR-17088: a task issue a person's action opens names that person on its wake", async () => {
+    const w = world({ sprints: [sprintFor("real", { root_issue_id: "root-1", status: "active" })], tasks: planTasks("sp-real") });
+    const info = await companyInfo(w.env, "co-1");
+    const sprint = (await db.getSprint(w.env.ctx.db, "co-1", "sp-real"))!;
+    const out = await materialiseDueTasks(w.env, { info, sprint, day: 99, agent: AGENT, projectId: "proj-seo", actor: user });
+    expect(out.created).toBeGreaterThan(0);
+    const calls = (w.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call[2]).toMatchObject({ actorUserId: "user-peet" });
+  });
+
   it.each(["paused", "archived"])("%s: materialiseDueTasks opens nothing for any caller, even a task due at once", async (status) => {
     const w = world({ sprints: [sprintFor("real", { root_issue_id: "root-1", status })], tasks: planTasks("sp-real") });
     const info = await companyInfo(w.env, "co-1");
@@ -134,6 +146,15 @@ describe("pausing a sprint parks every agent task issue (PAR-15785 T1)", () => {
     expect(row(w, "t-blocked")).toMatchObject({ status: "blocked", blocker_reason: "Waiting on the DNS record", assignee_kind: "agent", issue_status: "blocked" });
     for (const id of ["t-todo", "t-backlog", "t-busy", "t-blocked"]) expect(evidenceOf(w, id).parked).toBeUndefined();
     expect(issues.get("issue-5")).toMatchObject({ status: "todo", assigneeUserId: "user-peet" });
+  });
+
+  // PAR-17088: a person resumes the sprint: each restored task's wake names that person.
+  it("PAR-17088: the resume wake names the person who resumed the sprint", async () => {
+    const { w } = mixed();
+    await pause(w);
+    await resume(w);
+    const wake = (w.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "issue-1");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-peet" });
   });
 
   it("3: with 11 parked rows and room for 8, resume restores 8 and the next daily run the other 3", async () => {
@@ -273,6 +294,14 @@ describe("adopting unassigned agent tasks", () => {
     w.ctx.issues.get = (async (id: string) => ({ id, status: "backlog", identifier: "PIB-1", assigneeAgentId: null, assigneeUserId: null })) as never;
     return w;
   };
+
+  // PAR-17088: the agent is wired up by a person (wireAgent with a user): the adopted task's wake names that person.
+  it("PAR-17088: the adoption wake names the person whose wire-up adopted the task", async () => {
+    const active = left("active");
+    expect(await adoptUnassignedAgentTasks(active.env, "co-1", AGENT, { actorUserId: "user-peet" })).toBe(1);
+    const wake = (active.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "issue-1");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-peet" });
+  });
 
   it("does nothing for a paused sprint: no patch to todo, no wake; the active sprint is the control", async () => {
     const paused = left("paused");
