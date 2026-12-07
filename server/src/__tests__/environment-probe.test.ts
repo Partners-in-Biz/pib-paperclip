@@ -17,7 +17,8 @@ const mockEnvironmentRuntimeService = vi.hoisted(() => vi.fn(() => ({
 })));
 vi.mock("../services/environments.js", () => ({ environmentService: () => ({ recordSandboxPlatformProbe: mockRecordPlatformProbe }) }));
 
-vi.mock("@paperclipai/adapter-utils/ssh", () => ({
+vi.mock("@paperclipai/adapter-utils/ssh", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@paperclipai/adapter-utils/ssh")>()),
   ensureSshWorkspaceReady: mockEnsureSshWorkspaceReady,
 }));
 
