@@ -21,6 +21,7 @@ description: Generate images and short videos (Higgsfield models) through the St
 - `studio-generation-status`: where a job is (queued, submitted, storing, succeeded, failed), its cost and asset id.
 - `studio-brand-kit`: free. The client's brand kit from the CRM (voice, audience, tone, banned words, colours, fonts) and `promptText`, the exact text to add. Nothing is added for you: for client work, put `promptText` in your `studio-generate` prompt yourself and say on the issue that you did.
 - `studio-list-assets`, `studio-get-asset`: find assets and open one. `studio-get-asset` gives a local file path to look at; it is not a link and expires after a day (ask again).
+- `studio-qa-asset`: grade a Studio video, image, or audio asset directly from storage using Google Gemini Decisions (`gemini-decision-1`, $0 output tokens). Automatically checks it against its original generation prompt (plus any extra `brief`) using `video-qa`, `image-qa`, `ad-compliance`, or `screenshot-qa`, and returns a `pass` / `warn` / `fail` verdict with exact defect probabilities (`visual_artifacts`, `garbled_text`, `flicker_or_glitch`, `lip_sync_off`, `audio_defect`, `watermark_or_border`, `matches_brief`, `client_ready`). Runs only when Studio's Gemini key is set.
 - `studio-import-from-attachment`: save a file you made yourself (HTML slide render, ffmpeg cut) as a Studio asset: attach it to the issue, then pass its attachment id and `altText`.
 - `studio-link-asset`: record where an asset is used (post, campaign, page, ...).
 - `canvas-create-from-brief`: free. Lay out a Studio canvas board from a brief (title, prompts, optional library asset ids) for a person to open and press Generate. It never generates or spends.
@@ -35,7 +36,7 @@ Scope: pass the same `client` (`company:<id>` or `contact:<id>`) on every call, 
 
 1. `studio-estimate` with the model, prompt and params you mean to use. Too expensive or over the cap: change the request (cheaper model, shorter video, fewer variants), do not loop.
 2. `studio-generate`. It returns a generation id (and a group id for a batch). Do not poll or sit waiting: Studio comments on your issue and wakes you when the file is saved. Before you end the run, set an issue monitor as a fallback (kind `external_service`, service "Studio", about 15 minutes), as for any wait on a machine.
-3. When woken, `studio-get-asset` and look at the file. Check for artifacts (hands, text, logos, warped products). Keep the strongest, note why, and reject the rest with `studio-review-asset`.
+3. When woken, run `studio-qa-asset` (when Gemini is configured) and/or `studio-get-asset` to inspect the file for artifacts (hands, faces, text, logos, flicker, lip-sync, warped products). Keep the strongest, note why, and reject duds with `studio-review-asset`.
 4. Hand the keeper on: `studio-review-asset` `approved` for social work (then `list-media-assets` in Social for its media id), or `studio-link-asset` to where it is used. Record the model, prompt and asset ids on the issue so the result can be reproduced.
 
 Models: `higgsfield-ai/soul/v2/standard` is the cheapest image; `recraft/v4.1/text-to-image` and `bytedance/seedance/v2/text-to-video` have worked. For another model, try it with `studio-estimate` first: an unknown model or bad field fails there for free.
