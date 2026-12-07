@@ -16,6 +16,7 @@ import { boundRunIssueId, boundRunIssueIdSql, runTaskContextColumn } from "./run
 import { isUuidLike } from "@paperclipai/shared";
 import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
+import { classifyPluginCaller } from "./run-plugin-caller.js";
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
 export async function explicitOperatorRunIdentity(
@@ -59,7 +60,7 @@ export async function explicitOperatorRunIdentity(
 }
 
 export type RunIdentityContext = typeof runIdentityContexts.$inferSelect;
-type Executor = Pick<Db, "select" | "insert" | "update">;
+type Executor = Pick<Db, "select" | "insert" | "update" | "execute">;
 
 /**
  * Lock the task before the run, matching task mutation ordering. Identity
@@ -145,11 +146,19 @@ async function append(
     .orderBy(desc(runIdentityContexts.revision))
     .limit(1);
   const chatPerson = await chatPersonForRun(executor, input.companyId, input.runId);
+  const responsibleUserId = chatPerson ?? input.responsibleUserId;
+  // PAR-16697 stage 1: every revision is classed again, in this transaction.
+  const caller = await classifyPluginCaller(executor, {
+    companyId: input.companyId, runId: input.runId, cause: input.cause, responsibleUserId,
+  });
   const [created] = await executor
     .insert(runIdentityContexts)
     .values({
       ...input,
-      responsibleUserId: chatPerson ?? input.responsibleUserId,
+      responsibleUserId,
+      pluginCallerKind: caller.kind,
+      pluginCallerUserId: caller.userId,
+      pluginCallerOrigin: caller.origin,
       revision: (last?.revision ?? 0) + 1,
       acceptedAt: input.status === "pending" ? null : new Date(),
     })

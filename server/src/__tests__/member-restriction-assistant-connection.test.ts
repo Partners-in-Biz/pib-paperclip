@@ -267,8 +267,9 @@ describe("assistant connection database support", () => {
       resource: { type: "issue", companyId, issueId: privateTaskId, projectId: null, parentIssueId: null, assigneeAgentId: agentId, assigneeUserId: null, status: "todo" },
     });
     expect(await read(actor)).toMatchObject({ allowed: false });
-    await expect(pluginActingPersonForActor(memberRestrictionResolver(db), actor, companyId))
-      .resolves.toEqual({ onBehalfOfUserId: U, onBehalfOfRestricted: false });
+    // PAR-16697: an assistant connection has no run; it is its person's caller.
+    await expect(pluginActingPersonForActor(memberRestrictionResolver(db), actor, companyId, db))
+      .resolves.toEqual({ onBehalfOfUserId: U, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfOrigin: null });
 
     const { actor: ownerActor } = await agentOAuth.authorizeGrant(await agentGrant(O));
     expect(ownerActor).toEqual({ type: "agent", source: "mcp_oauth", agentId, companyId });
