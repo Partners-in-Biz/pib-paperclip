@@ -114,8 +114,21 @@ const flush = () =>
     for (let i = 0; i < 20; i++) await Promise.resolve();
   });
 const audioContext = { state: "running", close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as unknown as AudioContext;
-const mount = () =>
-  act(() => root.render(<LivePanel companyId={COMPANY} userId="u1" audioContext={audioContext} wakeLock={null} wakeNotice={null} onClose={() => {}} onSwitch={() => {}} />));
+const mount = (composerRoot?: HTMLElement | null) =>
+  act(() =>
+    root.render(
+      <LivePanel
+        companyId={COMPANY}
+        userId="u1"
+        audioContext={audioContext}
+        wakeLock={null}
+        wakeNotice={null}
+        composerRoot={composerRoot}
+        onClose={() => {}}
+        onSwitch={() => {}}
+      />,
+    ),
+  );
 
 describe("LivePanel call context", () => {
   it("names the live mode after the company's liveProvider (PAR-16215)", async () => {
@@ -280,5 +293,66 @@ describe("LivePanel call context", () => {
     expect(ctxOf(0)).toMatchObject({ kind: "chat", agentId: "a-dev" });
     expect(ctxOf(0).saveRef).toBeUndefined();
     expect(document.body.textContent).not.toContain("About PAR");
+  });
+
+  it("wires conversation.instructions with briefing for Gemini Live and omits it for Grok live (PAR-16828)", async () => {
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    await mount();
+    await flush();
+    const geminiOpts = h.started.at(-1)! as { conversation?: { instructions: string } };
+    expect(geminiOpts.conversation?.instructions).toContain("PiB");
+    expect(geminiOpts.conversation?.instructions).toContain("post_to_agent");
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.started.length = 0;
+    h.liveProvider = "grok";
+    h.mode = { mode: "classic", geminiConfigured: false, liveProvider: "grok" };
+    await mount();
+    await flush();
+    const grokOpts = h.started.at(-1)! as { conversation?: { instructions: string } };
+    expect(grokOpts.conversation).toBeUndefined();
+  });
+
+  it("mounts inline inside the composer box with audio waveform, keeps page unobstructed, and docks when navigating away", async () => {
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    const composerBox = document.createElement("div");
+    composerBox.className = "paperclip-task-chat-composer";
+    const actions = document.createElement("div");
+    actions.dataset.testid = "task-chat-composer-actions";
+    composerBox.appendChild(actions);
+    document.body.appendChild(composerBox);
+
+    await mount(actions);
+    await flush();
+    const bar = composerBox.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.dataset.pibVoiceLayout).toBe("inline");
+    expect(bar?.getAttribute("aria-modal")).toBeNull();
+    expect(bar?.querySelector('[data-pib-voice="waveform"]')).not.toBeNull();
+
+    // Live agent lookup activity shows directly in the inline waveform bar.
+    const opts = h.started.at(-1)! as Record<string, (...args: unknown[]) => unknown>;
+    await act(async () => {
+      opts.onState!("listening");
+      opts.onActivity!("Checking calendar…");
+    });
+    expect(bar?.textContent).toContain("Checking calendar…");
+    expect(bar?.querySelector('[data-pib-voice="waveform"]')?.getAttribute("data-pib-voice-wave-mode")).toBe("working");
+
+    // Navigating away removes the composer box -> bar gracefully docks as a compact non-modal pill.
+    await act(async () => {
+      composerBox.remove();
+      await Promise.resolve();
+    });
+    await flush();
+    const docked = document.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(docked).not.toBeNull();
+    expect(docked?.dataset.pibVoiceLayout).toBe("docked");
+    expect(docked?.getAttribute("aria-modal")).toBeNull();
   });
 });

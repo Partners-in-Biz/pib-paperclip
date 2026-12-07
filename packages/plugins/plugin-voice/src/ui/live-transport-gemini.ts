@@ -130,6 +130,12 @@ export class GeminiLiveTransport implements LiveTransport {
     this.pendingTexts.push(text);
   }
 
+  /** Quiet background context (`turnComplete: false`): keeps Gemini aware of live lookups without interrupting. */
+  sendContext(text: string): void {
+    if (!this.setupDone || !text.trim()) return;
+    this.send({ clientContent: { turns: [{ role: "user", parts: [{ text }] }], turnComplete: false } });
+  }
+
   /** `toolResponse` for one function call; sent at once (the model waits for it). */
   sendToolResponse(id: string, name: string, response: Record<string, unknown>): void {
     this.queue({ toolResponse: { functionResponses: [{ id, name, response }] } });

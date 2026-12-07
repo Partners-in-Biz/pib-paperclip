@@ -158,6 +158,8 @@ async function talking(opts: { refresh?: () => Promise<LiveSessionInfo> } = {}) 
     onEnd,
     refreshInfo,
     grokInfo,
+    // Keep socket assertions focused on Gemini/Grok transports rather than the company events socket.
+    feed: { watch: () => undefined, onComment: () => () => undefined, close: () => undefined },
     // No "still working" turn: the model stays IDLE unless a test makes it talk.
     workingNoticeMs: 60 * 60_000,
   });

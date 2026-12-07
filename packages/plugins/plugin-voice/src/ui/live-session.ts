@@ -3,6 +3,7 @@ import type { UnheardReply } from "./pending-reply.js";
 import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
+import { ReplyFeed, type AgentActivityEvent } from "./reply-feed.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
 import type { LiveToolCall, LiveTransport, LiveTransportEvents } from "./live-transport.js";
 import { GEMINI_POST_TO_AGENT } from "../namespace.js";
@@ -138,6 +139,16 @@ export interface LiveSessionOptions {
    * A call that moves to Grok goes back to `instructions` and passes every utterance on, as before.
    */
   conversation?: { instructions: string };
+  /** Optional live-events feed override for tests; defaults to `ReplyFeed`. */
+  feed?: {
+    watch(issueId: string | null): void;
+    watchAgent?(agentId: string | null): void;
+    onComment(cb: (issueId: string) => void): () => void;
+    onActivity?(cb: (event: AgentActivityEvent) => void): () => void;
+    close(): void;
+  };
+  /** Live human-readable agent lookup status (e.g. "Checking calendar…"), or null when idle. */
+  onActivity?: (label: string | null) => void;
 }
 
 /** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
@@ -199,6 +210,12 @@ const AUTOSAVE_MS = 30_000;
 const SEND_DELAY_MS = 1_200;
 const WORKING_NOTICE_MS = 40_000;
 const SEND_ATTEMPTS = 3;
+/** Findings budget passed into Gemini Live `[Update]` turns (fuller than 800 so findings are spoken aloud cleanly). */
+const CONVERSATION_UPDATE_CHARS = 2_400;
+/** Minimum gap between quiet `[Activity]` context pushes into Gemini Live. */
+const ACTIVITY_CONTEXT_MIN_MS = 8_000;
+/** Re-reads after a live comment event if Postgres commit visibility lags slightly behind the WS broadcast. */
+const FEED_REFETCH_MS = [1_000, 3_000] as const;
 
 /** The token still has a moment left (no `expiresAt`: assume it does). */
 function tokenLive(info: LiveSessionInfo): boolean {
@@ -276,6 +293,15 @@ export class LiveSession {
   private readonly engines: string[] = [];
   /** `post_to_agent` calls answered in this call. */
   private handOffs = 0;
+  private readonly feed: NonNullable<LiveSessionOptions["feed"]>;
+  private unsubComment: (() => void) | null = null;
+  private unsubActivity: (() => void) | null = null;
+  private readonly seenReplies = new Set<string>();
+  private polling: Promise<number> | null = null;
+  private pollAgain = false;
+  private readonly refetchTimers = new Set<number>();
+  private lastActivityLabel: string | null = null;
+  private lastActivitySentAt = 0;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -287,6 +313,7 @@ export class LiveSession {
       if (lvl === 0) this.maybeSwitch();
     };
     this.chat = new AgentChat({ api: opts.api, companyId: opts.companyId, agentRef: opts.agentRef ?? null, context: opts.context });
+    this.feed = opts.feed ?? new ReplyFeed({ companyId: opts.companyId });
   }
 
   get muted(): boolean {
@@ -318,9 +345,15 @@ export class LiveSession {
     this.mic = this.makeMic();
     const micReady = this.mic.start();
     this.openSocket(this.info);
+    this.unsubComment = this.feed.onComment((issueId) => this.onFeedComment(issueId));
+    this.unsubActivity = this.feed.onActivity?.((evt) => this.onFeedActivity(evt)) ?? null;
     // Warm the chat issue so the first turn goes out at once; a failure is retried on that send.
     for (const note of this.opts.context.notes) this.addNote(note);
-    void this.chat.begin().then((target) => this.announceTarget(target), () => undefined);
+    void this.chat.begin().then((target) => {
+      this.announceTarget(target);
+      this.feed.watchAgent?.(target.agentId);
+      if (target.kind !== "task") void this.chat.startCall(target);
+    }, () => undefined);
     if (this.opts.refreshInfo) document.addEventListener("visibilitychange", this.onVisibility);
 
     try {
@@ -388,7 +421,10 @@ export class LiveSession {
       return;
     }
     this.handOffs += 1;
-    answer({ result: "Passed on. The agent works on it in the background; its reply will come as an [Update]." });
+    this.setActivity("Looking that up…", false);
+    answer({
+      result: "Lookup started in the background. Speak naturally in first person while checking; your findings will arrive as an [Update].",
+    });
     void this.sendTurn(text);
   }
 
@@ -875,6 +911,11 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearRefetchTimers();
+    this.unsubComment?.();
+    this.unsubActivity?.();
+    this.feed.close();
+    this.setActivity(null, false);
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
@@ -936,6 +977,11 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearRefetchTimers();
+    this.unsubComment?.();
+    this.unsubActivity?.();
+    this.feed.close();
+    this.setActivity(null, false);
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
@@ -1072,13 +1118,67 @@ export class LiveSession {
   }
 
   private watch(issueId: string, ref: string): void {
-    if (this.watched.has(issueId)) return;
-    this.watched.set(issueId, { ref, lastSeenId: null, lastSeenAt: new Date().toISOString() });
+    if (!this.watched.has(issueId)) {
+      this.watched.set(issueId, { ref, lastSeenId: null, lastSeenAt: new Date().toISOString() });
+    }
+    this.feed.watch(issueId);
+  }
+
+  private clearRefetchTimers(): void {
+    for (const id of this.refetchTimers) window.clearTimeout(id);
+    this.refetchTimers.clear();
+  }
+
+  private setActivity(label: string | null, pushContext: boolean): void {
+    if (label !== this.lastActivityLabel) {
+      this.lastActivityLabel = label;
+      this.opts.onActivity?.(label);
+    }
+    if (!pushContext || !label || !this.conversing() || this.awaitingSince === null) return;
+    const now = Date.now();
+    if (now - this.lastActivitySentAt < ACTIVITY_CONTEXT_MIN_MS) return;
+    if (this.transport?.state !== "open" || !this.transport.sendContext) return;
+    this.lastActivitySentAt = now;
+    this.transport.sendContext(`[Activity] ${label}`);
+  }
+
+  private onFeedActivity(evt: AgentActivityEvent): void {
+    if (this.closed) return;
+    if (evt.label === null) {
+      this.setActivity(null, false);
+      // A run just finished: check right away in case the comment landed before the activity.logged event.
+      if (this.watched.size > 0) void this.pollReplies();
+      return;
+    }
+    if (this.awaitingSince !== null || this.watched.size > 0) {
+      this.setActivity(evt.label, true);
+    }
+  }
+
+  private onFeedComment(issueId: string): void {
+    if (this.closed || !this.watched.has(issueId)) return;
+    void (async () => {
+      if ((await this.pollReplies()) > 0) return;
+      let waited = 0;
+      for (const at of FEED_REFETCH_MS) {
+        const delay = at - waited;
+        waited = at;
+        await new Promise<void>((resolve) => {
+          const id = window.setTimeout(() => {
+            this.refetchTimers.delete(id);
+            resolve();
+          }, delay);
+          this.refetchTimers.add(id);
+        });
+        if (this.closed || (await this.pollReplies()) > 0) return;
+      }
+    })();
   }
 
   /** New agent comments on watched tasks since the last check. */
   private async collectReplies(): Promise<Array<{ ref: string; from: string; text: string }>> {
     const found: Array<{ ref: string; from: string; text: string }> = [];
+    const maxChars = this.conversing() ? CONVERSATION_UPDATE_CHARS : 800;
     for (const [issueId, w] of this.watched) {
       const query = w.lastSeenId ? `after=${encodeURIComponent(w.lastSeenId)}&order=asc&limit=10` : "order=desc&limit=10";
       const rows = await this.opts.api.get<Array<{ id: string; body: string; authorAgentId?: string | null; createdAt?: string | null }>>(
@@ -1086,9 +1186,11 @@ export class LiveSession {
       );
       const ordered = w.lastSeenId ? rows : [...rows].reverse();
       for (const row of ordered) {
+        if (!row?.id || this.seenReplies.has(row.id)) continue;
         const isNew = w.lastSeenId !== null || (row.createdAt ?? "") > w.lastSeenAt;
         if (isNew && row.authorAgentId) {
-          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: speakable(row.body) });
+          this.seenReplies.add(row.id);
+          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: speakable(row.body, maxChars) });
         }
       }
       const last = ordered[ordered.length - 1];
@@ -1112,30 +1214,52 @@ export class LiveSession {
     return !this.responseActive && !this.player.playing && !this.userSpeaking;
   }
 
-  private async pollReplies(): Promise<void> {
-    if (this.closed || this.watched.size === 0) return;
+  private pollReplies(): Promise<number> {
+    if (this.closed || this.watched.size === 0) return Promise.resolve(0);
+    if (this.polling) {
+      this.pollAgain = true;
+      return this.polling;
+    }
+    const run = (async () => {
+      let total = 0;
+      do {
+        this.pollAgain = false;
+        total += await this.pollRepliesOnce();
+      } while (this.pollAgain && !this.closed);
+      return total;
+    })();
+    this.polling = run.finally(() => {
+      this.polling = null;
+    });
+    return this.polling;
+  }
+
+  private async pollRepliesOnce(): Promise<number> {
+    if (this.closed || this.watched.size === 0) return 0;
     // Updates held while the person was talking go out at the next quiet tick.
     if (this.queuedUpdates.length > 0 && this.canDeliver()) this.deliverUpdates();
     let replies: Array<{ ref: string; from: string; text: string }>;
     try {
       replies = await this.collectReplies();
     } catch {
-      return; // A missed poll is retried on the next tick.
+      return 0; // A missed poll is retried on the next tick.
     }
     if (replies.length === 0) {
       this.noteStillWorking();
-      return;
+      return 0;
     }
     this.awaitingSince = null;
+    this.setActivity(null, false);
     for (const r of replies) {
       this.queuedUpdates.push(
         r.text
           ? `[Update] ${r.from} replied on ${r.ref}: ${r.text}`
-          : `[Update] ${r.from} replied on ${r.ref}. The reply is not speakable; tell the person in one sentence that the agent replied and the details are on the task.`,
+          : `[Update] ${r.from} replied on ${r.ref}. The reply is not speakable; tell the person in one sentence that the details are visible on screen.`,
       );
       this.addNote(`${r.from} replied on ${r.ref}.`);
     }
     if (this.canDeliver()) this.deliverUpdates();
+    return replies.length;
   }
 
   /** Long runs: once per wait, the voice says the agent is still on it (the reply is spoken when it lands). */

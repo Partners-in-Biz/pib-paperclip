@@ -189,19 +189,81 @@ describe("Gemini Live conversation (PAR-16828)", () => {
     // The tool response goes out in the same tick: Gemini never waits on the post.
     const response = socket.sent().find((f) => f.toolResponse)!.toolResponse!.functionResponses[0]!;
     expect(response).toMatchObject({ id: "fc-1", name: "post_to_agent" });
-    expect(String(response.response.result)).toMatch(/Passed on/);
+    expect(String(response.response.result)).toMatch(/Lookup started/i);
     await vi.advanceTimersByTimeAsync(0);
     expect(comments(fake)).toHaveLength(1);
     expect(JSON.stringify(comments(fake)[0]![1])).toContain("Draft the invoice for Hunt and Gun.");
     expect(notes()).toContain("Sent to PiB.");
-    // Gemini says it passed it on and the talk goes on; then the reply lands.
-    say(socket, { serverContent: { modelTurn: { parts: [audio] }, outputTranscription: { text: "I've passed that to PiB." } } });
+    // Gemini responds in first person while checking; then the reply lands.
+    say(socket, { serverContent: { modelTurn: { parts: [audio] }, outputTranscription: { text: "Let me draft that invoice for you now." } } });
     say(socket, { serverContent: { turnComplete: true } });
     fake.reply("Invoice INV-204 drafted for R12,000.");
     await vi.advanceTimersByTimeAsync(10_000);
     const update = socket.sent().at(-1)!;
     expect(update.clientContent?.turnComplete).toBe(true);
     expect(update.clientContent!.turns[0]!.parts.map((p) => p.text).join("\n")).toContain("[Update] PiB replied on PAR-1558: Invoice INV-204 drafted");
+    session.stop();
+  });
+
+  it("delivers replies immediately via live feed without waiting 10 s and pushes quiet [Activity] context", async () => {
+    const cbs: {
+      comment: ((issueId: string) => void) | null;
+      activity: ((e: { label: string | null; agentId: string | null; issueId: string | null }) => void) | null;
+    } = { comment: null, activity: null };
+    const activities: Array<string | null> = [];
+    const feed = {
+      watch: vi.fn(),
+      watchAgent: vi.fn(),
+      onComment: (cb: (issueId: string) => void) => {
+        cbs.comment = cb;
+        return () => {
+          cbs.comment = null;
+        };
+      },
+      onActivity: (cb: (e: { label: string | null; agentId: string | null; issueId: string | null }) => void) => {
+        cbs.activity = cb;
+        return () => {
+          cbs.activity = null;
+        };
+      },
+      close: vi.fn(),
+    };
+    const fake = fakeApi();
+    const session = new LiveSession({
+      info: GEMINI,
+      instructions: "relay",
+      conversation: { instructions: "You are `PiB`." },
+      api: fake.api as never,
+      companyId: "c1",
+      userId: "u1",
+      context: plainChatContext("a-ceo"),
+      audioContext: { close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as never,
+      onState: vi.fn(),
+      onTranscript: vi.fn(),
+      onLevel: vi.fn(),
+      onError: vi.fn(),
+      onActivity: (label) => activities.push(label),
+      feed,
+    });
+    await session.start();
+    const socket = FakeSocket.all.at(-1)!;
+    ready(socket);
+
+    say(socket, { toolCall: { functionCalls: [{ id: "fc-2", name: "post_to_agent", args: { text: "What is on my schedule today?" } }] } });
+    await vi.advanceTimersByTimeAsync(0);
+    // Live tool activity fires before reply lands -> updates inline bar AND sends quiet turnComplete:false context.
+    cbs.activity?.({ label: "Checking calendar…", agentId: "a-ceo", issueId: "chat-1" });
+    expect(activities).toContain("Checking calendar…");
+    const ctxFrame = socket.sent().find((f) => f.clientContent?.turnComplete === false);
+    expect(ctxFrame?.clientContent?.turns[0]?.parts[0]?.text).toBe("[Activity] Checking calendar…");
+
+    // Agent posts a reply and the live-events socket fires: delivered immediately (0 ms wait, not 10 s!).
+    fake.reply("You have a 9 AM product sync and a 2 PM partner review with Hunt and Gun.");
+    cbs.comment?.("chat-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const update = socket.sent().find((f) => f.clientContent?.turnComplete === true && f.clientContent.turns[0]?.parts.some((p) => p.text.includes("[Update]")));
+    expect(update?.clientContent?.turns[0]?.parts.map((p) => p.text).join("\n")).toContain("9 AM product sync");
+    expect(activities.at(-1)).toBeNull();
     session.stop();
   });
 

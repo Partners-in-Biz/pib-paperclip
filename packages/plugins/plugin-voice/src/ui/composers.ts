@@ -40,6 +40,14 @@ function editorScope(root: HTMLElement): HTMLElement {
   return root.parentElement ?? root;
 }
 
+/** Outer rounded composer card that the inline live-voice waveform bar replaces while a call is active. */
+export function findComposerBox(root: HTMLElement): HTMLElement {
+  if (root.dataset.testid === "task-chat-composer-actions") {
+    return root.closest<HTMLElement>(".paperclip-task-chat-composer") ?? editorScope(root);
+  }
+  return root;
+}
+
 export function findEditable(root: HTMLElement): HTMLElement | null {
   const scope = editorScope(root);
   const candidates = scope.querySelectorAll<HTMLElement>('textarea, [contenteditable="true"]');
