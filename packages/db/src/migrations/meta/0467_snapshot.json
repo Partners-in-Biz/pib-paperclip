@@ -1,5 +1,5 @@
 {
-  "id": "de9c0f99-2846-489e-8b0b-fca25c4e2dbf",
+  "id": "cd1f3f49-cfb1-4097-893b-f417e32d0ece",
   "prevId": "8e0418f3-25f9-42d9-a85e-6dccde0c933b",
   "version": "7",
   "dialect": "postgresql",
@@ -55154,6 +55154,24 @@
         "github": {
           "name": "github",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "plugin_caller_kind": {
+          "name": "plugin_caller_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "plugin_caller_origin": {
+          "name": "plugin_caller_origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "plugin_caller_user_id": {
+          "name": "plugin_caller_user_id",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
