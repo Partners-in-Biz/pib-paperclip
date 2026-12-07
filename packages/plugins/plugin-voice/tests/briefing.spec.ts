@@ -53,6 +53,7 @@ describe("buildBriefing", () => {
         agentRole: "general",
         agentTitle: "Head of Engineering",
         agentCapabilities: "Owns architecture, PR reviews, and deploys.",
+        voiceStyle: "calm and warm South African tone",
         pageIssueRef: "PAR-16648",
         currentTask: 'about PAR-16648: "Warm voice path"',
         team: [
@@ -64,6 +65,7 @@ describe("buildBriefing", () => {
     );
     expect(text).toContain("You speak for Marcus, Head of Engineering at Partners in Biz.");
     expect(text).toContain("Your remit: Owns architecture, PR reviews, and deploys.");
+    expect(text).toContain("Voice style and tone: calm and warm South African tone");
     expect(text).toContain('Current task: about PAR-16648: "Warm voice path"');
     expect(text).toContain("Team: PiB (CEO), Vera (Code Reviewer)");
     expect(text).toContain("Pending approvals waiting on them:\n1 pending. Top 1:\nhire agent: Hire QA Engineer");
@@ -146,6 +148,7 @@ describe("hostile values (rule PAR-8137): every read field stays one quoted line
     ["comment time", { chatComments: [{ who: "Peet", text: "hi", at: EVIL }] }],
     ["agentTitle", { agentTitle: EVIL }],
     ["agentCapabilities", { agentCapabilities: EVIL }],
+    ["voiceStyle", { voiceStyle: EVIL }],
     ["currentTask", { pageIssueRef: "PAR-1", currentTask: EVIL }],
     ["team member", { team: [{ name: EVIL, role: SHORT }] }],
     ["approval", { pendingApprovals: [{ type: SHORT, title: EVIL }] }],

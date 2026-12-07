@@ -55,6 +55,8 @@ export interface BriefingInput {
   agentRole: string | null;
   agentTitle?: string | null;
   agentCapabilities?: string | null;
+  /** Per-agent voice delivery / tone cue from the agent's Voice tab `Style` field (max 120 chars). */
+  voiceStyle?: string | null;
   personName: string | null;
   companyName: string | null;
   now: Date;
@@ -98,6 +100,9 @@ export function buildBriefing(input: BriefingInput): string {
   lines.push(`You speak for ${quoted(input.agentName, 80)}${role}${input.companyName ? ` at ${quoted(input.companyName, 80)}` : ""}.`);
   if (input.agentCapabilities?.trim()) {
     lines.push(`Your remit: ${quoted(input.agentCapabilities, 280)}`);
+  }
+  if (input.voiceStyle?.trim()) {
+    lines.push(`Voice style and tone: ${quoted(input.voiceStyle, 120)}`);
   }
   lines.push(input.personName ? `You are talking with ${quoted(input.personName, 80)}.` : "The person's name is not known.");
   lines.push(`Now: ${localNow(input.now, input.timeZone)}.`);
@@ -161,6 +166,7 @@ export function buildGeminiInstructions(input: BriefingInput): string {
     "",
     "# How to talk",
     "- Sound natural, warm, and conversational — like a sharp teammate on a quick call, never robotic or stiff.",
+    "- If the briefing includes a \"Voice style and tone\" line, match that delivery, tone, pacing, or accent naturally.",
     "- Keep casual turns short and fluid (one to three spoken sentences). When sharing real findings from a lookup, talk through the actual substance clearly and conversationally so the person gets the answer by ear without having to stop and read the screen.",
     "- No markdown, no bullet syntax, no headings, no raw symbols. Say ids naturally (\"PAR 123\"), never letter by letter.",
     "- Ask a natural follow-up question when it helps keep the conversation moving.",

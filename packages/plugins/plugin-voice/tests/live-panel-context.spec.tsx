@@ -19,7 +19,7 @@ vi.mock("../src/ui/actions.js", async (importOriginal) => {
     "set-my-voice-mode": {},
     get "live-session"() {
       return h.liveProvider === "gemini"
-        ? { provider: "gemini", token: "t", url: "wss://gemini.test", voice: "Puck", language: "en", keyterms: [], model: "models/gemini-4-live" }
+        ? { provider: "gemini", token: "t", url: "wss://gemini.test", voice: "Puck", voiceStyle: "calm and warm", language: "en", keyterms: [], model: "models/gemini-4-live" }
         : { provider: "grok", token: "t", url: "wss://xai.test", voice: "eve", language: "en", keyterms: [] };
     },
   };
@@ -304,6 +304,7 @@ describe("LivePanel call context", () => {
     const geminiOpts = h.started.at(-1)! as { conversation?: { instructions: string } };
     expect(geminiOpts.conversation?.instructions).toContain("PiB");
     expect(geminiOpts.conversation?.instructions).toContain("post_to_agent");
+    expect(geminiOpts.conversation?.instructions).toContain("Voice style and tone: calm and warm");
 
     act(() => root.unmount());
     root = createRoot(container);

@@ -77,9 +77,10 @@ describe("agent Live profile", () => {
     await liveSessionAction(h.ctx, caller(), f as unknown as typeof fetch, { agentId: AGENT });
     expect(setupOf(f.mock.calls[0]!)).toMatchObject({ speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } }, thinkingConfig: { thinkingLevel: "MEDIUM" } });
 
-    await act(h, "set-agent-voice-profile", { agentId: AGENT, liveVoice: "Zephyr", thinkingLevel: "MINIMAL" });
-    await liveSessionAction(h.ctx, caller(), f as unknown as typeof fetch, { agentId: AGENT });
+    await act(h, "set-agent-voice-profile", { agentId: AGENT, liveVoice: "Zephyr", thinkingLevel: "MINIMAL", geminiStyle: "warm, brisk and reassuring" });
+    const out = await liveSessionAction(h.ctx, caller(), f as unknown as typeof fetch, { agentId: AGENT });
     expect(setupOf(f.mock.calls[1]!)).toMatchObject({ speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Zephyr" } } }, thinkingConfig: { thinkingLevel: "MINIMAL" } });
+    expect(out).toMatchObject({ provider: "gemini", voiceStyle: "warm, brisk and reassuring" });
   });
 
   it("an invalid stored level or voice is ignored on read", async () => {

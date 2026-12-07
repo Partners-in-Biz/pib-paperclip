@@ -756,7 +756,7 @@ export function LivePanel({
           info,
           instructions: buildInstructions({ personName: briefing?.personName ?? null, companyName, pageIssueRef, now: new Date() }),
           // On Gemini the call is a conversation with the briefing; on Grok it passes every utterance on, as before.
-          ...(briefing ? { conversation: { instructions: buildGeminiInstructions({ ...briefing, companyName }) } } : {}),
+          ...(briefing ? { conversation: { instructions: buildGeminiInstructions({ ...briefing, companyName, voiceStyle: info.voiceStyle ?? null }) } } : {}),
           onActivity: setActivity,
           onNavigate: (path: string) => {
             if (window.location.pathname === path) return;

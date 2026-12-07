@@ -492,6 +492,7 @@ async function geminiLiveSession(
       url: GEMINI_LIVE_WS_URL,
       model: GEMINI_LIVE_MODEL,
       voice,
+      ...(profile.geminiStyle ? { voiceStyle: profile.geminiStyle } : {}),
       thinkingLevel,
       language: settings.language,
       keyterms,
