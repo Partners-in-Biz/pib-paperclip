@@ -25,7 +25,7 @@ import {
   stageKind,
   table,
 } from "./db.js";
-import { BILLING_KEYS, CrmError, visibleSets, DEAL_STATUSES, FIND_KINDS, FIND_MAX, LIFECYCLES, type AccountDraft, type ContactDraft, type DealDraft, type Lifecycle, type Viewer } from "./domain.js";
+import { BILLING_KEYS, CrmError, wakeCauseOf, visibleSets, DEAL_STATUSES, FIND_KINDS, FIND_MAX, LIFECYCLES, type AccountDraft, type ContactDraft, type DealDraft, type Lifecycle, type Viewer } from "./domain.js";
 import { companyPrefix, crmLink, refOf, workspaceLinks, type ClientKind } from "./refs.js";
 import { CANARY_RULES, isCanaryAccount, isCanaryContact, isCanaryId } from "./canary-flag.js";
 import { consentSummary } from "./consent.js";
@@ -777,7 +777,7 @@ export async function updateClientProfile(ctx: PluginContext, viewer: Viewer, pa
   const servicesDiff = diffServices(servicesBefore, result.profile.services);
   // The services changed: tell the other modules, and start what was added (a customer's new service opens its onboarding step).
   const serviceSteps = result.changed.includes("services") || (legacy && patch.services !== undefined)
-    ? await onServicesChanged(ctx, { companyId: viewer.companyId, client, name, services: result.profile.services, diff: servicesDiff }).catch((error) => {
+    ? await onServicesChanged(ctx, { companyId: viewer.companyId, client, name, services: result.profile.services, diff: servicesDiff, cause: wakeCauseOf(viewer) }).catch((error) => {
       ctx.logger.info("CRM service hand-off deferred", { client: refOf(client.kind, client.id), error: error instanceof Error ? error.message : String(error) });
       return null;
     })

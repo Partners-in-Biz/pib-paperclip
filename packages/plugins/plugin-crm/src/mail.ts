@@ -117,7 +117,7 @@ export async function contactAssignee(
  */
 export async function openIssueOnce(
   ctx: PluginContext,
-  input: { companyId: string; originId: string; legacyOriginId?: string | null; title: string; description: string; assignee: Assignee; wakeReason: string; projectId?: string | null; priority?: "low" | "medium" | "high" | "critical" },
+  input: { companyId: string; originId: string; legacyOriginId?: string | null; title: string; description: string; assignee: Assignee; wakeReason: string; projectId?: string | null; priority?: "low" | "medium" | "high" | "critical"; cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null },
 ): Promise<string> {
   for (const originId of [input.originId, input.legacyOriginId].filter((id): id is string => Boolean(id))) {
     try {
@@ -137,6 +137,7 @@ export async function openIssueOnce(
     ...(input.priority ? { priority: input.priority } : {}),
     ...input.assignee,
     wakeReason: input.wakeReason,
+    wakeActor: input.cause,
   });
   try {
     return (await create(input.projectId)).id;
@@ -561,12 +562,12 @@ export async function onApprovalIssue(ctx: PluginContext, event: PluginEvent, is
     await approveSequenceEmail(ctx, sequence.id, `user:${event.actorId ?? "unknown"}`);
     return true;
   }
-  await refuseSequenceEmail(ctx, event.companyId, sequence, event.entityId);
+  await refuseSequenceEmail(ctx, event.companyId, sequence, event.entityId, event.actorId ? { actorUserId: event.actorId } : undefined);
   return true;
 }
 
 /** A person refused email sending: back to issue delivery, and a hand-off for the Account Manager. */
-async function refuseSequenceEmail(ctx: PluginContext, companyId: string, sequence: SequenceRow, approvalIssueId: string): Promise<void> {
+async function refuseSequenceEmail(ctx: PluginContext, companyId: string, sequence: SequenceRow, approvalIssueId: string, cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null }): Promise<void> {
   await saveSequenceDelivery(ctx, { id: sequence.id, delivery: "issue", approvalIssueId: null });
   // The acceptance agent's rehearsal sequence ("Canary acceptance <run id>"): the Cockpit cancels its approval when the run ends, which reads as a person's refusal. Nobody has to act, so no hand-off and no wake-up.
   if (/^Canary acceptance\b/i.test(sequence.name)) return;
@@ -575,6 +576,7 @@ async function refuseSequenceEmail(ctx: PluginContext, companyId: string, sequen
     companyId,
     originId: originFor.sequenceRefused(approvalIssueId),
     legacyOriginId: LEGACY_ORIGINS.sequenceRefused(approvalIssueId),
+    cause,
     title: `Hand-off: email sending refused for sequence "${sequence.name}"`.slice(0, 200),
     description: [
       `A person refused email sending for sequence "${sequence.name}" (\`${sequence.id}\`). Its due steps now open an issue for you again, so no contact is left waiting.`,

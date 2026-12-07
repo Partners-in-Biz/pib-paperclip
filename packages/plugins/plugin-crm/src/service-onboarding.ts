@@ -271,7 +271,7 @@ export interface StepOutcome {
  */
 export async function ensureServiceStep(
   ctx: PluginContext,
-  input: { companyId: string; client: ClientInfo; service: string; covered: boolean; now?: Date },
+  input: { companyId: string; client: ClientInfo; service: string; covered: boolean; now?: Date; cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null },
 ): Promise<StepOutcome> {
   const def = serviceDef(input.service);
   if (!def) return { service: input.service, status: "skipped", reason: "not a service in the vocabulary" };
@@ -297,6 +297,7 @@ export async function ensureServiceStep(
   const issueId = await openIssueOnce(ctx, {
     companyId,
     originId: serviceStepOrigin(client.kind, client.id, def.key, existing ? stamp(now) : today(now)),
+    cause: input.cause,
     title: content.title,
     description: content.description,
     assignee: await assigneeForRole(ctx, companyId, def.role),
@@ -337,7 +338,7 @@ export interface ServicesChangeResult {
  */
 export async function onServicesChanged(
   ctx: PluginContext,
-  input: { companyId: string; client: { kind: ClientKind; id: string }; name: string; services: string[]; diff: ServicesDiff; now?: Date },
+  input: { companyId: string; client: { kind: ClientKind; id: string }; name: string; services: string[]; diff: ServicesDiff; now?: Date; cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null },
 ): Promise<ServicesChangeResult> {
   const { companyId } = input;
   const now = input.now ?? new Date();
@@ -367,7 +368,7 @@ export async function onServicesChanged(
   if (!client || client.lifecycle !== "customer" || input.diff.added.length === 0) return result;
   const onboarding = await cockpitOnboarding(ctx, companyId, client.kind, client.id);
   for (const service of input.diff.added) {
-    const outcome = await ensureServiceStep(ctx, { companyId, client, service, covered: onboarding?.open === true, now });
+    const outcome = await ensureServiceStep(ctx, { companyId, client, service, covered: onboarding?.open === true, now, cause: input.cause });
     if (outcome.status === "opened") result.opened.push({ service, issueId: outcome.issueId ?? null });
     else if (outcome.status === "covered") result.covered.push(service);
   }
