@@ -382,6 +382,15 @@ describe("partner shares database support", () => {
     expect(await shareRow(share.id)).toMatchObject({ status: "pending" });
   });
 
+  it("a share made on an earlier link stays dead under a new active link", async () => {
+    const share = await seedShare("pending");
+    await db.update(projectPartnerShares).set({ partnerLinkId: `old-${linkId}` }).where(eq(projectPartnerShares.id, share.id));
+    expect((await send("post", `${partnerUrl()}/${share.id}/accept`, as(POWNER), {})).body).toEqual(REFUSAL);
+    expect((await send("get", partnerUrl(), as(POWNER))).body.map((s: { shareId: string }) => s.shareId)).not.toContain(share.id);
+    expect((await send("get", hostUrl(share.projectId), as(HOWNER))).body.shares).toEqual([expect.objectContaining({ id: share.id, linkActive: false })]);
+    expect(await shareRow(share.id)).toMatchObject({ status: "pending" });
+  });
+
   it.each(["off", "throw"] as const)("switch %s: every route answers the same 404, even to owners", async (mode) => {
     const share = await seedShare("pending");
     switchMode = mode;
