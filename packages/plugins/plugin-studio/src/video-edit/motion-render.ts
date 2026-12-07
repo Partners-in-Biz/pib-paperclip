@@ -31,7 +31,7 @@ import { withRenderWorkdir } from "./workdir.js";
 const execFileAsync = promisify(execFile);
 const ms = (n: number) => Math.round(n * 1000) / 1000;
 
-/** Finds an installed Chromium/Chrome binary (Playwright cache, Linux packages, or macOS app). */
+/** Finds an installed Chromium/Chrome binary (env override, system Chrome, `/opt/pib-browser`, Playwright, or Hermes tools). */
 export function findChromiumBinary(): string | null {
   const envBin = process.env.PIB_STUDIO_CHROMIUM_BIN;
   if (envBin && existsSync(envBin)) return envBin;
@@ -42,12 +42,13 @@ export function findChromiumBinary(): string | null {
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ];
   for (const p of fixed) if (existsSync(p)) return p;
-  const pwRoot = join(homedir(), ".cache/ms-playwright");
-  if (existsSync(pwRoot)) {
-    const dirs = readdirSync(pwRoot).filter((d) => d.startsWith("chromium")).sort().reverse();
+  const roots = ["/opt/pib-browser/ms-playwright", join(homedir(), ".cache/ms-playwright"), join(homedir(), ".hermes/tools")];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const dirs = readdirSync(root).filter((d) => d.startsWith("chromium")).sort().reverse();
     for (const d of dirs) {
-      for (const rel of ["chrome-linux/chrome", "chrome-linux64/chrome", "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"]) {
-        const full = join(pwRoot, d, rel);
+      for (const rel of ["chrome-linux64/chrome", "chrome-linux/chrome", "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"]) {
+        const full = join(root, d, rel);
         if (existsSync(full)) return full;
       }
     }
@@ -70,11 +71,7 @@ export function bundledFontCss(needed: readonly LayoutFont[] = FONT_IDS, dir = f
 }
 
 async function rasterizeSvgFrame(svgPath: string, pngPath: string, width: number, height: number, chromium: string | null): Promise<void> {
-  // Prefer `rsvg-convert` when present (fast, lightweight), else headless Chromium, else ffmpeg SVG decode.
-  try {
-    await execFileAsync("rsvg-convert", ["-w", String(width), "-h", String(height), "-o", pngPath, svgPath], { timeout: 15_000 });
-    return;
-  } catch { /* fall through */ }
+  // Prefer Chromium when present so embedded @font-face TTFs, feTurbulence grain & drop shadows render pixel-exact.
   if (chromium) {
     await execFileAsync(
       chromium,
@@ -83,6 +80,10 @@ async function rasterizeSvgFrame(svgPath: string, pngPath: string, width: number
     );
     return;
   }
+  try {
+    await execFileAsync("rsvg-convert", ["-w", String(width), "-h", String(height), "-o", pngPath, svgPath], { timeout: 15_000 });
+    return;
+  } catch { /* fall through */ }
   await execFileAsync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", "-i", svgPath, "-vf", `scale=${width}:${height}`, "-frames:v", "1", pngPath], { timeout: 20_000 });
 }
 
