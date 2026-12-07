@@ -44,6 +44,11 @@ export const issueComments = pgTable(
     deletedByUserId: text("deleted_by_user_id"),
     deletedByRunId: uuid("deleted_by_run_id").references(() => heartbeatRuns.id, { onDelete: "set null" }),
     sourceTrust: jsonb("source_trust").$type<SourceTrustMetadata | null>(),
+    // M4 Shared Projects (migration 0465). No CHECK, index or foreign key on this
+    // hot table: anything other than 'shared' is internal, and a shared comment
+    // only counts for the project stored in external_shared_project_id.
+    visibility: text("visibility").notNull().default("internal"),
+    externalSharedProjectId: uuid("external_shared_project_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

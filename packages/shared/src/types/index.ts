@@ -1136,3 +1136,4 @@ export * from "./task-workspace.js";
 export type { BoardBootstrap, BoardBootstrapSession } from "./board-bootstrap.js";
 export * from "./personal-note.js";
 export * from "./planning-canvas.js";
+export * from "./partner-shared-projects.js";
