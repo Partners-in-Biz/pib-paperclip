@@ -171,10 +171,33 @@ export interface ProjectPartnerTaskRequestView {
   acceptedIssueId: string | null;
 }
 
+/**
+ * `GET /api/companies/:companyId/shared-projects/:shareId/task-requests` (partner, plan 5.4): one of the
+ * caller company's own task proposals. Never another partner's; no host person's id.
+ */
+export interface SharedProjectTaskRequest {
+  id: string;
+  title: string;
+  description: string | null;
+  priority: string;
+  status: ProjectPartnerTaskRequestStatus;
+  createdAt: string;
+  decidedAt: string | null;
+  /** The host task an accept created; null until accepted. */
+  acceptedIssueId: string | null;
+  /** The proposing person of the caller's own company, by display name. */
+  authorDisplayName: string;
+}
+
 export const PARTNER_SHARED_PROJECT_LIMITS = {
   titleMaxLength: 240,
   descriptionMaxLength: 20_000,
+  /** The same as a host comment (`addIssueCommentSchema`). */
   commentBodyMaxLength: 20_000,
+  /** Partner comments and proposals together, per share, in the last hour (429 above). */
+  writesPerSharePerHour: 60,
+  /** Proposals of one share still `pending` (429 above). */
+  pendingTaskRequestsPerShare: 20,
 } as const;
 
 /**

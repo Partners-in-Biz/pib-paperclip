@@ -9,7 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema, acceptProjectPartnerTaskRequestSchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema, acceptProjectPartnerTaskRequestSchema, createIssuePartnerCommentSchema, createProjectPartnerTaskRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -1362,7 +1362,11 @@ for (const [method, path, summary, body] of [
   ["get", `${SHARED_PROJECTS}/{shareId}`, "Read a project another company shares with this company", undefined],
   ["get", `${SHARED_PROJECTS}/{shareId}/issues`, "List the tasks shared in a shared project (status, q, cursor)", undefined],
   ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}`, "Read one shared task (its shared copy)", undefined],
-  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "List the shared comments of a shared task", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "List the shared comments of a shared task and this company's own partner comments", undefined],
+  // M4 stage 4 (PAR-16433): partner writes, plain text only (422), per-share limits (429). No wake, no activity entry.
+  ["post", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "Comment on a shared task as the partner (viewer or collaborator)", createIssuePartnerCommentSchema],
+  ["post", `${SHARED_PROJECTS}/{shareId}/issues`, "Propose a task to the host (collaborator); a host person accepts or declines it", createProjectPartnerTaskRequestSchema],
+  ["get", `${SHARED_PROJECTS}/{shareId}/task-requests`, "List this company's own task proposals on a shared project", undefined],
 ] as const) {
   registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
 }
