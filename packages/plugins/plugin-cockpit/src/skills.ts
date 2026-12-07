@@ -254,7 +254,7 @@ Use **Gemini Decisions** (\`gemini-decision-1\`) whenever you need fast, calibra
 | Tool | Use it for |
 |---|---|
 | ${T(TOOL_NAMES.decide)} | Evaluate text and/or multimodal media (\`video/mp4\`, \`image/png\`, \`audio/mp3\`, \`application/pdf\`) using a QA preset and/or custom questions. |
-| \`partnersinbiz.studio:studio-qa-asset\` | Grade a Studio library video, image, or audio asset directly by \`assetId\` against its original prompt (fetches from Studio R2 automatically). |
+| Studio \`studio-qa-asset\` | Grade a Studio library video, image, or audio asset directly by \`assetId\` against its original prompt (fetches from Studio storage automatically). |
 
 ## Built-in QA presets
 
