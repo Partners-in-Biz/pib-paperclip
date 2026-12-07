@@ -21,6 +21,7 @@ import { startWakeLock, type WakeGuard } from "./wake-lock.js";
 import { agentForCall, type AgentRow, type ChatTarget } from "./agent-chat.js";
 import { CALL_CONTEXT_TIMEOUT_MS, plainChatContext, resolveCallContext, type CallContext } from "./call-context.js";
 import { DirectSession, type DirectState } from "./direct-session.js";
+import { clearPending, findLateReply, loadPending, playLateReply, savePending, type LateReply, type PendingReply } from "./pending-reply.js";
 import { thinkingLabel } from "./panel-label.js";
 import { readInterrupt, saveInterrupt } from "./interrupt-pref.js";
 import { LiveSession, type LiveSessionInfo, type LiveState, type TranscriptEntry } from "./live-session.js";
@@ -483,6 +484,9 @@ export function LivePanel({
   const speak = useVoiceAction("speak");
   const transcribe = useVoiceAction("transcribe");
   const [callAgent, setCallAgent] = useState<{ id: string; name: string } | null>(null);
+  const [lateReply, setLateReply] = useState<{ reply: LateReply; pending: PendingReply } | null>(null);
+  const [lateBusy, setLateBusy] = useState(false);
+  const [lateError, setLateError] = useState<string | null>(null);
   const [choice, setChoice] = useState<ModeChoice | null>(null);
   const [geminiReady, setGeminiReady] = useState(false);
   const [liveGemini, setLiveGemini] = useState(false);
@@ -559,6 +563,14 @@ export function LivePanel({
       setGeminiReady(mode?.geminiConfigured === true);
       setLiveGemini(mode?.liveProvider === "gemini");
       setChoice(choiceFrom(mode));
+      // A reply that landed after the last call ended is offered as audio (PAR-16826).
+      if (userId) {
+        const pending = loadPending(companyId, userId);
+        if (pending.length > 0) {
+          const found = await findLateReply(paperclipApi, pending);
+          if (!cancelled && found) setLateReply(found);
+        }
+      }
     })();
     return () => {
       cancelled = true;
@@ -566,6 +578,37 @@ export function LivePanel({
     // Once per panel.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const playLate = async () => {
+    if (!lateReply || !userId) return;
+    const agentId = lateReply.pending.agentId ?? callAgent?.id ?? agentIdRef.current;
+    if (!agentId) {
+      setLateError("No agent to voice this reply. It is on the task.");
+      return;
+    }
+    setLateBusy(true);
+    setLateError(null);
+    try {
+      void audioContext.resume();
+      await playLateReply({
+        speak: (params) => speak(params),
+        agentId,
+        text: lateReply.reply.text,
+        provider: geminiReady && liveGemini ? "gemini" : "grok",
+        audioContext,
+      });
+      clearPending(companyId, userId);
+      setLateReply(null);
+    } catch (err) {
+      setLateError(errorText(err));
+    } finally {
+      setLateBusy(false);
+    }
+  };
+  const dismissLate = () => {
+    if (userId) clearPending(companyId, userId);
+    setLateReply(null);
+  };
 
   // One session per mode; a mode change stops this one (its transcript is saved) and starts the next.
   useEffect(() => {
@@ -604,6 +647,9 @@ export function LivePanel({
         setPostTarget(target);
       },
       onAutosave: (call: CallRecord) => autosaveCall(call, saveTarget()),
+      onUnheard: (items: PendingReply[]) => {
+        if (userId) savePending(companyId, userId, items);
+      },
       onEnd: (call: CallRecord, touched: SaveTarget[]) =>
         void saveCall(call, touched, saveTarget(), callCtx.kind === "task").catch((err) => {
           showSaveNotice(`The call transcript was not saved (${errorText(err)}).`, null);
@@ -816,6 +862,24 @@ export function LivePanel({
           {callAgent && choice !== "direct-gemini" ? <AgentVoicePicker companyId={companyId} agent={callAgent} /> : null}
         </div>
       </div>
+
+      {lateReply ? (
+        <div
+          data-pib-voice="late-reply"
+          role="status"
+          style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 12px", margin: "8px 0", border: "1px solid var(--border)", borderRadius: 8, fontSize: 13, minWidth: 0, maxWidth: "100%" }}
+        >
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            {lateError ?? `${lateReply.reply.from} replied after your last call.`}
+          </span>
+          <button type="button" data-pib-voice="play-late-reply" disabled={lateBusy} onClick={() => void playLate()} style={{ minHeight: 36, padding: "0 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--accent)", color: "var(--foreground)", fontSize: 13 }}>
+            {lateBusy ? "Playing…" : "Play reply"}
+          </button>
+          <button type="button" disabled={lateBusy} onClick={dismissLate} style={{ minHeight: 36, padding: "0 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: 13 }}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       <div style={{ flex: "0 0 auto", display: "grid", placeItems: "center", padding: "24px 0 8px" }}>
         <div

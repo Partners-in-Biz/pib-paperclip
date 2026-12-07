@@ -171,10 +171,12 @@ describe("LiveSession routes every turn to Agent Chat", () => {
   it("says in the transcript when the call ends before the reply is spoken (PAR-16826)", async () => {
     const fake = fakeApi();
     const onTranscript = vi.fn();
-    const { session, socket } = await make(fake.api, { onTranscript });
+    const onUnheard = vi.fn();
+    const { session, socket } = await make(fake.api, { onTranscript, onUnheard });
     heard(socket, "i1", "Run the audit");
     await vi.advanceTimersByTimeAsync(2_000);
     session.stop();
+    expect(onUnheard).toHaveBeenCalledWith([expect.objectContaining({ issueId: "chat-1", ref: "PAR-1558" })]);
     const last = onTranscript.mock.calls.at(-1)![0] as Array<{ text: string }>;
     expect(last.some((e) => e.text.includes("Call ended before the agent's reply"))).toBe(true);
   });

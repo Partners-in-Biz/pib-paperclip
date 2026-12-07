@@ -90,6 +90,8 @@ export interface LiveSessionOptions {
   onError: (message: string) => void;
   /** Once, when the call ends for any reason, with the whole call (the panel keeps only the last 60 lines). */
   onEnd?: (call: CallRecord, targets: SaveTarget[]) => void;
+  /** The call ended while an agent reply was still awaited; the panel keeps it to offer as audio on the next open. */
+  onUnheard?: (items: UnheardReply[]) => void;
   /** Screen lock started in the opening tap; released when the call ends or fails. */
   wakeLock?: WakeGuard;
   /**
@@ -138,13 +140,20 @@ interface Turn {
   text: string;
 }
 
+export interface UnheardReply {
+  issueId: string;
+  ref: string;
+  agentId: string | null;
+  agentName: string;
+  since: string;
+}
+
 interface Watched {
   ref: string;
   lastSeenId: string | null;
   lastSeenAt: string;
 }
 
-/** Hang up after this much silence on both sides, so a pocketed phone does not run up a bill. */
 /** Agent comments are markdown; the voice gets plain whole sentences, never a cut-off list. */
 export function speakable(body: string | null | undefined, max = 800): string {
   const t = (body ?? "")
@@ -172,6 +181,7 @@ export function speakable(body: string | null | undefined, max = 800): string {
   return `${end > max / 3 ? cut.slice(0, end + 1) : cut.replace(/\s\S*$/, "")} The rest is on the task.`;
 }
 
+/** Hang up after this much silence on both sides, so a pocketed phone does not run up a bill. */
 const IDLE_HANGUP_MS = 4 * 60 * 1000;
 /** Earlier turns replayed into a new session after a drop. */
 const REPLAY_TURNS = 20;
@@ -206,6 +216,8 @@ export class LiveSession {
   private workingSaid = false;
   private responseActive = false;
   private queuedUpdates: string[] = [];
+  private heldNoted = false;
+  private lastTarget: ChatTarget | null = null;
   private watched = new Map<string, Watched>();
   private pollTimer: number | null = null;
   private autosaveTimer: number | null = null;
@@ -832,7 +844,19 @@ export class LiveSession {
   /** A reply the call never spoke stays on the task; say so in the transcript. */
   private noteUnheardReplies(): void {
     if (this.awaitingSince !== null || this.queuedUpdates.some((u) => u.startsWith("[Update]"))) {
-      this.addNote("Call ended before the agent's reply was spoken. The reply stays on the task for your next call.");
+      this.addNote("Call ended before the agent's reply was spoken. It will be offered to play when you open the call again.");
+      const items = [...this.watched].map(([issueId, w]) => ({
+        issueId,
+        ref: w.ref,
+        agentId: this.lastTarget?.agentId ?? null,
+        agentName: this.lastTarget?.agentName ?? "The agent",
+        since: w.lastSeenAt,
+      }));
+      try {
+        this.opts.onUnheard?.(items);
+      } catch {
+        // Keeping the reply for later must never break hanging up.
+      }
     }
   }
 
@@ -1069,8 +1093,6 @@ export class LiveSession {
     if (!this.responseActive && !this.player.playing) this.deliverUpdates();
   }
 
-  private heldNoted = false;
-
   private deliverUpdates(): void {
     // While the socket is down the queue stays: `send` drops frames, and the greeting after a reconnect
     // ends in `afterResponse`, which delivers what was kept.
@@ -1109,6 +1131,7 @@ export class LiveSession {
 
   /** Says once that the call is with the default agent because the asked-for one could not be reached. */
   private announceTarget(target: ChatTarget): void {
+    this.lastTarget = target;
     if (!this.closed) this.opts.onTarget?.(target);
     if (!target.fellBack || this.fellBackSaid || this.closed) return;
     this.fellBackSaid = true;

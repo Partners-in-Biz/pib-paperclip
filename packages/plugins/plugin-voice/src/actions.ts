@@ -352,7 +352,12 @@ async function geminiConfigured(ctx: PluginContext, companyId: string) {
 export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPerformActionContext): Promise<VoiceMode & { geminiConfigured: boolean; liveProvider: VoiceProvider }> {
   const { companyId, userId } = requireBoardUser(context);
   const { configured, defaultProvider, liveProvider } = await geminiConfigured(ctx, companyId);
-  const fallback: VoiceMode = { mode: "direct", provider: configured && defaultProvider === "gemini" ? "gemini" : "grok" };
+  // Nothing saved means the person never chose (only `set-my-voice-mode` writes the state), so the default may move:
+  // with Gemini Live on and its key set the call opens in Live; a saved explicit Direct choice is kept below.
+  const fallback: VoiceMode =
+    configured && liveProvider === "gemini"
+      ? { mode: "classic" }
+      : { mode: "direct", provider: configured && defaultProvider === "gemini" ? "gemini" : "grok" };
   let saved: unknown = null;
   try {
     saved = await ctx.state.get(modeScope(companyId, userId));
