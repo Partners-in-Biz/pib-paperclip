@@ -60,6 +60,9 @@ export const PLANNING_CANVAS_KNOWN_READERS = [
   // The realtime hub (C11) reads the board row to re-resolve access on its sockets.
   /^server\/src\/realtime\/planning-canvas-ws\.ts$/,
   /^server\/src\/__tests__\/planning-canvas[a-z-]*\.test\.ts$/,
+  // Test seed of the partner-share cross-tenant matrix (PAR-17003): it inserts one
+  // board, comment and agent grant per tenant so the matrix can prove isolation.
+  /^server\/src\/__tests__\/helpers\/partner-share-matrix-seed\.ts$/,
   /^scripts\/planning-canvas-[a-z-]*\.(ts|mjs)$/,
 ];
 
