@@ -40,6 +40,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const steerNativeSessionMock = vi.hoisted(() => vi.fn());
 vi.mock("../services/native-runtime/native-session-executor.js", async (importOriginal) => {
@@ -908,7 +909,7 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     }).where(eq(agents.id, seeded.agentId));
     await db.update(heartbeatRuns).set({ runtimeMode: "legacy" }).where(eq(heartbeatRuns.id, seeded.runId));
     await heartbeatService(db).wakeup(seeded.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand", reason: "issue_commented",
       requestedByActorType: "agent", requestedByActorId: seeded.agentId,
       payload: { issueId: seeded.issueId, commentId: seeded.commentIds[1],
