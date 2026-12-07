@@ -23,6 +23,7 @@ import { planningCanvasCommentRoutes } from "../routes/planning-canvas-comments.
 import { planningCanvasRoutes } from "../routes/planning-canvases.js";
 import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
 import { heartbeatService } from "../services/heartbeat.ts";
+import { listRunIdentityContexts } from "../services/run-identity.ts";
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -158,6 +159,12 @@ describe("planning canvas wake database support", () => {
     const runs = (await runsSince(started)).filter((run) => (run.contextSnapshot as { issueId?: string } | null)?.issueId === issue!.id);
     expect(runs.length).toBeGreaterThan(0);
     expect(runs.map((run) => run.responsibleUserId)).toEqual(runs.map(() => MEMBER));
+    // PAR-17088 (named case "mention"): the mentioned agent's run is the member's, never agent service.
+    // (A run still waiting as a scheduled retry has no identity context yet.)
+    const classed = (await Promise.all(runs.map((run) => listRunIdentityContexts(db, companyId, run.id))))
+      .flatMap((contexts) => contexts.slice(-1));
+    expect(classed.length).toBeGreaterThan(0);
+    for (const context of classed) expect(context).toMatchObject({ pluginCallerKind: "person", pluginCallerUserId: MEMBER });
     expect(mockAdapterExecute).toHaveBeenCalled();
     // Each run's own token, through the real middleware, works for the commenter.
     // (A run still waiting as a scheduled retry has not executed yet.)
