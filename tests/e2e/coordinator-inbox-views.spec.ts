@@ -44,7 +44,7 @@ for (const mobile of [false, true]) test(`Mine retains Inbox behavior inside Tas
     await expect(page.getByRole("link", { name: /^Inbox(?:,|$)/ }).first()).toHaveAttribute("href", `/${company.issuePrefix}/decisions`);
 
     await page.getByRole("button", { name: "Columns", exact: true }).click();
-    const creatorColumn = page.getByRole("menuitemcheckbox", { name: /^Kicked off by/ });
+    const creatorColumn = page.getByRole("menuitemcheckbox", { name: /^Created by/ });
     await creatorColumn.click();
     await expect(creatorColumn).toBeChecked();
     await page.keyboard.press("Escape");
