@@ -30,6 +30,7 @@ import { createReleaseIssueExecution } from "../../modules/wake-queue/applicatio
 import { createPostgresWakeQueueAdapter } from "../../modules/wake-queue/adapters/postgres.js";
 import { persistHeartbeatRunProcessMetadata } from "../heartbeat/run-lifecycle.js";
 import { readNativeLocalProcessStop, releaseSettledNativeRunProcess } from "../native-local-process-stop.js";
+import { systemCausingActor } from "../heartbeat/causing-actor.js";
 
 const EXITED_PID = 4_194_304;
 
@@ -253,7 +254,7 @@ describe("native completed failure diagnostics", () => {
           const occupiedRunId = randomUUID();
           await db.insert(heartbeatRuns).values({ id: occupiedRunId, companyId, agentId, status: "running", startedAt: new Date() });
           const retryRun = await heartbeatService(db, { runtimeEnv: {} }).wakeup(agentId, {
-            causingActor: "system",
+            causingActor: systemCausingActor("unattributed"),
             failedRunId: runId, source: "on_demand", triggerDetail: "manual", reason: "retry_failed_run",
             requestedByActorType: "user", requestedByActorId: "review-repair-operator",
             payload: { issueId }, contextSnapshot: { ...reviewContext },

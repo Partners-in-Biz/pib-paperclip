@@ -19,6 +19,7 @@ import { issueRoutes } from "../routes/issues.js";
 import { createLocalDiskStorageProvider } from "../storage/local-disk-provider.js";
 import { createStorageService } from "../storage/service.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 describe.skipIf(!support.supported)("workspace history real process journey", () => {
@@ -88,7 +89,7 @@ describe.skipIf(!support.supported)("workspace history real process journey", ()
     const measurements: Array<{ beforeChildMs: number; childWorkMs: number }> = [];
     const runTask = async () => {
       const requestedAtUnixMs = Date.now();
-      const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", contextSnapshot: { issueId } });
+      const run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", contextSnapshot: { issueId } });
       expect(run).not.toBeNull();
       // Hold the real child until the task is settled, avoiding an automatic
       // continuation for a process adapter that has no task-completion tool call.

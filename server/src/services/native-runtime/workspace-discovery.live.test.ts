@@ -11,6 +11,7 @@ import { heartbeatService } from "../heartbeat.js";
 import { issueService } from "../issues.js";
 import { instanceSettingsService } from "../instance-settings.js";
 import { closeIdleWarmNativeSessionsForRestart } from "./native-session-executor.js";
+import { systemCausingActor } from "../heartbeat/causing-actor.js";
 
 it.skipIf(process.env.PAPERCLIP_LIVE_WORKSPACE_DISCOVERY !== "true")("settles workspace discovery and resumes a second real Codex turn", async () => {
   const home = createIsolatedTestHome();
@@ -50,7 +51,7 @@ it.skipIf(process.env.PAPERCLIP_LIVE_WORKSPACE_DISCOVERY !== "true")("settles wo
       const comment = await service.addComment(f.issueId, index === 0
         ? `After verifying the two workspace pages, write exactly ${marker} and a newline to discovery.txt. Read it and finish.`
         : `After verifying the two workspace pages, append exactly ${marker} and a newline once to discovery.txt. Preserve and read its existing line, then finish.`, { userId: f.userId! });
-      const run = await heartbeat.wakeup(f.agentId, { causingActor: "system", source: "automation", triggerDetail: "system", reason: "issue_reopened_via_comment",
+      const run = await heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system", reason: "issue_reopened_via_comment",
         requestedByActorType: "user", requestedByActorId: f.userId,
         payload: { issueId: f.issueId, commentId: comment.id, mutation: "comment", reopenedFrom: "done" },
         contextSnapshot: { issueId: f.issueId, taskId: f.issueId, wakeCommentId: comment.id, skipIssueComment: true },

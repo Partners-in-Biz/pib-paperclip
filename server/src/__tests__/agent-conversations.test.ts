@@ -59,6 +59,7 @@ import {
   buildPaperclipWakePayload,
   heartbeatService,
 } from "../services/heartbeat.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 (support.supported ? describe : describe.skip)(
   "persistent agent conversations",
@@ -743,7 +744,7 @@ import {
 
         expect(
           await heartbeat.wakeup(runtimeAgent, {
-            causingActor: "system",
+            causingActor: systemCausingActor("unattributed"),
             source: "automation",
             contextSnapshot: { issueId: chat.id },
           }),
@@ -834,7 +835,7 @@ import {
         await db.update(issues).set(state).where(eq(issues.id, chat.id));
         for (const reason of ["issue_blockers_resolved", "issue_children_completed", "issue_unblock_requested"]) {
           expect(await heartbeat.wakeup(agentId, {
-            causingActor: "system",
+            causingActor: systemCausingActor("unattributed"),
             source: "automation",
             reason,
             contextSnapshot: { issueId: chat.id, wakeReason: reason },

@@ -48,6 +48,7 @@ vi.mock("../adapters/index.js", () => ({
 import { heartbeatService } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { reconcileNativeFinalizations } from "../services/native-runtime/native-finalization-reconciler.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 describe("P6-32 legacy finalization regression", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
@@ -120,7 +121,7 @@ describe("P6-32 legacy finalization regression", () => {
     });
     const heartbeat = heartbeatService(db);
     const queued = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",

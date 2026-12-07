@@ -17,6 +17,7 @@ import { chatCompletionDeliveryService, isCompletedOnboardingHandoffWake, prepar
 import { heartbeatService, shouldQueueFollowupForRunningIssueWake } from "../services/heartbeat.js";
 import { createHeartbeatQueue } from "../services/heartbeat/queue.js";
 import { createHeartbeatQueueTestDependencies } from "./helpers/heartbeat-queue.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 (support.supported ? describe : describe.skip)("chat completion delivery", () => {
   let db: ReturnType<typeof createDb>;
@@ -79,7 +80,7 @@ import { createHeartbeatQueueTestDependencies } from "./helpers/heartbeat-queue.
     // The generic dependency signal is replaceable. The outbox's exact wake
     // receipt is not: it needs that identity to reconcile a refused admission.
     await heartbeat.wakeup(f.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_continuation_needed",
       requestedByActorType: "system", requestedByActorId: "dependency-test",
       payload: { issueId: f.sourceId }, contextSnapshot: { issueId: f.sourceId },
