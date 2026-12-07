@@ -46,6 +46,7 @@ import {
   money,
   newId,
   openIssue,
+  wakeActorOf,
   ORIGIN,
   privateR2,
   r2Url,
@@ -431,7 +432,7 @@ export async function importStatement(
   const refreshed = added > 0 ? await refreshSuggestions(ctx, companyId, { statementId }) : { lines: 0, suggested: 0, jevAsked: 0 };
   const future = linesDatedAfter(rows, todayIso());
   let issueId: string | null = null;
-  if (added > 0) issueId = await openReconcileIssue(ctx, companyId, bank, statementId, added, parsed.periodStart, parsed.periodEnd, future);
+  if (added > 0) issueId = await openReconcileIssue(ctx, companyId, bank, statementId, added, parsed.periodStart, parsed.periodEnd, future, wakeActorOf(actor));
   return {
     statementId,
     statementEmail: messageId ? { messageId, status: await linkImportToEmail(ctx, companyId, messageId, statementId, added, actor) } : null,
@@ -587,7 +588,7 @@ export function reconcileIssueText(bank: { id: string; name: string }, added: nu
 }
 
 /** A statement added lines: one issue for the Bookkeeper (else the Operator or the owner), so nothing waits silently. */
-async function openReconcileIssue(ctx: PluginContext, companyId: string, bank: db.BankAccountRow, statementId: string, added: number, start: string | null, end: string | null, future: { count: number; first: string | null } = { count: 0, first: null }): Promise<string | null> {
+async function openReconcileIssue(ctx: PluginContext, companyId: string, bank: db.BankAccountRow, statementId: string, added: number, start: string | null, end: string | null, future: { count: number; first: string | null } = { count: 0, first: null }, wakeActor?: ReturnType<typeof wakeActorOf>): Promise<string | null> {
   try {
     const route = await routeBookkeeping(ctx, companyId);
     const issue = await openIssue(ctx, {
@@ -597,6 +598,7 @@ async function openReconcileIssue(ctx: PluginContext, companyId: string, bank: d
       originKind: ORIGIN,
       // The statement's own lines are what its done-check looks at.
       originId: `${WORK_ORIGINS.reconcile}${statementId}`,
+      wakeActor,
       wakeReason: "New bank lines to reconcile",
     }, route);
     return issue.id;
@@ -678,6 +680,7 @@ export async function queuePdfStatements(ctx: PluginContext, companyId: string, 
     description: pdfBatchIssueText(bank, batchId, files.map((f) => f.fileName)),
     originKind: ORIGIN,
     originId: `${WORK_ORIGINS.pdf}${batchId}`,
+    wakeActor: wakeActorOf(actor),
     wakeReason: "PDF bank statements to read",
   }, route);
   return { batchId, issueId: issue.id, files: files.length, assignedTo: route.via };

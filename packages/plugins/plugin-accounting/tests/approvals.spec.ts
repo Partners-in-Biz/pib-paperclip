@@ -77,6 +77,18 @@ describe.skipIf(!pgAvailable)("ledger approvals on real Postgres", () => {
     expect(h.issues.get(byAgent.approvalIssueId!)!.actor).toBeNull();
   });
 
+  it("names the drafting run on the approval-open wake, and the person whose click opened it (PAR-17088)", async () => {
+    h.setRoles(CO, ROLES);
+    const byAgent = await pendingDraft("Agent: wake cause");
+    const agentWakes = h.wakeCalls.filter((w) => w.issueId === byAgent.approvalIssueId);
+    expect(agentWakes.length).toBeGreaterThan(0);
+    expect(agentWakes[0]!.options).toMatchObject({ actorRunId: "run-b", actorAgentId: "agent-books" });
+    const byPerson = await pendingDraft("Click: wake cause", user);
+    const personWakes = h.wakeCalls.filter((w) => w.issueId === byPerson.approvalIssueId);
+    expect(personWakes.length).toBeGreaterThan(0);
+    expect(personWakes[0]!.options).toMatchObject({ actorUserId: "user-owner" });
+  });
+
   it("opens a manual journal with the Reviewer, records the review and waits for the owner", async () => {
     h.setRoles(CO, ROLES);
     const draft = await pendingDraft("Accrue audit fee");

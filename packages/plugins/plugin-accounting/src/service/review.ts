@@ -26,7 +26,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { openApprovalIssue, resolveApprover, routeWork, teamAgentId, wakeIssue, type ApproverRoute } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../db.js";
 import { AccountingError } from "../domain/util.js";
-import { actorRecord, closeIssue, commentOn, errorMessage, ORIGIN, readSettings, type Actor } from "./common.js";
+import { actorRecord, closeIssue, commentOn, errorMessage, ORIGIN, readSettings, wakeActorOf, type Actor } from "./common.js";
 
 export const REVIEW_KINDS = {
   draft: { tool: "journal", label: "manual journal" },
@@ -112,6 +112,8 @@ export async function openLedgerApproval(ctx: PluginContext, input: LedgerApprov
     outward: settings.reviewLedger,
     actorUserId: input.actor.kind === "user" ? input.actor.userId : null,
     createdByUserId: input.actor.kind === "user" ? input.actor.userId : null,
+    // The wake names the run that drafted it (or the person who clicked), not the standing service (PAR-17088).
+    wakeActor: wakeActorOf(input.actor),
     reviewerBrief: (route) => ledgerReviewerBrief(route, { kind: input.kind, subjectId: input.subjectId, what: `the ${REVIEW_KINDS[input.kind].label} on this issue` }),
   });
   const review: db.ReviewState = approval.assignedTo === "reviewer" ? "pending" : "not_required";
