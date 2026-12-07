@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import express from "express";
+import express, { type Request } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
@@ -20,7 +20,7 @@ import {
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import { issueExternalVisibilityRoutes } from "../routes/issue-external-visibility.js";
+import { assertExternalMarkingPerson, issueExternalVisibilityRoutes } from "../routes/issue-external-visibility.js";
 import { issueRoutes } from "../routes/issues.js";
 import { issueService } from "../services/issues.js";
 import { MEMBER_RESTRICTION_ROUTE_TABLE } from "../services/member-restriction/route-table.js";
@@ -237,6 +237,22 @@ describe("issue external visibility database support", () => {
     expect(await commentRow(direct.id)).toMatchObject({ visibility: "internal", externalSharedProjectId: null });
   });
 
+  it("only a session or board-key person passes the marking check, even with an owner's user id", async () => {
+    const check = (actor: Record<string, unknown>) =>
+      assertExternalMarkingPerson(db, { actor: { companyIds: [H], ...actor } } as unknown as Request, H);
+    await expect(check({ type: "board", userId: OWNER, source: "session" })).resolves.toBe(OWNER);
+    await expect(check({ type: "board", userId: OWNER, source: "board_key" })).resolves.toBe(OWNER);
+    for (const actor of [
+      { type: "board", userId: OWNER, source: "mcp_oauth" },
+      { type: "board", userId: OWNER, source: "local_implicit" },
+      { type: "board", userId: OWNER, source: "cloud_tenant" },
+      { type: "agent", userId: OWNER, agentId: agentH, source: "agent_jwt" },
+      { type: "board", userId: OWNER, source: "session", memberRestrictedCompanyIds: [H] },
+    ]) {
+      await expect(check(actor), JSON.stringify(actor)).rejects.toMatchObject({ status: 403 });
+    }
+  });
+
   describe("a restricted member is refused by the handler in every mode", () => {
     const modes = ["enforce", "report", "off"] as const;
     const routes = ["task PUT", "comment PUT", "comment create"] as const;
@@ -314,7 +330,10 @@ describe("issue external visibility database support", () => {
   });
 
   async function sharedTaskWithComments() {
-    const t = await task();
+    return sharedTaskWithCommentsUnder(null);
+  }
+  async function sharedTaskWithCommentsUnder(parentId: string | null) {
+    const t = await task({ parentId });
     const c = await comment(t.id);
     await markTask(t.id, as(OWNER), "shared");
     await markComment(t.id, c.id, as(OWNER), "shared");
@@ -348,6 +367,15 @@ describe("issue external visibility database support", () => {
     await issueService(db).update(forced.t.id, { projectId: project.priv, actorUserId: OWNER });
     expect((await issueRow(forced.t.id)).visibility).toBe("private");
     await expectReset(forced.t, forced.c, "project_changed");
+  });
+
+  it("making a parent private resets its shared sub-task too", async () => {
+    const parent = await task();
+    const { t: child, c } = await sharedTaskWithCommentsUnder(parent.id);
+    const res = await request(app).patch(`/api/issues/${parent.id}`).set(as(OWNER)).send({ visibility: "private" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await issueRow(child.id)).visibility).toBe("private");
+    await expectReset(child, c, "made_private");
   });
 
   it("a reset rolls back with the update that failed", async () => {
