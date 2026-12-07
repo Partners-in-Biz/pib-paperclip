@@ -7,7 +7,7 @@ import {
   readWakeCause,
   wakeCausingActorFromStoredWake,
   type SystemWakeOrigin,
-  type WakeCausingActor,
+  type ClassedWakeCausingActor,
 } from "./heartbeat/causing-actor.js";
 import { loadIssuePeopleChain } from "./issue-hierarchy.js";
 import { LOW_TRUST_ISSUE_ANCESTRY_MAX_DEPTH } from "./trust-preset-resolver.js";
@@ -102,7 +102,7 @@ function taskIdOf(run: { nativeIssueId: string | null; issueId: string | null; c
 async function wakeCauseOfRun(
   executor: Reader,
   run: { id: string; companyId: string; agentId: string; wakeupRequestId: string | null; contextSnapshot: Record<string, unknown> | null },
-): Promise<WakeCausingActor> {
+): Promise<ClassedWakeCausingActor> {
   const [wake] = run.wakeupRequestId
     ? await executor
         .select({

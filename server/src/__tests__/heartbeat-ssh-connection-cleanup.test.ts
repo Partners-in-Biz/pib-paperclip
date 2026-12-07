@@ -105,7 +105,7 @@ describe.skipIf(!recoveryPostgresSupport.supported)("heartbeat closes the run's 
       adapterConfig: {}, runtimeConfig: { heartbeat: { wakeOnDemand: true } }, permissions: {} });
     const [issue] = await db.insert(issues).values({ companyId, title: "Task", status: "todo",
       assigneeAgentId: agentId, responsibleUserId: userId }).returning();
-    const run = await heartbeat.wakeup(agentId, { causingActor: { type: "system", origin: "unattributed" }, source: "on_demand", triggerDetail: "manual",
+    const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual",
       contextSnapshot: { issueId: issue!.id } });
     expect(run).not.toBeNull();
     return run!.id;

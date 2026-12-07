@@ -1679,7 +1679,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
           payload: { issueId: run.linkedIssueId, mutation: "create" },
           requestedByActorType: undefined,
           requestedByActorId: null,
-          causingActor: { type: "system", origin: "unattributed" },
+          causingActor: "system",
           contextSnapshot: { issueId: run.linkedIssueId, source: "routine.dispatch" },
         },
       },

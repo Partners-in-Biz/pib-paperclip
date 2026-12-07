@@ -10,14 +10,32 @@ import { memberRestrictionKillSwitchOn, memberRestrictionUnavailable } from "../
  * Every wake names one: the acting user, the acting agent and its run, or a
  * system origin when no person's request leads to the call (timers, sweepers,
  * events). The field is required on the wake options, so a call site that
- * forgets it does not compile; a system cause without an origin does not
- * compile either (PAR-16697 stage 1). The acting run is always taken from the
+ * forgets it does not compile. The acting run is always taken from the
  * signed-in actor by the server, never from a request body.
  */
-export type WakeCausingActor =
+export type ClassedWakeCausingActor =
   | { type: "user"; userId: string }
   | { type: "agent"; agentId: string; runId: string | null }
   | SystemCausingActor;
+
+/**
+ * @deprecated The causing actor before PAR-16697: a system wake with no
+ * origin. It is read as origin `unattributed`, which is refused (`none`).
+ * Server source outside tests must name an origin; a structural test in
+ * `causing-actor.test.ts` fails on this literal there.
+ */
+export type LegacySystemCausingActor = "system";
+
+/** What a wake call may pass: a classed actor, or the legacy system literal. */
+export type WakeCausingActor = ClassedWakeCausingActor | LegacySystemCausingActor;
+
+/** The classed form of a causing actor: the legacy literal is `unattributed`. */
+export function classedWakeCausingActor(actor: WakeCausingActor): ClassedWakeCausingActor;
+export function classedWakeCausingActor(actor: WakeCausingActor | null | undefined): ClassedWakeCausingActor | null;
+export function classedWakeCausingActor(actor: WakeCausingActor | null | undefined): ClassedWakeCausingActor | null {
+  if (!actor) return null;
+  return actor === "system" ? systemCausingActor("unattributed") : actor;
+}
 
 /**
  * Every system origin a wake can name (PAR-16697 stage 1, closed union). Each
@@ -106,7 +124,7 @@ export interface CausingRequestActor {
   runId?: string | null;
 }
 
-export function wakeCausingActorFromActor(actor: CausingRequestActor): WakeCausingActor {
+export function wakeCausingActorFromActor(actor: CausingRequestActor): ClassedWakeCausingActor {
   if (actor.actorType === "user") return { type: "user", userId: actor.actorId };
   return { type: "agent", agentId: actor.agentId ?? actor.actorId, runId: actor.runId ?? null };
 }
@@ -119,7 +137,7 @@ export function wakeCausingActorFromActor(actor: CausingRequestActor): WakeCausi
 export function wakeCausingActorFromActorRef(
   actor: { actorType?: string | null; actorId?: string | null; runId?: string | null } | null | undefined,
   systemOrigin: SystemWakeOrigin,
-): WakeCausingActor {
+): ClassedWakeCausingActor {
   if (actor?.actorId && actor.actorType === "user") return { type: "user", userId: actor.actorId };
   if (actor?.actorId && actor.actorType === "agent") return { type: "agent", agentId: actor.actorId, runId: actor.runId ?? null };
   return systemCausingActor(systemOrigin);
@@ -139,7 +157,7 @@ export function wakeCausingActorFromStoredWake(
     requestedByActorId?: string | null;
   },
   storedContext?: Record<string, unknown> | null,
-): WakeCausingActor {
+): ClassedWakeCausingActor {
   const storedCause = readWakeCause(storedContext);
   const fromColumns = wakeCausingActorFromActorRef({
     actorType: wake.requestedByActorType,
@@ -175,7 +193,7 @@ function nonEmpty(value: unknown): value is string {
 
 export function readStampedWakeCausingActor(
   context: Record<string, unknown> | null | undefined,
-): WakeCausingActor | null {
+): ClassedWakeCausingActor | null {
   const value = context?.[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
   if (!value || typeof value !== "object") return null;
   const actor = value as Record<string, unknown>;
@@ -187,7 +205,7 @@ export function readStampedWakeCausingActor(
 }
 
 /** The server-written wake cause of a context, or null when absent or malformed. */
-export function readWakeCause(context: Record<string, unknown> | null | undefined): WakeCausingActor | null {
+export function readWakeCause(context: Record<string, unknown> | null | undefined): ClassedWakeCausingActor | null {
   const value = context?.[WAKE_CAUSE_CONTEXT_KEY];
   if (!value || typeof value !== "object") return null;
   const actor = value as Record<string, unknown>;
@@ -209,8 +227,9 @@ export interface CausingPerson {
 export async function causingPersonFor(
   db: Db,
   companyId: string,
-  actor: WakeCausingActor | null | undefined,
+  causingActor: WakeCausingActor | null | undefined,
 ): Promise<CausingPerson | null> {
+  const actor = classedWakeCausingActor(causingActor);
   if (!actor || actor.type === "system" || memberRestrictionKillSwitchOn()) return null;
   let personId: string | null = actor.type === "user" ? actor.userId : null;
   if (actor.type === "agent" && actor.runId) {
@@ -238,8 +257,9 @@ export async function stampWakeCausingActor(
   db: Db,
   companyId: string,
   contexts: Array<Record<string, unknown>>,
-  actor: WakeCausingActor | null | undefined,
+  causingActor: WakeCausingActor | null | undefined,
 ): Promise<void> {
+  const actor = classedWakeCausingActor(causingActor);
   for (const context of contexts) {
     delete context[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
     delete context[WAKE_CAUSE_CONTEXT_KEY];

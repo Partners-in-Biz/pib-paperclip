@@ -1,7 +1,11 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { heartbeatService } from "../heartbeat.js";
 import {
   AGENT_SERVICE_WAKE_ORIGINS,
+  classedWakeCausingActor,
   EVERY_WAKE_ORIGIN_DECIDED,
   REFUSED_WAKE_ORIGINS,
   SYSTEM_WAKE_ORIGINS,
@@ -23,8 +27,6 @@ function wakeCallsThatMustNotCompile(heartbeat: Heartbeat) {
   void heartbeat.wakeup("agent-1", { source: "on_demand", reason: "manual" });
   // @ts-expect-error the wake options themselves are required
   void heartbeat.wakeup("agent-1");
-  // @ts-expect-error PAR-16697: a system cause without an origin does not compile
-  void heartbeat.wakeup("agent-1", { source: "on_demand", causingActor: "system" });
   // @ts-expect-error PAR-16697: an origin outside the closed union does not compile
   void heartbeat.wakeup("agent-1", { causingActor: systemCausingActor("made_up_origin") });
   // @ts-expect-error PAR-16697: the actor-ref fallback must name its origin
@@ -98,5 +100,35 @@ describe("system wake origins (PAR-16697 structural)", () => {
       "routine_schedule",
       "sla_watchdog_timer",
     ]);
+  });
+});
+
+// PAR-16697 stage 1: every system site in server source names its origin. The
+// legacy literal `"system"` still compiles (older tests pass it as a wake
+// input) and is read as `unattributed`, which is refused; outside tests it
+// fails here.
+describe("system wake sites name their origin (PAR-16697 structural)", () => {
+  const SERVER_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+  function sourceFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return entry.name === "__tests__" ? [] : sourceFiles(full);
+      return /\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name) ? [full] : [];
+    });
+  }
+
+  it("reads the legacy literal as the refused origin `unattributed`", () => {
+    expect(classedWakeCausingActor("system")).toEqual({ type: "system", origin: "unattributed" });
+    expect(classedWakeCausingActor({ type: "user", userId: "u-1" })).toEqual({ type: "user", userId: "u-1" });
+    expect(classedWakeCausingActor(null)).toBeNull();
+  });
+
+  it("finds no causing actor without an origin in server source outside tests", () => {
+    const legacy = /causingActor\??:\s*"system"|causingActor\s*(\?\?|\|\||=)\s*"system"|:\s*WakeCausingActor\s*=\s*"system"|"system"\s+as\s+const\s+satisfies\s+WakeCausingActor|SYSTEM_CAUSING_ACTOR/;
+    const offenders = sourceFiles(SERVER_SRC).flatMap((file) =>
+      readFileSync(file, "utf8").split("\n").flatMap((line, index) =>
+        legacy.test(line) ? [`${path.relative(SERVER_SRC, file)}:${index + 1}`] : []));
+    expect(offenders).toEqual([]);
   });
 });

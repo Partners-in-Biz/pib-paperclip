@@ -73,7 +73,7 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
   async function execute(f: Awaited<ReturnType<typeof seed>>, context: Record<string, unknown> = {}) {
     await db.update(issues).set({ status: "todo" }).where(eq(issues.id, f.issueId));
     const run = await heartbeat.wakeup(f.agentId, {
-      causingActor: { type: "system", origin: "unattributed" },
+      causingActor: "system",
       source: "on_demand", triggerDetail: "manual", reason: "manual",
       payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, ...context },
     });
@@ -225,7 +225,7 @@ describePostgres("heartbeat session preparation through adapter dispatch", () =>
       order.length = 0;
       runStatusesAtRelease.length = 0;
       const run = await heartbeat.wakeup(f.agentId, {
-        causingActor: { type: "system", origin: "unattributed" }, source: "on_demand", triggerDetail: "manual", reason: "manual",
+        causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
         payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, source: "issue.comment", wakeCommentId: comment.id },
       });
       expect(run).not.toBeNull();
