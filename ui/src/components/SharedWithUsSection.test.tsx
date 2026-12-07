@@ -92,5 +92,8 @@ describe("SharedWithUsSection", () => {
     await mount();
     expect(container.textContent).toContain("Launch");
     expect(container.querySelector("button")).toBeNull();
+    expect(mockApi.accept).not.toHaveBeenCalled();
+    expect(mockApi.decline).not.toHaveBeenCalled();
+    expect(mockApi.leave).not.toHaveBeenCalled();
   });
 });

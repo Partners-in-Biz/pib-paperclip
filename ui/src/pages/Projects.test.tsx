@@ -45,8 +45,20 @@ vi.mock("../api/auth", () => ({
   authApi: { getSession: async () => ({ session: { id: "s", userId: "u" }, user: null, memberRestrictions: mockSession.restrictions }) },
 }));
 
+const mockSharedProjectsApi = vi.hoisted(() => ({ list: vi.fn(async () => [] as unknown[]) }));
+
 vi.mock("../api/sharedProjects", () => ({
-  sharedProjectsApi: { list: async () => [] },
+  sharedProjectsApi: mockSharedProjectsApi,
+}));
+
+vi.mock("../api/access", () => ({
+  accessApi: {
+    getCurrentBoardAccess: async () => ({
+      source: "session",
+      isInstanceAdmin: false,
+      memberships: [{ companyId: "company-1", status: "active", membershipRole: "admin" }],
+    }),
+  },
 }));
 
 vi.mock("../api/projects", () => ({
@@ -232,6 +244,20 @@ describe("Projects", () => {
     expect(mockResourceMembershipsApi.listMine).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Alpha");
     expect(container.querySelector('button[aria-label^="Join "], button[aria-label^="Leave "], button[aria-label^="Star "], button[aria-label^="Unstar "]')).toBeNull();
+  });
+
+  it("renders the Shared with us section with pending and active shares, apart from the project list", async () => {
+    mockSharedProjectsApi.list.mockResolvedValueOnce([
+      { shareId: "s1", status: "pending", partnerRole: "viewer", projectName: "Pending Share", sharedFromCompanyName: "Host Co", invitedAt: "2026-12-01T00:00:00Z" },
+      { shareId: "s2", status: "active", partnerRole: "collaborator", projectName: "Active Share", sharedFromCompanyName: "Host Co", invitedAt: "2026-12-01T00:00:00Z" },
+    ]);
+    await renderProjects();
+    const section = container.querySelector("[data-testid=shared-with-us]");
+    expect(section).not.toBeNull();
+    expect(section?.textContent).toContain("Shared with us");
+    expect(section?.textContent).toContain("Pending Share");
+    expect(section?.textContent).toContain("Active Share");
+    expect(mockProjectsApi.list).toHaveBeenCalledTimes(1);
   });
 
   it("the owner: memberships are requested and the join, leave and star controls show", async () => {
