@@ -309,7 +309,7 @@ export async function approvePageApply(env: Env, companyId: string, actor: Actor
   let needsYouResolved = false;
   if (needsYouKey) {
     try {
-      const result = await resolveNeedsYou(env, await companyInfo(env, companyId), sprint, needsYouKey, input.grantedBy, input.note, { person: actor.kind === "user" });
+      const result = await resolveNeedsYou(env, await companyInfo(env, companyId), sprint, needsYouKey, input.grantedBy, input.note, { person: actor.kind === "user", actor });
       if (result.resolved || (!result.stillOpen && (await needsYouItemDone(env, sprint, needsYouKey)))) needsYouResolved = true;
       else if (result.stillOpen) {
         failed = true;

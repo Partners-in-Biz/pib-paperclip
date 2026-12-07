@@ -11,6 +11,12 @@ import { ownerUserFor } from "./cockpit.js";
 type CreateInput = Parameters<PluginContext["issues"]["create"]>[0];
 
 /**
+ * The person or agent run that caused a wake (PAR-17088). Without one the host runs the wake as the standing agent
+ * service, so a wake a person's click or an agent's tool call caused must pass it.
+ */
+export type WakeActor = { actorUserId?: string | null; actorAgentId?: string | null; actorRunId?: string | null };
+
+/**
  * `actingUserId`: the person whose click made the plugin create this task. It
  * becomes the task's creator ("Created by" shows that person). Leave it out for
  * automation-made tasks: they show their origin (`originKind`) by name instead.
@@ -23,17 +29,21 @@ export function creatorActor(actingUserId: string | null | undefined): CreateInp
 
 export async function createWorkIssue(
   ctx: PluginContext,
-  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null },
+  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null; wakeActor?: WakeActor | null },
 ): Promise<{ id: string; woke: boolean }> {
-  const { wake = true, wakeReason, actingUserId, ...create } = input;
+  const { wake = true, wakeReason, actingUserId, wakeActor, ...create } = input;
   const actor = create.actor ?? creatorActor(actingUserId);
   const issue = await ctx.issues.create({ status: "todo", ...create, ...(actor ? { actor } : {}) });
   let woke = false;
   if (wake && create.assigneeAgentId) {
     try {
+      // The wake is caused by whoever created the task (PAR-17088): the acting person, or the explicit actor.
+      // `wakeActor` names the cause of the wake alone (an agent run's tool call), leaving the creator as it is.
+      const cause = wakeActor ?? actor;
       await ctx.issues.requestWakeup(issue.id, create.companyId, {
         reason: wakeReason ?? "Assigned by plugin",
         idempotencyKey: `wake:${issue.id}`,
+        ...(cause ?? {}),
       });
       woke = true;
     } catch (error) {
@@ -47,9 +57,10 @@ export async function createWorkIssue(
   return { id: issue.id, woke };
 }
 
-export async function wakeIssue(ctx: PluginContext, issueId: string, companyId: string, reason: string): Promise<boolean> {
+/** `actor` names who caused the wake (PAR-17088); leave it out for a job, timer or webhook. */
+export async function wakeIssue(ctx: PluginContext, issueId: string, companyId: string, reason: string, actor?: WakeActor): Promise<boolean> {
   try {
-    await ctx.issues.requestWakeup(issueId, companyId, { reason, idempotencyKey: `wake:${issueId}:${Date.now()}` });
+    await ctx.issues.requestWakeup(issueId, companyId, { reason, idempotencyKey: `wake:${issueId}:${Date.now()}`, ...(actor ?? {}) });
     return true;
   } catch (error) {
     ctx.logger.info("Issue wakeup skipped", { issueId, stage: "wakeup", reason: error instanceof Error ? error.message : String(error) });
@@ -74,10 +85,11 @@ export async function wakeIssueWhenIdle(
   issueId: string,
   companyId: string,
   reason: string,
-  options: { pollMs?: number; maxWaitMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+  options: { pollMs?: number; maxWaitMs?: number; sleep?: (ms: number) => Promise<void>; actor?: WakeActor } = {},
 ): Promise<boolean> {
   const pollMs = options.pollMs ?? IDLE_POLL_MS;
   const maxWaitMs = options.maxWaitMs ?? IDLE_MAX_WAIT_MS;
+  const actor = options.actor;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.()));
   // A read error is "unknown": the caller retries on the next poll. Only a missing issue is "gone".
   const heldByRun = async (): Promise<boolean | "gone" | "unknown"> => {
@@ -91,14 +103,14 @@ export async function wakeIssueWhenIdle(
   };
   const first = await heldByRun();
   if (first === "gone") return false;
-  if (first === false || first === "unknown") return wakeIssue(ctx, issueId, companyId, reason);
+  if (first === false || first === "unknown") return wakeIssue(ctx, issueId, companyId, reason, actor);
   void (async () => {
     for (let waited = 0; waited < maxWaitMs; waited += pollMs) {
       await sleep(pollMs);
       const held = await heldByRun();
       if (held === "gone") return;
       if (held === false) {
-        await wakeIssue(ctx, issueId, companyId, reason);
+        await wakeIssue(ctx, issueId, companyId, reason, actor);
         return;
       }
     }

@@ -114,4 +114,19 @@ describe("Studio live Agent Chat backend", () => {
     const afterReset = await getStudioAgentChat(ctx, "comp-1", { targetKind: "video_edit", targetId: "edit-1" });
     expect(afterReset.thread).toBeNull();
   });
+
+  it("PAR-17088: each wake a person's chat message causes names that person", async () => {
+    const { ctx, requestWakeup } = makeFakeCtx();
+    await sendStudioAgentChat(
+      ctx,
+      "comp-1",
+      { targetKind: "video_edit", targetId: "edit-1", assigneeAgentId: "agent-cleo", message: "Reframe to 9:16." },
+      { actorUserId: "user-7" },
+    );
+    // A vi.fn with no typed signature: the wake's options are the third argument.
+    const wakeOptions = (call: number) => (requestWakeup.mock.calls[call] as unknown[])[2];
+    expect(wakeOptions(0)).toMatchObject({ actorUserId: "user-7" });
+    await sendStudioAgentChat(ctx, "comp-1", { targetKind: "video_edit", targetId: "edit-1", message: "Add a whoosh." }, { actorUserId: "user-7" });
+    expect(wakeOptions(1)).toMatchObject({ actorUserId: "user-7" });
+  });
 });

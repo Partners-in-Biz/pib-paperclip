@@ -205,6 +205,8 @@ export async function takeoverDone(env: Env, params: Record<string, unknown>, co
           reason: SESSION_RESTORED_REASON,
           contextSource: SESSION_RESTORED_SOURCE,
           idempotencyKey: `${SESSION_RESTORED_REASON}:${identity}:${issue.id}:${entry.at ?? ""}`,
+          // The person who finished the take-over restored the login: they caused this wake (PAR-17088).
+          actorUserId: userId,
         });
         woken.push(ref);
         await note(env, companyId, `takeover-woken:${identity}:${entry.issue}:${entry.at ?? once()}`, `Woke ${ref}: browser login for ${identity} restored by user ${userId}`);

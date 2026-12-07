@@ -167,6 +167,8 @@ export function fakeCtx(options: {
   const comments: Array<{ id: string; issueId: string; body: string; companyId: string; authorAgentId?: string; authorUserId?: string | null; createdAt: string; deletedAt?: string | null }> = [];
   const wakeups: string[] = [];
   const wakeReasons: Array<{ issueId: string; reason?: string }> = [];
+  /** Every requestWakeup with its full options, so a test can read the actor it names (PAR-17088). */
+  const wakeOptions: Array<{ issueId: string; companyId: string; options: Record<string, unknown> }> = [];
   const updates: Array<{ issueId: string; patch: Partial<FakeIssue> }> = [];
   const state = new Map<string, unknown>();
   const configs = options.savedConfigs ?? {};
@@ -374,9 +376,10 @@ export function fakeCtx(options: {
       relations: {
         get: async () => ({ blockedBy: [] }),
       },
-      requestWakeup: async (issueId: string, _companyId: string, options?: { reason?: string }) => {
+      requestWakeup: async (issueId: string, companyId: string, options?: { reason?: string } & Record<string, unknown>) => {
         wakeups.push(issueId);
         wakeReasons.push({ issueId, reason: options?.reason });
+        wakeOptions.push({ issueId, companyId, options: options ?? {} });
         return { queued: true };
       },
     },
@@ -394,7 +397,7 @@ export function fakeCtx(options: {
     return id;
   }
 
-  return { ctx, store, db, emitted, handlers, actions, dataHandlers, jobs, tools, issues, comments, wakeups, wakeReasons, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
+  return { ctx, store, db, emitted, handlers, actions, dataHandlers, jobs, tools, issues, comments, wakeups, wakeReasons, wakeOptions, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
 }
 
 export function fixedClock(iso: string) {

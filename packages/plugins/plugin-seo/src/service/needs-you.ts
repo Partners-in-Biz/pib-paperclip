@@ -42,6 +42,7 @@ import {
   SeoError,
   str,
   strList,
+  wakeActorOf,
   type Actor,
   type CompanyInfo,
   type Env,
@@ -381,7 +382,7 @@ export async function closeNeedsYouItems(env: Env, info: CompanyInfo, sprint: db
 }
 
 /** Hand waiting tasks back: human tasks complete, agent tasks go back to the agent (todo + wake). */
-async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by: string, note?: string | null): Promise<number> {
+async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by: string, note?: string | null, actor?: Actor): Promise<number> {
   if (taskIds.length === 0) return 0;
   const agent = await resolveAgent(env, sprint.companyId);
   let resumed = 0;
@@ -401,7 +402,7 @@ async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by:
     await commentOn(env, sprint.companyId, task.issueId, `What this task waited for is done (${by}). Back to the SEO Specialist.${note ? ` ${note}` : ""}`);
     if (agent && !["paused", "pending_approval", "terminated"].includes(agent.status)) {
       try {
-        await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: "SEO task unblocked", idempotencyKey: `wake:${task.issueId}:${Date.now()}` });
+        await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: "SEO task unblocked", idempotencyKey: `wake:${task.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
       } catch (error) {
         env.ctx.logger.info("SEO wake skipped", { issueId: task.issueId, error: errorMessage(error) });
       }
@@ -412,7 +413,7 @@ async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by:
 }
 
 /** A page group's issue the agent blocked goes back to the agent (todo + wake) when its Needs you line is done. 1 when it was resumed. */
-async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: string): Promise<number> {
+async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: string, actor?: Actor): Promise<number> {
   const chunk = await db.getChunk(env.ctx.db, sprint.companyId, chunkId);
   if (!chunk?.issueId || (chunk.status !== "open" && chunk.status !== "queued")) return 0;
   const issue = await getIssue(env, sprint.companyId, chunk.issueId);
@@ -423,7 +424,7 @@ async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: s
   await commentOn(env, sprint.companyId, chunk.issueId, `What this group waited for is done (${by}). Back to the SEO Specialist: carry on with the pages.`);
   if (agent && !["paused", "pending_approval", "terminated"].includes(agent.status)) {
     try {
-      await env.ctx.issues.requestWakeup(chunk.issueId, sprint.companyId, { reason: "SEO page group unblocked", idempotencyKey: `wake:${chunk.issueId}:${Date.now()}` });
+      await env.ctx.issues.requestWakeup(chunk.issueId, sprint.companyId, { reason: "SEO page group unblocked", idempotencyKey: `wake:${chunk.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
     } catch (error) {
       env.ctx.logger.info("SEO wake skipped", { issueId: chunk.issueId, error: errorMessage(error) });
     }
@@ -525,7 +526,7 @@ async function tasksAllTerminal(env: Env, sprint: db.Sprint, ids: string[]): Pro
 }
 
 /** Mark one item done (by a person, or the agent on a person's word) and carry on. */
-export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, key: string, by: string, note?: string | null, opts: { person?: boolean } = {}): Promise<{ resolved: boolean; stillOpen: string | null; tasksContinued: number }> {
+export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, key: string, by: string, note?: string | null, opts: { person?: boolean; actor?: Actor } = {}): Promise<{ resolved: boolean; stillOpen: string | null; tasksContinued: number }> {
   const digest = await currentDigest(env, info, sprint, "read");
   if (!digest) return { resolved: false, stillOpen: null, tasksContinued: 0 };
   const item = digest.items.find((i) => i.key === key && i.status === "open");
@@ -541,7 +542,8 @@ export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sp
   const result = resolveItem(digest.items, key, by, nowIso(env), note);
   const next = { ...digest, items: result.items };
   await db.upsertNeedsYou(env.ctx.db, next);
-  const tasksContinued = (await continueTasks(env, fresh, item.taskIds ?? [], by, note)) + (key.startsWith("chunk:") ? await continueGroup(env, fresh, key.slice("chunk:".length), by) : 0);
+  // The person or agent run who resolved it causes the wakes (PAR-17088); a plugin check names none.
+  const tasksContinued = (await continueTasks(env, fresh, item.taskIds ?? [], by, note, opts.actor)) + (key.startsWith("chunk:") ? await continueGroup(env, fresh, key.slice("chunk:".length), by, opts.actor) : 0);
   const issueId = await syncDigestIssue(env, info, fresh, next);
   if (issueId && openItems(next.items).length > 0) await commentOn(env, sprint.companyId, issueId, `Done: **${item.title}** (${by}). ${item.after}`);
   await tellSignoffDelegate(env, sprint.companyId, sprint.id);
@@ -825,7 +827,7 @@ export async function needsYouResolveTool(env: Env, companyId: string, actor: Ac
     });
     return { ...grant, sprintId: sprint.id, key, resolved: grant.needsYouResolved, applyWindow: "opened" as const };
   }
-  const result = await resolveNeedsYou(env, info, sprint, key, actorLabel(actor), note, { person: actor.kind === "user" });
+  const result = await resolveNeedsYou(env, info, sprint, key, actorLabel(actor), note, { person: actor.kind === "user", actor });
   if (result.stillOpen === PAUSED_SPRINT_REFUSAL) throw new SeoError(PAUSED_SPRINT_REFUSAL);
   if (!result.resolved && !result.stillOpen) throw new SeoError(`No open Needs you item ${key} on this sprint`);
   // Any caller: a person may also resolve a page change set without knowing the agent still may not write it.
@@ -913,7 +915,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
     const body = [`A person gave this back to you from the Needs you list: you can do ${entries.length === 1 ? "it" : "these"} yourself.`, "", ...entries.flatMap((e) => handoffSection(e.item, e.route, site, sprint.id, null))];
     await commentOn(env, companyId, task.issueId, body.join("\n").trimEnd());
     try {
-      await env.ctx.issues.requestWakeup(task.issueId, companyId, { reason: "Needs you item given to the SEO Specialist", idempotencyKey: `give:${task.issueId}:${Date.now()}` });
+      await env.ctx.issues.requestWakeup(task.issueId, companyId, { reason: "Needs you item given to the SEO Specialist", idempotencyKey: `give:${task.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
     } catch (error) {
       env.ctx.logger.info("SEO wake skipped", { issueId: task.issueId, error: errorMessage(error) });
     }

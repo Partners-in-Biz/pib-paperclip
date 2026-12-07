@@ -602,6 +602,24 @@ describe("Needs you digest", () => {
     expect(host.issueUpdates.find((u) => u.id === "new-1" && u.patch.status === "done")).toBeDefined();
   });
 
+  // PAR-17088: the person or agent run who resolves the item causes the
+  // continuation wake; a plugin check names none (a job).
+  it.each([
+    ["a person", { actor: { kind: "user", userId: "member-1" } as Actor }, { actorUserId: "member-1" }],
+    ["an agent run", { actor: agentActor }, { actorRunId: "run-1", actorAgentId: "agent-1" }],
+    ["a plugin check", {}, {}],
+  ] as const)("resolving by %s wakes the task with that cause", async (_who, opts, expected) => {
+    const host = fakeHost({ tasks: [taskRow({ id: "b-1", status: "blocked", issue_id: "iss-b1", issue_status: "blocked", assignee_kind: "agent" })] });
+    const db = await import("../src/db.js");
+    const info = await companyInfo(host.env, "co-1");
+    const sprint = (await db.getSprint(host.env.ctx.db, "co-1", "sp-1"))!;
+    await blockTask(host.env, "co-1", agentActor, { taskId: "b-1", reason: "DNS needed", humanAsk: "Add the TXT record" });
+    await resolveNeedsYou(host.env, info, sprint, "task:b-1", "Peet", null, opts);
+    const call = vi.mocked(host.ctx.issues.requestWakeup).mock.calls.find((c) => c[0] === "iss-b1")!;
+    const options = call[2] as Record<string, unknown>;
+    for (const key of ["actorUserId", "actorRunId", "actorAgentId"]) expect(options[key]).toBe((expected as Record<string, unknown>)[key]);
+  });
+
   it("does not resolve a checkable item the plugin still sees open", async () => {
     const host = fakeHost({});
     const db = await import("../src/db.js");

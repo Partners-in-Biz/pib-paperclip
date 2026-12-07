@@ -476,7 +476,7 @@ function wanted(world: World, seat: Seat, kind: string, name: string, envTyped: 
   return { ok: true, kind: "secret", secret, envName, found, label: `secret "${secret.name}"` };
 }
 
-export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId" | "companyId">, raw: unknown): Promise<ToolResult> {
+export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId" | "runId" | "companyId">, raw: unknown): Promise<ToolResult> {
   const p = params(raw);
   const { ctx } = env;
   const companyId = run.companyId;
@@ -530,7 +530,7 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
       requestIdentifier = open.identifier ?? null;
       if (open.parentId !== issue.id) {
         await ctx.issues.createComment(open.id, `**Another task needs the same access.**\n\n${need}`, companyId, { authorAgentId: run.agentId });
-        await ctx.issues.requestWakeup(open.id, companyId, { reason: `${askerName} needs the same access for ${ref}.`, idempotencyKey: `access:${open.id}:${issue.id}` }).catch(() => undefined);
+        await ctx.issues.requestWakeup(open.id, companyId, { reason: `${askerName} needs the same access for ${ref}.`, idempotencyKey: `access:${open.id}:${issue.id}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
       }
     } else {
       const made = await createWorkIssue(ctx, {
@@ -541,6 +541,7 @@ export async function accessRequest(env: Env, run: Pick<ToolRunContext, "agentId
         parentId: issue.id,
         ...(issue.projectId ? { projectId: issue.projectId } : {}),
         priority: (issue.priority ?? "medium") as "critical" | "high" | "medium" | "low",
+        wakeActor: { actorRunId: run.runId, actorAgentId: run.agentId },
         originKind: ORIGIN.access as Origin,
         originId,
         wake: true,
@@ -594,7 +595,7 @@ async function applyToolGrant(env: Env, companyId: string, seat: Seat, toolName:
   return { ok: true, changed: true };
 }
 
-export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" | "companyId">, raw: unknown): Promise<ToolResult> {
+export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" | "runId" | "companyId">, raw: unknown): Promise<ToolResult> {
   const p = params(raw);
   const { ctx } = env;
   const companyId = run.companyId;
@@ -646,7 +647,7 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     const what = kind === "tool" ? `the tool ${name}` : "the stored secret";
     await close(`DECISION (${DECISION_LABEL}): no, ${reason}`);
     if (task) await say(task.id, `**Access not given** by ${decider.name}: ${seat.name} does not get ${what}. ${reason}`);
-    if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access decided: no.`, idempotencyKey: `access-no:${task.id}:${seat.id}:${name}` }).catch(() => undefined);
+    if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access decided: no.`, idempotencyKey: `access-no:${task.id}:${seat.id}:${name}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
     await log(`deny_${kind}`, "no", `${seat.name}: ${name}. ${reason}`);
     return toolOk(`Recorded: no. ${requestRef ? `${requestRef} is closed and the asker is woken.` : `${taskRef} has the answer.`}`, { decision: "no", seat: seat.name, kind, name }) as ToolResult;
   }
@@ -676,7 +677,7 @@ export async function accessGrant(env: Env, run: Pick<ToolRunContext, "agentId" 
     const line = `ACCESS GRANTED: ${seat.name} may use \`${want.toolName}\` (named in its tools grant)${taskRef ? ` for ${taskRef}` : ""}. Decided by ${decider.name}: ${reason}`;
     await close(`DECISION (${DECISION_LABEL}): yes, ${reason}\n\n${line}`);
     if (task) await say(task.id, `${line}\n\nCall it by its full name. It works from the seat's next run.`);
-    if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access granted: ${want.toolName}.`, idempotencyKey: `access-yes:${task.id}:${seat.id}:${want.toolName}` }).catch(() => undefined);
+    if (task && !request) await ctx.issues.requestWakeup(task.id, companyId, { reason: `Access granted: ${want.toolName}.`, idempotencyKey: `access-yes:${task.id}:${seat.id}:${want.toolName}`, actorRunId: run.runId, actorAgentId: run.agentId }).catch(() => undefined);
     await log("grant_tool", "granted", `${seat.name}: ${want.toolName}${taskRef ? ` for ${taskRef}` : ""}. ${reason}`);
     return toolOk(`Granted. ${seat.name} may now use ${want.toolName}.${requestRef ? ` ${requestRef} is closed, which wakes the asker.` : ""} The line is on ${taskRef ?? requestRef}.`, { decision: "yes", changed: true, seat: seat.name, kind: "tool", name: want.toolName }) as ToolResult;
   }

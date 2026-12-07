@@ -177,6 +177,8 @@ describe("the owner's reply", () => {
     expect(s.store.asks![0]).toMatchObject({ status: "answered", answer: "1", answer_comment_id: commentId, answered_by_user_id: "user-1" });
     expect(s.issues.get(s.issue.id)).toMatchObject({ assigneeAgentId: "seo", assigneeUserId: null, status: "todo" });
     expect(s.wakeReasons).toEqual([{ issueId: s.issue.id, reason: `The owner (user-1) answered your question on ${s.issue.identifier}: "Option 1: Add seo@partnersinbiz.online as a full user". Read the reply on the issue and carry on.` }]);
+    // PAR-17088: the owner's reply caused the wake, so the wake names that person.
+    expect(s.wakeOptions.at(-1)!.options).toMatchObject({ actorUserId: "user-1" });
     expect(s.comments.at(-1)!.body).toBe("Answer recorded. Verified owner (`user-1`) replied; handed back to **Sam**, who carries on.");
     expect(await openAskViews(s.env, A)).toEqual([]);
     // The line shows in what the agents did.

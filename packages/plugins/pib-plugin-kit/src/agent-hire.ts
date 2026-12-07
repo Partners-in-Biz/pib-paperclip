@@ -360,7 +360,12 @@ export async function startHire(
   });
   if (assigneeAgentId) {
     try {
-      await ctx.issues.requestWakeup(issue.id, companyId, { reason: `New hire request from the ${role.pluginName} plugin`, idempotencyKey: `wake:${issue.id}` });
+      // A person started the hire, so the wake names them (PAR-17088).
+      await ctx.issues.requestWakeup(issue.id, companyId, {
+        reason: `New hire request from the ${role.pluginName} plugin`,
+        idempotencyKey: `wake:${issue.id}`,
+        ...(input.actorUserId ? { actorUserId: input.actorUserId } : {}),
+      });
     } catch (error) {
       ctx.logger.info("Hire wakeup skipped", { issueId: issue.id, error: error instanceof Error ? error.message : String(error) });
     }

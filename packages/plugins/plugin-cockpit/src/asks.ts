@@ -392,7 +392,7 @@ export async function askOwner(env: Env, run: Pick<ToolRunContext, "agentId" | "
   );
   if (route.to === "seat") {
     const [prefix, askerName] = await Promise.all([prefixOf(env, companyId), agentName(env, companyId, agentId)]);
-    const routed = await routeAskToSeat(env, { companyId, issue, ask: input, askerAgentId: agentId, askerName, route, prefix });
+    const routed = await routeAskToSeat(env, { companyId, issue, ask: input, askerAgentId: agentId, askerRunId: run.runId, askerName, route, prefix });
     if (routed) {
       const ref = issue.identifier ?? issue.id;
       const decisionRef = routed.decisionIdentifier ?? routed.decisionIssueId;
@@ -587,7 +587,8 @@ async function handBack(env: Env, ask: AskRow, answer: string, effect: string | 
   await env.ctx.issues.createComment(ask.issueId, handBackComment, companyId).catch(() => undefined);
   let woke = false;
   try {
-    await env.ctx.issues.requestWakeup(ask.issueId, companyId, { reason: fact?.wakeReason ?? wakeReason({ identifier: ask.issueIdentifier, answer, options: ask.options, effect, byDefault, answeredByUserId }), idempotencyKey: `ask:${ask.id}:answered` });
+    // The owner's reply caused this wake: name them (PAR-17088). A default or a fact-settled ask has no person behind it.
+    await env.ctx.issues.requestWakeup(ask.issueId, companyId, { reason: fact?.wakeReason ?? wakeReason({ identifier: ask.issueIdentifier, answer, options: ask.options, effect, byDefault, answeredByUserId }), idempotencyKey: `ask:${ask.id}:answered`, ...(answeredByUserId ? { actorUserId: answeredByUserId } : {}) });
     woke = true;
   } catch (error) {
     env.ctx.logger.info("ask-owner: wake skipped", { issueId: ask.issueId, error: message(error) });

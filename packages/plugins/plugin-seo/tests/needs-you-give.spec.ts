@@ -2,7 +2,7 @@
  * Give to agent on the SEO page's Needs you list: only items the SEO agent can do get the button, a press hands them back
  * (task comments or one issue), and needs-you-add refuses page changes the agent can make itself.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentInstruction, agentRouteFor, type HandoffSite } from "../src/engine/needs-you-handoff.js";
 import type { NeedsYouItem } from "../src/engine/needs-you.js";
 import { companyInfo, type Actor } from "../src/service/common.js";
@@ -143,6 +143,9 @@ describe("needs-you-give", () => {
     expect(comment).toContain("create-preview");
     expect(w.wakeups).toContain("iss-hydro");
     expect(w.store.tasks.find((t) => t.id === "t-hydro")).toMatchObject({ status: "in_progress", assignee_kind: "agent", blocker_reason: null });
+    // PAR-17088: the person who clicked Give is the cause of the wake.
+    const wake = vi.mocked(w.env.ctx.issues.requestWakeup).mock.calls.find((c) => c[0] === "iss-hydro")!;
+    expect(wake[2]).toMatchObject({ actorUserId: "user-peet" });
 
     // The two without a task: one issue for the agent, in the client's project.
     expect(w.created).toHaveLength(1);

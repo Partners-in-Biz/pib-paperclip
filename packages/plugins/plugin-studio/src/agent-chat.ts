@@ -203,7 +203,10 @@ export async function getStudioAgentChat(ctx: PluginContext, companyId: string, 
 }
 
 /** Send a chat message to the Studio agent thread (creating & waking a linked Paperclip issue if needed). */
-export async function sendStudioAgentChat(ctx: PluginContext, companyId: string, params: Record<string, unknown>): Promise<StudioChatView> {
+/**
+ * `actor`: the person who sent the message (PAR-17088). Each wake it causes names that person; an agent or a job sends none.
+ */
+export async function sendStudioAgentChat(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: { actorUserId?: string | null } = {}): Promise<StudioChatView> {
   const { targetKind, targetId } = parseTarget(params);
   const message = typeof params.message === "string" ? params.message.trim() : "";
   if (!message) throw new StudioError("Write a message for the agent first.", "bad_request");
@@ -237,6 +240,7 @@ export async function sendStudioAgentChat(ctx: PluginContext, companyId: string,
     await ctx.issues.requestWakeup(issue.id, companyId, {
       reason: "studio_agent_chat_started",
       idempotencyKey: `studio-chat-start:${issue.id}`,
+      ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
     }).catch(() => undefined);
     return getStudioAgentChat(ctx, companyId, { targetKind, targetId });
   }
@@ -250,6 +254,7 @@ export async function sendStudioAgentChat(ctx: PluginContext, companyId: string,
   await ctx.issues.requestWakeup(existingIssue.id, companyId, {
     reason: "studio_agent_chat_reply",
     idempotencyKey: `studio-chat-msg:${comment.id}`,
+    ...(actor.actorUserId ? { actorUserId: actor.actorUserId } : {}),
   }).catch(() => undefined);
   return getStudioAgentChat(ctx, companyId, { targetKind, targetId });
 }
