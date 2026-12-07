@@ -542,6 +542,28 @@ const allOperations = [...routesByFile.values()].flat();
   }, FILE_TIMEOUT_MS);
 
   /**
+   * Partner routes allow-list (stage 5, PAR-16434; plan section 8 row 5): with the partner's own company in the
+   * path, all four partner credentials, the agent key and run JWT included, reach the partner read routes of the
+   * seeded share. The share's project name is the one host marker the partner may read (the detail route).
+   */
+  it("partner routes: all four partner credentials read their own company's share and see no other host marker", async () => {
+    const seed = await seedHost(server.db, { namespace, partnerId: partner.partnerId, partnerUser: partner.partnerUser, origin: server.apiUrl });
+    const shareBase = `${server.apiUrl}/api/companies/${partner.partnerId}/shared-projects/${seed.hostIds.share}`;
+    const visible = new Set([seed.hostMarkers.projectName]);
+    const results: string[] = [];
+    for (const credential of partner.credentials) {
+      for (const url of [shareBase, `${shareBase}/issues`, `${shareBase}/task-requests`]) {
+        const response = await fetch(url, { headers: credential.headers });
+        const text = await response.text();
+        const marker = seed.markers.find((value) => !visible.has(value) && text.includes(value));
+        results.push(`${credential.name} ${url.slice(shareBase.length) || "/"}: ${response.status}${marker ? ` leaks ${marker}` : ""}`);
+      }
+    }
+    expect(results).toEqual(partner.credentials.flatMap((credential) =>
+      ["/", "/issues", "/task-requests"].map((route) => `${credential.name} ${route}: 200`)));
+  });
+
+  /**
    * Host-agent pass (PAR-16432; plan 5.9 and section 6): every readable route of the inventory, called with the
    * host's own ids by the host agent's key and run JWT, never answers with partner-written text. A 200 is
    * expected here, so only the body rule applies. Reads only: a write as the host agent would change the seed

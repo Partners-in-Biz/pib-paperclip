@@ -1,5 +1,6 @@
-import { and, asc, count, desc, eq, gte, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import {
+  agents,
   authUsers,
   companies,
   issueExternalShares,
@@ -31,8 +32,9 @@ import { hostProject, projectShareable } from "./project-partner-shares.js";
  * else (a structural test holds that). No agent path, wake, mention grant,
  * export, plugin read or chat mirror reads them, so partner text never becomes
  * a host agent's instruction. A host person reads it through the routes in
- * `routes/partner-input.ts` and decides what to pass on. The partner writes it,
- * and reads back its own company's rows only, through
+ * `routes/partner-input.ts` and decides what to pass on. The partner's people,
+ * and from stage 5 its agents (`author_agent_id`, PAR-16434), write it and read
+ * back their own company's rows only, through
  * `routes/partner-shared-project-writes.ts` and the merged comments read (B4b).
  */
 
@@ -68,6 +70,12 @@ export function assertPartnerPlainText(fields: Record<string, unknown>): void {
 
 // --- Partner comments, host side. ---
 
+/** How the host sees a partner author: a person by display name, a partner agent (stage 5) by company only. */
+function hostViewAuthorName(authorAgentId: string | null, authorName: string | null, partnerCompanyName: string | null): string {
+  if (authorAgentId) return `${partnerCompanyName?.trim() || "Partner"} agent`;
+  return authorName?.trim() || "Partner member";
+}
+
 /** The task's partner comments, oldest first, not removed. `companyId` is the host. */
 export async function listIssuePartnerComments(db: Db, companyId: string, issueId: string): Promise<IssuePartnerComment[]> {
   const rows = await db
@@ -97,8 +105,8 @@ export async function listIssuePartnerComments(db: Db, companyId: string, issueI
     createdAt: row.comment.createdAt.toISOString(),
     partnerCompanyId: row.partnerCompanyId,
     partnerCompanyName: row.partnerCompanyName ?? null,
-    // Display name only: no email, no user id.
-    authorDisplayName: row.authorName?.trim() || "Partner member",
+    // Display name only: no email, no user id. A partner agent shows as "<Partner company> agent", no id or name.
+    authorDisplayName: hostViewAuthorName(row.comment.authorAgentId, row.authorName, row.partnerCompanyName),
   }));
 }
 
@@ -142,7 +150,7 @@ function requestView(row: {
     shareId: row.request.shareId,
     partnerCompanyId: row.partnerCompanyId,
     partnerCompanyName: row.partnerCompanyName ?? null,
-    authorDisplayName: row.authorName?.trim() || "Partner member",
+    authorDisplayName: hostViewAuthorName(row.request.authorAgentId, row.authorName, row.partnerCompanyName),
     title: row.request.title,
     description: row.request.description ?? null,
     priority: row.request.priority,
@@ -338,7 +346,10 @@ export interface PartnerInputGrant {
   hostCompanyId: string;
   partnerCompanyId: string;
   share: { id: string };
-  userId: string;
+  /** The person, or the person a partner agent acts for; null for an agent run with no person. */
+  userId: string | null;
+  /** Set when a partner agent writes (stage 5, PAR-16434): stored in `author_agent_id`. */
+  agentId: string | null;
 }
 
 /** A refusal of a partner write: `refused` answers the one 404 of plan 5.2, the other two answer 429. */
@@ -358,11 +369,25 @@ export interface OwnPartnerCommentRow {
   authorName: string | null;
 }
 
+/**
+ * The author's name as the caller company sees its own rows: its own agent by name (stage 5), else the person.
+ * Joined to the caller's own agents only, so a dangling or foreign id shows no name.
+ */
+type AuthorAgentColumn = typeof issuePartnerComments.authorAgentId | typeof projectPartnerTaskRequests.authorAgentId;
+
+function ownAuthorName(authorAgentId: AuthorAgentColumn) {
+  return sql<string | null>`case when ${authorAgentId} is not null
+    then coalesce(${agents.name}, 'Partner agent') else ${authUsers.name} end`;
+}
+
+const ownAgentJoin = (grant: PartnerInputGrant, authorAgentId: AuthorAgentColumn) =>
+  and(eq(agents.id, authorAgentId), eq(agents.companyId, grant.partnerCompanyId));
+
 const ownCommentColumns = {
   id: issuePartnerComments.id,
   body: issuePartnerComments.body,
   createdAt: issuePartnerComments.createdAt,
-  authorName: authUsers.name,
+  authorName: ownAuthorName(issuePartnerComments.authorAgentId),
 };
 
 /** The caller company's own partner comments on one task, oldest first, not removed. */
@@ -371,6 +396,7 @@ export async function listOwnPartnerComments(db: Db, grant: PartnerInputGrant, i
     .select(ownCommentColumns)
     .from(issuePartnerComments)
     .leftJoin(authUsers, eq(authUsers.id, issuePartnerComments.authorUserId))
+    .leftJoin(agents, ownAgentJoin(grant, issuePartnerComments.authorAgentId))
     .where(and(
       eq(issuePartnerComments.companyId, grant.hostCompanyId),
       eq(issuePartnerComments.shareId, grant.share.id),
@@ -432,10 +458,14 @@ export async function createOwnPartnerComment(
       issueId: input.issueId,
       shareId: grant.share.id,
       authorUserId: grant.userId,
+      authorAgentId: grant.agentId,
       body: input.body,
-    }).returning({ id: issuePartnerComments.id, body: issuePartnerComments.body, createdAt: issuePartnerComments.createdAt });
-    const [author] = await tx.select({ name: authUsers.name }).from(authUsers).where(eq(authUsers.id, grant.userId));
-    return { ...row!, authorName: author?.name ?? null };
+    }).returning({ id: issuePartnerComments.id });
+    const [created] = await tx.select(ownCommentColumns).from(issuePartnerComments)
+      .leftJoin(authUsers, eq(authUsers.id, issuePartnerComments.authorUserId))
+      .leftJoin(agents, ownAgentJoin(grant, issuePartnerComments.authorAgentId))
+      .where(eq(issuePartnerComments.id, row!.id));
+    return created!;
   });
 }
 
@@ -448,7 +478,7 @@ const ownRequestColumns = {
   createdAt: projectPartnerTaskRequests.createdAt,
   decidedAt: projectPartnerTaskRequests.decidedAt,
   acceptedIssueId: projectPartnerTaskRequests.acceptedIssueId,
-  authorName: authUsers.name,
+  authorName: ownAuthorName(projectPartnerTaskRequests.authorAgentId),
 };
 
 /** Built field by field: no host person's id, no share or company id. */
@@ -475,6 +505,7 @@ export async function listOwnPartnerTaskRequests(db: Db, grant: PartnerInputGran
     .select(ownRequestColumns)
     .from(projectPartnerTaskRequests)
     .leftJoin(authUsers, eq(authUsers.id, projectPartnerTaskRequests.authorUserId))
+    .leftJoin(agents, ownAgentJoin(grant, projectPartnerTaskRequests.authorAgentId))
     .where(and(
       eq(projectPartnerTaskRequests.companyId, grant.hostCompanyId),
       eq(projectPartnerTaskRequests.shareId, grant.share.id),
@@ -501,12 +532,14 @@ export async function createOwnPartnerTaskRequest(
       companyId: grant.hostCompanyId,
       shareId: grant.share.id,
       authorUserId: grant.userId,
+      authorAgentId: grant.agentId,
       title: input.title,
       description: input.description ?? null,
       priority: input.priority,
     }).returning({ id: projectPartnerTaskRequests.id });
     const [created] = await tx.select(ownRequestColumns).from(projectPartnerTaskRequests)
       .leftJoin(authUsers, eq(authUsers.id, projectPartnerTaskRequests.authorUserId))
+      .leftJoin(agents, ownAgentJoin(grant, projectPartnerTaskRequests.authorAgentId))
       .where(eq(projectPartnerTaskRequests.id, row!.id));
     return ownRequestView(created!);
   });
