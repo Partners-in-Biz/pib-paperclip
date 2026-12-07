@@ -40,6 +40,7 @@ import {
 import { runningProcesses, type AdapterExecutionContext, type AdapterExecutionResult } from "../adapters/index.ts";
 import { recoveryService } from "../services/recovery/service.ts";
 import { withQueuedCommentIdsInWakePayload } from "../services/issue-queued-comment-queue.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const mockAdapterExecute = vi.hoisted(() =>
   vi.fn(async (_context: AdapterExecutionContext): Promise<AdapterExecutionResult> => ({
@@ -285,7 +286,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     const { companyId, agentId } = await seedCompanyAndAgent({ heartbeatConfig: { enabled: false } });
     await db.update(agents).set({ status: "paused", lifecycleState }).where(eq(agents.id, agentId));
     const [issue] = await db.insert(issues).values({ companyId, title: "Work accepted during setup", status: "todo", assigneeAgentId: agentId }).returning();
-    const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "assignment", triggerDetail: "system", reason: "issue_assigned",
+    const run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system", reason: "issue_assigned",
       requestedByActorType: "system", payload: { issueId: issue.id } });
     expect(run?.status).toBe("queued");
     await heartbeat.resumeQueuedRuns();
@@ -534,7 +535,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "timer",
       triggerDetail: "system",
     });
@@ -589,7 +590,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
 
     for (const issueId of [parkedIssueId, reassignedIssueId]) {
       const run = await heartbeat.wakeup(agentId, {
-        causingActor: "system",
+        causingActor: systemCausingActor("unattributed"),
         source: "automation",
         triggerDetail: "system",
         reason: "issue_commented",
@@ -1069,7 +1070,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "timer",
       triggerDetail: "system",
     });
@@ -1088,7 +1089,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "timer",
       triggerDetail: "system",
     });
@@ -1107,7 +1108,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "timer",
       triggerDetail: "system",
     });
@@ -1137,7 +1138,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
     });
@@ -1174,7 +1175,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
     });
@@ -1223,7 +1224,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
     });
@@ -1308,7 +1309,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
       .where(eq(agentWakeupRequests.id, wakeupRequestId));
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       payload: { issueId },
@@ -1358,7 +1359,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
       provider: "test", model: "test-model", costUsd: 0, usageComplete: true, usageBasis: "per_run",
       usage: { inputTokens: 1, cachedInputTokens: 2, outputTokens: 3 },
     });
-    const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual" });
+    const run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual" });
     expect(run).not.toBeNull();
     await heartbeat.drainActiveRunExecutions();
     expect(countExecuteCallsForRun(run!.id)).toBe(1);
@@ -1392,7 +1393,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
     });
@@ -1429,7 +1430,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     });
 
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
     });
