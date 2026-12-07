@@ -4766,7 +4766,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issue.id}`,
                   // PAR-9390: the named unblock owner's run never holds the
                   // assignee's execution lock, so it must not be adopted here.
-                  sql`not (${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = ${ISSUE_UNBLOCK_REQUESTED_WAKE_REASON}
+                  // coalesce: a run without a wakeReason key yields NULL here, and
+                  // NOT (NULL AND TRUE) is NULL, which silently drops every such
+                  // run (including another agent's live lock holder).
+                  sql`not (coalesce(${heartbeatRuns.contextSnapshot} ->> 'wakeReason', '') = ${ISSUE_UNBLOCK_REQUESTED_WAKE_REASON}
                     and ${heartbeatRuns.agentId} is distinct from ${issue.assigneeAgentId})`,
                 ),
               )
