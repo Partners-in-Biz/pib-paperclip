@@ -9,7 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -1360,6 +1360,15 @@ for (const [method, path, summary, body] of [
   ["delete", `${SHARED_PROJECTS}/{shareId}`, "Leave an active project share", undefined],
 ] as const) {
   registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
+}
+
+// M4 stage 2 (PAR-16429): a signed-in, unrestricted, non-viewer member marks a task or comment shared with
+// the project's partners. Agents get 403; a private, chat or project-less task answers 422.
+for (const [path, summary, body] of [
+  ["/api/issues/{id}/external-visibility", "Share a task with the project's partners, update its shared copy, or make it internal", setIssueExternalVisibilitySchema],
+  ["/api/issues/{id}/comments/{commentId}/visibility", "Share a comment with the project's partners or make it internal", setIssueCommentVisibilitySchema],
+] as const) {
+  registerCurrentRoute({ method: "put", path, tags: ["issues"], summary, body });
 }
 
 // Routes that landed without an OpenAPI entry (the route scan in
