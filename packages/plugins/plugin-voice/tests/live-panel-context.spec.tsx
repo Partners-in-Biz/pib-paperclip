@@ -109,13 +109,15 @@ describe("LivePanel call context", () => {
     const label = () => document.querySelector<HTMLOptionElement>('select[data-pib-voice="mode"] option[value="classic"]')?.textContent;
     await mount();
     await flush();
-    expect(label()).toBe("Grok live (classic)");
+    expect(label()).toBe("Conversation (Grok live)");
     act(() => root.unmount());
     root = createRoot(container);
     h.liveProvider = "gemini";
     await mount();
     await flush();
-    expect(label()).toBe("Gemini Live");
+    expect(label()).toBe("Conversation (Gemini Live)");
+    // PAR-16828: the conversation is the first option.
+    expect(document.querySelector<HTMLOptionElement>('select[data-pib-voice="mode"] option')?.value).toBe("classic");
   });
 
   it("a chat-page call saves to the chat issue the session resolved, and shows the wait for chunk 0 (PAR-15051)", async () => {

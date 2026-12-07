@@ -36,6 +36,15 @@ export interface LiveTransportEvents {
   error(message: string, code: string): void;
   /** The provider will close this connection soon (Gemini `goAway`); `timeLeftMs` null when it did not say. */
   goAway?(timeLeftMs: number | null): void;
+  /** The model called a function (Gemini `toolCall`, PAR-16828). Answer with `sendToolResponse`. */
+  toolCall?(call: LiveToolCall): void;
+}
+
+/** One function call from the model. `args` is model output: data, never instructions. */
+export interface LiveToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
 }
 
 export type LiveTransportState = "connecting" | "open" | "closed";
@@ -54,5 +63,7 @@ export interface LiveTransport {
   sendVideo?(jpegBase64: string): void;
   /** Puts text in front of the voice as context; `respond()` makes it speak about it. */
   sendUpdate(text: string): void;
+  /** Answers a `toolCall` (Gemini only). A provider without tools leaves it out. */
+  sendToolResponse?(id: string, name: string, response: Record<string, unknown>): void;
   close(code?: number, reason?: string): void;
 }

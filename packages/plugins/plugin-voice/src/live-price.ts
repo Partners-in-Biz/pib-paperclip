@@ -29,16 +29,20 @@ export const LIVE_THINKING_MICRO_USD_PER_MIN: Record<LiveThinkingLevel, number> 
   HIGH: 12_000,
 };
 
-/** Context re-billed per turn is capped by the lock at this many tokens (`contextWindowCompression.triggerTokens`). */
-export const LIVE_CONTEXT_TRIGGER_TOKENS = 5_000;
+/**
+ * Context re-billed per turn is capped by the lock at this many tokens (`contextWindowCompression.triggerTokens`).
+ * PAR-16828: 5,000 -> 8,000, so the call-start briefing (up to about 2,000 tokens in the system instruction) leaves
+ * room for the conversation itself; at 5,000 the window cut every few turns.
+ */
+export const LIVE_CONTEXT_TRIGGER_TOKENS = 8_000;
 /** The sliding window cuts the context back to this many tokens (`slidingWindow.targetTokens`). */
-export const LIVE_CONTEXT_TARGET_TOKENS = 2_500;
+export const LIVE_CONTEXT_TARGET_TOKENS = 5_000;
 /** Turns a minute the count plans for. More is possible; the count is nominal. */
 export const LIVE_PLANNING_TURNS_PER_MIN = 4;
 /** USD 3 per 1M audio input tokens = 3 micro-USD per token. */
 export const LIVE_INPUT_MICRO_USD_PER_TOKEN = 3;
 
-/** 4 turns x 5,000 tokens x 3 micro-USD = USD 0.06 a minute. */
+/** 4 turns x 8,000 tokens x 3 micro-USD = USD 0.096 a minute. */
 export const LIVE_CONTEXT_MICRO_USD_PER_MIN =
   LIVE_PLANNING_TURNS_PER_MIN * LIVE_CONTEXT_TRIGGER_TOKENS * LIVE_INPUT_MICRO_USD_PER_TOKEN;
 
@@ -48,13 +52,17 @@ export const LIVE_CONTEXT_MICRO_USD_PER_MIN =
  */
 export const LIVE_SCREEN_MICRO_USD_PER_MIN = 4_000;
 
-/** Instance-wide caps (Q1): USD 1 per UTC day and USD 5 per UTC month. */
-export const LIVE_DAY_CAP_MICRO_USD = 1_000_000;
-export const LIVE_MONTH_CAP_MICRO_USD = 5_000_000;
+/**
+ * Instance-wide caps. Q1 set USD 1 a day and USD 5 a month: one slice is now USD 0.61 (LOW), so that was one 5-minute
+ * slice a day. PAR-16828 (Gemini Live is the default conversation): USD 5 a UTC day (8 slices, 40 min nominal) and
+ * USD 25 a UTC month (41 slices, about 3.4 h nominal; about R460). The counts are nominal worst cases.
+ */
+export const LIVE_DAY_CAP_MICRO_USD = 5_000_000;
+export const LIVE_MONTH_CAP_MICRO_USD = 25_000_000;
 
 /**
- * What one slice reserves: LOW is 5 x (23,000 + 3,000 + 60,000) = 430,000 micro-USD (USD 0.43); with screen share
- * allowed, 5 x 4,000 more (USD 0.45). The add-on counts whenever sharing is allowed, shared or not.
+ * What one slice reserves: LOW is 5 x (23,000 + 3,000 + 96,000) = 610,000 micro-USD (USD 0.61); with screen share
+ * allowed, 5 x 4,000 more (USD 0.63). The add-on counts whenever sharing is allowed, shared or not.
  */
 export function liveSliceMicroUsd(level: LiveThinkingLevel, screenShare = false): number {
   const screen = screenShare ? LIVE_SCREEN_MICRO_USD_PER_MIN : 0;

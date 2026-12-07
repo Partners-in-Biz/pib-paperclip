@@ -56,17 +56,25 @@ Direct voice lets you talk straight to the agent: you speak, the words go to the
 - **Rollback to 0.1.x.** New settings keys (`geminiApiKey`, `geminiVoice`, `defaultProvider`) are ignored by older workers; the Grok settings read the same (`tests/rollback-config.spec.ts`). The `ui.detailTab.register` capability is new in 0.2.0, so deploy it stop-first.
 - **Finance estimates (0.3.1).** Each Gemini Live slice (debit, and a credit when released), each Grok realtime pass (one upper-bound debit, 300 s) and each successful `speak` writes one `estimated` row to the finance ledger with `ctx.finance.recordEvent`; a failed write is logged and never fails the voice action. The `finance.events.create` capability is new, so deploy stop-first, with core PAR-16288 live first. Rollback is the previous version (no flag); rows already written stay.
 
+## Live conversation (0.3.3, PAR-16828)
+
+- **Default and labels.** Where live calls run on Gemini (`liveProvider` gemini, a Gemini key saved, live on), a person who has not picked a mode starts in **Conversation (Gemini Live)**, the first option. The other two read "Agent reads its answer, Gemini voice / Grok voice (slower)". A saved pick still wins.
+- **Gemini answers by itself.** At call start the browser reads, with the person's own session and under one 2.5 s deadline: their name, their open items (assigned to them: count by priority, top 7), the last 10 comments of the agent's chat, and today's date and time in their zone. That briefing (at most 8,000 characters) goes into the system instruction with spoken-style rules. The calendar is not read yet: connector tools need an agent run, so the voice hands calendar questions to the agent.
+- **Hand-off.** What the person says is not posted. Gemini calls `post_to_agent(text)` for real work; the browser answers it at once and posts the text as the person's comment in the agent's chat. When the agent's reply comment lands, it is sent to Gemini as an `[Update]` (never while the person is talking) and said in one or two sentences.
+- **Grok.** A call that runs on or moves to Grok uses the relay prompt and posts every utterance, as before.
+- **Transcript.** The live transcript stamps the engine that spoke (`Stamp: engine Gemini Live (models/gemini-4-live)`) and a line with turns, turns answered within 2 s, p50 and max first audio, and hand-offs.
+
 ## Gemini Live (0.3.0)
 
 The waveform call can run on Google Gemini Live (`models/gemini-4-live`) instead of Grok. Plan: PAR-16196.
 
 - **Providers.** "Live voice engine" picks the engine; it stays `grok` until set. Gemini needs the Gemini key. On any Gemini trouble (no key, budget used up, a failed mint, a socket that fails before the first audio) the call runs on Grok, with a one-line note that says why. Grok Live, Grok and Gemini voice notes, and both direct voices are unchanged.
-- **How it connects.** The worker mints a one-use Gemini token per 5-minute slice (`v1beta/auth_tokens`) that locks the model, voice, thinking level, transcription, a capped context (5,000 tokens, cut back to 2,500), proactivity and no tools. The browser sends only its system text and the resume handle. A longer call renews at the next turn boundary and resumes with the handle; the handle stays in browser memory only.
+- **How it connects.** The worker mints a one-use Gemini token per 5-minute slice (`v1beta/auth_tokens`) that locks the model, voice, thinking level, transcription, a capped context (8,000 tokens, cut back to 5,000), proactivity and one tool, `post_to_agent`. The browser sends only its system text and the resume handle. A longer call renews at the next turn boundary and resumes with the handle; the handle stays in browser memory only.
 - **Per agent.** The agent's Voice tab sets its Live voice (Google's preset list, cached 24 h) and thinking level.
 
 ### Budget counter
 
-- One counter for the whole instance: USD 1 a UTC day and USD 5 a UTC month (plugin state `live-spend`). Each slice reserves its cost up front: 5 minutes at USD 0.023 audio + thinking (LOW 0.003) + a worst-case context term of USD 0.06 a minute, so USD 0.43 a slice at LOW, plus USD 0.004 a minute (0.02 a slice) when the company allows screen share. Over a cap, the call runs on Grok.
+- One counter for the whole instance: USD 5 a UTC day and USD 25 a UTC month (plugin state `live-spend`; raised from USD 1 / USD 5 in 0.3.3). Each slice reserves its cost up front: 5 minutes at USD 0.023 audio + thinking (LOW 0.003) + a worst-case context term of USD 0.096 a minute, so USD 0.61 a slice at LOW (8 slices, 40 minutes, a day), plus USD 0.004 a minute (0.02 a slice) when the company allows screen share. Over a cap, the call runs on Grok.
 - **Its limits.** It counts reserved slices at nominal rates; it is not a hard cap and does not read Google's bill. Someone who sends audio faster than real time, or more frames, can spend more than it counts inside one slice. Unused minutes are not refunded. The real backstops are Google's spend cap on the project and the Cloud Billing budget alert; Google's invoice is the true figure. Raising a cap is a money decision for PiB.
 
 ### Screen share (privacy)

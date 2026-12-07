@@ -17,6 +17,7 @@ import {
 } from "./composers.js";
 import { keepFieldVisible } from "./keyboard.js";
 import { buildInstructions } from "./live-instructions.js";
+import { buildGeminiInstructions, loadBriefing, type BriefingInput } from "./briefing.js";
 import { startWakeLock, type WakeGuard } from "./wake-lock.js";
 import { agentForCall, type AgentRow, type ChatTarget } from "./agent-chat.js";
 import { CALL_CONTEXT_TIMEOUT_MS, plainChatContext, resolveCallContext, type CallContext } from "./call-context.js";
@@ -407,6 +408,22 @@ interface VoiceModeAnswer {
   liveProvider?: unknown;
 }
 
+/**
+ * The select's options, first one first (PAR-16828): the live conversation leads, the slower "agent reads its answer"
+ * modes follow. Labels say what each does, not how it is built.
+ */
+export function modeOptions(liveGemini: boolean, geminiReady: boolean): Array<{ value: ModeChoice; label: string; disabled?: boolean }> {
+  return [
+    { value: "classic", label: liveGemini ? "Conversation (Gemini Live)" : "Conversation (Grok live)" },
+    {
+      value: "direct-gemini",
+      label: geminiReady ? "Agent reads its answer, Gemini voice (slower)" : "Agent reads its answer, Gemini voice (needs a Gemini key)",
+      disabled: !geminiReady,
+    },
+    { value: "direct-grok", label: "Agent reads its answer, Grok voice (slower)" },
+  ];
+}
+
 /** The saved mode as the select shows it; nothing readable means Direct – Grok. */
 function choiceFrom(answer: VoiceModeAnswer | null): ModeChoice {
   if (answer?.mode === "classic") return "classic";
@@ -514,6 +531,7 @@ export function LivePanel({
   const interruptRef = useRef(interrupt);
   interruptRef.current = interrupt;
   const agentIdRef = useRef<string | null>(null);
+  const agentsRef = useRef<AgentRow[]>([]);
   const session = useRef<LiveSession | DirectSession | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   // Resolved once at mount and held for the panel's life: the agent, the header line, the transcript target
@@ -554,6 +572,7 @@ export function LivePanel({
         (getMode({}) as Promise<VoiceModeAnswer>).catch(() => null),
       ]);
       if (cancelled) return;
+      agentsRef.current = resolved.agents;
       const agent = resolved.agents.find((a) => a.id === resolved.ctx.agentId) ?? agentForCall(resolved.agents, resolved.ctx.agentRef);
       if (agent) {
         agentIdRef.current = agent.id;
@@ -673,19 +692,21 @@ export function LivePanel({
           return;
         }
         const agentId = agentIdRef.current;
+        // The briefing (PAR-16828) loads while the token is minted; it waits at most BRIEFING_TIMEOUT_MS.
+        const briefingLoad: Promise<BriefingInput | null> = liveGemini
+          ? loadBriefing({ api: paperclipApi, companyId, context: callCtx, agents: agentsRef.current, companyName: null }).catch(() => null)
+          : Promise.resolve(null);
+        // The name only flavours the prompt.
+        const nameLoad = paperclipApi.get<{ name?: string }>(`/companies/${companyId}`).then((c) => c.name ?? null, () => null);
         // Gemini or Grok per the company's `liveProvider`; Grok with a `fallbackReason` when Gemini is not available.
-        const info = (await startLive({ agentId })) as LiveSessionInfo;
-        let companyName: string | null = null;
-        try {
-          companyName = (await paperclipApi.get<{ name?: string }>(`/companies/${companyId}`)).name ?? null;
-        } catch {
-          // The name only flavours the prompt.
-        }
+        const [info, companyName, briefing] = await Promise.all([startLive({ agentId }) as Promise<LiveSessionInfo>, nameLoad, briefingLoad]);
         if (cancelled) return;
         const live = new LiveSession({
           ...shared,
           info,
-          instructions: buildInstructions({ personName: null, companyName, pageIssueRef, now: new Date() }),
+          instructions: buildInstructions({ personName: briefing?.personName ?? null, companyName, pageIssueRef, now: new Date() }),
+          // On Gemini the call is a conversation with the briefing; on Grok it passes every utterance on, as before.
+          ...(briefing ? { conversation: { instructions: buildGeminiInstructions({ ...briefing, companyName }) } } : {}),
           userId,
           refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
           // A Gemini call that fails before its first audio restarts here, and stays on Grok.
@@ -835,7 +856,7 @@ export function LivePanel({
           >
             {callAgent ? `Talking with ${callAgent.name}` : "Live voice"}
           </div>
-          {postTarget?.kind === "task" ? (
+          {postTarget?.kind === "task" && !(choice === "classic" && liveGemini) ? (
             <div data-pib-voice="posts-on" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
               Your words post on {postTarget.ref} as your comments. {postTarget.agentName} is woken on each turn.
             </div>
@@ -853,11 +874,11 @@ export function LivePanel({
             style={{ minHeight: 36, minWidth: 0, maxWidth: "100%", padding: "0 8px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: 13 }}
           >
             {choice === null ? <option value="">Loading…</option> : null}
-            <option value="direct-gemini" disabled={!geminiReady}>
-              {geminiReady ? "Direct – Gemini" : "Direct – Gemini (needs a Gemini key)"}
-            </option>
-            <option value="direct-grok">Direct – Grok</option>
-            <option value="classic">{liveGemini ? "Gemini Live" : "Grok live (classic)"}</option>
+            {modeOptions(liveGemini, geminiReady).map((o) => (
+              <option key={o.value} value={o.value} disabled={o.disabled}>
+                {o.label}
+              </option>
+            ))}
           </select>
           {callAgent && choice !== "direct-gemini" ? <AgentVoicePicker companyId={companyId} agent={callAgent} /> : null}
         </div>

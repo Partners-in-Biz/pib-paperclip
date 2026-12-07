@@ -34,6 +34,10 @@ export interface CallRecord {
   timingStamp?: string;
   /** Live mode only: per-turn time to first audio. */
   liveTurns?: LiveTurnRow[];
+  /** Live mode only: the engines that spoke, in order, e.g. "Gemini Live (models/gemini-4-live)" (PAR-16828). */
+  liveEngine?: string;
+  /** Live mode only: requests Gemini handed to the agent with `post_to_agent`. */
+  handOffs?: number;
 }
 
 export interface SaveTarget {
@@ -122,9 +126,23 @@ function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
   return out;
 }
 
+/** Turns answered aloud within this long count as conversational (PAR-16828 acceptance). */
+export const LIVE_TURN_TARGET_MS = 2_000;
+
+/** One line: turns, answered within 2 s, p50 and max time to first audio, hand-offs. */
+export function liveTurnStats(turns: LiveTurnRow[], handOffs = 0): string {
+  const answered = turns.map((t) => t.firstAudioMs).filter((ms): ms is number => ms !== null).sort((a, b) => a - b);
+  const fast = answered.filter((ms) => ms <= LIVE_TURN_TARGET_MS).length;
+  const p50 = answered.length > 0 ? answered[Math.floor((answered.length - 1) / 2)] : null;
+  const max = answered.length > 0 ? answered[answered.length - 1] : null;
+  return `${turns.length} turns, ${answered.length} answered aloud, ${fast} within ${LIVE_TURN_TARGET_MS / 1000} s. First audio p50 ${seconds(p50)} s, max ${seconds(max)} s. Hand-offs to the agent: ${handOffs}.`;
+}
+
 /** The "## Turn timing" table of a live call: one row per turn with its time to first audio. */
-function liveTimingSection(turns: LiveTurnRow[]): string[] {
-  const out = ["", "## Turn timing", "", "| Turn | Speech ended | First audio (s) |", "|---|---|---|"];
+function liveTimingSection(turns: LiveTurnRow[], engine: string | undefined, handOffs: number | undefined): string[] {
+  const out = ["", "## Turn timing", ""];
+  if (engine) out.push(`Stamp: engine ${engine}`, "");
+  out.push(liveTurnStats(turns, handOffs ?? 0), "", "| Turn | Speech ended | First audio (s) |", "|---|---|---|");
   for (const t of turns.slice(-MAX_TIMING_ROWS)) out.push(`| ${t.n} | ${clock(t.endAt)} | ${seconds(t.firstAudioMs)} |`);
   return out;
 }
@@ -145,7 +163,11 @@ export function buildTranscriptDocument(call: CallRecord): string {
     "",
     ...lines,
     ...(call.turns && call.turns.length > 0 ? timingSection(call.turns, call.timingStamp) : []),
-    ...(call.liveTurns && call.liveTurns.length > 0 ? liveTimingSection(call.liveTurns) : []),
+    ...(call.liveTurns && call.liveTurns.length > 0
+      ? liveTimingSection(call.liveTurns, call.liveEngine, call.handOffs)
+      : call.liveEngine
+        ? ["", `Stamp: engine ${call.liveEngine}`]
+        : []),
     "",
   ].join("\n");
 }
