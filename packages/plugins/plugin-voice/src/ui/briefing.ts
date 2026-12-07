@@ -79,7 +79,10 @@ export function buildBriefing(input: BriefingInput): string {
   lines.push(`You speak for ${quoted(input.agentName, 80)}${role}${input.companyName ? ` at ${quoted(input.companyName, 80)}` : ""}.`);
   lines.push(input.personName ? `You are talking with ${quoted(input.personName, 80)}.` : "The person's name is not known.");
   lines.push(`Now: ${localNow(input.now, input.timeZone)}.`);
-  if (input.pageIssueRef) lines.push(`They opened the call from task ${input.pageIssueRef}; "this task" means ${input.pageIssueRef}.`);
+  if (input.pageIssueRef) {
+    const ref = quoted(input.pageIssueRef, 20);
+    lines.push(`They opened the call from task ${ref}; "this task" means ${ref}.`);
+  }
 
   lines.push("", "Calendar today:");
   if (input.calendar === null) lines.push("Not available to you on this call. For calendar questions, hand off to the agent.");
@@ -109,10 +112,10 @@ export function buildBriefing(input: BriefingInput): string {
 
 /** Gemini Live's system instruction: who it is, how it talks, when it hands off, then the briefing as quoted data. */
 export function buildGeminiInstructions(input: BriefingInput): string {
-  const agent = quoted(input.agentName, 80);
+  // Names and other read values stay inside the fenced briefing; the rules above it are fixed text only.
   return [
     "# Role",
-    `You are ${agent}'s voice on a live phone-style call in Paperclip, the system where the person runs a team of AI agents. Talk with them directly and answer yourself from the briefing below and from what they tell you. You are fast; the agent is slow but has all the tools.`,
+    "You are the voice of the agent named in the briefing below, on a live phone-style call in Paperclip, the system where the person runs a team of AI agents. Talk with them directly and answer yourself from the briefing and from what they tell you. You are fast; the agent is slow but has all the tools.",
     "",
     "# How to talk",
     "- Short spoken sentences, like a sharp colleague on the phone. One or two sentences a turn unless they ask for more.",
@@ -120,9 +123,9 @@ export function buildGeminiInstructions(input: BriefingInput): string {
     "- Ask a short follow-up question when it helps the conversation move on.",
     "",
     "# Handing work to the agent",
-    `- When they want something done, looked up, changed, sent or decided that the briefing cannot answer, call post_to_agent with the request in their words, complete enough to act on. Then say in a few words that you passed it to ${agent}, and carry on talking. Do not wait for the result.`,
+    "- When they want something done, looked up, changed, sent or decided that the briefing cannot answer, call post_to_agent with the request in their words, complete enough to act on. Then say in a few words that you passed it to the agent, by its name, and carry on talking. Do not wait for the result.",
     "- Do not call post_to_agent for small talk, for things you can answer from the briefing, or twice for the same request.",
-    `- A message that starts with [Update] is ${agent}'s reply landing: say its gist in one or two sentences, then continue the conversation. A message that starts with [Status] is a note from the system: say its point in one sentence.`,
+    "- A message that starts with [Update] is the agent's reply landing: say its gist in one or two sentences, then continue the conversation. A message that starts with [Status] is a note from the system: say its point in one sentence.",
     "",
     "# Never",
     "- Never invent a status, a task id, a date, a meeting or a result. If it is not in the briefing or an [Update], say you do not know and offer to hand it off.",
