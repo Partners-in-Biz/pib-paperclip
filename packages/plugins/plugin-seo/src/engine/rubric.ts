@@ -68,9 +68,17 @@ export interface MoneyPageScore {
   checks: MoneyPageCheck[];
 }
 
-const HIRING = /\b(how to (choose|pick|hire|select)|who (should|to) (i )?hire|what to (ask|look for|check)|questions to ask|hiring criteria|when to (hire|call)|compar(e|ison|ing)|\bvs\.?\b|versus|options?\b.*\bcosts?\b|costs?\b.*\boptions?\b)/i;
-const CTA = /href\s*=\s*["']\s*(tel:|sms:|https?:\/\/wa\.me|https?:\/\/api\.whatsapp)|href\s*=\s*["'][^"']*(book|booking|schedule|appointment|quote)[^"']*["']|\b(book (now|online|a|an|your)|call (us|now)|request a (quote|call)|get a (quote|free quote))\b/i;
-const PROOF = /<blockquote\b|<(figure|img)\b[^>]*>[^]*?(review|testimonial|before|after|project|job)|\b(review|testimonial|case study|completed|installed|repaired|rated|\d+(\.\d)?\s*(\/\s*5|stars?)|\d[\d,]*\+?\s*(reviews|jobs|clients|customers|projects|years))\b/i;
+/** A hiring-criteria or comparison section: a heading (h2 to h4) that says so, not a word anywhere in the text. */
+const HIRING_HEADING = /\b(how to (choose|pick|hire|select)|who (should|to) (i )?hire|what to (ask|look for|check)|questions to ask|hiring (criteria|checklist)|when to (hire|call)|compar(e|ison|ing)|\bvs\.?\b|versus|options?|costs?)\b/i;
+/** A call to action is a link: tel:, sms:, WhatsApp, or a link whose path or host is a booking page (not "facebook.com"). */
+const CTA_LINK = /href\s*=\s*["']\s*(?:tel:|sms:|https?:\/\/(?:wa\.me|api\.whatsapp\.com|calendly\.com|(?:book|booking)\.)|[^"']*?(?:\/(?:book|booking|book-now|schedule|appointment|quote|get-a-quote)(?:[\/?#"'-]|\b)|[?&](?:book|booking)=))/i;
+/** Proof is a quoted review, a rating, or a count (never a bare word like "review"). */
+const PROOF = /<blockquote\b|\b\d(?:\.\d)?\s*(?:\/\s*5|stars?)\b|\b\d[\d,]*\+?\s*(?:reviews|jobs|clients|customers|projects|years)\b/i;
+
+/** Agent-supplied text inside a brief: one line, no backticks, in inline code, so it reads as data (rule PAR-8137). */
+function fence(value: string | null | undefined): string {
+  return `\`${String(value ?? "").replace(/[\r\n\u2028\u2029`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80)}\``;
+}
 
 function tagText(html: string, tag: string): string {
   const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html);
@@ -93,11 +101,11 @@ export function scoreMoneyPage(html: string, input: { service?: string | null; c
       id: "service-city-heading",
       checked: known,
       ok: known && head.includes(service!) && head.includes(city!),
-      note: known ? `Put the service (${input.service}) and the city (${input.city}) in the title and the H1.` : "No service and city were given, so the title and H1 were not checked.",
+      note: known ? `Put the service (${fence(input.service)}) and the city (${fence(input.city)}) in the title and the H1.` : "No service and city were given, so the title and H1 were not checked.",
     },
     { id: "qa-blocks", checked: true, ok: answers.directAnswers >= 3, note: `${answers.directAnswers} question headings with a short direct answer; at least 3 are needed.` },
-    { id: "hiring-criteria", checked: true, ok: HIRING.test(htmlToText(html)), note: "Add a hiring-criteria or comparison section (what to ask, what to check, when to hire a pro)." },
-    { id: "cta", checked: true, ok: CTA.test(html), note: "Add a phone (tel:) or booking call to action." },
+    { id: "hiring-criteria", checked: true, ok: [...html.matchAll(/<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]>/gi)].some((m) => HIRING_HEADING.test(htmlToText(m[1]!))), note: "Add a hiring-criteria or comparison section (what to ask, what to check, when to hire a pro)." },
+    { id: "cta", checked: true, ok: CTA_LINK.test(html), note: "Add a phone (tel:) or booking call to action." },
     { id: "proof", checked: true, ok: PROOF.test(html), note: "Add one real proof element: a review, a finished job, a number from the client." },
   ];
   const counted = checks.filter((c) => c.checked);
