@@ -90,6 +90,7 @@ const apiPrefixes: Record<string, string> = {
   "personal-notes.ts": "/api",
   "planning-canvases.ts": "/api",
   "planning-canvas-sharing.ts": "/api",
+  "partner-shares.ts": "/api",
   "planning-canvas-comments.ts": "/api",
   "planning-canvas-chat.ts": "/api",
   "planning-canvas-sources.ts": "/api",
