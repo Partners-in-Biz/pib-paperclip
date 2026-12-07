@@ -514,6 +514,9 @@ export const queryKeys = {
     customImageSetupSession: (sessionId: string) =>
       ["environment-custom-image-setup-sessions", sessionId] as const,
   },
+  sharedProjects: {
+    list: (companyId: string) => ["shared-projects", companyId] as const,
+  },
   projects: {
     all: (companyId: string) => ["projects", companyId] as const,
     list: (companyId: string, opts: { includeArchived?: boolean } = {}) =>

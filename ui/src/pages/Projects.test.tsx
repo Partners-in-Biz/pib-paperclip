@@ -45,6 +45,10 @@ vi.mock("../api/auth", () => ({
   authApi: { getSession: async () => ({ session: { id: "s", userId: "u" }, user: null, memberRestrictions: mockSession.restrictions }) },
 }));
 
+vi.mock("../api/sharedProjects", () => ({
+  sharedProjectsApi: { list: async () => [] },
+}));
+
 vi.mock("../api/projects", () => ({
   projectsApi: mockProjectsApi,
 }));

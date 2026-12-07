@@ -10,6 +10,7 @@ import { queryKeys } from "../lib/queryKeys";
 import { EntityRow } from "../components/EntityRow";
 import { ProjectTile } from "../components/ProjectTile";
 import { StatusBadge } from "../components/StatusBadge";
+import { SharedWithUsSection } from "../components/SharedWithUsSection";
 import { MembershipAction } from "../components/MembershipAction";
 import { StarToggle } from "../components/StarToggle";
 import { ArtifactEmptyGraphic } from "@/components/artifacts/v1/ArtifactEmptyGraphic";
@@ -179,6 +180,8 @@ export function Projects() {
     <div className="space-y-4">
       <ProjectsToolbar query={query} onQueryChange={setQuery} sortField={sortField} sortDir={sortDir}
         onSortChange={(field, direction) => { setSortField(field); setSortDir(direction); }} onNewProject={openNewProject} />
+
+      <SharedWithUsSection companyId={selectedCompanyId} />
 
       {!isLoading && projects.length === 0 && archivedProjects.length === 0 && (
         <EmptyState
