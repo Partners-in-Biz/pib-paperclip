@@ -68,7 +68,7 @@ describe.skipIf(!available)("Render queue against real Postgres", () => {
     expect(await stored({ ...DOC, schemaVersion: 1, tracks: [{ id: "v", kind: "video", clips: [fx] }, { id: "o", kind: "overlay", clips: [sticker] }, { id: "x", kind: "text", clips: [title] }] })).toMatchObject({ schemaVersion: 5, tracks: [{ clips: [{ effects: [{ id: "shake", intensity: 0.4 }] }] }, { clips: [{ sticker: { pack: "pib-shapes", id: "star" } }] }, { clips: [{ animation: { out: "slideLeft", outDuration: 0.5 } }] }] });
     expect(await stored({ ...DOC, schemaVersion: 5, tracks: [{ id: "v", kind: "video", clips: [{ ...fx, effects: [] }] }] })).toMatchObject({ schemaVersion: 1 });
     await expect(enqueueRender(ctx, { companyId: CO, editId: "e", editRevision: 1, doc: { ...DOC, tracks: [{ id: "o", kind: "overlay", clips: [{ ...sticker, sticker: { pack: "pib-shapes", id: "../x" } }] }] }, preset: "9:16" })).rejects.toMatchObject({ reason: "unknown_sticker", code: "bad_edit" });
-    await expect(enqueueRender(ctx, { companyId: CO, editId: "e", editRevision: 1, doc: { schemaVersion: 6 }, preset: "9:16" })).rejects.toMatchObject({ reason: "unsupported_version", code: "bad_edit" });
+    await expect(enqueueRender(ctx, { companyId: CO, editId: "e", editRevision: 1, doc: { schemaVersion: 7 }, preset: "9:16" })).rejects.toMatchObject({ reason: "unsupported_version", code: "bad_edit" });
   });
 
   let ctx: PluginContext;
