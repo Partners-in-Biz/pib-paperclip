@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
   PLANNING_CANVAS_LIMITS as L,
+  isPlanningCanvasWebLinkUrl,
   planningCanvasWebLinkUrlProblem,
   type PlanningCanvasWebLinkPreview,
 } from "@paperclipai/shared";
@@ -129,13 +130,25 @@ function cleanText(raw: string | undefined, max: number): string {
 
 const META_TAG = /<meta\b([^>]{0,2000})>/gi;
 const ATTRIBUTE = /([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-const OG_KEYS = new Set(["og:title", "og:description", "og:site_name"]);
+const OG_KEYS = new Set(["og:title", "og:description", "og:site_name", "og:image", "twitter:title", "twitter:description", "twitter:image"]);
+
+function cleanImageUrl(raw: string | undefined, baseUrl?: URL): string | undefined {
+  if (!raw) return undefined;
+  const decoded = decodeEntities(raw).replace(CONTROL_CHARS, "").trim();
+  if (!decoded) return undefined;
+  try {
+    const resolved = baseUrl ? new URL(decoded, baseUrl).toString() : new URL(decoded).toString();
+    return isPlanningCanvasWebLinkUrl(resolved) ? resolved : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
- * Step 8: a bounded scan (no DOM library) for `<title>`, `og:title`, `og:description` and
- * `og:site_name`. The result is plain text: markup inside a title stays as characters.
+ * Step 8: a bounded scan (no DOM library) for `<title>`, OpenGraph and Twitter card metadata.
+ * Text fields are plain text; `image` is only kept when it resolves to a valid `https:` URL.
  */
-export function parsePlanningCanvasWebLinkHtml(html: string): Omit<PlanningCanvasWebLinkPreview, "fetchedAt"> | null {
+export function parsePlanningCanvasWebLinkHtml(html: string, baseUrl?: URL): Omit<PlanningCanvasWebLinkPreview, "fetchedAt"> | null {
   const og: Record<string, string> = {};
   let seen = 0;
   for (const match of html.matchAll(META_TAG)) {
@@ -148,12 +161,19 @@ export function parsePlanningCanvasWebLinkHtml(html: string): Omit<PlanningCanva
     if (OG_KEYS.has(key) && og[key] === undefined && attrs.content !== undefined) og[key] = attrs.content;
   }
   const titleTag = /<title\b[^>]{0,500}>([\s\S]{0,4000}?)<\/title\s*>/i.exec(html)?.[1];
-  const preview = {
-    title: cleanText(og["og:title"], L.webLinkPreviewTitleMaxLength) || cleanText(titleTag, L.webLinkPreviewTitleMaxLength),
-    description: cleanText(og["og:description"], L.webLinkPreviewDescriptionMaxLength),
+  const image = cleanImageUrl(og["og:image"] ?? og["twitter:image"], baseUrl);
+  const preview: Omit<PlanningCanvasWebLinkPreview, "fetchedAt"> = {
+    title:
+      cleanText(og["og:title"], L.webLinkPreviewTitleMaxLength) ||
+      cleanText(og["twitter:title"], L.webLinkPreviewTitleMaxLength) ||
+      cleanText(titleTag, L.webLinkPreviewTitleMaxLength),
+    description:
+      cleanText(og["og:description"], L.webLinkPreviewDescriptionMaxLength) ||
+      cleanText(og["twitter:description"], L.webLinkPreviewDescriptionMaxLength),
     siteName: cleanText(og["og:site_name"], L.webLinkPreviewSiteNameMaxLength),
+    ...(image ? { image } : {}),
   };
-  return preview.title || preview.description || preview.siteName ? preview : null;
+  return preview.title || preview.description || preview.siteName || preview.image ? preview : null;
 }
 
 function hostOf(url: string): string {
@@ -224,7 +244,7 @@ export async function fetchPlanningCanvasWebLinkPreview(storedUrl: string, deps:
       }
       const htmlIssue = htmlProblem(response);
       if (htmlIssue) throw new UnfurlRefused(htmlIssue);
-      const parsed = parsePlanningCanvasWebLinkHtml(await readCapped(response, (reader) => (state.reader = reader)));
+      const parsed = parsePlanningCanvasWebLinkHtml(await readCapped(response, (reader) => (state.reader = reader)), url);
       if (!parsed) throw new UnfurlRefused("no_preview_text");
       return { ...parsed, fetchedAt: (deps.now?.() ?? new Date()).toISOString() };
     }

@@ -1,6 +1,6 @@
 // PAR-13933: moved verbatim from pages/PlanningCanvas.tsx; no behaviour change.
 import { useCallback, useMemo } from "react";
-import { type CanvasNode, type CanvasNodeColor, type PersonalNote, type PlanningCanvasRefNodeKind, parseYouTubeUrl, planningCanvasWebLinkUrlProblem } from "@paperclipai/shared";
+import { type CanvasNode, type CanvasNodeColor, type PersonalNote, type PlanningCanvasRefNodeKind, isRichEmbedWebLinkUrl, parseXStatusUrl, planningCanvasWebLinkUrlProblem } from "@paperclipai/shared";
 import { clampZoom } from "@/components/planning-canvas/canvas-constants";
 import { fitViewport } from "@/components/planning-canvas/canvas/fit-viewport";
 import { newTable } from "@/components/planning-canvas/nodes/table-edit";
@@ -223,9 +223,10 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
       if (/^http:\/\//i.test(url)) return WEBLINK_HTTP_MESSAGE;
       if (planningCanvasWebLinkUrlProblem(url)) return WEBLINK_INVALID_MESSAGE;
       const center = getViewportCenterWorld();
-      const video = parseYouTubeUrl(url) !== null;
-      const width = video ? 400 : 300;
-      const height = video ? 300 : 132;
+      const xPost = parseXStatusUrl(url) !== null;
+      const rich = isRichEmbedWebLinkUrl(url);
+      const width = rich ? 400 : 360;
+      const height = xPost ? 460 : rich ? 300 : 220;
       const key = createCanvasId("weblink");
       opStore.addItem(key, {
         kind: "weblink",

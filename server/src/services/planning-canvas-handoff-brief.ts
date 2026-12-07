@@ -1,4 +1,4 @@
-import { parseYouTubeUrl, type PlanningCanvasNodeFields } from "@paperclipai/shared";
+import { parseXStatusUrl, parseYouTubeUrl, type PlanningCanvasNodeFields } from "@paperclipai/shared";
 
 /**
  * Hand-off brief per node kind (PAR-15423 plan section C, ticket A4).
@@ -98,6 +98,10 @@ function renderNode(node: HandoffBriefNode, textMax: number, nested = false): st
       if (videoId) {
         const start = youTubeStartSeconds(link.url);
         lines.push(`YouTube video id: ${codeSpan(videoId)}${start !== null ? `, start time: ${start}s` : ""}`);
+      }
+      const xStatusId = parseXStatusUrl(link.url);
+      if (xStatusId) {
+        lines.push(`X post id: ${codeSpan(xStatusId)}`);
       }
       const title = outsideText(link.preview?.title);
       const site = outsideText(link.preview?.siteName);

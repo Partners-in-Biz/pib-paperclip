@@ -129,7 +129,9 @@ describe("planning canvas item contract", () => {
     expect(ok({ url: base, preview: { ...preview, title: "t".repeat(201) } })).toBe(false);
     expect(ok({ url: base, preview: { ...preview, description: "d".repeat(501) } })).toBe(false);
     expect(ok({ url: base, preview: { ...preview, siteName: "s".repeat(101) } })).toBe(false);
-    expect(ok({ url: base, preview: { ...preview, image: "https://example.com/x.png" } })).toBe(false);
+    expect(ok({ url: base, preview: { ...preview, image: "https://example.com/x.png" } })).toBe(true);
+    expect(ok({ url: base, preview: { ...preview, image: "http://example.com/x.png" } })).toBe(false);
+    expect(ok({ url: base, preview: { ...preview, extra: "nope" } })).toBe(false);
 
     // The same rule holds on an update that sets data (the merged item is re-checked with the node schema).
     const { itemType: _t, key: _k, ...fields } = nodeItem("weblink", { data: { url: "http://example.com/" } });

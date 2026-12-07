@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { formatYouTubeStart, isPlanningCanvasWebLinkUrl, parseYouTubeStartSeconds, parseYouTubeUrl } from "./planning-canvas-weblink.js";
+import {
+  formatYouTubeStart,
+  isPlanningCanvasWebLinkUrl,
+  isRichEmbedWebLinkUrl,
+  parseDirectMediaUrl,
+  parseFigmaUrl,
+  parseInstagramUrl,
+  parseLoomUrl,
+  parseSpotifyUrl,
+  parseTikTokUrl,
+  parseVimeoUrl,
+  parseXStatusUrl,
+  parseYouTubeStartSeconds,
+  parseYouTubeUrl,
+} from "./planning-canvas-weblink.js";
 
 const ID = "dQw4w9WgXcQ";
 
@@ -103,5 +117,58 @@ describe("parseYouTubeStartSeconds (PAR-15445)", () => {
   it("formats", () => {
     expect(formatYouTubeStart(754)).toBe("12:34");
     expect(formatYouTubeStart(3723)).toBe("1:02:03");
+  });
+});
+
+describe("additional web link provider parsers", () => {
+  it("parseXStatusUrl accepts X/Twitter status, video, and photo URLs and refuses invalid ones", () => {
+    const statusId = "2129345178993647820";
+    for (const url of [
+      `https://x.com/nicksaraev/status/${statusId}`,
+      `https://x.com/nicksaraev/status/${statusId}/video/1`,
+      `https://mobile.x.com/nicksaraev/status/${statusId}/photo/2`,
+      `https://twitter.com/nicksaraev/statuses/${statusId}?s=20`,
+      `https://x.com/i/web/status/${statusId}`,
+    ]) {
+      expect(parseXStatusUrl(url), url).toBe(statusId);
+    }
+    for (const url of [
+      `https://x.com.evil.test/nicksaraev/status/${statusId}`,
+      `https://x.com/nicksaraev`,
+      `https://x.com/nicksaraev/status/abc`,
+      `http://x.com/nicksaraev/status/${statusId}`,
+    ]) {
+      expect(parseXStatusUrl(url), url).toBeNull();
+    }
+  });
+
+  it("parses Vimeo, Loom, TikTok, Instagram, Spotify, Figma, and direct media URLs", () => {
+    expect(parseVimeoUrl("https://vimeo.com/123456789")).toBe("123456789");
+    expect(parseVimeoUrl("https://player.vimeo.com/video/123456789?h=abc")).toBe("123456789");
+    expect(parseVimeoUrl("https://vimeo.com.evil.test/123456789")).toBeNull();
+
+    expect(parseLoomUrl("https://www.loom.com/share/a1b2c3d4e5f678901234567890abcdef")).toBe("a1b2c3d4e5f678901234567890abcdef");
+    expect(parseLoomUrl("https://www.loom.com/embed/a1b2c3d4e5f678901234567890abcdef")).toBe("a1b2c3d4e5f678901234567890abcdef");
+    expect(parseLoomUrl("https://www.loom.com/share/short")).toBeNull();
+
+    expect(parseTikTokUrl("https://www.tiktok.com/@creator/video/7123456789012345678")).toBe("7123456789012345678");
+    expect(parseTikTokUrl("https://tiktok.com.evil.test/@creator/video/7123456789012345678")).toBeNull();
+
+    expect(parseInstagramUrl("https://www.instagram.com/reel/CxYz1234567/")).toEqual({ kind: "reel", code: "CxYz1234567" });
+    expect(parseInstagramUrl("https://instagram.com/p/CxYz1234567")).toEqual({ kind: "p", code: "CxYz1234567" });
+    expect(parseInstagramUrl("https://www.instagram.com/explore/")).toBeNull();
+
+    expect(parseSpotifyUrl("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT")).toEqual({ kind: "track", id: "4cOdK2wGLETKBW3PvgPWqT" });
+    expect(parseSpotifyUrl("https://open.spotify.com/intl-en/episode/4cOdK2wGLETKBW3PvgPWqT")).toEqual({ kind: "episode", id: "4cOdK2wGLETKBW3PvgPWqT" });
+
+    expect(parseFigmaUrl("https://www.figma.com/design/abc123XYZ/My-File")).toBe("https://www.figma.com/design/abc123XYZ/My-File");
+    expect(parseFigmaUrl("https://www.figma.com/community")).toBeNull();
+
+    expect(parseDirectMediaUrl("https://cdn.example.com/assets/hero.png?v=1")).toEqual({ kind: "image", url: "https://cdn.example.com/assets/hero.png?v=1" });
+    expect(parseDirectMediaUrl("https://cdn.example.com/assets/demo.mp4")).toEqual({ kind: "video", url: "https://cdn.example.com/assets/demo.mp4" });
+    expect(parseDirectMediaUrl("https://example.com/page.html")).toBeNull();
+
+    expect(isRichEmbedWebLinkUrl("https://x.com/nicksaraev/status/2129345178993647820/video/1")).toBe(true);
+    expect(isRichEmbedWebLinkUrl("https://example.com/blog/post")).toBe(false);
   });
 });

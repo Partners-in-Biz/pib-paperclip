@@ -229,6 +229,13 @@ export const planningCanvasWebLinkDataSchema = z.strictObject({
       title: z.string().max(L.webLinkPreviewTitleMaxLength),
       description: z.string().max(L.webLinkPreviewDescriptionMaxLength),
       siteName: z.string().max(L.webLinkPreviewSiteNameMaxLength),
+      image: z
+        .string()
+        .superRefine((imageUrl, ctx) => {
+          const problem = planningCanvasWebLinkUrlProblem(imageUrl);
+          if (problem) ctx.addIssue({ code: "custom", message: problem });
+        })
+        .optional(),
       fetchedAt: z.string().min(1).max(40),
     })
     .optional(),
