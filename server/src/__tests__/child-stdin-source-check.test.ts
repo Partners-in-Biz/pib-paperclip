@@ -96,6 +96,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   "packages/adapter-utils/src/ssh.ts": { count: 6, reason: "guarded via writeChildStdin (PAR-9713); the rest are option reads and a stdio option" },
   "packages/adapters/codex-local/src/server/quota.ts": { count: 3, reason: "guarded: error listener at 505 precedes write/end" },
   "packages/adapters/hermes/src/server/execute.ts": { count: 1, reason: "not a write: an `options.stdin` option passed on" },
+  "packages/adapters/hermes/src/server/voice/acp-client.ts": { count: 2, reason: "guarded: guardChildStdin in the constructor precedes every write; the other access is the piped-stdin check" },
   "packages/paperclip-runner/src/drivers/acpx/antigravity-auth.ts": { count: 2, reason: "guarded: error listener at 214 (write at 175 is sent later)" },
   "packages/paperclip-runner/src/drivers/acpx/antigravity-models.ts": { count: 2, reason: "guarded: error listener at 127 (write at 96 is sent later)" },
   "packages/paperclip-runner/src/drivers/acpx/antigravity-process.ts": { count: 1, reason: "end() with no data on a probe child; nothing is written" },

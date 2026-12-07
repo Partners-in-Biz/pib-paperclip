@@ -12,6 +12,7 @@
  * Nothing here logs a message body: prompts and replies can hold user text.
  */
 import type { ChildProcess } from "node:child_process";
+import { guardChildStdin } from "@paperclipai/adapter-utils";
 
 export interface AcpSessionUpdate {
   sessionId?: string;
@@ -53,7 +54,7 @@ export class AcpClient {
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.onData(chunk));
     // A write to a process that is gone must not crash the server.
-    child.stdin.on("error", () => {});
+    guardChildStdin(child, "hermes acp");
     child.on("exit", (code, signal) => this.close(`hermes acp exited (${code ?? signal ?? "unknown"})`));
   }
 
