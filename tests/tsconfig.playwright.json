@@ -23,6 +23,7 @@
     "perf/**/*.ts",
     "release-smoke/**/*.ts",
     "storybook-visual/**/*.ts",
+    "../ui/e2e/**/*.ts",
     "../ui/src/vite-env.d.ts"
   ]
 }
