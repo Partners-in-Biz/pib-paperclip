@@ -506,7 +506,7 @@ describeEmbeddedPostgres("blocked issue sweeper", () => {
     it("keeps the re-notice apart from the notice sent at block time", async () => {
       const { ownerId, issueId } = await seedOwned();
       // The queue returns the request it stored; a coalesced or skipped one would be marked.
-      const wakeup = vi.fn(async () => ({ id: randomUUID(), status: "queued" }));
+      const wakeup = vi.fn(async (_agentId: string, _opts: unknown) => ({ id: randomUUID(), status: "queued" }));
       const sweeper = blockedIssueSweeper(db, { wakeup });
 
       await sweeper.sweep(at(24));

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const captureException = vi.fn();
-const flushSentry = vi.fn(async () => {});
+const flushSentry = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../sentry.js", async (orig) => ({
   ...(await orig<typeof import("../sentry.js")>()),
   captureException: (...a: unknown[]) => captureException(...a),
@@ -86,7 +86,7 @@ describe("stream write error net", () => {
     expect(exit).not.toHaveBeenCalled();
     await handleUncaughtException(coded("EPIPE"), "uncaughtException");
     expect(exit).toHaveBeenCalledWith(1);
-    expect(log.mock.calls.some((c) => String(c[0]).includes("breaker tripped"))).toBe(true);
+    expect(log.mock.calls.some((c: unknown[]) => String(c[0]).includes("breaker tripped"))).toBe(true);
   });
 
   it("breaker: 10 spread over more than 60s keep running", async () => {

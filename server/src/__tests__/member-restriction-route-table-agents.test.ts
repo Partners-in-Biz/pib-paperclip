@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
+
+/** What `request(app)` returns (a supertest TestAgent). */
+type Client = ReturnType<typeof request>;
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { agentApiKeys, agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
@@ -67,7 +70,7 @@ type Actor = Express.Request["actor"];
 type Ids = { companyId: string; agentId: string; runId: string };
 type Case = {
   row: string;
-  send: (client: request.SuperTest<request.Test>, ids: Ids) => request.Test;
+  send: (client: Client, ids: Ids) => request.Test;
   refused: (res: request.Response, ids: Ids) => void;
   reached: (res: request.Response, ids: Ids) => void;
 };
@@ -295,7 +298,7 @@ it("AC-G1, AC-G4 and AC-H4: keys, configuration, instructions, pausing, the org 
 
   /** A run's actor as `auth.ts` builds it: the person it works for, his memberships, and the authorizer. */
   const runFor = async (people: { onBehalfOf?: string; authorizing?: string },
-    agentId = listedAgent, companyId = Y, runId = randomUUID()): Promise<Actor> => {
+    agentId = listedAgent, companyId = Y, runId: string = randomUUID()): Promise<Actor> => {
     const onBehalfOfUserId = people.onBehalfOf ?? null;
     const onBehalfOfMemberships = onBehalfOfUserId
       ? await loadActorMemberships(db, { userId: onBehalfOfUserId, companyId, activeOnly: true }) : [];
@@ -400,7 +403,9 @@ it("AC-G1, AC-G4 and AC-H4: keys, configuration, instructions, pausing, the org 
       const bearer = async (token: string) => request(server).get("/api/agents/me").set("authorization", `Bearer ${token}`);
       sixKeys(await bearer(await keyFor(R)));
       vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "member-restriction-route-table-agents");
-      sixKeys(await bearer(createLocalAgentJwt(listedAgent, Y, "process", randomUUID(), R)));
+      const jwt = createLocalAgentJwt(listedAgent, Y, "process", randomUUID(), R);
+      expect(jwt).toBeTruthy();
+      sixKeys(await bearer(jwt!));
       fullView(await bearer(await keyFor(O)));
     });
   });

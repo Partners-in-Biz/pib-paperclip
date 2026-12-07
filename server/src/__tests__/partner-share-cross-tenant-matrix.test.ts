@@ -592,7 +592,7 @@ const allOperations = [...routesByFile.values()].flat();
   }, FILE_TIMEOUT_MS);
 
   it("every learned route schema accepts the body built from it (N10)", async () => {
-    const ids = Object.fromEntries(["company", "issue", "project", "agent", "comment", "goal", "secret", "approval", "run", "share"]
+    const ids: Record<string, string> = Object.fromEntries(["company", "issue", "project", "agent", "comment", "goal", "secret", "approval", "run", "share"]
       .map((kind) => [kind, randomUUID()]));
     ids.user = "host-user";
     const defaultBody = Object.fromEntries(Object.entries(ids).map(([kind, id]) => [`${kind}Id`, id]));

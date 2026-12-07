@@ -432,7 +432,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
 
     const commentId = randomUUID();
     const humanWake = await heartbeat.wakeup(agentId, {
-      causingActor: "user",
+      causingActor: { type: "user", userId: "board-user-1" },
       source: "assignment",
       triggerDetail: "system",
       reason: "issue_commented",

@@ -29,7 +29,7 @@ const MANIFEST = {
 } as unknown as PaperclipPluginManifestV1;
 
 function workerManager() {
-  const call = vi.fn(async () => ({ content: "ok" }));
+  const call = vi.fn(async (..._args: unknown[]) => ({ content: "ok" }));
   return { manager: { isRunning: vi.fn(() => true), call } as unknown as PluginWorkerManager, call };
 }
 

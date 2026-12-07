@@ -98,7 +98,7 @@ describe("member-restriction routes database support", () => {
   function as(row: { principalId: string; membershipRole: string | null; companyId: string }, source: "session" | "mcp_oauth" = "session") {
     actor = {
       type: "board", userId: row.principalId, source, isInstanceAdmin: false, companyIds: [row.companyId],
-      memberships: [{ companyId: row.companyId, membershipRole: row.membershipRole, status: "active" }],
+      memberships: [{ companyId: row.companyId, membershipRole: row.membershipRole, status: "active", restricted: false, restrictionMode: "off" }],
     };
   }
 

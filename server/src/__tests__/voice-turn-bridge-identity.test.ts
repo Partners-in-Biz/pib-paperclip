@@ -117,7 +117,7 @@ describe("voice turn bridge identity against the server's actor middleware", () 
 
   it("the bridge token is refused by the server itself", async () => {
     bindTurn(randomUUID());
-    for (const headers of [{}, { "x-paperclip-run-id": bridge.current()!.runId }]) {
+    for (const headers of <Record<string, string>[]>[{}, { "x-paperclip-run-id": bridge.current()!.runId }]) {
       const direct = await fetch(`${serverUrl}/api/issues/${issueId}/comments`, {
         method: "POST",
         headers: { authorization: `Bearer ${bridge.token}`, "content-type": "application/json", ...headers },

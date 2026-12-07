@@ -258,7 +258,10 @@ type Mode = "off" | "report" | "enforce";
     const issueContext = await preparation.getIssueExecutionContext(s.companyId, s.issueId);
     return preparation.resolveResponsibleUserIdForRunSeed({
       companyId: s.companyId, contextSnapshot: { ...wake.contextSnapshot }, issueContext,
-      routineEnvContext: { routineId: null, env: null, responsibleUserId: wake.routineResponsibleUserId ?? null },
+      // A routine's env names its person; only a routine run carries one.
+      routineEnvContext: wake.routineResponsibleUserId
+        ? { routineId: "routine-of-o", env: null, responsibleUserId: wake.routineResponsibleUserId }
+        : { routineId: null, env: null, responsibleUserId: null },
       requestedByActorType: wake.requestedByActorType, requestedByActorId: wake.requestedByActorId,
       source: wake.source, triggerDetail: wake.triggerDetail,
       existingRunResponsibleUserId: wake.existingRunResponsibleUserId ?? null,
@@ -310,7 +313,7 @@ type Mode = "off" | "report" | "enforce";
       expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
     });
 
-    it.each(classNames.flatMap((name) => (["off", "report", "kill switch"] as const).map((variant) => [variant, name])))(
+    it.each(classNames.flatMap((name) => (["off", "report", "kill switch"] as const).map((variant) => [variant, name] as const)))(
       "%s, seed function: %s keeps today's person",
       async (variant, name) => {
         const s = await seed(variant === "kill switch" ? "enforce" : variant);
