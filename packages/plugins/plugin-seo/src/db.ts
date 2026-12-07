@@ -761,6 +761,33 @@ export async function getTask(db: SeoDb, companyId: string, id: string): Promise
   return rows[0] ? taskFrom(rows[0]) : null;
 }
 
+/** A stored preview another page of the sprint was made with, for the city-page check. */
+export interface SiblingPreview {
+  id: string;
+  pageUrl: string;
+  changes: Record<string, unknown>;
+}
+
+/**
+ * The city-page check's siblings (PAR-16197 T3): the latest preview of every other page of this sprint, kept when its status is
+ * pending or approved and it is a city page (it carries a stored cityCheck, or its task is an area-pages task). A page whose
+ * latest preview is declined, cancelled or sent back is out. Never reads another company's or sprint's previews.
+ */
+export async function listSiblingPreviews(db: SeoDb, companyId: string, sprintId: string, pageUrl: string): Promise<SiblingPreview[]> {
+  const rows = await db.query(
+    `SELECT id, page_url, changes FROM (
+       SELECT DISTINCT ON (p.page_url) p.id, p.page_url, p.changes, p.status, t.task_type
+         FROM ${t("previews")} p LEFT JOIN ${t("sprint_tasks")} t ON t.id = p.task_id AND t.company_id = p.company_id
+        WHERE p.company_id = $1 AND p.sprint_id = $2 AND p.page_url <> $3
+        ORDER BY p.page_url, p.created_at DESC, p.id DESC
+     ) latest
+      WHERE status IN ('pending', 'approved') AND (changes -> 'cityCheck' IS NOT NULL OR task_type = 'area-pages')
+      ORDER BY page_url`,
+    [companyId, sprintId, pageUrl],
+  );
+  return rows.map((r) => ({ id: String(r.id), pageUrl: String(r.page_url), changes: (typeof r.changes === "string" ? JSON.parse(r.changes) : r.changes ?? {}) as Record<string, unknown> }));
+}
+
 export async function getTaskByIssue(db: SeoDb, companyId: string, issueId: string): Promise<SprintTask | null> {
   const rows = await db.query(`SELECT ${TASK_SELECT} FROM ${t("sprint_tasks")} WHERE issue_id = $1 AND company_id = $2 LIMIT 1`, [issueId, companyId]);
   return rows[0] ? taskFrom(rows[0]) : null;

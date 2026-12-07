@@ -77,7 +77,7 @@ const EXTRA_TASKS: SeoTaskTemplate[] = [
   extra({ templateKey: "w4-case-studies", week: 4, focus: "Core Pages", title: "Publish 2 case studies or client stories (with permission)", taskType: "page-write", autopilotEligible: false }),
   extra({ templateKey: "w4-product-reviews", week: 4, focus: "Core Pages", title: "Show product reviews on product pages (and in the schema)", taskType: "reviews-display", autopilotEligible: true }),
   extra({ templateKey: "w6-reviews", week: 6, focus: "Reviews", title: "Start asking happy customers for Google reviews", taskType: "review-requests", autopilotEligible: false }),
-  extra({ templateKey: "w8-area-pages", week: 8, focus: "Local pages", title: "Launch a page for each main town or area served (unique content)", taskType: "area-pages", autopilotEligible: false }),
+  extra({ templateKey: "w8-area-pages", week: 8, focus: "Local pages", title: "Launch a page for each main town or area served (unique content)", taskType: "area-pages", autopilotEligible: false, playbook: "w8-area-pages-v5" }),
   extra({ templateKey: "w8-industry-listings", week: 8, focus: "Backlinks", title: "Get listed with the industry's own bodies and booking sites", taskType: "industry-listing", autopilotEligible: true }),
   extra({ templateKey: "w8-collection-pages", week: 8, focus: "Shop pages", title: "Launch collection pages for real searches (by use, brand, price)", taskType: "collection-pages", autopilotEligible: false }),
   extra({ templateKey: "w9-partner-links", week: 9, focus: "Backlinks", title: "Ask 3 partners for a link", taskType: "link-trade-dm", autopilotEligible: false }),

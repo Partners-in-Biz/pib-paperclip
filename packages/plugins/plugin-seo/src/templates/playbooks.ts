@@ -401,10 +401,11 @@ export const PLAYBOOKS: Record<string, Playbook> = {
       "Work from the pairs picked in `w12-city-pick`. Use the client's search language; put the service and the city in the title and the H1.",
       "Each page: the hiring question first, hiring criteria, 3 or more questions people ask, a phone (`tel:`) or booking button and local proof from that city (a real job, review or number from there). Answer each question under its own heading in 40–90 words, the direct answer first.",
       "Safe mode: `create-preview` for each page, then `block-task` with `review: true`. The reviewer brief shows the money-page score (advice only).",
+      "City-page check: on a v5 sprint, `create-preview` is refused unless the page is under 60% the same as the sibling city pages (place names ignored) and `localProof` names 3 of 5 kinds (roads, landmarks, stats with a number, address, directions) that are in the copy and on no sibling page. Run `city-page-check` with the same `bodyHtml`, `city`, `title`, `h1` and `localProof` first. No bypass: rewrite the page around the place.",
       "Record each with `add-content` (type page) and track its keyword with `add-keywords` (with targetUrl).",
       "Close with the link audit: run `internal-link-audit` on the new page and add the links it lists as missing (to the service page, the contact page and a sibling page), then put its result in the evidence.",
     ],
-    tools: ["gsc-query", "discover-keywords", "list-keywords", "add-keywords", "add-content", "update-content", "check-meta", "validate-schema", "page-for-keyword", "page-diff", "create-preview", "internal-link-audit"],
+    tools: ["gsc-query", "discover-keywords", "list-keywords", "add-keywords", "add-content", "update-content", "check-meta", "validate-schema", "page-for-keyword", "page-diff", "create-preview", "city-page-check", "internal-link-audit"],
     done: "3–5 service × city pages are live, each with local proof and a tracked keyword, and the link audit is run.",
     evidence: "The URLs, their keywords and the link audit result.",
   },
@@ -1044,6 +1045,21 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "What the description asks for is done.",
     evidence: "Links and a short summary.",
   },
+};
+
+/**
+ * The v5 area-pages playbook (PAR-16197 T3): the old `w8-area-pages` text plus the city-page check. Sprints seeded before v5 keep the
+ * old key and text.
+ */
+const W8_V5_STEPS: string[] = [
+  ...PLAYBOOKS["w8-area-pages"]!.steps,
+  "City-page check: before each `create-preview`, run `city-page-check` with the same `bodyHtml`, `city`, `title`, `h1` and a `localProof` list. `localProof` names what is true of that place only: roads, landmarks, stats (with a number, in a sentence the client's fact sheet allows), the address and the directions, written exactly as in the copy. 3 of the 5 kinds must count, and a string that is also on a sibling city page does not count. The page is refused when it is 60% or more the same as a sibling page once the place names are ignored (a warning from 45%), or when the city is not in the title or H1. There is no bypass: rewrite the page around the place.",
+  "Only declare proof that is real. The reviewer brief prints \"Local proof claimed\" and a person checks it against the place.",
+];
+PLAYBOOKS["w8-area-pages-v5"] = {
+  ...PLAYBOOKS["w8-area-pages"]!,
+  steps: W8_V5_STEPS,
+  tools: [...PLAYBOOKS["w8-area-pages"]!.tools, "city-page-check", "create-preview"],
 };
 
 export function playbookFor(key: string | null | undefined): Playbook {

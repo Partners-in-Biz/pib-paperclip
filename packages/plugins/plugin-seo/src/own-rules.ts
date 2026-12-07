@@ -17,7 +17,7 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
   ...Object.fromEntries(
     [
       // Reads
-      "get-sprint", "list-tasks", "get-client-facts", "list-previews", "list-keywords", "keyword-history",
+      "get-sprint", "list-tasks", "get-client-facts", "list-previews", "city-page-check", "list-keywords", "keyword-history",
       "discover-keywords", "list-backlinks", "list-content", "check-robots", "check-sitemap", "check-meta", "page-diff",
       "page-for-keyword", "check-canonical", "validate-schema", "internal-link-audit", "crawler-sim", "check-soft404",
       "check-thin-content", "check-byline", "run-pagespeed", "gsc-query", "gsc-inspect-url", "get-site-link",

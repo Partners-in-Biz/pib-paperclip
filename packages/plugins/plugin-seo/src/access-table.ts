@@ -33,7 +33,7 @@ const rows = (entry: AccessTableEntry, keys: readonly string[]) => Object.fromEn
 /** Each dispatch handler (agent tool or page-only button) by the permission it needs. */
 const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
   ...rows(work("view"), [
-    "list-sprints", "get-sprint", "get-switches", "today", "list-tasks", "get-client-facts", "list-previews",
+    "list-sprints", "get-sprint", "get-switches", "today", "list-tasks", "get-client-facts", "list-previews", "city-page-check",
     "list-keywords", "keyword-history", "discover-keywords", "list-backlinks", "list-content",
     "check-robots", "check-sitemap", "check-meta", "page-diff", "page-for-keyword", "check-canonical", "validate-schema",
     "internal-link-audit", "crawler-sim", "check-soft404", "check-thin-content", "check-byline", "run-pagespeed",
