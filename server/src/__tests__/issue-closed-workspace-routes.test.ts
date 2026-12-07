@@ -237,7 +237,12 @@ describe("closed isolated workspace issue routes", () => {
       };
       next();
     });
-    app.use("/api", issueRoutes({ transaction: async (effect: (tx: unknown) => unknown) => effect({}) } as any, {} as any));
+    // The comment route reads the company's member-restriction mode (PAR-15261); this company has none.
+    const db = {
+      transaction: async (effect: (tx: unknown) => unknown) => effect({}),
+      select: vi.fn(() => ({ from: vi.fn(() => ({ where: vi.fn(async () => [{ mode: "off" }]) })) })),
+    };
+    app.use("/api", issueRoutes(db as any, {} as any));
     app.use(errorHandler);
     return app;
   }
