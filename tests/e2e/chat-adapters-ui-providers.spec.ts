@@ -57,14 +57,17 @@ async function exerciseGitHubReviewSetup(page: Page, mock: ChatMock, seed: Seed,
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect.poll(() => mock.createdWithAgentId).toBe(seed.agentId);
   await expect(page.getByRole("heading", { name: "Connect GitHub", exact: true })).toBeVisible();
-  await expect(page.getByLabel("GitHub account")).toHaveValue("personal");
+  // Selects are searchable comboboxes (68924ee0a0): assert the shown label, pick by option name.
+  const githubAccount = page.getByRole("combobox", { name: "GitHub account", exact: true });
+  await expect(githubAccount).toHaveText(/My account/);
   await expect(page.getByLabel("App name", { exact: true })).toHaveValue("Maya");
-  await page.getByLabel("GitHub account").selectOption("organization");
+  await githubAccount.click();
+  await page.getByRole("option", { name: "Another organization", exact: true }).click();
   await page.getByLabel("Organization", { exact: true }).fill("paperclip-ai");
   await testInfo.attach("Connect GitHub — organization", { body: await page.screenshot(), contentType: "image/png" });
   await page.getByRole("button", { name: "Save & exit", exact: true }).click();
   await page.goto(`/${seed.prefix}/apps/chat/connect?provider=github&purpose=chat&resume=endpoint-github`);
-  await expect(page.getByLabel("GitHub account")).toHaveValue("organization");
+  await expect(githubAccount).toHaveText(/Another organization/);
   await expect(page.getByLabel("Organization", { exact: true })).toHaveValue("paperclip-ai");
   await expect(page.getByRole("button", { name: "Select agent…", exact: true })).toHaveCount(0);
   // Existing-App recovery stays available and preserves entered credentials after failure.
@@ -90,7 +93,8 @@ async function exerciseGitHubReviewSetup(page: Page, mock: ChatMock, seed: Seed,
   await page.getByRole("button", { name: "Connect existing App", exact: true }).click();
   expect((await retriedAppResponse).request().postDataJSON().privateKey).toBe(GITHUB_PRIVATE_KEY_PASTE_FIXTURE);
   await expect(page.getByRole("heading", { name: "Connect your account", exact: true })).toBeVisible();
-  await page.getByLabel("Existing GitHub connection").selectOption("personal-github");
+  await page.getByRole("combobox", { name: "Existing GitHub connection", exact: true }).click();
+  await page.getByRole("option", { name: "octocat", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check my account" })).toBeVisible();
   await page.getByRole("button", { name: "Check my account" }).click();
   expect(mock.githubIdentityConfirmed).toBe(false);
