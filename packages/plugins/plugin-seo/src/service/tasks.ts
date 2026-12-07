@@ -10,6 +10,8 @@ import { BLOCK_COMMENT_MAX, blockComment, completionComment, taskIssueDescriptio
 import { branchFor, isCodeTask } from "../engine/site-change.js";
 import { completionBlocker } from "../engine/guards.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
+import { crawlHoldLine, isRankingTask } from "../engine/crawl-gate.js";
+import { crawlHoldReason } from "./crawl-hold.js";
 import {
   decideAssignee,
   isFrozenSprint,
@@ -318,12 +320,15 @@ export async function flagHandParkedTasks(env: Env, sprint: db.Sprint, identifie
   return { dryRun, flagged, skipped };
 }
 
-/** Open sub-issues for due tasks that have none yet (idempotent). */
+/**
+ * Open sub-issues for due tasks that have none yet (idempotent). While the crawl gate holds the sprint, ranking tasks stay
+ * unopened (`held` names why) unless `bypassCrawlGate` (a re-issue: the task had started before the hold).
+ */
 export async function materialiseDueTasks(
   env: Env,
   mc: MaterialiseContext,
-  opts: { limit?: number; onlyTaskIds?: string[] } = {},
-): Promise<{ created: number; remaining: number; errors: string[] }> {
+  opts: { limit?: number; onlyTaskIds?: string[]; bypassCrawlGate?: boolean } = {},
+): Promise<{ created: number; remaining: number; errors: string[]; held?: string }> {
   // Nothing is due as an issue on a rehearsal sprint, and that is not an error (no root issue is expected either).
   if (isRehearsalSprint(mc.sprint)) return { created: 0, remaining: 0, errors: [] };
   // A paused or archived sprint opens nothing, whoever asks (daily run, run-daily, plan upgrade, proposals, site link): PAR-14132.
@@ -336,6 +341,9 @@ export async function materialiseDueTasks(
     const only = new Set(opts.onlyTaskIds);
     due = due.filter((task) => only.has(task.id));
   }
+  // The gate is read only when a ranking task is due, so most runs add no query.
+  const hold = !opts.bypassCrawlGate && due.some(isRankingTask) ? await crawlHoldReason(env, mc.sprint) : null;
+  if (hold) due = due.filter((task) => !isRankingTask(task));
   const limit = opts.limit ?? 60;
   const errors: string[] = [];
   let created = 0;
@@ -346,7 +354,7 @@ export async function materialiseDueTasks(
       errors.push(`${task.title}: ${errorMessage(error)}`);
     }
   }
-  return { created, remaining: Math.max(0, due.length - limit), errors };
+  return { created, remaining: Math.max(0, due.length - limit), errors, ...(hold ? { held: crawlHoldLine(hold) } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -873,7 +881,10 @@ export async function openNextQueuedTask(env: Env, companyId: string, finished: 
     // Work an agent holds counts; a task waiting on a person (blocked, sign-off, Needs you) does not hold the queue.
     const inFlight = tasks.some((t) => t.id !== finished.id && t.issueId && (t.status === "not_started" || t.status === "in_progress") && (!t.assigneeKind || t.assigneeKind === "agent" || t.assigneeKind === "unassigned"));
     if (inFlight) return null;
-    const next = inPlanOrder(tasks).find((t) => t.status === "not_started" && !t.issueId && !t.held && t.dueDay != null && t.dueDay <= ctx.clock.day);
+    const queued = tasks.filter((t) => t.status === "not_started" && !t.issueId && !t.held && t.dueDay != null && t.dueDay <= ctx.clock.day);
+    // While the crawl gate holds, ranking tasks are skipped so the next technical task opens (the queue does not stall on them).
+    const hold = queued.some(isRankingTask) ? await crawlHoldReason(env, ctx.sprint) : null;
+    const next = inPlanOrder(queued).find((t) => !(hold && isRankingTask(t)));
     if (!next) return null;
     const result = await materialiseDueTasks(
       env,
@@ -949,12 +960,17 @@ export async function startTasksNow(env: Env, companyId: string, actor: Actor, p
   const dueDay = today <= 0 ? null : today;
   const releasedAt = new Date().toISOString();
   for (const task of picked) await db.updateTask(env.ctx.db, companyId, task.id, { due_day: dueDay, ...(manual ? { released_at: releasedAt } : {}) });
-  const materialised = await materialiseDueTasks(
-    env,
-    { info: ctx.info, sprint: ctx.sprint, day: today, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId },
-    // One task at a time for a week (the next opens when it finishes); a single task starts on its own.
-    { onlyTaskIds: [picked[0]!.id] },
-  );
+  // While the crawl gate holds, ranking tasks become due but wait; a week opens its first task the gate does not hold.
+  const hold = picked.some(isRankingTask) ? await crawlHoldReason(env, ctx.sprint) : null;
+  const first = hold ? picked.find((t) => !isRankingTask(t)) : picked[0];
+  const materialised = first
+    ? await materialiseDueTasks(
+      env,
+      { info: ctx.info, sprint: ctx.sprint, day: today, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId },
+      // One task at a time for a week (the next opens when it finishes); a single task starts on its own.
+      { onlyTaskIds: [first.id] },
+    )
+    : { created: 0, remaining: 0, errors: [] as string[] };
   const fresh = await db.listTasks(env.ctx.db, companyId, sprintId, { status: ["not_started", "in_progress", "blocked"] });
   const byId = new Map(fresh.map((t) => [t.id, t]));
   return {
@@ -962,6 +978,7 @@ export async function startTasksNow(env: Env, companyId: string, actor: Actor, p
     started: picked.length,
     tasks: picked.map((t) => ({ taskId: t.id, title: t.title, week: t.week, owner: t.owner, issueId: byId.get(t.id)?.issueId ?? null, issueIdentifier: byId.get(t.id)?.issueIdentifier ?? null })),
     issuesOpened: materialised.created,
+    ...(hold ? { held: crawlHoldLine(hold) } : {}),
     ...(picked.length > 1 ? { queued: picked.length - 1, note: "The week runs one task at a time in plan order; the next opens when the one before it is done." } : {}),
     ...(alreadyDue > 0 ? { alreadyDue } : {}),
     ...(upcoming.length > picked.length ? { left: upcoming.length - picked.length, note: `Started the first ${START_NOW_LIMIT}; run it again for the rest.` } : {}),
@@ -1125,7 +1142,8 @@ export async function reissueTask(env: Env, companyId: string, taskId: string, o
     assignee_kind: null,
     evidence: { ...(task.evidence ?? {}), reissues: reissues + 1, idleNudges: 0, idleNudgedAt: null, idleNudgeAnswer: null, previousIssueId: oldIssueId },
   });
-  const opened = await materialiseDueTasks(env, { info: ctx.info, sprint: ctx.sprint, day: ctx.clock.day, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId }, { onlyTaskIds: [task.id] });
+  // The task had started before any crawl hold: its fresh issue opens regardless (PAR-16197 T2a).
+  const opened = await materialiseDueTasks(env, { info: ctx.info, sprint: ctx.sprint, day: ctx.clock.day, agent: await resolveAgent(env, companyId), projectId: ctx.sprint.projectId }, { onlyTaskIds: [task.id], bypassCrawlGate: true });
   return opened.created > 0;
 }
 

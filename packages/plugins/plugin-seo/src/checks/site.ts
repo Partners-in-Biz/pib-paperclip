@@ -273,6 +273,8 @@ export interface MetaCheckResult {
   finalUrl: string;
   status: number;
   meta: PageMeta;
+  /** The home page's X-Robots-Tag header, when it sends one (the crawl gate reads it). */
+  xRobotsTag: string | null;
   findings: CheckFinding[];
 }
 
@@ -282,7 +284,7 @@ export async function runMetaCheck(fetcher: SiteFetcher, url: string): Promise<M
   const findings = res.status >= 400
     ? [{ category: "meta", severity: "critical" as const, url: res.url, finding: `Page returns HTTP ${res.status}` }]
     : metaFindings(res.url, meta);
-  return { url, finalUrl: res.url, status: res.status, meta, findings };
+  return { url, finalUrl: res.url, status: res.status, meta, xRobotsTag: res.headers?.["x-robots-tag"] ?? null, findings };
 }
 
 export async function runCanonicalCheck(fetcher: SiteFetcher, url: string) {

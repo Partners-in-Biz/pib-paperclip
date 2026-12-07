@@ -19,6 +19,7 @@ import {
   runThinContentCheck,
 } from "../checks/site.js";
 import * as db from "../db.js";
+import { CRAWL_GATE_CATEGORY, CRAWL_GATE_SOURCE, crawlGate, crawlReasonPart, gateApplies, type CrawlGateResult } from "../engine/crawl-gate.js";
 import { cwvFindings, runPagespeed, RUN_PAGESPEED_PSI_TIMEOUT_MS, type PageHealthRecord, type Strategy } from "../integrations/pagespeed.js";
 import { companyInfo, errorMessage, num, oneOf, SeoError, str, urlParam, type Env, type Params } from "./common.js";
 import { sameSiteHost, stripCacheBusters } from "./url-guards.js";
@@ -78,6 +79,34 @@ export async function recordCheckFindings(
     resolved += await db.resolveStaleFindings(env.ctx.db, { sprintId: sprint.id, category: pair.category, url: pair.url, source, current });
   }
   return { recorded, resolved };
+}
+
+/**
+ * PAR-16197 T2a: the daily live crawl probe of a v5 sprint's own site (robots.txt and the home page). It writes the
+ * `crawl-gate` findings and resolves those the site no longer fails, in one call; nothing else writes or resolves that source.
+ * A part we could not fetch (our timeout, DNS, status 0) leaves its stored reasons as they were. Returns the open reasons.
+ */
+export async function runCrawlGateProbe(env: Env, sprint: db.Sprint): Promise<CrawlGateResult & { probed: boolean }> {
+  if (!gateApplies(sprint)) return { failing: false, reasons: [], unjudged: [], probed: false };
+  const siteUrl = urlParam(sprint.siteUrl);
+  const [robots, home] = await Promise.all([
+    runRobotsCheck(env.site, siteUrl).catch(() => null),
+    runMetaCheck(env.site, siteUrl).catch(() => null),
+  ]);
+  const result = crawlGate({
+    siteUrl,
+    robots: robots ? { status: robots.status, robots: robots.robots } : null,
+    home: home ? { status: home.status, finalUrl: home.finalUrl, robotsMeta: [home.meta.robots, home.meta.googlebot].filter(Boolean).join(", ") || null, xRobotsTag: home.xRobotsTag } : null,
+  });
+  const unjudged = new Set(result.unjudged);
+  await recordCheckFindings(
+    env,
+    sprint,
+    CRAWL_GATE_SOURCE,
+    result.reasons.map((reason) => ({ category: CRAWL_GATE_CATEGORY, severity: "critical" as const, url: siteUrl, finding: reason })),
+    [{ category: CRAWL_GATE_CATEGORY, url: siteUrl, ...(unjudged.size > 0 ? { keepOpen: (finding: string) => unjudged.has(crawlReasonPart(finding)) } : {}) }],
+  );
+  return { ...result, probed: true };
 }
 
 export async function checkRobotsTool(env: Env, companyId: string, params: Params) {

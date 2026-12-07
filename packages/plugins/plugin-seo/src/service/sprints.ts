@@ -51,6 +51,8 @@ import { assertWritable, clockFor, loadSprintContext, requireSprint, sprintCopy 
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { requireClient, scopeParam } from "./scope.js";
 import { cancelRehearsalIssues } from "./rehearsal.js";
+import { CRAWL_GATE_SELF_CLEARS, crawlHoldLine } from "../engine/crawl-gate.js";
+import { crawlHoldReason } from "./crawl-hold.js";
 import { flagHandParkedTasks, materialiseDueTasks, PARK_ISSUES_MAX, parkSprintTasks, restoreParkedTasks, startTasksNow } from "./tasks.js";
 import { nextWeekToRelease } from "../engine/pacing.js";
 import { groupViews } from "./chunks.js";
@@ -394,7 +396,7 @@ export function sprintView(sprint: db.Sprint, today: string, overview?: SprintOv
     site: siteLinkView(sprint),
     /** The site-live gate's record (verdict, reason, checkedAt, liveAt, pausedByGate = held as Waiting for launch); null before the first check. */
     launch: launchOf(sprint),
-    ...(overview ? { tasks: overview.numbers, next: overview.next } : {}),
+    ...(overview ? { tasks: overview.numbers, next: overview.next, ...(overview.crawlHold ? { crawlHold: overview.crawlHold } : {}) } : {}),
   };
 }
 
@@ -505,6 +507,8 @@ export async function sprintToday(env: Env, info: CompanyInfo, sprint: db.Sprint
   if (rehearsal) next.push(REHEARSAL_NOTE);
   if (isGateHeld(sprint)) next.push(`${WAITING_FOR_LAUNCH}: ${launchOf(sprint)?.reason ?? "the site is not live yet"}. Nothing runs until the site is live; it is checked daily.`);
   else if (!isRunning(sprint.status)) next.push(`Sprint is ${sprint.status}; nothing runs until it is resumed.`);
+  const crawlHold = await crawlHoldReason(env, sprint).catch(() => null);
+  if (crawlHold) next.push(`${crawlHoldLine(crawlHold)}. Posts, pages and pitches wait; technical tasks keep opening, so fix the crawl block first. ${CRAWL_GATE_SELF_CLEARS}`);
   if (sprint.clientSignoff === "auto") {
     next.push("Client sign-off is automatic: for any page a client must approve, make previews with create-preview (one per page) and end your turn. The plugin parks the task, drafts the approval email and wakes you when the client has answered; never use Needs you or block-task for it. Carry on with the next due task meanwhile.");
   }

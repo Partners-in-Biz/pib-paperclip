@@ -910,7 +910,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       url: text("Page it is on: absolute URL or a path like /pricing"),
     }),
   },
-  { group: "Audits", name: "resolve-finding", displayName: "Resolve finding", description: "Mark a finding fixed (checks also resolve their own findings when a re-run no longer reports them).", parametersSchema: schema(["findingId"], { findingId: text("Finding id (from audit-summary)") }) },
+  { group: "Audits", name: "resolve-finding", displayName: "Resolve finding", description: "Mark a finding fixed (checks also resolve their own findings when a re-run no longer reports them). A crawl-gate finding is refused: it clears itself when the daily live check passes.", parametersSchema: schema(["findingId"], { findingId: text("Finding id (from audit-summary)") }) },
   { group: "Audits", name: "audit-summary", displayName: "Audit summary", description: "Snapshots over time, change from first to last, and open findings by severity and category.", parametersSchema: schema(["sprintId"], { sprintId }) },
 
   // AI search (GEO)

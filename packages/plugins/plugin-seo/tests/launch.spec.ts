@@ -96,7 +96,10 @@ type IssueRow = { id: string; status: string; identifier: string; assigneeAgentI
 /** A world whose home page answers what `home.current` says, under the given site-live gate. */
 function gateWorld(gate: "off" | "observe" | "enforce", input: Parameters<typeof world>[0] = {}, start: Home = waitingHome) {
   const home = { current: start };
-  const w = world({ ...input, siteRoutes: { [HOME]: () => home.current(), [`${HOME}/`]: () => home.current() } });
+  // These count the site-live check's own home fetches, so the sprints are on plan v4: a v5 sprint also gets the crawl gate's
+  // daily home probe (PAR-16197 T2a, tests/crawl-gate.spec.ts), which is not the launch gate's.
+  const sprints = input.sprints?.map((s) => ({ ...s, template_version: 4 }));
+  const w = world({ ...input, ...(sprints ? { sprints } : {}), siteRoutes: { [HOME]: () => home.current(), [`${HOME}/`]: () => home.current() } });
   const config = { publicBaseUrl: "https://paperclip.example.com", launchGate: gate, google: { serviceAccountJson: "x" } };
   (w.ctx.config.get as ReturnType<typeof vi.fn>).mockImplementation(async () => config);
   const setGate = (next: typeof gate) => void (config.launchGate = next);

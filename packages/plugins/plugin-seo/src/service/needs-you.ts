@@ -25,6 +25,8 @@ import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { isFrozenSprint, TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
 import { verificationKindOf, verifyInstruction } from "../engine/verify-route.js";
 import { resolveAgent } from "./agent.js";
+import { crawlHoldReason } from "./crawl-hold.js";
+import { crawlHoldLine } from "../engine/crawl-gate.js";
 import { assertPreviewLinksChecked } from "./preview.js";
 import {
   actorLabel,
@@ -210,12 +212,13 @@ async function repairMissingDigestIssue(
 
 /** The weekly issue's description: the items of every sprint that has some, grouped by client. */
 async function weeklyDescription(env: Env, info: CompanyInfo, sprint: db.Sprint, digests: db.NeedsYouDigest[]): Promise<string> {
-  const groups: Array<{ sprint: ReturnType<typeof sprintCopy>; items: NeedsYouItem[]; cockpitPath: string | null; proposals: number }> = [];
+  const groups: Array<{ sprint: ReturnType<typeof sprintCopy>; items: NeedsYouItem[]; cockpitPath: string | null; proposals: number; crawlHold: string | null }> = [];
   for (const d of digests) {
     const s = d.sprintId === sprint.id ? sprint : await db.getSprint(env.ctx.db, sprint.companyId, d.sprintId);
     if (!s) continue;
     const proposals = (await db.listOptimizations(env.ctx.db, sprint.companyId, s.id, { status: "proposed" })).length;
-    groups.push({ sprint: sprintCopy(s), items: d.items, cockpitPath: cockpitPath(info, s), proposals });
+    const hold = await crawlHoldReason(env, s).catch(() => null);
+    groups.push({ sprint: sprintCopy(s), items: d.items, cockpitPath: cockpitPath(info, s), proposals, crawlHold: hold ? crawlHoldLine(hold) : null });
   }
   return weeklyNeedsYouDescription(groups, digests[0]?.weekStart ?? info.today);
 }
