@@ -76,7 +76,7 @@ const CTA_LINK = /href\s*=\s*["']\s*(?:tel:|sms:|https?:\/\/(?:wa\.me|api\.whats
 const PROOF = /<blockquote\b|\b\d(?:\.\d)?\s*(?:\/\s*5|stars?)\b|\b\d[\d,]*\+?\s*(?:reviews|jobs|clients|customers|projects|years)\b/i;
 
 /** Agent-supplied text inside a brief: one line, no backticks, in inline code, so it reads as data (rule PAR-8137). */
-function fence(value: string | null | undefined): string {
+export function fence(value: string | null | undefined): string {
   return `\`${String(value ?? "").replace(/[\r\n\u2028\u2029`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80)}\``;
 }
 

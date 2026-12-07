@@ -5,6 +5,7 @@
  */
 import * as db from "../db.js";
 import { htmlToText } from "../engine/claims.js";
+import { fence } from "../engine/rubric.js";
 import { MIN_PROOF_KINDS, PROOF_KINDS, countLocalProof, parseLocalProof, type CountedProof, type LocalProof } from "../engine/local-proof.js";
 import { REFUSE_SIMILARITY, WARN_SIMILARITY, closestSibling } from "../engine/similarity.js";
 import { loadFacts } from "./facts.js";
@@ -74,7 +75,7 @@ export async function evaluateCityPage(env: Env, companyId: string, sprint: db.S
   if (closest && closest.score >= REFUSE_SIMILARITY) {
     refusals.push(`This page is ${Math.round(closest.score * 100)}% the same as ${closest.pageUrl} once the place names are ignored (the limit is ${Math.round(REFUSE_SIMILARITY * 100)}%). Rewrite it around ${city || "this city"}: what is different there, in your own words.`);
   } else if (closest && closest.score >= WARN_SIMILARITY) {
-    warnings.push(`Close to ${closest.pageUrl}: ${Math.round(closest.score * 100)}% the same once the place names are ignored (a warning from ${Math.round(WARN_SIMILARITY * 100)}%, refused from ${Math.round(REFUSE_SIMILARITY * 100)}%).`);
+    warnings.push(`Close to ${fence(closest.pageUrl)}: ${Math.round(closest.score * 100)}% the same once the place names are ignored (a warning from ${Math.round(WARN_SIMILARITY * 100)}%, refused from ${Math.round(REFUSE_SIMILARITY * 100)}%).`);
   }
 
   const sheet = await loadFacts(env, companyId, sprint.id);
@@ -132,15 +133,16 @@ export async function cityPageCheckTool(env: Env, companyId: string, params: Par
 /** The reviewer brief's city-page section: the similarity, any warning, and always the local proof the agent claimed. */
 export function cityCheckLines(c: CityCheck): string[] {
   const claimed = [
-    ...c.claimed.roads.map((x) => `road: ${x}`),
-    ...c.claimed.landmarks.map((x) => `landmark: ${x}`),
-    ...c.claimed.stats.map((x) => `stat: ${x}`),
-    ...(c.claimed.address ? [`address: ${c.claimed.address}`] : []),
-    ...(c.claimed.directions ? [`directions: ${c.claimed.directions}`] : []),
+    ...c.claimed.roads.map((x) => `road: ${fence(x)}`),
+    ...c.claimed.landmarks.map((x) => `landmark: ${fence(x)}`),
+    ...c.claimed.stats.map((x) => `stat: ${fence(x)}`),
+    ...(c.claimed.address ? [`address: ${fence(c.claimed.address)}`] : []),
+    ...(c.claimed.directions ? [`directions: ${fence(c.claimed.directions)}`] : []),
   ];
   return [
-    `## City page check (${c.city})`,
-    c.closest ? `Closest sibling: ${c.closest.pageUrl} at ${Math.round(c.closest.score * 100)}% (place names ignored; ${c.siblings} sibling page${c.siblings === 1 ? "" : "s"} compared).` : "No sibling city pages to compare with yet.",
+    `## City page check`,
+    `City: ${fence(c.city)}`,
+    c.closest ? `Closest sibling: ${fence(c.closest.pageUrl)} at ${Math.round(c.closest.score * 100)}% (place names ignored; ${c.siblings} sibling page${c.siblings === 1 ? "" : "s"} compared).` : "No sibling city pages to compare with yet.",
     ...c.warnings.map((w) => `Warning: ${w}`),
     `Local proof counted: ${c.proofKinds} of ${PROOF_KINDS.length} kinds.`,
     "Local proof claimed (check each is true of this place; the plugin only checked it is in the copy and on no sibling page):",
