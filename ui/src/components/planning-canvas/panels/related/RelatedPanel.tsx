@@ -73,7 +73,6 @@ function useRelated(c: CanvasController, source: RelatedSource | null): { data: 
     enabled: !!companyId && !!source,
     staleTime: 0,
     gcTime: 0,
-    retry: false,
     queryFn: async (): Promise<RelatedResult> => {
       if (!source) return { groups: [], notes: [] };
       if (source.kind === "issue") {

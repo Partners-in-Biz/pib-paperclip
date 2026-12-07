@@ -402,8 +402,8 @@ export function ProjectDetail() {
   const partnerSharesQuery = useQuery({
     queryKey: queryKeys.projects.partnerShares(resolvedCompanyId ?? "", project?.id ?? ""),
     queryFn: () => partnerSharesApi.overview(resolvedCompanyId!, project!.id),
+    // The default retry already stops on that 404 and retries only transient failures.
     enabled: !!resolvedCompanyId && !!project?.id && canShareWithPartner && !memberGate.closed,
-    retry: false,
   });
   const membershipsQuery = useResourceMemberships(resolvedCompanyId);
   const membershipMutation = useResourceMembershipMutation(resolvedCompanyId);

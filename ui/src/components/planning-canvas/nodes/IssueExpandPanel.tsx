@@ -60,7 +60,7 @@ export function IssueExpandPanel({ issueId, slug }: { issueId: string; slug: str
         <SectionTitle>Subtasks</SectionTitle>
         {subtasks.isPending ? (
           <p className="text-xs text-muted-foreground">Loading…</p>
-        ) : subtasks.isError ? (
+        ) : subtasks.error && !subtasks.data ? (
           <p role="alert" className="text-xs text-destructive">Couldn't load subtasks.</p>
         ) : rows.length === 0 ? (
           <p className="text-xs text-muted-foreground">No subtasks.</p>

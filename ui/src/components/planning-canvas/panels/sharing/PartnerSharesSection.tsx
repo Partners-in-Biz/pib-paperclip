@@ -23,7 +23,7 @@ export function partnerShareErrorMessage(e: unknown): string {
 export function PartnerSharesSection({ companyId, boardId, onError }: { companyId: string; boardId: string; onError: (message: string) => void }) {
   const queryClient = useQueryClient();
   const key = queryKeys.planningCanvases.partnerShares(companyId, boardId);
-  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => planningCanvasesApi.partnerShares(companyId, boardId), retry: false });
+  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => planningCanvasesApi.partnerShares(companyId, boardId) });
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const fail = (e: unknown) => onError(partnerShareErrorMessage(e));
   const grant = useMutation({

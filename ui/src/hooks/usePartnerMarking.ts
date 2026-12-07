@@ -31,7 +31,6 @@ export function usePartnerMarking(companyId: string | null | undefined, projectI
     queryKey: queryKeys.projects.partnerShares(companyId ?? "", projectId ?? ""),
     queryFn: () => partnerSharesApi.overview(companyId!, projectId!),
     enabled: canMark && Boolean(projectId) && (role === "owner" || role === "admin"),
-    retry: false,
   });
   const projectShared = overview.data?.shares.some((share) => share.status === "pending" || share.status === "active") ?? false;
   return { canMark, projectShared };

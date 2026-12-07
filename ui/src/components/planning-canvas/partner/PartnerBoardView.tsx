@@ -162,7 +162,6 @@ export function PartnerBoardView({
   const { data, isLoading, error } = useQuery<PlanningCanvasBoardWithItems>({
     queryKey: queryKeys.planningCanvases.detail(shared.companyId, shared.id),
     queryFn: () => planningCanvasesApi.get(shared.companyId, shared.id),
-    retry: false,
     refetchOnWindowFocus: false,
   });
   return (

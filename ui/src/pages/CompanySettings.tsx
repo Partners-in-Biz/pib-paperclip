@@ -59,7 +59,6 @@ export function CompanySettings() {
   const boardAccessQuery = useQuery({
     queryKey: queryKeys.access.currentBoardAccess,
     queryFn: () => accessApi.getCurrentBoardAccess(),
-    retry: false,
   });
   const isInstanceAdmin = boardAccessQuery.data?.isInstanceAdmin === true;
 
@@ -384,7 +383,7 @@ export function CompanySettings() {
             {hostAiLoginNote && (
               <p className="text-xs text-muted-foreground">{hostAiLoginNote}</p>
             )}
-            {hostAiLoginMutation.isError && (
+            {hostAiLoginMutation.isError && ( // query-error-ok: a failed save (mutation), there is no cached read to show
               <p className="text-xs text-destructive">
                 {describeError(hostAiLoginMutation.error).body}
               </p>
