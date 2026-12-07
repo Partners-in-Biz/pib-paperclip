@@ -126,7 +126,31 @@ npx tsc --noEmit -p .     # typecheck (run `pnpm --filter @paperclipai/plugin-sd
 node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html + .js)
 ```
 
-Migrations 001–032 are applied on installed instances; 0.59.0 adds `033_seo_2026_upgrades.sql` (stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
+Migrations 001–033 are applied on installed instances; 0.59.0 added `033_seo_2026_upgrades.sql` and 0.62.0 adds `034_seo.sql` (both stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
+
+## 0.62.0: Release B (paged key-page link crawls, Map Pack from week 1, GBP checks; stop-first: migration 034)
+
+Release B of the PAR-16197 pipeline (T1 to T5b). It carries one additive migration, `034_seo.sql`, so the deploy is stop-first (plugin stopped, migration applied, plugin started).
+
+- **switch_log fix (`migrations/021_seo.sql:32`).** 021 allowed only `geo`, `ga4` and `chunks` in the `switch_log_feature_check` CHECK, but the code also logs `geoWeekly`, `growthScout` and `videoRepurpose`. Switching one of those changed the column and then threw, so the trail row was lost. 034 replaces the CHECK (added NOT VALID, then validated). Every old value is still allowed.
+- **New tables (all empty at deploy).** `link_crawls`, `link_key_edges` and `gbp_snapshots`: each has `company_id`, a `(company_id, ...)` index and `ON DELETE CASCADE` from `sprints` (edges cascade from their crawl). `gbp_snapshots` holds business facts only, no reviewer names or texts.
+- **Features.** Paged internal-link audits that pin the crawl list and key pages (`crawlId`), key-page inbound-link blocker, Map Pack tasks from week 1, review engine, `gbp-check` and snapshots, monthly GBP routing, citation target 80 and 25 South African directory seeds.
+
+### Running sprints: what changes
+
+| Change | Reaches running (v4) sprints? | Approval |
+|---|---|---|
+| Key-page link blocker (T2b), citation finding and monthly lines (T5b) | No: `template_version >= 5` only | Peet D |
+| New plan keys, playbooks, rubric (T5a) | No: new keys only; existing playbook text unchanged | PiB row 6 |
+| `internal-link-audit` `crawlId` param (T2b) | Optional; without it the tool answers as before | none needed |
+| `switch_log` CHECK widened (T1) | Yes, for every sprint: it only allows more values | Ada |
+
+### Rollback B (revert 0.62.0 to 0.61.0)
+
+- The old code ignores the three new tables. Crawl and snapshot rows stay for a re-deploy.
+- The widened CHECK accepts every old value, so no revert step is needed. Keep it: narrowing it again fails on any `geoWeekly`, `growthScout` or `videoRepurpose` row logged since.
+- Open `links-key`, `gbp` and `citations` findings stay as ordinary findings.
+- To remove the tables anyway, after rolling back: `DROP TABLE link_key_edges; DROP TABLE link_crawls; DROP TABLE gbp_snapshots;` in the plugin schema.
 
 ## 0.60.0: Release A (crawl gate, no migration)
 
