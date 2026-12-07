@@ -34,6 +34,7 @@ import { heartbeatService } from "../services/heartbeat.js";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { MEMBER_RESTRICTION_ROUTE_TABLE } from "../services/member-restriction/route-table.js";
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
+import { createOwnPartnerComment, createOwnPartnerTaskRequest } from "../services/partner-input.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { installPartnersPlugin } from "./helpers/partner-share-matrix-seed.js";
@@ -95,7 +96,7 @@ describe("partner shared project writes database support", () => {
     const [p] = await db.insert(projects).values({ companyId: H, name: `Shared ${randomUUID().slice(0, 6)}` }).returning();
     const linkOf = (partner: string) => (partner === P ? linkP : linkQ);
     const values = [{ partner: P, role: roles.P }, ...(roles.Q ? [{ partner: Q, role: roles.Q }] : [])].map(({ partner, role }) => ({
-      companyId: H, projectId: p!.id, partnerCompanyId: partner, partnerLinkId: linkOf(partner), role, status: "active",
+      companyId: H, projectId: p!.id, partnerCompanyId: partner, partnerLinkId: linkOf(partner), role, status: "active" as const,
       invitedByUserId: HOWNER, acceptedAt: new Date(),
     }));
     const rows = await db.insert(projectPartnerShares).values(values).returning();
@@ -118,7 +119,7 @@ describe("partner shared project writes database support", () => {
     request(app).get(`${base(shareId, companyId)}/task-requests`).set(headers);
   const listComments = (shareId: string, issueId: string, headers: Headers, companyId = P) =>
     request(app).get(`${base(shareId, companyId)}/issues/${issueId}/comments`).set(headers);
-  const proposal = (title = `Proposal ${randomUUID().slice(0, 6)}`) => ({ title, description: "Partner text", priority: "high" });
+  const proposal = (title = `Proposal ${randomUUID().slice(0, 6)}`) => ({ title, description: "Partner text", priority: "high" as const });
 
   const n = async (table: typeof issueComments | typeof agentWakeupRequests | typeof activityLog | typeof heartbeatRuns, companyId: string) =>
     (await db.select({ n: count() }).from(table).where(eq(table.companyId, companyId)))[0]!.n;
@@ -278,6 +279,27 @@ describe("partner shared project writes database support", () => {
     expect(await db.select().from(projectPartnerTaskRequests).where(eq(projectPartnerTaskRequests.shareId, shareP))).toEqual([]);
   });
 
+  it("the write itself re-checks the share under its lock: a share revoked after the resolver read it writes nothing", async () => {
+    const { projectId, shareP } = await sharedProject();
+    const t = await sharedTask(projectId);
+    const grant = { hostCompanyId: H, partnerCompanyId: P, share: { id: shareP }, userId: POWNER };
+    expect(await createOwnPartnerComment(db, grant, { issueId: t.id, body: "ok" })).toMatchObject({ ok: true });
+    for (const change of [
+      { status: "revoked", revokedAt: new Date() },
+      { status: "pending" },
+    ] as const) {
+      await db.update(projectPartnerShares).set(change).where(eq(projectPartnerShares.id, shareP));
+      expect(await createOwnPartnerComment(db, grant, { issueId: t.id, body: "late" })).toEqual({ ok: false, reason: "refused" });
+      expect(await createOwnPartnerTaskRequest(db, grant, proposal())).toEqual({ ok: false, reason: "refused" });
+    }
+    // Another partner company holding this share id is refused too.
+    await db.update(projectPartnerShares).set({ status: "active", revokedAt: null }).where(eq(projectPartnerShares.id, shareP));
+    expect(await createOwnPartnerComment(db, { ...grant, partnerCompanyId: Q }, { issueId: t.id, body: "other" })).toEqual({ ok: false, reason: "refused" });
+    expect((await db.select({ body: issuePartnerComments.body }).from(issuePartnerComments).where(eq(issuePartnerComments.shareId, shareP))))
+      .toEqual([{ body: "ok" }]);
+    expect(await db.select().from(projectPartnerTaskRequests).where(eq(projectPartnerTaskRequests.shareId, shareP))).toEqual([]);
+  });
+
   it("refused characters answer 422 on both writes and write nothing; an over-long body answers 400 like a host comment", async () => {
     const { projectId, shareP } = await sharedProject();
     const t = await sharedTask(projectId);
@@ -408,9 +430,9 @@ describe("partner shared project writes database support", () => {
       const { projectId, shareP } = await sharedProject();
       const t = await sharedTask(projectId);
       await db.insert(projectPartnerTaskRequests).values([
-        ...Array.from({ length: L.pendingTaskRequestsPerShare - 1 }, (_v, i) => ({ companyId: H, shareId: shareP, authorUserId: POWNER, title: `p${i}`, priority: "low",
+        ...Array.from({ length: L.pendingTaskRequestsPerShare - 1 }, (_v, i) => ({ companyId: H, shareId: shareP, authorUserId: POWNER, title: `p${i}`, priority: "low" as const,
           createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) })),
-        { companyId: H, shareId: shareP, authorUserId: POWNER, title: "decided", priority: "low", status: "declined" },
+        { companyId: H, shareId: shareP, authorUserId: POWNER, title: "decided", priority: "low" as const, status: "declined" as const },
       ]);
       const last = await propose(shareP, as(POWNER), proposal());
       expect(last.status).toBe(201);
