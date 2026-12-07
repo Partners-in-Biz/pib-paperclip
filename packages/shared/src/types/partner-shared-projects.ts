@@ -63,6 +63,37 @@ export interface SharedProjectInvite {
   invitedAt: string;
 }
 
+/** Host single-task read (plan 5.3): the text partners read, as stored when a person last marked the task. */
+export interface IssueSharedCopy {
+  title: string;
+  description: string | null;
+  sharedAt: string;
+  /** True when the task's title or description changed since; "Update shared copy" replaces it. */
+  differsFromTask: boolean;
+}
+
+/** Host single-task read: the partner company whose accepted proposal created the task. */
+export interface IssueExternalAuthor {
+  companyId: string;
+  companyName: string | null;
+}
+
+/** `PUT /api/issues/:id/external-visibility`. */
+export interface IssueExternalVisibilityResult {
+  issueId: string;
+  externalVisibility: IssueExternalVisibility;
+  sharedCopy: IssueSharedCopy | null;
+}
+
+/** `PUT /api/issues/:id/comments/:commentId/visibility`. */
+export interface IssueCommentVisibilityResult {
+  commentId: string;
+  issueId: string;
+  visibility: IssueCommentVisibility;
+  /** The task's project when the comment was marked; null when internal. */
+  externalSharedProjectId: string | null;
+}
+
 export const PARTNER_SHARED_PROJECT_LIMITS = {
   titleMaxLength: 240,
   descriptionMaxLength: 20_000,

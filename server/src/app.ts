@@ -161,6 +161,7 @@ import { personalNoteRoutes } from "./routes/personal-notes.js";
 import { planningCanvasRoutes } from "./routes/planning-canvases.js";
 import { planningCanvasSharingRoutes } from "./routes/planning-canvas-sharing.js";
 import { partnerShareRoutes } from "./routes/partner-shares.js";
+import { issueExternalVisibilityRoutes } from "./routes/issue-external-visibility.js";
 import { planningCanvasCommentRoutes } from "./routes/planning-canvas-comments.js";
 import { planningCanvasChatRoutes } from "./routes/planning-canvas-chat.js";
 import { planningCanvasSourceRoutes } from "./routes/planning-canvas-sources.js";
@@ -876,6 +877,7 @@ export async function createApp(
   api.use(planningCanvasRoutes(db));
   api.use(planningCanvasSharingRoutes(db));
   api.use(partnerShareRoutes(db));
+  api.use(issueExternalVisibilityRoutes(db));
   api.use(planningCanvasCommentRoutes(db));
   api.use(planningCanvasChatRoutes(db));
   api.use(planningCanvasSourceRoutes(db));
