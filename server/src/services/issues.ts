@@ -11623,7 +11623,7 @@ export function issueService(db: Db) {
         issueData.executionWorkspacePreference !== undefined
           ? issueData.executionWorkspacePreference
           : existing.executionWorkspacePreference;
-      const nextExecutionWorkspaceSettings =
+      let nextExecutionWorkspaceSettings =
         issueData.executionWorkspaceSettings !== undefined
           ? parseIssueExecutionWorkspaceSettings(
               issueData.executionWorkspaceSettings,
@@ -11635,6 +11635,48 @@ export function issueService(db: Db) {
         patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
           ? { ...nextExecutionWorkspaceSettings }
           : null;
+      } else if (
+        projectChanged &&
+        !nextProjectWorkspaceId &&
+        !nextExecutionWorkspaceId &&
+        (nextExecutionWorkspaceSettings?.mode === "isolated_workspace" ||
+          nextExecutionWorkspaceSettings?.mode === "operator_branch") &&
+        (!nextExecutionWorkspaceSettings.workspaceStrategy?.type ||
+          nextExecutionWorkspaceSettings.workspaceStrategy.type ===
+            "git_worktree")
+      ) {
+        const targetHasProjectWorkspace = nextProjectId
+          ? Boolean(
+              await dbOrTx
+                .select({ id: projectWorkspaces.id })
+                .from(projectWorkspaces)
+                .where(
+                  and(
+                    eq(projectWorkspaces.companyId, existing.companyId),
+                    eq(projectWorkspaces.projectId, nextProjectId),
+                  ),
+                )
+                .limit(1)
+                .then((rows: Array<{ id: string }>) => rows[0] ?? null),
+            )
+          : false;
+        if (!targetHasProjectWorkspace) {
+          const downgraded: Record<string, unknown> = {
+            ...nextExecutionWorkspaceSettings,
+            mode: "shared_workspace",
+          };
+          if (
+            nextExecutionWorkspaceSettings.workspaceStrategy?.type ===
+            "git_worktree"
+          ) {
+            delete downgraded.workspaceStrategy;
+          }
+          nextExecutionWorkspaceSettings =
+            parseIssueExecutionWorkspaceSettings(downgraded);
+          patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
+            ? { ...nextExecutionWorkspaceSettings }
+            : null;
+        }
       }
       if (nextProjectWorkspaceId) {
         await assertValidProjectWorkspace(
