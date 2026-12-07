@@ -24,6 +24,7 @@ import { cwvFindings, runPagespeed, RUN_PAGESPEED_PSI_TIMEOUT_MS, type PageHealt
 import { companyInfo, errorMessage, num, oneOf, SeoError, str, urlParam, type Env, type Params } from "./common.js";
 import { sameSiteHost, stripCacheBusters } from "./url-guards.js";
 import { requireSprint } from "./context.js";
+import { applyKeySlice, planKeyCrawl } from "./key-page-links.js";
 
 async function targetFor(env: Env, companyId: string, params: Params): Promise<{ sprint: db.Sprint | null; url: string }> {
   const sprintId = str(params, "sprintId");
@@ -182,12 +183,18 @@ export async function crawlerSimTool(env: Env, companyId: string, params: Params
 export async function internalLinkAuditTool(env: Env, companyId: string, params: Params) {
   const { sprint, url } = await targetFor(env, companyId, params);
   const sitemapUrl = str(params, "sitemapUrl", { max: 2000 });
-  const result = await runInternalLinkAudit(env.site, {
+  const startAt = num(params, "startAt", { integer: true, min: 0 }) ?? 0;
+  // PAR-16197 T2b: a v5 sprint's crawl pins its list and key pages on the first slice (startAt 0); later slices pass crawlId.
+  const keyPlan = await planKeyCrawl(env, sprint, { startAt, crawlId: str(params, "crawlId", { max: 100 }) ?? null });
+  const full = await runInternalLinkAudit(env.site, {
     siteUrl: sprint?.siteUrl ?? url,
     sitemapUrl: sitemapUrl ? urlParam(sitemapUrl, sprint?.siteUrl ?? url) : null,
     maxPages: num(params, "maxPages", { integer: true, min: 1, max: 40 }) ?? 25,
-    startAt: num(params, "startAt", { integer: true, min: 0 }) ?? 0,
+    startAt,
+    ...(keyPlan?.pinned ? { pinned: keyPlan.pinned } : keyPlan?.keyPages ? { keyPages: keyPlan.keyPages } : {}),
   });
+  const keyLinks = keyPlan && sprint ? await applyKeySlice(env, sprint, keyPlan, full, startAt, recordCheckFindings) : null;
+  const { crawlList: _list, crawlListPartial: _listPartial, keyEdges: _edges, ...result } = full;
   // Orphans are only meaningful for a complete crawl; a partial run returns none and stores nothing.
   const stored = result.partial
     ? { recorded: 0, resolved: 0 }
@@ -198,7 +205,7 @@ export async function internalLinkAuditTool(env: Env, companyId: string, params:
       result.findings.filter((f) => f.category === "links"),
       result.crawledPages.map((page) => ({ category: "links", url: page })),
     );
-  return { ...result, stored };
+  return { ...result, stored, ...(keyLinks ? { crawlId: keyLinks.crawlId, keyPageLinks: keyLinks } : {}) };
 }
 
 export async function checkSoft404Tool(env: Env, companyId: string, params: Params) {

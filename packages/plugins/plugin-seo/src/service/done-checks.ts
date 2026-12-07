@@ -20,6 +20,7 @@ import { completionBlocker } from "../engine/guards.js";
 import { needsSignoff, type AutopilotMode } from "../engine/sprint.js";
 import { playbookFor } from "../templates/playbooks.js";
 import { groupBlockerFor } from "./chunks.js";
+import { keyPageLinkBlocker } from "./key-page-links.js";
 
 export const TASK_CHECK_LABEL = "SEO sprint task";
 
@@ -75,7 +76,7 @@ export async function checkTaskClose(issue: DoneCheckIssue, ctx: PluginContext):
   const sprint = open ? await db.getSprint(ctx.db, issue.companyId, task.sprintId) : null;
   // The same completion rules `complete-task` applies (w5/w6: social posts linked; keywords; directories; day-90 snapshot).
   // A task split into page groups is complete only after the last group (service/chunks.ts).
-  const blocker = open ? (completionBlocker(task.taskType, await db.completionFacts(ctx.db, task.sprintId), task.templateKey) ?? (await groupBlockerFor(ctx.db, issue.companyId, task))) : null;
+  const blocker = open ? (completionBlocker(task.taskType, await db.completionFacts(ctx.db, task.sprintId), task.templateKey) ?? (await groupBlockerFor(ctx.db, issue.companyId, task)) ?? (await keyPageLinkBlocker(ctx.db, issue.companyId, task))) : null;
   return taskCloseResult(task, issue.id, { mode: sprint?.autopilotMode ?? "safe", blocker });
 }
 

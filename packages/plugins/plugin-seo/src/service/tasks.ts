@@ -56,6 +56,7 @@ import { addNeedsYou, closeItemsForClosedTask, closeNeedsYouItems, STANDARD_KEYS
 import { publishTaskDone, releaseAnnouncements } from "./handoff.js";
 import { signoffReviewBrief } from "./review.js";
 import { linkSiteItem } from "../engine/items.js";
+import { keyPageLinkBlocker } from "./key-page-links.js";
 import { cancelGroups, groupBlockerFor, openGroups, parentSplitSection, planForNewIssue, splitOnStart } from "./chunks.js";
 
 export function taskCopy(task: db.SprintTask): TaskCopy {
@@ -640,6 +641,9 @@ export async function completeTask(env: Env, companyId: string, actor: Actor, pa
     // A task split into page groups is completed after the last group is done.
     const groups = await groupBlockerFor(env.ctx.db, companyId, task);
     if (groups) throw new SeoError(groups);
+    // PAR-16197 T2b: a v5 money page waits for a complete crawl that finds 2+ links to it.
+    const keyLinks = await keyPageLinkBlocker(env.ctx.db, companyId, task);
+    if (keyLinks) throw new SeoError(keyLinks);
   }
   const now = new Date().toISOString();
   const record = { ...evidence, by: actorId(actor), byKind: actor.kind, at: now, previous: task.evidence ?? undefined };
