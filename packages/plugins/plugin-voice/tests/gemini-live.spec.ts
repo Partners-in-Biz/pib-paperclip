@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { liveSessionAction } from "../src/actions.js";
 import { settingsFrom } from "../src/config.js";
-import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS } from "../src/gemini-live.js";
+import { GEMINI_LIVE_FIELD_MASK, GEMINI_LIVE_LOCKED_FIELDS, POST_TO_AGENT_DECLARATION } from "../src/gemini-live.js";
 import { LIVE_CONTEXT_MICRO_USD_PER_MIN, LIVE_SCREEN_MICRO_USD_PER_MIN, LIVE_SLICE_MINUTES, liveSliceMicroUsd } from "../src/live-price.js";
 import { reserveLiveSlice } from "../src/spend.js";
 
@@ -11,7 +11,10 @@ const COMPANY = "11111111-1111-4111-8111-111111111111";
 const XAI_KEY = "xai-SECRETVALUE0000xai";
 const GEMINI_KEY = "AIzaSECRETVALUE1111gemini";
 const NOW = "2026-12-03T10:00:00.000Z";
-const LOW = 430_000;
+const LOW = 610_000;
+/** PAR-16828 caps: USD 5 a day, USD 25 a month. */
+const DAY_CAP = 5_000_000;
+const MONTH_CAP = 25_000_000;
 const MASK = "model,generationConfig,realtimeInputConfig,inputAudioTranscription,outputAudioTranscription,contextWindowCompression,proactivity,tools";
 const GEMINI_CFG = {
   xaiApiKey: { type: "secret_ref", secretId: "x" },
@@ -77,20 +80,19 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("live-price", () => {
-  it("pins the slice: 5 minutes, LOW at USD 0.43 (context 0.06/min), MINIMAL 0.415, HIGH 0.475", () => {
+  it("pins the slice: 5 minutes, LOW at USD 0.61 (context 0.096/min), MINIMAL 0.595, HIGH 0.655", () => {
     expect(LIVE_SLICE_MINUTES).toBe(5);
-    expect(LIVE_CONTEXT_MICRO_USD_PER_MIN).toBe(60_000);
+    expect(LIVE_CONTEXT_MICRO_USD_PER_MIN).toBe(96_000);
     expect(liveSliceMicroUsd("LOW")).toBe(LOW);
-    expect(liveSliceMicroUsd("MINIMAL")).toBe(415_000);
-    expect(liveSliceMicroUsd("HIGH")).toBe(475_000);
+    expect(liveSliceMicroUsd("MINIMAL")).toBe(595_000);
+    expect(liveSliceMicroUsd("HIGH")).toBe(655_000);
   });
 
-  it("refuses a third LOW slice in one UTC day", async () => {
+  it("takes eight LOW slices (40 min) in one UTC day and refuses the ninth", async () => {
     const h = host();
-    expect((await reserveLiveSlice(h.ctx, LOW)).ok).toBe(true);
-    expect((await reserveLiveSlice(h.ctx, LOW)).ok).toBe(true);
+    for (let i = 0; i < 8; i++) expect((await reserveLiveSlice(h.ctx, LOW)).ok).toBe(true);
     expect(await reserveLiveSlice(h.ctx, LOW)).toEqual({ ok: false, reason: "budget_day" });
-    expect(h.store.get("day:2026-12-03")).toBe(2 * LOW);
+    expect(h.store.get("day:2026-12-03")).toBe(8 * LOW);
   });
 });
 
@@ -126,9 +128,9 @@ describe("the Gemini mint", () => {
         realtimeInputConfig: { automaticActivityDetection: { disabled: false }, activityHandling: "START_OF_ACTIVITY_INTERRUPTS" },
         inputAudioTranscription: { customVocabulary: ["PiB", "Ren"] },
         outputAudioTranscription: {},
-        contextWindowCompression: { triggerTokens: "5000", slidingWindow: { targetTokens: "2500" } },
+        contextWindowCompression: { triggerTokens: "8000", slidingWindow: { targetTokens: "5000" } },
         proactivity: { proactiveAudio: true, proactiveVideo: false },
-        tools: [],
+        tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION] }],
       },
     });
     expect(body.bidiGenerateContentSetup).not.toHaveProperty("sessionResumption");
@@ -166,7 +168,7 @@ describe("the Gemini mint", () => {
     expect(body.bidiGenerateContentSetup.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "HIGH" });
     // An undetected language leaves the code out; Gemini detects it.
     expect(body.bidiGenerateContentSetup.generationConfig.speechConfig).not.toHaveProperty("languageCode");
-    expect(h.store.get("day:2026-12-03")).toBe(475_000);
+    expect(h.store.get("day:2026-12-03")).toBe(655_000);
   });
 });
 
@@ -177,11 +179,11 @@ describe("screen share (T5)", () => {
     expect(settingsFrom({ liveScreenShareEnabled: true }).liveScreenShareEnabled).toBe(true);
   });
 
-  it("prices the screen add-on at USD 0.004 a minute: LOW 0.43 becomes 0.45", () => {
+  it("prices the screen add-on at USD 0.004 a minute: LOW 0.61 becomes 0.63", () => {
     expect(LIVE_SCREEN_MICRO_USD_PER_MIN).toBe(4_000);
     expect(liveSliceMicroUsd("LOW", false)).toBe(LOW);
-    expect(liveSliceMicroUsd("LOW", true)).toBe(450_000);
-    expect(liveSliceMicroUsd("HIGH", true)).toBe(495_000);
+    expect(liveSliceMicroUsd("LOW", true)).toBe(630_000);
+    expect(liveSliceMicroUsd("HIGH", true)).toBe(675_000);
   });
 
   it("on: proactiveVideo in the locked proactivity entry, same top-level mask, add-on reserved, toggle offered", async () => {
@@ -192,9 +194,9 @@ describe("screen share (T5)", () => {
     expect(body.bidiGenerateContentSetup.proactivity).toEqual({ proactiveAudio: true, proactiveVideo: true });
     expect(body.fieldMask).toBe(MASK);
     expect(body.fieldMask).not.toContain(".");
-    expect(body.bidiGenerateContentSetup.contextWindowCompression).toEqual({ triggerTokens: "5000", slidingWindow: { targetTokens: "2500" } });
-    expect(h.store.get("day:2026-12-03")).toBe(450_000);
-    expect(h.store.get("month:2026-12")).toBe(450_000);
+    expect(body.bidiGenerateContentSetup.contextWindowCompression).toEqual({ triggerTokens: "8000", slidingWindow: { targetTokens: "5000" } });
+    expect(h.store.get("day:2026-12-03")).toBe(630_000);
+    expect(h.store.get("month:2026-12")).toBe(630_000);
     expect(out).toMatchObject({ provider: "gemini", screenShare: true });
   });
 
@@ -206,7 +208,7 @@ describe("screen share (T5)", () => {
   });
 
   it("a Grok fallback never offers the toggle", async () => {
-    const h = host({ ...GEMINI_CFG, liveScreenShareEnabled: true }, { "day:2026-12-03": 900_000 });
+    const h = host({ ...GEMINI_CFG, liveScreenShareEnabled: true }, { "day:2026-12-03": DAY_CAP - 100_000 });
     const out = await liveSessionAction(h.ctx, user(), asFetch(provider()), { agentId: "agent-1" });
     expect(out).toMatchObject({ provider: "grok", fallbackReason: "budget_day" });
     expect(out).not.toHaveProperty("screenShare");
@@ -271,7 +273,7 @@ describe("fallback to Grok", () => {
   });
 
   it("day cap: refused with budget_day, nothing written", async () => {
-    const h = host(GEMINI_CFG, { "day:2026-12-03": 600_000, "month:2026-12": 600_000 });
+    const h = host(GEMINI_CFG, { "day:2026-12-03": DAY_CAP - LOW + 1, "month:2026-12": DAY_CAP - LOW + 1 });
     const f = provider();
     expect(await liveSessionAction(h.ctx, user(), asFetch(f))).toMatchObject({ provider: "grok", fallbackReason: "budget_day" });
     expect(h.state.set).not.toHaveBeenCalled();
@@ -279,17 +281,17 @@ describe("fallback to Grok", () => {
   });
 
   it("month cap: refused with budget_month even on a fresh day", async () => {
-    const h = host(GEMINI_CFG, { "month:2026-12": 4_600_000 });
+    const h = host(GEMINI_CFG, { "month:2026-12": MONTH_CAP - LOW + 1 });
     const f = provider();
     expect(await liveSessionAction(h.ctx, user(), asFetch(f))).toMatchObject({ provider: "grok", fallbackReason: "budget_month" });
     expect(h.state.set).not.toHaveBeenCalled();
     expect(geminiCalls(f)).toHaveLength(0);
   });
 
-  it("an exact fit is allowed: day at 570,000 takes one more LOW slice", async () => {
-    const h = host(GEMINI_CFG, { "day:2026-12-03": 570_000, "month:2026-12": 570_000 });
+  it("an exact fit is allowed: a day at the cap minus one LOW slice takes one more", async () => {
+    const h = host(GEMINI_CFG, { "day:2026-12-03": DAY_CAP - LOW, "month:2026-12": DAY_CAP - LOW });
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ provider: "gemini" });
-    expect(h.store.get("day:2026-12-03")).toBe(1_000_000);
+    expect(h.store.get("day:2026-12-03")).toBe(DAY_CAP);
   });
 
   it("an unreadable counter value fails closed with state_error", async () => {
@@ -303,20 +305,20 @@ describe("fallback to Grok", () => {
 describe("UTC rollover", () => {
   it("a new UTC day has a fresh day count; the month keeps adding up", async () => {
     vi.setSystemTime(new Date("2026-12-03T23:59:00Z"));
-    const h = host();
+    const h = host(GEMINI_CFG, { "day:2026-12-03": DAY_CAP - 2 * LOW, "month:2026-12": DAY_CAP - 2 * LOW });
     await liveSessionAction(h.ctx, user(), asFetch(provider()));
     await liveSessionAction(h.ctx, user(), asFetch(provider()));
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ fallbackReason: "budget_day" });
     vi.setSystemTime(new Date("2026-12-04T00:00:01Z"));
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ provider: "gemini" });
-    expect(h.store.get("day:2026-12-03")).toBe(2 * LOW);
+    expect(h.store.get("day:2026-12-03")).toBe(DAY_CAP);
     expect(h.store.get("day:2026-12-04")).toBe(LOW);
-    expect(h.store.get("month:2026-12")).toBe(3 * LOW);
+    expect(h.store.get("month:2026-12")).toBe(DAY_CAP + LOW);
   });
 
   it("a new UTC month has a fresh month count", async () => {
     vi.setSystemTime(new Date("2026-12-31T23:59:59Z"));
-    const h = host(GEMINI_CFG, { "month:2026-12": 4_900_000 });
+    const h = host(GEMINI_CFG, { "month:2026-12": MONTH_CAP - 100_000 });
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ fallbackReason: "budget_month" });
     vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ provider: "gemini" });
@@ -353,14 +355,14 @@ describe("release on a failed mint", () => {
 
 describe("concurrency", () => {
   it("two reservations at once are serialised: one fits, the other is refused", async () => {
-    const h = host(GEMINI_CFG, { "day:2026-12-03": 500_000, "month:2026-12": 500_000 });
+    const h = host(GEMINI_CFG, { "day:2026-12-03": DAY_CAP - LOW - 100_000, "month:2026-12": DAY_CAP - LOW - 100_000 });
     const [a, b] = await Promise.all([
       liveSessionAction(h.ctx, user(), asFetch(provider())),
       liveSessionAction(h.ctx, user(), asFetch(provider())),
     ]);
     expect([a.provider, b.provider].sort()).toEqual(["gemini", "grok"]);
-    expect(h.store.get("day:2026-12-03")).toBe(930_000);
-    expect(h.store.get("month:2026-12")).toBe(930_000);
+    expect(h.store.get("day:2026-12-03")).toBe(DAY_CAP - 100_000);
+    expect(h.store.get("month:2026-12")).toBe(DAY_CAP - 100_000);
   });
 
   it("two that both fit both count in full", async () => {
@@ -406,11 +408,11 @@ describe("state failures never under-count", () => {
   });
 
   it("a later call after a failed write still sees the over-count", async () => {
-    const h = host(GEMINI_CFG, { "day:2026-12-03": 0, "month:2026-12": 4_500_000 });
+    const h = host(GEMINI_CFG, { "day:2026-12-03": 0, "month:2026-12": MONTH_CAP - LOW - 100_000 });
     h.fail((op, index) => op === "set" && index === 2);
     await liveSessionAction(h.ctx, user(), asFetch(provider()));
     h.fail(null);
-    expect(h.store.get("month:2026-12")).toBe(4_500_000 + LOW);
+    expect(h.store.get("month:2026-12")).toBe(MONTH_CAP - 100_000);
     expect(await liveSessionAction(h.ctx, user(), asFetch(provider()))).toMatchObject({ fallbackReason: "budget_month" });
   });
 });

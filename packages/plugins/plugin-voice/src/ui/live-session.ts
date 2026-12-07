@@ -4,7 +4,8 @@ import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.j
 import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
-import type { LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import type { LiveToolCall, LiveTransport, LiveTransportEvents } from "./live-transport.js";
+import { GEMINI_POST_TO_AGENT } from "../namespace.js";
 import { GeminiLiveTransport } from "./live-transport-gemini.js";
 import { XaiLiveTransport } from "./live-transport-xai.js";
 import type { CallRecord, LiveTurnRow, LogEntry, SaveTarget } from "./transcript-report.js";
@@ -67,6 +68,13 @@ export interface LiveSessionInfo {
   companyVoice?: string;
   /** Gemini: the company allows screen share (`liveScreenShareEnabled`, plan T5). */
   screenShare?: boolean;
+  /** Gemini: the model the token is locked to (for the transcript stamp). */
+  model?: string;
+}
+
+/** What the transcript stamp calls the engine that spoke. */
+export function engineLabel(info: LiveSessionInfo, onGemini: boolean): string {
+  return onGemini ? `Gemini Live (${info.model ?? "gemini"})` : "Grok live";
 }
 
 export interface LiveSessionOptions {
@@ -124,6 +132,12 @@ export interface LiveSessionOptions {
    * socket the call opens; false as soon as the call moves to Grok.
    */
   onScreenShare?: (available: boolean) => void;
+  /**
+   * PAR-16828: on a Gemini socket the voice is a real conversation. Gemini answers by itself with these instructions
+   * (the call-start briefing), what the person says is not posted, and only a `post_to_agent` call goes to the agent.
+   * A call that moves to Grok goes back to `instructions` and passes every utterance on, as before.
+   */
+  conversation?: { instructions: string };
 }
 
 /** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
@@ -258,6 +272,10 @@ export class LiveSession {
   private userSpeaking = false;
   /** Last value given to `onScreenShare` (null: not told yet). */
   private screenAvailable: boolean | null = null;
+  /** Engines that spoke in this call, in order (the transcript stamp). */
+  private readonly engines: string[] = [];
+  /** `post_to_agent` calls answered in this call. */
+  private handOffs = 0;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -341,8 +359,37 @@ export class LiveSession {
     });
   }
 
-  private turnRows(): { liveTurns?: LiveTurnRow[] } {
-    return this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {};
+  private turnRows(): { liveTurns?: LiveTurnRow[]; liveEngine?: string; handOffs?: number } {
+    return {
+      ...(this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {}),
+      ...(this.engines.length > 0 ? { liveEngine: this.engines.join(", then ") } : {}),
+      ...(this.handOffs > 0 ? { handOffs: this.handOffs } : {}),
+    };
+  }
+
+  /** The current socket is the Gemini conversation (not the pass-everything-on voice). */
+  private conversing(): boolean {
+    return !!this.opts.conversation && this.info.provider === "gemini" && !this.geminiOff;
+  }
+
+  /**
+   * `post_to_agent` (PAR-16828): answered at once so Gemini keeps talking; the post runs in the background through
+   * the same path as a spoken turn, so the agent's reply is watched and spoken as an `[Update]`.
+   */
+  private onToolCall(transport: LiveTransport, call: LiveToolCall): void {
+    const answer = (response: Record<string, unknown>) => transport.sendToolResponse?.(call.id, call.name, response);
+    if (call.name !== GEMINI_POST_TO_AGENT) {
+      answer({ error: "Unknown function." });
+      return;
+    }
+    const text = typeof call.args.text === "string" ? call.args.text.trim() : "";
+    if (!text) {
+      answer({ error: "Nothing to pass on: ask what they want done." });
+      return;
+    }
+    this.handOffs += 1;
+    answer({ result: "Passed on. The agent works on it in the background; its reply will come as an [Update]." });
+    void this.sendTurn(text);
   }
 
   /** Handlers ignore a transport that is no longer `this.transport`, so a replaced one cannot end the call. */
@@ -423,6 +470,8 @@ export class LiveSession {
       audio: (pcm, sampleRate) => {
         if (!live()) return;
         if (gemini) this.geminiHeard = true;
+        const engine = engineLabel(info, gemini);
+        if (this.engines[this.engines.length - 1] !== engine) this.engines.push(engine);
         this.player.enqueue(pcm, sampleRate);
         this.markFirstAudio();
         this.setState("speaking");
@@ -455,7 +504,8 @@ export class LiveSession {
       transcriptIn: (itemId, text, final) => {
         if (!live()) return;
         if (text.trim()) this.upsert(itemId, "you", text, final);
-        if (final && text.trim()) this.queueTurn(itemId, text.trim());
+        // In the conversation Gemini answers itself; only `post_to_agent` reaches the agent.
+        if (final && text.trim() && !(gemini && this.opts.conversation)) this.queueTurn(itemId, text.trim());
       },
       transcriptOut: (id, text, final) => {
         if (live()) this.upsert(id, "voice", text, final);
@@ -472,6 +522,9 @@ export class LiveSession {
       },
       error: (text, code) => {
         if (live()) this.onProviderError(text, code);
+      },
+      toolCall: (call) => {
+        if (live()) this.onToolCall(transport, call);
       },
       goAway: (timeLeftMs) => {
         if (!live() || !gemini) return;
@@ -914,7 +967,8 @@ export class LiveSession {
     const transport = this.transport;
     if (!transport) return;
     const resumeHandle = this.openMode === "resume" ? this.lastHandle : null;
-    transport.configure({ info: this.info, instructions: this.opts.instructions, ...(resumeHandle ? { resumeHandle } : {}) });
+    const instructions = this.conversing() ? this.opts.conversation!.instructions : this.opts.instructions;
+    transport.configure({ info: this.info, instructions, ...(resumeHandle ? { resumeHandle } : {}) });
     if (resumeHandle) {
       // The same Gemini session goes on: no greeting and no replay; it already has the conversation.
       this.replayOnOpen = false;
@@ -1053,8 +1107,15 @@ export class LiveSession {
     return this.agentNames.get(agentId) ?? "An agent";
   }
 
+  /** Nothing is speaking and the person is not talking: an update can go out now. */
+  private canDeliver(): boolean {
+    return !this.responseActive && !this.player.playing && !this.userSpeaking;
+  }
+
   private async pollReplies(): Promise<void> {
     if (this.closed || this.watched.size === 0) return;
+    // Updates held while the person was talking go out at the next quiet tick.
+    if (this.queuedUpdates.length > 0 && this.canDeliver()) this.deliverUpdates();
     let replies: Array<{ ref: string; from: string; text: string }>;
     try {
       replies = await this.collectReplies();
@@ -1074,12 +1135,13 @@ export class LiveSession {
       );
       this.addNote(`${r.from} replied on ${r.ref}.`);
     }
-    if (!this.responseActive && !this.player.playing) this.deliverUpdates();
+    if (this.canDeliver()) this.deliverUpdates();
   }
 
   /** Long runs: once per wait, the voice says the agent is still on it (the reply is spoken when it lands). */
   private noteStillWorking(): void {
-    if (this.awaitingSince === null || this.workingSaid) return;
+    // The conversation already said it passed the request on, and talks about other things meanwhile.
+    if (this.awaitingSince === null || this.workingSaid || this.conversing()) return;
     if (Date.now() - this.awaitingSince < (this.opts.workingNoticeMs ?? WORKING_NOTICE_MS)) return;
     this.workingSaid = true;
     this.queuedUpdates.push("[Status] The agent is still working on it. Say so in a few words; you will tell them when it replies.");

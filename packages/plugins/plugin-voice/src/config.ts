@@ -66,7 +66,7 @@ export const instanceConfigSchema: JsonSchema = {
       enum: ["grok", "gemini"],
       default: "grok",
       description:
-        "The engine the waveform call runs on. Gemini needs the Gemini key and has a shared budget (USD 1 a day, USD 5 a month); past it, or on any Gemini error, the call runs on Grok.",
+        "The engine the waveform call runs on. Gemini needs the Gemini key and has a shared budget (USD 5 a day, USD 25 a month); past it, or on any Gemini error, the call runs on Grok.",
     },
     liveThinkingLevel: {
       type: "string",

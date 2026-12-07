@@ -1,9 +1,28 @@
 import { GEMINI_LIVE_NEW_SESSION_SECONDS } from "./limits.js";
 import { LIVE_CONTEXT_TARGET_TOKENS, LIVE_CONTEXT_TRIGGER_TOKENS, LIVE_SLICE_MINUTES, type LiveThinkingLevel } from "./live-price.js";
-import { GEMINI_AUTH_TOKENS_URL, GEMINI_LIVE_MODEL } from "./namespace.js";
+import { GEMINI_AUTH_TOKENS_URL, GEMINI_LIVE_MODEL, GEMINI_POST_TO_AGENT } from "./namespace.js";
 import { VoiceError } from "./xai.js";
 
 type FetchLike = typeof fetch;
+
+export const POST_TO_AGENT = GEMINI_POST_TO_AGENT;
+
+/**
+ * Locked in the token like the rest of the setup, so a client cannot add tools. The browser does the post with the
+ * person's own session and answers at once; the agent's reply comes back later as an `[Update]` turn.
+ */
+export const POST_TO_AGENT_DECLARATION = {
+  name: POST_TO_AGENT,
+  description:
+    "Pass a request to the agent this chat is with, as the person's own comment in Agent Chat. Use it for anything that needs work, a lookup, a change, a message or a decision you cannot answer from the briefing. It returns at once; the agent works in the background and its reply comes later as an [Update].",
+  parameters: {
+    type: "OBJECT",
+    properties: {
+      text: { type: "STRING", description: "The request in the person's own words, complete enough to act on without the call." },
+    },
+    required: ["text"],
+  },
+};
 
 /**
  * The setup keys the token locks, and so the `fieldMask` (plan PAR-16196 rev 4, "Locked token setup"; T0 PAR-16210).
@@ -64,7 +83,7 @@ export function geminiLiveSetup(lock: GeminiLiveLock) {
     },
     // Inside the one top-level `proactivity` mask entry, never a nested mask path (T0 check 3).
     proactivity: { proactiveAudio: true, proactiveVideo: lock.proactiveVideo },
-    tools: [],
+    tools: [{ functionDeclarations: [POST_TO_AGENT_DECLARATION] }],
   };
 }
 
