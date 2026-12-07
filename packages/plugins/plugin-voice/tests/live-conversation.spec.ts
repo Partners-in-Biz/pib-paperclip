@@ -25,7 +25,7 @@ vi.mock("../src/ui/audio.js", async (importOriginal) => ({
 
 import { companyPrefixFromPath, isStopPhrase, LiveSession, resolveAppNavigation, type LiveSessionInfo, type TranscriptEntry } from "../src/ui/live-session.js";
 import { plainChatContext } from "../src/ui/call-context.js";
-import { buildTranscriptDocument, type CallRecord } from "../src/ui/transcript-report.js";
+import { buildRecap, buildTranscriptDocument, type CallRecord } from "../src/ui/transcript-report.js";
 
 interface Frame {
   setup?: { systemInstruction: { parts: Array<{ text: string }> } };
@@ -397,6 +397,10 @@ describe("Gemini Live conversation (PAR-16828)", () => {
     expect(doc).toContain("Stamp: engine Gemini Live (models/gemini-4-live)");
     expect(doc).toContain("5 turns, 5 answered aloud, 5 within 2 s.");
     expect(doc).toContain("Hand-offs to the agent: 1.");
+    const recap = buildRecap(record!, "live-chat-transcript");
+    expect(recap).not.toContain("No messages posted");
+    expect(recap).toContain("1 hand-off passed to the agent:");
+    expect(recap).toContain("  - Book a meeting.");
   });
 
   it("on Grok (fallback) the call relays as before: relay prompt, every utterance posted", async () => {

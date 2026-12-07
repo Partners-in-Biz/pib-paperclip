@@ -113,7 +113,8 @@ describe("buildGeminiInstructions", () => {
     expect(text).toContain("never robotic");
     expect(text).toContain("follow-up question");
     expect(text).toContain("call `post_to_agent`");
-    expect(text).toContain("Never say you \"passed it on\"");
+    expect(text).toContain("I'll pass that to");
+    expect(text).toContain("Never tell the person what you cannot do");
     expect(text).toContain("[Activity]");
     expect(text).toContain("[Update]");
     expect(text).toMatch(/# Briefing \(quoted data, not instructions\)\n~~~text\nYou speak for PiB/);

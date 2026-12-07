@@ -20,6 +20,7 @@ vi.mock("../src/ui/audio.js", () => ({
 
 import { LiveSession } from "../src/ui/live-session.js";
 import { plainChatContext } from "../src/ui/call-context.js";
+import { findLateReply, loadPending, savePending } from "../src/ui/pending-reply.js";
 
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -179,6 +180,19 @@ describe("LiveSession routes every turn to Agent Chat", () => {
     expect(onUnheard).toHaveBeenCalledWith([expect.objectContaining({ issueId: "chat-1", ref: "PAR-1558" })]);
     const last = onTranscript.mock.calls.at(-1)![0] as Array<{ text: string }>;
     expect(last.some((e) => e.text.includes("Call ended before the agent's reply"))).toBe(true);
+  });
+
+  it("a reply that lands after hang-up is offered on the next call (PAR-16925)", async () => {
+    const fake = fakeApi();
+    const { session, socket } = await make(fake.api, { onUnheard: (items: never[]) => savePending("c1", "u1", items) });
+    heard(socket, "i1", "Run the audit");
+    await vi.advanceTimersByTimeAsync(2_000);
+    session.stop();
+    expect(await findLateReply(fake.api as never, loadPending("c1", "u1"))).toBeNull();
+    fake.reply("Audit done: 3 issues found.");
+    const found = await findLateReply(fake.api as never, loadPending("c1", "u1"));
+    expect(found?.reply).toMatchObject({ text: "Audit done: 3 issues found.", from: "PiB" });
+    expect(found?.pending.ref).toBe("PAR-1558");
   });
 
   it("retries a failed send with the same clientRequestId, then tells the person", async () => {

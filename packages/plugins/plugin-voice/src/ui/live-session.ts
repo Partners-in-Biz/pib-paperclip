@@ -375,6 +375,7 @@ export class LiveSession {
   private readonly engines: string[] = [];
   /** `post_to_agent` calls answered in this call. */
   private handOffs = 0;
+  private handOffTexts: string[] = [];
   private readonly feed: NonNullable<LiveSessionOptions["feed"]>;
   private unsubComment: (() => void) | null = null;
   private unsubActivity: (() => void) | null = null;
@@ -480,7 +481,7 @@ export class LiveSession {
     return {
       ...(this.liveTurns.length > 0 ? { liveTurns: this.liveTurns.map((t) => ({ ...t })) } : {}),
       ...(this.engines.length > 0 ? { liveEngine: this.engines.join(", then ") } : {}),
-      ...(this.handOffs > 0 ? { handOffs: this.handOffs } : {}),
+      ...(this.handOffs > 0 ? { handOffs: this.handOffs, handOffTexts: [...this.handOffTexts] } : {}),
     };
   }
 
@@ -526,6 +527,7 @@ export class LiveSession {
       return;
     }
     this.handOffs += 1;
+    this.handOffTexts.push(text);
     this.setActivity("Looking that up…", false);
     answer({
       result: "Lookup started in the background. Speak naturally in first person while checking; your findings will arrive as an [Update].",
