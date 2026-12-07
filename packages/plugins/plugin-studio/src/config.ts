@@ -58,6 +58,14 @@ export function instanceConfigSchema(): JsonSchema {
           ),
         },
       },
+      stock: {
+        type: "object",
+        title: "Stock media (Pexels / Pixabay)",
+        properties: {
+          pexelsApiKey: secretField("Pexels API key", "Optional free Pexels API key (pexels.com/api) for commercial-safe B-roll video & photo search."),
+          pixabayApiKey: secretField("Pixabay API key", "Optional free Pixabay API key (pixabay.com/api/docs) for commercial-safe B-roll video & photo search."),
+        },
+      },
       financeEmit: {
         type: "boolean",
         title: "Report spend to Finance",
@@ -157,6 +165,13 @@ export class StudioConfig {
     const key = await (await this.secrets).get("elevenlabs.apiKey");
     if (!key) throw new StudioError("Voiceover with ElevenLabs needs a key: set it under \"ElevenLabs voice\" in Studio's plugin settings.", "not_configured");
     return key;
+  }
+
+  /** Optional free stock-media API key (`pexels` or `pixabay`); returns null when not configured. */
+  async stockKey(provider: "pexels" | "pixabay"): Promise<string | null> {
+    const path = provider === "pexels" ? "stock.pexelsApiKey" : "stock.pixabayApiKey";
+    const key = await (await this.secrets).get(path).catch(() => null);
+    return key && key.trim() ? key.trim() : null;
   }
 
   /** The company default provider key for a capability, as set in the plugin settings (undefined when unset). */

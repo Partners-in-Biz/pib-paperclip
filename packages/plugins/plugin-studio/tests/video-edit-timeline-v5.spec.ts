@@ -46,17 +46,18 @@ const MAX_DOC = {
 
 describe("schema v5: FEATURE_VERSION rows for stickers, effects and text animation", () => {
   it("reads 1 to 5 and refuses 6 with unsupported_version", () => {
-    expect(SCHEMA_VERSION).toBe(5);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
     for (const v of [1, 2, 3, 4, 5]) expect(normalizeEdit(doc("video", media(), v)).schemaVersion).toBe(1);
-    expect(refused(doc("video", media(), 6))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
+    expect(refused(doc("video", media(), 7))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
   });
 
-  it("every leaf a max-feature doc emits has a row, and every row is emitted (no stale rows)", () => {
+  it("every leaf a max-feature doc emits has a row, and every v1-v5 row is emitted (no stale rows)", () => {
     const full = normalizeEdit(MAX_DOC);
     expect(full.schemaVersion).toBe(5);
     const emitted = new Set(featurePaths(full).map(([p]) => p));
+    const top = (s: (typeof FEATURE_VERSION)[string]) => (typeof s === "number" ? s : Math.max(...Object.values(s)));
     expect([...emitted].filter((p) => !Object.hasOwn(FEATURE_VERSION, p))).toEqual([]);
-    expect(Object.keys(FEATURE_VERSION).filter((p) => !emitted.has(p))).toEqual([]);
+    expect(Object.keys(FEATURE_VERSION).filter((p) => top(FEATURE_VERSION[p]) <= 5).filter((p) => !emitted.has(p))).toEqual([]);
     roundTrips(full);
   });
 
@@ -104,7 +105,7 @@ describe("schema v5: FEATURE_VERSION rows for stickers, effects and text animati
 
   it("a rolled-back build fails a queued v5 render once as deterministic, not retried (Q11)", () => {
     expect(classifyRenderError(new EditError("schemaVersion: version 5 is not supported", "unsupported_version", "schemaVersion")).kind).toBe("deterministic");
-    expect(classifyRenderError(refused(doc("video", media(), 6))).kind).toBe("deterministic");
+    expect(classifyRenderError(refused(doc("video", media(), 7))).kind).toBe("deterministic");
   });
 });
 

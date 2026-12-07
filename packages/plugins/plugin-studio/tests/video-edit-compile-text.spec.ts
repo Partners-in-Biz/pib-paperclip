@@ -152,7 +152,7 @@ describe("bundled fonts", () => {
   const pkg = join(import.meta.dirname, "..");
 
   it("maps every Layout font id to a regular and a bold OFL face that exist", () => {
-    expect(FONT_IDS).toEqual(["sans", "serif", "rounded"]);
+    expect(FONT_IDS).toEqual(["sans", "serif", "rounded", "display", "grotesk", "mono"]);
     expect(fontId(null)).toBe("sans");
     expect(fontId("rounded")).toBe("rounded");
     expect(fontId("Arial")).toBeUndefined();

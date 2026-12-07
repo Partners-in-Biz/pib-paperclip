@@ -17,6 +17,10 @@ import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
+import { addSfxAction } from "./video-edit/sfx.js";
+import { cutRangesAction, transcriptClipAction } from "./video-edit/smart-cut.js";
+import { motionCardAction } from "./video-edit/motion-render.js";
+import { importStockAction, searchStockAction } from "./stock.js";
 import { brandKitAction } from "./video-edit/brand-kits.js";
 import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
 import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
@@ -165,6 +169,14 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
     case "studio-get-asset": {
       const work = await workOf(ctx, run, {});
       return assetFileForAgent(ctx, companyId, String(params.assetId ?? "").trim(), work.projectId);
+    }
+    case "studio-search-stock":
+      return searchStockAction(ctx, companyId, params);
+    case "studio-import-stock": {
+      const work = await workOf(ctx, run, params);
+      const projectId = (typeof params.projectId === "string" && params.projectId.trim()) || work.projectId;
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), projectId);
+      return importStockAction(ctx, companyId, where, params, { projectId, issueId: work.issueId });
     }
     case "studio-qa-asset": {
       const work = await workOf(ctx, run, {});
@@ -688,6 +700,35 @@ const plugin = definePlugin({
     action("video-edit-cut-silences", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return cutSilencesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-transcript", async (params, context) => {
+      const { me, p } = await reader(context, params, openEdit, "editId");
+      return transcriptClipAction(ctx, me.companyId, p);
+    });
+    action("video-edit-cut-ranges", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return cutRangesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-add-sfx", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return addSfxAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-motion-card", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      if (typeof p.editId === "string" && p.editId.trim()) await openEdit(me.companyId, p.editId, me.restriction);
+      const where = await kitScope(me.companyId, p, me.restriction);
+      return motionCardAction(ctx, me.companyId, where, p, { userId: me.userId }, { projectId: typeof p.projectId === "string" ? p.projectId : null, issueId: null });
+    });
+    action("studio-search-stock", async (params, context) => {
+      const me = await person(context);
+      return searchStockAction(ctx, me.companyId, objectParams(params));
+    });
+    action("studio-import-stock", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      const where = await kitScope(me.companyId, p, me.restriction);
+      return importStockAction(ctx, me.companyId, where, p, { projectId: typeof p.projectId === "string" ? p.projectId : null, issueId: null });
     });
     // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
     const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {

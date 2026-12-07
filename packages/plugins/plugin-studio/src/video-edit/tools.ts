@@ -7,7 +7,7 @@ import type { PluginContext, ToolRunContext } from "@paperclipai/plugin-sdk";
 import type { BrandKitReader } from "../brand-kit.js";
 import { StudioError } from "../errors.js";
 import { assertReachable, scopeForWork, scopeInput } from "../scope.js";
-import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, removeBackgroundAction, renderAction, renderStatusAction, type ActionDeps } from "./actions.js";
+import { applyOpsAction, cancelMatteAction, cancelRenderAction, changeBackgroundAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, removeBackgroundAction, renderAction, renderStatusAction, restoreVersionAction, saveVersionAction, useCutOutAction, type ActionDeps } from "./actions.js";
 import { applyBrandKitAction } from "./apply-brand-kit.js";
 import { brandKitAction } from "./brand-kits.js";
 import { saveEditTemplateAction } from "./edit-templates.js";
@@ -15,9 +15,12 @@ import { createFromTemplateAction, listEditTemplatesAction } from "./from-templa
 import { captionClipAction, type CaptionDeps } from "./auto-caption.js";
 import { detectBeatsAction, type BeatDeps } from "./beats.js";
 import { cutToBeatAction } from "./cut-to-beat.js";
+import { motionCardAction, type MotionRenderDeps } from "./motion-render.js";
 import { musicAction, type MusicDeps } from "./music.js";
 import { reframeClipAction, type ReframeDeps } from "./reframe.js";
+import { addSfxAction, type SfxDeps } from "./sfx.js";
 import { cutSilencesAction, type SilenceDeps } from "./silence.js";
+import { cutRangesAction, transcriptClipAction } from "./smart-cut.js";
 import { voiceoverAction, type VoiceoverDeps } from "./voiceover.js";
 
 export const VIDEO_EDIT_TOOL_NAMES = [
@@ -28,15 +31,25 @@ export const VIDEO_EDIT_TOOL_NAMES = [
   "video-edit-caption",
   "video-edit-reframe",
   "video-edit-remove-background",
+  "video-edit-use-cut-out",
+  "video-edit-change-background",
+  "video-edit-cancel-matte",
   "video-edit-render",
   "video-edit-render-status",
   "video-edit-cancel-render",
+  "video-edit-versions-list",
+  "video-edit-version-save",
+  "video-edit-restore",
   "video-edit-delete",
   "video-edit-voiceover",
   "video-edit-music",
+  "video-edit-add-sfx",
   "video-edit-detect-beats",
   "video-edit-cut-to-beat",
   "video-edit-cut-silences",
+  "video-edit-transcript",
+  "video-edit-cut-ranges",
+  "video-edit-motion-card",
   "video-edit-brand-kit",
   "video-edit-apply-brand-kit",
   "video-edit-template-save",
@@ -53,7 +66,7 @@ export async function runVideoEditTool(
   params: Record<string, unknown>,
   run: Pick<ToolRunContext, "companyId" | "agentId"> & { runId?: string },
   work: { projectId: string | null; issueId?: string | null },
-  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader; reframe?: ReframeDeps } = {},
+  deps: ActionDeps & CaptionDeps & { voiceover?: VoiceoverDeps; music?: MusicDeps; sfx?: SfxDeps; motion?: MotionRenderDeps; beats?: BeatDeps; silence?: SilenceDeps; brandKit?: BrandKitReader; reframe?: ReframeDeps } = {},
 ): Promise<unknown> {
   const companyId = run.companyId;
   const actor = { agentId: run.agentId };
@@ -75,12 +88,24 @@ export async function runVideoEditTool(
     case "video-edit-remove-background":
       // The run's project sets whose clips it may cut out; the run id applies the one-job-per-run brake.
       return removeBackgroundAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId ?? null, issueId: work.issueId ?? null }, (scope) => assertReachable(ctx, companyId, scope, work.projectId));
+    case "video-edit-use-cut-out":
+      return useCutOutAction(ctx, companyId, params, actor, (scope) => assertReachable(ctx, companyId, scope, work.projectId));
+    case "video-edit-change-background":
+      return changeBackgroundAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId ?? null, issueId: work.issueId ?? null }, (scope) => assertReachable(ctx, companyId, scope, work.projectId));
+    case "video-edit-cancel-matte":
+      return cancelMatteAction(ctx, companyId, params, (scope) => assertReachable(ctx, companyId, scope, work.projectId));
     case "video-edit-render":
       return renderAction(ctx, companyId, params, actor);
     case "video-edit-render-status":
       return renderStatusAction(ctx, companyId, params);
     case "video-edit-cancel-render":
       return cancelRenderAction(ctx, companyId, params, actor);
+    case "video-edit-versions-list":
+      return listVersionsAction(ctx, companyId, params);
+    case "video-edit-version-save":
+      return saveVersionAction(ctx, companyId, params, actor);
+    case "video-edit-restore":
+      return restoreVersionAction(ctx, companyId, params, actor);
     case "video-edit-delete":
       return deleteEditAction(ctx, companyId, params, actor);
     case "video-edit-voiceover":
@@ -88,12 +113,23 @@ export async function runVideoEditTool(
       return voiceoverAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId ?? null, issueId: work.issueId ?? null }, deps.voiceover);
     case "video-edit-music":
       return musicAction(ctx, companyId, params, { agentId: run.agentId, runId: run.runId ?? null, issueId: work.issueId ?? null }, deps.music);
+    case "video-edit-add-sfx":
+      return addSfxAction(ctx, companyId, params, actor, deps.sfx);
     case "video-edit-detect-beats":
       return detectBeatsAction(ctx, companyId, params, deps.beats);
     case "video-edit-cut-to-beat":
       return cutToBeatAction(ctx, companyId, params, actor, deps.beats);
     case "video-edit-cut-silences":
       return cutSilencesAction(ctx, companyId, params, actor, deps.silence);
+    case "video-edit-transcript":
+      return transcriptClipAction(ctx, companyId, params, deps);
+    case "video-edit-cut-ranges":
+      return cutRangesAction(ctx, companyId, params, actor);
+    case "video-edit-motion-card": {
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      const projectId = (typeof params.projectId === "string" && params.projectId.trim()) || work.projectId;
+      return motionCardAction(ctx, companyId, where, params, actor, { projectId, issueId: work.issueId ?? null }, deps.motion);
+    }
     case "video-edit-brand-kit": {
       // The scope is the issue's project's client unless the call names one; naming another client is refused.
       const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);

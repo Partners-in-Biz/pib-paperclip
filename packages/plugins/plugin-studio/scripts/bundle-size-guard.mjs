@@ -12,7 +12,8 @@ import { checkMlDist, ML_BUDGET, mlBytes } from "./ml-dist-check.mjs";
 // below still guard that, and the stickers are served files under dist/ui/stickers).
 // 2026-11-25: raised to 1,200,000 for Studio 0.1.71 (PAR-14281: the board generate card and its model list grew the
 // unminified UI to 1,162,774 bytes; no font or sticker is inlined, the checks below still guard that).
-const BUDGET = 1_250_000; // bytes; was 1,200,000 (slice 6 brand kit + template UI: 1,203,800), before that 1,150,000, before that 1,050,000, before that 950,000 (897,553 before B12 + ~2 KB loader + 50 KB)
+// 2026-12-07: raised to 1,450,000 for Studio 0.1.100 (Style Lab, motion-card generator, SFX picker, smart-cut & caption styling).
+const BUDGET = 1_450_000; // bytes; was 1,250,000 (slice 6 brand kit + template UI: 1,203,800)
 const bundle = new URL("../dist/ui/index.js", import.meta.url);
 const fontsDir = new URL("../dist/ui/fonts/", import.meta.url);
 const size = statSync(bundle).size;
@@ -21,9 +22,9 @@ const problems = [];
 if (size > BUDGET) problems.push(`dist/ui/index.js is ${size} bytes, over the ${BUDGET} budget`);
 if (/data:(font|application\/(font|x-font|octet-stream))[^"']{0,40}base64/i.test(src) || /AAEAAAA[A-Za-z0-9+/]{200}/.test(src)) problems.push("a font looks inlined into dist/ui/index.js (data URL / base64 TTF)");
 const files = readdirSync(fontsDir).filter((f) => f.endsWith(".ttf"));
-// The six names UI_FONTS (src/ui/font-names.ts) loads: a wrong or missing file fails here, not in a user's browser.
+// The twelve names UI_FONTS (src/ui/font-names.ts) loads (6 SIL OFL families x regular/bold): a wrong or missing file fails here, not in a user's browser.
 const expected = [...readFileSync(new URL("../src/ui/font-names.ts", import.meta.url), "utf8").matchAll(/"([\w-]+\.ttf)"/g)].map((m) => m[1]).sort();
-if (expected.length !== 6) problems.push(`found ${expected.length} font names in src/ui/font-names.ts, expected 6`);
+if (expected.length !== 12) problems.push(`found ${expected.length} font names in src/ui/font-names.ts, expected 12`);
 if (JSON.stringify([...files].sort()) !== JSON.stringify(expected)) problems.push(`dist/ui/fonts has [${files}], expected [${expected}]`);
 // The ML runtime under dist/ml (PAR-10126 D5b): CUDA/TensorRT, non-linux-x64 binaries, model hashes, the 60 MB cap.
 // The sticker packs (PAR-10172 D4b): dist/stickers and dist/ui/stickers hold exactly the manifest's files, and the two

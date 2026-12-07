@@ -11,6 +11,7 @@ import { useStudioAction } from "../action.js";
 import { usePreviewUrls } from "../previews.js";
 import { clientParam } from "./AddClipDialog.js";
 import { addAudioOps, audioClips, audioEditOps, audioMute, findAudioClip, formOf, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_PROMPT_CHARS, musicParams, musicPlan, VOICEOVER_DEFAULT_VOICE, VOICEOVER_MAX_CHARS, VOICEOVER_VOICES_BY_PROVIDER, voiceoverChoices, voiceoverCredits, voiceoverParams, VOLUME_RANGE, type AudioForm, type TtsChoice, type VoiceoverProvider, type VoiceoverRequest } from "./audio-track.js";
+import { SFX_CATALOG } from "../../video-edit/sfx-packs.js";
 import { BeatPanel } from "./BeatPanel.js";
 import type { EditorStore, MusicOutcome, VoiceoverOutcome } from "./editor-store.js";
 import { formatTime } from "./timeline-view.js";
@@ -288,11 +289,14 @@ export function AudioTrack({ store }: { store: EditorStore }) {
   const [form, setForm] = useState<AudioForm | null>(clip ? formOf(clip) : null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [pickingSfx, setPickingSfx] = useState(false);
+  const [sfxBusy, setSfxBusy] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [composing, setComposing] = useState(false);
   // Only the music button depends on this read: Add audio and the rest work when it fails or music is off.
   const overview = usePluginData<{ providers?: Array<{ capability: string; provider?: string; configured: boolean }>; providerOptions?: { tts?: TtsChoice[] }; geminiWrite?: boolean }>("overview", companyId ? { companyId } : undefined);
   const writeAction = useStudioAction("gemini-write");
+  const addSfxAction = useStudioAction("video-edit-add-sfx");
   const musicStatus = overview.data?.providers?.find((p) => p.capability === "music" && p.configured);
   const musicOn = Boolean(musicStatus);
   useEffect(() => {
@@ -326,6 +330,24 @@ export function AudioTrack({ store }: { store: EditorStore }) {
     if (out.kind === "placed") store.selectClip(out.clipId);
     return out;
   };
+  const toggleDuck = () => {
+    if (!clip || busy) return;
+    void store.applyOps([{ op: "setProps", clipId: clip.id, props: { duckUnderSpeech: !clip.duckUnderSpeech } }]);
+  };
+  const placeSfx = async (sfxId: string) => {
+    if (!edit || !companyId || sfxBusy) return;
+    setSfxBusy(sfxId);
+    setError(null);
+    try {
+      await addSfxAction({ companyId, editId: edit.id, baseRevision: revision, sfxId, at: Math.round(playhead * 1000) / 1000 });
+      await store.load(edit.id);
+      setPickingSfx(false);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSfxBusy(null);
+    }
+  };
   const save = () => {
     if (!clip || !form || busy) return;
     const made = audioEditOps(clip, form);
@@ -349,13 +371,27 @@ export function AudioTrack({ store }: { store: EditorStore }) {
         </button>
         <button type="button" onClick={() => setSpeaking(true)} disabled={busy || !doc || !companyId} title={`Speak a script onto the audio track at ${formatTime(playhead)}`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Voiceover from script</button>
         {musicOn ? <button type="button" onClick={() => setComposing(true)} disabled={busy || !doc || !companyId} title={`Make music onto the audio track at ${formatTime(playhead)} (${musicPlan(musicStatus?.provider, MUSIC_DEFAULT_SECONDS).label})`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Make music</button> : null}
+        <button type="button" onClick={() => setPickingSfx((v) => !v)} disabled={busy || !edit || !companyId} title={`Insert a CC0 sound effect at ${formatTime(playhead)} (0 credits)`} style={btn(!busy && Boolean(edit) && Boolean(companyId))}>Add SFX</button>
         <button type="button" onClick={() => setAdding(true)} disabled={busy || !doc || !companyId} title={`Add audio at ${formatTime(playhead)}`} style={btn(!busy && Boolean(doc) && Boolean(companyId))}>Add audio</button>
       </div>
+      {pickingSfx ? (
+        <div data-sfx-picker style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: 8, borderRadius: 6, border: "1px solid #8884" }}>
+          {SFX_CATALOG.map((s) => (
+            <button key={s.id} type="button" disabled={Boolean(sfxBusy)} onClick={() => void placeSfx(s.id)} style={btn(!sfxBusy)} title={`${s.category} · ${s.durationSec}s · 0 credits`}>
+              {sfxBusy === s.id ? "Adding…" : s.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {clip && form ? (
         <form aria-label="Edit audio clip" onSubmit={(e) => { e.preventDefault(); save(); }} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))", gap: 8, minWidth: 0 }}>
           <label style={field}>Volume ({VOLUME_RANGE[0]}-{VOLUME_RANGE[1]})<input type="number" min={VOLUME_RANGE[0]} max={VOLUME_RANGE[1]} step={0.1} value={form.volume} onChange={set("volume")} style={input} /></label>
           <label style={field}>Fade in (s)<input type="number" min={0} step={0.1} value={form.fadeIn} onChange={set("fadeIn")} style={input} /></label>
           <label style={field}>Fade out (s)<input type="number" min={0} step={0.1} value={form.fadeOut} onChange={set("fadeOut")} style={input} /></label>
+          <label style={{ display: "flex", alignItems: "end", gap: 6, fontSize: 12, paddingBottom: 4, cursor: "pointer" }} title="Automatically duck this audio bed underneath speech & voiceovers during render">
+            <input type="checkbox" checked={Boolean(clip.duckUnderSpeech)} disabled={busy} onChange={toggleDuck} />
+            <span>Duck under speech</span>
+          </label>
           <div style={{ display: "flex", alignItems: "end", gap: 8 }}>
             <button type="submit" disabled={busy} style={btn(!busy)}>Save audio</button>
           </div>

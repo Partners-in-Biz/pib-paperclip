@@ -19,6 +19,7 @@ import type { LayoutFont } from "../layout.js";
 import type { ResolvedScope } from "../scope.js";
 import { FONT_IDS, FONTS } from "./fonts.js";
 import { PIB_BASIC_IDS } from "./looks.js";
+import { FACECAM_SLOT_IDS, MOTION_BACKGROUND_IDS, MOTION_CARD_IDS, MOTION_PALETTE_IDS, type MotionStyle } from "./motion-style.js";
 import { CAPTION_STYLES, type CaptionStyle } from "./timeline.js";
 
 export const VIDEO_BRAND_KIT_ENTITY = "studio-video-brand-kit";
@@ -27,7 +28,7 @@ export const LOGO_CORNERS = ["top-left", "top-right", "bottom-left", "bottom-rig
 export type LogoCorner = (typeof LOGO_CORNERS)[number];
 const TEXT_MAX = { name: 80, handle: 60, cta: 120 } as const;
 const COLOR_KEYS = ["primary", "secondary", "accent"] as const;
-const KIT_KEYS = ["name", "logo", "intro", "outro", "font", "colors", "handle", "cta", "captionStyle", "look", "logoCorner"] as const;
+const KIT_KEYS = ["name", "logo", "intro", "outro", "font", "colors", "handle", "cta", "captionStyle", "look", "logoCorner", "motionStyle"] as const;
 /** The asset kind each media field takes. */
 const MEDIA_KIND = { logo: "image", intro: "video", outro: "video" } as const;
 type MediaField = keyof typeof MEDIA_KIND;
@@ -45,6 +46,7 @@ export interface VideoBrandKit {
   captionStyle: CaptionStyle | null;
   look: string | null;
   logoCorner: LogoCorner | null;
+  motionStyle?: MotionStyle | null;
 }
 interface StoredKit { v: 1; companyId: string; scope: string; kit: VideoBrandKit; updatedAt: string; updatedBy: string | null }
 
@@ -105,6 +107,24 @@ function media(value: unknown, field: MediaField): KitAsset | null {
   return { assetId, version };
 }
 
+function normalizeMotionStyle(value: unknown): MotionStyle | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) bad("motionStyle must be an object.");
+  const m = value as Record<string, unknown>;
+  const allowedKeys = ["palette", "background", "card", "headingFont", "bodyFont", "facecamSlot", "accentOverride"];
+  const extra = Object.keys(m).filter((k) => !allowedKeys.includes(k));
+  if (extra.length) bad(`Unknown motionStyle field ${extra.join(", ")}.`);
+  return {
+    palette: oneOf(m.palette, MOTION_PALETTE_IDS, "motionStyle.palette") ?? "paper",
+    background: oneOf(m.background, MOTION_BACKGROUND_IDS, "motionStyle.background") ?? "grain",
+    card: oneOf(m.card, MOTION_CARD_IDS, "motionStyle.card") ?? "lifted",
+    headingFont: oneOf(m.headingFont, FONT_IDS, "motionStyle.headingFont") ?? "display",
+    bodyFont: oneOf(m.bodyFont, FONT_IDS, "motionStyle.bodyFont") ?? "sans",
+    facecamSlot: oneOf(m.facecamSlot, FACECAM_SLOT_IDS, "motionStyle.facecamSlot") ?? "off",
+    accentOverride: color(m.accentOverride, "motionStyle.accentOverride"),
+  };
+}
+
 /** The kit as given, checked field by field. Unknown fields are refused, not dropped. Version 0 = "current", resolved on save. */
 export function normalizeKit(input: unknown): VideoBrandKit {
   if (input === undefined || input === null || typeof input !== "object" || Array.isArray(input)) bad("kit must be an object.");
@@ -128,6 +148,7 @@ export function normalizeKit(input: unknown): VideoBrandKit {
     captionStyle: oneOf(k.captionStyle, CAPTION_STYLES, "captionStyle"),
     look: oneOf(k.look, PIB_BASIC_IDS, "look"),
     logoCorner: oneOf(k.logoCorner, LOGO_CORNERS, "logoCorner"),
+    ...(k.motionStyle !== undefined && k.motionStyle !== null ? { motionStyle: normalizeMotionStyle(k.motionStyle) } : {}),
   };
 }
 
