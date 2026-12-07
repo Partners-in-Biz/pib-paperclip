@@ -22,7 +22,16 @@ export function recordRouteSchema(headers: Record<string, unknown>, schema: ZodT
   if (typeof operation === "string" && !learned.has(operation)) learned.set(operation, schema);
 }
 
-type JsonSchema = { [key: string]: any };
+/** The JSON Schema keywords `z.toJSONSchema` emits that the generator reads. */
+interface JsonSchema {
+  $ref?: string; $defs?: Record<string, JsonSchema>; definitions?: Record<string, JsonSchema>;
+  const?: unknown; enum?: unknown[]; anyOf?: JsonSchema[]; oneOf?: JsonSchema[]; allOf?: JsonSchema[];
+  type?: string | string[]; format?: string; pattern?: string; minLength?: number; maxLength?: number;
+  minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number;
+  properties?: Record<string, JsonSchema>; required?: string[]; minProperties?: number;
+  additionalProperties?: JsonSchema | boolean; propertyNames?: { enum?: string[]; const?: string };
+  items?: JsonSchema | boolean; prefixItems?: JsonSchema[]; minItems?: number; maxItems?: number;
+}
 /** Which optional fields a candidate fills: host-id fields only, none, or all (for "one of" refinements). */
 type Optional = "ids" | "none" | "all";
 type Ctx = { root: JsonSchema; ids: Record<string, string>; variant: number; optional: Optional; counter: number };
@@ -111,7 +120,7 @@ function pick<T>(options: T[], ctx: Ctx, salt: number): T {
 
 function stringValue(schema: JsonSchema, key: string, ctx: Ctx): string {
   const hostId = hostIdForKey(key, ctx.ids);
-  const format = schema.format as string | undefined;
+  const format = schema.format;
   const min = schema.minLength ?? 0;
   const max = schema.maxLength ?? Infinity;
   const fits = (value: string) => value.length >= min && value.length <= max
@@ -131,7 +140,8 @@ function stringValue(schema: JsonSchema, key: string, ctx: Ctx): string {
   };
   if (format === "uri" || format === "url") return pick(["https://example.test/mx", "https://github.com/mx/mx"], ctx, 0);
   if (format && formats[format]) return formats[format]();
-  const sampled = schema.pattern ? (() => { try { return [sampleFromPattern(schema.pattern)]; } catch { return []; } })() : [];
+  const pattern = schema.pattern;
+  const sampled = pattern ? (() => { try { return [sampleFromPattern(pattern)]; } catch { return []; } })() : [];
   const urls = /ur[il]$/i.test(key) ? ["https://github.com/mx/mx", "https://example.test/mx"] : [];
   const candidates = [...(hostId ? [hostId] : []), ...urls, ...PATTERN_CANDIDATES, ...sampled];
   const found = candidates.find(fits);
@@ -157,20 +167,20 @@ function generate(schema: JsonSchema | boolean, key: string, ctx: Ctx, depth: nu
   if (Array.isArray(schema.enum)) return pick(schema.enum, ctx, depth);
   const union = schema.anyOf ?? schema.oneOf;
   if (Array.isArray(union)) {
-    const options = union.filter((option: JsonSchema) => option.type !== "null");
+    const options = union.filter((option) => option.type !== "null");
     return generate(pick(options.length ? options : union, ctx, depth), key, ctx, depth + 1);
   }
   if (Array.isArray(schema.allOf)) {
-    const parts = schema.allOf.map((part: JsonSchema) => generate(part, key, ctx, depth + 1));
-    return parts.every((part: unknown) => part && typeof part === "object" && !Array.isArray(part))
+    const parts = schema.allOf.map((part) => generate(part, key, ctx, depth + 1));
+    return parts.every((part) => part && typeof part === "object" && !Array.isArray(part))
       ? Object.assign({}, ...parts) : parts[0];
   }
-  const type = Array.isArray(schema.type) ? schema.type.find((entry: string) => entry !== "null") ?? "null" : schema.type;
+  const type = Array.isArray(schema.type) ? schema.type.find((entry) => entry !== "null") ?? "null" : schema.type;
   switch (type) {
     case "object": {
       const body: Record<string, unknown> = {};
       const required = new Set<string>(schema.required ?? []);
-      for (const [name, property] of Object.entries<JsonSchema>(schema.properties ?? {})) {
+      for (const [name, property] of Object.entries(schema.properties ?? {})) {
         if (!required.has(name) && ctx.optional !== "all" && !(ctx.optional === "ids" && hostIdForKey(name, ctx.ids))) continue;
         const value = generate(property, name, ctx, depth + 1);
         if (value !== undefined) body[name] = value;
@@ -184,7 +194,7 @@ function generate(schema: JsonSchema | boolean, key: string, ctx: Ctx, depth: nu
     case "array": {
       const singular = key.replace(/s$/, "");
       if (Array.isArray(schema.prefixItems)) {
-        return schema.prefixItems.map((item: JsonSchema) => generate(item, singular, ctx, depth + 1));
+        return schema.prefixItems.map((item) => generate(item, singular, ctx, depth + 1));
       }
       const count = Math.max(schema.minItems ?? 0, ctx.optional === "ids" && hostIdForKey(singular, ctx.ids) ? 1 : 0);
       return Array.from({ length: Math.min(count, schema.maxItems ?? count) },
@@ -205,12 +215,14 @@ function schemaAt(schema: JsonSchema, path: PropertyKey[], ctx: Ctx): JsonSchema
   for (const segment of path) {
     while (current && (current.$ref || current.anyOf || current.oneOf || current.allOf)) {
       if (current.$ref) { current = resolveRef(current.$ref, ctx); continue; }
-      const options: JsonSchema[] = current.anyOf ?? current.oneOf ?? current.allOf;
+      const options: JsonSchema[] = current.anyOf ?? current.oneOf ?? current.allOf ?? [];
       current = options.find((option) => (option.$ref ? resolveRef(option.$ref, ctx) : option).properties?.[segment as string]
         || typeof segment === "number") ?? options[0];
       if (current?.$ref) current = resolveRef(current.$ref, ctx);
     }
-    current = typeof segment === "number" ? (current?.prefixItems?.[segment] ?? current?.items) : current?.properties?.[segment as string];
+    const next: JsonSchema | boolean | undefined = typeof segment === "number"
+      ? (current?.prefixItems?.[segment] ?? current?.items) : current?.properties?.[segment as string];
+    current = typeof next === "object" ? next : undefined;
   }
   return current;
 }
@@ -221,12 +233,13 @@ function repair(body: unknown, issues: Array<{ path: PropertyKey[] }>, ctx: Ctx)
   for (const issue of issues) {
     if (issue.path.length === 0) continue;
     const parentPath = issue.path.slice(0, -1);
-    const parent = parentPath.reduce<any>((value, segment) => value?.[segment as string], body);
-    const key = issue.path[issue.path.length - 1] as string;
-    if (!parent || typeof parent !== "object" || parent[key] !== undefined) continue;
+    const parent = parentPath.reduce<unknown>((value, segment) =>
+      (value && typeof value === "object" ? (value as Record<string, unknown>)[segment as string] : undefined), body);
+    const key = String(issue.path[issue.path.length - 1]);
+    if (!parent || typeof parent !== "object" || (parent as Record<string, unknown>)[key] !== undefined) continue;
     const sub = schemaAt(ctx.root, issue.path, ctx);
     if (!sub) continue;
-    parent[key] = generate(sub, String(key), ctx, 1);
+    (parent as Record<string, unknown>)[key] = generate(sub, key, ctx, 1);
     changed = true;
   }
   return changed;
@@ -241,7 +254,7 @@ export type GeneratedBody = { ok: true; body: unknown } | { ok: false; error: st
 export async function generateBody(schema: ZodType, ids: Record<string, string>): Promise<GeneratedBody> {
   let root: JsonSchema;
   try {
-    root = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as JsonSchema;
+    root = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as unknown as JsonSchema;
   } catch (error) {
     return { ok: false, error: `toJSONSchema: ${(error as Error).message}` };
   }
