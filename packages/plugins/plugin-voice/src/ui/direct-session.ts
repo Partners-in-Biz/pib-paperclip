@@ -10,6 +10,7 @@
  * comment is a reply only when the run that wrote it was woken by one of this call's turns.
  */
 import { base64ToArrayBuffer, floatToPcm16, MicCapture, Player } from "./audio.js";
+import type { UnheardReply } from "./pending-reply.js";
 import { ONE_MOMENT_MP3_BASE64 } from "./assets/one-moment.js";
 import { AgentChat, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import type { CallContext } from "./call-context.js";
@@ -93,14 +94,6 @@ interface ReplyItem {
 }
 
 /** An issue this call posted a turn on, read for replies from its first turn on. */
-export interface UnheardReply {
-  issueId: string;
-  ref: string;
-  agentId: string | null;
-  agentName: string;
-  since: string;
-}
-
 interface WatchedIssue {
   target: ChatTarget;
   anchorId: string | null;

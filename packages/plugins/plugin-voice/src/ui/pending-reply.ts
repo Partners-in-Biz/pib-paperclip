@@ -6,6 +6,7 @@ import { speakable } from "./live-session.js";
 import { chunk } from "./speech-text.js";
 import { base64ToArrayBuffer, Player } from "./audio.js";
 
+/** An issue whose agent reply was still awaited when the call ended. */
 export interface PendingReply {
   issueId: string;
   ref: string;
@@ -95,3 +96,5 @@ export async function playLateReply(opts: {
     await player.idle();
   }
 }
+
+export type UnheardReply = PendingReply;

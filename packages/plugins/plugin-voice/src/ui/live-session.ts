@@ -1,4 +1,5 @@
 import { MicCapture, Player } from "./audio.js";
+import type { UnheardReply } from "./pending-reply.js";
 import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import { errorMessage, errorText } from "./error-text.js";
 import type { CallContext } from "./call-context.js";
@@ -138,14 +139,6 @@ interface PendingSwitch {
 interface Turn {
   itemId: string;
   text: string;
-}
-
-export interface UnheardReply {
-  issueId: string;
-  ref: string;
-  agentId: string | null;
-  agentName: string;
-  since: string;
 }
 
 interface Watched {

@@ -141,6 +141,7 @@ async function make(
     onTarget?: (t: unknown) => void;
     onVoicing?: (since: number | null) => void;
     onWaiting?: (since: number | null) => void;
+    onUnheard?: (items: unknown[]) => void;
     onState?: (state: string) => void;
     callStart?: "ok" | "404";
   } = {},
@@ -171,6 +172,7 @@ async function make(
     onTarget: opts.onTarget,
     onVoicing: opts.onVoicing,
     onWaiting: opts.onWaiting,
+    onUnheard: opts.onUnheard as never,
     autosaveMs: 1_000,
     feed,
   });
@@ -767,6 +769,16 @@ describe("DirectSession", () => {
       expect(notes(b).map((e) => e.text)).toContain(`${GEMINI_FALLBACK_NOTICE} (gemini timeout)`);
       expect(endRows(okEnd, b.session)[0]!.outcome).toBe("voiced");
       expect(turnNotes(b)).toEqual([]);
+    });
+
+    it("hanging up while a reply is awaited reports it for the next open, with a transcript note (PAR-16826)", async () => {
+      const onUnheard = vi.fn();
+      const ctx = await make({ onUnheard });
+      await turn(ctx);
+      await vi.advanceTimersByTimeAsync(2_000);
+      ctx.session.stop();
+      expect(onUnheard).toHaveBeenCalledWith([expect.objectContaining({ issueId: "chat-1", agentName: "Ren" })]);
+      expect(notes(ctx).some((e) => /Call ended before the agent's reply was spoken/.test(e.text))).toBe(true);
     });
 
     it("at hang-up: hung_up_voicing and no_reply, each with one Turn note that carries the turn in its id", async () => {
