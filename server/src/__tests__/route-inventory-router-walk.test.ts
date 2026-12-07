@@ -59,7 +59,9 @@ function walk(stack: Layer[], prefix = "") {
     for (const mount of [layer.mountPath ?? "/"].flat().map(String)) {
       if (Array.isArray(layer.handle.stack)) {
         const child = walk(layer.handle.stack, joinPath(prefix, mount));
-        routes.push(...child.routes); mounts.push(...child.mounts); middleware.push(...child.middleware);
+        routes.push(...child.routes);
+        mounts.push(...child.mounts);
+        middleware.push(...child.middleware);
       } else if (mount !== "/") {
         mounts.push(`USE ${operationPath(joinPath(prefix, mount))}`);
       } else {
@@ -265,7 +267,11 @@ const known = new Set([...inventory.routes, ...inventory.excludedRoutes]);
       await expectCredentialsWork();
       let authorized = 0;
       const release = registerRemoteMcpRelay({ runId: host.hostIds.run!, socketPath: "/nonexistent/walk.sock",
-        token: createRemoteMcpRelayToken(), expiresAt: Date.now() + 60_000, authorized: async () => { authorized += 1; return true; } });
+        token: createRemoteMcpRelayToken(), expiresAt: Date.now() + 60_000,
+        authorized: async () => {
+          authorized += 1;
+          return true;
+        } });
       try {
         const answers: string[] = [];
         for (const credential of partner.credentials) {
