@@ -356,4 +356,47 @@ describe("LivePanel call context", () => {
     expect(docked?.dataset.pibVoiceLayout).toBe("docked");
     expect(docked?.getAttribute("aria-modal")).toBeNull();
   });
+
+  it("includes task description and recent task comments in Gemini Live briefing when started on a task page (0.5.3)", async () => {
+    window.history.pushState({}, "", "/PAR/issues/PAR-9");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = String(url).replace(/^\/api/, "");
+        if (path === `/companies/${COMPANY}/agents`) return Promise.resolve(json(AGENTS));
+        if (path === "/auth/get-session") return Promise.resolve(json({ user: { name: "Peet" } }));
+        if (path.startsWith(`/companies/${COMPANY}/issues?`)) return Promise.resolve(json([]));
+        if (path.startsWith(`/companies/${COMPANY}/approvals`)) return Promise.resolve(json([]));
+        if (path === "/issues/PAR-9" || path === "/issues/i9") {
+          return Promise.resolve(json({ ...ISSUE, description: "Login breaks on iOS Safari.", priority: "high" }));
+        }
+        if (path.startsWith("/issues/i9/comments")) {
+          return Promise.resolve(
+            json([
+              { body: "Confirmed reproducible on iPhone 15.", authorAgentId: "a-dev", createdAt: "2026-12-07T06:20:00Z" },
+              { body: "Please check login on mobile.", authorUserId: "u1", createdAt: "2026-12-07T06:05:00Z" },
+            ]),
+          );
+        }
+        if (path === `/companies/${COMPANY}/chats/a-dev`) return Promise.resolve(json({ id: "chat-7", identifier: "PAR-7", assigneeAgentId: "a-dev" }));
+        if (path.startsWith("/issues/chat-7/comments")) return Promise.resolve(json([]));
+        return Promise.resolve(json({}));
+      }),
+    );
+
+    await mount(null);
+    await flush();
+    const gemini = h.started.at(-1) as { conversation?: { instructions: string } };
+    const instructions = gemini.conversation?.instructions ?? "";
+    expect(instructions).toContain('Current task PAR-9: "Fix login" (high, todo, assigned to Sam).');
+    expect(instructions).toContain("Task description: Login breaks on iOS Safari.");
+    expect(instructions).toContain("Last 8 comments on PAR-9, oldest first:");
+    expect(instructions).toContain("Peet (06:05 UTC): Please check login on mobile.");
+    expect(instructions).toContain("Sam (06:20 UTC): Confirmed reproducible on iPhone 15.");
+    // Opened with composerRoot=null (floating button) -> bar mounts docked cleanly.
+    const bar = document.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(bar?.dataset.pibVoiceLayout).toBe("docked");
+  });
 });

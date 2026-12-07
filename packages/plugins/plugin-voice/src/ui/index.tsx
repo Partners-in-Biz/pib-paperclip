@@ -1352,7 +1352,7 @@ function VoiceButtons() {
   const wakeRef = useRef<WakeGuard | null>(null);
   const [wakeNotice, setWakeNotice] = useState<string | null>(null);
   // The screen lock starts in the same tap, before any await: iOS refuses it outside a gesture.
-  const openLive = useCallback((root: HTMLElement) => {
+  const openLive = useCallback((root: HTMLElement | null) => {
     if (liveAudioRef.current) return;
     liveAudioRef.current = createAudioContext();
     wakeRef.current = startWakeLock({ audioContext: liveAudioRef.current, onNotice: setWakeNotice });
@@ -1386,6 +1386,8 @@ function VoiceButtons() {
 
   if (!enabled || !data || !companyId) return null;
 
+  const hasComposer = roots.some((r) => r.kind === "composer" && r.root.isConnected);
+
   return (
     <>
       {roots.map(({ root, kind }) => {
@@ -1396,6 +1398,37 @@ function VoiceButtons() {
           key,
         );
       })}
+      {data.liveEnabled && !liveAudio && !hasComposer
+        ? createPortal(
+            <button
+              type="button"
+              onClick={() => openLive(null)}
+              aria-label="Talk live with your agents"
+              title="Live voice"
+              data-pib-voice="floating-live"
+              style={{
+                position: "fixed",
+                right: 20,
+                bottom: "calc(76px + env(safe-area-inset-bottom))",
+                zIndex: 40,
+                display: "grid",
+                placeItems: "center",
+                width: 44,
+                height: 44,
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--foreground)",
+                color: "var(--background)",
+                boxShadow: "0 6px 20px rgb(0 0 0 / 0.22)",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            >
+              <WaveIcon />
+            </button>,
+            document.body,
+          )
+        : null}
       {liveAudio ? (
         <LivePanel
           companyId={companyId}
