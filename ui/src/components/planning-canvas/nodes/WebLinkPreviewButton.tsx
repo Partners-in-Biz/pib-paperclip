@@ -10,6 +10,8 @@ import { canEditBoard } from "@/components/planning-canvas/panels/related/relate
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 /** Card height that holds the host, url, a two-line title and a three-line description. */
 export const PREVIEW_CARD_HEIGHT = 220;
+/** Card height when the fetched preview also carries a thumbnail image. */
+export const PREVIEW_IMAGE_CARD_HEIGHT = 300;
 
 /** The refusal code: the server sends it as `body.code` (`body.error` is the message). */
 function unfurlErrorCode(err: unknown): string | null {
@@ -54,9 +56,10 @@ export function useWebLinkPreview(nodeKey: string | undefined, data: PlanningCan
       else if (current.current.url !== url) setNotice("The link changed. Try again.");
       else {
         latest.current.opStore.setNodeData(nodeKey, { url, preview });
-        // A new card is 132 high: room for the host and url only. Grow it so the text is not cut.
+        // A new card is 132 high: room for the host and url only. Grow it so the text/image is not cut.
+        const targetHeight = preview.image ? PREVIEW_IMAGE_CARD_HEIGHT : PREVIEW_CARD_HEIGHT;
         latest.current.setNodes((prev) =>
-          prev.map((n) => (n.id === nodeKey && n.height < PREVIEW_CARD_HEIGHT ? { ...n, height: PREVIEW_CARD_HEIGHT } : n)),
+          prev.map((n) => (n.id === nodeKey && n.height < targetHeight ? { ...n, height: targetHeight } : n)),
         );
       }
     } catch (err) {

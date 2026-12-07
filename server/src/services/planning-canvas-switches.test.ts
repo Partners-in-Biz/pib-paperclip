@@ -10,16 +10,20 @@ const SWITCHES = [
   ["PLANNING_CANVAS_CHAT", planningCanvasChatOn],
   ["PLANNING_CANVAS_FLOWS", planningCanvasFlowsOn],
   ["PLANNING_CANVAS_ENGAGE", planningCanvasEngageOn],
-  ["PLANNING_CANVAS_UNFURL", planningCanvasUnfurlOn],
 ] as const;
 
 describe("planning canvas switches", () => {
-  const saved = Object.fromEntries(SWITCHES.map(([name]) => [name, process.env[name]]));
+  const saved: Record<string, string | undefined> = {
+    ...Object.fromEntries(SWITCHES.map(([name]) => [name, process.env[name]])),
+    PLANNING_CANVAS_UNFURL: process.env.PLANNING_CANVAS_UNFURL,
+  };
   afterEach(() => {
     for (const [name] of SWITCHES) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
+    if (saved.PLANNING_CANVAS_UNFURL === undefined) delete process.env.PLANNING_CANVAS_UNFURL;
+    else process.env.PLANNING_CANVAS_UNFURL = saved.PLANNING_CANVAS_UNFURL;
   });
 
   for (const [name, isOn] of SWITCHES) {
@@ -49,4 +53,30 @@ describe("planning canvas switches", () => {
       }
     });
   }
+
+  it("PLANNING_CANVAS_UNFURL: on by default, off for off/false/0, read on every call", () => {
+    delete process.env.PLANNING_CANVAS_UNFURL;
+    expect(planningCanvasUnfurlOn()).toBe(true);
+    for (const value of ["on", "true", "1", ""]) {
+      process.env.PLANNING_CANVAS_UNFURL = value;
+      expect(planningCanvasUnfurlOn()).toBe(true);
+    }
+    for (const value of ["off", "false", "0", " OFF "]) {
+      process.env.PLANNING_CANVAS_UNFURL = value;
+      expect(planningCanvasUnfurlOn()).toBe(false);
+    }
+  });
+
+  it("PLANNING_CANVAS_UNFURL: a read that throws counts as off", () => {
+    const original = process.env;
+    Object.defineProperty(process, "env", {
+      configurable: true,
+      value: new Proxy({}, { get: () => { throw new Error("unreadable"); } }),
+    });
+    try {
+      expect(planningCanvasUnfurlOn()).toBe(false);
+    } finally {
+      Object.defineProperty(process, "env", { configurable: true, value: original });
+    }
+  });
 });

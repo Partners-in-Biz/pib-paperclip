@@ -309,11 +309,12 @@ export interface PlanningCanvasEmbedData {
   props: Record<string, PlanningCanvasEmbedProp>;
 }
 
-/** Preview text of a web link, fetched by the server on a click (D3). Any editor may write it: never trusted. */
+/** Preview metadata of a web link, fetched by the server on a click (D3). Any editor may write it: never trusted. */
 export interface PlanningCanvasWebLinkPreview {
   title: string;
   description: string;
   siteName: string;
+  image?: string;
   fetchedAt: string;
 }
 
