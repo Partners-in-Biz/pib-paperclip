@@ -830,10 +830,25 @@ export async function addTask(env: Env, companyId: string, actor: Actor, params:
   };
 }
 
+/**
+ * Plan keys outside `OUTRANK_90` rank in the slot of the key they replace (v5 money pages), so they keep the order the
+ * software plan's posts always had. `w4-case-studies` has no slot of its own: it follows the week 4 tasks.
+ */
+export const PLAN_ORDER_ALIAS: Readonly<Record<string, string>> = {
+  "w5-hire-guide": "w5-post-1",
+  "w6-comparison": "w6-post-2",
+  "w12-city-pick": "w12-cluster-pick",
+  "w12-service-city": "w12-cluster-publish",
+  "w4-case-studies": "w4-internal-links",
+};
+const PLAN_ORDER_AFTER = new Set(["w4-case-studies"]);
+
 /** Position of a task in the plan (template order); tasks added by hand come after the template's. */
 export function planOrder(task: Pick<db.SprintTask, "templateKey">): number {
-  const at = task.templateKey ? OUTRANK_90.tasks.findIndex((t) => t.templateKey === task.templateKey) : -1;
-  return at === -1 ? Number.MAX_SAFE_INTEGER : at;
+  const key = task.templateKey ? (PLAN_ORDER_ALIAS[task.templateKey] ?? task.templateKey) : null;
+  const at = key ? OUTRANK_90.tasks.findIndex((t) => t.templateKey === key) : -1;
+  if (at === -1) return Number.MAX_SAFE_INTEGER;
+  return task.templateKey && PLAN_ORDER_AFTER.has(task.templateKey) ? at + 0.5 : at;
 }
 
 export function inPlanOrder<T extends Pick<db.SprintTask, "templateKey" | "createdAt" | "title">>(tasks: T[]): T[] {

@@ -4,6 +4,7 @@
  * still decide, so a low score never refuses a preview.
  */
 import { scoreCreative, type CreativeRubricResult } from "@partnersinbiz/pib-plugin-kit";
+import { analyseAnswerBlocks } from "../checks/geo.js";
 import { htmlToText } from "./claims.js";
 import type { PreviewChanges } from "./preview.js";
 
@@ -42,5 +43,80 @@ export function rubricLines(r: PreviewRubric): string[] {
     `Creative score: ${r.score}/100, ${r.pass ? "passes" : `below the bar of ${WEB_PASS_SCORE}`} (hook ${p.hook}, clarity ${p.clarity}, brand ${p.brand}, cta ${p.cta}, format ${p.format}). Advice only: tone is unscored and counts 10 of 20, so the score is capped and the bar is lowered to match. Judge tone yourself.`,
     ...r.blockers.map((b) => `Blocker: ${b}`),
     ...r.notes.map((n) => `Rubric note: ${n}`),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Money pages (hire guide, comparison, service × city). Advice only, like the copy score above.
+// ---------------------------------------------------------------------------
+
+/** Template keys whose previews get the money-page score in the reviewer brief. */
+export const MONEY_PAGE_KEYS: ReadonlySet<string> = new Set(["w5-hire-guide", "w6-comparison", "w12-service-city"]);
+
+export interface MoneyPageCheck {
+  id: "service-city-heading" | "qa-blocks" | "hiring-criteria" | "cta" | "proof";
+  ok: boolean;
+  /** Null when the check could not run (no service or city was given). */
+  checked: boolean;
+  note: string;
+}
+
+export interface MoneyPageScore {
+  pass: boolean;
+  passed: number;
+  total: number;
+  checks: MoneyPageCheck[];
+}
+
+const HIRING = /\b(how to (choose|pick|hire|select)|who (should|to) (i )?hire|what to (ask|look for|check)|questions to ask|hiring criteria|when to (hire|call)|compar(e|ison|ing)|\bvs\.?\b|versus|options?\b.*\bcosts?\b|costs?\b.*\boptions?\b)/i;
+const CTA = /href\s*=\s*["']\s*(tel:|sms:|https?:\/\/wa\.me|https?:\/\/api\.whatsapp)|href\s*=\s*["'][^"']*(book|booking|schedule|appointment|quote)[^"']*["']|\b(book (now|online|a|an|your)|call (us|now)|request a (quote|call)|get a (quote|free quote))\b/i;
+const PROOF = /<blockquote\b|<(figure|img)\b[^>]*>[^]*?(review|testimonial|before|after|project|job)|\b(review|testimonial|case study|completed|installed|repaired|rated|\d+(\.\d)?\s*(\/\s*5|stars?)|\d[\d,]*\+?\s*(reviews|jobs|clients|customers|projects|years))\b/i;
+
+function tagText(html: string, tag: string): string {
+  const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html);
+  return m ? htmlToText(m[1]!).toLowerCase() : "";
+}
+
+/**
+ * Scores a money page (a hire guide, a comparison or a service × city page): service and city in the title and H1, at
+ * least 3 Q&A blocks, a hiring-criteria or comparison section, a `tel:` or booking CTA and one proof element. Advice
+ * only: the claims rule and the Reviewer still decide. A check with no service or city given is not counted.
+ */
+export function scoreMoneyPage(html: string, input: { service?: string | null; city?: string | null }): MoneyPageScore {
+  const head = `${tagText(html, "title")} ${tagText(html, "h1")}`;
+  const service = input.service?.trim().toLowerCase();
+  const city = input.city?.trim().toLowerCase();
+  const known = Boolean(service && city);
+  const answers = analyseAnswerBlocks(html, "");
+  const checks: MoneyPageCheck[] = [
+    {
+      id: "service-city-heading",
+      checked: known,
+      ok: known && head.includes(service!) && head.includes(city!),
+      note: known ? `Put the service (${input.service}) and the city (${input.city}) in the title and the H1.` : "No service and city were given, so the title and H1 were not checked.",
+    },
+    { id: "qa-blocks", checked: true, ok: answers.directAnswers >= 3, note: `${answers.directAnswers} question headings with a short direct answer; at least 3 are needed.` },
+    { id: "hiring-criteria", checked: true, ok: HIRING.test(htmlToText(html)), note: "Add a hiring-criteria or comparison section (what to ask, what to check, when to hire a pro)." },
+    { id: "cta", checked: true, ok: CTA.test(html), note: "Add a phone (tel:) or booking call to action." },
+    { id: "proof", checked: true, ok: PROOF.test(html), note: "Add one real proof element: a review, a finished job, a number from the client." },
+  ];
+  const counted = checks.filter((c) => c.checked);
+  const passed = counted.filter((c) => c.ok).length;
+  return { pass: counted.length > 0 && passed === counted.length, passed, total: counted.length, checks };
+}
+
+/** The page as the scorer reads it: the preview's title and headline, then the added body. Null when there is no body. */
+export function moneyPageHtml(changes: PreviewChanges): string | null {
+  if (!changes.bodyHtml) return null;
+  const title = changes.title ? `<title>${changes.title}</title>` : "";
+  const h1 = changes.h1 && !/<h1\b/i.test(changes.bodyHtml) ? `<h1>${changes.h1}</h1>` : "";
+  return `${title}${h1}${changes.bodyHtml}`;
+}
+
+export function moneyPageLines(r: MoneyPageScore): string[] {
+  return [
+    `Money-page check: ${r.passed}/${r.total} ${r.pass ? "passes" : "has gaps"}. Advice only: you decide.`,
+    ...r.checks.filter((c) => c.checked && !c.ok).map((c) => `Money-page note: ${c.note}`),
+    ...r.checks.filter((c) => !c.checked).map((c) => `Money-page note: ${c.note}`),
   ];
 }

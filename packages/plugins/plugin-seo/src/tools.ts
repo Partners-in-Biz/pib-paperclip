@@ -342,6 +342,8 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
         items: { type: "object", required: ["text", "href"], properties: { text: text("The phrase, exactly once on the page as plain text (3 to 200 characters)."), href: text("A path such as /buy-a-gun/ or a full http(s) URL on the sprint's own site.") }, additionalProperties: false },
       },
       allowReplace: flag("With bodyMode replace only: you really are rewriting the whole page (say why in the summary)"),
+      service: text("Money-page tasks only (hire guide, comparison, service × city): the service the page is about, so the review brief can check it is in the title and H1."),
+      city: text("Money-page tasks only: the city the page is about (same use as service)."),
       why: text("One sentence for the client, under this page in their approval email: why we changed it and how it should help search. Say should or helps; never promise a result."),
       label: text("Short name for the proposal, shown on the Needs you item."),
       client: {

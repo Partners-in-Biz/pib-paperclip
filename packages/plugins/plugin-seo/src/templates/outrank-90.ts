@@ -35,7 +35,14 @@
  */
 
 export const TEMPLATE_ID = "outrank-90";
-export const TEMPLATE_VERSION = 4;
+/**
+ * Version 5 (plugin 0.57.0): local and professional plans get money-page keys (`w5-hire-guide`, `w6-comparison`,
+ * `w12-city-pick`, `w12-service-city`). No existing key changes, so the daily upgrade stops at
+ * `UPGRADE_CAP_VERSION`: only new sprints and a person's change-plan reach 5.
+ */
+export const TEMPLATE_VERSION = 5;
+/** The newest version the daily upgrade lifts a sprint to; a sprint on this version stays there. */
+export const UPGRADE_CAP_VERSION = 4;
 export const TEMPLATE_NAME = "Outrank 90-Day SEO Sprint";
 
 export type TaskOwner = "agent" | "human";
