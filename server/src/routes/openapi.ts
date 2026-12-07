@@ -9,8 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema } from "@paperclipai/shared";
-import { createProjectPartnerShareSchema, updateProjectPartnerShareSchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
