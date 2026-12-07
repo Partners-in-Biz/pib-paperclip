@@ -54,9 +54,11 @@ describe("additive project access", () => {
         kind: "configured_source", projectWorkspaceId: source!.id, mode: "managed_isolated",
       } } }).where(eq(issues.id, f.issue.id));
     const moved = await issueService(db).update(f.issue.id, { projectId: f.selected[0]!.id });
-    expect(moved).toMatchObject({ projectId: f.selected[0]!.id, projectWorkspaceId: source!.id });
+    // PAR-14327: a move drops a project workspace of the old project; the selection still names the source.
+    expect(moved).toMatchObject({ projectId: f.selected[0]!.id, projectWorkspaceId: null });
     const actor = { type: "agent" as const, source: "agent_key" as const, agentId: f.agentId, companyId: f.companyId };
-    await expect(assertTaskWorkspaceExecutionAccess(db, actor, f.companyId, { issueId: f.issue.id }))
+    const persistedSelection = moved!.workspaceSelection!.selection;
+    await expect(assertTaskWorkspaceExecutionAccess(db, actor, f.companyId, { issueId: f.issue.id, persistedSelection }))
       .rejects.toBeInstanceOf(ProjectAccessDeniedError);
     expect(await taskInterruptionPresentation(db, moved!)).toMatchObject({
       canRetry: false, userAction: "project_access", projectAccess: { ready: false, projectId: null },
@@ -64,7 +66,8 @@ describe("additive project access", () => {
     expect((await request(app(board)).post(`/agents/${f.agentId}/project-access`)
       .send({ projectIds: [f.selected[1]!.id] })).status).toBe(200);
     expect(await taskInterruptionPresentation(db, moved!)).toMatchObject({ canRetry: true, projectAccess: { ready: true } });
-    await expect(assertTaskWorkspaceExecutionAccess(db, actor, f.companyId, { issueId: f.issue.id })).resolves.toBeDefined();
+    await expect(assertTaskWorkspaceExecutionAccess(db, actor, f.companyId, { issueId: f.issue.id, persistedSelection }))
+      .resolves.toBeDefined();
   });
 
   it("re-derives a project-derived workspace source when moving an unbound task to an allowed project", async () => {
