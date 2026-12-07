@@ -595,6 +595,15 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["PUT", "/api/issues/:id/external-visibility"],
     ["PUT", "/api/issues/:id/comments/:commentId/visibility"],
   ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
+  // PAR-16432 (M4 B4a): host people read and decide partner-written input, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode (403), and every agent credential.
+  ...([
+    ["GET", "/api/issues/:id/partner-comments"],
+    ["DELETE", "/api/issues/:id/partner-comments/:commentId"],
+    ["GET", "/api/companies/:companyId/projects/:projectId/partner-task-requests"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-task-requests/:requestId/accept"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-task-requests/:requestId/decline"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
 ];
 
 /**

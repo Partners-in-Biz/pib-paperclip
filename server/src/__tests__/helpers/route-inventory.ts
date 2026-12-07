@@ -82,6 +82,7 @@ export const apiPrefixes: Record<string, string> = {
   "partner-shares.ts": "/api",
   "partner-shared-project-reads.ts": "/api",
   "issue-external-visibility.ts": "/api",
+  "partner-input.ts": "/api",
   "plugin-ui-static.ts": "/api",
   "plugins.ts": "/api",
   "personal-notes.ts": "/api",

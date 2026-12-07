@@ -9,7 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema, acceptProjectPartnerTaskRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -1374,6 +1374,18 @@ for (const [path, summary, body] of [
   ["/api/issues/{id}/comments/{commentId}/visibility", "Share a comment with the project's partners or make it internal", setIssueCommentVisibilitySchema],
 ] as const) {
   registerCurrentRoute({ method: "put", path, tags: ["issues"], summary, body });
+}
+
+// M4 stage 4 (PAR-16432): host people read and remove partner comments and decide partner task proposals.
+// Every agent credential gets 403; accept creates an unassigned, shared task and wakes no agent.
+for (const [method, path, summary, body] of [
+  ["get", "/api/issues/{id}/partner-comments", "List the comments partner companies wrote on a shared task (people only)", undefined],
+  ["delete", "/api/issues/{id}/partner-comments/{commentId}", "Remove a partner comment (owner or admin)", undefined],
+  ["get", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests", "List partner task proposals for a project", undefined],
+  ["post", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests/{requestId}/accept", "Accept a partner task proposal as a shared, unassigned task", acceptProjectPartnerTaskRequestSchema],
+  ["post", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests/{requestId}/decline", "Decline a partner task proposal", undefined],
+] as const) {
+  registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
 }
 
 // Routes that landed without an OpenAPI entry (the route scan in

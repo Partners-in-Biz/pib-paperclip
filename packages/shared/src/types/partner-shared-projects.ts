@@ -139,6 +139,38 @@ export interface IssueCommentVisibilityResult {
   externalSharedProjectId: string | null;
 }
 
+/**
+ * `GET /api/issues/:id/partner-comments` (host people only, plan 5.9): one comment a partner
+ * company's person wrote on the task. Plain text; the host UI draws it as such.
+ */
+export interface IssuePartnerComment {
+  id: string;
+  issueId: string;
+  body: string;
+  createdAt: string;
+  partnerCompanyId: string;
+  partnerCompanyName: string | null;
+  authorDisplayName: string;
+}
+
+/** `GET /api/companies/:companyId/projects/:projectId/partner-task-requests` (host people, plan 5.9). */
+export interface ProjectPartnerTaskRequestView {
+  id: string;
+  projectId: string;
+  shareId: string;
+  partnerCompanyId: string;
+  partnerCompanyName: string | null;
+  authorDisplayName: string;
+  title: string;
+  description: string | null;
+  priority: string;
+  status: ProjectPartnerTaskRequestStatus;
+  createdAt: string;
+  decidedAt: string | null;
+  /** The host task an accept created. */
+  acceptedIssueId: string | null;
+}
+
 export const PARTNER_SHARED_PROJECT_LIMITS = {
   titleMaxLength: 240,
   descriptionMaxLength: 20_000,
