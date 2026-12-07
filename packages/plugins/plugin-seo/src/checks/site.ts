@@ -6,6 +6,7 @@
  * calls get a 504 tool_timeout after 10 s).
  */
 import type { SafeFetchResult } from "@partnersinbiz/pib-plugin-kit";
+import { normaliseKeyUrl } from "../engine/key-pages.js";
 import {
   bodyText,
   canonicalCheck,
@@ -477,11 +478,23 @@ export interface LinkAuditResult {
   crawledPages: string[];
   findings: CheckFinding[];
   note?: string;
+  /** The full crawl list (home page, then sitemap URLs), only on a call without a pinned list: the caller pins it for later slices. */
+  crawlList?: string[];
+  /** Links of this slice whose target is a pinned key page (normalised URLs). Only with `pinned` or `keyPages`. */
+  keyEdges?: Array<{ targetUrl: string; sourceUrl: string }>;
+  /** True when the sitemap was not read in full, so the crawl list is incomplete. */
+  crawlListPartial?: boolean;
+}
+
+/** PAR-16197 T2b: the crawl list and key pages a first slice pinned; later slices read these, never the sitemap. */
+export interface PinnedCrawl {
+  crawlList: string[];
+  keyPages: string[];
 }
 
 export async function runInternalLinkAudit(
   fetcher: SiteFetcher,
-  input: { siteUrl: string; sitemapUrl?: string | null; maxPages?: number; deadlineMs?: number; startAt?: number; concurrency?: number },
+  input: { siteUrl: string; sitemapUrl?: string | null; maxPages?: number; deadlineMs?: number; startAt?: number; concurrency?: number; pinned?: PinnedCrawl; keyPages?: string[] },
 ): Promise<LinkAuditResult> {
   const startedAt = Date.now();
   const budget = Math.min(Math.max(input.deadlineMs ?? LINK_AUDIT_MAX_MS, 0), LINK_AUDIT_MAX_MS);
@@ -493,10 +506,12 @@ export async function runInternalLinkAudit(
   // The home page is always first in the crawl list: load it while the sitemap is read.
   if (startAt === 0) void crawlPage(fetcher, home).catch(() => null);
   // safeFetch has no abort signal: a read still running at the deadline finishes in the background and is cached for the next call.
-  const sitemap = await withDeadline(
-    cachedLinkAuditSitemap(fetcher, input.siteUrl, input.sitemapUrl, startAt === 0 ? warmFirstPages(fetcher, home, maxPages - 1) : undefined),
-    sitemapDeadlineAt,
-  );
+  const sitemap = input.pinned
+    ? { sitemapUrl: input.sitemapUrl ? absoluteUrl(input.sitemapUrl, input.siteUrl) : null, urls: input.pinned.crawlList, totalUrls: input.pinned.crawlList.length, partial: false, findings: [] as CheckFinding[] }
+    : await withDeadline(
+      cachedLinkAuditSitemap(fetcher, input.siteUrl, input.sitemapUrl, startAt === 0 ? warmFirstPages(fetcher, home, maxPages - 1) : undefined),
+      sitemapDeadlineAt,
+    );
   if (sitemap === TIMEOUT) {
     return {
       sitemapUrl: input.sitemapUrl ? absoluteUrl(input.sitemapUrl, input.siteUrl) : null,
@@ -543,6 +558,8 @@ export async function runInternalLinkAudit(
   const inboundFrom = new Map<string, string[]>();
   const statusByPage = new Map<string, { status: number; redirected: boolean }>();
   const genericAnchors: Array<{ from: string; to: string; anchor: string }> = [];
+  const keyPageSet = new Set(input.pinned?.keyPages ?? input.keyPages ?? []);
+  const keyEdges: Array<{ targetUrl: string; sourceUrl: string }> = [];
   for (const entry of reported) {
     if (!entry) continue;
     statusByPage.set(entry.page, { status: entry.status, redirected: entry.redirected });
@@ -557,6 +574,11 @@ export async function runInternalLinkAudit(
       }
       if (linkHost !== host || link.url === entry.page || seen.has(link.url)) continue;
       seen.add(link.url);
+      if (keyPageSet.size > 0) {
+        const target = normaliseKeyUrl(link.url);
+        const source = normaliseKeyUrl(entry.page);
+        if (target && source && keyPageSet.has(target) && target !== source) keyEdges.push({ targetUrl: target, sourceUrl: source });
+      }
       outEdges.push(link.url);
       totalLinks += 1;
       if (inbound.has(link.url)) inbound.set(link.url, (inbound.get(link.url) ?? 0) + 1);
@@ -638,6 +660,8 @@ export async function runInternalLinkAudit(
     topLinked: [...inbound.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([url, count]) => ({ url, inbound: count })),
     linkedNotInSitemap: [...outsideSitemap].slice(0, 25),
     crawledPages,
+    ...(input.pinned || input.keyPages ? { keyEdges } : {}),
+    ...(!input.pinned && startAt === 0 ? { crawlList, crawlListPartial: sitemap.partial } : {}),
     findings,
   };
 }

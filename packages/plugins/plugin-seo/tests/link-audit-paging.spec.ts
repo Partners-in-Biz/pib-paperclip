@@ -228,4 +228,26 @@ describe("internal link audit paging across calls (PAR-9952)", () => {
     expect([...accounted].some((x) => x.includes("/post-4"))).toBe(true);
     expect([...accounted].some((x) => x.includes("/post-5"))).toBe(true);
   });
+
+  it("a pinned crawl list is read instead of the sitemap, and only links to pinned key pages become edges (PAR-16197 T2b)", async () => {
+    const seen: string[] = [];
+    const fetcher: SiteFetcher = async (url) => {
+      const path = new URL(url).pathname;
+      seen.push(path);
+      const html = path === "/a/" || path === "/a" ? `<a href="/money/">m</a><a href="/other">o</a><a href="/a">self</a>` : `<a href="/MONEY">m</a>`;
+      return { status: 200, url, redirects: [], headers: {}, text: `<html><body>${html}</body></html>`, ms: 1 };
+    };
+    const result = await runInternalLinkAudit(fetcher, {
+      siteUrl: ORIGIN,
+      startAt: 1,
+      maxPages: 2,
+      pinned: { crawlList: [`${ORIGIN}/`, `${ORIGIN}/a`, `${ORIGIN}/b`, `${ORIGIN}/money`], keyPages: [`${ORIGIN}/money`] },
+    });
+    expect(seen.some((p) => p.includes("sitemap") || p === "/robots.txt")).toBe(false);
+    expect(result.crawledPages).toEqual([`${ORIGIN}/a`, `${ORIGIN}/b`]);
+    expect(result.keyEdges).toEqual([
+      { targetUrl: `${ORIGIN}/money`, sourceUrl: `${ORIGIN}/a` },
+    ]);
+    expect(result.nextStartAt).toBe(3);
+  });
 });

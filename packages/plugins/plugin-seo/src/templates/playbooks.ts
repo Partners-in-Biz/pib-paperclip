@@ -1118,6 +1118,7 @@ const W8_V5_STEPS: string[] = [
   ...PLAYBOOKS["w8-area-pages"]!.steps,
   "City-page check: before each `create-preview`, run `city-page-check` with the same `bodyHtml`, `city`, `title`, `h1` and a `localProof` list. `localProof` names what is true of that place only: roads, landmarks, stats (with a number, in a sentence the client's fact sheet allows), the address and the directions, written exactly as in the copy. 3 of the 5 kinds must count, and a string that is also on a sibling city page does not count. The page is refused when it is 60% or more the same as a sibling page once the place names are ignored (a warning from 45%), or when the city is not in the title or H1. There is no bypass: rewrite the page around the place.",
   "Only declare proof that is real. The reviewer brief prints \"Local proof claimed\" and a person checks it against the place.",
+  "Closing step: once a page is approved and live, link to it from 2 or more related pages, then run `internal-link-audit` with `sprintId` from `startAt` 0 and repeat with `startAt` = `nextStartAt` and the same `crawlId` until `nextStartAt` is null. The task cannot be completed until a complete crawl finds 2 or more internal links to each approved page. If a page was skipped, run it again from `startAt` 0.",
 ];
 PLAYBOOKS["w8-area-pages-v5"] = {
   ...PLAYBOOKS["w8-area-pages"]!,

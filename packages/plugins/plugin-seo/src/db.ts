@@ -3760,6 +3760,78 @@ export async function finishLinkCrawl(db: SeoDb, companyId: string, crawlId: str
   return getLinkCrawl(db, companyId, crawlId);
 }
 
+/** Distinct source pages per key page of one crawl (a key page with no edge is absent: count it as 0). */
+export async function countKeyEdges(db: SeoDb, companyId: string, crawlId: string): Promise<Map<string, number>> {
+  const rows = await db.query(
+    `SELECT target_url, count(*)::int AS inbound FROM ${t("link_key_edges")} WHERE company_id = $1 AND crawl_id = $2 GROUP BY target_url`,
+    [companyId, crawlId],
+  );
+  return new Map(rows.map((r) => [String(r.target_url), Number(r.inbound)]));
+}
+
+/**
+ * Retention after a crawl finishes. The newest complete crawl of the sprint is never deleted. Every crawl that started
+ * before it goes, and so does an unfinished crawl older than `abandonDays`. Returns the number of crawls deleted.
+ */
+export async function pruneLinkCrawls(db: SeoDb, companyId: string, sprintId: string, abandonDays: number): Promise<number> {
+  const result = await db.execute(
+    `WITH keep AS (
+       SELECT id, started_at FROM ${t("link_crawls")}
+        WHERE company_id = $1 AND sprint_id = $2 AND complete = true
+        ORDER BY started_at DESC, id DESC LIMIT 1
+     )
+     DELETE FROM ${t("link_crawls")} c
+      WHERE c.company_id = $1 AND c.sprint_id = $2
+        AND EXISTS (SELECT 1 FROM keep)
+        AND c.id <> (SELECT id FROM keep)
+        AND (c.started_at < (SELECT started_at FROM keep)
+             OR (c.completed_at IS NULL AND c.started_at < now() - ($3::int * interval '1 day')))`,
+    [companyId, sprintId, abandonDays],
+  );
+  return result.rowCount;
+}
+
+/** True when a complete crawl of the sprint started after `since` (any complete crawl when `since` is null). */
+export async function hasCompleteLinkCrawlSince(db: SeoDb, companyId: string, sprintId: string, since: string | null): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM ${t("link_crawls")} WHERE company_id = $1 AND sprint_id = $2 AND complete = true AND ($3::timestamptz IS NULL OR started_at > $3::timestamptz) LIMIT 1`,
+    [companyId, sprintId, since],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * The key pages of a sprint: the page of every approved preview whose task type is in `taskTypes` (latest preview per page).
+ * `decidedAt` is the latest approval time of that page.
+ */
+export async function listKeyPagePreviews(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  taskTypes: string[],
+  taskId?: string,
+): Promise<Array<{ pageUrl: string; decidedAt: string | null }>> {
+  const rows = await db.query(
+    `SELECT p.page_url, max(p.decided_at) AS decided_at
+       FROM ${t("previews")} p JOIN ${t("sprint_tasks")} k ON k.id = p.task_id AND k.company_id = p.company_id
+      WHERE p.company_id = $1 AND p.sprint_id = $2 AND p.status = 'approved' AND k.task_type IN ${jsonTextList(3)}
+        AND ($4::text IS NULL OR p.task_id = $4)
+      GROUP BY p.page_url ORDER BY p.page_url LIMIT 500`,
+    [companyId, sprintId, jsonParam(taskTypes), taskId ?? null],
+  );
+  return rows.map((r) => ({ pageUrl: String(r.page_url), decidedAt: iso(r.decided_at) }));
+}
+
+/** Open `links-key` findings of a sprint on the given (normalised) pages. */
+export async function openKeyLinkFindingUrls(db: SeoDb, companyId: string, sprintId: string, category: string, urls: string[]): Promise<string[]> {
+  if (urls.length === 0) return [];
+  const rows = await db.query(
+    `SELECT DISTINCT url FROM ${t("audits")} WHERE company_id = $1 AND sprint_id = $2 AND category = $3 AND status = 'open' AND url IN ${jsonTextList(4)}`,
+    [companyId, sprintId, category, jsonParam(urls)],
+  );
+  return rows.map((r) => String(r.url));
+}
+
 export const GBP_SNAPSHOT_SOURCES = ["client", "person", "agent"] as const;
 export type GbpSnapshotSource = (typeof GBP_SNAPSHOT_SOURCES)[number];
 
