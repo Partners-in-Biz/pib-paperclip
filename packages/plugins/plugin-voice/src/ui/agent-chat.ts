@@ -60,6 +60,8 @@ export interface AgentRow {
   name: string;
   urlKey?: string | null;
   role?: string | null;
+  title?: string | null;
+  capabilities?: string | null;
   status?: string | null;
 }
 

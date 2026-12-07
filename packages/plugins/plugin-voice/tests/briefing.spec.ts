@@ -41,9 +41,32 @@ describe("buildBriefing", () => {
   it("says what is missing instead of inventing it", () => {
     const text = buildBriefing(base({ personName: null }));
     expect(text).toContain("The person's name is not known.");
-    expect(text).toMatch(/Calendar today:\nNot available to you on this call\. For calendar questions, hand off to the agent\./);
+    expect(text).toMatch(/Calendar today:\nNot available in this briefing yet\. For calendar questions, check via post_to_agent\./);
     expect(text).toMatch(/open Paperclip items:\nNot loaded\./);
     expect(text).toMatch(/messages in this chat, oldest first:\nNot loaded\./);
+  });
+
+  it("includes agent title/remit, team roster, pending approvals, and current task summary (0.5.0)", () => {
+    const text = buildBriefing(
+      base({
+        agentName: "Marcus",
+        agentRole: "general",
+        agentTitle: "Head of Engineering",
+        agentCapabilities: "Owns architecture, PR reviews, and deploys.",
+        pageIssueRef: "PAR-16648",
+        currentTask: 'about PAR-16648: "Warm voice path"',
+        team: [
+          { name: "PiB", role: "CEO" },
+          { name: "Vera", role: "Code Reviewer" },
+        ],
+        pendingApprovals: [{ type: "hire agent", title: "Hire QA Engineer" }],
+      }),
+    );
+    expect(text).toContain("You speak for Marcus, Head of Engineering at Partners in Biz.");
+    expect(text).toContain("Your remit: Owns architecture, PR reviews, and deploys.");
+    expect(text).toContain('Current task: about PAR-16648: "Warm voice path"');
+    expect(text).toContain("Team: PiB (CEO), Vera (Code Reviewer)");
+    expect(text).toContain("Pending approvals waiting on them:\n1 pending. Top 1:\nhire agent: Hire QA Engineer");
   });
 
   it("lists calendar events, item counts by priority and at most 7 items, and the chat", () => {
@@ -120,6 +143,11 @@ describe("hostile values (rule PAR-8137): every read field stays one quoted line
     ["comment author", { chatComments: [{ who: EVIL, text: "hi", at: null }] }],
     ["comment text", { chatComments: [{ who: "Peet", text: EVIL, at: null }] }],
     ["comment time", { chatComments: [{ who: "Peet", text: "hi", at: EVIL }] }],
+    ["agentTitle", { agentTitle: EVIL }],
+    ["agentCapabilities", { agentCapabilities: EVIL }],
+    ["currentTask", { pageIssueRef: "PAR-1", currentTask: EVIL }],
+    ["team member", { team: [{ name: EVIL, role: SHORT }] }],
+    ["approval", { pendingApprovals: [{ type: SHORT, title: EVIL }] }],
   ];
   for (const [field, over] of cases) {
     it(field, () => {

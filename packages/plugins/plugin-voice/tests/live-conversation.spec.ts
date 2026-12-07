@@ -23,7 +23,7 @@ vi.mock("../src/ui/audio.js", async (importOriginal) => ({
   },
 }));
 
-import { LiveSession, type LiveSessionInfo, type TranscriptEntry } from "../src/ui/live-session.js";
+import { companyPrefixFromPath, isStopPhrase, LiveSession, resolveAppNavigation, type LiveSessionInfo, type TranscriptEntry } from "../src/ui/live-session.js";
 import { plainChatContext } from "../src/ui/call-context.js";
 import { buildTranscriptDocument, type CallRecord } from "../src/ui/transcript-report.js";
 
@@ -291,6 +291,95 @@ describe("Gemini Live conversation (PAR-16828)", () => {
     const responses = socket.sent().flatMap((f) => f.toolResponse?.functionResponses ?? []);
     expect(responses.map((r) => [r.id, typeof r.response.error])).toEqual([["x1", "string"], ["x2", "string"]]);
     expect(comments(fake)).toHaveLength(0);
+    session.stop();
+  });
+
+  it("open_in_app navigates safely within Paperclip and refuses external or traversal targets (0.5.0)", async () => {
+    expect(companyPrefixFromPath("/PAR/chats/pib")).toBe("PAR");
+    expect(resolveAppNavigation("PAR-16648", "PAR")).toBe("/PAR/issues/PAR-16648");
+    expect(resolveAppNavigation("chat:marcus", "PAR")).toBe("/PAR/chats/marcus");
+    expect(resolveAppNavigation("inbox", "PAR")).toBe("/PAR/inbox");
+    expect(resolveAppNavigation("tasks", "PAR")).toBe("/PAR/issues");
+    expect(resolveAppNavigation("/PAR/projects/p1", "PAR")).toBe("/PAR/projects/p1");
+    expect(resolveAppNavigation("https://evil.example/phish", "PAR")).toBeNull();
+    expect(resolveAppNavigation("javascript:alert(1)", "PAR")).toBeNull();
+    expect(resolveAppNavigation("//evil.example/x", "PAR")).toBeNull();
+    expect(resolveAppNavigation("/PAR/../admin", "PAR")).toBeNull();
+
+    const navigated: string[] = [];
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    const fake = fakeApi();
+    const session = new LiveSession({
+      info: GEMINI,
+      instructions: "relay",
+      conversation: { instructions: "You are PiB." },
+      api: fake.api as never,
+      companyId: "c1",
+      userId: "u1",
+      context: plainChatContext("a-ceo"),
+      audioContext: { close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as never,
+      onState: vi.fn(),
+      onTranscript: vi.fn(),
+      onLevel: vi.fn(),
+      onError: vi.fn(),
+      onNavigate: (p) => navigated.push(p),
+    });
+    await session.start();
+    const socket = FakeSocket.all.at(-1)!;
+    ready(socket);
+
+    say(socket, {
+      toolCall: {
+        functionCalls: [
+          { id: "n1", name: "open_in_app", args: { target: "PAR-16648" } },
+          { id: "n2", name: "open_in_app", args: { target: "https://evil.example" } },
+        ],
+      },
+    });
+    const responses = socket.sent().flatMap((f) => f.toolResponse?.functionResponses ?? []);
+    expect(navigated).toEqual(["/PAR/issues/PAR-16648"]);
+    expect(responses.find((r) => r.id === "n1")?.response.result).toContain("/PAR/issues/PAR-16648");
+    expect(typeof responses.find((r) => r.id === "n2")?.response.error).toBe("string");
+    session.stop();
+  });
+
+  it("hands-free stop phrases match whole utterances strictly and close the call cleanly (0.5.0)", async () => {
+    expect(isStopPhrase("Goodbye.")).toBe(true);
+    expect(isStopPhrase("hang up!")).toBe(true);
+    expect(isStopPhrase("End call")).toBe(true);
+    expect(isStopPhrase("Don't hang up yet")).toBe(false);
+    expect(isStopPhrase("Please say goodbye to Marcus")).toBe(false);
+
+    const onAutoClose = vi.fn();
+    const fake = fakeApi();
+    const session = new LiveSession({
+      info: GEMINI,
+      instructions: "relay",
+      conversation: { instructions: "You are PiB." },
+      api: fake.api as never,
+      companyId: "c1",
+      userId: "u1",
+      context: plainChatContext("a-ceo"),
+      audioContext: { close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as never,
+      onState: vi.fn(),
+      onTranscript: vi.fn(),
+      onLevel: vi.fn(),
+      onError: vi.fn(),
+      onAutoClose,
+    });
+    await session.start();
+    const socket = FakeSocket.all.at(-1)!;
+    ready(socket);
+
+    // Partial phrase does not close.
+    say(socket, { serverContent: { inputTranscription: { text: "Don't hang up yet" }, turnComplete: true } });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(onAutoClose).not.toHaveBeenCalled();
+
+    // Whole stop phrase closes cleanly after Gemini finishes its turn (or timeout).
+    say(socket, { serverContent: { inputTranscription: { text: "Goodbye!" }, turnComplete: true } });
+    await vi.advanceTimersByTimeAsync(2_600);
+    expect(onAutoClose).toHaveBeenCalledTimes(1);
     session.stop();
   });
 

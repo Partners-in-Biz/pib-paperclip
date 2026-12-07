@@ -6,7 +6,7 @@ import type { CallContext } from "./call-context.js";
 import { ReplyFeed, type AgentActivityEvent } from "./reply-feed.js";
 import { pruneBuffers, readBuffer, writeBuffer } from "./transcript-buffer.js";
 import type { LiveToolCall, LiveTransport, LiveTransportEvents } from "./live-transport.js";
-import { GEMINI_POST_TO_AGENT } from "../namespace.js";
+import { GEMINI_OPEN_IN_APP, GEMINI_POST_TO_AGENT } from "../namespace.js";
 import { GeminiLiveTransport } from "./live-transport-gemini.js";
 import { XaiLiveTransport } from "./live-transport-xai.js";
 import type { CallRecord, LiveTurnRow, LogEntry, SaveTarget } from "./transcript-report.js";
@@ -149,6 +149,10 @@ export interface LiveSessionOptions {
   };
   /** Live human-readable agent lookup status (e.g. "Checking calendar…"), or null when idle. */
   onActivity?: (label: string | null) => void;
+  /** Safe same-origin SPA navigation triggered by `open_in_app` (0.5.0). */
+  onNavigate?: (path: string) => void;
+  /** Called when the person ends the call hands-free via a stop phrase (0.5.0). */
+  onAutoClose?: () => void;
 }
 
 /** How a socket was opened: a new session, a resume with the last handle, or plan B after a failed resume. */
@@ -216,6 +220,84 @@ const CONVERSATION_UPDATE_CHARS = 2_400;
 const ACTIVITY_CONTEXT_MIN_MS = 8_000;
 /** Re-reads after a live comment event if Postgres commit visibility lags slightly behind the WS broadcast. */
 const FEED_REFETCH_MS = [1_000, 3_000] as const;
+/** Grace period after a hands-free stop phrase so Gemini can finish saying goodbye before closing. */
+const STOP_PHRASE_CLOSE_MS = 2_500;
+
+const STOP_PHRASES = new Set([
+  "goodbye",
+  "bye",
+  "bye bye",
+  "end call",
+  "end the call",
+  "hang up",
+  "stop voice",
+  "stop call",
+  "stop listening",
+]);
+
+/** Strict whole-utterance match (mirrors Hermes Voice Mode stop_phrases): never fires mid-sentence. */
+export function isStopPhrase(text: string): boolean {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return STOP_PHRASES.has(normalized);
+}
+
+const APP_VIEW_ROUTES: Record<string, string> = {
+  dashboard: "dashboard",
+  inbox: "inbox",
+  tasks: "issues",
+  issues: "issues",
+  agents: "agents",
+  projects: "projects",
+  goals: "goals",
+  costs: "costs",
+};
+
+/** Company URL prefix from the current pathname (e.g. `/PAR/chats/pib` -> `PAR`). */
+export function companyPrefixFromPath(pathname: string): string | null {
+  const m = /^\/([A-Za-z][A-Za-z0-9_-]{0,15})(?:\/|$)/.exec(pathname);
+  return m ? m[1]! : null;
+}
+
+/**
+ * Strictly validates an `open_in_app` navigation target into a safe same-origin Paperclip path.
+ * Never returns external URLs, protocol schemes, double-slash paths, or traversal segments.
+ */
+export function resolveAppNavigation(rawTarget: string, companyPrefix: string | null): string | null {
+  const target = rawTarget.trim();
+  if (!target || target.length > 120) return null;
+  if (/^[a-z]+:/i.test(target) && !/^chat:/i.test(target)) return null;
+  if (target.includes("..") || target.includes("?") || target.includes("#") || target.includes("\\")) return null;
+
+  // Task identifier, e.g. "PAR-16648" -> "/PAR/issues/PAR-16648"
+  const taskMatch = /^([A-Za-z][A-Za-z0-9]{0,9})-(\d{1,8})$/.exec(target);
+  if (taskMatch) {
+    const prefix = taskMatch[1]!.toUpperCase();
+    return `/${prefix}/issues/${prefix}-${taskMatch[2]}`;
+  }
+
+  // Chat target, e.g. "chat:marcus" -> "/PAR/chats/marcus"
+  const chatMatch = /^chat:([A-Za-z0-9._-]{1,64})$/i.exec(target);
+  if (chatMatch && companyPrefix) {
+    return `/${companyPrefix}/chats/${encodeURIComponent(chatMatch[1]!.toLowerCase())}`;
+  }
+
+  // Named workspace view, e.g. "inbox", "dashboard", "tasks"
+  const mappedView = APP_VIEW_ROUTES[target.toLowerCase()];
+  if (mappedView && companyPrefix) {
+    return `/${companyPrefix}/${mappedView}`;
+  }
+
+  // Explicit relative Paperclip path, e.g. "/PAR/issues/PAR-16648"
+  if (target.startsWith("/") && !target.startsWith("//") && /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)*$/.test(target)) {
+    return target;
+  }
+
+  return null;
+}
 
 /** The token still has a moment left (no `expiresAt`: assume it does). */
 function tokenLive(info: LiveSessionInfo): boolean {
@@ -302,6 +384,8 @@ export class LiveSession {
   private readonly refetchTimers = new Set<number>();
   private lastActivityLabel: string | null = null;
   private lastActivitySentAt = 0;
+  private pendingAutoClose = false;
+  private autoCloseTimer: number | null = null;
 
   constructor(private readonly opts: LiveSessionOptions) {
     this.info = opts.info;
@@ -406,11 +490,32 @@ export class LiveSession {
   }
 
   /**
-   * `post_to_agent` (PAR-16828): answered at once so Gemini keeps talking; the post runs in the background through
-   * the same path as a spoken turn, so the agent's reply is watched and spoken as an `[Update]`.
+   * Handles locked Gemini Live tools:
+   * - `post_to_agent` (PAR-16828): answered at once so Gemini keeps talking; posts in background.
+   * - `open_in_app` (0.5.0): navigates Paperclip to a safe same-origin task/chat/view above the waveform bar.
    */
   private onToolCall(transport: LiveTransport, call: LiveToolCall): void {
     const answer = (response: Record<string, unknown>) => transport.sendToolResponse?.(call.id, call.name, response);
+    if (call.name === GEMINI_OPEN_IN_APP) {
+      const raw = typeof call.args.target === "string" ? call.args.target.trim() : "";
+      const prefix =
+        (typeof window !== "undefined" ? companyPrefixFromPath(window.location.pathname) : null) ??
+        (this.lastTarget?.ref ? /^([A-Za-z][A-Za-z0-9]{0,9})-\d+$/.exec(this.lastTarget.ref)?.[1]?.toUpperCase() ?? null : null);
+      const path = resolveAppNavigation(raw, prefix);
+      if (!path) {
+        answer({ error: "Invalid screen target. Use a task id like PAR-123, chat:<agent>, or inbox/dashboard/tasks." });
+        return;
+      }
+      try {
+        this.opts.onNavigate?.(path);
+      } catch {
+        answer({ error: "Could not open that screen right now." });
+        return;
+      }
+      this.addNote(`Opened ${path} on screen.`);
+      answer({ result: `Opened ${path} on screen for the person.` });
+      return;
+    }
     if (call.name !== GEMINI_POST_TO_AGENT) {
       answer({ error: "Unknown function." });
       return;
@@ -540,6 +645,10 @@ export class LiveSession {
       transcriptIn: (itemId, text, final) => {
         if (!live()) return;
         if (text.trim()) this.upsert(itemId, "you", text, final);
+        if (final && text.trim() && isStopPhrase(text)) {
+          this.armAutoClose();
+          return;
+        }
         // In the conversation Gemini answers itself; only `post_to_agent` reaches the agent.
         if (final && text.trim() && !(gemini && this.opts.conversation)) this.queueTurn(itemId, text.trim());
       },
@@ -911,6 +1020,7 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearAutoClose();
     this.clearRefetchTimers();
     this.unsubComment?.();
     this.unsubActivity?.();
@@ -977,6 +1087,7 @@ export class LiveSession {
     this.opts.wakeLock?.release();
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.idleTimer !== null) window.clearTimeout(this.idleTimer);
+    this.clearAutoClose();
     this.clearRefetchTimers();
     this.unsubComment?.();
     this.unsubActivity?.();
@@ -1060,8 +1171,13 @@ export class LiveSession {
     this.addNote(`Voice service: ${clip(text, 200)}`);
   }
 
-  /** Speaks replies that arrived while the voice was talking. */
+  /** Speaks replies that arrived while the voice was talking; finishes hands-free stop phrases cleanly. */
   private async afterResponse(): Promise<void> {
+    if (this.pendingAutoClose) {
+      await this.player.idle();
+      if (!this.closed) this.finishAutoClose();
+      return;
+    }
     if (this.queuedUpdates.length > 0) {
       await this.player.idle();
       this.deliverUpdates();
@@ -1069,6 +1185,28 @@ export class LiveSession {
     }
     if (!this.player.playing) this.setState("listening");
     this.maybeSwitch();
+  }
+
+  private armAutoClose(): void {
+    if (this.closed || this.pendingAutoClose) return;
+    this.pendingAutoClose = true;
+    this.addNote("Ending voice chat.");
+    this.autoCloseTimer = window.setTimeout(() => {
+      this.autoCloseTimer = null;
+      if (!this.closed) this.finishAutoClose();
+    }, STOP_PHRASE_CLOSE_MS);
+  }
+
+  private clearAutoClose(): void {
+    this.pendingAutoClose = false;
+    if (this.autoCloseTimer !== null) window.clearTimeout(this.autoCloseTimer);
+    this.autoCloseTimer = null;
+  }
+
+  private finishAutoClose(): void {
+    this.clearAutoClose();
+    this.stop();
+    this.opts.onAutoClose?.();
   }
 
   /** Code, not the model, sends every finished utterance; a short quiet window joins a sentence split by a pause. */
