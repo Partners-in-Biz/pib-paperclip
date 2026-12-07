@@ -81,7 +81,7 @@ async function setup(t, opts = {}) {
     agentIdentities: () => ['client:ca:example'], killGraceMs: 300, ...opts.live
   });
   await listen(live.server, config.socketPath, 0o660);
-  t.after(async () => { await live.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await live.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }); });
   const connect = (reqPath = VIEW, header = sign(served.privateKey, { socket: config.socketPath, path: reqPath })) => new Promise((resolve) => {
     const ws = new WebSocket(`ws+unix://${config.socketPath}:${reqPath}`, header === null ? {} : { headers: { [SIGNATURE_HEADER]: header } });
     const got = [];
@@ -264,7 +264,7 @@ test('handover: one accept, 0700 folder, deleted afterwards', async () => {
     childEnd.destroy(); parentEnd.destroy();
   } finally {
     fs.mkdtempSync = orig;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });
 
@@ -320,7 +320,7 @@ function fakeChromium() {
 
 async function takeoverSetup(t, { maxMs = 60_000, graceMs = 60_000 } = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pib-takeover-'));
-  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }));
   const logs = [];
   const errors = [];
   const browser = fakeChromium();
