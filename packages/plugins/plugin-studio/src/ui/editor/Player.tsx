@@ -160,9 +160,86 @@ export function Player({ store }: { store: EditorStore }) {
   const hasClips = plan.segments.length > 0;
   const message = !hasClips ? "Nothing to play yet." : frame.segment && !previews.urls[frame.segment.assetId] ? (previews.error ?? "Loading the video…") : null;
 
+  const activeClip = useMemo(() => {
+    if (!doc) return null;
+    const id = state.selectedClipId ?? frame.segment?.clipId ?? null;
+    if (!id) return null;
+    for (const tr of doc.tracks) {
+      if (tr.kind !== "video" && tr.kind !== "overlay") continue;
+      for (const c of tr.clips) if (c.id === id) return c;
+    }
+    return null;
+  }, [doc, state.selectedClipId, frame.segment?.clipId]);
+
+  const fillOrFit = (mode: "fill" | "fit") => {
+    if (!doc || !activeClip || state.busy) return;
+    if (mode === "fit") {
+      void store.applyOps([{ op: "setProps", clipId: activeClip.id, props: { transform: { ...activeClip.transform, scale: 1, x: 0, y: 0 } } }]);
+      return;
+    }
+    const v = videos.current[active];
+    const vw = v?.videoWidth || 1920;
+    const vh = v?.videoHeight || 1080;
+    const pw = doc.project.width || 1080;
+    const ph = doc.project.height || 1920;
+    const srcRatio = vw / Math.max(1, vh);
+    const projRatio = pw / Math.max(1, ph);
+    const coverScale = Math.min(10, Math.max(1, Math.round(Math.max(projRatio / srcRatio, srcRatio / projRatio) * 100) / 100));
+    void store.applyOps([{ op: "setProps", clipId: activeClip.id, props: { transform: { ...activeClip.transform, scale: coverScale, x: 0, y: 0 } } }]);
+  };
+
+  const quickBtn = (on: boolean) =>
+    ({
+      padding: "4px 9px",
+      borderRadius: 999,
+      fontSize: 11,
+      fontWeight: 500,
+      cursor: on ? "pointer" : "default",
+      opacity: on ? 1 : 0.45,
+      border: "1px solid rgba(255,255,255,0.16)",
+      background: "rgba(255,255,255,0.05)",
+      color: "inherit",
+      whiteSpace: "nowrap" as const,
+    }) as const;
+
   return (
-    <section aria-label="Player" data-editor-panel="player" data-preview-clip={frame.segment?.clipId ?? frame.kind} style={{ display: "grid", gap: 8, minWidth: 0 }}>
-      <div style={{ position: "relative", width: "100%", maxWidth: 480, maxHeight: "60vh", aspectRatio: aspect, margin: "0 auto", borderRadius: 8, overflow: "hidden", background: hasClips ? "black" : "rgba(127,127,127,0.12)", display: "grid", placeItems: "center", minWidth: 0 }}>
+    <section aria-label="Player" data-editor-panel="player" data-preview-clip={frame.segment?.clipId ?? frame.kind} style={{ display: "grid", gap: 10, minWidth: 0, background: "radial-gradient(circle at 50% 30%, rgba(139,92,246,0.08), rgba(0,0,0,0.45) 70%)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: 14 }}>
+      {doc ? (
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+            {(["9:16", "16:9", "1:1", "4:5"] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                data-canvas-aspect={sz}
+                aria-pressed={doc.project.size === sz}
+                disabled={state.busy || doc.project.size === sz}
+                onClick={() => void store.applyOps([{ op: "setProject", size: sz }])}
+                style={{
+                  ...quickBtn(!state.busy),
+                  background: doc.project.size === sz ? "rgba(139,92,246,0.36)" : "rgba(255,255,255,0.04)",
+                  border: doc.project.size === sz ? "1px solid rgba(167,139,250,0.8)" : "1px solid rgba(255,255,255,0.12)",
+                  fontWeight: doc.project.size === sz ? 600 : 400,
+                }}
+              >
+                {sz}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+            <button type="button" data-canvas-fill disabled={!activeClip || state.busy} onClick={() => fillOrFit("fill")} title="Scale clip to fill the canvas with no black bars" style={quickBtn(Boolean(activeClip) && !state.busy)}>
+              Fill frame
+            </button>
+            <button type="button" data-canvas-fit disabled={!activeClip || state.busy} onClick={() => fillOrFit("fit")} title="Reset clip scale to fit inside the canvas" style={quickBtn(Boolean(activeClip) && !state.busy)}>
+              Fit frame
+            </button>
+            <button type="button" data-canvas-reframe disabled={!activeClip || state.busy} onClick={() => activeClip && void store.reframe({ clipId: activeClip.id })} title="Smart AI reframe to keep the subject centered" style={quickBtn(Boolean(activeClip) && !state.busy)}>
+              Auto-reframe
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div style={{ position: "relative", width: "100%", maxWidth: doc?.project.size === "16:9" ? 680 : 340, maxHeight: "52vh", aspectRatio: aspect, margin: "0 auto", borderRadius: 10, overflow: "hidden", background: hasClips ? "black" : "rgba(127,127,127,0.12)", border: "1px solid rgba(255,255,255,0.12)", boxShadow: "0 14px 40px rgba(0,0,0,0.5)", display: "grid", placeItems: "center", minWidth: 0 }}>
         <PreviewLayers frame={frame} overlays={overlays} overlayUrls={previews.urls} playing={playing} slots={slots} urls={[urlOf(0), urlOf(1)]} project={doc?.project ?? { width: 16, height: 9 }} setVideo={(i, el) => { videos.current[i] = el; }} onLoaded={resync} />
         {audioNear.map(({ clip }) => {
           const src = previews.urls[clip.assetId];
@@ -180,7 +257,7 @@ export function Player({ store }: { store: EditorStore }) {
         ) : null}
         {message ? <div style={{ position: "relative", zIndex: 6, padding: 12, textAlign: "center", opacity: 0.7, color: hasClips ? "white" : undefined }}>{message}</div> : null}
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, background: "rgba(0,0,0,0.3)", padding: "8px 10px", borderRadius: 9, border: "1px solid rgba(255,255,255,0.08)" }}>
         <Button onClick={toggle} disabled={end <= 0}>{playing ? "Pause" : "Play"}</Button>
         <input
           type="range"
@@ -191,9 +268,9 @@ export function Player({ store }: { store: EditorStore }) {
           value={Math.min(playhead, end || 0)}
           disabled={end <= 0}
           onChange={(e) => store.setPlayhead(Number(e.target.value))}
-          style={{ flex: "1 1 auto", minWidth: 0 }}
+          style={{ flex: "1 1 auto", minWidth: 0, accentColor: "#8b5cf6" }}
         />
-        <span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(playhead)} / {fmt(end)}</span>
+        <span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", fontSize: 12, opacity: 0.85 }}>{fmt(playhead)} / {fmt(end)}</span>
       </div>
     </section>
   );

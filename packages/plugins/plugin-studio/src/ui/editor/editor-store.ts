@@ -19,7 +19,7 @@ export interface EditorApi {
   get(editId: string): Promise<unknown>;
   applyOps(params: { editId: string; baseRevision: number; ops: unknown[] }): Promise<unknown>;
   voiceover?(params: { editId: string; baseRevision: number; script: string; voice: string; at: number; provider?: string }): Promise<unknown>;
-  music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number }): Promise<unknown>;
+  music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number; provider?: string }): Promise<unknown>;
   caption?(params: { editId: string; baseRevision: number; clipId: string; style?: string }): Promise<unknown>;
   reframe?(params: { editId: string; baseRevision: number; clipId: string; provider?: string }): Promise<unknown>;
   /** Background removal (PAR-10126 T14): the four `video-edit-*` calls of the cut-out panel. */
@@ -100,7 +100,7 @@ export interface EditorStore {
   /** `video-edit-voiceover`: script to speech on the audio track. `retry` is false whenever money may have been spent. */
   voiceover(params: { script: string; voice: string; at: number; provider?: string }): Promise<VoiceoverOutcome>;
   /** `video-edit-music` (PAR-10257): a prompt to music on the audio track. A cap refusal is also shown as the page toast. */
-  music(params: { prompt: string; duration: number; at: number }): Promise<MusicOutcome>;
+  music(params: { prompt: string; duration: number; at: number; provider?: string }): Promise<MusicOutcome>;
   /** `video-edit-caption`: speech in a video/sound clip becomes captions (PAR-8360). False when the page has no such action. */
   autoCaption(params: { clipId: string; style?: string }): Promise<boolean>;
   /** `video-edit-reframe` (PAR-10126 T7): the clip fills the edit's frame and follows the face. `message` is the server's line for the result. */
@@ -208,7 +208,7 @@ export function createEditorStore(api: EditorApi): EditorStore {
       return { kind: "failed", message, retry: failure.retry };
     }
   };
-  const music = async (params: { prompt: string; duration: number; at: number }): Promise<MusicOutcome> => {
+  const music = async (params: { prompt: string; duration: number; at: number; provider?: string }): Promise<MusicOutcome> => {
     if (!api.music) return { kind: "failed", message: "Music isn't available on this page.", retry: false };
     if (!editId || state.revision === null || state.busy) return { kind: "failed", message: "The editor is busy. Try again in a moment.", retry: true };
     set({ busy: true, toast: null });
