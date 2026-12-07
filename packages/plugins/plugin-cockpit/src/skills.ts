@@ -242,6 +242,39 @@ Checked: brand voice, hashtags (5, ok), alt text (ok), schedule (Tue 09:00, ok).
 \`\`\`
 `;
 
+const DECISIONS_DESCRIPTION =
+  "Fast, calibrated multimodal QA and classification using Google Gemini Decisions API (video, images, audio, PDFs, text; $0 output tokens). Use to filter dud renders, pinpoint visual/audio defects, verify POPs/invoices, grade screenshots, and score items in one pass.";
+
+export const DECISIONS_SKILL_BODY = `# Fast Decisions & Multimodal QA
+
+Use **Gemini Decisions** (\`gemini-decision-1\`) whenever you need fast, calibrated yes/no, choice, or rubric grading over **video, images, audio, PDFs, or text**. Input is billed once across all questions and output tokens cost \$0.
+
+## Tools
+
+| Tool | Use it for |
+|---|---|
+| ${T(TOOL_NAMES.decide)} | Evaluate text and/or multimodal media (\`video/mp4\`, \`image/png\`, \`audio/mp3\`, \`application/pdf\`) using a QA preset and/or custom questions. |
+| \`partnersinbiz.studio:studio-qa-asset\` | Grade a Studio library video, image, or audio asset directly by \`assetId\` against its original prompt (fetches from Studio R2 automatically). |
+
+## Built-in QA presets
+
+| Preset | Checks |
+|---|---|
+| \`video-qa\` | \`visual_artifacts\`, \`garbled_text\`, \`flicker_or_glitch\`, \`lip_sync_off\`, \`audio_defect\`, \`watermark_or_border\`, \`matches_brief\`, \`client_ready\` (0-3). |
+| \`image-qa\` | \`visual_artifacts\`, \`garbled_text\`, \`watermark_or_crop\`, \`matches_brief\`, \`client_ready\` (0-3). |
+| \`ad-compliance\` | \`policy_violation\`, \`excessive_text\`, \`unreadable_copy\`, \`clear_cta\`, \`ad_quality\` (0-3). |
+| \`screenshot-qa\` | \`layout_broken\`, \`broken_media\`, \`unreadable_contrast\`, \`placeholder_left\`, \`visual_polish\` (0-3). |
+| \`pop-verify\` | \`document_type\`, \`is_proof_of_payment\`, \`has_vat_number\`, \`suspicious_or_tampered\`. |
+
+## How to get crisp, reliable answers
+
+1. **Ask granular defect questions in one call.** Decisions outputs calibrated probabilities (0 output tokens), not prose. Asking 6-10 specific \`noul\` checks in one call tells you *exactly* what broke (\`garbled_text: 0.94\`, \`lip_sync_off: 0.89\`) at the same input cost as 1 question.
+2. **Define both sides of ambiguous \`noul\` checks** with \`criteria: { true_description, false_description }\`.
+3. **Pass the brief/prompt in \`text\`** alongside video/image media so \`matches_brief\` can judge whether the render actually followed instructions.
+4. **Act on the verdict:** \`pass\` -> ready to hand off or present; \`warn\` -> inspect borderline flags; \`fail\` -> reject and regenerate, quoting the failing check names.
+5. **Know when NOT to use it:** if you need free-form prose, exact timestamps, or rewritten copy, escalate to a generative model after Decisions flags the item.
+`;
+
 export const SKILLS: PluginManagedSkillDeclaration[] = [
   {
     skillKey: SKILL_KEYS.operator,
@@ -278,5 +311,12 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
     description: ACCEPTANCE_DESCRIPTION,
     markdown: withFrontmatter({ name: SKILL_SLUGS.acceptance, description: ACCEPTANCE_DESCRIPTION }, ACCEPTANCE_SKILL_BODY),
     files: ACCEPTANCE_FILES,
+  },
+  {
+    skillKey: SKILL_KEYS.decisions,
+    displayName: "Decisions & Media QA",
+    slug: SKILL_SLUGS.decisions,
+    description: DECISIONS_DESCRIPTION,
+    markdown: withFrontmatter({ name: SKILL_SLUGS.decisions, description: DECISIONS_DESCRIPTION }, DECISIONS_SKILL_BODY),
   },
 ];

@@ -7,13 +7,14 @@ import type { ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { toolFail, toolOk } from "@partnersinbiz/pib-plugin-kit";
 import { AskError } from "./ask-model.js";
 import { askOwner } from "./asks.js";
+import { runDecideTool } from "./decision-tool.js";
 import { message, type Env } from "./env.js";
 import { linkFor } from "./health.js";
 import { fillProfile, profileSummary, readProfile, readProfileHistory } from "./profile.js";
 import { fieldLabels, ProfileError, profileField } from "./profile-model.js";
 import { TOOL_NAMES } from "./tools.js";
 
-export const AGENT_TOOL_NAMES = new Set<string>([TOOL_NAMES.askOwner, TOOL_NAMES.profile, TOOL_NAMES.updateProfile]);
+export const AGENT_TOOL_NAMES = new Set<string>([TOOL_NAMES.askOwner, TOOL_NAMES.profile, TOOL_NAMES.updateProfile, TOOL_NAMES.decide]);
 
 function params(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -28,6 +29,9 @@ export async function runAgentTool(env: Env, name: string, raw: unknown, run: To
   const companyId = run.companyId;
   const p = params(raw);
   try {
+    if (name === TOOL_NAMES.decide) {
+      return await runDecideTool(env, run, p);
+    }
     if (name === TOOL_NAMES.askOwner) {
       const result = await askOwner(env, run, p);
       return toolOk(`${result.status === "updated" ? "Updated the question" : "Asked the owner"} on ${result.identifier ?? result.issueId}. ${result.next}`, result) as ToolResult;

@@ -4,7 +4,7 @@
 import { COCKPIT_PLUGIN } from "@partnersinbiz/pib-plugin-kit/cockpit";
 
 export const PLUGIN_KEY = COCKPIT_PLUGIN;
-export const VERSION = "0.38.2";
+export const VERSION = "0.38.3";
 
 export const JOBS = {
   reemitRoles: "reemit-roles",
@@ -50,8 +50,8 @@ export const ROUTINE_TITLES: Record<(typeof ROUTINES)[keyof typeof ROUTINES], st
 export const ROLE_KEYS = { operator: "operator", reviewer: "reviewer" } as const;
 export type RoleKind = keyof typeof ROLE_KEYS;
 
-export const SKILL_KEYS = { operator: "operator", reviewer: "reviewer", companyOs: "company-os", acceptance: "acceptance" } as const;
-export const SKILL_SLUGS = { operator: "pib-operator", reviewer: "pib-reviewer", companyOs: "pib-company-os", acceptance: "pib-acceptance" } as const;
+export const SKILL_KEYS = { operator: "operator", reviewer: "reviewer", companyOs: "company-os", acceptance: "acceptance", decisions: "decisions" } as const;
+export const SKILL_SLUGS = { operator: "pib-operator", reviewer: "pib-reviewer", companyOs: "pib-company-os", acceptance: "pib-acceptance", decisions: "pib-decisions" } as const;
 
 /** The upstream Paperclip operating skill (issues, comments, statuses, hand-offs); core skills are only added to CEO hires by default. */
 export const PAPERCLIP_SKILL = { key: "paperclipai/paperclip/paperclip", slug: "paperclip" } as const;

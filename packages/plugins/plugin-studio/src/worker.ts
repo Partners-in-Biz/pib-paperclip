@@ -24,6 +24,7 @@ import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
+import { qaStudioAsset } from "./qa.js";
 import { applyPartnerSignoffDecision, requestPartnerSignoff } from "./partner-signoff.js";
 import { saveAssetToDrive } from "./drive.js";
 import { getTransfer } from "./drive-jobs.js";
@@ -164,6 +165,10 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
     case "studio-get-asset": {
       const work = await workOf(ctx, run, {});
       return assetFileForAgent(ctx, companyId, String(params.assetId ?? "").trim(), work.projectId);
+    }
+    case "studio-qa-asset": {
+      const work = await workOf(ctx, run, {});
+      return qaStudioAsset(ctx, companyId, params, work.projectId);
     }
     case "studio-drive-save": {
       const work = await workOf(ctx, run, {});
