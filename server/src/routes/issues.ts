@@ -20292,7 +20292,8 @@ export function issueRoutes(
           clientRequestId: actor.actorType === "user" ? req.body.clientRequestId : undefined,
           mirrorToSlack: actor.actorType === "user",
           sourceTrust,
-          externalSharedProjectId,
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         let txResult: {
           comment: Awaited<ReturnType<typeof svc.addComment>>;
@@ -20407,7 +20408,8 @@ export function issueRoutes(
           mirrorToSlack: actor.actorType === "user",
           authorizationReason: commentAuthorizationReason,
           sourceTrust: await sourceTrustForActorWrite(currentIssue, actor),
-          externalSharedProjectId,
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         const add = (dbOrTx: Db = db) =>
           svc.addComment(
