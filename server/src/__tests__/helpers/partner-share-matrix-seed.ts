@@ -13,8 +13,8 @@ import {
   companySkillVersions, connectionGrantDelegations, connectionGrants, costEvents, decisionTrainingExamples, documentRevisions,
   documents, environmentLeases, executionWorkspaces, folders, goals, heartbeatRuns, invites, issueAccessGrants,
   issueAttachments, issueComments, issueDocuments, issues, issueThreadInteractions, issueTreeHolds, issueWorkProducts,
-  joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases, plugins,
-  projectAccessMembers, projectPartnerShares, projects, projectWorkspaces, routineRevisions, routines, routineTriggers,
+  issueExternalShares, issuePartnerComments, joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases, plugins,
+  projectAccessMembers, projectPartnerShares, projectPartnerTaskRequests, projects, projectWorkspaces, routineRevisions, routines, routineTriggers,
   statusCards, toolActionRequests, toolApplications, toolConnections, toolGatewaySessions, toolInvocations,
   toolMcpGateways, toolMcpGatewayTokens, toolPolicies, toolProfileEntries, toolProfiles, toolRuntimeSlots,
   toolStdioCommandTemplates, userSecretDefinitions, workflows, workspaceOperations, type Db,
@@ -136,6 +136,14 @@ export async function seedHost(db: Db, options: { namespace: string; partnerId: 
     VALUES (${linkId}, ${hostId}, ${options.partnerId}, true, true, 'active')`);
   const [share] = await db.insert(projectPartnerShares).values({ companyId: hostId, projectId: project!.id, partnerCompanyId: options.partnerId,
     partnerLinkId: linkId, role: "collaborator", status: "active", invitedByUserId: hostUser, acceptedByUserId: options.partnerUser, acceptedAt: now }).returning();
+  // Partner-written input (PAR-16432): what the host-agent pass must never see. Kept out of `markers`, which the
+  // partner credentials are checked against: a partner may read its own text on its own routes.
+  const partnerInputMarkers = { partnerComment: `mx-partner-comment-${tag}`, partnerProposal: `mx-partner-proposal-${tag}` };
+  const [partnerComment] = await db.insert(issuePartnerComments).values({ companyId: hostId, issueId: issue!.id, shareId: share!.id,
+    authorUserId: options.partnerUser, body: partnerInputMarkers.partnerComment }).returning();
+  const [partnerTaskRequest] = await db.insert(projectPartnerTaskRequests).values({ companyId: hostId, shareId: share!.id,
+    authorUserId: options.partnerUser, title: partnerInputMarkers.partnerProposal, description: partnerInputMarkers.partnerProposal,
+    priority: "medium" }).returning();
 
   // The host owner's board key, for the control pass: the owner must reach each route the partner was refused.
   const ownerKey = `pcp_${randomUUID().replaceAll("-", "")}`;
@@ -146,10 +154,37 @@ export async function seedHost(db: Db, options: { namespace: string; partnerId: 
   const hostIds: Record<string, string> = {
     company: hostId, issue: issue!.id, project: project!.id, agent: hostAgent!.id, comment: comment!.id,
     goal: goal!.id, secret: secret!.id, approval: approval!.id, run: hostRun!.id, share: share!.id, user: hostUser,
+    partnerComment: partnerComment!.id, partnerTaskRequest: partnerTaskRequest!.id,
     ...await seedHostRows(db, { hostId, hostUser, agentId: hostAgent!.id, issueId: issue!.id, projectId: project!.id, runId: hostRun!.id,
       approvalId: approval!.id, budgetPolicyId: budgetPolicy!.id, tag }),
   };
-  return { hostId, hostIds, owner, markers: Object.values(markers) };
+  return { hostId, hostIds, owner, markers: Object.values(markers), partnerInputMarkers: Object.values(partnerInputMarkers),
+    hostAgentId: hostAgent!.id, hostUser, hostMarkers: markers };
+}
+
+/**
+ * The host agent's own credentials (agent key, run JWT of a running run) for the host-agent pass of the
+ * matrix (PAR-16432, plan 5.9 and section 6): the seeded task is assigned to the agent and marked shared,
+ * with its shared copy, so the agent reaches everything about it a host agent can.
+ */
+export async function seedHostAgentCredentials(db: Db, seed: Awaited<ReturnType<typeof seedHost>>, origin: string) {
+  const issueId = seed.hostIds.issue!;
+  const [issue] = await db.update(issues).set({ assigneeAgentId: seed.hostAgentId, externalVisibility: "shared" })
+    .where(eq(issues.id, issueId)).returning();
+  await db.insert(issueExternalShares).values({ issueId, companyId: seed.hostId, projectId: issue!.projectId!, sharedTitle: issue!.title,
+    sharedDescription: issue!.description, sharedByUserId: seed.hostUser });
+  const agentKey = `pcp_${randomUUID().replaceAll("-", "")}`;
+  await db.insert(agentApiKeys).values({ companyId: seed.hostId, agentId: seed.hostAgentId, responsibleUserId: seed.hostUser, name: "matrix host agent",
+    keyHash: createHash("sha256").update(agentKey).digest("hex") });
+  const [run] = await db.insert(heartbeatRuns).values({ companyId: seed.hostId, agentId: seed.hostAgentId, status: "running",
+    invocationSource: "on_demand", responsibleUserId: seed.hostUser }).returning();
+  const runJwt = createLocalAgentJwt(seed.hostAgentId, seed.hostId, "process", run!.id, seed.hostUser);
+  if (!runJwt) throw new Error("PAPERCLIP_AGENT_JWT_SECRET must be set for the run JWT credential");
+  const credentials: MatrixCredential[] = [
+    { name: "host agent key", headers: { origin, authorization: ["Bearer", agentKey].join(" ") } },
+    { name: "host run JWT", headers: { origin, authorization: ["Bearer", runJwt].join(" "), "x-paperclip-run-id": run!.id } },
+  ];
+  return credentials;
 }
 
 /** An active chat endpoint of `provider` on its own chat connection. */
