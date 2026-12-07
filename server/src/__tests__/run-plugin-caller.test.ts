@@ -246,5 +246,11 @@ describe("run plugin caller database support", () => {
       expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: "not-a-uuid" })).kind).toBe("none");
       expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: null })).kind).toBe("none");
     });
+
+    it("fails closed: a failed read is 503 MEMBER_RESTRICTION_UNAVAILABLE, never `none` or a class", async () => {
+      const failing = { select: () => { throw new Error("connection lost"); } } as unknown as typeof db;
+      await expect(pluginCallerForRun(failing, { companyId: randomUUID(), runId: randomUUID() }))
+        .rejects.toMatchObject({ status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } });
+    });
   });
 });

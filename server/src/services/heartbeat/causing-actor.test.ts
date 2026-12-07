@@ -124,8 +124,33 @@ describe("system wake sites name their origin (PAR-16697 structural)", () => {
     expect(classedWakeCausingActor(null)).toBeNull();
   });
 
+  const legacy = /causingActor\??\s*[:=]\s*"system"|causingActor\b[^;,\n]*?(\?\?|\|\|)\s*"system"|:\s*WakeCausingActor\s*=\s*"system"|"system"\s+as\s+const\s+satisfies\s+WakeCausingActor|SYSTEM_CAUSING_ACTOR/;
+
+  // One row per way to write a causing actor without an origin (PAR-13205).
+  it.each([
+    'causingActor: "system",',
+    'causingActor:"system"',
+    'causingActor?: "system"',
+    'causingActor: input.actor ?? "system",',
+    'const causingActor = "system";',
+    'causingActor = flag || "system";',
+    'const fallback: WakeCausingActor = "system";',
+    'export const X = "system" as const satisfies WakeCausingActor;',
+    'causingActor: SYSTEM_CAUSING_ACTOR,',
+  ])("the scan catches %s", (line) => {
+    expect(legacy.test(line)).toBe(true);
+  });
+
+  it.each([
+    'causingActor: systemCausingActor("routine_schedule"),',
+    'requestedByActorType: "system",',
+    'causingActor: { type: "system", origin: "unattributed" },',
+    'causingActor: systemCausingActor("chat_completion"), requestedByActorType: "system", requestedByActorId: "x",',
+  ])("the scan lets %s pass", (line) => {
+    expect(legacy.test(line)).toBe(false);
+  });
+
   it("finds no causing actor without an origin in server source outside tests", () => {
-    const legacy = /causingActor\??:\s*"system"|causingActor\s*(\?\?|\|\||=)\s*"system"|:\s*WakeCausingActor\s*=\s*"system"|"system"\s+as\s+const\s+satisfies\s+WakeCausingActor|SYSTEM_CAUSING_ACTOR/;
     const offenders = sourceFiles(SERVER_SRC).flatMap((file) =>
       readFileSync(file, "utf8").split("\n").flatMap((line, index) =>
         legacy.test(line) ? [`${path.relative(SERVER_SRC, file)}:${index + 1}`] : []));
