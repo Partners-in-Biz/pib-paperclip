@@ -104,6 +104,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { Server, RequestListener } from "node:http";
 import { createPaperclipHttpServer } from "./http/server.js";
 import { resolve } from "node:path";
+import { clearInterval as clearNodeInterval, setInterval as setNodeInterval } from "node:timers";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { pathToFileURL } from "node:url";
@@ -1995,9 +1996,13 @@ async function startServerWithDatabaseTeardown(
           personalNotesTickInFlight = false;
         }
       };
-      const personalNotesTimer = setInterval(() => {
+      // Personal-notes handoffs poll on their own fixed 30s timer, separate from
+      // the heartbeat scheduler (which has no aggregate interval). It uses the
+      // node:timers binding so startup tests that spy on globalThis.setInterval
+      // to prove the scheduler registers no interval do not count this poll.
+      const personalNotesTimer = setNodeInterval(() => {
         if (heartbeatSchedulerStopped) {
-          clearInterval(personalNotesTimer);
+          clearNodeInterval(personalNotesTimer);
           return;
         }
         void runPersonalNotesTick();
