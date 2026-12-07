@@ -614,7 +614,7 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
   const canShareWithPartners = Boolean(projectId) && !effectivePrivate && partnerMarking.canMark && partnerMarking.projectShared;
   const [shareOnCreate, setShareOnCreate] = useState(false);
   const [shareConfirm, setShareConfirm] = useState<{ title: string; description: string; submit: () => void } | null>(null);
-  const shareConfirmedRef = useRef(false);
+  const shareConfirmedRef = useRef<string | null>(null);
   const shareAfterCreateRef = useRef(false);
 
   const selectedAssignee = useMemo(() => parseAssigneeValue(assigneeValue), [assigneeValue]);
@@ -1124,14 +1124,18 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
   async function handleSubmit(body: string, mode: IssueWorkMode, settings: ComposerRunSettings | null) {
     const currentTitle = titleRef.current.trim();
     const currentDescription = body.trim();
+    // A confirmation covers one submit only: read and clear it before any early return.
+    const shareConfirmedText = shareConfirmedRef.current;
+    shareConfirmedRef.current = null;
     if (!effectiveCompanyId || filesRestoring || (!currentTitle && !currentDescription) || createIssue.isPending || durableCreate.pending || worktreeSelectionIncomplete || parentPrivacyUnresolved) return;
     if (shareOnCreate && canShareWithPartners) {
-      if (!shareConfirmedRef.current) {
+      const shareKey = JSON.stringify([currentTitle, currentDescription]);
+      // Confirmed text must equal what is about to be created, else ask again.
+      if (shareConfirmedText !== shareKey) {
         // One confirmation of the exact text the partner reads, before the task is created.
-        setShareConfirm({ title: currentTitle, description: currentDescription, submit: () => { shareConfirmedRef.current = true; void handleSubmit(body, mode, settings); } });
+        setShareConfirm({ title: currentTitle, description: currentDescription, submit: () => { shareConfirmedRef.current = shareKey; void handleSubmit(body, mode, settings); } });
         return;
       }
-      shareConfirmedRef.current = false;
       shareAfterCreateRef.current = true;
     } else {
       shareAfterCreateRef.current = false;

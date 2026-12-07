@@ -3674,6 +3674,77 @@ describe("IssueChatThread", () => {
     ).toBeNull();
     await act(async () => root.unmount());
   });
+  describe("sharing a comment with partners (M4 U2)", () => {
+    const sharingSwitch = () => container.querySelector<HTMLButtonElement>('[aria-label="Share this comment with partners"]');
+    const type = (text: string) => {
+      const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Issue chat editor"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(editor, text);
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const press = (label: string) => act(async () => {
+      Array.from(document.querySelectorAll("button")).find((button) => button.textContent === label)!.click();
+    });
+    const rawBlocks = () => Array.from(document.querySelectorAll('[data-testid="shared-copy-raw"]')).map((node) => node.textContent);
+
+    it("has no switch unless the thread says the person may share", async () => {
+      const root = createRoot(container);
+      await act(async () => renderIssueThread(root, { draftKey: "share-off" }));
+      expect(sharingSwitch()).toBeNull();
+      await act(async () => root.unmount());
+    });
+
+    it("shows the switch when allowed, and disables it while a reassignment is pending", async () => {
+      const root = createRoot(container);
+      await act(async () => renderIssueThread(root, { draftKey: "share-on", canSharePartnerComment: true }));
+      expect(sharingSwitch()).not.toBeNull();
+      expect(sharingSwitch()!.disabled).toBe(false);
+      await act(async () => root.unmount());
+      const second = createRoot(container);
+      await act(async () => renderIssueThread(second, {
+        draftKey: "share-reassign",
+        canSharePartnerComment: true,
+        enableReassign: true,
+        reassignOptions: [{ id: "user:board", label: "Board" }, { id: "user:reviewer", label: "Reviewer" }],
+        currentAssigneeValue: "user:board",
+        suggestedAssigneeValue: "user:reviewer",
+      }));
+      expect(sharingSwitch()!.disabled).toBe(true);
+      await act(async () => second.unmount());
+    });
+
+    it("shows the raw text once, sends nothing on Cancel and sends visibility shared on confirm", async () => {
+      const onAdd = vi.fn().mockResolvedValue(undefined);
+      const root = createRoot(container);
+      await act(async () => renderIssueThread(root, { onAdd, draftKey: "share-flow", canSharePartnerComment: true }));
+      type("**raw** _comment_");
+      act(() => sharingSwitch()!.click());
+      await press("Send");
+      expect(rawBlocks()).toEqual(["**raw** _comment_"]);
+      expect(onAdd).not.toHaveBeenCalled();
+      await press("Cancel");
+      expect(onAdd).not.toHaveBeenCalled();
+      await press("Send");
+      expect(rawBlocks()).toEqual(["**raw** _comment_"]);
+      await press("Share with partners");
+      expect(onAdd).toHaveBeenCalledTimes(1);
+      expect(onAdd).toHaveBeenCalledWith("**raw** _comment_", undefined, undefined, undefined, expect.any(String), undefined, "shared");
+      await act(async () => root.unmount());
+    });
+
+    it("sends an ordinary comment without a confirmation when the switch is off", async () => {
+      const onAdd = vi.fn().mockResolvedValue(undefined);
+      const root = createRoot(container);
+      await act(async () => renderIssueThread(root, { onAdd, draftKey: "share-plain", canSharePartnerComment: true }));
+      type("hello");
+      await press("Send");
+      expect(rawBlocks()).toEqual([]);
+      expect(onAdd).toHaveBeenCalledWith("hello", undefined, undefined, undefined, expect.any(String));
+      await act(async () => root.unmount());
+    });
+  });
+
   it("shows only the outer composer drop overlay when dragging over the reply editor", () => {
     const root = createRoot(container);
 
