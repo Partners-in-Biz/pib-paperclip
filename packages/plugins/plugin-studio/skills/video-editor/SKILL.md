@@ -3,7 +3,7 @@ name: video-editor
 description: Edit, assemble, cut, caption, add motion graphics, SFX, voiceover, music, and QA videos end-to-end through the Studio plugin's video-edit tools (partnersinbiz.studio). Use for Reels, Shorts, YouTube explainers, product demos, and client videos.
 ---
 
-# PiB Video Editor (Studio Pro Pipeline)
+# Video Editor (Studio Pro Pipeline)
 
 Build agency-grade short-form and explainer videos inside `partnersinbiz.studio` using the 31 `video-edit-*` tools plus Studio's stock, generation, and Gemini Decisions QA tools.
 
