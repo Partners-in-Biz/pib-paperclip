@@ -115,6 +115,8 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "record-finding": "refused",
   "resolve-finding": "refused",
   "audit-summary": "allowed",
+  "record-gbp-snapshot": "refused",
+  "gbp-check": "refused",
   "geo-audit": "refused",
   "probe-ai-visibility": "refused",
   "record-ai-mentions": "refused",

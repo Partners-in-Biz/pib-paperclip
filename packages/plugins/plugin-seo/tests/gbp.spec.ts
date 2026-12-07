@@ -1,0 +1,120 @@
+/**
+ * PAR-16197 T5a: the pure Google Business Profile rules (engine/gbp.ts), the new week-1 plan keys and their queue order.
+ */
+import { describe, expect, it } from "vitest";
+import { genericCategory, replySla, velocity, websiteUrlCheck } from "../src/engine/gbp.js";
+import { inPlanOrder, planOrder } from "../src/service/tasks.js";
+import { PLANS } from "../src/templates/plans.js";
+import { PLAYBOOKS } from "../src/templates/playbooks.js";
+import { SEO_TOOL_DECLARATIONS } from "../src/tools.js";
+
+describe("genericCategory", () => {
+  it("flags the deny-listed categories in any case and spacing, and suggests from the services", () => {
+    for (const c of ["Law firm", "Lawyer", "Attorney", "Legal services", "Beauty salon", "Lodging", "Store", "  LAW   firm "]) {
+      expect(genericCategory(c, []), c).not.toBeNull();
+    }
+    const r = genericCategory("Lawyer", ["Conveyancing", "Family law", "Conveyancing", "Wills", "Estates"])!;
+    expect(r.suggestions).toEqual(["Conveyancing", "Family law", "Wills"]);
+    expect(r.finding).toContain('"Lawyer" is generic');
+    expect(r.finding).toContain('"Family law"');
+    expect(genericCategory("Store")!.finding).toContain("most specific category");
+  });
+
+  it("passes a specific category, and says nothing when none was recorded", () => {
+    expect(genericCategory("Divorce lawyer", ["Family law"])).toBeNull();
+    expect(genericCategory("Guest house", [])).toBeNull();
+    expect(genericCategory(null)).toBeNull();
+    expect(genericCategory("  ")).toBeNull();
+  });
+});
+
+describe("websiteUrlCheck", () => {
+  const site = "https://www.acme.co.za";
+  it("wants a location page, not the home page, when there are several locations or city pages", () => {
+    expect(websiteUrlCheck({ websiteUrl: "https://acme.co.za/", siteUrl: site, multiLocation: true })).toMatch(/home page/);
+    expect(websiteUrlCheck({ websiteUrl: "acme.co.za", siteUrl: site, multiLocation: true })).toMatch(/home page/);
+    expect(websiteUrlCheck({ websiteUrl: "https://acme.co.za/sandton/", siteUrl: site, multiLocation: true })).toBeNull();
+  });
+  it("accepts the home page for a single location", () => {
+    expect(websiteUrlCheck({ websiteUrl: "https://acme.co.za/", siteUrl: site, multiLocation: false })).toBeNull();
+  });
+  it("flags a missing, invalid or off-site link", () => {
+    expect(websiteUrlCheck({ websiteUrl: null, siteUrl: site, multiLocation: false })).toMatch(/no website link/);
+    expect(websiteUrlCheck({ websiteUrl: "http://", siteUrl: site, multiLocation: false })).toMatch(/not a valid URL/);
+    expect(websiteUrlCheck({ websiteUrl: "https://facebook.com/acme", siteUrl: site, multiLocation: false })).toMatch(/facebook\.com, not to the sprint's site/);
+  });
+});
+
+describe("velocity", () => {
+  const s = (recordedOn: string, reviewsTotal: number | null) => ({ recordedOn, reviewsTotal });
+  it("is the newest count minus the one nearest the given days before it", () => {
+    const v = velocity([s("2026-09-01", 10), s("2026-10-02", 14), s("2026-10-20", 17), s("2026-11-01", 21)], 30);
+    expect(v).toEqual({ enough: true, gained: 7, fromOn: "2026-10-02", toOn: "2026-11-01", spanDays: 30, days: 30 });
+    // The input order does not matter; 90 days takes the oldest.
+    expect(velocity([s("2026-11-01", 21), s("2026-08-03", 4), s("2026-10-02", 14)], 90)).toMatchObject({ enough: true, gained: 17, fromOn: "2026-08-03" });
+  });
+
+  it("a tie takes the older snapshot; counts without a number are skipped", () => {
+    expect(velocity([s("2026-10-01", 10), s("2026-10-03", 12), s("2026-11-01", 20)], 30)).toMatchObject({ fromOn: "2026-10-01", gained: 10 });
+    expect(velocity([s("2026-10-02", null), s("2026-09-20", 8), s("2026-11-01", 20)], 30)).toMatchObject({ fromOn: "2026-09-20", gained: 12 });
+  });
+
+  it("says not enough history under days - 5, and with one count or none", () => {
+    expect(velocity([s("2026-10-08", 10), s("2026-11-01", 20)], 30)).toMatchObject({ enough: false });
+    expect((velocity([s("2026-10-08", 10), s("2026-11-01", 20)], 30) as { reason: string }).reason).toMatch(/^Not enough history/);
+    // Exactly days - 5 apart is enough.
+    expect(velocity([s("2026-10-07", 10), s("2026-11-01", 20)], 30)).toMatchObject({ enough: true, spanDays: 25 });
+    expect(velocity([s("2026-11-01", 20)], 30)).toMatchObject({ enough: false });
+    expect(velocity([], 30)).toMatchObject({ enough: false, reason: "No review count recorded yet." });
+    expect(velocity([s("2026-11-01", 20), s("2026-11-01", 18)], 30)).toMatchObject({ enough: false });
+  });
+});
+
+describe("replySla", () => {
+  it("is a finding only when reviews wait more than 48 hours", () => {
+    expect(replySla({ unrepliedOver48h: 0 })).toBeNull();
+    expect(replySla({ unrepliedOver48h: null })).toBeNull();
+    expect(replySla({ unrepliedOver48h: 1 })).toMatch(/^1 review has waited more than 48 hours/);
+    expect(replySla({ unrepliedOver48h: 3 })).toMatch(/^3 reviews have waited/);
+  });
+});
+
+describe("week-1 Map Pack plan keys", () => {
+  const keys = (type: keyof typeof PLANS) => PLANS[type].tasks.map((t) => t.templateKey);
+
+  it("local and professional get w1-gbp-complete and w1-review-engine in week 1; ecommerce keeps w6-reviews", () => {
+    for (const type of ["local", "professional"] as const) {
+      const tasks = PLANS[type].tasks;
+      expect(tasks.find((t) => t.templateKey === "w1-gbp-complete"), type).toMatchObject({ week: 1, taskType: "gbp-complete" });
+      expect(tasks.find((t) => t.templateKey === "w1-review-engine"), type).toMatchObject({ week: 1, taskType: "review-requests", autopilotEligible: false });
+      for (const old of ["w4-gbp-complete", "w6-reviews"]) expect(keys(type), `${type} ${old}`).not.toContain(old);
+    }
+    expect(keys("ecommerce")).toContain("w6-reviews");
+    for (const n of ["w1-gbp-complete", "w1-review-engine"]) {
+      expect(keys("ecommerce")).not.toContain(n);
+      expect(keys("saas")).not.toContain(n);
+    }
+  });
+
+  it("the old keys keep their playbooks; the new ones record and check the profile", () => {
+    expect(PLAYBOOKS["w4-gbp-complete"]!.steps[1]).toMatch(/^There is no API/);
+    expect(PLAYBOOKS["w6-reviews"]!.goal).toMatch(/^A steady flow of genuine Google reviews: happy customers/);
+    const tools = new Set(SEO_TOOL_DECLARATIONS.map((t) => t.name));
+    for (const key of ["w1-gbp-complete", "w1-review-engine"]) {
+      const pb = PLAYBOOKS[key]!;
+      expect(pb.tools, key).toEqual(expect.arrayContaining(["record-gbp-snapshot", "gbp-check"]));
+      for (const tool of pb.tools.filter((x) => !x.includes(":"))) expect(tools.has(tool), `${key} ${tool}`).toBe(true);
+    }
+    expect(PLAYBOOKS["w1-review-engine"]!.steps.join(" ")).toMatch(/48 hours/);
+  });
+
+  it("open after the week-1 technical checks, GBP before reviews, as the plan lists them", () => {
+    const at = (key: string) => planOrder({ templateKey: key });
+    expect(at("w1-gbp-complete")).toBeGreaterThan(at("w1-noindex"));
+    expect(at("w1-review-engine")).toBeGreaterThan(at("w1-gbp-complete"));
+    expect(at("w1-review-engine")).toBeLessThan(at("w2-keyword-discover"));
+    const task = (templateKey: string) => ({ templateKey, createdAt: "2026-12-01T00:00:00Z", title: templateKey });
+    const week1 = PLANS.local.tasks.filter((t) => t.week === 1).map((t) => t.templateKey);
+    expect(inPlanOrder([...week1].reverse().map(task)).map((t) => t.templateKey)).toEqual(week1);
+  });
+});

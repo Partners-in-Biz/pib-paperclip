@@ -44,7 +44,7 @@ describe("the GEO tasks (an add-on a person switches on, in no plan)", () => {
       expect(plan.tasks.filter((t) => GEO_TASK_KEYS.includes(t.templateKey)), type).toEqual([]);
       expect(plan.tasks.map((t) => t.week)).toEqual([...plan.tasks.map((t) => t.week)].sort((a, b) => a - b));
     }
-    expect([PLANS.saas, PLANS.local, PLANS.professional, PLANS.ecommerce].map((p) => p.tasks.length)).toEqual([42, 47, 46, 45]);
+    expect([PLANS.saas, PLANS.local, PLANS.professional, PLANS.ecommerce].map((p) => p.tasks.length)).toEqual([42, 47, 47, 45]); // professional + w1-gbp-complete (PAR-16197 T5a)
     expect(dueDayFor(13, 90)).toBe(90);
     expect(TEMPLATE_VERSION).toBe(5);
   });

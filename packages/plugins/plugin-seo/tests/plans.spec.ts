@@ -216,7 +216,7 @@ describe("plan variants by business type", () => {
     }
     const local = PLANS.local;
     expect(local.sources.map((s) => s.domain)).toEqual(expect.arrayContaining(["business.google.com", "yellowpages.co.za", "yell.co.za", "snupit.co.za", "cylex.net.za", "brabys.com", "hellopeter.com"]));
-    expect(local.tasks.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w0-gbp-claim", "w0-nap", "w3-service-pages", "w4-gbp-complete", "w6-reviews", "w8-area-pages", "w8-industry-listings", "w9-partner-links", "w10-local-press"]));
+    expect(local.tasks.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w0-gbp-claim", "w0-nap", "w1-gbp-complete", "w1-review-engine", "w3-service-pages", "w8-area-pages", "w8-industry-listings", "w9-partner-links", "w10-local-press"]));
     expect(PLANS.professional.tasks.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w3-team-page", "w4-case-studies", "w8-industry-listings"]));
     expect(PLANS.ecommerce.tasks.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w0-merchant-center", "w3-category-pages", "w3-product-pages", "w4-product-reviews", "w8-collection-pages"]));
     expect(PLANS.ecommerce.sources.map((s) => s.domain)).toEqual(expect.arrayContaining(["merchants.google.com", "pricecheck.co.za"]));
@@ -234,7 +234,7 @@ describe("plan variants by business type", () => {
       expect(keys(type), type).toEqual(expect.arrayContaining(["w5-repurpose-1", "w6-repurpose-2", "w4-case-studies"]));
     }
     expect(PLANS.local.tasks).toHaveLength(47); // 46 + w4-case-studies
-    expect(PLANS.professional.tasks).toHaveLength(46);
+    expect(PLANS.professional.tasks).toHaveLength(47); // 46 + w1-gbp-complete (PAR-16197 T5a; w1-review-engine replaces w6-reviews)
     const by = (type: (typeof BUSINESS_TYPES)[number], key: string) => PLANS[type].tasks.find((t) => t.templateKey === key)!;
     expect(by("local", "w5-hire-guide")).toMatchObject({ week: 5, taskType: "post-publish", playbook: "w5-hire-guide" });
     expect(by("local", "w6-comparison")).toMatchObject({ week: 6, taskType: "post-publish" });
@@ -372,7 +372,7 @@ describe("change-plan", () => {
     const backlinks = [backlink("g2.com"), backlink("producthunt.com", { status: "live" }), backlink("mysite.co.za", { discoveredVia: "manual" })];
     const change = planChange({ sprint: { id: "s1", companyId: "co-1" }, plan: PLANS.local, tasks, backlinks });
     const addedKeys = change.add.map((t) => t.templateKey);
-    expect(addedKeys).toEqual(expect.arrayContaining(["w0-gbp-claim", "w0-nap", "w3-service-pages", "w6-reviews"]));
+    expect(addedKeys).toEqual(expect.arrayContaining(["w0-gbp-claim", "w0-nap", "w3-service-pages", "w1-gbp-complete", "w1-review-engine"]));
     expect(addedKeys).not.toContain("w0-meta-tags");
     expect(change.retitle.find((r) => r.task.templateKey === "w0-schema")).toMatchObject({ title: "Add LocalBusiness + FAQ schema (structured data)" });
     expect(change.drop.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w3-use-case-page", "w8-pseo-feature", "w9-link-trade-dm"]));

@@ -706,6 +706,33 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "10 product pages are live with unique copy and valid Product schema.",
     evidence: "The product URLs and the schema check.",
   },
+  "w1-gbp-complete": {
+    goal: "From week 1 the Google Business Profile can win the Map Pack: the most specific primary category, every service with a description, hours, service area, photos, booking link, and a website link to the right location page.",
+    steps: [
+      "Read the profile as it is now and record it with `record-gbp-snapshot` (reviews total, rating, reviews unanswered over 48 hours, the primary category exactly as shown, the website link). Then run `gbp-check` with `services` from `partnersinbiz.crm:get-client-profile`.",
+      "Write the full profile content in one go: the most specific primary category Google offers for the main service (never a generic one such as Lawyer, Law firm, Beauty salon or Store: `gbp-check` flags them) and extra categories, a description of up to 750 characters with the main service and town, each service with a short description, hours, the areas served, the booking link, and a list of 10 photos to add (real ones from the site, or ones the owner can take).",
+      "The website link: one profile per location, each linking to its own city or location page (not the home page) when the client has several locations or city pages.",
+      "There is no API for us to edit the profile. Put the content on Needs you once (`needs-you-add`, kind task, key `gbp_complete`, the text in `copy`) for whoever manages the profile, then `block-task`.",
+      "When it is done, record a new snapshot and run `gbp-check` again until it has no `gbp` findings on the category or the website link. Compare the profile with the site's name, address, phone and hours, and fix the site if they differ.",
+      "Record the profile's Maps link on the Backlinks tab (`update-backlink`, status live) if it is not there yet.",
+    ],
+    tools: ["record-gbp-snapshot", "gbp-check", "needs-you-add", "block-task", "update-backlink", "crawler-sim", "partnersinbiz.crm:get-client-profile"],
+    done: "The profile has a specific primary category, every service, the hours, the booking link and the right website link; `gbp-check` reports no category or website-link finding.",
+    evidence: "The Maps link, what was added and the last gbp-check result.",
+  },
+  "w1-review-engine": {
+    goal: "A steady flow of genuine Google reviews from week 1: every happy customer is asked with the direct review link, every review gets a reply within 48 hours, and the review count is recorded every month. Never buy, filter or write reviews.",
+    steps: [
+      "Get the direct review link of the Google Business Profile (Google Business Profile → Ask for reviews). If we do not manage the profile, that step goes on Needs you.",
+      "Write a short, friendly request in the client's voice (`partnersinbiz.crm:get-client-profile`): thanks, the link, and one line on why it helps. Make an email and a WhatsApp version. Add a /review page or QR code that sends people to the link (a small site change through the repo).",
+      "Asking: the client's customers are theirs. Put the request on Needs you (`needs-you-add`, kind message, the text in `copy`) for the owner to send after every job. For our own sites, draft a campaign to recent customers with `partnersinbiz.campaigns:create-campaign` and `partnersinbiz.campaigns:request-campaign-approval` (the approval is the sign-off).",
+      "Replying: whoever manages the profile answers every review within 48 hours (thank them, name the service, no customer details; a bad review gets a calm reply and an offer to talk offline). Put 3 short reply templates in the same Needs you item.",
+      "Recording: record the starting numbers today with `record-gbp-snapshot` (reviews total, rating, reviews unanswered over 48 hours), then once a month. Run `gbp-check`: it flags reviews waiting over 48 hours and gives the 30- and 90-day review velocity once there is enough history.",
+    ],
+    tools: ["record-gbp-snapshot", "gbp-check", "needs-you-add", "block-task", "partnersinbiz.crm:get-client-profile", "partnersinbiz.campaigns:create-campaign", "partnersinbiz.campaigns:request-campaign-approval", "check-change-scope"],
+    done: "The request, the review link and the reply templates are with the owner (or the campaign is approved), and the first snapshot is recorded.",
+    evidence: "The review link, the request text and the first snapshot (reviews total and rating).",
+  },
   "w4-gbp-complete": {
     goal: "The Google Business Profile is complete and matches the site: categories, services with descriptions, hours, service area, photos, booking link and a description with the main service and town.",
     steps: [

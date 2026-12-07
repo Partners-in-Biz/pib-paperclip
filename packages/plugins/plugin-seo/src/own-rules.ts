@@ -25,7 +25,7 @@ export const HANDLER_RULES: Readonly<Record<string, HandlerRule>> = Object.freez
       "list-optimizations", "list-outreach-targets", "list-scout-ideas", "bing-report", "get-topical-map", "audit-topical-map",
       // Writes on a sprint or one of its records
       "add-task", "split-task", "request-build", "create-preview", "draft-progress-report", "propose-client-facts",
-      "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add", "record-finding",
+      "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add", "record-finding", "record-gbp-snapshot", "gbp-check",
       "record-ai-mentions", "record-bing-ai-report", "propose-playbook-change", "add-redesign", "update-sprint", "change-plan", "pause-sprint",
       "resume-sprint", "post-digest", "check-site-live", "mark-site-live", "start-task", "complete-task", "block-task", "skip-task", "start-tasks-now",
       "review-preview", "set-rehearsal-preview", "cancel-previews", "update-keyword", "retire-keyword", "update-backlink",
