@@ -26,8 +26,9 @@ import { RenderPanel } from "./RenderPanel.js";
 import { VersionsPanel } from "./VersionsPanel.js";
 import { AskAgentButton, type EditorAgentOption } from "./GiveEditToAgent.js";
 import { StudioToolsRail, type RailModel } from "./StudioToolsRail.js";
+import { StudioAgentChat } from "../StudioAgentChat.js";
 
-type RightTab = "inspect" | "export" | "versions";
+type RightTab = "chat" | "inspect" | "export" | "versions";
 
 interface EditorOverview {
   agents?: EditorAgentOption[];
@@ -60,7 +61,7 @@ export function StudioEditorPage({ context }: PluginPageProps) {
   const deleteAction = useStudioAction("video-edit-delete");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<RightTab>("inspect");
+  const [rightTab, setRightTab] = useState<RightTab>("chat");
   const [createdIssue, setCreatedIssue] = useState<{ id: string; identifier: string | null } | null>(null);
   const opsAction = useStudioAction("video-edit-apply-ops");
   const captionAction = useStudioAction("video-edit-caption");
@@ -135,6 +136,7 @@ export function StudioEditorPage({ context }: PluginPageProps) {
         <>
           {state.status === "ready" ? (
             <>
+              <Button type="button" variant="primary" onClick={() => setRightTab("chat")}>✦ Agent Chat</Button>
               <AskAgentButton store={store} agents={overview.data?.agents} onCreated={setCreatedIssue} />
               <StyleLabButton store={store} />
               <ApplyBrandKitButton store={store} />
@@ -195,19 +197,35 @@ export function StudioEditorPage({ context }: PluginPageProps) {
             <div style={{ display: "grid", gap: 10, minWidth: 0 }}>
               <Player store={store} />
             </div>
-            <aside data-nle-right aria-label="Inspector and export" style={{ display: "flex", flexDirection: "column", gap: 10, background: "rgba(255,255,255,0.025)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: 10, minWidth: 0, maxHeight: 560, overflow: "hidden" }}>
-              <div role="tablist" aria-label="Inspector panels" style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 4, background: "rgba(0,0,0,0.28)", padding: 4, borderRadius: 9 }}>
+            <aside data-nle-right aria-label="Agent chat, inspector and export" style={{ display: "flex", flexDirection: "column", gap: 10, background: "rgba(255,255,255,0.025)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, padding: 10, minWidth: 0, maxHeight: 560, overflow: "hidden" }}>
+              <div role="tablist" aria-label="Inspector panels" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 4, background: "rgba(0,0,0,0.28)", padding: 4, borderRadius: 9 }}>
+                <button type="button" role="tab" aria-selected={rightTab === "chat"} data-right-tab="chat" onClick={() => setRightTab("chat")} style={rightTabBtn(rightTab === "chat")}>
+                  Agent
+                </button>
                 <button type="button" role="tab" aria-selected={rightTab === "inspect"} data-right-tab="inspect" onClick={() => setRightTab("inspect")} style={rightTabBtn(rightTab === "inspect")}>
-                  Inspector
+                  Inspect
                 </button>
                 <button type="button" role="tab" aria-selected={rightTab === "export"} data-right-tab="export" onClick={() => setRightTab("export")} style={rightTabBtn(rightTab === "export")}>
-                  Export &amp; QA
+                  Export
                 </button>
                 <button type="button" role="tab" aria-selected={rightTab === "versions"} data-right-tab="versions" onClick={() => setRightTab("versions")} style={rightTabBtn(rightTab === "versions")}>
-                  Versions
+                  History
                 </button>
               </div>
               <div style={{ flex: "1 1 auto", overflowY: "auto", minHeight: 0, paddingRight: 2 }}>
+                <div style={{ display: rightTab === "chat" ? "block" : "none" }}>
+                  {state.edit ? (
+                    <StudioAgentChat
+                      companyId={companyId}
+                      targetKind="video_edit"
+                      targetId={state.edit.id}
+                      agents={overview.data?.agents}
+                      currentRevision={state.revision}
+                      active={rightTab === "chat"}
+                      onRemoteUpdate={() => state.edit && void store.load(state.edit.id)}
+                    />
+                  ) : null}
+                </div>
                 <div style={{ display: rightTab === "inspect" ? "block" : "none" }}>
                   <ClipInspector store={store} history={keyHistory} />
                 </div>

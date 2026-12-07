@@ -169,8 +169,8 @@ export function AskAgentButton({
 
   return (
     <>
-      <Button type="button" variant="primary" disabled={!state.edit} onClick={() => setOpen(true)}>
-        Ask Agent
+      <Button type="button" variant="secondary" disabled={!state.edit} onClick={() => setOpen(true)}>
+        New Task
       </Button>
       {open && state.edit ? (
         <Modal

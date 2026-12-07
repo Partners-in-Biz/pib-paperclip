@@ -28,6 +28,7 @@ import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
+import { getStudioAgentChat, resetStudioAgentChat, sendStudioAgentChat } from "./agent-chat.js";
 import { qaStudioAsset } from "./qa.js";
 import { applyPartnerSignoffDecision, requestPartnerSignoff } from "./partner-signoff.js";
 import { saveAssetToDrive } from "./drive.js";
@@ -738,6 +739,28 @@ const plugin = definePlugin({
       const row = await getAssetRow(ctx, me.companyId, assetId);
       assertOpenToPerson(scopeOfRow(row), me.restriction);
       return qaStudioAsset(ctx, me.companyId, p, null);
+    });
+    const assertChatTargetOpen = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
+      if (p.targetKind === "video_edit") await openEdit(companyId, p.targetId, restriction);
+      else if (p.targetKind === "canvas") await openCanvas(companyId, p.targetId, restriction);
+    };
+    action("studio-chat-get", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return getStudioAgentChat(ctx, me.companyId, p);
+    });
+    action("studio-chat-send", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return sendStudioAgentChat(ctx, me.companyId, p);
+    });
+    action("studio-chat-reset", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return resetStudioAgentChat(ctx, me.companyId, p);
     });
     // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
     const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
