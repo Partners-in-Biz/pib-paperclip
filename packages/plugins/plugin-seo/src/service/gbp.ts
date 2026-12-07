@@ -22,7 +22,8 @@ const today = (env: Env): string => env.now().toISOString().slice(0, 10);
 export async function recordGbpSnapshotTool(env: Env, companyId: string, actor: Actor, params: Params): Promise<Record<string, unknown>> {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   assertWritable(sprint);
-  const location = str(params, "location", { max: 120 }) ?? DEFAULT_LOCATION;
+  // One spelling per place: "Sandton" and " sandton" are the same location.
+  const location = (str(params, "location", { max: 120 }) ?? DEFAULT_LOCATION).replace(/\s+/g, " ").trim().toLowerCase();
   const recordedOn = isoDateParam(params, "recordedOn") ?? today(env);
   if (recordedOn > today(env)) throw new SeoError("recordedOn cannot be in the future.");
   const row = {

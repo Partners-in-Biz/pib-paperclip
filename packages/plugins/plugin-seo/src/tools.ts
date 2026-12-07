@@ -919,10 +919,10 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     name: "record-gbp-snapshot",
     displayName: "Record Google Business numbers",
     description:
-      "Store one location's Google Business Profile numbers for one day (there is no API: read them from the profile, or take them from the client or a person). Business facts only: never reviewer names or review texts. A second record for the same location and day replaces the first. Record at least monthly; gbp-check and the review velocity read these.",
+      "Store one location's Google Business Profile numbers for one day (there is no API: read them from the profile, or take them from the client or a person). Business facts only: never reviewer names or review texts. A second record for the same location and day replaces the first. A fact you leave out keeps its last recorded value (it is not cleared). Record at least monthly; gbp-check and the review velocity read these.",
     parametersSchema: schema(["sprintId"], {
       sprintId,
-      location: text("The profile's location name, e.g. the town (default main, for a business with one profile)"),
+      location: text("The profile's location name, e.g. the town (default main, for a business with one profile; stored in lower case)"),
       recordedOn: text("Day the numbers were read, YYYY-MM-DD (default today; not in the future)"),
       reviewsTotal: int("Total Google reviews shown on the profile"),
       rating: number("Average star rating, 0–5"),

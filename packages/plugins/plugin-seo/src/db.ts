@@ -3917,12 +3917,21 @@ export async function listGbpSnapshots(db: SeoDb, companyId: string, sprintId: s
   return rows.map(gbpSnapshotFrom);
 }
 
-/** The newest snapshot of each location of one sprint (PAR-16197 T5a), by location. */
+/**
+ * The newest snapshot of each location of one sprint (PAR-16197 T5a), by location. Its day and review count are the newest
+ * row's; each judged fact (category, website link, rating, unreplied reviews) is the latest one somebody recorded for that
+ * location, because a newer row that left a fact out did not record it (null is "not recorded", never "fixed").
+ */
 export async function latestGbpSnapshots(db: SeoDb, companyId: string, sprintId: string): Promise<GbpSnapshot[]> {
+  const g = t("gbp_snapshots");
+  const lastOf = (column: string) =>
+    `(SELECT p.${column} FROM ${g} p WHERE p.company_id = l.company_id AND p.sprint_id = l.sprint_id AND p.location = l.location
+        AND p.${column} IS NOT NULL ORDER BY p.recorded_on DESC LIMIT 1) AS ${column}`;
   const rows = await db.query(
-    `SELECT DISTINCT ON (location) ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
-      WHERE company_id = $1 AND sprint_id = $2
-      ORDER BY location, recorded_on DESC LIMIT 200`,
+    `SELECT l.id, l.company_id, l.sprint_id, l.location, l.recorded_on::text AS recorded_on, l.reviews_total, l.source, l.recorded_by, l.created_at,
+            ${["primary_category", "website_url", "rating", "unreplied_over_48h"].map(lastOf).join(", ")}
+       FROM (SELECT DISTINCT ON (location) * FROM ${g} WHERE company_id = $1 AND sprint_id = $2 ORDER BY location, recorded_on DESC) l
+      ORDER BY l.location LIMIT 200`,
     [companyId, sprintId],
   );
   return rows.map(gbpSnapshotFrom);

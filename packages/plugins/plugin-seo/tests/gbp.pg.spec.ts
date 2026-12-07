@@ -137,6 +137,27 @@ describe.skipIf(!available)("Google Business Profile snapshots and checks on Pos
     expect(main.velocity["90d"]).toMatchObject({ enough: false });
   });
 
+  it("a newer snapshot with only the review count leaves the category, reply and website findings open", async () => {
+    await snap("co-1", "sp-1", "main", "2026-11-01", 10, { primaryCategory: "Lawyer", websiteUrl: `${SITE}/`, unrepliedOver48h: 2, rating: 4.1 });
+    await snap("co-1", "sp-1", "sandton", "2026-11-01", 5, { primaryCategory: "Divorce lawyer", websiteUrl: `${SITE}/sandton` });
+    expect(await gbpCheckTool(env, "co-1", { sprintId: "sp-1" })).toMatchObject({ recorded: 3 });
+    await recordGbpSnapshotTool(env, "co-1", agent, { sprintId: "sp-1", location: "  Main ", recordedOn: "2026-12-01", reviewsTotal: 16 });
+    // The newest day and count come from the newest row; each fact is the last one recorded.
+    const main = (await db.latestGbpSnapshots(env.ctx.db, "co-1", "sp-1")).find((s) => s.location === "main")!;
+    expect(main).toMatchObject({ recordedOn: "2026-12-01", reviewsTotal: 16, primaryCategory: "Lawyer", websiteUrl: `${SITE}/`, unrepliedOver48h: 2, rating: 4.1 });
+    const again = await gbpCheckTool(env, "co-1", { sprintId: "sp-1" });
+    expect(again).toMatchObject({ resolved: 0 });
+    expect(await openGbp("sp-1")).toHaveLength(3);
+    // A later 0 is a recorded value: the reply finding resolves, the others stay.
+    await recordGbpSnapshotTool(env, "co-1", agent, { sprintId: "sp-1", recordedOn: "2026-12-02", unrepliedOver48h: 0 });
+    expect(await gbpCheckTool(env, "co-1", { sprintId: "sp-1" })).toMatchObject({ resolved: 1 });
+    expect((await openGbp("sp-1")).map((f) => f.finding).join("\n")).not.toMatch(/waited/);
+    expect(await openGbp("sp-1")).toHaveLength(2);
+    // Another company's facts never fill in ours.
+    await snap("co-2", "sp-1", "main", "2026-12-03", null, { primaryCategory: "Family law attorney" });
+    expect((await db.latestGbpSnapshots(env.ctx.db, "co-1", "sp-1")).find((s) => s.location === "main")!.primaryCategory).toBe("Lawyer");
+  });
+
   it("gbp-check with nothing recorded asks for the numbers", async () => {
     const r = await gbpCheckTool(env, "co-1", { sprintId: "sp-1" });
     expect(r.locations).toEqual([]);
