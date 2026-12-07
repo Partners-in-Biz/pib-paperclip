@@ -63,6 +63,8 @@ export interface LiveTransport {
   sendVideo?(jpegBase64: string): void;
   /** Puts text in front of the voice as context; `respond()` makes it speak about it. */
   sendUpdate(text: string): void;
+  /** Quiet background context (e.g. `[Activity]`) injected without forcing an immediate spoken turn. */
+  sendContext?(text: string): void;
   /** Answers a `toolCall` (Gemini only). A provider without tools leaves it out. */
   sendToolResponse?(id: string, name: string, response: Record<string, unknown>): void;
   close(code?: number, reason?: string): void;

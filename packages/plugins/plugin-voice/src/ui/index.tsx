@@ -8,6 +8,7 @@ import {
   describeComposer,
   ensureMount,
   ensureTaskDialogMount,
+  findComposerBox,
   findComposers,
   findTaskDialogs,
   insertIntoEditable,
@@ -15,6 +16,7 @@ import {
   taskDialogEditable,
   trackFieldFocus,
 } from "./composers.js";
+import { AudioWaveform, type AudioWaveformProps } from "./waveform.js";
 import { keepFieldVisible } from "./keyboard.js";
 import { buildInstructions } from "./live-instructions.js";
 import { buildGeminiInstructions, loadBriefing, type BriefingInput } from "./briefing.js";
@@ -177,6 +179,19 @@ function WaveIcon() {
       <path d="M12 3v18" />
       <path d="M16 7v10" />
       <path d="M20 10v4" />
+    </svg>
+  );
+}
+
+function SlidersIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="18" x2="20" y2="18" />
+      <circle cx="9" cy="6" r="2" fill="currentColor" />
+      <circle cx="15" cy="12" r="2" fill="currentColor" />
+      <circle cx="11" cy="18" r="2" fill="currentColor" />
     </svg>
   );
 }
@@ -483,6 +498,7 @@ export function LivePanel({
   audioContext,
   wakeLock,
   wakeNotice,
+  composerRoot,
   onClose,
   onSwitch,
 }: {
@@ -491,6 +507,8 @@ export function LivePanel({
   audioContext: AudioContext;
   wakeLock: WakeGuard | null;
   wakeNotice: string | null;
+  /** The composer that opened live voice: replaced inline with the audio-waveform bar while connected. */
+  composerRoot?: HTMLElement | null;
   onClose: () => void;
   /** Runs inside the select's change: a fresh audio context (and screen lock) for the next session. */
   onSwitch: () => void;
@@ -508,6 +526,11 @@ export function LivePanel({
   const [geminiReady, setGeminiReady] = useState(false);
   const [liveGemini, setLiveGemini] = useState(false);
   const [state, setState] = useState<PanelState>("connecting");
+  const [activity, setActivity] = useState<string | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [inlineBox, setInlineBox] = useState<HTMLElement | null>(() =>
+    composerRoot && composerRoot.isConnected ? findComposerBox(composerRoot) : null,
+  );
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -544,6 +567,32 @@ export function LivePanel({
   const saveTarget = () => saveRef ?? chatSaveRef.current;
   // Where the latest turn went: on the task itself, the header says the words post there (PAR-15051 T1b).
   const [postTarget, setPostTarget] = useState<ChatTarget | null>(null);
+
+  useEffect(() => {
+    if (!composerRoot) {
+      setInlineBox(null);
+      return;
+    }
+    const check = () => {
+      const box = composerRoot.isConnected ? findComposerBox(composerRoot) : null;
+      setInlineBox((prev) => (prev === box ? prev : box));
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [composerRoot]);
+
+  useEffect(() => {
+    if (!inlineBox) return;
+    const prevPosition = inlineBox.style.position;
+    const computed = typeof window.getComputedStyle === "function" ? window.getComputedStyle(inlineBox).position : "";
+    const changed = !prevPosition && (computed === "" || computed === "static");
+    if (changed) inlineBox.style.position = "relative";
+    return () => {
+      if (changed) inlineBox.style.position = prevPosition;
+    };
+  }, [inlineBox]);
 
   useEffect(() => {
     if (voicingSince === null && waitingSince === null) return;
@@ -636,6 +685,7 @@ export function LivePanel({
     setEntries([]);
     setError(null);
     setNotice(null);
+    setActivity(null);
     setVoicingSince(null);
     setWaitingSince(null);
     setMuted(false);
@@ -707,6 +757,7 @@ export function LivePanel({
           instructions: buildInstructions({ personName: briefing?.personName ?? null, companyName, pageIssueRef, now: new Date() }),
           // On Gemini the call is a conversation with the briefing; on Grok it passes every utterance on, as before.
           ...(briefing ? { conversation: { instructions: buildGeminiInstructions({ ...briefing, companyName }) } } : {}),
+          onActivity: setActivity,
           userId,
           refreshInfo: () => startLive({ agentId }) as Promise<LiveSessionInfo>,
           // A Gemini call that fails before its first audio restarts here, and stays on Grok.
@@ -812,7 +863,6 @@ export function LivePanel({
   }, []);
 
   const direct = choice !== null && choice !== "classic";
-  const orbScale = 1 + Math.min(0.35, (state === "speaking" ? levels.voice : levels.mic) * 0.6);
   const live = state !== "ended" && state !== "error";
   // An ended or failed call shares nothing.
   useEffect(() => {
@@ -820,8 +870,24 @@ export function LivePanel({
   }, [live]);
   const agentName = callAgent?.name ?? "The agent";
   const voicingLabel = state === "speaking" && voicingSince !== null ? `Voicing the reply… ${Math.max(0, Math.floor((Date.now() - voicingSince) / 1000))} s` : null;
-  const label = muted && live ? "Muted" : state === "working" ? thinkingLabel(agentName, waitingSince) : (voicingLabel ?? STATE_LABEL[state]);
-  // Tap barge-in: anywhere on the panel except its controls.
+  const label = muted && live
+    ? "Muted"
+    : state === "working"
+      ? thinkingLabel(agentName, waitingSince)
+      : (voicingLabel ?? (activity && live && state === "listening" ? activity : STATE_LABEL[state]));
+  const waveMode: AudioWaveformProps["mode"] = !live
+    ? "error"
+    : muted
+      ? "muted"
+      : state === "speaking"
+        ? "speaking"
+        : state === "hearing"
+          ? "hearing"
+          : PULSING.has(state) || !!activity
+            ? "working"
+            : "listening";
+  const latestCaption = [...entries].reverse().find((e) => e.who !== "note" && e.text.trim()) ?? null;
+  // Tap barge-in: anywhere on the bar except its controls.
   const onPanelTap = (event: { target: EventTarget | null }) => {
     if (!direct || state !== "speaking") return;
     if (event.target instanceof Element && event.target.closest("button, select, input, label, a")) return;
@@ -829,49 +895,294 @@ export function LivePanel({
     if (current instanceof DirectSession) current.interrupt();
   };
 
+  const docked = !inlineBox || !inlineBox.isConnected;
+  const portalTarget = docked ? document.body : inlineBox;
+  const dotColor = !live
+    ? "var(--destructive)"
+    : muted
+      ? "var(--muted-foreground)"
+      : state === "speaking"
+        ? "var(--foreground)"
+        : "var(--primary, #22c55e)";
+
+  const actionCircle: CSSProperties = {
+    ...iconButton,
+    width: 32,
+    height: 32,
+    border: "1px solid var(--border)",
+    background: "var(--background)",
+    color: "var(--foreground)",
+  };
+
   return createPortal(
     <div
-      role="dialog"
-      aria-modal="true"
+      role="region"
       aria-label="Live voice"
+      data-pib-voice="inline-bar"
+      data-pib-voice-layout={docked ? "docked" : "inline"}
       onPointerDown={onPanelTap}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 2147483000,
-        background: "var(--background)",
-        color: "var(--foreground)",
-        display: "flex",
-        flexDirection: "column",
-        paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-      }}
+      style={
+        docked
+          ? {
+              position: "fixed",
+              left: "50%",
+              transform: "translateX(-50%)",
+              bottom: "calc(68px + env(safe-area-inset-bottom))",
+              width: "min(640px, calc(100vw - 20px))",
+              zIndex: 2147483000,
+              borderRadius: 16,
+              border: "1px solid var(--border)",
+              background: "var(--card, var(--background))",
+              color: "var(--foreground)",
+              boxShadow: "0 12px 36px rgb(0 0 0 / 0.28)",
+              padding: "10px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              boxSizing: "border-box",
+            }
+          : {
+              position: "absolute",
+              inset: 0,
+              zIndex: 30,
+              borderRadius: "inherit",
+              background: "var(--card, var(--muted, var(--background)))",
+              color: "var(--foreground)",
+              padding: "10px 12px",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              gap: 6,
+              boxSizing: "border-box",
+            }
+      }
     >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, padding: "12px 16px" }}>
-        <div style={{ minWidth: 0, flex: "1 1 180px" }}>
-          <div
-            data-pib-voice="talking-with"
-            title={callAgent ? `Talking with ${callAgent.name}` : undefined}
-            style={{ fontSize: 15, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          >
-            {callAgent ? `Talking with ${callAgent.name}` : "Live voice"}
-          </div>
-          {postTarget?.kind === "task" && !(choice === "classic" && liveGemini) ? (
-            <div data-pib-voice="posts-on" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-              Your words post on {postTarget.ref} as your comments. {postTarget.agentName} is woken on each turn.
+      {/* Floating popover above the bar for optional transcript, per-agent voice, and Direct interrupt toggle */}
+      {optionsOpen || lateReply ? (
+        <div
+          data-pib-voice="popover"
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: "calc(100% + 8px)",
+            zIndex: 35,
+            borderRadius: 12,
+            border: "1px solid var(--border)",
+            background: "var(--card, var(--background))",
+            color: "var(--foreground)",
+            boxShadow: "0 10px 30px rgb(0 0 0 / 0.24)",
+            padding: "10px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            maxHeight: "min(45vh, 300px)",
+          }}
+        >
+          {lateReply ? (
+            <div
+              data-pib-voice="late-reply"
+              role="status"
+              style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "6px 10px", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12, minWidth: 0 }}
+            >
+              <span style={{ minWidth: 0, overflowWrap: "anywhere", flex: "1 1 140px" }}>
+                {lateError ?? `${lateReply.reply.from} replied after your last call.`}
+              </span>
+              <button type="button" data-pib-voice="play-late-reply" disabled={lateBusy} onClick={() => void playLate()} style={{ minHeight: 30, padding: "0 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--accent)", color: "var(--foreground)", fontSize: 12 }}>
+                {lateBusy ? "Playing…" : "Play reply"}
+              </button>
+              <button type="button" disabled={lateBusy} onClick={dismissLate} style={{ minHeight: 30, padding: "0 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: 12 }}>
+                Dismiss
+              </button>
             </div>
-          ) : callCtx?.kind === "task" ? (
-            <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>About {callCtx.issueRef}</div>
+          ) : null}
+
+          {optionsOpen ? (
+            <>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                {callAgent && choice !== "direct-gemini" ? <AgentVoicePicker companyId={companyId} agent={callAgent} /> : <span style={{ fontSize: 12, fontWeight: 500 }}>Live voice</span>}
+                {direct && live ? (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted-foreground)" }}>
+                    <input type="checkbox" checked={interrupt} onChange={(event) => toggleInterrupt(event.target.checked)} />
+                    Interrupt by talking
+                  </label>
+                ) : null}
+              </div>
+              {entries.length > 0 ? (
+                <div ref={scroller} style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, maxHeight: 170, paddingRight: 2 }}>
+                  {entries.map((entry) =>
+                    entry.who === "note" ? (
+                      <div key={entry.id} style={{ alignSelf: "center", fontSize: 11, color: "var(--muted-foreground)" }}>
+                        {entry.text}
+                      </div>
+                    ) : (
+                      <div
+                        key={entry.id}
+                        style={{
+                          alignSelf: entry.who === "you" ? "flex-end" : "flex-start",
+                          maxWidth: "88%",
+                          fontSize: 13,
+                          lineHeight: 1.4,
+                          padding: "6px 10px",
+                          borderRadius: 12,
+                          background: entry.who === "you" ? "var(--accent)" : "transparent",
+                          border: entry.who === "you" ? "none" : "1px solid var(--border)",
+                          opacity: entry.final ? 1 : 0.72,
+                          whiteSpace: "pre-wrap",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {entry.text}
+                      </div>
+                    ),
+                  )}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+                  Speak naturally — your chat stays visible behind this bar.
+                </div>
+              )}
+            </>
           ) : null}
         </div>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, minWidth: 0, maxWidth: "100%" }}>
+      ) : null}
+
+      {/* Row 1: Agent status · Live audio waveform · Controls */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0, width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: "1 1 0", overflow: "hidden" }}>
+          <span
+            aria-hidden
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 999,
+              background: dotColor,
+              flexShrink: 0,
+              animation: live && !muted ? "pib-voice-pulse 1.5s ease-in-out infinite" : undefined,
+            }}
+          />
+          <div style={{ minWidth: 0, flex: "1 1 0", overflow: "hidden" }}>
+            <div
+              data-pib-voice="talking-with"
+              title={callAgent ? `Talking with ${callAgent.name}` : undefined}
+              style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {callAgent ? `Talking with ${callAgent.name}` : "Live voice"}
+            </div>
+            <div
+              aria-live="polite"
+              style={{ fontSize: 11, color: "var(--muted-foreground)", lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {label}
+            </div>
+          </div>
+        </div>
+
+        <AudioWaveform micLevel={levels.mic} voiceLevel={levels.voice} mode={waveMode} />
+
+        <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+          {state === "disconnected" ? (
+            <button
+              type="button"
+              onClick={() => {
+                const current = session.current;
+                if (current instanceof LiveSession) current.retry();
+              }}
+              style={{ height: 32, padding: "0 10px", borderRadius: 999, border: "1px solid var(--border)", background: "var(--accent)", color: "var(--foreground)", fontSize: 12, fontWeight: 500, cursor: "pointer" }}
+            >
+              Retry
+            </button>
+          ) : null}
+          {live ? (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !muted;
+                session.current?.setMuted(next);
+                setMuted(next);
+              }}
+              aria-label={muted ? "Unmute" : "Mute"}
+              title={muted ? "Unmute" : "Mute"}
+              style={{
+                ...actionCircle,
+                color: muted ? "var(--destructive)" : "var(--foreground)",
+                borderColor: muted ? "var(--destructive)" : "var(--border)",
+              }}
+            >
+              <MicIcon />
+            </button>
+          ) : null}
+          {live && screenAvailable ? (
+            <button
+              type="button"
+              data-pib-voice="share-screen"
+              onClick={toggleScreen}
+              aria-pressed={screen !== "off"}
+              aria-label={screen === "off" ? "Share screen" : "Stop sharing screen"}
+              title={screen === "off" ? "Share your screen with the voice" : "Stop sharing"}
+              style={{
+                ...actionCircle,
+                color: screen === "off" ? "var(--foreground)" : "var(--destructive)",
+                borderColor: screen === "off" ? "var(--border)" : "var(--destructive)",
+              }}
+            >
+              <ScreenIcon />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-pib-voice="options"
+            aria-expanded={optionsOpen}
+            aria-label={optionsOpen ? "Hide voice options" : "Voice options and transcript"}
+            title="Voice options & transcript"
+            onClick={() => setOptionsOpen((open) => !open)}
+            style={{
+              ...actionCircle,
+              background: optionsOpen ? "var(--accent)" : "var(--background)",
+            }}
+          >
+            <SlidersIcon />
+          </button>
+          <button
+            type="button"
+            onClick={hangUp}
+            aria-label={live ? "End call" : "Close"}
+            title={live ? "End call" : "Close"}
+            style={{
+              ...iconButton,
+              width: 32,
+              height: 32,
+              background: live ? "var(--destructive)" : "var(--accent)",
+              color: live ? "var(--background)" : "var(--foreground)",
+              fontSize: 18,
+              fontWeight: 500,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Compact mode selector + live caption / alerts / task context */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0, width: "100%", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, maxWidth: "56%", flex: "0 1 auto" }}>
           <select
             aria-label="Voice mode"
             data-pib-voice="mode"
             value={choice ?? ""}
             disabled={!choice}
             onChange={(event) => chooseMode(event.target.value as ModeChoice)}
-            style={{ minHeight: 36, minWidth: 0, maxWidth: "100%", padding: "0 8px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: 13 }}
+            style={{
+              height: 26,
+              minWidth: 0,
+              maxWidth: "100%",
+              padding: "0 6px",
+              borderRadius: 7,
+              border: "1px solid var(--border)",
+              background: "var(--background)",
+              color: "var(--muted-foreground)",
+              fontSize: 11,
+            }}
           >
             {choice === null ? <option value="">Loading…</option> : null}
             {modeOptions(liveGemini, geminiReady).map((o) => (
@@ -880,161 +1191,43 @@ export function LivePanel({
               </option>
             ))}
           </select>
-          {callAgent && choice !== "direct-gemini" ? <AgentVoicePicker companyId={companyId} agent={callAgent} /> : null}
-        </div>
-      </div>
-
-      {lateReply ? (
-        <div
-          data-pib-voice="late-reply"
-          role="status"
-          style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 12px", margin: "8px 0", border: "1px solid var(--border)", borderRadius: 8, fontSize: 13, minWidth: 0, maxWidth: "100%" }}
-        >
-          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-            {lateError ?? `${lateReply.reply.from} replied after your last call.`}
-          </span>
-          <button type="button" data-pib-voice="play-late-reply" disabled={lateBusy} onClick={() => void playLate()} style={{ minHeight: 36, padding: "0 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--accent)", color: "var(--foreground)", fontSize: 13 }}>
-            {lateBusy ? "Playing…" : "Play reply"}
-          </button>
-          <button type="button" disabled={lateBusy} onClick={dismissLate} style={{ minHeight: 36, padding: "0 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--background)", color: "var(--foreground)", fontSize: 13 }}>
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-
-      <div style={{ flex: "0 0 auto", display: "grid", placeItems: "center", padding: "24px 0 8px" }}>
-        <div
-          aria-hidden
-          style={{
-            width: 132,
-            height: 132,
-            borderRadius: "50%",
-            background: state === "speaking" ? "var(--foreground)" : "var(--accent)",
-            border: "1px solid var(--border)",
-            transform: `scale(${orbScale})`,
-            transition: "transform 90ms linear, background 200ms ease",
-            animation: PULSING.has(state) ? "pib-voice-pulse 1.4s ease-in-out infinite" : undefined,
-          }}
-        />
-        <div style={{ marginTop: 18, fontSize: 15, fontWeight: 500, padding: "0 24px", textAlign: "center", overflowWrap: "anywhere" }} aria-live="polite">
-          {label}
-        </div>
-        {screen === "on" && live ? (
-          <div
-            data-pib-voice="sharing-screen"
-            role="status"
-            style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 12px", borderRadius: 999, border: "1px solid var(--destructive)", color: "var(--destructive)", fontSize: 12, fontWeight: 500 }}
-          >
-            <ScreenIcon />
-            Sharing screen
-          </div>
-        ) : null}
-        {direct && state === "speaking" ? (
-          <div style={{ marginTop: 4, fontSize: 12, color: "var(--muted-foreground)" }}>Tap anywhere to stop</div>
-        ) : null}
-        {notice && live ? (
-          <div role="status" style={{ marginTop: 8, fontSize: 12, color: "var(--muted-foreground)", padding: "0 24px", textAlign: "center" }}>
-            {notice}
-          </div>
-        ) : null}
-        {wakeNotice && live ? (
-          <div role="status" style={{ marginTop: 8, fontSize: 12, color: "var(--muted-foreground)", padding: "0 24px", textAlign: "center" }}>
-            {wakeNotice}
-          </div>
-        ) : null}
-        {error ? (
-          <div role="alert" style={{ marginTop: 8, fontSize: 13, color: "var(--destructive)", padding: "0 24px", textAlign: "center" }}>
-            {error}
-          </div>
-        ) : null}
-        {direct && live ? (
-          <label style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 8, minHeight: 36, fontSize: 13, color: "var(--muted-foreground)" }}>
-            <input type="checkbox" checked={interrupt} onChange={(event) => toggleInterrupt(event.target.checked)} />
-            Interrupt by talking
-          </label>
-        ) : null}
-        {state === "disconnected" ? (
-          <button
-            type="button"
-            onClick={() => {
-              const current = session.current;
-              if (current instanceof LiveSession) current.retry();
-            }}
-            style={{ marginTop: 12, padding: "10px 20px", borderRadius: 999, border: "1px solid var(--border)", background: "var(--accent)", color: "var(--foreground)", fontSize: 14, fontWeight: 500 }}
-          >
-            Retry
-          </button>
-        ) : null}
-      </div>
-
-      <div ref={scroller} style={{ flex: "1 1 auto", overflowY: "auto", padding: "8px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-        {entries.map((entry) =>
-          entry.who === "note" ? (
-            <div key={entry.id} style={{ alignSelf: "center", fontSize: 12, color: "var(--muted-foreground)" }}>
-              {entry.text}
-            </div>
-          ) : (
-            <div
-              key={entry.id}
-              style={{
-                alignSelf: entry.who === "you" ? "flex-end" : "flex-start",
-                maxWidth: "85%",
-                fontSize: 14,
-                lineHeight: 1.45,
-                padding: "8px 12px",
-                borderRadius: 14,
-                background: entry.who === "you" ? "var(--accent)" : "transparent",
-                border: entry.who === "you" ? "none" : "1px solid var(--border)",
-                opacity: entry.final ? 1 : 0.7,
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-              }}
+          {screen === "on" && live ? (
+            <span
+              data-pib-voice="sharing-screen"
+              role="status"
+              style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 999, border: "1px solid var(--destructive)", color: "var(--destructive)", fontSize: 11, fontWeight: 500, flexShrink: 0 }}
             >
-              {entry.text}
-            </div>
-          ),
-        )}
-      </div>
+              <ScreenIcon />
+              Sharing screen
+            </span>
+          ) : null}
+        </div>
 
-      <div style={{ display: "flex", justifyContent: "center", gap: 24, padding: "16px 16px 24px" }}>
-        {live ? (
-          <button
-            type="button"
-            onClick={() => {
-              const next = !muted;
-              session.current?.setMuted(next);
-              setMuted(next);
-            }}
-            aria-label={muted ? "Unmute" : "Mute"}
-            style={{ ...iconButton, width: 60, height: 60, border: "1px solid var(--border)", color: muted ? "var(--destructive)" : "var(--foreground)" }}
-          >
-            <MicIcon />
-          </button>
-        ) : null}
-        {live && screenAvailable ? (
-          <button
-            type="button"
-            data-pib-voice="share-screen"
-            onClick={toggleScreen}
-            aria-pressed={screen !== "off"}
-            aria-label={screen === "off" ? "Share screen" : "Stop sharing screen"}
-            title={screen === "off" ? "Share your screen with the voice" : "Stop sharing"}
-            style={{ ...iconButton, width: 60, height: 60, border: "1px solid var(--border)", color: screen === "off" ? "var(--foreground)" : "var(--destructive)" }}
-          >
-            <ScreenIcon />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={hangUp}
-          aria-label={live ? "End call" : "Close"}
-          style={{ ...iconButton, width: 60, height: 60, background: live ? "var(--destructive)" : "var(--accent)", color: live ? "var(--background)" : "var(--foreground)", fontSize: 22 }}
-        >
-          ×
-        </button>
+        <div style={{ flex: "1 1 120px", minWidth: 0, textAlign: "right", fontSize: 11, color: error ? "var(--destructive)" : "var(--muted-foreground)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {error ? (
+            <span role="alert">{error}</span>
+          ) : notice && live ? (
+            <span role="status">{notice}</span>
+          ) : wakeNotice && live ? (
+            <span role="status">{wakeNotice}</span>
+          ) : postTarget?.kind === "task" && !(choice === "classic" && liveGemini) ? (
+            <span data-pib-voice="posts-on">
+              Your words post on {postTarget.ref} as your comments. {postTarget.agentName} is woken on each turn.
+            </span>
+          ) : latestCaption ? (
+            <span title={latestCaption.text}>
+              {latestCaption.who === "you" ? "You: " : `${agentName}: `}
+              {latestCaption.text}
+            </span>
+          ) : callCtx?.kind === "task" ? (
+            <span>About {callCtx.issueRef}</span>
+          ) : direct && state === "speaking" ? (
+            <span>Tap bar to stop</span>
+          ) : null}
+        </div>
       </div>
     </div>,
-    document.body,
+    portalTarget,
   );
 }
 
@@ -1100,6 +1293,7 @@ function VoiceButtons() {
   const { data } = usePluginData<VoiceStatus>("status", companyId ? { companyId } : {});
   const [roots, setRoots] = useState<Array<{ root: HTMLElement; kind: MountKind }>>([]);
   const [liveAudio, setLiveAudio] = useState<AudioContext | null>(null);
+  const [liveRoot, setLiveRoot] = useState<HTMLElement | null>(null);
   const keys = useRef(new WeakMap<HTMLElement, string>());
   const nextKey = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -1149,10 +1343,11 @@ function VoiceButtons() {
   const wakeRef = useRef<WakeGuard | null>(null);
   const [wakeNotice, setWakeNotice] = useState<string | null>(null);
   // The screen lock starts in the same tap, before any await: iOS refuses it outside a gesture.
-  const openLive = useCallback(() => {
+  const openLive = useCallback((root: HTMLElement) => {
     if (liveAudioRef.current) return;
     liveAudioRef.current = createAudioContext();
     wakeRef.current = startWakeLock({ audioContext: liveAudioRef.current, onNotice: setWakeNotice });
+    setLiveRoot(root);
     setLiveAudio(liveAudioRef.current);
   }, []);
   // A mode change in the panel: a new context in the same gesture, and a screen lock tied to it.
@@ -1167,6 +1362,7 @@ function VoiceButtons() {
     wakeRef.current = null;
     setWakeNotice(null);
     liveAudioRef.current = null;
+    setLiveRoot(null);
     setLiveAudio(null);
   }, []);
   const keyFor = (root: HTMLElement) => {
@@ -1192,7 +1388,16 @@ function VoiceButtons() {
         );
       })}
       {liveAudio ? (
-        <LivePanel companyId={companyId} userId={host.userId ?? null} audioContext={liveAudio} wakeLock={wakeRef.current} wakeNotice={wakeNotice} onClose={closeLive} onSwitch={switchLive} />
+        <LivePanel
+          companyId={companyId}
+          userId={host.userId ?? null}
+          audioContext={liveAudio}
+          wakeLock={wakeRef.current}
+          wakeNotice={wakeNotice}
+          composerRoot={liveRoot}
+          onClose={closeLive}
+          onSwitch={switchLive}
+        />
       ) : null}
       {toast ? <Toast message={toast} /> : null}
     </>
