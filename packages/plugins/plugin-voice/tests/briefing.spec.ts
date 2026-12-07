@@ -71,6 +71,36 @@ describe("buildBriefing", () => {
     expect(text).toContain("Pending approvals waiting on them:\n1 pending. Top 1:\nhire agent: Hire QA Engineer");
   });
 
+  it("includes full current task details and last 8 task comments when opened on a task (0.5.3)", () => {
+    const text = buildBriefing(
+      base({
+        pageIssueRef: "PAR-16648",
+        taskDetails: {
+          ref: "PAR-16648",
+          title: "Warm voice path",
+          priority: "high",
+          status: "in_progress",
+          assignee: "Marcus",
+          description: "Enable warm voice hand-offs for faster background replies.",
+          comments: [
+            { who: "Peet", text: "Can we switch this on today?", at: "06:10 UTC" },
+            { who: "Marcus", text: "Waiting on Sipho for the server toggle.", at: "06:15 UTC" },
+          ],
+        },
+        chatComments: Array.from({ length: 8 }, (_, i) => ({ who: "Peet", text: `dm-${i + 1}`, at: null })),
+      }),
+    );
+    expect(text).toContain('Current task PAR-16648: "Warm voice path" (high, in progress, assigned to Marcus).');
+    expect(text).toContain("Task description: Enable warm voice hand-offs for faster background replies.");
+    expect(text).toContain("Last 8 comments on PAR-16648, oldest first:");
+    expect(text).toContain("Peet (06:10 UTC): Can we switch this on today?");
+    expect(text).toContain("Marcus (06:15 UTC): Waiting on Sipho for the server toggle.");
+    // DM chat trims to the last 5 messages when full task context is present.
+    expect(text).toContain("Last 5 messages in this chat, oldest first:");
+    expect(text).not.toContain("dm-1");
+    expect(text).toContain("dm-8");
+  });
+
   it("lists calendar events, item counts by priority and at most 7 items, and the chat", () => {
     const rows = Array.from({ length: 9 }, (_, i) => ({ identifier: `PAR-${i}`, title: `Item ${i}`, priority: i < 2 ? "low" : i === 5 ? "critical" : "high", status: "in_progress" }));
     const text = buildBriefing(
@@ -152,6 +182,21 @@ describe("hostile values (rule PAR-8137): every read field stays one quoted line
     ["currentTask", { pageIssueRef: "PAR-1", currentTask: EVIL }],
     ["team member", { team: [{ name: EVIL, role: SHORT }] }],
     ["approval", { pendingApprovals: [{ type: SHORT, title: EVIL }] }],
+    [
+      "taskDetails",
+      {
+        pageIssueRef: "PAR-1",
+        taskDetails: {
+          ref,
+          title: EVIL,
+          status: SHORT,
+          priority: SHORT,
+          assignee: EVIL,
+          description: EVIL,
+          comments: [{ who: EVIL, text: EVIL, at: EVIL }],
+        },
+      },
+    ],
   ];
   for (const [field, over] of cases) {
     it(field, () => {
@@ -230,5 +275,55 @@ describe("loadBriefing", () => {
     expect(out.personName).toBeNull();
     expect(out.openItems).toBeNull();
     expect(out.chatComments).not.toBeNull();
+  });
+
+  it("loads the current task details and last 8 task comments when started on a task page (0.5.3)", async () => {
+    const a = api({
+      "/issues/i-99/comments": async () => [
+        { body: "Latest task update", authorAgentId: "a-ceo", createdAt: "2026-12-07T06:20:00Z" },
+        { body: "Earlier question", authorUserId: "u1", createdAt: "2026-12-07T06:10:00Z" },
+      ],
+      "/issues/i-99": async () => ({
+        id: "i-99",
+        identifier: "PAR-99",
+        title: "Fix mobile layout",
+        priority: "high",
+        status: "in_progress",
+        assigneeAgentId: "a-ceo",
+        description: "Buttons clip on 390px viewports.",
+      }),
+    });
+    const out = await loadBriefing({
+      api: a as never,
+      companyId: "c1",
+      context: {
+        kind: "task",
+        agentId: "a-ceo",
+        agentRef: "a-ceo",
+        blockSent: false,
+        notes: [],
+        issueRef: "PAR-99",
+        issueId: "i-99",
+        aboutLine: "from PAR-99",
+        block: null,
+        saveRef: "PAR-99",
+      },
+      agents: [{ id: "a-ceo", name: "PiB", role: "ceo" }],
+      companyName: "PiB co",
+      now: NOW,
+      timeZone: "UTC",
+    });
+    expect(out.taskDetails).toEqual({
+      ref: "PAR-99",
+      title: "Fix mobile layout",
+      status: "in_progress",
+      priority: "high",
+      assignee: "PiB",
+      description: "Buttons clip on 390px viewports.",
+      comments: [
+        { who: "Peet", text: "Earlier question", at: "06:10 UTC" },
+        { who: "PiB", text: "Latest task update", at: "06:20 UTC" },
+      ],
+    });
   });
 });

@@ -124,6 +124,16 @@ export function agentRefFromPath(pathname: string): string | null {
   return m ? decodeURIComponent(m[1]!) : null;
 }
 
+const AGENT_LIST_ROUTES = new Set(["all", "active", "idle", "running", "paused", "error", "terminated", "new"]);
+
+/** `/PAR/agents/ada` or `/PAR/agents/<uuid>/voice` -> `ada` / `<uuid>`; list tabs like `/PAR/agents/all` -> null. */
+export function agentDetailRefFromPath(pathname: string): string | null {
+  const m = /^\/[^/]+\/agents\/([^/?#]+)/.exec(pathname);
+  if (!m) return null;
+  const ref = decodeURIComponent(m[1]!).trim();
+  return ref && !AGENT_LIST_ROUTES.has(ref.toLowerCase()) ? ref : null;
+}
+
 /** The agent a call talks to when none is named: the CEO, else the first active agent. */
 export function defaultAgent(agents: AgentRow[]): AgentRow | null {
   const active = agents.filter((a) => !INACTIVE.has(String(a.status ?? "").toLowerCase()));

@@ -17,6 +17,9 @@ export const BRIEFING_MAX_CHARS = 8_000;
 export const BRIEFING_TIMEOUT_MS = 2_500;
 export const BRIEFING_TOP_ITEMS = 7;
 export const BRIEFING_COMMENTS = 10;
+export const BRIEFING_TASK_COMMENTS = 8;
+const TASK_DESCRIPTION_CHARS = 700;
+const TASK_COMMENT_CHARS = 360;
 const COMMENT_CHARS = 400;
 const TITLE_CHARS = 140;
 const PRIORITIES = ["critical", "high", "medium", "low"] as const;
@@ -50,6 +53,17 @@ export interface BriefingTeammate {
   role: string;
 }
 
+export interface BriefingTask {
+  ref: string;
+  title: string | null;
+  status: string | null;
+  priority: string | null;
+  assignee: string | null;
+  description: string | null;
+  /** Last few comments on the task itself, oldest first (null when not loaded). */
+  comments: BriefingComment[] | null;
+}
+
 export interface BriefingInput {
   agentName: string;
   agentRole: string | null;
@@ -65,6 +79,8 @@ export interface BriefingInput {
   pageIssueRef: string | null;
   /** Short summary of the open task when the call started on a task page. */
   currentTask?: string | null;
+  /** Full details and recent comments of the task the call started from (0.5.2). */
+  taskDetails?: BriefingTask | null;
   /** Active teammates (name + title/role) so the agent knows who else is in the company. */
   team?: BriefingTeammate[] | null;
   /** Pending board approvals waiting on the person. */
@@ -109,7 +125,30 @@ export function buildBriefing(input: BriefingInput): string {
   if (input.pageIssueRef) {
     const ref = quoted(input.pageIssueRef, 20);
     lines.push(`They opened the call from task ${ref}; "this task" means ${ref}.`);
-    if (input.currentTask?.trim()) lines.push(`Current task: ${quoted(input.currentTask, 240)}`);
+    if (input.taskDetails) {
+      const td = input.taskDetails;
+      const meta = [
+        td.priority ? quoted(td.priority, 16) : null,
+        td.status ? quoted(td.status, 24).replace(/_/g, " ") : null,
+        td.assignee ? `assigned to ${quoted(td.assignee, 60)}` : null,
+      ].filter(Boolean);
+      const titlePart = td.title ? `: "${quoted(td.title, TITLE_CHARS)}"` : "";
+      lines.push(`Current task ${quoted(td.ref || ref, 20)}${titlePart}${meta.length ? ` (${meta.join(", ")})` : ""}.`);
+      if (td.description?.trim()) {
+        lines.push(`Task description: ${quoted(td.description, TASK_DESCRIPTION_CHARS)}`);
+      }
+      if (td.comments !== null) {
+        lines.push("", `Last ${BRIEFING_TASK_COMMENTS} comments on ${quoted(td.ref || ref, 20)}, oldest first:`);
+        if (td.comments.length === 0) lines.push("None yet.");
+        else {
+          for (const c of td.comments.slice(-BRIEFING_TASK_COMMENTS)) {
+            lines.push(`${quoted(c.who, 60)}${c.at ? ` (${quoted(c.at, 30)})` : ""}: ${quoted(c.text, TASK_COMMENT_CHARS)}`);
+          }
+        }
+      }
+    } else if (input.currentTask?.trim()) {
+      lines.push(`Current task: ${quoted(input.currentTask, 240)}`);
+    }
   }
 
   if (input.team && input.team.length > 0) {
@@ -147,10 +186,11 @@ export function buildBriefing(input: BriefingInput): string {
     }
   }
 
-  lines.push("", `Last ${BRIEFING_COMMENTS} messages in this chat, oldest first:`);
+  const chatLimit = input.taskDetails ? 5 : BRIEFING_COMMENTS;
+  lines.push("", `Last ${chatLimit} messages in this chat, oldest first:`);
   if (input.chatComments === null) lines.push("Not loaded.");
   else if (input.chatComments.length === 0) lines.push("None yet.");
-  else for (const c of input.chatComments.slice(-BRIEFING_COMMENTS)) lines.push(`${quoted(c.who, 60)}${c.at ? ` (${quoted(c.at, 30)})` : ""}: ${quoted(c.text, COMMENT_CHARS)}`);
+  else for (const c of input.chatComments.slice(-chatLimit)) lines.push(`${quoted(c.who, 60)}${c.at ? ` (${quoted(c.at, 30)})` : ""}: ${quoted(c.text, COMMENT_CHARS)}`);
 
   let text = lines.join("\n");
   if (text.length > BRIEFING_MAX_CHARS) text = `${text.slice(0, BRIEFING_MAX_CHARS - 1)}…`;
@@ -211,10 +251,14 @@ function raceDeadline<T>(work: Promise<T>, deadlineAt: number): Promise<Raced<T>
 }
 
 interface IssueRow {
+  id?: string | null;
   identifier?: string | null;
   title?: string | null;
   priority?: string | null;
   status?: string | null;
+  description?: string | null;
+  assigneeAgentId?: string | null;
+  assigneeUserId?: string | null;
 }
 
 interface CommentRow {
@@ -243,11 +287,11 @@ export function summariseItems(rows: IssueRow[]): NonNullable<BriefingInput["ope
   return { counts, total: rows.length, top };
 }
 
-/** The last chat comments, oldest first: no recap comments, no fast-response receipts, nothing deleted. */
-export function chatLines(rows: CommentRow[], agents: AgentRow[], personName: string | null): BriefingComment[] {
+/** The last chat or task comments, oldest first: no recap comments, no fast-response receipts, nothing deleted. */
+export function chatLines(rows: CommentRow[], agents: AgentRow[], personName: string | null, limit = BRIEFING_COMMENTS): BriefingComment[] {
   return rows
     .filter((r) => r && (r.body ?? "").trim() && r.origin !== "fast_response" && !r.deletedAt && !(r.body ?? "").includes(RECAP_MARKER))
-    .slice(0, BRIEFING_COMMENTS)
+    .slice(0, limit)
     .reverse()
     .map((r) => ({
       who: r.authorAgentId ? (agents.find((a) => a.id === r.authorAgentId)?.name ?? "An agent") : (personName ?? "The person"),
@@ -305,16 +349,41 @@ export async function loadBriefing(opts: LoadBriefingOptions): Promise<BriefingI
   const deadlineAt = Date.now() + (opts.timeoutMs ?? BRIEFING_TIMEOUT_MS);
   const { api, companyId, context, agents } = opts;
   const chat = new AgentChat({ api, companyId, agentRef: context.agentRef, context });
-  const [session, items, approvals, target] = await Promise.all([
+  const taskIssueId = context.kind === "task" ? context.issueId : null;
+  const [session, items, approvals, target, taskIssue, taskComments] = await Promise.all([
     raceDeadline(api.get<{ user?: { name?: string | null } | null }>("/auth/get-session"), deadlineAt),
     raceDeadline(api.get<IssueRow[]>(`/companies/${companyId}/issues?assigneeUserId=me&status=${OPEN_STATUSES}&limit=100`), deadlineAt),
     raceDeadline(api.get<ApprovalRow[]>(`/companies/${companyId}/approvals?status=pending`), deadlineAt),
     raceDeadline<ChatTarget>(chat.resolve(), deadlineAt),
+    taskIssueId
+      ? raceDeadline(api.get<IssueRow>(`/issues/${encodeURIComponent(taskIssueId)}`), deadlineAt)
+      : Promise.resolve<Raced<IssueRow>>({ ok: false }),
+    taskIssueId
+      ? raceDeadline(api.get<CommentRow[]>(`/issues/${encodeURIComponent(taskIssueId)}/comments?order=desc&limit=${BRIEFING_TASK_COMMENTS + 10}`), deadlineAt)
+      : Promise.resolve<Raced<CommentRow[]>>({ ok: false }),
   ]);
   const personName = session.ok ? (session.value?.user?.name ?? null) : null;
   let comments: Raced<CommentRow[]> = { ok: false };
   if (target.ok) comments = await raceDeadline(api.get<CommentRow[]>(`/issues/${target.value.issueId}/comments?order=desc&limit=${BRIEFING_COMMENTS + 10}`), deadlineAt);
   const agent = agents.find((a) => a.id === (target.ok ? target.value.agentId : context.agentId)) ?? agents.find((a) => a.id === context.agentId);
+  let taskDetails: BriefingTask | null = null;
+  if (context.kind === "task" && taskIssue.ok && taskIssue.value && typeof taskIssue.value === "object") {
+    const issue = taskIssue.value;
+    const assignee = issue.assigneeAgentId
+      ? (agents.find((a) => a.id === issue.assigneeAgentId)?.name ?? "an agent")
+      : issue.assigneeUserId
+        ? (personName ?? "a person")
+        : "unassigned";
+    taskDetails = {
+      ref: issue.identifier ?? context.issueRef,
+      title: issue.title ?? null,
+      status: issue.status ?? null,
+      priority: issue.priority ?? null,
+      assignee,
+      description: issue.description ?? null,
+      comments: taskComments.ok && Array.isArray(taskComments.value) ? chatLines(taskComments.value, agents, personName, BRIEFING_TASK_COMMENTS) : null,
+    };
+  }
   return {
     agentName: (target.ok ? target.value.agentName : null) ?? agent?.name ?? "the agent",
     agentRole: agent?.role ?? null,
@@ -326,6 +395,7 @@ export async function loadBriefing(opts: LoadBriefingOptions): Promise<BriefingI
     timeZone: opts.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
     pageIssueRef: context.kind === "task" ? context.issueRef : null,
     currentTask: context.kind === "task" ? context.aboutLine : null,
+    taskDetails,
     team: teamRoster(agents, agent?.id ?? null),
     pendingApprovals: approvals.ok && Array.isArray(approvals.value) ? summariseApprovals(approvals.value) : null,
     calendar: null,

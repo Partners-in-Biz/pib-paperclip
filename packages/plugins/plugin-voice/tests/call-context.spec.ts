@@ -46,6 +46,20 @@ describe("resolveCallContext: where the call was opened", () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it("an agent detail page: that agent directly, no task, no read (0.5.3)", async () => {
+    const { api: a, get } = api(OPEN);
+    expect(await run(a, "/PAR/agents/sam")).toMatchObject({ kind: "chat", agentId: "a-dev", agentRef: "sam" });
+    expect(await run(a, "/PAR/agents/a-dev/voice")).toMatchObject({ kind: "chat", agentId: "a-dev", agentRef: "a-dev" });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("agent list tabs (/agents/all, /agents/new): fall back to default agent", async () => {
+    const { api: a, get } = api(OPEN);
+    expect(await run(a, "/PAR/agents/all")).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
+    expect(await run(a, "/PAR/agents/new")).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it("a page that is neither: the default agent, no task", async () => {
     const ctx = await run(api(OPEN).api, "/PAR/dashboard");
     expect(ctx).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
