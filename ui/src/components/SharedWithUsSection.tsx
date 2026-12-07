@@ -103,6 +103,7 @@ export function SharedWithUsSection({ companyId }: { companyId: string }) {
           {active.map((share) => (
             <EntityRow
               key={share.shareId}
+              to={`/projects/shared/${encodeURIComponent(share.shareId)}`}
               leading={<Handshake className="size-4 text-muted-foreground" />}
               title={share.projectName}
               subtitle={`From ${share.sharedFromCompanyName} · ${share.partnerRole}`}

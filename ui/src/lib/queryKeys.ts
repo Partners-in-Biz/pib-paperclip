@@ -516,6 +516,10 @@ export const queryKeys = {
   },
   sharedProjects: {
     list: (companyId: string) => ["shared-projects", companyId] as const,
+    detail: (companyId: string, shareId: string) => ["shared-projects", companyId, shareId] as const,
+    tasks: (companyId: string, shareId: string) => ["shared-projects", companyId, shareId, "issues"] as const,
+    comments: (companyId: string, shareId: string, issueId: string) =>
+      ["shared-projects", companyId, shareId, "issues", issueId, "comments"] as const,
   },
   projects: {
     all: (companyId: string) => ["projects", companyId] as const,
