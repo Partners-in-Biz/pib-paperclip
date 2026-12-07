@@ -310,17 +310,24 @@ export async function recordReview(ctx: PluginContext, companyId: string, actor:
   if (subject.issueId) {
     const back = await routeWork(ctx, companyId, ["bookkeeper"]).catch(() => null);
     await commentOn(ctx, companyId, subject.issueId, `**Reviewer: changes needed.**\n${findings}\n\n${NEXT_AFTER_CHANGES[kind]}`);
-    await handTo(ctx, companyId, subject.issueId, back?.assigneeAgentId ? { assigneeAgentId: back.assigneeAgentId } : back?.assigneeUserId ? { assigneeUserId: back.assigneeUserId } : null, true);
+    await handTo(ctx, companyId, subject.issueId, back?.assigneeAgentId ? { assigneeAgentId: back.assigneeAgentId } : back?.assigneeUserId ? { assigneeUserId: back.assigneeUserId } : null, true, reviewerCause(actor));
   }
   return { kind: REVIEW_KINDS[kind].tool, id, verdict, state: "changes_needed" as const, next: "Recorded. The request is withdrawn and the issue is back with the Bookkeeper." };
 }
 
 /** Reassigns the approval issue (agent or person), reopens it for them and wakes an agent. Never throws. */
-async function handTo(ctx: PluginContext, companyId: string, issueId: string, to: { assigneeAgentId?: string; assigneeUserId?: string } | null, wake = false): Promise<void> {
+type WakeCause = Parameters<typeof wakeIssue>[4];
+
+/** The Reviewer's run and agent: the wake a Reviewer's tool call causes names them (PAR-17088), not the standing service. */
+function reviewerCause(actor: Extract<Actor, { kind: "agent" }>): WakeCause {
+  return actor.runId ? { actorRunId: actor.runId, actorAgentId: actor.agentId } : undefined;
+}
+
+async function handTo(ctx: PluginContext, companyId: string, issueId: string, to: { assigneeAgentId?: string; assigneeUserId?: string } | null, wake = false, cause?: WakeCause): Promise<void> {
   if (!to) return;
   try {
     await ctx.issues.update(issueId, { status: "todo", assigneeAgentId: to.assigneeAgentId ?? null, assigneeUserId: to.assigneeUserId ?? null }, companyId);
-    if (wake && to.assigneeAgentId) await wakeIssue(ctx, issueId, companyId, "The Reviewer asked for changes");
+    if (wake && to.assigneeAgentId) await wakeIssue(ctx, issueId, companyId, "The Reviewer asked for changes", cause);
   } catch (error) {
     ctx.logger.info("Could not hand the approval issue on after the review", { issueId, error: errorMessage(error) });
   }

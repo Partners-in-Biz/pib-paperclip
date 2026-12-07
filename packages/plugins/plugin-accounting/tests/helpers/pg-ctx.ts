@@ -37,6 +37,8 @@ export interface PgCtx {
   issues: Map<string, TestIssue>;
   comments: Array<{ issueId: string; body: string }>;
   wakeups: string[];
+  /** Every requestWakeup with the options it carried (the actor that caused it). */
+  wakeCalls: Array<{ issueId: string; options: Record<string, unknown> }>;
   emitted: Array<{ name: string; companyId: string; payload: Record<string, unknown> }>;
   state: Map<string, unknown>;
   configs: Map<string, Record<string, unknown>>;
@@ -73,6 +75,7 @@ export async function startPgCtx(): Promise<PgCtx> {
   const issues = new Map<string, TestIssue>();
   const comments: PgCtx["comments"] = [];
   const wakeups: string[] = [];
+  const wakeCalls: PgCtx["wakeCalls"] = [];
   const emitted: PgCtx["emitted"] = [];
   const state = new Map<string, unknown>();
   const configs = new Map<string, Record<string, unknown>>();
@@ -147,8 +150,9 @@ export async function startPgCtx(): Promise<PgCtx> {
         return Object.assign(issue, patch);
       },
       list: async (filter: { status?: string; originKindPrefix?: string }) => [...issues.values()].filter((i) => (!filter.status || i.status === filter.status) && (!filter.originKindPrefix || i.originKind.startsWith(filter.originKindPrefix))),
-      requestWakeup: async (issueId: string) => {
+      requestWakeup: async (issueId: string, _companyId?: string, options?: Record<string, unknown>) => {
         wakeups.push(issueId);
+        wakeCalls.push({ issueId, options: options ?? {} });
         return { queued: true };
       },
       createComment: async (issueId: string, body: string) => {
@@ -164,6 +168,7 @@ export async function startPgCtx(): Promise<PgCtx> {
     issues,
     comments,
     wakeups,
+    wakeCalls,
     emitted,
     state,
     configs,
