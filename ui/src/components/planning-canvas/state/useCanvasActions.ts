@@ -225,8 +225,8 @@ export function useCanvasActions(ctx: CanvasData & CanvasState & CanvasBoard) {
       const center = getViewportCenterWorld();
       const xPost = parseXStatusUrl(url) !== null;
       const rich = isRichEmbedWebLinkUrl(url);
-      const width = rich ? 400 : 360;
-      const height = xPost ? 460 : rich ? 300 : 220;
+      const width = rich ? 400 : 300;
+      const height = xPost ? 460 : rich ? 300 : 132;
       const key = createCanvasId("weblink");
       opStore.addItem(key, {
         kind: "weblink",
