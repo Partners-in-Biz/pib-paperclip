@@ -10,6 +10,7 @@ import { queryKeys } from "../lib/queryKeys";
 import { formatDateTime } from "../lib/utils";
 import { EntityRow } from "../components/EntityRow";
 import { PageSkeleton } from "../components/PageSkeleton";
+import { PartnerCommentComposer, PartnerOwnProposals, PartnerProposeTask } from "../components/SharedProjectPartnerInput";
 import { SharedProjectText } from "../components/SharedProjectText";
 import { StatusBadge } from "../components/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -80,7 +81,7 @@ export function SharedProjectDetail() {
           <StatusBadge status={project.status} />
         </div>
         <p className="break-words text-xs text-muted-foreground">
-          Shared by {project.sharedFromCompanyName} · you are a {project.partnerRole} · read only
+          Shared by {project.sharedFromCompanyName} · you are a {project.partnerRole}
         </p>
         {project.description && <SharedProjectText text={project.description} />}
       </header>
@@ -121,6 +122,12 @@ export function SharedProjectDetail() {
           )}
         </section>
       )}
+      {!selected && project.partnerRole === "collaborator" && (
+        <div className="space-y-4">
+          <PartnerProposeTask companyId={cid} shareId={shareId} />
+          <PartnerOwnProposals companyId={cid} shareId={shareId} />
+        </div>
+      )}
     </div>
   );
 }
@@ -159,6 +166,7 @@ function SharedTaskView({ companyId, shareId, task, onBack }: {
             <SharedProjectText text={comment.body} />
           </Card>
         ))}
+        <PartnerCommentComposer companyId={companyId} shareId={shareId} issueId={task.id} />
       </section>
     </article>
   );
