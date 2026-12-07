@@ -61,7 +61,7 @@ export async function startRunnerApiTestServer(options: {
   setupRunnerPrpWebSocketServer(http, { apiUrl });
   return {
     databaseUrl: temporary.connectionString,
-    db, root, apiUrl, storage,
+    app, db, root, apiUrl, storage,
     async humanSession(userId: string) {
       if (!auth) throw new Error("Enable humanSessions for this fixture");
       if (humanCookies.has(userId)) return humanCookies.get(userId)!;
