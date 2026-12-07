@@ -38,6 +38,8 @@ export interface CallRecord {
   liveEngine?: string;
   /** Live mode only: requests Gemini handed to the agent with `post_to_agent`. */
   handOffs?: number;
+  /** Live mode only: what each hand-off asked the agent, in order (for the recap). */
+  handOffTexts?: string[];
 }
 
 export interface SaveTarget {
@@ -190,9 +192,16 @@ export function buildRecap(call: CallRecord, key: string): string {
     for (const e of youTurns.slice(0, MAX_TOPICS)) out.push(`- ${clip(e.text.trim(), 160)}`);
     if (youTurns.length > MAX_TOPICS) out.push(`- and ${youTurns.length - MAX_TOPICS} more in the transcript`);
   }
+  const handOffs = (call.handOffTexts ?? []).filter((t) => t.trim());
+  const handOffCount = Math.max(call.handOffs ?? 0, handOffs.length);
   out.push("", "**Done during the call**");
-  if (actions.length === 0) out.push("- No messages posted and no tasks created.");
+  if (actions.length === 0 && handOffCount === 0) out.push("- No messages posted and no tasks created.");
   for (const e of actions) out.push(`- ${e.text.trim()}`);
+  if (handOffCount > 0) {
+    out.push(`- ${handOffCount} ${handOffCount === 1 ? "hand-off" : "hand-offs"} passed to the agent:`);
+    for (const t of handOffs.slice(0, MAX_TOPICS)) out.push(`  - ${clip(t.trim(), 160)}`);
+    if (handOffs.length > MAX_TOPICS) out.push(`  - and ${handOffs.length - MAX_TOPICS} more in the transcript`);
+  }
   out.push(
     "",
     `Full two-sided transcript: the document \`${key}\` on this task. No action needed from agents; this is a record of the call.`,
