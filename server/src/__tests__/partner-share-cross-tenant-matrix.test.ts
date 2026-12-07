@@ -10,7 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { companyImportTransferDeclarationSchema } from "@paperclipai/shared/company-import-transfer";
 import {
-  companyRowCounts, installPartnersPlugin, seedHost, seedHostChatEndpoints, seedPartner,
+  companyRowCounts, installPartnersPlugin, seedHost, seedHostAgentCredentials, seedHostChatEndpoints, seedPartner,
 } from "./helpers/partner-share-matrix-seed.js";
 import { recoveryPostgresSupport } from "./helpers/recovery-postgres.js";
 import { loadActualRoutes } from "./helpers/route-inventory.js";
@@ -286,6 +286,8 @@ const ID_SEGMENTS: Record<string, string> = {
  * seeded host value, such as a document key). Matched against the path up to and including the parameter.
  */
 const PATH_ID_KINDS: Array<[RegExp, string]> = [
+  [/\/partner-comments\/\{commentId\}$/, "partnerComment"],
+  [/\/partner-task-requests\/\{requestId\}$/, "partnerTaskRequest"],
   [/\/ai-connections\/\{connectionId\}$/, "aiConnection"],
   [/\/email\/connections\/\{connectionId\}$/, "emailConnection"],
   [/\/email\/(inboxes|tasks)\/\{endpointId\}$/, "emailEndpoint"],
@@ -534,6 +536,43 @@ const allOperations = [...routesByFile.values()].flat();
     }
     expect({ failures: failures.sort(), changedHostTables: changed, ownerNotFound: ownerNotFound.sort() })
       .toEqual({ failures: [], changedHostTables: [], ownerNotFound: [] });
+  }, FILE_TIMEOUT_MS);
+
+  /**
+   * Host-agent pass (PAR-16432; plan 5.9 and section 6): every readable route of the inventory, called with the
+   * host's own ids by the host agent's key and run JWT, never answers with partner-written text. A 200 is
+   * expected here, so only the body rule applies. Reads only: a write as the host agent would change the seed
+   * it is checked against, and no write route returns the partner-input tables (the structural test in
+   * partner-input-boundaries.test.ts holds that no code outside partner-input.ts names them).
+   */
+  it.each([...routesByFile.keys()])("%s: host agent credentials never read partner-written text", async (file) => {
+    const seed = await seedHost(server.db, { namespace, partnerId: partner.partnerId, partnerUser: partner.partnerUser, origin: server.apiUrl });
+    const credentials = await seedHostAgentCredentials(server.db, seed, server.apiUrl);
+    // Positive control: both credentials read the seeded task and its host comment, so a missing marker means something.
+    for (const credential of credentials) {
+      const response = await fetch(`${server.apiUrl}/api/issues/${seed.hostIds.issue}/comments`, { headers: credential.headers });
+      expect({ credential: credential.name, status: response.status, host: (await response.text()).includes(seed.hostMarkers.commentBody) })
+        .toEqual({ credential: credential.name, status: 200, host: true });
+    }
+    const pathIds = { ...seed.hostIds, partnerCompany: partner.partnerId };
+    const unmapped = randomUUID();
+    const operations = routesByFile.get(file)!.filter((operation) => /^(GET|HEAD) /.test(operation) && !SKIP.some((row) => row.match.test(operation)));
+    const leaks: string[] = [];
+    await pool(operations.flatMap((operation) => credentials.map((credential) => ({ operation, credential }))), CONCURRENCY,
+      async ({ operation, credential }) => {
+        const { path } = fillPath(operation.split(" ")[1]!, pathIds, unmapped, { pluginId, ...PATH_VALUES[operation] });
+        try {
+          const response = await fetch(`${server.apiUrl}${path}?companyId=${seed.hostId}`, { method: operation.split(" ")[0],
+            redirect: "manual", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: credential.headers });
+          const text = await response.text();
+          const marker = seed.partnerInputMarkers.find((value) => text.includes(value));
+          if (marker) leaks.push(`${operation} as ${credential.name}: ${response.status} contains ${marker}`);
+        } catch (error) {
+          // A stream that never ends is not a leak of a finished body; anything else is a broken call.
+          if ((error as Error).name !== "TimeoutError") leaks.push(`${operation} as ${credential.name}: ${(error as Error).message}`);
+        }
+      });
+    expect(leaks.sort()).toEqual([]);
   }, FILE_TIMEOUT_MS);
 
   it("every id in a matrix route's path has a seeded host value or a named reason it has none (PAR-17003)", async () => {
