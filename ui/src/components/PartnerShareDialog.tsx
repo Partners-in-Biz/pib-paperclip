@@ -106,22 +106,22 @@ export function PartnerShareBody({ onOpenChange, companyId, projectId, projectNa
           <ul data-testid="partner-share-list" className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
             {shares.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
-                <span className="min-w-0 flex-1 break-words font-medium text-foreground">
+                <span className="min-w-0 basis-full break-words font-medium text-foreground sm:flex-1 sm:basis-0">
                   {s.partnerCompanyName ?? "Partner"}
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                  <span className="block whitespace-nowrap text-xs font-normal text-muted-foreground">
                     {s.status === "pending" ? "Invited" : "Active"}{s.linkActive ? "" : " · link ended"}
                   </span>
                 </span>
                 <NativeSelect
                   aria-label={`Role for ${s.partnerCompanyName ?? "partner"}`}
-                  className="w-auto"
+                  className="w-auto shrink-0"
                   value={s.role}
                   disabled={busy}
                   onChange={(e) => setShareRole.mutate({ id: s.id, role: e.target.value as ProjectPartnerShareRole })}
                 >
                   {PROJECT_PARTNER_SHARE_ROLES.map((r) => (<option key={r} value={r}>{ROLE_LABEL[r]}</option>))}
                 </NativeSelect>
-                <Button type="button" size="sm" variant="outline" disabled={busy} aria-label={`Revoke ${s.partnerCompanyName ?? "partner"}`} onClick={() => revoke.mutate(s.id)}>Revoke</Button>
+                <Button type="button" size="sm" variant="outline" className="shrink-0" disabled={busy} aria-label={`Revoke ${s.partnerCompanyName ?? "partner"}`} onClick={() => revoke.mutate(s.id)}>Revoke</Button>
               </li>
             ))}
           </ul>
