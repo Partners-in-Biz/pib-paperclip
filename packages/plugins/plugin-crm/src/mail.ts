@@ -471,6 +471,7 @@ export async function setDelivery(
   companyId: string,
   sequence: SequenceRow,
   delivery: SequenceDelivery,
+  cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null },
 ): Promise<{ sequenceId: string; delivery: SequenceDelivery; emailApproved: boolean; approvalIssueId: string | null }> {
   let approvalIssueId = sequence.email_approval_issue_id ?? null;
   const approved = sequenceEmailApproved(sequence);
@@ -503,6 +504,7 @@ export async function setDelivery(
           : approverUserId
             ? { assigneeUserId: approverUserId, wake: false }
             : { wake: false }),
+        wakeActor: cause,
       });
       approvalIssueId = issue.id;
     }

@@ -187,6 +187,7 @@ import {
   type Viewer,
   DEFAULT_STAGES,
   STAGE_KINDS,
+  wakeCauseOf,
 } from "./domain.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { crmCardKinds } from "./canvas-cards.js";
@@ -2412,7 +2413,7 @@ async function createSequence(ctx: PluginContext, viewer: Viewer, params: Record
   if (delivery === "email") {
     const sequence = await getSequence(ctx, id);
     if (sequence) {
-      const set = await setDelivery(ctx, viewer.companyId, sequence, "email");
+      const set = await setDelivery(ctx, viewer.companyId, sequence, "email", wakeCauseOf(viewer));
       return { id, name: requiredString(params, "name"), completionMode, delivery, emailApproved: set.emailApproved, approvalIssueId: set.approvalIssueId };
     }
   }
@@ -2424,7 +2425,7 @@ async function setSequenceDelivery(ctx: PluginContext, viewer: Viewer, params: R
   const sequence = await getSequence(ctx, requiredString(params, "sequenceId"));
   if (!sequence || sequence.company_id !== viewer.companyId) throw new CrmError("Sequence was not found");
   if (params.delivery !== "issue" && params.delivery !== "email") throw new CrmError("Delivery must be issue or email");
-  const result = await setDelivery(ctx, viewer.companyId, sequence, assertDelivery(params.delivery));
+  const result = await setDelivery(ctx, viewer.companyId, sequence, assertDelivery(params.delivery), wakeCauseOf(viewer));
   return {
     ...result,
     message: result.delivery === "issue"

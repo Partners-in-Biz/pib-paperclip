@@ -571,10 +571,16 @@ export async function reportViews(ctx: PluginContext, companyId: string, client:
 // After the approval
 // ---------------------------------------------------------------------------
 
-async function tellReportAgent(ctx: PluginContext, record: ReportRecord, text: string): Promise<void> {
+/** The person behind a `user:<id>` decision (an approval's decidedBy, or the refuser), as a wake cause; nobody for a system or agent decision. */
+function decidedByCause(decidedBy: string | null | undefined): { actorUserId: string } | undefined {
+  const match = /^user:(.+)$/.exec(decidedBy ?? "");
+  return match && match[1] ? { actorUserId: match[1] } : undefined;
+}
+
+async function tellReportAgent(ctx: PluginContext, record: ReportRecord, text: string, cause?: { actorUserId: string }): Promise<void> {
   if (!record.issueId) return;
   await ctx.issues.createComment(record.issueId, text, record.companyId).catch(() => undefined);
-  await wakeIssue(ctx, record.issueId, record.companyId, "The client report email was decided");
+  await wakeIssue(ctx, record.issueId, record.companyId, "The client report email was decided", cause);
 }
 
 /** Why an approved report email must not go out after all, or null: the report moved on (skipped, or already sent) while the approval waited. */
@@ -594,7 +600,7 @@ export const reportHooks: MailApprovalHooks = {
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: info.dryRun ? "dry_run" : "sent", sentNow: true });
     await logOnClient(ctx, approval.companyId, record.client, "email_sent", `Monthly report for ${periodLabel(record.period)} sent to the client.${info.dryRun ? " (canary dry run: not really sent)" : ""}`, `care:report:${record.id}:sent`, record.issueId);
-    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report was approved and sent${info.dryRun ? " (canary dry run)" : ""}. Mark this issue done.`);
+    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report was approved and sent${info.dryRun ? " (canary dry run)" : ""}. Mark this issue done.`, decidedByCause(approval.decidedBy));
     // A real send files the report and saves its Drive copy. A dry run on the canary client saves a "DRY RUN" Drive copy
     // only (so the canary proves the Drive path); a dry run on a real client saves and files nothing.
     const dryRun = info.dryRun === true;
@@ -618,13 +624,13 @@ export const reportHooks: MailApprovalHooks = {
     const record = await getReportById(ctx, approval.companyId, approval.subjectId);
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: "built" });
-    await tellReportAgent(ctx, record, `A person (${by}) refused to send the ${periodLabel(record.period)} report. Read why on the approval issue (${approval.issueId ?? "no issue"}), fix what they flagged with set-report-narrative or record-client-signal, build again and send-client-report once more. Or skip it with skip-client-report if there is nothing to send.`);
+    await tellReportAgent(ctx, record, `A person (${by}) refused to send the ${periodLabel(record.period)} report. Read why on the approval issue (${approval.issueId ?? "no issue"}), fix what they flagged with set-report-narrative or record-client-signal, build again and send-client-report once more. Or skip it with skip-client-report if there is nothing to send.`, decidedByCause(by));
   },
   async onFailed(ctx, approval, error) {
     const record = await getReportById(ctx, approval.companyId, approval.subjectId);
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: "built" });
-    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report email could not be sent: ${error}. Fix the cause (a wrong address on the contact, for instance) and send-client-report again.`);
+    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report email could not be sent: ${error}. Fix the cause (a wrong address on the contact, for instance) and send-client-report again.`, decidedByCause(approval.decidedBy));
   },
 };
 
