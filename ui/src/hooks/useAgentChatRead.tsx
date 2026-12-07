@@ -104,7 +104,7 @@ export function useAgentChatRead(id: string, createdAt: string | undefined, enab
       if (document.visibilityState !== "visible" || !document.hasFocus() || !viewport) return;
       if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 1) return;
       const message = element.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
-      if (message.height > 0 && message.bottom <= bounds.bottom + 1 && message.bottom > bounds.top) seen({ id, at });
+      if (message.height > 0 && message.bottom <= bounds.bottom + 1) seen({ id, at });
     };
     const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(check, { root: viewport });
     observer?.observe(element);
