@@ -11,6 +11,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { runPersonMayUseAgent } from "../services/heartbeat/member-agent-list.js";
 import type { WakeupOptions } from "../services/heartbeat/run-preparation.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 /**
  * Invariant A (PAR-12608 4.7, C4c-2a): a run of an agent works for a person
@@ -137,7 +138,7 @@ describe("agent list database support", () => {
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId, wakeReason: reason },
   });
   const systemWake = (s: Seed): WakeupOptions => ({
-    causingActor: "system", requestedByActorType: "system", source: "automation", triggerDetail: "system",
+    causingActor: systemCausingActor("unattributed"), requestedByActorType: "system", source: "automation", triggerDetail: "system",
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId },
   });
 
