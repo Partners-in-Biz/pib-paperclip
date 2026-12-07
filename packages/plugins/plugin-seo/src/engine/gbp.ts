@@ -6,6 +6,10 @@
 
 export const GBP_CATEGORY = "gbp";
 export const GBP_SOURCE = "gbp-check";
+/** PAR-16197 T5b: the monthly lines (record the numbers, ask for reviews) are for sprints seeded from template version 5. */
+export const GBP_MONTHLY_MIN_VERSION = 5;
+/** The record line shows when the newest snapshot is this many days old (or there is none). */
+export const GBP_RECORD_EVERY_DAYS = 30;
 /** A review left unanswered longer than this breaks the reply promise of the review engine. */
 export const REPLY_SLA_HOURS = 48;
 /** `velocity` needs at least `days - HISTORY_SLACK_DAYS` between the two snapshots. */
@@ -118,6 +122,60 @@ export function velocity(snapshots: readonly VelocitySnapshot[], days: number): 
     return { enough: false, reason: `Not enough history: ${days}-day review velocity needs two counts at least ${days - HISTORY_SLACK_DAYS} days apart${base ? ` (the oldest usable one is ${span} days earlier)` : ""}.`, days };
   }
   return { enough: true, gained: newest.reviewsTotal - base.reviewsTotal, fromOn: base.recordedOn.slice(0, 10), toOn: newest.recordedOn.slice(0, 10), spanDays: span, days };
+}
+
+export interface ProfileStat {
+  location: string;
+  reviewsTotal: number | null;
+  rating: number | null;
+  /** The 30-day velocity (`enough: false` under 25 days of history). */
+  velocity30: Velocity;
+  /** The 90-day velocity, shown once it exists. */
+  velocity90?: Velocity;
+}
+
+export interface WeakestProfile {
+  location: string;
+  /** `velocity`: every profile has 30 days of history and the fewest new reviews wins. `absolute`: lowest review total, then rating. */
+  basis: "velocity" | "absolute";
+  /** Plain-language reason for the person who asks for the reviews. */
+  why: string;
+}
+
+/** An unrecorded number ranks last (it cannot be judged), never as the weakest. */
+const rank = (n: number | null): number => (n === null ? Number.POSITIVE_INFINITY : n);
+
+const absoluteOrder = (a: ProfileStat, b: ProfileStat): number =>
+  rank(a.reviewsTotal) - rank(b.reviewsTotal) || rank(a.rating) - rank(b.rating) || a.location.localeCompare(b.location);
+
+const nOf = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The profile to ask reviews for this month (PAR-16197 T5b). With 30 days of history on every profile: the fewest new reviews
+ * in 30 days (a tie falls to the absolute order). Otherwise (any profile under 25 days of history): the lowest `reviewsTotal`,
+ * then the lowest rating. Null when there is no profile. The 90-day velocity is added to the reason once it exists.
+ */
+export function weakestProfile(profiles: readonly ProfileStat[]): WeakestProfile | null {
+  if (profiles.length === 0) return null;
+  const allVelocity = profiles.every((p) => p.velocity30.enough);
+  const ordered = [...profiles].sort((a, b) => {
+    if (allVelocity && a.velocity30.enough && b.velocity30.enough && a.velocity30.gained !== b.velocity30.gained) return a.velocity30.gained - b.velocity30.gained;
+    return absoluteOrder(a, b);
+  });
+  const w = ordered[0]!;
+  const v30 = w.velocity30;
+  const v90 = w.velocity90?.enough ? ` Over 90 days: ${nOf(w.velocity90.gained, "new review")}.` : "";
+  const total = w.reviewsTotal === null ? "" : ` It has ${nOf(w.reviewsTotal, "review")}${w.rating === null ? "" : `, rating ${w.rating}`}.`;
+  const only = profiles.length === 1 ? "" : ` (the fewest of ${profiles.length} locations)`;
+  if (allVelocity && v30.enough) {
+    return { location: w.location, basis: "velocity", why: `"${w.location}" gained ${nOf(v30.gained, "new review")} in the last ${v30.spanDays} days${only}.${total}${v90}` };
+  }
+  const lowest = profiles.length === 1 ? "" : " It has the lowest review count of the locations (then the lowest rating).";
+  return {
+    location: w.location,
+    basis: "absolute",
+    why: `There is not yet 25 days of review history for every location, so locations are ranked by review count.${lowest}${total}${v90}`,
+  };
 }
 
 /** The reply-SLA finding when reviews wait longer than 48 hours for an answer, else null. */

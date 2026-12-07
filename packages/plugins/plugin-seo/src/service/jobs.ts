@@ -28,7 +28,8 @@ import { ga4Daily } from "./analytics.js";
 import { healChunks } from "./chunks.js";
 import { ensureMonthlyGeoTask, ensureWeeklyGeoTask, scheduledGeo } from "./geo.js";
 import { addGeoTasks, withCurrentSwitches } from "./switches.js";
-import { runCrawlGateProbe, savePageHealth } from "./checks.js";
+import { runCitationsCheck, runCrawlGateProbe, savePageHealth } from "./checks.js";
+import { runMonthlyGbp } from "./gbp.js";
 import { companyInfo, errorMessage, type CompanyInfo, type Env } from "./common.js";
 import { clockFor } from "./context.js";
 import { gscCheckAccess, gscPull, GscUnavailable, settingsPath } from "./gsc.js";
@@ -379,6 +380,20 @@ export async function runDailyForSprint(
   } catch (error) {
     warnings.push(`Needs you: ${errorMessage(error)}`);
   }
+  // PAR-16197 T5b (v5 sprints only): the citation count against the target from week 9, and the monthly Google Business lines.
+  if (isRunning(sprint.status)) {
+    try {
+      await runCitationsCheck(env, sprint, clock.week);
+    } catch (error) {
+      warnings.push(`Citations: ${errorMessage(error)}`);
+    }
+    try {
+      await runMonthlyGbp(env, info, sprint);
+    } catch (error) {
+      warnings.push(`Google Business monthly: ${errorMessage(error)}`);
+    }
+  }
+
   try {
     await indexingFollowUp(env, info, sprint);
   } catch (error) {

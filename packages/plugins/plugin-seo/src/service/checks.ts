@@ -19,6 +19,7 @@ import {
   runThinContentCheck,
 } from "../checks/site.js";
 import * as db from "../db.js";
+import { CITATION_CATEGORY, CITATION_SOURCE, citationFinding, citationsApply } from "../engine/citations.js";
 import { CRAWL_GATE_CATEGORY, CRAWL_GATE_SOURCE, crawlGate, crawlReasonPart, gateApplies, type CrawlGateResult } from "../engine/crawl-gate.js";
 import { cwvFindings, runPagespeed, RUN_PAGESPEED_PSI_TIMEOUT_MS, type PageHealthRecord, type Strategy } from "../integrations/pagespeed.js";
 import { companyInfo, errorMessage, num, oneOf, SeoError, str, urlParam, type Env, type Params } from "./common.js";
@@ -108,6 +109,19 @@ export async function runCrawlGateProbe(env: Env, sprint: db.Sprint): Promise<Cr
     [{ category: CRAWL_GATE_CATEGORY, url: siteUrl, ...(unjudged.size > 0 ? { keepOpen: (finding: string) => unjudged.has(crawlReasonPart(finding)) } : {}) }],
   );
   return { ...result, probed: true };
+}
+
+/**
+ * PAR-16197 T5b: the `citations` finding. From week 9, a v5 sprint with fewer than CITATION_TARGET live citation or directory
+ * backlinks gets one finding on the site; it resolves once the count reaches the target. A v4 sprint gets nothing.
+ */
+export async function runCitationsCheck(env: Env, sprint: db.Sprint, week: number): Promise<{ applies: boolean; live: number; finding: string | null }> {
+  if (!citationsApply(sprint, week)) return { applies: false, live: 0, finding: null };
+  const live = await db.countLiveCitations(env.ctx.db, sprint.companyId, sprint.id);
+  const finding = citationFinding(live);
+  const url = urlParam(sprint.siteUrl);
+  await recordCheckFindings(env, sprint, CITATION_SOURCE, finding ? [{ category: CITATION_CATEGORY, severity: "medium", url, finding }] : [], [{ category: CITATION_CATEGORY, url }]);
+  return { applies: true, live, finding };
 }
 
 export async function checkRobotsTool(env: Env, companyId: string, params: Params) {

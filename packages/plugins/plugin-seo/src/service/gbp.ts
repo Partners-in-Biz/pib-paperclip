@@ -7,10 +7,26 @@
 import { randomUUID } from "node:crypto";
 import type { CheckFinding } from "../checks/parse.js";
 import * as db from "../db.js";
-import { GBP_CATEGORY, GBP_SOURCE, genericCategory, replySla, velocity, websiteUrlCheck, type Velocity } from "../engine/gbp.js";
+import {
+  GBP_CATEGORY,
+  GBP_MONTHLY_MIN_VERSION,
+  GBP_RECORD_EVERY_DAYS,
+  GBP_SOURCE,
+  genericCategory,
+  replySla,
+  velocity,
+  weakestProfile,
+  websiteUrlCheck,
+  type Velocity,
+} from "../engine/gbp.js";
+import { gbpRecordItem, gbpReviewsItem, monthlyGbpKeys } from "../engine/items.js";
+import { isRunning } from "../engine/sprint.js";
+import { daysBetween } from "../engine/time.js";
+import { businessTypeOf } from "../templates/plans.js";
 import { recordCheckFindings } from "./checks.js";
-import { actorId, isoDateParam, num, oneOf, reqStr, SeoError, str, strList, bool, type Actor, type Env, type Params } from "./common.js";
+import { actorId, isoDateParam, num, oneOf, reqStr, SeoError, str, strList, bool, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
 import { assertWritable, requireSprint } from "./context.js";
+import { addNeedsYou } from "./needs-you.js";
 
 /** A single-location business records under this name. */
 export const DEFAULT_LOCATION = "main";
@@ -51,6 +67,12 @@ export async function recordGbpSnapshotTool(env: Env, companyId: string, actor: 
   return { sprintId: sprint.id, location, recordedOn, source, saved: true, next: "Run gbp-check to judge the profile." };
 }
 
+/** The velocity of one location's newest snapshot over about `days` days, from the snapshot recorded nearest that long before. */
+async function locationVelocity(env: Env, companyId: string, sprintId: string, snap: db.GbpSnapshot, days: number): Promise<Velocity> {
+  const base = await db.nearestGbpSnapshotBefore(env.ctx.db, companyId, sprintId, snap.location, snap.recordedOn, days);
+  return velocity(base ? [snap, base] : [snap], days);
+}
+
 export interface GbpLocationReport {
   location: string;
   recordedOn: string;
@@ -86,13 +108,50 @@ export async function gbpCheckTool(env: Env, companyId: string, params: Params):
     const sla = replySla(snap);
     if (sla) own.push({ category: GBP_CATEGORY, severity: "medium", url, finding: label + sla });
     const v: Record<string, Velocity> = {};
-    for (const days of VELOCITY_DAYS) {
-      const base = await db.nearestGbpSnapshotBefore(sdb, companyId, sprint.id, snap.location, snap.recordedOn, days);
-      v[`${days}d`] = velocity(base ? [snap, base] : [snap], days);
-    }
+    for (const days of VELOCITY_DAYS) v[`${days}d`] = await locationVelocity(env, companyId, sprint.id, snap, days);
     findings.push(...own);
     locations.push({ location: snap.location, recordedOn: snap.recordedOn, findings: own.map((f) => f.finding), velocity: v });
   }
   const stored = await recordCheckFindings(env, sprint, GBP_SOURCE, findings, [{ category: GBP_CATEGORY, url }]);
   return { sprintId: sprint.id, multiLocation, locations, findings: findings.map((f) => f.finding), ...stored };
+}
+
+/**
+ * PAR-16197 T5b: the monthly Google Business lines on the sprint's Needs you digest. Runs from the daily job and is idempotent
+ * per sprint per month: a line whose key (`gbp-record:YYYY-MM`, `gbp-reviews:YYYY-MM`) is already on any recent digest, open or
+ * done, is not raised again (a done line is not carried into the next week's digest, so the digests are the record).
+ *
+ * - Record line: when no snapshot is under GBP_RECORD_EVERY_DAYS days old.
+ * - Review line: the weakest location (engine/gbp.ts `weakestProfile`) when at least one snapshot exists. Nothing is sent to
+ *   anyone: a person or the client asks the customers.
+ *
+ * Only for sprints seeded from template version 5, on a plan that has a Google Business Profile (not the software plan).
+ */
+export async function runMonthlyGbp(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<{ applies: boolean; added: string[] }> {
+  if (sprint.templateVersion < GBP_MONTHLY_MIN_VERSION || !sprint.seededAt || !isRunning(sprint.status) || businessTypeOf(sprint.templateId) === "saas") {
+    return { applies: false, added: [] };
+  }
+  const keys = monthlyGbpKeys(info.today.slice(0, 7));
+  const seen = new Set((await db.recentNeedsYouDigests(env.ctx.db, sprint.companyId, sprint.id, 8)).flatMap((d) => d.items.map((i) => i.key)));
+  const latest = await db.latestGbpSnapshots(env.ctx.db, sprint.companyId, sprint.id);
+  const added: string[] = [];
+  const newest = latest.reduce<string | null>((best, s) => (best === null || s.recordedOn > best ? s.recordedOn : best), null);
+  if (!seen.has(keys.record) && (newest === null || daysBetween(newest, info.today) >= GBP_RECORD_EVERY_DAYS)) {
+    if ((await addNeedsYou(env, info, sprint, gbpRecordItem({ month: info.today.slice(0, 7), sprintId: sprint.id, lastOn: newest }))).added) added.push(keys.record);
+  }
+  if (!seen.has(keys.reviews) && latest.length > 0) {
+    const stats = [];
+    for (const snap of latest) {
+      stats.push({
+        location: snap.location,
+        reviewsTotal: snap.reviewsTotal,
+        rating: snap.rating,
+        velocity30: await locationVelocity(env, sprint.companyId, sprint.id, snap, 30),
+        velocity90: await locationVelocity(env, sprint.companyId, sprint.id, snap, 90),
+      });
+    }
+    const weakest = weakestProfile(stats);
+    if (weakest && (await addNeedsYou(env, info, sprint, gbpReviewsItem({ month: info.today.slice(0, 7), weakest, numbersFrom: newest }))).added) added.push(keys.reviews);
+  }
+  return { applies: true, added };
 }

@@ -8,8 +8,11 @@ import * as db from "../src/db.js";
 import { HANDLERS } from "../src/dispatch.js";
 import { heldSprintRefusal } from "../src/held-tools.js";
 import { NAMESPACE } from "../src/namespace.js";
-import { createEnv, type Actor, type Env } from "../src/service/common.js";
-import { gbpCheckTool, recordGbpSnapshotTool } from "../src/service/gbp.js";
+import { runCitationsCheck } from "../src/service/checks.js";
+import { createEnv, type Actor, type CompanyInfo, type Env } from "../src/service/common.js";
+import { gbpCheckTool, recordGbpSnapshotTool, runMonthlyGbp } from "../src/service/gbp.js";
+import { resolveNeedsYou } from "../src/service/needs-you.js";
+import { PLAN_TEMPLATE_IDS } from "../src/templates/plans.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
 
 const available = await embeddedAvailable();
@@ -27,7 +30,7 @@ describe.skipIf(!available)("Google Business Profile snapshots and checks on Pos
   }, 60_000);
   afterAll(async () => pg?.stop());
   beforeEach(async () => {
-    for (const t of ["audits", "gbp_snapshots", "sprints"]) await pg.client.query(`DELETE FROM ${NAMESPACE}.${t}`);
+    for (const t of ["needs_you", "audits", "backlinks", "gbp_snapshots", "sprints"]) await pg.client.query(`DELETE FROM ${NAMESPACE}.${t}`);
     await sprint("sp-1", "co-1");
     await sprint("sp-2", "co-2");
     await sprint("sp-p", "co-1", "paused");
@@ -174,5 +177,136 @@ describe.skipIf(!available)("Google Business Profile snapshots and checks on Pos
     await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET status = 'archived' WHERE id = 'sp-p'`);
     expect(await heldSprintRefusal(env, "co-1", "gbp-check", { sprintId: "sp-p" })).toBe("This sprint is archived. Nothing runs until it is resumed.");
     await expect(recordGbpSnapshotTool(env, "co-1", person, { sprintId: "sp-p", reviewsTotal: 1 })).rejects.toThrow(/archived/);
+  });
+
+  // ---- PAR-16197 T5b: the monthly lines and the citation count ----
+
+  const infoOn = (today: string) => ({ companyId: "co-1", today, timezone: "UTC", hour: 9, prefix: null, loaded: { config: { timezone: "UTC" } } }) as unknown as CompanyInfo;
+  const sprintRow = async (id = "sp-1") => (await db.getSprint(env.ctx.db, "co-1", id))!;
+  /** The sprint becomes a seeded local-plan sprint (the v5 plan with a Google Business Profile). */
+  const seeded = async (id = "sp-1") => {
+    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_id = $2, seeded_at = now() WHERE id = $1`, [id, PLAN_TEMPLATE_IDS.local]);
+    return sprintRow(id);
+  };
+  const lines = async (sprintId = "sp-1") =>
+    (await db.recentNeedsYouDigests(env.ctx.db, "co-1", sprintId, 26)).flatMap((d) => d.items.filter((i) => i.key.startsWith("gbp-")).map((i) => ({ week: d.weekStart, key: i.key, title: i.title, why: i.why, status: i.status, copy: i.copy ?? null })));
+  const keys = async (sprintId = "sp-1") => [...new Set((await lines(sprintId)).map((l) => l.key))].sort();
+
+  it("one run per sprint per month: a second run, a done line and the next weeks of the same month raise nothing; the next month raises again", async () => {
+    const sprint = await seeded();
+    await snap("co-1", "sp-1", "main", "2026-11-01", 10); // 36 days old on 2026-12-07: both lines are due
+    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), sprint)).toEqual({ applies: true, added: ["gbp-record:2026-12", "gbp-reviews:2026-12"] });
+    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), sprint)).toEqual({ applies: true, added: [] });
+    expect(await runMonthlyGbp(env, infoOn("2026-12-08"), sprint)).toEqual({ applies: true, added: [] });
+    // A person says the review line is done. The next week's digest carries only open lines, so the done one is gone from it:
+    // the month is still remembered from the earlier digest.
+    expect((await resolveNeedsYou(env, infoOn("2026-12-07"), sprint, "gbp-reviews:2026-12", "user-1")).resolved).toBe(true);
+    expect(await runMonthlyGbp(env, infoOn("2026-12-14"), sprint)).toEqual({ applies: true, added: [] });
+    expect(await runMonthlyGbp(env, infoOn("2026-12-28"), sprint)).toEqual({ applies: true, added: [] });
+    expect(await keys()).toEqual(["gbp-record:2026-12", "gbp-reviews:2026-12"]);
+    expect((await lines()).filter((l) => l.key === "gbp-reviews:2026-12").map((l) => [l.week, l.status])).toEqual([["2026-12-07", "done"]]); // only in its own week, done
+    // The next month is a new key: both lines again, and the old month's open record line is over by itself.
+    expect(await runMonthlyGbp(env, infoOn("2027-01-04"), sprint)).toEqual({ applies: true, added: ["gbp-record:2027-01", "gbp-reviews:2027-01"] });
+    expect(await keys()).toEqual(["gbp-record:2026-12", "gbp-record:2027-01", "gbp-reviews:2026-12", "gbp-reviews:2027-01"]);
+  });
+
+  it("a v4 sprint and a software-plan sprint get no line; a sprint that is not seeded or is paused gets none", async () => {
+    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 4 WHERE id = 'sp-1'`);
+    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await seeded())).toEqual({ applies: false, added: [] });
+    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 5, template_id = 'outrank-90', seeded_at = now() WHERE id = 'sp-1'`);
+    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow())).toEqual({ applies: false, added: [] });
+    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_id = $1, seeded_at = NULL WHERE id = 'sp-1'`, [PLAN_TEMPLATE_IDS.local]);
+    expect(await runMonthlyGbp(env, infoOn("2026-12-07"), await sprintRow())).toEqual({ applies: false, added: [] });
+    expect((await runMonthlyGbp(env, infoOn("2026-12-07"), await seeded("sp-p"))).applies).toBe(false);
+    expect(await lines("sp-1")).toEqual([]);
+    expect(await lines("sp-p")).toEqual([]);
+  });
+
+  it("the record line shows when there is no snapshot, or the newest is 30 days old; not when it is newer", async () => {
+    const sprint = await seeded();
+    await snap("co-1", "sp-1", "main", "2026-11-09", 10); // 28 days before 2026-12-07
+    expect((await runMonthlyGbp(env, infoOn("2026-12-07"), sprint)).added).toEqual(["gbp-reviews:2026-12"]);
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.needs_you`);
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.gbp_snapshots`);
+    await snap("co-1", "sp-1", "main", "2026-11-07", 11); // 30 days: the line is due
+    expect((await runMonthlyGbp(env, infoOn("2026-12-07"), sprint)).added).toEqual(["gbp-record:2026-12", "gbp-reviews:2026-12"]);
+    // Another company's snapshot never counts for this sprint.
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.needs_you`);
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.gbp_snapshots`);
+    await snap("co-2", "sp-1", "main", "2026-12-06", 99);
+    expect((await runMonthlyGbp(env, infoOn("2026-12-07"), sprint)).added).toEqual(["gbp-record:2026-12"]);
+  });
+
+  it("the review line names the location with the fewest new reviews in 30 days, shows the 90-day number once it exists, and sends nothing", async () => {
+    const sprint = await seeded();
+    await snap("co-1", "sp-1", "main", "2026-09-03", 100);
+    await snap("co-1", "sp-1", "main", "2026-11-06", 120);
+    await snap("co-1", "sp-1", "main", "2026-12-06", 130);
+    await snap("co-1", "sp-1", "sandton", "2026-09-03", 30);
+    await snap("co-1", "sp-1", "sandton", "2026-11-06", 40);
+    await snap("co-1", "sp-1", "sandton", "2026-12-06", 41);
+    await runMonthlyGbp(env, infoOn("2026-12-07"), sprint);
+    const review = (await lines()).find((l) => l.key === "gbp-reviews:2026-12")!;
+    expect(review.title).toBe("Ask for Google reviews this month: sandton");
+    expect(review.why).toContain('"sandton" gained 1 new review in the last 30 days (the fewest of 2 locations)');
+    expect(review.why).toContain("Over 90 days: 11 new reviews.");
+    expect(review.copy).toBeNull();
+    expect((await lines()).some((l) => l.key === "gbp-record:2026-12")).toBe(false); // snapshots are 1 day old
+  });
+
+  it("under 25 days of history it ranks by lowest reviews_total, then lowest rating, and shows no 90-day number", async () => {
+    const sprint = await seeded();
+    await snap("co-1", "sp-1", "main", "2026-12-01", 50, { rating: 4.9 });
+    await snap("co-1", "sp-1", "sandton", "2026-12-01", 8, { rating: 4.7 });
+    await snap("co-1", "sp-1", "pretoria", "2026-12-01", 8, { rating: 4.2 });
+    await snap("co-1", "sp-1", "pretoria", "2026-11-20", 7); // 11 days of history: not enough for a 30-day velocity
+    await runMonthlyGbp(env, infoOn("2026-12-07"), sprint);
+    const review = (await lines()).find((l) => l.key === "gbp-reviews:2026-12")!;
+    expect(review.title).toBe("Ask for Google reviews this month: pretoria");
+    expect(review.why).toContain("not yet 25 days of review history");
+    expect(review.why).toContain("It has 8 reviews, rating 4.2");
+    expect(review.why).not.toContain("90 days");
+  });
+
+  it("the live citation count is this sprint's live directory and citation backlinks only", async () => {
+    const add = (id: string, sprintId: string, company: string, type: string, status: string) =>
+      pg.client.query(`INSERT INTO ${NAMESPACE}.backlinks (id, company_id, sprint_id, source, domain, type, status) VALUES ($1, $2, $3, 's', $1 || '.co.za', $4, $5)`, [id, company, sprintId, type, status]);
+    await add("a", "sp-1", "co-1", "directory", "live");
+    await add("b", "sp-1", "co-1", "citation", "live");
+    await add("c", "sp-1", "co-1", "citation", "submitted");
+    await add("d", "sp-1", "co-1", "directory", "not_started");
+    await add("e", "sp-1", "co-1", "guest_post", "live");
+    await add("f", "sp-2", "co-2", "directory", "live");
+    expect(await db.countLiveCitations(env.ctx.db, "co-1", "sp-1")).toBe(2);
+    expect(await db.countLiveCitations(env.ctx.db, "co-2", "sp-1")).toBe(0); // company-scoped
+    expect(await db.countLiveCitations(env.ctx.db, "co-2", "sp-2")).toBe(1);
+  });
+
+  it("the citations finding: below 80 from week 9 on v5, resolved at 80, nothing before week 9 or on a v4 sprint", async () => {
+    const openCitations = async (sprintId = "sp-1") =>
+      (await pg.client.query(`SELECT finding, company_id FROM ${NAMESPACE}.audits WHERE sprint_id = $1 AND category = 'citations' AND status = 'open'`, [sprintId])).rows as Array<{ finding: string; company_id: string }>;
+    const live = (n: number) =>
+      pg.client.query(`INSERT INTO ${NAMESPACE}.backlinks (id, company_id, sprint_id, source, domain, type, status) SELECT 'l' || g, 'co-1', 'sp-1', 's', 'd' || g || '.co.za', 'directory', 'live' FROM generate_series(1, $1::int) g`, [n]);
+    await live(3);
+    const sprint = await sprintRow();
+    expect(await runCitationsCheck(env, sprint, 8)).toEqual({ applies: false, live: 0, finding: null });
+    expect(await openCitations()).toEqual([]);
+    const at9 = await runCitationsCheck(env, sprint, 9);
+    expect(at9).toMatchObject({ applies: true, live: 3 });
+    expect((await openCitations()).map((f) => [f.company_id, f.finding])).toEqual([["co-1", expect.stringMatching(/^3 of 80 citation and directory listings are live/)]]);
+    // The count moves: the finding text follows it (one open finding, the old text resolved).
+    await pg.client.query(`UPDATE ${NAMESPACE}.backlinks SET status = 'not_started' WHERE id = 'l1'`);
+    await runCitationsCheck(env, sprint, 10);
+    expect((await openCitations()).map((f) => f.finding)).toEqual([expect.stringMatching(/^2 of 80/)]);
+    // At the target it resolves.
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.backlinks`);
+    await live(80);
+    expect(await runCitationsCheck(env, sprint, 13)).toMatchObject({ applies: true, live: 80, finding: null });
+    expect(await openCitations()).toEqual([]);
+    // A v4 sprint gets nothing, however few it has.
+    await pg.client.query(`DELETE FROM ${NAMESPACE}.backlinks`);
+    await pg.client.query(`UPDATE ${NAMESPACE}.sprints SET template_version = 4 WHERE id = 'sp-1'`);
+    expect(await runCitationsCheck(env, await sprintRow(), 13)).toEqual({ applies: false, live: 0, finding: null });
+    expect(await openCitations()).toEqual([]);
   });
 });

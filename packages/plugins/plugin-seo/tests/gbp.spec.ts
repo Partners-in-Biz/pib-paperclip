@@ -2,9 +2,10 @@
  * PAR-16197 T5a: the pure Google Business Profile rules (engine/gbp.ts), the new week-1 plan keys and their queue order.
  */
 import { describe, expect, it } from "vitest";
-import { genericCategory, replySla, velocity, websiteUrlCheck } from "../src/engine/gbp.js";
+import { CITATION_TARGET, citationFinding, citationsApply } from "../src/engine/citations.js";
+import { genericCategory, replySla, velocity, weakestProfile, websiteUrlCheck, type ProfileStat, type Velocity } from "../src/engine/gbp.js";
 import { inPlanOrder, planOrder } from "../src/service/tasks.js";
-import { PLANS } from "../src/templates/plans.js";
+import { LOCAL_SOURCES, PLANS, PROFESSIONAL_SOURCES, SA_DIRECTORY_SEEDS } from "../src/templates/plans.js";
 import { PLAYBOOKS } from "../src/templates/playbooks.js";
 import { SEO_TOOL_DECLARATIONS } from "../src/tools.js";
 
@@ -116,5 +117,80 @@ describe("week-1 Map Pack plan keys", () => {
     const task = (templateKey: string) => ({ templateKey, createdAt: "2026-12-01T00:00:00Z", title: templateKey });
     const week1 = PLANS.local.tasks.filter((t) => t.week === 1).map((t) => t.templateKey);
     expect(inPlanOrder([...week1].reverse().map(task)).map((t) => t.templateKey)).toEqual(week1);
+  });
+});
+
+const has = (gained: number, days = 30): Velocity => ({ enough: true, gained, fromOn: "2026-11-07", toOn: "2026-12-07", spanDays: days, days });
+const none = (days = 30): Velocity => ({ enough: false, reason: "Not enough history", days });
+const stat = (location: string, reviewsTotal: number | null, rating: number | null, velocity30: Velocity, velocity90?: Velocity): ProfileStat => ({ location, reviewsTotal, rating, velocity30, ...(velocity90 ? { velocity90 } : {}) });
+
+describe("weakestProfile (T5b)", () => {
+  it("is null without a profile", () => {
+    expect(weakestProfile([])).toBeNull();
+  });
+
+  it("with 30 days of history on every profile: the fewest new reviews wins, whatever the totals", () => {
+    const w = weakestProfile([stat("main", 400, 4.8, has(9)), stat("sandton", 20, 3.9, has(3)), stat("pretoria", 5, 3.0, has(7))])!;
+    expect(w).toMatchObject({ location: "sandton", basis: "velocity" });
+    expect(w.why).toContain("gained 3 new reviews in the last 30 days");
+    expect(w.why).toContain("the fewest of 3 locations");
+  });
+
+  it("a velocity tie falls to the lowest total, then the lowest rating, then the name", () => {
+    expect(weakestProfile([stat("a", 50, 4.5, has(2)), stat("b", 30, 4.9, has(2))])!.location).toBe("b");
+    expect(weakestProfile([stat("a", 30, 4.5, has(2)), stat("b", 30, 4.1, has(2))])!.location).toBe("b");
+    expect(weakestProfile([stat("b", 30, 4.1, has(2)), stat("a", 30, 4.1, has(2))])!.location).toBe("a");
+  });
+
+  it("under 25 days of history on any profile: lowest reviews_total, then lowest rating (the absolute fallback)", () => {
+    // sandton has the best velocity number but main has no history: velocity is not comparable, so totals decide.
+    const w = weakestProfile([stat("main", 12, 4.0, none()), stat("sandton", 8, 4.7, has(1)), stat("pretoria", 8, 4.2, none())])!;
+    expect(w).toMatchObject({ location: "pretoria", basis: "absolute" });
+    expect(w.why).toContain("not yet 25 days of review history");
+    expect(w.why).toContain("It has 8 reviews, rating 4.2");
+  });
+
+  it("an unrecorded count or rating ranks last, never as the weakest", () => {
+    expect(weakestProfile([stat("a", null, null, none()), stat("b", 40, 4.9, none())])!.location).toBe("b");
+    expect(weakestProfile([stat("a", 10, null, none()), stat("b", 10, 4.9, none())])!.location).toBe("b");
+    expect(weakestProfile([stat("a", null, null, none())])!.location).toBe("a");
+  });
+
+  it("shows the 90-day velocity once it exists, and not before", () => {
+    const withNinety = weakestProfile([stat("main", 30, 4.5, has(2), has(9, 90))])!;
+    expect(withNinety.why).toContain("Over 90 days: 9 new reviews.");
+    expect(weakestProfile([stat("main", 30, 4.5, has(2), none(90))])!.why).not.toContain("90 days");
+    expect(weakestProfile([stat("main", 30, 4.5, none(), has(1, 90))])!.why).toContain("Over 90 days: 1 new review.");
+  });
+});
+
+describe("the citation target (T5b)", () => {
+  it("applies from week 9 on v5 sprints only", () => {
+    expect(citationsApply({ templateVersion: 5 }, 8)).toBe(false);
+    expect(citationsApply({ templateVersion: 5 }, 9)).toBe(true);
+    expect(citationsApply({ templateVersion: 6 }, 13)).toBe(true);
+    expect(citationsApply({ templateVersion: 4 }, 13)).toBe(false);
+  });
+
+  it("a finding below 80, none at 80", () => {
+    expect(CITATION_TARGET).toBe(80);
+    expect(citationFinding(79)).toBe("79 of 80 citation and directory listings are live (the target from week 9). Submit the not-started directories on the Backlinks tab, then mark each live once it shows.");
+    expect(citationFinding(0)).toContain("0 of 80");
+    expect(citationFinding(80)).toBeNull();
+    expect(citationFinding(120)).toBeNull();
+  });
+});
+
+describe("the SA directory seeds (T5b)", () => {
+  it("has at least 25 free SA directories, each domain once, none a duplicate of a plan's own seed", () => {
+    expect(SA_DIRECTORY_SEEDS.length).toBeGreaterThanOrEqual(25);
+    const domains = SA_DIRECTORY_SEEDS.map((s) => s.domain);
+    expect(new Set(domains).size).toBe(domains.length);
+    for (const plan of [LOCAL_SOURCES, PROFESSIONAL_SOURCES]) {
+      const all = plan.map((s) => s.domain);
+      expect(new Set(all).size, "no domain twice in a plan").toBe(all.length);
+      for (const seed of SA_DIRECTORY_SEEDS) expect(all).toContain(seed.domain);
+    }
+    for (const seed of SA_DIRECTORY_SEEDS) expect(seed.domain).toMatch(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/);
   });
 });
