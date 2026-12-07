@@ -26,6 +26,7 @@ import { requestTaskRetry } from "../services/task-retry.js";
 import { issueService } from "../services/issues.js";
 import { environmentService } from "../services/environments.js";
 import { idleWorkSnapshot } from "../services/task-admission.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 // Vitest's waitFor advances fake time on every poll. Keep PostgreSQL leases
@@ -437,7 +438,7 @@ describe("deferred receipt durable dispatch", () => {
       deps.budgets.getInvocationBlock.mockResolvedValue(gate === "budget"
         ? { scopeType: "agent", scopeId: f.agent.id, scopeName: f.agent.name, reason: "Budget blocked" } : null);
       deps.getAgentInvokability.mockResolvedValue({ invokable: false, message: "Paused", reason: "paused", details: {}, invalidOrgChain: false });
-      const error = await queue.enqueueWakeup(f.agent.id, { causingActor: "system", source: "on_demand", reason: "task_retry",
+      const error = await queue.enqueueWakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "on_demand", reason: "task_retry",
         requestedByActorType: "user", requestedByActorId: f.actorId, payload: { issueId: f.issue.id },
         contextSnapshot: { issueId: f.issue.id, responsibleUserId: f.actorId } }, requestId).catch(cause => cause);
       expect(error).toBeInstanceOf(HttpError);
@@ -1154,7 +1155,7 @@ describe("deferred receipt durable dispatch", () => {
     const [lease] = await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: f.source.id,
       issueId: f.issue.id, provider: "daytona", providerLeaseId: "owner-exiting", status: "active",
       leasePolicy: "reuse_by_environment" }).returning();
-    const wake = () => heartbeat.wakeup(f.agent.id, { causingActor: "system", source: "assignment", triggerDetail: "system",
+    const wake = () => heartbeat.wakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: f.issue.id, mutation: "update" },
       requestedByActorType: "system", contextSnapshot: { issueId: f.issue.id, handoffMarker: "owner-exit" } });
     const receipts = () => db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.agentId, f.agent.id),
