@@ -13,8 +13,11 @@
  * blanked first, so a sink named inside them is not read. Braces and parentheses are matched on that masked text.
  */
 
-/** Names that count as an actor on a wake sink's arguments. */
-const ACTOR_TOKEN = /\b(?:actor|actorUserId|actorRunId|actorAgentId|actingUserId|wakeActor\w*|\w+WakeActor\w*|wakeActorOf|wakeCause\w*|\w+WakeCause\w*)\b/;
+/**
+ * Names that count as an actor on a wake sink's arguments: the actor keys, a `WakeActor` value (`wakeActor`,
+ * `wakeActorOf(...)`, `cause`, `*WakeCause*`), or a bare `wake` variable passed as the last argument.
+ */
+const ACTOR_TOKEN = /\b(?:actor|actorUserId|actorRunId|actorAgentId|actingUserId|wakeActor\w*|\w+WakeActor\w*|wakeActorOf|wakeCause\w*|\w+WakeCause\w*|cause)\b|[,(]\s*wake\s*\)/;
 
 const WAKE_SINK = /\b(requestWakeups?|wakeIssueWhenIdle|wakeIssue|createWorkIssue)\s*\(/g;
 

@@ -581,3 +581,30 @@ describe("escalate", () => {
     });
   });
 });
+
+describe("escalate wake actor (PAR-17088)", () => {
+  it("names the run that escalated the stuck issue on the Unblock wake", async () => {
+    const now = new Date("2026-10-19T12:00:00Z");
+    const fake = fakeCtx({
+      companies: { "co-1": { name: "Test Co", issuePrefix: "TST" } },
+      agents: [
+        { id: "agent1", reportsTo: "agent3", status: "ok" },
+        { id: "agent3", reportsTo: null, status: "ok" },
+      ],
+    });
+    const stuck = await fake.ctx.issues.create({ companyId: "co-1", title: "Stuck", assigneeAgentId: "agent1", status: "todo" });
+    const issues = fake.ctx.issues as unknown as { requestWakeup: (...args: unknown[]) => Promise<unknown> };
+    const wakes: Array<Record<string, unknown>> = [];
+    const original = issues.requestWakeup.bind(issues);
+    issues.requestWakeup = async (id: unknown, companyId: unknown, options: unknown) => {
+      wakes.push((options ?? {}) as Record<string, unknown>);
+      return original(id, companyId, options);
+    };
+
+    const result = await escalate(fake.ctx, stuck.id, "blocked for 24h", { companyId: "co-1", now, wakeActor: { actorRunId: "run-9", actorAgentId: "agent-9" } });
+
+    expect(result).toMatchObject({ created: true, level: 1 });
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toMatchObject({ actorRunId: "run-9", actorAgentId: "agent-9" });
+  });
+});

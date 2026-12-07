@@ -114,3 +114,14 @@ describe("createWorkIssue wake actor (PAR-17088)", () => {
     expect(created[0]!.actor).toEqual({ actorUserId: "user-1" });
   });
 });
+
+describe("createWorkIssue explicit agent create.actor (PAR-17088)", () => {
+  it("creates the issue with the agent-shaped actor and wakes with that same actor", async () => {
+    const { ctx, wakes, created } = wakeCtx();
+    await createWorkIssue(ctx, { companyId: "co-1", title: "Do it", assigneeAgentId: "agent-10", actor: { actorAgentId: "agent-10", actorRunId: "run-10" } } as Parameters<typeof createWorkIssue>[1]);
+    expect(created[0]!.actor).toEqual({ actorAgentId: "agent-10", actorRunId: "run-10" });
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]!.options).toMatchObject({ actorRunId: "run-10", actorAgentId: "agent-10" });
+    expect(wakes[0]!.options).not.toHaveProperty("actorUserId");
+  });
+});

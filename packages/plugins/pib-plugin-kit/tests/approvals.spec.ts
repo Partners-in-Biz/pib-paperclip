@@ -426,3 +426,39 @@ describe("companyRoles repairs a missing owner for every existing caller", () =>
     expect((await companyRoles(ownerless.ctx, "co-1"))?.ownerUserId).toBeNull();
   });
 });
+
+describe("openApprovalIssue wake actor (PAR-17088)", () => {
+  const input = { companyId: "co-1", title: "Approve ad change", description: "Check it.", originKind: "plugin:partnersinbiz.test", originId: "ads-approval:p1", outward: true };
+
+  /** Records each requestWakeup's options (the fake host keeps only the issue id). */
+  function recordWakes(fake: ReturnType<typeof fakeCtx>) {
+    const wakes: Array<Record<string, unknown>> = [];
+    const issues = fake.ctx.issues as unknown as { requestWakeup: (...args: unknown[]) => Promise<unknown> };
+    const original = issues.requestWakeup.bind(issues);
+    issues.requestWakeup = async (id: unknown, companyId: unknown, options: unknown) => {
+      wakes.push((options ?? {}) as Record<string, unknown>);
+      return original(id, companyId, options);
+    };
+    return wakes;
+  }
+
+  it("names the agent run that opened the approval on the wake it sends the Reviewer", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy());
+    const wakes = recordWakes(fake);
+    const result = await openApprovalIssue(fake.ctx, { ...input, wakeActor: { actorRunId: "run-7", actorAgentId: "agent-7" } });
+    expect(result.assignedTo).toBe("reviewer");
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toMatchObject({ actorRunId: "run-7", actorAgentId: "agent-7" });
+  });
+
+  it("sends no actor on the wake when the caller names none (a job's approval)", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy());
+    const wakes = recordWakes(fake);
+    await openApprovalIssue(fake.ctx, input);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).not.toHaveProperty("actorRunId");
+    expect(wakes[0]).not.toHaveProperty("actorUserId");
+  });
+});

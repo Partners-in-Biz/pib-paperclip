@@ -18,7 +18,7 @@ import {
   type AgentHealthInput,
   type StartLevel,
 } from "./escalate-model.js";
-import { createWorkIssue } from "./issues.js";
+import { createWorkIssue, type WakeActor } from "./issues.js";
 import { teamRoleHealth } from "./team.js";
 import { readConfig } from "./config.js";
 import { redactSecrets } from "./redact.js";
@@ -34,6 +34,8 @@ export type EscalateOptions = {
   startLevel?: StartLevel;
   /** COO agent for the last level; defaults to `config.escalation.cooAgentId`, else the company's agent with role "coo". */
   cooAgentId?: string | null;
+  /** The run or person whose call escalated it (PAR-17088): the Unblock wake names them. Leave out for a job or timer. */
+  wakeActor?: WakeActor | null;
   /** Current time for testing; defaults to now. */
   now?: Date;
 };
@@ -253,6 +255,7 @@ export async function escalate(
       originKind: pluginOriginKind,
       originId: unblockInput.originId,
       wake: true,
+      wakeActor: opts.wakeActor ?? null,
       wakeReason: "Escalation: issue is blocked",
     });
 
