@@ -3673,3 +3673,174 @@ export async function listBingAiReports(db: SeoDb, companyId: string, sprintId: 
   );
   return rows.map(bingAiReportFrom);
 }
+
+// ---------------------------------------------------------------------------
+// Key-page link crawls and Google Business snapshots (PAR-16197 T1, migration 034)
+// ---------------------------------------------------------------------------
+
+/** One paged internal-link crawl. `complete` is null while it runs, then `!hadSkip` once the last slice is in. */
+export interface LinkCrawl {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  crawlList: string[];
+  keyPages: string[];
+  hadSkip: boolean;
+  startedAt: string | null;
+  completedAt: string | null;
+  complete: boolean | null;
+}
+
+const LINK_CRAWL_SELECT = "id, company_id, sprint_id, crawl_list, key_pages, had_skip, started_at, completed_at, complete";
+
+function linkCrawlFrom(row: Row): LinkCrawl {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    crawlList: strList(row.crawl_list),
+    keyPages: strList(row.key_pages),
+    hadSkip: flag(row.had_skip),
+    startedAt: iso(row.started_at),
+    completedAt: iso(row.completed_at),
+    complete: row.complete == null ? null : flag(row.complete),
+  };
+}
+
+/** Pins the crawl list and key pages of a new crawl (the first slice). */
+export async function insertLinkCrawl(db: SeoDb, row: { id: string; companyId: string; sprintId: string; crawlList: string[]; keyPages: string[] }): Promise<void> {
+  await db.execute(
+    `INSERT INTO ${t("link_crawls")} (id, company_id, sprint_id, crawl_list, key_pages) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)`,
+    [row.id, row.companyId, row.sprintId, jsonParam(row.crawlList), jsonParam(row.keyPages)],
+  );
+}
+
+export async function getLinkCrawl(db: SeoDb, companyId: string, crawlId: string): Promise<LinkCrawl | null> {
+  const rows = await db.query(`SELECT ${LINK_CRAWL_SELECT} FROM ${t("link_crawls")} WHERE company_id = $1 AND id = $2`, [companyId, crawlId]);
+  return rows[0] ? linkCrawlFrom(rows[0] as Row) : null;
+}
+
+/**
+ * Stores the links of one slice whose target is a key page. Self-links are dropped; a replayed slice adds nothing twice
+ * (`ON CONFLICT DO NOTHING` on the edge key). Returns the number of new edges.
+ */
+export async function addLinkKeyEdges(db: SeoDb, companyId: string, crawlId: string, edges: Array<{ targetUrl: string; sourceUrl: string }>): Promise<number> {
+  const seen = new Set<string>();
+  const rows: Array<{ target_url: string; source_url: string }> = [];
+  for (const e of edges) {
+    if (!e.targetUrl || !e.sourceUrl || e.targetUrl === e.sourceUrl) continue;
+    const key = `${e.targetUrl}\n${e.sourceUrl}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({ target_url: e.targetUrl, source_url: e.sourceUrl });
+  }
+  if (rows.length === 0) return 0;
+  const result = await db.execute(
+    `INSERT INTO ${t("link_key_edges")} (crawl_id, company_id, target_url, source_url)
+     SELECT c.id, c.company_id, v.target_url, v.source_url
+       FROM ${t("link_crawls")} c, jsonb_to_recordset($3::jsonb) AS v(target_url text, source_url text)
+      WHERE c.company_id = $1 AND c.id = $2
+     ON CONFLICT (crawl_id, target_url, source_url) DO NOTHING`,
+    [companyId, crawlId, JSON.stringify(rows)],
+  );
+  return result.rowCount;
+}
+
+/** A slice skipped pages: the crawl can no longer finish as complete. */
+export async function markLinkCrawlSkipped(db: SeoDb, companyId: string, crawlId: string): Promise<void> {
+  await db.execute(`UPDATE ${t("link_crawls")} SET had_skip = true WHERE company_id = $1 AND id = $2`, [companyId, crawlId]);
+}
+
+/** The last slice is in: stamps `completed_at` and sets `complete = NOT had_skip` (once). Returns the row, or null if not found. */
+export async function finishLinkCrawl(db: SeoDb, companyId: string, crawlId: string): Promise<LinkCrawl | null> {
+  await db.execute(
+    `UPDATE ${t("link_crawls")} SET completed_at = now(), complete = NOT had_skip WHERE company_id = $1 AND id = $2 AND completed_at IS NULL`,
+    [companyId, crawlId],
+  );
+  return getLinkCrawl(db, companyId, crawlId);
+}
+
+export const GBP_SNAPSHOT_SOURCES = ["client", "person", "agent"] as const;
+export type GbpSnapshotSource = (typeof GBP_SNAPSHOT_SOURCES)[number];
+
+/** Google Business numbers for one location on one day. Business facts only: no reviewer names or review texts. */
+export interface GbpSnapshot {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  location: string;
+  recordedOn: string;
+  primaryCategory: string | null;
+  websiteUrl: string | null;
+  rating: number | null;
+  reviewsTotal: number | null;
+  unrepliedOver48h: number | null;
+  source: GbpSnapshotSource;
+  recordedBy: string | null;
+  createdAt: string | null;
+}
+
+const GBP_SNAPSHOT_SELECT = `id, company_id, sprint_id, location, recorded_on::text AS recorded_on, primary_category, website_url, rating,
+  reviews_total, unreplied_over_48h, source, recorded_by, created_at`;
+
+function gbpSnapshotFrom(row: Row): GbpSnapshot {
+  const source = String(row.source ?? "");
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    location: String(row.location ?? ""),
+    recordedOn: String(row.recorded_on ?? "").slice(0, 10),
+    primaryCategory: s(row.primary_category),
+    websiteUrl: s(row.website_url),
+    rating: n(row.rating),
+    reviewsTotal: n(row.reviews_total),
+    unrepliedOver48h: n(row.unreplied_over_48h),
+    source: (GBP_SNAPSHOT_SOURCES as readonly string[]).includes(source) ? (source as GbpSnapshotSource) : "agent",
+    recordedBy: s(row.recorded_by),
+    createdAt: iso(row.created_at),
+  };
+}
+
+/** One snapshot per sprint, location and day: a second record on the same day replaces the numbers. Returns rows written. */
+export async function upsertGbpSnapshot(
+  db: SeoDb,
+  row: Omit<GbpSnapshot, "createdAt">,
+): Promise<number> {
+  const result = await db.execute(
+    `INSERT INTO ${t("gbp_snapshots")} AS g
+      (id, company_id, sprint_id, location, recorded_on, primary_category, website_url, rating, reviews_total, unreplied_over_48h, source, recorded_by)
+     VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8::real, $9::int, $10::int, $11, $12)
+     ON CONFLICT (sprint_id, location, recorded_on) DO UPDATE SET primary_category = EXCLUDED.primary_category,
+       website_url = EXCLUDED.website_url, rating = EXCLUDED.rating, reviews_total = EXCLUDED.reviews_total,
+       unreplied_over_48h = EXCLUDED.unreplied_over_48h, source = EXCLUDED.source, recorded_by = EXCLUDED.recorded_by, created_at = now()
+     WHERE g.company_id = EXCLUDED.company_id`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.location,
+      row.recordedOn,
+      row.primaryCategory,
+      row.websiteUrl,
+      row.rating,
+      row.reviewsTotal,
+      row.unrepliedOver48h,
+      row.source,
+      row.recordedBy,
+    ],
+  );
+  return result.rowCount;
+}
+
+/** Snapshots of one sprint, newest day first (optionally one location). */
+export async function listGbpSnapshots(db: SeoDb, companyId: string, sprintId: string, opts: { location?: string; limit?: number } = {}): Promise<GbpSnapshot[]> {
+  const lim = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+  const rows = await db.query(
+    `SELECT ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
+      WHERE company_id = $1 AND sprint_id = $2 AND ($3::text IS NULL OR location = $3::text)
+      ORDER BY recorded_on DESC, location LIMIT $4::int`,
+    [companyId, sprintId, opts.location ?? null, lim],
+  );
+  return rows.map(gbpSnapshotFrom);
+}
