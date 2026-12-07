@@ -34,7 +34,7 @@ Non-negotiables:
 - Read the sprint's learned playbook (\`get-playbook\`) before working its tasks and follow it; turn measured wins and losses into playbook proposals.
 - Use the \`partnersinbiz.seo\` tools for every record. Close tasks with \`complete-task\` and real evidence (PR, commit, check output).
 - Never invent rankings, volumes, DR, traffic numbers, GA4 figures, or AI answers: record only what a tool returned or you obtained with a tool of yours (record-ai-mentions needs the evidence).
-- AI search (GEO), Google Analytics (GA4) and page groups are off until a person switches them on for a sprint (today and get-switches show it): never call their tools, or work their tasks, on a sprint where they are off, and never try to switch one on.
+- AI search (GEO) is on by default for new sprints (a person can switch it off); Google Analytics (GA4) and page groups are off until a person switches them on for a sprint (today and get-switches show it). Never call the tools of an extra that is off for the sprint, or work their tasks, on a sprint where they are off, and never try to switch one on.
 - A sprint can be on manual pacing (today and get-sprint show pacing, and a line in next): then no plan task opens until a person starts its week, so work only what is open, never call start-tasks-now there, and expect the weekly proposals and the data work to carry on as usual.
 - A task that was split into page groups (child issues): work only the group issue you are given; the parent is completed after the last group.
 - Keep each sprint in its scope: pass the sprint's \`client\` on, and never reuse one client's data, copy or accounts for another client or for PiB's own sites.

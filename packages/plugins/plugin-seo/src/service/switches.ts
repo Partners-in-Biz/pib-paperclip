@@ -169,7 +169,7 @@ export async function sprintSwitchViews(env: Env, sprint: db.Sprint): Promise<Sw
   return viewOf(switchesOf(sprint), await db.latestSwitchChanges(env.ctx.db, sprint.companyId, sprint.id).catch(() => []));
 }
 
-export async function companySwitchViews(env: Env, companyId: string): Promise<{ views: SwitchView[]; defaults: Switches }> {
+export async function companySwitchViews(env: Env, companyId: string): Promise<{ views: SwitchView[]; defaults: Switches; warning: string | null }> {
   const defaults = await db.getCompanySwitches(env.ctx.db, companyId);
   const state: Switches = {
     geo: defaults.geo,
@@ -179,11 +179,11 @@ export async function companySwitchViews(env: Env, companyId: string): Promise<{
     growthScout: defaults.growthScout,
     videoRepurpose: defaults.videoRepurpose,
   };
-  return { views: viewOf(state, await db.latestSwitchChanges(env.ctx.db, companyId, null).catch(() => [])), defaults: state };
+  return { views: viewOf(state, await db.latestSwitchChanges(env.ctx.db, companyId, null).catch(() => [])), defaults: state, warning: defaults.warning };
 }
 
 /** What a new sprint of this company starts with: the company's defaults, and a person's own choice at creation on top. */
-export async function startingSwitches(env: Env, companyId: string, actor: Actor, params: Params): Promise<{ switches: Switches; explicit: Partial<Switches> }> {
+export async function startingSwitches(env: Env, companyId: string, actor: Actor, params: Params): Promise<{ switches: Switches; explicit: Partial<Switches>; warning: string | null }> {
   const defaults = await db.getCompanySwitches(env.ctx.db, companyId);
   const asked = parseSwitches(params.switches);
   if (asked.errors.length > 0) throw new SeoError(asked.errors.join(" "));
@@ -201,11 +201,13 @@ export async function startingSwitches(env: Env, companyId: string, actor: Actor
       videoRepurpose: explicit.videoRepurpose ?? defaults.videoRepurpose,
     },
     explicit,
+    // Only worth saying when the unreadable default is what decided GEO (a person's own choice wins over it).
+    warning: defaults.warning && explicit.geo === undefined ? defaults.warning : null,
   };
 }
 
 /** A new sprint that starts with an extra on: the trail says by whom (the person who chose it, or the company default). */
-export async function logStartingSwitches(env: Env, companyId: string, sprintId: string, start: { switches: Switches; explicit: Partial<Switches> }, actor: Actor): Promise<void> {
+export async function logStartingSwitches(env: Env, companyId: string, sprintId: string, start: { switches: Switches; explicit: Partial<Switches>; warning?: string | null }, actor: Actor): Promise<void> {
   const defaults = await db.getCompanySwitches(env.ctx.db, companyId);
   for (const feature of SWITCH_FEATURES) {
     if (!start.switches[feature]) continue;
@@ -234,6 +236,7 @@ export async function getSwitchesTool(env: Env, companyId: string, params: Param
   const base = {
     extras: SWITCH_FEATURES.map((key) => ({ key, label: FEATURES[key].label, adds: FEATURES[key].adds })),
     newSprintsStartWith: company.defaults,
+    ...(company.warning ? { warning: company.warning } : {}),
     note: "Every extra is off until a person turns it on for a sprint (SEO page → the sprint → Integrations → Extras). You can read this but never change it, and the tools of an extra that is off refuse and change nothing.",
   };
   if (sprintId) {
@@ -264,10 +267,17 @@ export async function setSwitchTool(env: Env, companyId: string, actor: Actor, p
   if (enabled && feature === "ga4") await requireGoogleKeyFor(info);
 
   if (str(params, "scope") === "company" && !str(params, "sprintId")) {
-    const before = (await db.getCompanySwitches(env.ctx.db, companyId))[feature];
-    if (before === enabled) return { scope: "company" as const, feature, enabled, changed: false, note: "Already set." };
-    await db.setCompanySwitch(env.ctx.db, companyId, feature, enabled, by);
+    const defaults = await db.getCompanySwitches(env.ctx.db, companyId);
+    const before = defaults[feature];
+    // GEO is on until somebody says otherwise: the first explicit "on" is still recorded, so the choice is on the trail.
+    const recordOnly = feature === "geo" && enabled && before === enabled && !defaults.geoChoiceRecorded && !defaults.warning;
+    // An unreadable GEO default says nothing about what is stored, so nothing is "already set".
+    const unreadable = feature === "geo" && Boolean(defaults.warning);
+    if (before === enabled && !recordOnly && !unreadable) return { scope: "company" as const, feature, enabled, changed: false, note: "Already set." };
+    // The trail first: if the log row cannot be written the default column is not touched.
     await db.insertSwitchLog(env.ctx.db, { id: randomUUID(), companyId, sprintId: null, feature, scope: "company", enabled, changedBy: by, effect: {} });
+    await db.setCompanySwitch(env.ctx.db, companyId, feature, enabled, by);
+    if (recordOnly) return { scope: "company" as const, feature, enabled, changed: false, note: "GEO is already on by default; recorded as your choice." };
     return {
       scope: "company" as const,
       feature,

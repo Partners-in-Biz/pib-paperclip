@@ -127,7 +127,7 @@ describe("create-sprint", () => {
 
   it("for a real client still opens the root issue and the due tasks exactly as before (a snapshot of 0.23.1's issues)", async () => {
     const w = world();
-    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://agristudies.co.za", client: `company:${REAL_ID}`, businessType: "local" })) as Record<string, unknown>;
+    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://agristudies.co.za", client: `company:${REAL_ID}`, businessType: "local", switches: { geo: false } })) as Record<string, unknown>; // GEO is on by default since 0.57.0; the snapshot is of the plan alone
     expect(result).not.toHaveProperty("rehearsal");
     expect(result).not.toHaveProperty("note");
     expect(result.warnings).toEqual([]);

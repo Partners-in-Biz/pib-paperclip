@@ -328,7 +328,7 @@ function imageUrl(value: unknown): string {
   return "";
 }
 
-export type ProfileKind = "linkedin" | "facebook" | "instagram" | "x" | "youtube" | "tiktok" | "pinterest" | "github" | "wikipedia" | "wikidata" | "crunchbase" | "google_maps" | "trustpilot" | "hellopeter" | "other";
+export type ProfileKind = "linkedin" | "facebook" | "instagram" | "x" | "youtube" | "tiktok" | "pinterest" | "github" | "wikipedia" | "wikidata" | "crunchbase" | "google_maps" | "trustpilot" | "hellopeter" | "yelp" | "other";
 
 const PROFILE_HOSTS: Array<[RegExp, ProfileKind]> = [
   [/(^|\.)linkedin\.com$/, "linkedin"],
@@ -345,6 +345,7 @@ const PROFILE_HOSTS: Array<[RegExp, ProfileKind]> = [
   [/(^|\.)maps\.google\.[a-z.]+$|^goo\.gl$|^g\.page$/, "google_maps"],
   [/(^|\.)trustpilot\.com$/, "trustpilot"],
   [/(^|\.)hellopeter\.com$/, "hellopeter"],
+  [/(^|\.)yelp\.[a-z.]+$/, "yelp"],
 ];
 
 export function profileKind(url: string): ProfileKind {
@@ -418,7 +419,13 @@ export function entityFromJsonLd(html: string, input: { siteUrl: string; needsAd
   return { found: true, types: typesOf(primary), id: text(primary["@id"]) || null, name: text(primary.name) || null, sameAs, phone, score: Math.round((100 * earned) / possible), checks };
 }
 
-export function entityFindings(entity: EntityResult, url: string): CheckFinding[] {
+/** Review platforms an AI answer engine reads for what customers say about a business. */
+const REVIEW_PROFILE_KINDS: ReadonlySet<ProfileKind> = new Set<ProfileKind>(["trustpilot", "hellopeter", "yelp"]);
+
+/** Sprints seeded from template version 5 are held to the review-profile finding; older ones keep the findings they had. */
+export const REVIEW_PROFILE_FINDING_FROM_VERSION = 5;
+
+export function entityFindings(entity: EntityResult, url: string, templateVersion?: number): CheckFinding[] {
   const add = (severity: FindingSeverity, finding: string): CheckFinding => ({ category: "geo", severity, url, finding });
   if (!entity.found) return [add("medium", "No Organization or LocalBusiness data on the home page: AI systems have no machine-readable statement of who the business is (add it as JSON-LD)")];
   const out: CheckFinding[] = [];
@@ -426,6 +433,9 @@ export function entityFindings(entity: EntityResult, url: string): CheckFinding[
     if (c.earned >= 1) continue;
     const sev: FindingSeverity = c.key === "sameAs" ? (entity.sameAs.length === 0 ? "medium" : "low") : c.key === "name" || c.key === "url" || c.key === "contact" ? "medium" : "low";
     out.push(add(sev, `Organization data: ${c.label[0]!.toLowerCase()}${c.label.slice(1)} ${c.earned === 0 ? "is missing" : "is incomplete"}${c.detail ? ` (${c.detail})` : ""}`));
+  }
+  if ((templateVersion ?? 0) >= REVIEW_PROFILE_FINDING_FROM_VERSION && !entity.sameAs.some((u) => REVIEW_PROFILE_KINDS.has(profileKind(u)))) {
+    out.push(add("low", "No review-platform profile in sameAs: AI answers lean on review sites, so claim the business's Trustpilot, Hello Peter or Yelp profile and add it to the organisation data"));
   }
   return out;
 }
@@ -792,6 +802,8 @@ export interface GeoAuditInput {
   directories?: Array<{ url: string; source: string }>;
   /** The phone number the site shows, for the listing check. */
   phone?: string | null;
+  /** The sprint's template version: the review-profile finding applies from version 5 on. */
+  templateVersion?: number;
   deadlineMs?: number;
   /**
    * Send each AI search bot's user agent to the site to see whether a firewall refuses it (default true). The probes
@@ -988,7 +1000,7 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
     });
   }
 
-  if (entityPage) findings.push(...entityFindings(entityPage, home));
+  if (entityPage) findings.push(...entityFindings(entityPage, home, input.templateVersion));
 
   const sameAs = sameAsUrls.map((url, i) => judgeSameAs(url, sameAsDone.results[i] ? { status: sameAsDone.results[i]!.status, text: sameAsDone.results[i]!.text } : null, brandNames));
   findings.push(...sameAsFindings(sameAs));
