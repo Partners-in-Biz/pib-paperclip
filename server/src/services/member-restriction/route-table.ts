@@ -583,6 +583,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/shared-projects/:shareId/accept"],
     ["POST", "/api/companies/:companyId/shared-projects/:shareId/decline"],
     ["DELETE", "/api/companies/:companyId/shared-projects/:shareId"],
+    // PAR-16431 (M4 B3): the partner read surface; `resolvePartnerShare` refuses a restricted member in every mode.
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues/:issueId"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues/:issueId/comments"],
   ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
   // PAR-16429 (M4 B2): host marking of tasks and comments as shared, closed on purpose. The handlers
   // also refuse a restricted member in `report` and `off` mode (403), and every agent credential.

@@ -63,6 +63,51 @@ export interface SharedProjectInvite {
   invitedAt: string;
 }
 
+/** `GET /api/companies/:companyId/shared-projects/:shareId` (plan 5.4). */
+export interface SharedProjectDetail {
+  shareId: string;
+  name: string;
+  description: string | null;
+  status: string;
+  sharedFromCompanyName: string;
+  partnerRole: ProjectPartnerShareRole;
+}
+
+/** Who wrote a shared task or comment, as a partner sees it: never an id (plan 5.4). */
+export interface SharedProjectAuthor {
+  /** `partner` only for the caller's own company; everyone else is `host`. */
+  kind: "host" | "partner";
+}
+
+/** One shared task as a partner reads it (plan 5.4). Title and description are the shared copy. */
+export interface SharedProjectTask {
+  id: string;
+  identifier: string | null;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  author: SharedProjectAuthor;
+}
+
+/** `GET /api/companies/:companyId/shared-projects/:shareId/issues`. */
+export interface SharedProjectTaskPage {
+  items: SharedProjectTask[];
+  /** Pass as `cursor` for the next page; null on the last page. */
+  nextCursor: string | null;
+}
+
+/** One shared comment as a partner reads it (plan 5.4). */
+export interface SharedProjectComment {
+  id: string;
+  body: string;
+  createdAt: string;
+  author: SharedProjectAuthor & { displayName: string };
+}
+
 /** Host single-task read (plan 5.3): the text partners read, as stored when a person last marked the task. */
 export interface IssueSharedCopy {
   title: string;
