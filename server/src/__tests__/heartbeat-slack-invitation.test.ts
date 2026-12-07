@@ -12,6 +12,7 @@ import {
 } from "../adapters/index.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const postgresSupport = await getEmbeddedPostgresTestSupport();
 const describePostgres = postgresSupport.supported ? describe : describe.skip;
@@ -85,7 +86,7 @@ describePostgres("saved Slack invitation command in heartbeat prompts", () => {
     await db.insert(chatDeliveries).values({ id: deliveryId, companyId: f.companyId, endpointId: f.endpointId, conversationId: f.conversationId, principalId: f.principalId, providerEventId: commentId, deduplicationKey: commentId, eventKind: "message", normalizedEvent: {}, state: "processed", attempts: 1, processedAt: new Date() });
     await db.insert(chatMessageLinks).values({ companyId: f.companyId, endpointId: f.endpointId, conversationId: f.conversationId, deliveryId, commentId, providerMessageId: commentId, direction: "inbound" });
     const run = await heartbeat.wakeup(f.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_commented",
       payload: { issueId: f.issueId, commentId },
       contextSnapshot: {

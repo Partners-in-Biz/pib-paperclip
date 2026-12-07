@@ -36,6 +36,7 @@ vi.mock("@paperclipai/shared/telemetry", async () => {
 });
 
 import { heartbeatService } from "../services/heartbeat.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -165,7 +166,7 @@ describeEmbeddedPostgres("heartbeat lock release on cross-agent reassignment", (
 
     const heartbeat = heartbeatService(db);
     const followupRun = await heartbeat.wakeup(reviewerAgentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_assigned",
@@ -325,7 +326,7 @@ describeEmbeddedPostgres("heartbeat lock release on cross-agent reassignment", (
 
     const heartbeat = heartbeatService(db);
     const newAssigneeRun = await heartbeat.wakeup(reviewerAgentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_assigned",

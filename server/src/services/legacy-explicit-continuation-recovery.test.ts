@@ -6,6 +6,7 @@ import { startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded
 import { getExecutionBlocker } from "./execution-blocker.js";
 import { heartbeatService } from "./heartbeat.js";
 import { terminalizeLegacyExecution } from "./legacy-execution-recovery.js";
+import { systemCausingActor } from "./heartbeat/causing-actor.js";
 
 describe("legacy recovery after an explicit user continuation", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -37,7 +38,7 @@ describe("legacy recovery after an explicit user continuation", () => {
     // provider, then replay the sweeper's already-read failed source explicitly.
     await db.insert(heartbeatRuns).values({ companyId, agentId, status: "running" });
     const successor = await heartbeatService(db).wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_commented",
       requestedByActorType: "user", requestedByActorId: "board",
       payload: { issueId, commentId }, contextSnapshot: { issueId, wakeCommentId: commentId },

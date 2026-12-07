@@ -31,6 +31,7 @@ import { createHeartbeatQueue } from "../heartbeat/queue.js";
 import { createHeartbeatQueueTestDependencies } from "../../__tests__/helpers/heartbeat-queue.js";
 import { instanceSettingsService } from "../instance-settings.js";
 import { claimCancellationRequest } from "./native-cancellation-request.js";
+import { systemCausingActor } from "../heartbeat/causing-actor.js";
 
 describeEmbeddedPostgres("remote native retry execution admission", () => {
   const environment = nativeRestartFixture();
@@ -157,7 +158,7 @@ describeEmbeddedPostgres("remote native retry execution admission", () => {
     dependencies.getAgent.mockResolvedValue(agent);
     dependencies.instanceSettings.getExperimental.mockImplementation(() => instanceSettingsService(f.db).getExperimental());
     dependencies.wakeQueue.admitWakeBehindIssueExecution.mockResolvedValue({ kind: "deferred" });
-    await createHeartbeatQueue(f.db, dependencies).enqueueWakeup(f.agentId, { causingActor: "system", source: "assignment", reason: "issue_assigned",
+    await createHeartbeatQueue(f.db, dependencies).enqueueWakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "assignment", reason: "issue_assigned",
       requestedByActorType: "system", payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } });
     expect(dependencies.executeRun).not.toHaveBeenCalled();
     expect(dependencies.wakeQueue.admitWakeBehindIssueExecution).toHaveBeenCalledOnce();
