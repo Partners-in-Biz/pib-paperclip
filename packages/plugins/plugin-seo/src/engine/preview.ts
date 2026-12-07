@@ -28,6 +28,8 @@ export interface PreviewChanges {
   contentSelector?: string;
   /** Inline links: each `text` (one exact plain-text occurrence in the content area) is wrapped in `<a href>`. No new block (PAR-10109). */
   linkEdits?: LinkEdit[];
+  /** The city-page check result (PAR-16197 T3), kept with the stored preview so later pages are compared with this one. */
+  cityCheck?: unknown;
   /** One client-facing sentence on why the change helps (shown in the approval email; not part of the page). */
   why?: string;
 }
