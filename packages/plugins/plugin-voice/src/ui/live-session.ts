@@ -71,6 +71,8 @@ export interface LiveSessionInfo {
   screenShare?: boolean;
   /** Gemini: the model the token is locked to (for the transcript stamp). */
   model?: string;
+  /** Per-agent voice delivery style (from the agent's Voice tab `Style` field). */
+  voiceStyle?: string;
 }
 
 /** What the transcript stamp calls the engine that spoke. */
