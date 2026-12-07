@@ -7,7 +7,7 @@ import { restrictedTaskBody } from "../services/member-restriction/body-allowlis
 import { assertPlanningCanvasBoardWritable } from "../services/planning-canvas-comments.js";
 import { planningCanvasSourcesService, type PlanningCanvasSourcesDeps } from "../services/planning-canvas-sources.js";
 import { planningCanvasChatOn } from "../services/planning-canvas-switches.js";
-import { assertCompanyAccess } from "./authz.js";
+import { assertCompanyAccess, hasCompanyAccess } from "./authz.js";
 import { assertCanAssignTasks } from "./task-assignment-guard.js";
 import { logPlanningCanvasActivity, planningCanvasForRequest, planningCanvasNotFound } from "./planning-canvases.js";
 
@@ -65,6 +65,8 @@ export function planningCanvasSourceRoutes(db: Db, deps: PlanningCanvasSourcesDe
         issuePrefix: company.issuePrefix,
         // The guards of `POST /companies/:companyId/issues` on the thread body (as chat).
         guard: async (body) => {
+          // Existence-oracle gate (authz-existence-oracle-guard): planningCanvasForRequest already 404s non-members.
+          if (!hasCompanyAccess(req, board.companyId)) throw planningCanvasNotFound();
           assertCompanyAccess(req, board.companyId);
           await restrictedTaskBody(db, req, board.companyId, "createIssue", body, null);
           await assertCanAssignTasks(db, req, board.companyId, {

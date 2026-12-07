@@ -16,7 +16,7 @@ import {
 } from "../services/planning-canvas-comments.js";
 import { redactPlanningCanvasCommentForPartner, type PlanningCanvasPartnerGrant } from "../services/planning-canvas-partner-access.js";
 import { planningCanvasAccessAtLeast } from "../services/planning-canvas-access.js";
-import { assertCompanyAccess } from "./authz.js";
+import { assertCompanyAccess, hasCompanyAccess } from "./authz.js";
 import { assertCanAssignTasks } from "./task-assignment-guard.js";
 import { planningCanvasCommentListQuerySchema, updatePlanningCanvasCommentSchema } from "./openapi-planning-canvas/comments.js";
 import { logPlanningCanvasActivity, planningCanvasForRequest, planningCanvasNotFound } from "./planning-canvases.js";
@@ -76,6 +76,8 @@ export function planningCanvasCommentRoutes(db: Db, deps: PlanningCanvasComments
       guard: async (body) => {
         // Never reached for a partner (its mentions are not sent); refuse anyway.
         if (partner) throw forbidden("A partner cannot mention an agent");
+        // Existence-oracle gate (authz-existence-oracle-guard): planningCanvasForRequest already 404s non-members.
+        if (!hasCompanyAccess(req, board.companyId)) throw planningCanvasNotFound();
         assertCompanyAccess(req, board.companyId);
         await restrictedTaskBody(db, req, board.companyId, "createIssue", body, null);
         await assertCanAssignTasks(db, req, board.companyId, {
