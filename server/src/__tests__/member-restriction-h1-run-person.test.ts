@@ -11,6 +11,7 @@ import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.j
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { issueService } from "../services/issues.ts";
+import { listRunIdentityContexts } from "../services/run-identity.ts";
 import { createHeartbeatRunPreparation } from "../services/heartbeat/run-preparation.js";
 import {
   WAKE_CAUSING_ACTOR_CONTEXT_KEY, stampWakeCausingActor, wakeCausingActorFromStoredWake, type WakeCausingActor,
@@ -212,6 +213,20 @@ describe("H1 database support", () => {
     const run = await runFor(s, await writers[writer](s));
     expect(run.responsibleUserId).toBe(s.userId);
     expect(await h1Entries(s.companyId)).toEqual([]);
+  });
+
+  // PAR-17088 (plan PAR-16697 "Verification" stage 1): with rule H not binding
+  // (mode off, so core keeps O), the plugin caller of a run U or U's run caused
+  // is never agent service. Core names O here, so rule 1 classes it as O's.
+  it.each(Object.keys(writers) as Array<keyof typeof writers>)("off: %s, the plugin caller is never agent_service (PAR-17088)", async (writer) => {
+    const s = await seed("off");
+    const run = await runFor(s, await writers[writer](s));
+    const contexts = await listRunIdentityContexts(db, s.companyId, run.id);
+    expect(contexts.length).toBeGreaterThan(0);
+    for (const context of contexts) expect(context.pluginCallerKind).not.toBe("agent_service");
+    if (writer !== "a run working for U comments on O's task and wakes X") {
+      expect(contexts.at(-1)).toMatchObject({ pluginCallerKind: "person" });
+    }
   });
 
   it.each(Object.keys(writers) as Array<keyof typeof writers>)("report: %s, the run keeps O and one entry is recorded (AC-H1)", async (writer) => {

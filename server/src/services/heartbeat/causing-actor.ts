@@ -76,8 +76,10 @@ export const AGENT_SERVICE_WAKE_ORIGINS = [
 
 /**
  * Origins that are refused (`none`): a fallback with no named origin, and the
- * sites the PAR-16710 census marks as possibly person-caused until stage 1b
- * passes the person there.
+ * fallback of each site the PAR-16710 census marks as possibly person-caused.
+ * Since stage 1b (PAR-17088) those sites pass the user or the acting run and
+ * use the origin only when core has neither (`plugin_request`: the plugin
+ * named an actor core could not verify).
  */
 export const REFUSED_WAKE_ORIGINS = [
   "unattributed",

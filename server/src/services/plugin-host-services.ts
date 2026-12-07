@@ -1,5 +1,5 @@
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
-import { systemCausingActor } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type ClassedWakeCausingActor } from "./heartbeat/causing-actor.js";
 import { createLiveEventDelivery } from "../realtime/live-event-delivery.js";
 import { createLiveRunEventRedactor } from "./live-run-event-redaction.js";
 import { projectInstanceSecretService } from "./project-instance-secrets.js";
@@ -1181,6 +1181,43 @@ export function buildHostServices(
       throw new Error(`actorUserId "${userId}" has viewer (read-only) access and cannot take this write action`);
     }
   };
+
+  /**
+   * PAR-17088: the causing actor of a plugin's `requestWakeup(s)`. In order: a
+   * person the plugin names (an active member of the company, viewers too: the
+   * wake is judged as them, never more); an agent run it names (a run of this
+   * company, its agent read from the run row; a named agent must match); the
+   * run the host proved made this tool call. With none, the wake is the
+   * plugin's own job. A named actor core cannot verify is refused
+   * (`plugin_request`, class `none`), never a job.
+   */
+  const pluginWakeCausingActor = async (
+    companyId: string,
+    params: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null },
+    context: WorkerHostCallContext | undefined,
+  ): Promise<ClassedWakeCausingActor> => {
+    const named = (value: string | null | undefined) => (typeof value === "string" && value.trim() ? value : null);
+    const userId = named(params.actorUserId), runId = named(params.actorRunId), agentId = named(params.actorAgentId);
+    if (userId) {
+      const member = await requireActiveHumanMember(companyId, userId, { allowViewer: true }).then(() => true, () => false);
+      return member ? { type: "user", userId } : systemCausingActor("plugin_request");
+    }
+    if (runId) {
+      const [run] = await db.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, companyId))).limit(1);
+      if (!run || (agentId && agentId !== run.agentId)) return systemCausingActor("plugin_request");
+      return { type: "agent", agentId: run.agentId, runId };
+    }
+    if (agentId) return systemCausingActor("plugin_request");
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.companyId === companyId ? scope.toolRun : null;
+    if (toolRun?.agentId && toolRun.runId) return { type: "agent", agentId: toolRun.agentId, runId: toolRun.runId };
+    return systemCausingActor("plugin_job");
+  };
+  const pluginWakeRequestedBy = (cause: ClassedWakeCausingActor) =>
+    cause.type === "user" ? { requestedByActorType: "user" as const, requestedByActorId: cause.userId }
+      : cause.type === "agent" ? { requestedByActorType: "agent" as const, requestedByActorId: cause.agentId }
+      : { requestedByActorType: "system" as const, requestedByActorId: pluginId };
 
   /**
    * Wake the assignee of a continuation issue after a plugin-relayed board-user
@@ -2632,7 +2669,7 @@ export function buildHostServices(
             : {}),
         };
       },
-      async requestWakeup(params) {
+      async requestWakeup(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         assertPluginWakeSourceAllowed(params.contextSource);
         await ensurePluginAvailableForCompany(companyId);
@@ -2656,8 +2693,9 @@ export function buildHostServices(
           throw new Error(budgetBlock.reason);
         }
         const contextSource = params.contextSource ?? "plugin.issue.requestWakeup";
+        const causingActor = await pluginWakeCausingActor(companyId, params, context);
         const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-          causingActor: systemCausingActor("plugin_request"),
+          causingActor,
           source: "assignment",
           triggerDetail: "system",
           reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -2669,8 +2707,7 @@ export function buildHostServices(
             contextSource,
           },
           idempotencyKey: params.idempotencyKey ?? null,
-          requestedByActorType: "system",
-          requestedByActorId: pluginId,
+          ...pluginWakeRequestedBy(causingActor),
           contextSnapshot: {
             issueId: issue.id,
             taskId: issue.id,
@@ -2700,10 +2737,11 @@ export function buildHostServices(
         });
         return { queued: Boolean(run), runId: run?.id ?? null };
       },
-      async requestWakeups(params) {
+      async requestWakeups(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         assertPluginWakeSourceAllowed(params.contextSource);
         await ensurePluginAvailableForCompany(companyId);
+        const causingActor = await pluginWakeCausingActor(companyId, params, context);
         const results = [];
         for (const issueId of [...new Set(params.issueIds)]) {
           const issue = requireInCompany("Issue", await issues.getById(issueId), companyId);
@@ -2727,7 +2765,7 @@ export function buildHostServices(
           }
           const contextSource = params.contextSource ?? "plugin.issue.requestWakeups";
           const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-            causingActor: systemCausingActor("plugin_request"),
+            causingActor,
             source: "assignment",
             triggerDetail: "system",
             reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -2739,8 +2777,7 @@ export function buildHostServices(
               contextSource,
             },
             idempotencyKey: params.idempotencyKeyPrefix ? `${params.idempotencyKeyPrefix}:${issue.id}` : null,
-            requestedByActorType: "system",
-            requestedByActorId: pluginId,
+            ...pluginWakeRequestedBy(causingActor),
             contextSnapshot: {
               issueId: issue.id,
               taskId: issue.id,

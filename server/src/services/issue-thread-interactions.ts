@@ -1,5 +1,5 @@
 import { resolveNewTaskParent } from "./issue-hierarchy.js";
-import { systemCausingActor, type SystemCausingActor } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type ClassedWakeCausingActor } from "./heartbeat/causing-actor.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { notifyMergeConfirmationWork, type MergeConfirmationScope } from "./merged-pr-confirmation-notifications.js";
 import { notifyNativeStatusReassessment } from "./native-status-reassessment-notifications.js";
@@ -194,6 +194,25 @@ type CreateInteractionOptions = {
   requireAcceptedReplay?: boolean;
 };
 
+/**
+ * The cause of the continuation wake after a merged-PR sweep accepted a
+ * confirmation (PAR-17088). No one answers it in Paperclip: a person who did
+ * resolve it is the cause; otherwise the run that asked for the confirmation,
+ * so the continuation keeps that run's class (plan rule 5). With neither the
+ * wake is refused (`none`), never agent service.
+ */
+export function mergedConfirmationWakeCause(interaction: {
+  resolvedByUserId?: string | null;
+  createdByAgentId?: string | null;
+  sourceRunId?: string | null;
+}): ClassedWakeCausingActor {
+  if (interaction.resolvedByUserId) return { type: "user", userId: interaction.resolvedByUserId };
+  if (interaction.createdByAgentId && interaction.sourceRunId) {
+    return { type: "agent", agentId: interaction.createdByAgentId, runId: interaction.sourceRunId };
+  }
+  return systemCausingActor("interaction_resolved");
+}
+
 type InteractionWakeup = (
   agentId: string,
   options: {
@@ -203,7 +222,7 @@ type InteractionWakeup = (
     payload: Record<string, unknown>;
     idempotencyKey: string;
     allowRunCoalescing?: boolean;
-    causingActor: SystemCausingActor;
+    causingActor: ClassedWakeCausingActor;
     requestedByActorType: "system";
     requestedByActorId: string;
     contextSnapshot: Record<string, unknown>;
@@ -3324,7 +3343,7 @@ export function issueThreadInteractionService(
           // provider conversation. Keep its continuation causally isolated
           // from unrelated queued chat/internal work on the same task.
           allowRunCoalescing: false,
-          causingActor: systemCausingActor("interaction_resolved"),
+          causingActor: mergedConfirmationWakeCause(resolved.interaction),
           requestedByActorType: "system",
           requestedByActorId: "system:pr-merged",
           contextSnapshot: {

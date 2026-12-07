@@ -16083,6 +16083,7 @@ export function issueRoutes(
         await deliverAgentUnblockNotification({
           issue: blockedIssue,
           wakeup: createUnblockOwnerWakeup({ db, heartbeat, companyId: blockedIssue.companyId }),
+          causingActor: wakeCausingActorFromActor(actor),
           markNotified: async (blockedOwnerNotifiedAt) => {
             ownerNotifiedAt = blockedOwnerNotifiedAt;
           },
