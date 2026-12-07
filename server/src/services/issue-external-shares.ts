@@ -24,8 +24,7 @@ import { canActorReadIssuePrivacy } from "./authorization.js";
  */
 
 type IssueRow = typeof issues.$inferSelect;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type DbOrTx = any;
+type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 type MarkableIssue = Pick<IssueRow, "id" | "companyId" | "projectId" | "visibility" | "conversationAgentId" |
   "privacyRootIssueId" | "responsibleUserId" | "createdByUserId">;
@@ -104,7 +103,7 @@ export async function setIssueExternalVisibility(
         await tx.update(issues).set({ externalVisibility: "internal" }).where(eq(issues.id, issue.id));
       }
       if (previous || oldVisibility !== "internal") {
-        await logActivity(tx as unknown as Db, {
+        await logActivity(tx as Db, {
           ...activity,
           action: "issue.external_visibility_changed",
           details: { old: oldVisibility, new: "internal", sharedCopyRemoved: Boolean(previous), projectId: previous?.projectId ?? issue.projectId },
@@ -133,7 +132,7 @@ export async function setIssueExternalVisibility(
       await tx.update(issues).set({ externalVisibility: "shared" }).where(eq(issues.id, issue.id));
     }
     const sameMark = oldVisibility === "shared" && previous?.projectId === issue.projectId;
-    await logActivity(tx as unknown as Db, sameMark
+    await logActivity(tx as Db, sameMark
       ? {
         ...activity,
         action: "issue.shared_copy_updated",
@@ -184,7 +183,7 @@ export async function setIssueCommentVisibility(
     if (comment.visibility !== input.visibility || comment.externalSharedProjectId !== externalSharedProjectId) {
       await tx.update(issueComments).set({ visibility: input.visibility, externalSharedProjectId })
         .where(eq(issueComments.id, comment.id));
-      await logActivity(tx as unknown as Db, {
+      await logActivity(tx as Db, {
         companyId: issue.companyId,
         actorType: "user",
         actorId: input.userId,
@@ -217,10 +216,10 @@ export async function resetIssueExternalShares(
   },
 ): Promise<void> {
   if (input.issueIds.length === 0) return;
-  const tasks: Array<{ id: string }> = await tx.update(issues).set({ externalVisibility: "internal" })
+  const tasks = await tx.update(issues).set({ externalVisibility: "internal" })
     .where(and(eq(issues.companyId, input.companyId), inArray(issues.id, input.issueIds), ne(issues.externalVisibility, "internal")))
     .returning({ id: issues.id });
-  const comments: Array<{ issueId: string }> = await tx.update(issueComments)
+  const comments = await tx.update(issueComments)
     .set({ visibility: "internal", externalSharedProjectId: null })
     .where(and(
       eq(issueComments.companyId, input.companyId),
@@ -228,7 +227,7 @@ export async function resetIssueExternalShares(
       or(ne(issueComments.visibility, "internal"), isNotNull(issueComments.externalSharedProjectId)),
     ))
     .returning({ issueId: issueComments.issueId });
-  const copies: Array<{ issueId: string; projectId: string }> = await tx.delete(issueExternalShares)
+  const copies = await tx.delete(issueExternalShares)
     .where(and(eq(issueExternalShares.companyId, input.companyId), inArray(issueExternalShares.issueId, input.issueIds)))
     .returning({ issueId: issueExternalShares.issueId, projectId: issueExternalShares.projectId });
 
