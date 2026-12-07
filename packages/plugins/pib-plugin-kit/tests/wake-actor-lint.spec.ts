@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findUnattributedWakes, maskSource } from "../src/lint/wake-actor.js";
+import { findUnattributedWakes, findUnattributedWakesInScope, findWakeSinks, maskSource } from "../src/lint/wake-actor.js";
 
 /** A route or action handler that wakes an agent: the lint must flag it unless the call names an actor. */
 const FLAGGED_ACTION = `
@@ -128,5 +128,63 @@ guard.action("a", async () => {
     expect(masked).not.toContain("z");
     expect(masked).not.toContain("w");
     expect(masked.split("\n")).toHaveLength(2);
+  });
+});
+
+// PAR-17088 round 2: a wake inside a helper is invisible to the handler scan. A helper that has the person or the
+// run in scope (a parameter) and wakes without naming it is the same omission, one call away from the click.
+const HELPER_WITH_ACTOR = `
+export async function tellReportAgent(ctx: PluginContext, companyId: string, issueId: string, actor: Actor) {
+  await wakeIssue(ctx, issueId, companyId, "The report was approved");
+}
+`;
+
+const HELPER_PASSES_ACTOR = `
+export async function tellReportAgent(ctx: PluginContext, companyId: string, issueId: string, actor: Actor) {
+  await wakeIssue(ctx, issueId, companyId, "The report was approved", wakeActorOf(actor));
+}
+`;
+
+const JOB_HELPER = `
+export async function nudgeIdle(ctx: PluginContext, companyId: string, issueId: string) {
+  await wakeIssue(ctx, issueId, companyId, "Still idle");
+}
+`;
+
+const NESTED_ARROW = `
+export function makeHandler(ctx: PluginContext, viewer: Viewer) {
+  return async (issueId: string, companyId: string) => {
+    await ctx.issues.requestWakeup(issueId, companyId, { reason: "Asked" });
+  };
+}
+`;
+
+describe("wake-actor lint: helpers with an actor in scope (PAR-17088)", () => {
+  it("flags a helper wake that names no actor while an actor parameter is in scope", () => {
+    const findings = findUnattributedWakesInScope(HELPER_WITH_ACTOR, "report.ts");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ call: "wakeIssue", fn: "tellReportAgent", scopeParam: "actor", line: 3 });
+  });
+
+  it("passes the same helper once the wake names the actor", () => {
+    expect(findUnattributedWakesInScope(HELPER_PASSES_ACTOR, "report.ts")).toEqual([]);
+  });
+
+  it("does not flag a job helper with no person or run in scope", () => {
+    expect(findUnattributedWakesInScope(JOB_HELPER, "jobs.ts")).toEqual([]);
+  });
+
+  it("sees an actor parameter of an outer function through a nested arrow", () => {
+    const findings = findUnattributedWakesInScope(NESTED_ARROW, "x.ts");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ call: "requestWakeup", scopeParam: "viewer" });
+  });
+
+  it("lists every wake sink with its enclosing function and whether it names an actor", () => {
+    const sinks = findWakeSinks(JOB_HELPER + HELPER_PASSES_ACTOR, "x.ts");
+    expect(sinks.map((s) => [s.fn, s.call, s.attributed])).toEqual([
+      ["nudgeIdle", "wakeIssue", false],
+      ["tellReportAgent", "wakeIssue", true],
+    ]);
   });
 });

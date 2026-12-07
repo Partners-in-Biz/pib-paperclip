@@ -14,7 +14,7 @@
  */
 
 /** Names that count as an actor on a wake sink's arguments. */
-const ACTOR_TOKEN = /\b(?:actor|actorUserId|actorRunId|actorAgentId|actingUserId)\b/;
+const ACTOR_TOKEN = /\b(?:actor|actorUserId|actorRunId|actorAgentId|actingUserId|wakeActor\w*|\w+WakeActor\w*|wakeActorOf|wakeCause\w*|\w+WakeCause\w*)\b/;
 
 const WAKE_SINK = /\b(requestWakeups?|wakeIssueWhenIdle|wakeIssue|createWorkIssue)\s*\(/g;
 
@@ -247,4 +247,118 @@ export function findUnattributedWakes(source: string, file = "<source>"): WakeAc
     }
   }
   return findings.sort((a, b) => a.line - b.line || a.column - b.column);
+}
+
+/**
+ * Parameter names and types that put a person or an agent run in a function's scope (PAR-17088 round 2). A wake
+ * sent from such a function with no actor drops a cause it could have named.
+ */
+const SCOPE_PARAM_NAME = /(?:^|[(,\s])(actor|actingUserId|userId|runId|viewer|wakeActor)\s*\??\s*[:,)=]/;
+const SCOPE_PARAM_TYPE = /:\s*(?:[\w.]+\.)?(Actor|WakeActor|ProposalActor|Viewer|ToolRunContext)\b/;
+
+export interface WakeSink {
+  file: string;
+  /** 1-based line of the sink call. */
+  line: number;
+  call: string;
+  /** The nearest named enclosing function (`<top>` at module level). */
+  fn: string;
+  /** The call's arguments name an actor. */
+  attributed: boolean;
+  /** The first enclosing parameter that names a person or a run, or null. */
+  scopeParam: string | null;
+  excerpt: string;
+}
+
+export interface WakeScopeFinding extends WakeSink {
+  scopeParam: string;
+}
+
+/** The index of the bracket that opens the one closing at `close`, on masked text; -1 when unbalanced. */
+function openingIndex(masked: string, close: number): number {
+  const pairs: Record<string, string> = { ")": "(", "}": "{", "]": "[" };
+  const stack: string[] = [];
+  for (let k = close; k >= 0; k--) {
+    const ch = masked[k];
+    if (pairs[ch]) stack.push(pairs[ch]);
+    else if (ch === "(" || ch === "{" || ch === "[") {
+      if (stack.pop() !== ch) return -1;
+      if (stack.length === 0) return k;
+    }
+  }
+  return -1;
+}
+
+/** The functions enclosing `at`, innermost first: their parameter text and name. */
+function enclosingFunctions(masked: string, at: number): Array<{ params: string; name: string | null }> {
+  const out: Array<{ params: string; name: string | null }> = [];
+  let level = 0;
+  for (let k = at - 1; k >= 0; k--) {
+    const ch = masked[k];
+    if (ch === "}" || ch === ")" || ch === "]") { level++; continue; }
+    if (ch === "(" || ch === "[") { if (level > 0) level--; continue; }
+    if (ch !== "{") continue;
+    if (level > 0) { level--; continue; }
+    // An unmatched `{` before `at`: a block. It is a function body when a parameter list (and maybe a return type
+    // or `=>`) precedes it.
+    const before = masked.slice(Math.max(0, k - 400), k);
+    const head = /\)\s*(?::[^{;()]*(?:<[^{;]*>)?[^{;()]*)?\s*(?:=>\s*)?$/.exec(before);
+    if (!head) continue;
+    const closeParen = k - before.length + head.index;
+    const openParen = openingIndex(masked, closeParen);
+    if (openParen < 0) continue;
+    const params = masked.slice(openParen, closeParen + 1);
+    const lead = masked.slice(Math.max(0, openParen - 120), openParen);
+    const named = /(?:function\s*\*?\s*(\w+)\s*(?:<[^>]*>)?|(\w+)\s*(?::[^=]*)?=\s*(?:async\s*)?|(?:async\s+)?(\w+)\s*(?:<[^>]*>)?)\s*$/.exec(lead);
+    const keyword = named && (named[1] ?? named[2] ?? named[3]);
+    const name = keyword && !/^(?:if|for|while|switch|catch|return|await|async|function)$/.test(keyword) ? keyword : null;
+    if (/^(?:if|for|while|switch|catch)$/.test(named?.[3] ?? "")) continue;
+    out.push({ params, name });
+  }
+  return out;
+}
+
+/** Every wake sink call in a file, with its enclosing function and whether a person or run is in scope. */
+export function findWakeSinks(source: string, file = "<source>"): WakeSink[] {
+  const masked = maskSource(source);
+  const lineStarts = [0];
+  for (let k = 0; k < source.length; k++) if (source[k] === "\n") lineStarts.push(k + 1);
+  const sinks: WakeSink[] = [];
+  for (const m of masked.matchAll(WAKE_SINK)) {
+    const at = m.index ?? 0;
+    if (/\bfunction\s+$/.test(masked.slice(Math.max(0, at - 12), at))) continue;
+    // A method signature in an interface or type (`wakeIssue(...): Promise<...>;`) is not a call.
+    const open = at + m[0].length - 1;
+    const close = closingIndex(masked, open);
+    if (close > 0 && /^\s*:\s*[\w<]/.test(masked.slice(close + 1, close + 40)) && !/[.=(,]\s*$|await\s+$|return\s+$/.test(masked.slice(Math.max(0, at - 20), at))) continue;
+    const args = masked.slice(open, close < 0 ? masked.length : close + 1);
+    const fns = enclosingFunctions(masked, at);
+    let scopeParam: string | null = null;
+    for (const f of fns) {
+      const byName = SCOPE_PARAM_NAME.exec(f.params);
+      const byType = SCOPE_PARAM_TYPE.exec(f.params);
+      if (byName || byType) { scopeParam = byName ? byName[1] : byType![1]; break; }
+    }
+    const lineIndex = lineStarts.filter((start) => start <= at).length - 1;
+    const lineStart = lineStarts[lineIndex];
+    const lineEnd = source.indexOf("\n", lineStart);
+    sinks.push({
+      file,
+      line: lineIndex + 1,
+      call: m[1],
+      fn: fns.find((f) => f.name)?.name ?? "<top>",
+      attributed: ACTOR_TOKEN.test(args),
+      scopeParam,
+      excerpt: source.slice(lineStart, lineEnd < 0 ? source.length : lineEnd).trim(),
+    });
+  }
+  return sinks;
+}
+
+/**
+ * Wake sinks that name no actor although a person or an agent run is in scope (a parameter of an enclosing
+ * function). The handler scan cannot see these: the click reaches the wake through a helper.
+ */
+export function findUnattributedWakesInScope(source: string, file = "<source>"): WakeScopeFinding[] {
+  return findWakeSinks(source, file).filter((s): s is WakeScopeFinding => !s.attributed && s.scopeParam !== null);
 }
