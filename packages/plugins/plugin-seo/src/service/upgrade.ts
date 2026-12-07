@@ -13,7 +13,7 @@ import * as db from "../db.js";
 import { taskIssueDescription, taskIssueTitle } from "../engine/copy.js";
 import { isCodeTask } from "../engine/site-change.js";
 import { decideAssignee, TERMINAL_TASK_STATUSES, type AgentAvailability } from "../engine/sprint.js";
-import { templateTask, TEMPLATE_V3_CHANGES, TEMPLATE_V4_CHANGES, TEMPLATE_VERSION } from "../templates/outrank-90.js";
+import { templateTask, TEMPLATE_V3_CHANGES, TEMPLATE_V4_CHANGES, UPGRADE_CAP_VERSION } from "../templates/outrank-90.js";
 import { businessTypeOf } from "../templates/plans.js";
 import { plural } from "../engine/plain.js";
 import { assignableUser, cockpitPath, errorMessage, type CompanyInfo, type Env } from "./common.js";
@@ -71,10 +71,11 @@ function blockedOnPerson(task: db.SprintTask): boolean {
 
 export async function upgradeSprintPlan(env: Env, info: CompanyInfo, sprint: db.Sprint, agent: AgentAvailability): Promise<UpgradeResult> {
   const result: UpgradeResult = { upgraded: false, rewritten: 0, reassigned: 0, retried: 0 };
-  if (!sprint.seededAt || sprint.templateVersion >= TEMPLATE_VERSION) return result;
+  if (!sprint.seededAt || sprint.templateVersion >= UPGRADE_CAP_VERSION) return result;
   // The v3/v4 rewrites are for the software plan's older tasks; the other plans start on the current version.
+  // The upgrade stops at UPGRADE_CAP_VERSION: v5 gates apply only to sprints seeded under v5 or moved by change-plan.
   if (businessTypeOf(sprint.templateId) !== "saas") {
-    await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { template_version: TEMPLATE_VERSION });
+    await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { template_version: UPGRADE_CAP_VERSION });
     return { ...result, upgraded: true };
   }
   const tasks = await db.listTasks(env.ctx.db, sprint.companyId, sprint.id, { status: ["not_started", "in_progress", "blocked"] });
@@ -121,7 +122,7 @@ export async function upgradeSprintPlan(env: Env, info: CompanyInfo, sprint: db.
       result.reassigned += 1;
       if (assignment.wake) {
         try {
-          await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: `SEO task moved to the agent (plan v${TEMPLATE_VERSION})`, idempotencyKey: `wake:${task.issueId}:v${TEMPLATE_VERSION}` });
+          await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: `SEO task moved to the agent (plan v${UPGRADE_CAP_VERSION})`, idempotencyKey: `wake:${task.issueId}:v${UPGRADE_CAP_VERSION}` });
         } catch (error) {
           env.ctx.logger.info("SEO wake skipped", { issueId: task.issueId, error: errorMessage(error) });
         }
@@ -129,14 +130,14 @@ export async function upgradeSprintPlan(env: Env, info: CompanyInfo, sprint: db.
     }
     if (retry) result.retried += 1;
   }
-  await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { template_version: TEMPLATE_VERSION });
+  await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { template_version: UPGRADE_CAP_VERSION });
   result.upgraded = true;
   if (sprint.rootIssueId && (result.rewritten > 0 || result.retried > 0)) {
     await commentOn(
       env,
       sprint.companyId,
       sprint.rootIssueId,
-      `Plan upgraded to Outrank-90 v${TEMPLATE_VERSION}: ${plural(result.rewritten, "task")} rewritten (${plural(result.reassigned, "open issue")} reassigned to the SEO Specialist), ${plural(result.retried, "blocked task")} retried. Repurposing posts for social is the Social agent's job; the SEO tasks mark posts live and link the drafts. What still needs a person is batched in one weekly **Needs you** issue.`,
+      `Plan upgraded to Outrank-90 v${UPGRADE_CAP_VERSION}: ${plural(result.rewritten, "task")} rewritten (${plural(result.reassigned, "open issue")} reassigned to the SEO Specialist), ${plural(result.retried, "blocked task")} retried. Repurposing posts for social is the Social agent's job; the SEO tasks mark posts live and link the drafts. What still needs a person is batched in one weekly **Needs you** issue.`,
     );
   }
   return result;

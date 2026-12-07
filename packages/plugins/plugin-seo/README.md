@@ -125,9 +125,9 @@ npx tsc --noEmit -p .     # typecheck (run `pnpm --filter @paperclipai/plugin-sd
 node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html + .js)
 ```
 
-Migrations 001–032 are applied on installed instances; 0.57.0 adds `033_seo_2026_upgrades.sql` (stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
+Migrations 001–032 are applied on installed instances; 0.59.0 adds `033_seo_2026_upgrades.sql` (stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
 
-## 0.57.0: 2026 Official SEO / GEO / AEO Alignment (stop-first: migration 033)
+## 0.59.0: 2026 Official SEO / GEO / AEO Alignment (stop-first: migration 033)
 
 - **Core measurement & detector fixes:** `classifyOutcome` (`engine/measure.ts`) now evaluates CTR/click lift (±25% at ≥ 100 impressions & ≥ 5 clicks) alongside position and impressions; optimization measurement defaults to 28 days and re-anchors to `deployed_at` when generated tasks complete; `cwvRegression` (`loop/detectors.ts`) now flags INP regressions (> 200 ms / > 500 ms); `check-soft404`, `check-thin-content`, and `check-byline` are wired into the core playbooks; `parseRobots` parses `Crawl-delay` and warns when > 10 s throttles Bingbot / Claude-SearchBot.
 - **GEO v2 alignment (Google AI Optimization Guide + Microsoft AI Search Guide + OpenAI/Anthropic/Perplexity crawler docs):** `llms.txt` is now 0% weight (advisory only), with 5% reallocated to HTML-first SSR extractability, freshness (`datePublished`/`dateModified`, stale-year titles), and article author provenance; `snippetFindings` now checks every sampled page (not just home); `analyseAnswerBlocks` recognizes clean structured tables/lists alongside Q-headings and visible FAQ parity; `AI_BOTS` adds `Amazonbot`, `meta-externalfetcher`, `MistralAI-User`, and `PROBED_BOTS` adds `ChatGPT-User`; `GEO_TASKS` adds `w1-geo-chatgpt-hub` (ChatGPT Business Hub).

@@ -351,6 +351,66 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "The post is live, passes `check-byline`, and its content row is status live with its URL.",
     evidence: "Draft link, live URL, target keyword, byline check.",
   },
+  "w5-hire-guide": {
+    goal: "Publish one page that answers \"who should I hire?\" for the main service in the main city, in the words customers search with.",
+    steps: [
+      "Before you write anything for a keyword, run `page-for-keyword`: when it says optimise or merge, improve that page and add its secondary keywords to the title and sections instead of creating a second page (record the decision in the task summary).",
+      "Take the client's search language from Search Console and the keyword list (`gsc-query`, `list-keywords`): the exact phrases people use for the service and the city. Use those phrases, not our own.",
+      "Open with the hiring question: who should I hire, what to ask, what to check. Put the service and the city in the title and the H1.",
+      "Add a hiring-criteria section (licences, insurance, experience, guarantees: only what the fact sheet allows), 3 or more questions people ask before they hire, and a phone (`tel:`) or booking button.",
+      "Add one real proof element from the client (review, project, number); never invent one. Answer each question under its own heading in 40–90 words, the direct answer first.",
+      "Safe mode: `create-preview` for the page, then `block-task` with `review: true`. The reviewer brief shows the money-page score (advice only).",
+      "When live: `add-content` or `update-content` status live with the URL, and track the keyword with `add-keywords` (with targetUrl).",
+      "Close with the link audit: run `internal-link-audit` on the new page and add the links it lists as missing (to the service page, the contact page and a sibling page), then put its result in the evidence.",
+    ],
+    tools: ["gsc-query", "list-keywords", "list-content", "add-content", "update-content", "add-keywords", "check-meta", "validate-schema", "page-for-keyword", "page-diff", "create-preview", "internal-link-audit"],
+    done: "The page is live, its content row is status live with the URL, and the link audit is run.",
+    evidence: "Live URL, target keyword, the search phrases used, link audit result.",
+  },
+  "w6-comparison": {
+    goal: "Publish one comparison page for the buyer deciding between options: what the options are, what they cost and when to hire a professional.",
+    steps: [
+      "Before you write anything for a keyword, run `page-for-keyword`: when it says optimise or merge, improve that page and add its secondary keywords to the title and sections instead of creating a second page (record the decision in the task summary).",
+      "Take the client's search language from Search Console and the keyword list (`gsc-query`, `list-keywords`) and pick the comparison people actually search (for example repair or replace, DIY or hire, option A or B).",
+      "Open with the \"who should I hire\" intent: the short answer first, then the comparison table of options with realistic cost ranges (cost figures only from the client's own price information or the fact sheet; otherwise describe what drives the cost).",
+      "Add a section on when to hire a professional, 3 or more questions people ask, and a phone (`tel:`) or booking button. Answer each question under its own heading in 40–90 words, the direct answer first.",
+      "Add one real proof element from the client; never invent one. Put the service and the city in the title and the H1 when the comparison is local.",
+      "Safe mode: `create-preview`, then `block-task` with `review: true`. The reviewer brief shows the money-page score (advice only).",
+      "When live: `update-content` status live with the URL.",
+      "Close with the link audit: run `internal-link-audit` on the new page and add the links it lists as missing (to the service page, the contact page and a sibling page), then put its result in the evidence.",
+    ],
+    tools: ["gsc-query", "list-keywords", "list-content", "add-content", "update-content", "add-keywords", "check-meta", "validate-schema", "page-for-keyword", "page-diff", "create-preview", "internal-link-audit"],
+    done: "The comparison page is live, its content row is status live with the URL, and the link audit is run.",
+    evidence: "Live URL, target keyword, the search phrases used, link audit result.",
+  },
+  "w12-city-pick": {
+    goal: "Choose the service × city pairs worth a page of their own: the ones people search for and the business serves.",
+    steps: [
+      "List the cities and areas from the client profile, the Google Business Profile service area and Search Console queries with a place name (`gsc-query`).",
+      "For each service × city pair check demand with `discover-keywords` and `list-keywords`. Keep 3–5 pairs with real search demand; use the client's search language for each.",
+      "Check each pair with `page-for-keyword`: a pair that already has a page is improved, not duplicated.",
+      "Record each pair with `add-keywords` and `add-content` (type page), so the next task has its list.",
+    ],
+    tools: ["gsc-query", "discover-keywords", "list-keywords", "add-keywords", "add-content", "page-for-keyword"],
+    done: "3–5 service × city pairs are recorded with a keyword and a content idea each.",
+    evidence: "The pairs, their demand and the search phrases.",
+  },
+  "w12-service-city": {
+    goal: "Publish 3–5 service × city pages, each answering \"who should I hire in this city\" with local proof. Never copy-paste pages that only swap the city name.",
+    steps: [
+      "One page per run, never a batch: duplicate the reference page, replace every city-specific fact (local details, prices, examples, proof), run `page-diff` against the REFERENCE page and restore anything the reference had that the new page lost. A page that only swaps the name does not ship.",
+      "Before you write anything for a keyword, run `page-for-keyword`: when it says optimise or merge, improve that page and add its secondary keywords to the title and sections instead of creating a second page (record the decision in the task summary).",
+      "Work from the pairs picked in `w12-city-pick`. Use the client's search language; put the service and the city in the title and the H1.",
+      "Each page: the hiring question first, hiring criteria, 3 or more questions people ask, a phone (`tel:`) or booking button and local proof from that city (a real job, review or number from there). Answer each question under its own heading in 40–90 words, the direct answer first.",
+      "Safe mode: `create-preview` for each page, then `block-task` with `review: true`. The reviewer brief shows the money-page score (advice only).",
+      "City-page check: on a v5 sprint, `create-preview` is refused unless the page is under 60% the same as the sibling city pages (place names ignored) and `localProof` names 3 of 5 kinds (roads, landmarks, stats with a number, address, directions) that are in the copy and on no sibling page. Run `city-page-check` with the same `bodyHtml`, `city`, `title`, `h1` and `localProof` first. No bypass: rewrite the page around the place.",
+      "Record each with `add-content` (type page) and track its keyword with `add-keywords` (with targetUrl).",
+      "Close with the link audit: run `internal-link-audit` on the new page and add the links it lists as missing (to the service page, the contact page and a sibling page), then put its result in the evidence.",
+    ],
+    tools: ["gsc-query", "discover-keywords", "list-keywords", "add-keywords", "add-content", "update-content", "check-meta", "validate-schema", "page-for-keyword", "page-diff", "create-preview", "city-page-check", "internal-link-audit"],
+    done: "3–5 service × city pages are live, each with local proof and a tracked keyword, and the link audit is run.",
+    evidence: "The URLs, their keywords and the link audit result.",
+  },
   "w5-repurpose-1": socialHandOff("post 1", "w5-post-1"),
   "w6-post-2": {
     goal: "Publish the second post in a use-case format for a priority keyword.",
@@ -1035,6 +1095,21 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "What the description asks for is done.",
     evidence: "Links and a short summary.",
   },
+};
+
+/**
+ * The v5 area-pages playbook (PAR-16197 T3): the old `w8-area-pages` text plus the city-page check. Sprints seeded before v5 keep the
+ * old key and text.
+ */
+const W8_V5_STEPS: string[] = [
+  ...PLAYBOOKS["w8-area-pages"]!.steps,
+  "City-page check: before each `create-preview`, run `city-page-check` with the same `bodyHtml`, `city`, `title`, `h1` and a `localProof` list. `localProof` names what is true of that place only: roads, landmarks, stats (with a number, in a sentence the client's fact sheet allows), the address and the directions, written exactly as in the copy. 3 of the 5 kinds must count, and a string that is also on a sibling city page does not count. The page is refused when it is 60% or more the same as a sibling page once the place names are ignored (a warning from 45%), or when the city is not in the title or H1. There is no bypass: rewrite the page around the place.",
+  "Only declare proof that is real. The reviewer brief prints \"Local proof claimed\" and a person checks it against the place.",
+];
+PLAYBOOKS["w8-area-pages-v5"] = {
+  ...PLAYBOOKS["w8-area-pages"]!,
+  steps: W8_V5_STEPS,
+  tools: [...PLAYBOOKS["w8-area-pages"]!.tools, "city-page-check", "create-preview"],
 };
 
 export function playbookFor(key: string | null | undefined): Playbook {

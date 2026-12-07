@@ -10,7 +10,8 @@ import { t } from "../db.js";
 import { isFrozenSprint } from "../engine/sprint.js";
 import { checkClaims } from "../engine/claims.js";
 import { checkWhy } from "../engine/why.js";
-import { rubricLines, scorePreviewCopy, type PreviewRubric } from "../engine/rubric.js";
+import { cityCheckLines, cityRefusal, evaluateCityPage, type CityCheck } from "./city-page.js";
+import { MONEY_PAGE_KEYS, moneyPageHtml, moneyPageLines, rubricLines, scoreMoneyPage, scorePreviewCopy, type MoneyPageScore, type PreviewRubric } from "../engine/rubric.js";
 import { isRehearsalSprint, isRehearsalUrl, REHEARSAL_PAGE_NOTE, rehearsalPageHtml } from "../engine/rehearsal.js";
 import { loadFacts } from "./facts.js";
 import { buildPreviewHtml, checkLinkText, countBySelector, MIN_KEPT_PCT, parseContentSelector, fingerprintChanges, liveFingerprint, previewStats, visibleWords, type LiveFingerprint, withDoctype, type BodyMode, type LinkEdit, type PreviewChanges } from "../engine/preview.js";
@@ -207,10 +208,20 @@ export async function createPreview(env: Env, companyId: string, actor: Actor, p
     );
   }
 
+  // City pages (v5 sprints): compare with the sibling pages and count the local proof before anything is built (PAR-16197 T3).
+  const city = await evaluateCityPage(env, companyId, sprint, task, { pageUrl, title: changes.title, h1: changes.h1, bodyHtml: changes.bodyHtml, city: str(params, "city", { max: 120 }), pageKind: oneOf(params, "pageKind", ["city"] as const), localProof: params.localProof });
+  if (city.applies && !city.pass) throw cityRefusal(city.refusals);
+
   const label = str(params, "label", { max: 200 });
   const rubric = scorePreviewCopy(changes);
-  const requestKey = previewRequestKey({ companyId, sprintId, pageUrl, taskId: task?.id ?? null, changes: withoutNul(changes), allowReplace, label, client, rubric });
-  const req: PreviewRequestContext = { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, requestKey, startedAt };
+  // Money pages (hire guide, comparison, service × city) also get the money-page score in the brief; advice only.
+  const moneyHtml = task?.templateKey && MONEY_PAGE_KEYS.has(task.templateKey) ? moneyPageHtml(changes) : null;
+  const moneyPage = moneyHtml ? scoreMoneyPage(moneyHtml, { service: str(params, "service", { max: 120 }), city: str(params, "city", { max: 120 }) }) : null;
+  const requestKey = previewRequestKey({ companyId, sprintId, pageUrl, taskId: task?.id ?? null, changes: withoutNul(changes), allowReplace, label, client, rubric: moneyPage ? { rubric, moneyPage } : rubric });
+  // Stored after the request key is made: the check reads other previews, so it must not change what a retry hashes to.
+  const cityCheck = city.applies ? city.check : null;
+  if (cityCheck) changes.cityCheck = cityCheck;
+  const req: PreviewRequestContext = { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, moneyPage, cityCheck, requestKey, startedAt };
   return onceInFlight(requestKey, env.now().getTime(), async () => (await reuseStoredPreview(env, req)) ?? (await freshPreview(env, actor, req)));
 }
 
@@ -244,6 +255,8 @@ interface PreviewRequestContext {
   label: string | undefined;
   client: ReturnType<typeof previewClient>;
   rubric: PreviewRubric | null;
+  moneyPage: MoneyPageScore | null;
+  cityCheck: CityCheck | null;
   requestKey: string;
   startedAt: number;
 }
@@ -350,7 +363,7 @@ async function reuseStoredPreview(env: Env, req: PreviewRequestContext): Promise
       } else if (existing === null) {
         const c = req.changes;
         const applied = [c.title && "title", c.metaDescription && "metaDescription", c.h1 && "h1", c.bodyHtml && "bodyHtml", c.linkEdits?.length && "links", c.css && "css"].filter((a): a is string => typeof a === "string");
-        reviewIssueId = await routePreviewReview(env, req.sprint, { rubric: req.rubric, id: previewId, key: String(row.review_key), pageUrl: req.pageUrl, title, stats, applied, notes: [], taskIssueId: req.task?.issueId ?? null, redesign: req.redesign, linkEdits: c.linkEdits });
+        reviewIssueId = await routePreviewReview(env, req.sprint, { rubric: req.rubric, moneyPage: req.moneyPage, cityCheck: req.cityCheck, id: previewId, key: String(row.review_key), pageUrl: req.pageUrl, title, stats, applied, notes: [], taskIssueId: req.task?.issueId ?? null, redesign: req.redesign, linkEdits: c.linkEdits });
       }
     }
     await parkTaskForReview(env, req.companyId, row.task_id ? String(row.task_id) : null, title);
@@ -376,7 +389,7 @@ const nextAfterPreview = (sprint: db.Sprint): string =>
     : "The link is HELD: the client sees a 'being checked' page until the Reviewer has compared it with the live page and passed it. End your turn after making your previews; you are woken on this task's issue with the result. Only then put the link on Needs you for the owner. If the Reviewer asks for changes, fix and make a new preview. Apply anything through the Connector only after the client approved and the owner confirmed.";
 
 async function freshPreview(env: Env, actor: Actor, req: PreviewRequestContext): Promise<CreatePreviewResult> {
-  const { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, requestKey, startedAt } = req;
+  const { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, moneyPage, cityCheck, requestKey, startedAt } = req;
   const res = await livePage(env, pageUrl);
   if (res.status >= 400 || !res.text) throw new SeoError(`The live page answered ${res.status}; check the URL (a new page that is not live yet cannot be previewed on top of a live page).`);
   const token = randomBytes(24).toString("base64url");
@@ -435,7 +448,7 @@ async function freshPreview(env: Env, actor: Actor, req: PreviewRequestContext):
   }).catch(() => {
     // Suppress errors; exportToDrive never throws but we catch any unexpected issue
   });
-  const review = await routePreviewReview(env, sprint, { rubric, id: token, key: reviewKey, pageUrl, title: changes.title ?? changes.h1 ?? pageUrl, stats, applied: built.applied, notes: built.notes, taskIssueId: task?.issueId ?? null, redesign, linkEdits: changes.linkEdits });
+  const review = await routePreviewReview(env, sprint, { rubric, moneyPage, cityCheck, id: token, key: reviewKey, pageUrl, title: changes.title ?? changes.h1 ?? pageUrl, stats, applied: built.applied, notes: built.notes, taskIssueId: task?.issueId ?? null, redesign, linkEdits: changes.linkEdits });
   await parkTaskForReview(env, companyId, task?.id ?? null, changes.title ?? changes.h1 ?? pageUrl);
   return {
     previewId: token,
@@ -651,7 +664,7 @@ const REDESIGN_CHECKS = [
 async function routePreviewReview(
   env: Env,
   sprint: db.Sprint,
-  p: { rubric?: PreviewRubric | null; id: string; key: string; pageUrl: string; title: string; stats: StoredPreviewStats; applied: string[]; notes: string[]; taskIssueId: string | null; redesign?: boolean; linkEdits?: LinkEdit[] },
+  p: { rubric?: PreviewRubric | null; moneyPage?: MoneyPageScore | null; cityCheck?: CityCheck | null; id: string; key: string; pageUrl: string; title: string; stats: StoredPreviewStats; applied: string[]; notes: string[]; taskIssueId: string | null; redesign?: boolean; linkEdits?: LinkEdit[] },
 ): Promise<string | null> {
   if (isRehearsalSprint(sprint)) return null;
   try {
@@ -671,6 +684,8 @@ async function routePreviewReview(
       ...(p.notes.length ? ["", ...p.notes.map((n) => `Note: ${n}`)] : []),
       ...(p.linkEdits?.length ? ["", ...p.linkEdits.map((l) => `Link added: "${l.text}" -> ${l.href}`)] : []),
       ...(p.rubric ? ["", ...rubricLines(p.rubric)] : []),
+      ...(p.moneyPage ? ["", ...moneyPageLines(p.moneyPage)] : []),
+      ...(p.cityCheck ? ["", ...cityCheckLines(p.cityCheck)] : []),
       "",
       "## The client fact sheet (what the copy may claim)",
       sheet.facts.length > 0

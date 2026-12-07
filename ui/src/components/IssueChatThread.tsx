@@ -126,6 +126,8 @@ import {
   type IssueWorkModeChange,
 } from "../lib/issue-timeline-events";
 import { Button } from "@/components/ui/button";
+import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import { SharedCopyConfirmDialog } from "@/components/SharedCopyConfirmDialog";
 import { InlineBanner } from "@/components/InlineBanner";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -547,6 +549,8 @@ interface IssueChatComposerProps {
   composerPause?: TaskComposerPause | null;
   composerDisabledReason?: string | null;
   composerHint?: string | null;
+  /** M4: the project has a partner share and the person may mark, so a new comment can be shared. */
+  canSharePartnerComment?: boolean;
   issueStatus?: string;
   issueWorkMode?: IssueWorkMode;
   onWorkModeChange?: (workMode: IssueWorkMode) => Promise<void> | void;
@@ -636,6 +640,7 @@ interface IssueChatThreadProps {
     attachmentIds?: string[],
     clientRequestId?: string,
     runSettings?: ComposerRunSettings,
+    visibility?: "shared",
   ) => Promise<void>;
   onCancelRun?: () => Promise<void>;
   stopPending?: boolean;
@@ -657,6 +662,7 @@ interface IssueChatThreadProps {
   composerPause?: TaskComposerPause | null;
   composerDisabledReason?: string | null;
   composerHint?: string | null;
+  canSharePartnerComment?: boolean;
   onWorkModeChange?: (workMode: IssueWorkMode) => Promise<void> | void;
   showComposer?: boolean;
   showJumpToLatest?: boolean;
@@ -4727,6 +4733,7 @@ const IssueChatComposer = forwardRef<
     composerPause = null,
     composerDisabledReason = null,
     composerHint = null,
+    canSharePartnerComment = false,
     issueStatus,
     issueWorkMode,
     onWorkModeChange,
@@ -4846,6 +4853,8 @@ const IssueChatComposer = forwardRef<
     manualAssigneeRef.current = true;
     setReassignTarget(value);
   };
+  const [shareComment, setShareComment] = useState(false);
+  const [shareConfirmOpen, setShareConfirmOpen] = useState(false);
   const [reassignTarget, setReassignTarget] = useState(
     effectiveSuggestedAssigneeValue,
   );
@@ -5102,10 +5111,15 @@ const IssueChatComposer = forwardRef<
       return;
     }
 
+    // A shared comment is confirmed once, showing the text exactly as it will be stored.
+    if (shareComment && sharingAllowed) {
+      setShareConfirmOpen(true);
+      return;
+    }
     await submitComment();
   }
 
-  async function submitComment() {
+  async function submitComment(visibility?: "shared") {
     if (composerPause) return;
     const trimmed = body.trim();
     if (
@@ -5193,7 +5207,10 @@ const IssueChatComposer = forwardRef<
       }
       // assistant-ui thread.append is fire-and-forget. Await the actual Board
       // mutation; it already owns optimistic echo and durable error handling.
-      const sendPromise = runSettings
+      const sendPromise = visibility
+        ? onSend(submittedBody, reopen, reassignment,
+            attachmentIds.length ? attachmentIds : undefined, attemptId, runSettings ?? undefined, visibility)
+        : runSettings
         ? onSend(submittedBody, reopen, reassignment,
             attachmentIds.length ? attachmentIds : undefined, attemptId, runSettings)
         : onSend(submittedBody, reopen, reassignment,
@@ -5211,6 +5228,7 @@ const IssueChatComposer = forwardRef<
       manualAssigneeRef.current = false;
       setReassignTarget(effectiveSuggestedAssigneeValue);
       setRunSettings(null);
+      setShareComment(false);
     } catch (error) {
       if (mountedTaskKey.current !== draftKey) return;
       const nextDraft = bodyRef.current;
@@ -5401,6 +5419,14 @@ const IssueChatComposer = forwardRef<
     resetDragState();
     void handleDroppedFiles(evt.dataTransfer?.files);
   }
+
+  const reassignmentPending = enableReassign && reassignTarget !== currentAssigneeValue;
+  // The comment endpoint cannot share and reassign in one call, so a pending reassignment keeps it internal.
+  const sharingAllowed = canSharePartnerComment && !reassignmentPending;
+  const sharedBodyPreview = [
+    body.trim(),
+    ...attachedFiles.map((item) => `[${item.name.replace(/[[\]]/g, "\\$&")}](${item.contentPath})`),
+  ].filter(Boolean).join("\n\n");
 
   const canSubmit =
     !submitting &&
@@ -5783,6 +5809,19 @@ const IssueChatComposer = forwardRef<
           />
         ) : null}
 
+        {canSharePartnerComment ? (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="comment-partner-share">
+            <ToggleSwitch
+              checked={sharingAllowed && shareComment}
+              disabled={submitting || reassignmentPending}
+              title={reassignmentPending ? "Clear the reassignment to share this comment" : undefined}
+              aria-label="Share this comment with partners"
+              onCheckedChange={setShareComment}
+            />
+            {sharingAllowed && shareComment ? "Shared with partners" : "Internal only"}
+          </label>
+        ) : null}
+
         {showStop ? (
           <Button
             size="icon-sm"
@@ -5813,6 +5852,17 @@ const IssueChatComposer = forwardRef<
           {stopControl.error}
         </p>
       ) : null}
+
+      <SharedCopyConfirmDialog
+        open={shareConfirmOpen}
+        onOpenChange={setShareConfirmOpen}
+        mode="comment"
+        blocks={[{ label: "Comment", text: sharedBodyPreview }]}
+        onConfirm={() => {
+          setShareConfirmOpen(false);
+          void submitComment("shared");
+        }}
+      />
 
       {/* No-assignee warning modal (PAP-128 C): replaces the old press-Send-again toast. */}
       <AlertDialog
@@ -5920,6 +5970,7 @@ export function IssueChatThread({
   composerPause = null,
   composerDisabledReason = null,
   composerHint = null,
+  canSharePartnerComment = false,
   showComposer = true,
   showJumpToLatest,
   autoScrollToLatestOnInitialLoad = false,
@@ -6218,14 +6269,16 @@ export function IssueChatThread({
     onRefresh: onRefreshLatestComments,
   });
   const sendComposerComment = useCallback<IssueChatThreadProps["onAdd"]>(
-    async (body, reopen, reassignment, attachmentIds, clientRequestId, runSettings) => {
+    async (body, reopen, reassignment, attachmentIds, clientRequestId, runSettings, visibility) => {
       pendingSubmitScrollRef.current = true;
       clientRequestId ??= crypto.randomUUID();
       const attempt = beginSubmission(clientRequestId);
       try {
-        await (runSettings
-          ? onAdd(body, reopen, reassignment, attachmentIds, clientRequestId, runSettings)
-          : onAdd(body, reopen, reassignment, attachmentIds, clientRequestId));
+        await (visibility
+          ? onAdd(body, reopen, reassignment, attachmentIds, clientRequestId, runSettings, visibility)
+          : runSettings
+            ? onAdd(body, reopen, reassignment, attachmentIds, clientRequestId, runSettings)
+            : onAdd(body, reopen, reassignment, attachmentIds, clientRequestId));
       } catch (error) {
         rejectSubmission(attempt, error);
         throw error;
@@ -6923,6 +6976,7 @@ export function IssueChatThread({
                 composerPause={composerPause}
                 composerDisabledReason={composerDisabledReason}
                 composerHint={composerHint}
+                canSharePartnerComment={canSharePartnerComment}
                 issueStatus={issueStatus}
                 issueWorkMode={issueWorkMode}
                 onWorkModeChange={onWorkModeChange}

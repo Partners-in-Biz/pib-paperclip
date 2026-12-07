@@ -50,6 +50,7 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "get-client-facts": "allowed",
   "confirm-client-facts": "refused",
   "list-previews": "allowed",
+  "city-page-check": "refused",
   "cancel-previews": "refused",
   "set-rehearsal-preview": "refused",
   // Keywords, backlinks, content

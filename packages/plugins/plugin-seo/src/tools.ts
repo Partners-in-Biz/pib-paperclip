@@ -342,6 +342,15 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
         items: { type: "object", required: ["text", "href"], properties: { text: text("The phrase, exactly once on the page as plain text (3 to 200 characters)."), href: text("A path such as /buy-a-gun/ or a full http(s) URL on the sprint's own site.") }, additionalProperties: false },
       },
       allowReplace: flag("With bodyMode replace only: you really are rewriting the whole page (say why in the summary)"),
+      service: text("Money-page tasks only (hire guide, comparison, service × city): the service the page is about, so the review brief can check it is in the title and H1."),
+      city: text("Money-page tasks only: the city the page is about (same use as service)."),
+      pageKind: choice(["city"], "Say city to run the city-page check on a page that is not an area-pages task (area-pages tasks always run it on a v5 sprint)."),
+      localProof: {
+        type: "object",
+        description: "City pages: the proof that is specific to this place. Each string must appear in bodyHtml and on no sibling city page; at least 3 of the 5 kinds must count. A stat needs a number.",
+        properties: { roads: list("Real road or street names in the copy"), landmarks: list("Real landmarks or neighbourhoods in the copy"), stats: list("Local facts with a number, exactly as written in the copy"), address: text("The address as written in the copy"), directions: text("The directions sentence as written in the copy") },
+        additionalProperties: false,
+      },
       why: text("One sentence for the client, under this page in their approval email: why we changed it and how it should help search. Say should or helps; never promise a result."),
       label: text("Short name for the proposal, shown on the Needs you item."),
       client: {
@@ -419,6 +428,24 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     description:
       "After proposing client facts from the site's own pages, run this to verify all wordings still appear as visitor-visible text and lock the sheet so copy can use them. Fetches all source pages in parallel with a 20-second budget, checks each wording is present with correct word boundaries, and returns a compare-and-set result. On mismatches (wording not found, fetch failure, off-site URL, non-HTML, oversized page), returns the list and leaves the sheet draft for you to review. If the sheet changed between the check and the write, retries are safe.",
     parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Site",
+    name: "city-page-check",
+    displayName: "Check a city page",
+    description:
+      "Read-only: runs the check create-preview runs on a city page (area-pages task, or pageKind city) on a v5 sprint, so you can try your copy first. Compares the bodyHtml text with the sprint's other city pages (5-word shingles, place names ignored: refused from 60% the same, warning from 45%), requires the city in the title or H1, and counts the local proof (3 of 5 kinds). Nothing is saved or fetched.",
+    parametersSchema: schema(["sprintId", "pageUrl", "city", "bodyHtml"], {
+      sprintId,
+      pageUrl: text("The page the copy is for: a full URL or a path like /plumber-sandton on the sprint's site."),
+      taskId: text("The task this is for (from list-tasks)."),
+      title: text("Proposed <title>."),
+      h1: text("Proposed H1."),
+      bodyHtml: text("The page copy, as you would send it to create-preview."),
+      city: text("The city the page is about."),
+      pageKind: choice(["city"], "Say city for a page that is not an area-pages task."),
+      localProof: { type: "object", description: "Same as create-preview.", properties: { roads: list("Road names"), landmarks: list("Landmarks"), stats: list("Local facts with a number"), address: text("Address as written"), directions: text("Directions as written") }, additionalProperties: false },
+    }),
   },
   {
     group: "Site",

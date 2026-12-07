@@ -27,7 +27,7 @@ import { createEnv, type Actor } from "../src/service/common.js";
 import { activeTotals, displayTitle, isActiveSprint, overviewFor } from "../src/service/overview.js";
 import { changePlan, planChange } from "../src/service/plans.js";
 import { OUTRANK_DOC, SKILL_BODY } from "../src/skills.js";
-import { DEFAULT_DIRECTORIES, OUTRANK_90, TEMPLATE_ID, phaseForWeek } from "../src/templates/outrank-90.js";
+import { DEFAULT_DIRECTORIES, OUTRANK_90, TEMPLATE_ID, TEMPLATE_VERSION, phaseForWeek } from "../src/templates/outrank-90.js";
 import { BUSINESS_TYPES, PLANS, PLAN_TEMPLATE_IDS, allPlanTasks, businessTypeOf, defaultBusinessType, planOf, planTask } from "../src/templates/plans.js";
 import { PLAYBOOKS } from "../src/templates/playbooks.js";
 import { GEO_TASK_KEYS } from "../src/templates/geo.js";
@@ -224,6 +224,34 @@ describe("plan variants by business type", () => {
     expect(planOf(PLAN_TEMPLATE_IDS.professional).label).toBe("Professional services");
   });
 
+  it("v5: local and professional swap the post and cluster keys for money pages; software and ecommerce lists are unchanged", () => {
+    const keys = (type: (typeof BUSINESS_TYPES)[number]) => PLANS[type].tasks.map((t) => t.templateKey);
+    const OLD = ["w5-post-1", "w6-post-2", "w12-cluster-pick", "w12-cluster-publish"];
+    const NEW = ["w5-hire-guide", "w6-comparison", "w12-city-pick", "w12-service-city"];
+    for (const type of ["local", "professional"] as const) {
+      expect(keys(type), type).toEqual(expect.arrayContaining(NEW));
+      for (const old of OLD) expect(keys(type), `${type} ${old}`).not.toContain(old);
+      expect(keys(type), type).toEqual(expect.arrayContaining(["w5-repurpose-1", "w6-repurpose-2", "w4-case-studies"]));
+    }
+    expect(PLANS.local.tasks).toHaveLength(47); // 46 + w4-case-studies
+    expect(PLANS.professional.tasks).toHaveLength(46);
+    const by = (type: (typeof BUSINESS_TYPES)[number], key: string) => PLANS[type].tasks.find((t) => t.templateKey === key)!;
+    expect(by("local", "w5-hire-guide")).toMatchObject({ week: 5, taskType: "post-publish", playbook: "w5-hire-guide" });
+    expect(by("local", "w6-comparison")).toMatchObject({ week: 6, taskType: "post-publish" });
+    expect(by("local", "w12-city-pick")).toMatchObject({ week: 12, taskType: "cluster-pick" });
+    expect(by("local", "w12-service-city")).toMatchObject({ week: 12, taskType: "area-pages" });
+    // Snapshot: the software and ecommerce lists do not move.
+    expect(keys("saas")).toEqual(OUTRANK_90.tasks.map((t) => t.templateKey));
+    for (const old of OLD) expect(keys("saas")).toContain(old);
+    for (const n of NEW) expect(keys("saas")).not.toContain(n);
+    for (const n of [...NEW, "w4-case-studies"]) expect(keys("ecommerce"), n).not.toContain(n);
+    expect(keys("ecommerce")).toMatchSnapshot();
+    expect(keys("saas")).toMatchSnapshot();
+    // New keys carry their own playbooks, ending in the link audit; the old keys' playbooks are not touched.
+    for (const n of NEW.filter((k) => k !== "w12-city-pick")) expect(PLAYBOOKS[n]!.steps.join(" "), n).toContain("internal-link-audit");
+    for (const old of OLD) expect(PLAYBOOKS[old], old).toBeDefined();
+  });
+
   it("defaults a client to a local service business and our own sites to software", () => {
     expect(defaultBusinessType(true)).toBe("local");
     expect(defaultBusinessType(false)).toBe("saas");
@@ -409,6 +437,23 @@ describe("change-plan", () => {
     expect((env.ctx.issues.update as ReturnType<typeof vi.fn>).mock.calls.some(([id, patch]) => id === "iss-uc" && (patch as Row).status === "cancelled")).toBe(true);
     expect(executes.some((e) => e.sql.startsWith(`UPDATE ${NAMESPACE}.sprint_tasks SET`) && e.params.includes("na"))).toBe(true);
     expect(await changePlan(env, "co-1", person, { sprintId: "s1", businessType: "saas" })).toMatchObject({ unchanged: true });
+  });
+
+  it("a v4 local sprint moved by change-plan swaps its untouched post keys for the money pages and lands on version 5", async () => {
+    const OLD: Array<[string, number, string, string]> = [["w5-post-1", 5, "Publish post 1: a local guide or FAQ customers search for", "post-publish"], ["w6-post-2", 6, "Publish post 2: answer a common customer question", "post-publish"], ["w12-cluster-pick", 12, "Pick one local topic for a small cluster of posts", "cluster-pick"], ["w12-cluster-publish", 12, "Publish 3–5 supporting posts around the guide, all linked", "page-write"]];
+    const local = PLANS.local.tasks.filter((t) => !["w5-hire-guide", "w6-comparison", "w12-city-pick", "w12-service-city", "w4-case-studies"].includes(t.templateKey)).map((t, i) => taskRow(t, i));
+    const old = OLD.map(([key, week, title, type], i) => ({ ...taskRow(PLANS.local.tasks[0]!, 100 + i), template_key: key, week, title, task_type: type, playbook_key: key }));
+    const started = { ...old[0]!, status: "in_progress", issue_id: "iss-p1" };
+    const { env, executes } = fakeCtx({ sprint: { ...sprintRow, template_id: PLAN_TEMPLATE_IDS.local }, tasks: [...local, started, ...old.slice(1)], backlinks: [] });
+    const result = await changePlan(env, "co-1", person, { sprintId: "s1", businessType: "professional" });
+    expect(result).toMatchObject({ businessType: "professional", previous: "local" });
+    // Untouched old keys are dropped (the new keys take their place); the one a person started stays.
+    expect(result).toMatchObject({ tasksStillOpen: expect.any(Array) });
+    expect(executes.some((e) => e.sql.startsWith(`INSERT INTO ${NAMESPACE}.sprint_tasks`) && e.params.includes("w6-comparison") && e.params.includes("w12-service-city"))).toBe(true);
+    expect(executes.filter((e) => e.sql.startsWith(`UPDATE ${NAMESPACE}.sprint_tasks SET`) && e.params.includes("na")).length).toBeGreaterThanOrEqual(3);
+    const setVersion = executes.find((e) => e.sql.startsWith(`UPDATE ${NAMESPACE}.sprints SET`) && e.params.includes(PLAN_TEMPLATE_IDS.professional));
+    expect(setVersion?.params).toContain(TEMPLATE_VERSION);
+    expect(TEMPLATE_VERSION).toBe(5);
   });
 
   it("refuses a sprint without a plan and an unknown business type", async () => {

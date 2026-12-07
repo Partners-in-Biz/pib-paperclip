@@ -43,9 +43,9 @@ describe("the GEO tasks (an add-on a person switches on, in no plan)", () => {
       expect(plan.tasks.filter((t) => GEO_TASK_KEYS.includes(t.templateKey)), type).toEqual([]);
       expect(plan.tasks.map((t) => t.week)).toEqual([...plan.tasks.map((t) => t.week)].sort((a, b) => a - b));
     }
-    expect([PLANS.saas, PLANS.local, PLANS.professional, PLANS.ecommerce].map((p) => p.tasks.length)).toEqual([42, 46, 46, 45]);
+    expect([PLANS.saas, PLANS.local, PLANS.professional, PLANS.ecommerce].map((p) => p.tasks.length)).toEqual([42, 47, 46, 45]);
     expect(dueDayFor(13, 90)).toBe(90);
-    expect(TEMPLATE_VERSION).toBe(4);
+    expect(TEMPLATE_VERSION).toBe(5);
   });
 
   it("has a playbook for each, naming the tools that exist, the honest limits and the client's policy", () => {
@@ -147,6 +147,17 @@ describe("switching AI search on adds the GEO tasks; the daily plan upgrade neve
     const current = seoHost({ routes: sprintRoutes });
     expect((await upgradeSprintPlan(current.env, info, await sprint(current, { templateVersion: 4 }), null)).upgraded).toBe(false);
     expect(current.executes).toHaveLength(0);
+  });
+
+  it("a seeded v4 sprint stays on version 4 after the daily job, whatever its plan, and keeps its stored titles", async () => {
+    const info = await companyInfo(seoHost({ routes: sprintRoutes }).env, "co-1");
+    for (const templateId of ["outrank-90", "outrank-90-local", "outrank-90-professional"]) {
+      const h = seoHost({ routes: [has(["w5-post-1", "w6-post-2"]), ...sprintRoutes] });
+      const result = await upgradeSprintPlan(h.env, info, await sprint(h, { templateVersion: 4, templateId }), { id: "agent-1", status: "idle" });
+      expect(result, templateId).toMatchObject({ upgraded: false, rewritten: 0 });
+      expect(h.executes, templateId).toHaveLength(0);
+      expect(h.comments, templateId).toHaveLength(0);
+    }
   });
 });
 
