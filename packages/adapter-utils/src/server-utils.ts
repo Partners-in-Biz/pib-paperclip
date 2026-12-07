@@ -2355,7 +2355,9 @@ export function boundContinuationHistory(
 ): ContinuationHistoryWindow {
   const maxMessages = limits.maxMessages ?? CONTINUATION_HISTORY_MAX_MESSAGES;
   const maxBytes = limits.maxBytes ?? CONTINUATION_HISTORY_MAX_BYTES;
-  const messages = continuation.messages;
+  // A wake payload that only carries a resume delta (or an older stored envelope) has no
+  // top-level messages; a cold or reset session then renders no prior history instead of crashing.
+  const messages = continuation.messages ?? [];
   const size = (message: ContinuationMessage) => Buffer.byteLength(message.body ?? "", "utf8");
   if (messages.length <= maxMessages && messages.reduce((total, message) => total + size(message), 0) <= maxBytes) {
     return { messages, omitted: null };
