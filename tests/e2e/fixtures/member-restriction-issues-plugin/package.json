@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Browser-test fixture (PAR-13267): one plugin page that renders the SDK IssuesList. No build step.",
+  "engines": {
+    "node": ">=24.11.0"
+  },
   "paperclipPlugin": {
     "manifest": "./manifest.js",
     "worker": "./worker.js",
