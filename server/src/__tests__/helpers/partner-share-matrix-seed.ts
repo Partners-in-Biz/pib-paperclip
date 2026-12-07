@@ -3,8 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import {
-  agentApiKeys, agents, approvals, authUsers, boardApiKeys, budgetPolicies, companies, companyMemberships,
-  companySecrets, goals, heartbeatRuns, issueComments, issues, plugins, projectPartnerShares, projects, type Db,
+  agentApiKeys, agents, approvals, authUsers, boardApiKeys, budgetPolicies, chatEndpoints, companies, companyMemberships,
+  companySecrets, goals, heartbeatRuns, issueComments, issues, plugins, projectPartnerShares, projects, toolApplications,
+  toolConnections, type Db,
 } from "@paperclipai/db";
 import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
@@ -126,19 +127,52 @@ export async function seedHost(db: Db, options: { namespace: string; partnerId: 
   return { hostId, hostIds, markers: Object.values(markers) };
 }
 
+/** An active host chat endpoint per provider, for the webhook refusal test; returns each `publicId`. */
+export async function seedHostChatEndpoints(db: Db, hostId: string, agentId: string, providers: Array<"slack" | "speko" | "agentmail">) {
+  const publicIds: Record<string, string> = {};
+  for (const provider of providers) {
+    const [application] = await db.insert(toolApplications).values({ companyId: hostId, name: provider, type: "chat" }).returning();
+    const connectionId = randomUUID();
+    await db.insert(toolConnections).values({ id: connectionId, companyId: hostId, applicationId: application!.id, name: provider,
+      uid: connectionId, transport: "chat_sdk", connectionPurpose: "channel" });
+    publicIds[provider] = randomUUID();
+    await db.insert(chatEndpoints).values({ companyId: hostId, connectionId, provider, publicId: publicIds[provider]!,
+      assignedAgentId: agentId, status: "active",
+      ...(provider === "agentmail" ? { publicationMode: "explicit" as const, externalExecutionPolicy: "agent" as const } : {}) });
+  }
+  return publicIds;
+}
+
 /**
- * Row counts per table of every `public` table with a `company_id` column, for one company.
+ * Row counts per table of every `public` table with a `company_id` column, for one company, and of every
+ * table in `pluginSchemas` (the Partners plugin namespace) with a column that names a company
+ * (`company_id`, `*_company_id` other than CRM ids, `company_a_id`, `company_b_id`), keyed `schema.table`.
  * `extraWhere` adds a SQL condition (a fixed string from the test, never input) for named tables.
  */
-export async function companyRowCounts(db: Db, companyId: string, extraWhere: Record<string, string> = {}) {
+export async function companyRowCounts(db: Db, companyId: string, extraWhere: Record<string, string> = {},
+  pluginSchemas: string[] = []) {
   const tables = await db.execute(sql`SELECT table_name FROM information_schema.columns
     WHERE table_schema = 'public' AND column_name = 'company_id' ORDER BY table_name`);
   const names = (tables as unknown as Array<{ table_name: string }>).map((row) => row.table_name);
+  const queries = names.map((name) =>
+    `SELECT '${name}' AS t, count(*)::int AS n FROM "public"."${name}" WHERE company_id = $1${extraWhere[name] ? ` AND ${extraWhere[name]}` : ""}`);
+  if (pluginSchemas.length > 0) {
+    const columns = await db.execute(sql`SELECT table_schema, table_name, column_name FROM information_schema.columns
+      WHERE table_schema IN (${sql.join(pluginSchemas.map((schema) => sql`${schema}`), sql`, `)})
+        AND (column_name LIKE '%company\\_id' OR column_name IN ('company_a_id', 'company_b_id'))
+        AND column_name NOT LIKE 'crm\\_%' ORDER BY table_schema, table_name, column_name`);
+    const byTable = new Map<string, string[]>();
+    for (const row of columns as unknown as Array<{ table_schema: string; table_name: string; column_name: string }>) {
+      const key = `"${row.table_schema}"."${row.table_name}"`;
+      byTable.set(key, [...(byTable.get(key) ?? []), `"${row.column_name}" = $1::uuid::text`]);
+    }
+    for (const [table, conditions] of byTable) {
+      queries.push(`SELECT '${table.replaceAll("\"", "")}' AS t, count(*)::int AS n FROM ${table} WHERE ${conditions.join(" OR ")}`);
+    }
+  }
   const counts: Record<string, number> = {};
-  for (let start = 0; start < names.length; start += 50) {
-    const union = names.slice(start, start + 50)
-      .map((name) => `SELECT '${name}' AS t, count(*)::int AS n FROM "public"."${name}" WHERE company_id = $1${extraWhere[name] ? ` AND ${extraWhere[name]}` : ""}`)
-      .join(" UNION ALL ");
+  for (let start = 0; start < queries.length; start += 50) {
+    const union = queries.slice(start, start + 50).join(" UNION ALL ");
     const rows = await db.$client.unsafe(union, [companyId]) as unknown as Array<{ t: string; n: number }>;
     for (const row of rows) counts[row.t] = row.n;
   }
