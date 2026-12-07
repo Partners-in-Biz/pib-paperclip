@@ -13,7 +13,7 @@ const SWITCHES = [
 ] as const;
 
 describe("planning canvas switches", () => {
-  const saved = {
+  const saved: Record<string, string | undefined> = {
     ...Object.fromEntries(SWITCHES.map(([name]) => [name, process.env[name]])),
     PLANNING_CANVAS_UNFURL: process.env.PLANNING_CANVAS_UNFURL,
   };
