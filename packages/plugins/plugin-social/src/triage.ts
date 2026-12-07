@@ -1,3 +1,4 @@
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 /**
  * Social inbox triage: built-in keyword rules, improved by Jev (kit
  * decisions.ts) when a key is set.
@@ -312,7 +313,7 @@ export function replyQueueSteps(): string[] {
 }
 
 /** One issue per account per day: create it, or comment on today's. Returns the issue id. */
-async function queueForAgent(ctx: PluginContext, config: SocialConfig, account: AccountRow, items: Array<{ item: InboxItemRow; triage: Triage }>, now: Date): Promise<string | null> {
+async function queueForAgent(ctx: PluginContext, config: SocialConfig, account: AccountRow, items: Array<{ item: InboxItemRow; triage: Triage }>, now: Date, cause?: WakeActor): Promise<string | null> {
   const companyId = config.companyId;
   const day = localDate(now, config.timezone);
   const key = digestKey(companyId, account.id, day);
@@ -328,7 +329,7 @@ async function queueForAgent(ctx: PluginContext, config: SocialConfig, account: 
   if (existing) {
     try {
       await ctx.issues.createComment(existing, [`${items.length} more to reply to:`, "", ...lines].join("\n"), companyId);
-      if (assignee.assigneeAgentId) await wakeIssue(ctx, existing, companyId, "New social comments to reply to");
+      if (assignee.assigneeAgentId) await wakeIssue(ctx, existing, companyId, "New social comments to reply to", cause);
       return existing;
     } catch (error) {
       ctx.logger.info("Social inbox digest comment failed; opening a new issue", { issueId: existing, error: error instanceof Error ? error.message : String(error) });
@@ -357,6 +358,7 @@ async function queueForAgent(ctx: PluginContext, config: SocialConfig, account: 
       assigneeAgentId: assignee.assigneeAgentId,
       assigneeUserId: assignee.assigneeUserId,
       wakeReason: "Social comments need replies",
+      wakeActor: cause,
     });
     try {
       await ctx.state.set(key, issue.id);
@@ -371,9 +373,9 @@ async function queueForAgent(ctx: PluginContext, config: SocialConfig, account: 
 }
 
 /** A person asked for a draft on this item: it joins the account's reply queue for today, whatever triage said. */
-export async function askAgentForDraft(ctx: PluginContext, config: SocialConfig, account: AccountRow, item: InboxItemRow, now = new Date()): Promise<string | null> {
+export async function askAgentForDraft(ctx: PluginContext, config: SocialConfig, account: AccountRow, item: InboxItemRow, now = new Date(), cause?: WakeActor): Promise<string | null> {
   const triage = (item.triage as Triage | null) ?? ruleTriage(item);
-  const issueId = await queueForAgent(ctx, config, account, [{ item, triage }], now);
+  const issueId = await queueForAgent(ctx, config, account, [{ item, triage }], now, cause);
   if (issueId) await saveInboxTriage(ctx, config.companyId, item.id, { triage: { ...triage, issueId }, issueId });
   return issueId;
 }

@@ -15,7 +15,8 @@
  *   Closing the issue never approves anything.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { reviewerAgentId, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
+import { reviewerAgentId, wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
+import { wakeCauseOf } from "./wake-cause.js";
 import { activeDelegateEntry, approverOf, delegateBlockers, delegateFacts, getDelegate, type DelegateEntry } from "./approval-delegate.js";
 import { defaultPolicy, getPolicy, policySummary, type ApprovalPolicy } from "./approval-policy.js";
 import { clientPrefix, scopeOfRow } from "./clients.js";
@@ -46,6 +47,9 @@ export interface ReviewActor {
   companyId: string;
   userId: string | null;
   isAgent: boolean;
+  /** The agent and its run when an agent acts: a wake it causes names both (PAR-17088). */
+  agentId?: string | null;
+  runId?: string | null;
 }
 
 function errorMessage(error: unknown): string {
@@ -241,6 +245,7 @@ export async function handReviewIssue(
   to: { agentId: string } | { userId: string },
   comment: string,
   wakeReason: string,
+  cause?: WakeActor,
 ): Promise<boolean> {
   try {
     const issueId = await reviewIssueOf(ctx, companyId, post.id);
@@ -256,7 +261,7 @@ export async function handReviewIssue(
     const patch = { status: "todo" as const, assigneeAgentId: to.agentId, assigneeUserId: null };
     await ctx.issues.update(issueId, patch, companyId);
     await ctx.issues.createComment(issueId, comment, companyId);
-    await wakeIssue(ctx, issueId, companyId, wakeReason);
+    await wakeIssue(ctx, issueId, companyId, wakeReason, cause);
     return true;
   } catch (error) {
     ctx.logger.info("Social review hand-off skipped", { postId: post.id, error: errorMessage(error) });
@@ -298,14 +303,14 @@ export async function handToSocialAgent(
   ctx: PluginContext,
   companyId: string,
   post: PostRow,
-  input: { task: SocialTask; note: string; wakeReason: string },
+  input: { task: SocialTask; note: string; wakeReason: string; cause?: WakeActor },
 ): Promise<string | null> {
   try {
     const targets = await handoffTargets(ctx, companyId, post);
     if (!targets.social) return null;
     const existing = await reviewIssueOf(ctx, companyId, post.id);
     if (existing && (await issueOpen(ctx, companyId, existing))) {
-      return (await handReviewIssue(ctx, companyId, post, targets.social, input.note, input.wakeReason)) ? existing : null;
+      return (await handReviewIssue(ctx, companyId, post, targets.social, input.note, input.wakeReason, input.cause)) ? existing : null;
     }
     const social = targets.social;
     const names = await destinationNames(ctx, companyId, post);
@@ -324,6 +329,7 @@ export async function handToSocialAgent(
       originId: `${SOCIAL_ORIGINS.review}${post.id}`,
       ...("agentId" in social ? { assigneeAgentId: social.agentId } : { assigneeUserId: social.userId }),
       wakeReason: input.wakeReason,
+      wakeActor: input.cause,
     });
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
     return issue.id;
@@ -339,12 +345,12 @@ export async function handToSocialAgent(
  * (`review:<postId>`). Never the person's weekly issue. Returns the issue id, or null when the hand-off failed (the caller then
  * hands the post to the person, as without a delegate). Never throws.
  */
-export async function handToDelegate(ctx: PluginContext, companyId: string, post: PostRow, agentId: string, note: string): Promise<string | null> {
+export async function handToDelegate(ctx: PluginContext, companyId: string, post: PostRow, agentId: string, note: string, cause?: WakeActor): Promise<string | null> {
   const wakeReason = "Social post needs the delegated approver";
   try {
     const existing = await reviewIssueOf(ctx, companyId, post.id);
     if (existing && (await issueOpen(ctx, companyId, existing))) {
-      return (await handReviewIssue(ctx, companyId, post, { agentId }, note, wakeReason)) ? existing : null;
+      return (await handReviewIssue(ctx, companyId, post, { agentId }, note, wakeReason, cause)) ? existing : null;
     }
     const issue = await createIssueSafely(ctx, {
       companyId,
@@ -356,6 +362,7 @@ export async function handToDelegate(ctx: PluginContext, companyId: string, post
       originId: `${SOCIAL_ORIGINS.review}${post.id}`,
       assigneeAgentId: agentId,
       wakeReason,
+      wakeActor: cause,
     });
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
     return issue.id;
@@ -394,12 +401,12 @@ export async function routePostReview(ctx: PluginContext, actor: ReviewActor, po
       if (reviewer) {
         await ctx.issues.update(existing, { status: "todo", assigneeAgentId: reviewer, assigneeUserId: null }, companyId);
         await ctx.issues.createComment(existing, "The post was sent for review again. Check the latest version.", companyId);
-        await wakeIssue(ctx, existing, companyId, "Social post sent for review again");
+        await wakeIssue(ctx, existing, companyId, "Social post sent for review again", wakeCauseOf(actor));
       } else if (social) {
         const patch = "agentId" in social ? { status: "todo" as const, assigneeAgentId: social.agentId, assigneeUserId: null } : { status: "todo" as const, assigneeAgentId: null, assigneeUserId: social.userId };
         await ctx.issues.update(existing, patch, companyId);
         await ctx.issues.createComment(existing, "The post was sent for review again. Earlier client links no longer match it: make a new one with `request-client-approval`.", companyId);
-        if ("agentId" in social) await wakeIssue(ctx, existing, companyId, "Social post sent for review again");
+        if ("agentId" in social) await wakeIssue(ctx, existing, companyId, "Social post sent for review again", wakeCauseOf(actor));
       }
       return existing;
     }
@@ -421,6 +428,7 @@ export async function routePostReview(ctx: PluginContext, actor: ReviewActor, po
           ? "agentId" in social ? { assigneeAgentId: social.agentId } : { assigneeUserId: social.userId }
           : {}),
       wakeReason: reviewer ? "Social post needs a review" : "Social post needs the client's approval",
+      wakeActor: wakeCauseOf(actor),
     });
     await ctx.db.execute(`UPDATE ${table(ctx, "posts")} SET review_issue_id = $3 WHERE id = $1 AND company_id = $2`, [post.id, companyId, issue.id]);
     return issue.id;

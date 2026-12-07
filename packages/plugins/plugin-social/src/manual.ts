@@ -1,3 +1,4 @@
+import { wakeCauseOf } from "./wake-cause.js";
 /**
  * Manual accounts: a platform account with no publishing link. The platform has not approved our app yet (TikTok),
  * or a person prefers to post there themselves. Posts to it are drafted, reviewed, approved and scheduled like any
@@ -68,12 +69,13 @@ export async function addManualAccountRecord(ctx: PluginContext, viewer: Viewer,
   });
   if (!personal) {
     // Same follow-ups as a signed-in account: the scope's first plan, and the agent that asked for this platform is told.
-    await startPlan(ctx, viewer.companyId, target);
+    await startPlan(ctx, viewer.companyId, target, wakeCauseOf(viewer));
     await resolveConnectRequests(
       ctx,
       viewer.companyId,
       { platform, accountId: saved.id, displayName, scope: target.scope, reconnectIssueId: null, reconnected: false },
       target.client?.name ?? null,
+      wakeCauseOf(viewer),
     );
   }
   return { id: saved.id, platform, displayName, handle: `@${handle}`, manual: true, belongsTo: personal ? "My Social" : scopeLabel(target) };

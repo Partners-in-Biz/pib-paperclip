@@ -5,7 +5,7 @@
  * or the owner. The claim row in `handoffs` makes it safe to call twice.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { routeWork, teamAgentId, wakeIssue, type TeamRoleKey } from "@partnersinbiz/pib-plugin-kit";
+import { routeWork, teamAgentId, wakeIssue, type TeamRoleKey, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix } from "./clients.js";
 import { destinationsForPost, getAccountsByIds, postMedia, table, type PostRow } from "./db.js";
 import { clip, SocialError } from "./domain.js";
@@ -119,7 +119,7 @@ export async function requestCreative(
   ctx: PluginContext,
   companyId: string,
   post: PostRow,
-  input: { brief?: string | null; format?: string | null; durationS?: number | null },
+  input: { brief?: string | null; format?: string | null; durationS?: number | null; cause?: WakeActor },
 ): Promise<CreativeOutcome> {
   if (post.status !== "draft" && post.status !== "review") throw new SocialError(`The post is ${post.status.replace("_", " ")}: only a draft or a post in review can ask for media.`);
   const format = input.format === "video" ? "video" : "image";
@@ -144,7 +144,7 @@ export async function requestCreative(
     const patch = assignee.assigneeAgentId ? { status: "todo" as const, assigneeAgentId: assignee.assigneeAgentId, assigneeUserId: null } : { status: "todo" as const, assigneeAgentId: null, assigneeUserId: assignee.assigneeUserId ?? null };
     await ctx.issues.update(known, patch, companyId);
     await ctx.issues.createComment(known, `The post needs new media.${brief ? `\n\n**Brief:** ${brief}` : " Check the post's latest text."}`, companyId);
-    if (assignee.assigneeAgentId) await wakeIssue(ctx, known, companyId, "New media requested for a social post");
+    if (assignee.assigneeAgentId) await wakeIssue(ctx, known, companyId, "New media requested for a social post", input.cause);
     return { issueId: known, created: false, assignedTo: assignee.via, message: "The earlier creative request was reopened." };
   }
 
@@ -173,6 +173,7 @@ export async function requestCreative(
     assigneeAgentId: assignee.assigneeAgentId,
     assigneeUserId: assignee.assigneeUserId,
     wakeReason: "A social post needs media",
+    wakeActor: input.cause,
   });
   await ctx.db.execute(`UPDATE ${handoffs} SET issue_id = $3 WHERE key = $1 AND company_id = $2`, [key, companyId, issue.id]);
   return { issueId: issue.id, created: true, assignedTo: assignee.via, message: `Creative request opened for ${assignee.via}.` };
