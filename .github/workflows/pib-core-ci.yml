@@ -194,6 +194,19 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t changed < <(git diff --name-only --diff-filter=AMR "origin/${BASE_REF}...HEAD" | grep -E '\.test\.tsx?$' || true)
+          # The chat suite alone outlasts this 8 minute step (see CHAT_SUITE in scripts/ci/pib-core-related-tests.sh), so
+          # any PR that edits it timed out here (PAR-17144). A changed chat suite is in the related set, which sends it to
+          # the related-chat job (3 line-range shards, blocking), so it is left out here.
+          CHAT_SUITE='server/src/__tests__/chat-channels.integration.test.ts'
+          kept=()
+          for f in "${changed[@]}"; do
+            if [ "$f" = "$CHAT_SUITE" ]; then
+              echo "::notice::$CHAT_SUITE runs in the related-chat job, not in this step."
+            else
+              kept+=("$f")
+            fi
+          done
+          changed=("${kept[@]}")
           if [ "${#changed[@]}" -eq 0 ]; then
             echo "no changed test files"
             exit 0
