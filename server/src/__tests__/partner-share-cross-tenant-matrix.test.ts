@@ -98,7 +98,6 @@ const ALLOWED: Record<string, string> = {
  * exempt from the refusal check until the fix lands; remove the row with the fix.
  */
 const KNOWN_LEAKS: Record<string, string> = {
-  "GET /api/environment-leases/{leaseId}": "PAR-17024: any board user reads any company's lease by id; the route checks board access only (environments.ts)",
 };
 
 /**
