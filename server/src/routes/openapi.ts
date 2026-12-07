@@ -1358,6 +1358,11 @@ for (const [method, path, summary, body] of [
   ["post", `${SHARED_PROJECTS}/{shareId}/accept`, "Accept a pending project share", undefined],
   ["post", `${SHARED_PROJECTS}/{shareId}/decline`, "Decline a pending project share", undefined],
   ["delete", `${SHARED_PROJECTS}/{shareId}`, "Leave an active project share", undefined],
+  // M4 stage 3 (PAR-16431): the partner read surface, people only.
+  ["get", `${SHARED_PROJECTS}/{shareId}`, "Read a project another company shares with this company", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues`, "List the tasks shared in a shared project (status, q, cursor)", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}`, "Read one shared task (its shared copy)", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "List the shared comments of a shared task", undefined],
 ] as const) {
   registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
 }

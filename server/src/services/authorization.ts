@@ -691,6 +691,15 @@ function issuePrivacyCondition(actor: AuthorizationActor): SQL<boolean> {
     and exists (select 1 from ${companyMemberships} m where m.company_id = ${issues.companyId}
       and m.principal_type = 'user' and m.principal_id = ${userId} and m.status = 'active'))`, own);
 }
+/**
+ * What a host member with no grants may read (plan PAR-16416 5.2): the privacy
+ * predicate with no principal. Not a full ancestor walk (see above), holds no
+ * privacy-mode check, and refers to the unaliased `issues` table. The bar for
+ * partner reads; never use `issueReadSqlCondition` there (instance-admin exits).
+ */
+export function issueReadableWithoutGrantsSqlCondition(): SQL<boolean> {
+  return issuePrivacyPrincipalCondition({ type: "none" });
+}
 export async function canActorReadIssuePrivacy(db: Db | DbTransaction, actor: AuthorizationActor, issue: IssuePrivacyRow) {
   return db.select({ id: issues.id }).from(issues)
     .where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId), issuePrivacyCondition(actor)))
