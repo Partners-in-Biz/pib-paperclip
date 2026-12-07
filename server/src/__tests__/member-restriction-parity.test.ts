@@ -95,6 +95,15 @@ const LATER_ADDITIONS: Array<{ call: string; path: string[]; commit: string }> =
   { call: "agent (strip)", path: ["lifecycleStatusDetail"], commit: "d93a195e6 (PAR-9962, #1184)" },
   { call: "dashboard", path: ["taskActivity"], commit: "cc4f8d2b2 (#1353)" },
   { call: "company record", path: ["hostAiLoginAllowed"], commit: "53405cde39 (PAR-16382, #1547)" },
+  { call: "comment on somebody else's task", path: ["externalSharedProjectId"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "comment on somebody else's task", path: ["visibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "task list", path: ["*", "externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "open task of somebody else", path: ["externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "own task (strip: task)", path: ["externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "task create (strip)", path: ["externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "task patch (strip)", path: ["externalVisibility"], commit: "e23faed5e7 (PAR-16427, #1557)" },
+  { call: "open task of somebody else", path: ["sharedCopy"], commit: "cdaf9d5467 (PAR-16429, #1571)" },
+  { call: "own task (strip: task)", path: ["sharedCopy"], commit: "cdaf9d5467 (PAR-16429, #1571)" },
 ];
 const dropPath = (node: unknown, [key, ...rest]: string[]): void => {
   if (!node || typeof node !== "object") return;
