@@ -143,6 +143,40 @@ const SNUPIT: DirectorySeed = { source: "Snupit", domain: "snupit.co.za", dr: nu
 const YELL: DirectorySeed = { source: "Yell South Africa", domain: "yell.co.za", dr: null };
 const SHOWME: DirectorySeed = { source: "Showme", domain: "showme.co.za", dr: null };
 
+/**
+ * PAR-16197 T5b: free South African directories and listing sites, each answering HTTP 200 on its home page when checked live
+ * to a plain GET with no custom User-Agent (the check output is in the PR). They feed the 80-citation target; a site that later stops answering is dropped here.
+ * Brabys, Cylex, Yell and Yellosa are real but answer a script with 403 (a bot wall), so they stay in the plans as before and
+ * are not counted in this list.
+ */
+export const SA_DIRECTORY_SEEDS: DirectorySeed[] = [
+  { source: "SA Business Listings", domain: "sabusinesslistings.co.za", dr: null },
+  { source: "Seek A Biz", domain: "seekabiz.co.za", dr: null },
+  { source: "EasyInfo", domain: "easyinfo.co.za", dr: null },
+  { source: "Callupcontact", domain: "callupcontact.com", dr: null },
+  { source: "The Business Directory (SA)", domain: "thebusinessdirectory.co.za", dr: null },
+  { source: "SA Directory", domain: "sa-directory.co.za", dr: null },
+  { source: "ZA Listings", domain: "zalistings.co.za", dr: null },
+  { source: "Best Directory", domain: "bestdirectory.co.za", dr: null },
+  { source: "Easy Directory SA", domain: "easydirectorysa.co.za", dr: null },
+  { source: "BizShare", domain: "bizshare.co.za", dr: null },
+  { source: "FNB Directory", domain: "fnbdirectory.co.za", dr: null },
+  { source: "Business Pages", domain: "businesspages.co.za", dr: null },
+  { source: "SurfMzansi", domain: "surfmzansi.co.za", dr: null },
+  { source: "Allsorts Directory", domain: "allsortsdirectory.co.za", dr: null },
+  { source: "AD5 town directories", domain: "ad5.co.za", dr: null },
+  { source: "The Whereabouts", domain: "whereabouts.co.za", dr: null },
+  { source: "BizBoost", domain: "bizboostza.co.za", dr: null },
+  { source: "Capelink", domain: "capelink.co.za", dr: null },
+  { source: "SA Biz Directory", domain: "sabizdirectory.co.za", dr: null },
+  { source: "Bizcommunity", domain: "bizcommunity.com", dr: null },
+  { source: "Tuugo South Africa", domain: "tuugo.co.za", dr: null },
+  { source: "Find Us Here", domain: "find-us-here.com", dr: null },
+  { source: "Business Directory (SA)", domain: "business-directory.co.za", dr: null },
+  { source: "Tupalo", domain: "tupalo.com", dr: null },
+  { source: "Express Business Directory", domain: "expressbusinessdirectory.com", dr: null },
+];
+
 /** Local service business: Google Business Profile, maps, SA directories and a review site. */
 export const LOCAL_SOURCES: DirectorySeed[] = [
   GBP,
@@ -160,6 +194,7 @@ export const LOCAL_SOURCES: DirectorySeed[] = [
   HOTFROG,
   SHOWME,
   { source: "YelloSA", domain: "yellosa.co.za", dr: null },
+  ...SA_DIRECTORY_SEEDS,
 ];
 
 /** Professional services: the local basics plus LinkedIn, B2B and professional directories. */
@@ -179,6 +214,7 @@ export const PROFESSIONAL_SOURCES: DirectorySeed[] = [
   SNUPIT,
   { source: "Kompass South Africa (B2B)", domain: "za.kompass.com", dr: null },
   { source: "Clutch (agencies and consultancies)", domain: "clutch.co", dr: null },
+  ...SA_DIRECTORY_SEEDS,
 ];
 
 /** Online shop: Google Shopping, a price comparison site, review sites and the main directories. */

@@ -1166,6 +1166,15 @@ export async function insertBacklinks(db: SeoDb, links: NewBacklink[]): Promise<
   return result.rowCount;
 }
 
+/** Live citation and directory backlinks of a sprint: the citation count of the T5b target (engine/citations.ts). */
+export async function countLiveCitations(db: SeoDb, companyId: string, sprintId: string): Promise<number> {
+  const rows = await db.query(
+    `SELECT count(*)::int AS n FROM ${t("backlinks")} WHERE company_id = $1 AND sprint_id = $2 AND type IN ('directory', 'citation') AND status = 'live'`,
+    [companyId, sprintId],
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function listBacklinks(db: SeoDb, companyId: string, sprintId: string, filter: { status?: string; type?: string } = {}): Promise<Backlink[]> {
   const where = ["company_id = $1", "sprint_id = $2"];
   const params: unknown[] = [companyId, sprintId];

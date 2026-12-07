@@ -3,6 +3,7 @@
  * what the agent does afterwards. Pure.
  */
 import { gscInspectLink, gscUsersLink } from "../integrations/google-sa.js";
+import type { WeakestProfile } from "./gbp.js";
 import type { NewNeedsYouItem } from "./needs-you.js";
 import {
   ANALYTICS_URL,
@@ -315,5 +316,49 @@ export function geoFirewallItem(sprint: SprintLike, bots: Array<{ token: string;
     check: "geo_firewall",
     taskIds,
     optional: true,
+  };
+}
+
+/** The two monthly Google Business lines' keys (PAR-16197 T5b). The month is part of the key: one line per sprint per month. */
+export function monthlyGbpKeys(month: string): { record: string; reviews: string } {
+  return { record: `gbp-record:${month}`, reviews: `gbp-reviews:${month}` };
+}
+
+/** "Record this month's Google Business numbers": closes itself once a snapshot under 30 days old exists, or when the month is over. */
+export function gbpRecordItem(input: { month: string; sprintId: string; lastOn: string | null }): NewNeedsYouItem {
+  return {
+    key: monthlyGbpKeys(input.month).record,
+    kind: "task",
+    title: `Record this month's Google Business numbers (${input.month})`,
+    why: input.lastOn
+      ? `The last numbers recorded for this profile are from ${input.lastOn}. Review counts and ratings are typed in (there is no Google API), and the review routing and the profile checks only see what is recorded.`
+      : "No Google Business numbers are recorded for this sprint yet. Review counts and ratings are typed in (there is no Google API), and the review routing and the profile checks only see what is recorded.",
+    steps: [
+      "Open the Google Business Profile of each location (or ask the client for the numbers).",
+      "Note the total reviews, the rating, how many reviews have waited over 48 hours for a reply, the primary category and the website link.",
+      `Record them with record-gbp-snapshot for sprint ${input.sprintId}, once per location.`,
+    ],
+    links: [],
+    after: "Runs gbp-check on the new numbers and uses them to pick the location to ask reviews for.",
+    check: "gbp_month",
+    taskIds: [],
+  };
+}
+
+/** "Ask for Google reviews this month: <location>": advice for a person or the client; nothing is sent to customers. */
+export function gbpReviewsItem(input: { month: string; weakest: WeakestProfile; numbersFrom: string | null }): NewNeedsYouItem {
+  return {
+    key: monthlyGbpKeys(input.month).reviews,
+    kind: "task",
+    title: `Ask for Google reviews this month: ${input.weakest.location}`,
+    why: `${input.weakest.why}${input.numbersFrom ? ` (Numbers recorded on ${input.numbersFrom}.)` : ""}`,
+    steps: [
+      `Ask your recent happy customers of "${input.weakest.location}" for a Google review, in person, by message or on the invoice. Send the link of that profile.`,
+      "Reply to every review within 48 hours (thank them, name the service, no customer details).",
+    ],
+    links: [],
+    after: "Nothing is sent to customers by the plugin or the agent: the review count is read again next month from the numbers recorded.",
+    check: "gbp_month",
+    taskIds: [],
   };
 }

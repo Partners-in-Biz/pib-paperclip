@@ -19,7 +19,9 @@ import {
   type NewNeedsYouItem,
 } from "../engine/needs-you.js";
 import type { AiBotKind } from "../checks/geo.js";
+import { GBP_RECORD_EVERY_DAYS } from "../engine/gbp.js";
 import { probeKind } from "../engine/geo.js";
+import { daysBetween } from "../engine/time.js";
 import { sprintLabel } from "../engine/copy.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { isFrozenSprint, TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
@@ -481,6 +483,15 @@ export async function checkNeedsYouItem(env: Env, info: CompanyInfo, sprint: db.
       // Both Google Analytics grants close the same way: a pull of the sprint's property worked.
       const ga4 = await db.getIntegration(env.ctx.db, sprint.companyId, sprint.id, "ga4");
       return ga4?.status === "connected" && Boolean(ga4.propertyUrl);
+    }
+    case "gbp_month": {
+      // The monthly Google Business lines (PAR-16197 T5b): `gbp-record:YYYY-MM` / `gbp-reviews:YYYY-MM`. Both are over with their
+      // month; the record line is also done once a snapshot under 30 days old exists.
+      const month = item.key.split(":")[1] ?? "";
+      if (month && month < info.today.slice(0, 7)) return true;
+      if (!item.key.startsWith("gbp-record:")) return null;
+      const latest = await db.latestGbpSnapshots(env.ctx.db, sprint.companyId, sprint.id);
+      return latest.some((s) => daysBetween(s.recordedOn, info.today) < GBP_RECORD_EVERY_DAYS);
     }
     case "geo_firewall": {
       // The latest geo-audit's server probes saw no refusal (null before any audit: only a person can say).
