@@ -19,7 +19,7 @@ import * as db from "../db.js";
 import { isRehearsalSprint, REHEARSAL_NOTE } from "../engine/rehearsal.js";
 import { dailyStaggerHours, isRunning, issueRoom, nextSprintStatus, type AgentAvailability } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
-import { fetchBingLinkCounts } from "../integrations/bing.js";
+import { fetchBingLinkCounts, fetchBingPageStats, fetchBingQueryStats } from "../integrations/bing.js";
 import { runPagespeed } from "../integrations/pagespeed.js";
 import { actionableCompanyIds, configSaved } from "@partnersinbiz/pib-plugin-kit";
 import { ensureProject, linkPendingHire, resolveAgent } from "./agent.js";
@@ -133,11 +133,31 @@ async function dailyBing(env: Env, info: CompanyInfo, sprint: db.Sprint): Promis
     return "Bing: API key missing";
   }
   try {
-    const counts = await fetchBingLinkCounts(env.fetch, { apiKey, siteUrl: integration.propertyUrl ?? sprint.siteUrl });
+    const siteUrl = integration.propertyUrl ?? sprint.siteUrl;
+    const [linksRes, queriesRes, pagesRes] = await Promise.allSettled([
+      fetchBingLinkCounts(env.fetch, { apiKey, siteUrl }),
+      fetchBingQueryStats(env.fetch, { apiKey, siteUrl }),
+      fetchBingPageStats(env.fetch, { apiKey, siteUrl }),
+    ]);
+    if (linksRes.status === "rejected" && queriesRes.status === "rejected" && pagesRes.status === "rejected") {
+      throw linksRes.reason;
+    }
+    const counts = linksRes.status === "fulfilled" ? linksRes.value : null;
+    const queries = queriesRes.status === "fulfilled" ? queriesRes.value : [];
+    const pages = pagesRes.status === "fulfilled" ? pagesRes.value : [];
+    const bingImpressions = queries.reduce((s, q) => s + q.impressions, 0);
+    const bingClicks = queries.reduce((s, q) => s + q.clicks, 0);
     await db.updateIntegration(env.ctx.db, sprint.companyId, integration.id, {
       last_pull_at: new Date().toISOString(),
       last_error: null,
-      stats: { totalInboundLinks: counts.totalInboundLinks, topPages: counts.pages.slice(0, 10), totalPages: counts.totalPages, pulledOn: info.today },
+      stats: {
+        ...(counts ? { totalInboundLinks: counts.totalInboundLinks, topPages: counts.pages.slice(0, 10), totalPages: counts.totalPages } : {}),
+        bingImpressions,
+        bingClicks,
+        topQueries: queries.slice(0, 30),
+        topOrganicPages: pages.slice(0, 20),
+        pulledOn: info.today,
+      },
     });
     return null;
   } catch (error) {

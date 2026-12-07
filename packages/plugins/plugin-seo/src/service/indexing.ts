@@ -10,15 +10,18 @@ import { bingKeyItem, indexingFollowUpItem } from "../engine/items.js";
 import { addDays } from "../engine/time.js";
 import {
   bingAddSite,
+  bingAiPerformanceUrl,
   bingSubmitSitemap,
   bingSubmitUrlBatch,
   bingVerificationFiles,
   bingVerifySite,
+  fetchBingPageStats,
+  fetchBingQueryStats,
 } from "../integrations/bing.js";
 import { inspectUrl, submitSitemap } from "../integrations/google.js";
 import { indexNowKeyLocation, indexNowRequest, newIndexNowKey, submitIndexNow } from "../integrations/indexnow.js";
-import { bool, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, urlParam, type CompanyInfo, type Env, type Params } from "./common.js";
-import { requireSprint } from "./context.js";
+import { actorId, bool, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, urlParam, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
+import { assertWritable, requireSprint } from "./context.js";
 import { gscAccess, GscUnavailable, settingsPath } from "./gsc.js";
 import { addNeedsYou, resolveNeedsYou } from "./needs-you.js";
 import { setVerifyFailure, sprintVerifyRoute } from "./wordpress.js";
@@ -336,4 +339,154 @@ export async function bingSubmitTool(env: Env, companyId: string, params: Params
     });
   }
   return out;
+}
+
+/**
+ * Read Bing organic performance (GetQueryStats, GetPageStats, GetLinkCounts) plus any recorded
+ * Bing Webmaster Tools AI Performance Reports and the direct UI link for exporting grounding queries.
+ */
+export async function bingReportTool(env: Env, companyId: string, params: Params) {
+  const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  const info = await companyInfo(env, companyId);
+  const refresh = bool(params, "refresh") ?? false;
+  const integration = await db.getIntegration(env.ctx.db, companyId, sprint.id, "bing");
+  const siteUrl = integration?.propertyUrl ?? `${origin(sprint.siteUrl)}/`;
+  let stats = (integration?.stats ?? {}) as Record<string, unknown>;
+  if (refresh && integration) {
+    const apiKey = await bingKey(env, info, sprint);
+    const [queriesRes, pagesRes] = await Promise.allSettled([
+      fetchBingQueryStats(env.fetch, { apiKey, siteUrl }),
+      fetchBingPageStats(env.fetch, { apiKey, siteUrl }),
+    ]);
+    const queries = queriesRes.status === "fulfilled" ? queriesRes.value : [];
+    const pages = pagesRes.status === "fulfilled" ? pagesRes.value : [];
+    stats = {
+      ...stats,
+      bingImpressions: queries.reduce((s, q) => s + q.impressions, 0),
+      bingClicks: queries.reduce((s, q) => s + q.clicks, 0),
+      topQueries: queries.slice(0, 30),
+      topOrganicPages: pages.slice(0, 20),
+      pulledOn: info.today,
+    };
+    await db.updateIntegration(env.ctx.db, companyId, integration.id, { last_pull_at: new Date().toISOString(), last_error: null, stats });
+  }
+  const aiReports = await db.listBingAiReports(env.ctx.db, companyId, sprint.id, 10);
+  return {
+    sprintId: sprint.id,
+    siteUrl,
+    status: integration?.status ?? "disabled",
+    lastPullAt: integration?.lastPullAt ?? null,
+    aiPerformanceReportUrl: bingAiPerformanceUrl(siteUrl),
+    organic: {
+      totalInboundLinks: typeof stats.totalInboundLinks === "number" ? stats.totalInboundLinks : null,
+      impressions: typeof stats.bingImpressions === "number" ? stats.bingImpressions : null,
+      clicks: typeof stats.bingClicks === "number" ? stats.bingClicks : null,
+      topQueries: Array.isArray(stats.topQueries) ? stats.topQueries : [],
+      topPages: Array.isArray(stats.topOrganicPages) ? stats.topOrganicPages : [],
+    },
+    aiReports: aiReports.map((r) => ({
+      reportId: r.id,
+      reportedOn: r.reportedOn,
+      periodStart: r.periodStart,
+      periodEnd: r.periodEnd,
+      totalCitations: r.totalCitations,
+      avgCitedPages: r.avgCitedPages,
+      groundingQueries: r.groundingQueries,
+      citedPages: r.citedPages,
+      notes: r.notes,
+    })),
+    note: "Bing Webmaster Tools AI Performance Report (Copilot/partner citations & grounding queries) has no public API yet — open aiPerformanceReportUrl and record snapshots with record-bing-ai-report.",
+  };
+}
+
+/**
+ * Record a first-party Bing Webmaster Tools AI Performance Report snapshot (total citations,
+ * average cited pages, grounding queries, cited URLs). Optionally adds grounding queries to
+ * the sprint's tracked keywords so GSC and content playbooks follow them.
+ */
+export async function recordBingAiReportTool(env: Env, companyId: string, actor: Actor, params: Params) {
+  const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  assertWritable(sprint);
+  const info = await companyInfo(env, companyId);
+  const totalCitations = Math.max(0, Math.round(num(params, "totalCitations", { min: 0 }) ?? 0));
+  const avgCitedPages = num(params, "avgCitedPages", { min: 0 });
+  const reportedOn = str(params, "reportedOn", { max: 20 })?.slice(0, 10) ?? info.today;
+  const periodStart = str(params, "periodStart", { max: 20 })?.slice(0, 10) ?? null;
+  const periodEnd = str(params, "periodEnd", { max: 20 })?.slice(0, 10) ?? null;
+  const rawQueries = Array.isArray(params.groundingQueries) ? params.groundingQueries : [];
+  const groundingQueries: db.BingAiReport["groundingQueries"] = [];
+  for (const item of rawQueries.slice(0, 50)) {
+    if (typeof item === "string" && item.trim()) {
+      groundingQueries.push({ query: item.trim().slice(0, 200), citations: null });
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const q = typeof rec.query === "string" ? rec.query.trim().slice(0, 200) : "";
+      const c = typeof rec.citations === "number" && Number.isFinite(rec.citations) ? Math.max(0, Math.round(rec.citations)) : null;
+      if (q) groundingQueries.push({ query: q, citations: c });
+    }
+  }
+  const rawPages = Array.isArray(params.citedPages) ? params.citedPages : [];
+  const citedPages: db.BingAiReport["citedPages"] = [];
+  for (const item of rawPages.slice(0, 50)) {
+    if (typeof item === "string" && /^https?:\/\//i.test(item.trim())) {
+      citedPages.push({ url: item.trim().slice(0, 500), citations: null });
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const u = typeof rec.url === "string" && /^https?:\/\//i.test(rec.url.trim()) ? rec.url.trim().slice(0, 500) : "";
+      const c = typeof rec.citations === "number" && Number.isFinite(rec.citations) ? Math.max(0, Math.round(rec.citations)) : null;
+      if (u) citedPages.push({ url: u, citations: c });
+    }
+  }
+  if (totalCitations === 0 && groundingQueries.length === 0 && citedPages.length === 0) {
+    throw new SeoError("Pass totalCitations, groundingQueries, or citedPages from the Bing AI Performance Report.");
+  }
+  const id = randomUUID();
+  await db.insertBingAiReport(env.ctx.db, {
+    id,
+    companyId,
+    sprintId: sprint.id,
+    clientKind: sprint.clientKind,
+    clientRef: sprint.clientRef,
+    reportedOn,
+    periodStart,
+    periodEnd,
+    totalCitations,
+    avgCitedPages: avgCitedPages ?? null,
+    groundingQueries,
+    citedPages,
+    notes: str(params, "notes", { max: 2000 }) ?? null,
+    recordedBy: actorId(actor),
+  });
+  let keywordsAdded = 0;
+  if ((bool(params, "addToKeywords") ?? false) && groundingQueries.length > 0) {
+    for (const gq of groundingQueries.slice(0, 20)) {
+      const inserted = await db.insertKeyword(env.ctx.db, {
+        id: randomUUID(),
+        companyId,
+        sprintId: sprint.id,
+        phrase: gq.query,
+        intent: null,
+        isPriority: false,
+        targetUrl: null,
+        volume: null,
+        difficultyDr: null,
+        source: "bing_ai_grounding",
+        notes: gq.citations != null ? `Bing AI Performance grounding query (${gq.citations} citations)` : "Bing AI Performance grounding query",
+      });
+      if (inserted) keywordsAdded += 1;
+    }
+  }
+  return {
+    reportId: id,
+    sprintId: sprint.id,
+    reportedOn,
+    totalCitations,
+    avgCitedPages: avgCitedPages ?? null,
+    groundingQueriesCount: groundingQueries.length,
+    citedPagesCount: citedPages.length,
+    keywordsAdded,
+    next: groundingQueries.length > 0
+      ? "Bing AI Performance snapshot saved. Map top grounding queries to Core/Outer pages in your Topical Map (set-topical-map) and answer blocks."
+      : "Bing AI Performance snapshot saved.",
+  };
 }

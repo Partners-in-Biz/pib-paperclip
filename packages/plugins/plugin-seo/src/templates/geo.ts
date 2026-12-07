@@ -18,8 +18,9 @@ function geoTask(input: Omit<SeoTaskTemplate, "phase" | "playbook" | "owner" | "
 
 export const GEO_TASKS: SeoTaskTemplate[] = [
   geoTask({ templateKey: "w0-geo-crawlers", week: 0, title: "Make sure AI search tools can read the site (ChatGPT, Claude, Perplexity, Google)", taskType: "geo-crawler-access", autopilotEligible: true }),
-  geoTask({ templateKey: "w1-geo-llms-txt", week: 1, title: "Add an llms.txt file that points AI tools to the key pages", taskType: "geo-llms-txt", autopilotEligible: true }),
+  geoTask({ templateKey: "w1-geo-llms-txt", week: 1, title: "Optional: add an llms.txt file (advisory only; Google says it is not needed)", taskType: "geo-llms-txt", autopilotEligible: true }),
   geoTask({ templateKey: "w1-geo-entity", week: 1, title: "Tell AI tools who the business is: organisation details and links to its real profiles", taskType: "geo-entity-schema", autopilotEligible: true }),
+  geoTask({ templateKey: "w1-geo-chatgpt-hub", week: 1, title: "Claim and verify the business profile in ChatGPT Business Hub (brand facts, pricing, feeds)", taskType: "geo-chatgpt-hub", autopilotEligible: true }),
   geoTask({ templateKey: "w2-geo-baseline", week: 2, title: "Ask AI assistants the questions customers ask and record whether the business is mentioned", taskType: "geo-mention-check", autopilotEligible: true }),
   geoTask({ templateKey: "w3-geo-queries", week: 3, title: "Map the searches AI assistants run for this business and which ranking pages list it", taskType: "geo-query-map", autopilotEligible: true }),
   geoTask({ templateKey: "w4-geo-answers", week: 4, title: "Put a short direct answer under each main question on the core pages", taskType: "geo-answer-blocks", autopilotEligible: true }),

@@ -40,9 +40,40 @@ import { materialiseDueTasks } from "./tasks.js";
 
 /** The weekly proposals posted as a comment on an approval issue that is already open (each proposal carries its evidence). */
 
+export const OPT_MEASURE_DAYS = 28;
+
+/** Compute AI queries that were visible on an earlier sampling day and lost visibility on the latest sample. */
+function aiDropsFromMentions(rows: db.AiMentionRow[]): DetectorInput["aiVisibilityDrops"] {
+  const groups = new Map<string, db.AiMentionRow[]>();
+  for (const row of rows) {
+    const key = `${row.query.trim().toLowerCase()}|${row.engine}`;
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const drops: NonNullable<DetectorInput["aiVisibilityDrops"]> = [];
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const sorted = [...list].sort((a, b) => a.sampledOn.localeCompare(b.sampledOn));
+    const latest = sorted[sorted.length - 1]!;
+    if (latest.mentioned || latest.cited) continue;
+    const prevVisible = [...sorted.slice(0, -1)].reverse().find((r) => r.mentioned || r.cited);
+    if (!prevVisible) continue;
+    drops.push({
+      query: latest.query,
+      engine: latest.engine,
+      previouslyVisibleOn: prevVisible.sampledOn,
+      lostOn: latest.sampledOn,
+      competitors: latest.competitors,
+      uncitedUrls: latest.citedUrls,
+    });
+  }
+  return drops;
+}
+
 export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<DetectorInput> {
   const clock = clockFor(sprint, info.today);
-  const [keywords, history, content, backlinks, health, snapshots, integrations] = await Promise.all([
+  const [keywords, history, content, backlinks, health, snapshots, integrations, mentions] = await Promise.all([
     db.listKeywords(env.ctx.db, sprint.companyId, sprint.id),
     db.sprintHistory(env.ctx.db, sprint.id, addDays(info.today, -60)),
     db.listContent(env.ctx.db, sprint.companyId, sprint.id),
@@ -50,6 +81,7 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
     db.latestPageHealth(env.ctx.db, sprint.id),
     db.listSnapshots(env.ctx.db, sprint.companyId, sprint.id),
     db.listIntegrations(env.ctx.db, sprint.companyId, sprint.id),
+    sprint.geoEnabled ? db.listMentions(env.ctx.db, sprint.companyId, sprint.id).catch(() => [] as db.AiMentionRow[]) : Promise.resolve([] as db.AiMentionRow[]),
   ]);
   const byKeyword: Record<string, Map<string, number>> = {};
   for (const row of history) {
@@ -62,8 +94,9 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
     points[id] = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([on, position]) => ({ on, position }));
   }
   const gsc = integrations.find((i) => i.provider === "gsc");
-  const rawUnmatched = Array.isArray((gsc?.stats as { unmatchedQueries?: unknown } | null)?.unmatchedQueries)
-    ? ((gsc!.stats as { unmatchedQueries: unknown[] }).unmatchedQueries)
+  const gscStats = (gsc?.stats ?? null) as Record<string, unknown> | null;
+  const rawUnmatched = Array.isArray(gscStats?.unmatchedQueries)
+    ? (gscStats!.unmatchedQueries as unknown[])
         .filter((u): u is Record<string, unknown> => Boolean(u) && typeof u === "object")
         .map((u) => ({
           query: String(u.query ?? ""),
@@ -73,6 +106,34 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
           topPage: typeof u.topPage === "string" ? u.topPage : null,
         }))
         .filter((u) => u.query && Number.isFinite(u.impressions) && Number.isFinite(u.position))
+    : [];
+  const rawCannibal = Array.isArray(gscStats?.cannibalizationPairs)
+    ? (gscStats!.cannibalizationPairs as unknown[])
+        .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
+        .map((c) => ({
+          query: String(c.query ?? ""),
+          totalImpressions: Number(c.totalImpressions ?? 0),
+          leadPage: String(c.leadPage ?? ""),
+          leadImpressions: Number(c.leadImpressions ?? 0),
+          leadPosition: Number(c.leadPosition ?? 0),
+          rivalPage: String(c.rivalPage ?? ""),
+          rivalImpressions: Number(c.rivalImpressions ?? 0),
+          rivalPosition: Number(c.rivalPosition ?? 0),
+        }))
+        .filter((c) => c.query && c.leadPage && c.rivalPage && Number.isFinite(c.totalImpressions))
+    : [];
+  const rawDecay = Array.isArray(gscStats?.contentDecay)
+    ? (gscStats!.contentDecay as unknown[])
+        .filter((d): d is Record<string, unknown> => Boolean(d) && typeof d === "object")
+        .map((d) => ({
+          url: String(d.url ?? ""),
+          recentImpressions: Number(d.recentImpressions ?? 0),
+          priorImpressions: Number(d.priorImpressions ?? 0),
+          recentClicks: Number(d.recentClicks ?? 0),
+          priorClicks: Number(d.priorClicks ?? 0),
+          dropPct: Number(d.dropPct ?? 0),
+        }))
+        .filter((d) => d.url && Number.isFinite(d.priorImpressions) && Number.isFinite(d.dropPct))
     : [];
   return {
     today: info.today,
@@ -87,6 +148,9 @@ export async function detectorInput(env: Env, info: CompanyInfo, sprint: db.Spri
     pageHealth: health.filter((h) => h.strategy === "mobile").map((h) => ({ url: h.url, lcpMs: h.lcpMs, cls: h.cls, inpMs: h.inpMs })),
     snapshots: snapshots.map((s) => ({ day: s.day, impressions: typeof s.traffic.impressions === "number" ? (s.traffic.impressions as number) : null })),
     unmatchedQueries: rawUnmatched,
+    cannibalizationPairs: rawCannibal,
+    contentDecay: rawDecay,
+    aiVisibilityDrops: sprint.geoEnabled ? aiDropsFromMentions(mentions) : [],
   };
 }
 
@@ -179,6 +243,7 @@ function optimizationView(o: db.Optimization) {
     proposedTasks: o.proposedTasks,
     detectedOn: o.detectedOn,
     approvedAt: o.approvedAt,
+    deployedAt: o.deployedAt,
     measureOn: o.measureOn,
     result: o.result,
     outcome: o.outcome,
@@ -246,7 +311,7 @@ export async function approveOptimization(env: Env, companyId: string, actor: Ac
     `Optimization: ${o.hypothesis}`,
     `Action: ${o.proposedAction}`,
     `Signal \`${o.signalType}\` (${o.severity}): \`${JSON.stringify(o.evidence)}\``,
-    `Measured on ${addDays(info.today, 14)} against the baseline taken today (win: position +2 or impressions +20%).`,
+    `Measured ${OPT_MEASURE_DAYS} days after the change ships (fallback: ${addDays(info.today, OPT_MEASURE_DAYS)}; win: position +2, impressions +20%, or CTR +25%).`,
     note ? `Approver note: ${note}` : null,
   ].filter(Boolean).join("\n");
   const tasks = o.proposedTasks.map((spec) => ({
@@ -269,7 +334,7 @@ export async function approveOptimization(env: Env, companyId: string, actor: Ac
     context,
   }));
   await db.insertTasks(env.ctx.db, tasks);
-  const measureOn = addDays(info.today, 14);
+  const measureOn = addDays(info.today, OPT_MEASURE_DAYS);
   await db.updateOptimization(env.ctx.db, companyId, o.id, {
     status: "approved",
     approved_at: new Date().toISOString(),
@@ -315,7 +380,27 @@ export function playbookNote(sprint: Pick<db.Sprint, "autopilotMode">, o: Pick<d
   return `\n\nDrafted playbook change \`${draft.changeId}\`: ${draft.diff}\n${who}. If a more general rule fits, propose it with \`propose-playbook-change\` (optimizationId \`${o.id}\`).`;
 }
 
-/** Measure approved optimizations whose 14 days are up; update the scoreboard and draft playbook changes. */
+/**
+ * When the last task generated by an approved optimization completes, anchor `deployed_at`
+ * and push `measure_on` out to `OPT_MEASURE_DAYS` (28 days) after deployment so Google has
+ * time to recrawl and stabilize rankings before measurement.
+ */
+export async function anchorOptimizationDeployed(env: Env, companyId: string, optimizationId: string): Promise<string | null> {
+  const o = await db.getOptimization(env.ctx.db, companyId, optimizationId);
+  if (!o || o.status !== "approved" || o.deployedAt) return null;
+  const tasks = await db.listTasks(env.ctx.db, companyId, o.sprintId);
+  const linked = tasks.filter((t) => t.parentOptimizationId === o.id || o.generatedTaskIds.includes(t.id));
+  if (linked.length === 0 || linked.some((t) => t.status !== "done" && t.status !== "skipped" && t.status !== "na")) return null;
+  const info = await companyInfo(env, companyId);
+  const measureOn = addDays(info.today, OPT_MEASURE_DAYS);
+  await db.updateOptimization(env.ctx.db, companyId, o.id, {
+    deployed_at: env.now().toISOString(),
+    measure_on: measureOn,
+  });
+  return measureOn;
+}
+
+/** Measure approved optimizations whose measurement window is up; update the scoreboard and draft playbook changes. */
 export async function measureDue(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<number> {
   const due = await db.dueMeasurements(env.ctx.db, sprint.id, info.today);
   let scoreboard = sprint.scoreboard as Scoreboard;

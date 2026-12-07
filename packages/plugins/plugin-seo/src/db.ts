@@ -212,6 +212,8 @@ export interface Sprint {
   competitorUrls: Array<{ name: string; url: string; blogUrl?: string | null; changelogUrl?: string | null; rssUrl?: string | null }>;
   /** Max USD auto-approved for outreach placements (0 = always ask owner via Cockpit Decide). */
   outreachMaxAutoUsd: number;
+  /** Semantic SEO Topical Map (Central Entity, Source Context, Core Section vs Outer Section + Query Fan-Out). */
+  topicalMap: Record<string, unknown>;
   /** auto: template tasks open by the calendar. manual: they open only when a person starts their week (engine/sprint.ts). */
   pacing: Pacing;
   /** auto: the plugin waits for the client, drafts the approval email and applies what the client approved (service/client-signoff.ts). */
@@ -226,7 +228,7 @@ const SPRINT_SELECT = `id, company_id, name, site_url, site_name, client_kind, c
   template_id, template_version, autopilot_mode, owner_user_id, project_id, root_issue_id, root_issue_identifier, agent_id, notes,
   paused_reason, health, scoreboard, today, current_day, current_week, current_phase, last_daily_on::text AS last_daily_on,
   last_weekly_on::text AS last_weekly_on, audit_days_done, seeded_at, site_project_id, client_project_id, site_access, site_id, repo_url, default_branch, framework,
-  hosting, change_policy, verification, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled, competitor_urls, outreach_max_auto_usd, pacing, client_signoff, release_through, created_at, updated_at`;
+  hosting, change_policy, verification, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled, competitor_urls, outreach_max_auto_usd, topical_map, pacing, client_signoff, release_through, created_at, updated_at`;
 
 function sprintFrom(row: Row): Sprint {
   return {
@@ -277,6 +279,7 @@ function sprintFrom(row: Row): Sprint {
     videoRepurposeEnabled: flag(row.video_repurpose_enabled),
     competitorUrls: json<Sprint["competitorUrls"]>(row.competitor_urls, []),
     outreachMaxAutoUsd: n(row.outreach_max_auto_usd) ?? 0,
+    topicalMap: json<Record<string, unknown>>(row.topical_map, {}),
     pacing: String(row.pacing) === "manual" ? "manual" : "auto",
     clientSignoff: String(row.client_signoff) === "auto" ? "auto" : "manual",
     releaseThrough: n(row.release_through),
@@ -342,6 +345,7 @@ const SPRINT_COLUMNS: Record<string, ColumnKind> = {
   video_repurpose_enabled: "bool",
   competitor_urls: "jsonb",
   outreach_max_auto_usd: "int",
+  topical_map: "jsonb",
   updated_at: "ts",
 };
 
@@ -1608,6 +1612,7 @@ export interface Optimization {
   rejectedReason: string | null;
   generatedTaskIds: string[];
   baseline: Record<string, unknown> | null;
+  deployedAt: string | null;
   measureOn: string | null;
   measuredAt: string | null;
   outcome: Record<string, unknown> | null;
@@ -1617,7 +1622,7 @@ export interface Optimization {
 
 const OPT_SELECT = `id, company_id, sprint_id, signal_type, severity, subject, evidence, hypothesis, hypothesis_type, proposed_action,
   proposed_tasks, target_keyword_ids, target_url, status, approval_issue_id, detected_on::text AS detected_on, approved_at, approved_by,
-  rejected_at, rejected_reason, generated_task_ids, baseline, measure_on::text AS measure_on, measured_at, outcome, result, created_at`;
+  rejected_at, rejected_reason, generated_task_ids, baseline, deployed_at, measure_on::text AS measure_on, measured_at, outcome, result, created_at`;
 
 function optimizationFrom(row: Row): Optimization {
   return {
@@ -1643,6 +1648,7 @@ function optimizationFrom(row: Row): Optimization {
     rejectedReason: s(row.rejected_reason),
     generatedTaskIds: strList(row.generated_task_ids),
     baseline: json<Record<string, unknown> | null>(row.baseline, null),
+    deployedAt: iso(row.deployed_at),
     measureOn: s(row.measure_on)?.slice(0, 10) ?? null,
     measuredAt: iso(row.measured_at),
     outcome: json<Record<string, unknown> | null>(row.outcome, null),
@@ -1660,6 +1666,7 @@ const OPT_COLUMNS: Record<string, ColumnKind> = {
   rejected_reason: "text",
   generated_task_ids: "jsonb",
   baseline: "jsonb",
+  deployed_at: "ts",
   measure_on: "date",
   measured_at: "ts",
   outcome: "jsonb",
@@ -3479,4 +3486,101 @@ export async function listScoutIdeas(
 
 export async function updateScoutIdea(db: SeoDb, companyId: string, id: string, patch: Record<string, unknown>): Promise<number> {
   return patchRow(db, "scout_ideas", SCOUT_COLUMNS, { companyId, id }, patch);
+}
+
+// ---------------------------------------------------------------------------
+// Bing Webmaster Tools AI Performance Reports (0.57.0)
+// ---------------------------------------------------------------------------
+
+export interface BingAiReport {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  clientKind: ClientKind | null;
+  clientRef: string | null;
+  reportedOn: string;
+  periodStart: string | null;
+  periodEnd: string | null;
+  totalCitations: number;
+  avgCitedPages: number | null;
+  groundingQueries: Array<{ query: string; citations?: number | null }>;
+  citedPages: Array<{ url: string; citations?: number | null }>;
+  notes: string | null;
+  recordedBy: string | null;
+  createdAt: string | null;
+}
+
+const BING_AI_SELECT = `id, company_id, sprint_id, client_kind, client_ref, reported_on::text AS reported_on,
+  period_start::text AS period_start, period_end::text AS period_end, total_citations, avg_cited_pages,
+  grounding_queries, cited_pages, notes, recorded_by, created_at`;
+
+function bingAiReportFrom(row: Row): BingAiReport {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    clientKind: isClientKind(row.client_kind) ? row.client_kind : null,
+    clientRef: s(row.client_ref),
+    reportedOn: String(row.reported_on ?? "").slice(0, 10),
+    periodStart: s(row.period_start)?.slice(0, 10) ?? null,
+    periodEnd: s(row.period_end)?.slice(0, 10) ?? null,
+    totalCitations: n(row.total_citations) ?? 0,
+    avgCitedPages: n(row.avg_cited_pages),
+    groundingQueries: json<BingAiReport["groundingQueries"]>(row.grounding_queries, []),
+    citedPages: json<BingAiReport["citedPages"]>(row.cited_pages, []),
+    notes: s(row.notes),
+    recordedBy: s(row.recorded_by),
+    createdAt: iso(row.created_at),
+  };
+}
+
+export async function insertBingAiReport(
+  db: SeoDb,
+  row: {
+    id: string;
+    companyId: string;
+    sprintId: string;
+    clientKind: ClientKind | null;
+    clientRef: string | null;
+    reportedOn: string;
+    periodStart: string | null;
+    periodEnd: string | null;
+    totalCitations: number;
+    avgCitedPages: number | null;
+    groundingQueries: BingAiReport["groundingQueries"];
+    citedPages: BingAiReport["citedPages"];
+    notes: string | null;
+    recordedBy: string | null;
+  },
+): Promise<void> {
+  await db.execute(
+    `INSERT INTO ${t("bing_ai_reports")}
+      (id, company_id, sprint_id, client_kind, client_ref, reported_on, period_start, period_end, total_citations, avg_cited_pages, grounding_queries, cited_pages, notes, recorded_by)
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8::date, $9, $10, $11::jsonb, $12::jsonb, $13, $14)`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.clientRef ? row.clientKind ?? "company" : null,
+      row.clientRef,
+      row.reportedOn,
+      row.periodStart,
+      row.periodEnd,
+      row.totalCitations,
+      row.avgCitedPages,
+      jsonParam(row.groundingQueries),
+      jsonParam(row.citedPages),
+      row.notes,
+      row.recordedBy,
+    ],
+  );
+}
+
+export async function listBingAiReports(db: SeoDb, companyId: string, sprintId: string, limit = 12): Promise<BingAiReport[]> {
+  const lim = Math.min(Math.max(limit, 1), 50);
+  const rows = await db.query(
+    `SELECT ${BING_AI_SELECT} FROM ${t("bing_ai_reports")} WHERE company_id = $1 AND sprint_id = $2 ORDER BY reported_on DESC, created_at DESC LIMIT $3::int`,
+    [companyId, sprintId, lim],
+  );
+  return rows.map(bingAiReportFrom);
 }

@@ -35,6 +35,7 @@ import * as sprints from "./service/sprints.js";
 import * as switches from "./service/switches.js";
 import * as tasks from "./service/tasks.js";
 import * as thread from "./service/thread.js";
+import * as topicalMap from "./service/topical-map.js";
 
 type Handler = (env: Env, companyId: string, actor: Actor, params: Params) => Promise<unknown>;
 
@@ -129,6 +130,8 @@ export const HANDLERS: Record<string, Handler> = {
   "bing-add-site": (env, c, _a, p) => indexing.bingAddSiteTool(env, c, p),
   "bing-verify-site": (env, c, _a, p) => indexing.bingVerifySiteTool(env, c, p),
   "bing-submit": (env, c, _a, p) => indexing.bingSubmitTool(env, c, p),
+  "bing-report": (env, c, _a, p) => indexing.bingReportTool(env, c, p),
+  "record-bing-ai-report": (env, c, a, p) => indexing.recordBingAiReportTool(env, c, a, p),
   // Site repo
   "list-site-projects": (env, c, _a, p) => site.listSiteProjectsTool(env, c, p),
   "link-site": (env, c, a, p) => site.linkSiteTool(env, c, a, p),
@@ -146,6 +149,7 @@ export const HANDLERS: Record<string, Handler> = {
   "audit-summary": (env, c, _a, p) => snapshots.auditSummaryTool(env, c, p),
   // AI search (GEO) and Google Analytics
   "geo-audit": (env, c, a, p) => geo.geoAuditTool(env, c, a, p),
+  "probe-ai-visibility": (env, c, a, p) => geo.probeAiVisibilityTool(env, c, a, p),
   "record-ai-mentions": (env, c, a, p) => geo.recordAiMentionsTool(env, c, a, p),
   "list-ai-mentions": (env, c, _a, p) => geo.listAiMentionsTool(env, c, p),
   "connect-ga4": (env, c, a, p) => analytics.connectGa4Tool(env, c, a, p),
@@ -169,6 +173,10 @@ export const HANDLERS: Record<string, Handler> = {
   "list-scout-ideas": (env, c, _a, p) => scout.listScoutIdeasTool(env, c, p),
   "update-scout-idea": (env, c, a, p) => scout.updateScoutIdeaTool(env, c, a, p),
   "set-competitors": (env, c, a, p) => scout.setCompetitorsTool(env, c, a, p),
+  // Semantic SEO Topical Map (0.57.0)
+  "get-topical-map": (env, c, _a, p) => topicalMap.getTopicalMapTool(env, c, p),
+  "set-topical-map": (env, c, a, p) => topicalMap.setTopicalMapTool(env, c, a, p),
+  "audit-topical-map": (env, c, _a, p) => topicalMap.auditTopicalMapTool(env, c, p),
 };
 
 /** Page-only actions (people press a button; no agent tool): reached through the UI's `seo.call*` action of their permission. */

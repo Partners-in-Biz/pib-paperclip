@@ -290,10 +290,10 @@ describe("turning AI search on for one sprint", () => {
   it("records who did it and what it did in the audit trail, and says in plain words what was added", async () => {
     const w = world({ sprints: [sprintRow("sp-1")], tasks: liveTasks("sp-1") });
     const answer = (await setSwitchTool(w.env, "co-1", user, { sprintId: "sp-1", feature: "geo", enabled: true })) as { note: string };
-    expect(answer.note).toMatch(/AI search is on: 11 tasks added to this sprint/);
+    expect(answer.note).toMatch(/AI search is on: 12 tasks added to this sprint/);
     const [log] = executed(w, /INSERT INTO plugin_seo_8099f8879a\.switch_log/);
     expect(log!.params.slice(1, 7)).toEqual(["co-1", "sp-1", "geo", "sprint", true, "user-peet"]);
-    expect(JSON.parse(String(log!.params[7]))).toEqual({ tasksAdded: 11, tasksRevived: 0 });
+    expect(JSON.parse(String(log!.params[7]))).toEqual({ tasksAdded: 12, tasksRevived: 0 });
     // The sprint's root issue says so too (one short line).
     expect(w.comments.find((c) => c.id === "root-sp-1")!.body).toContain("AI search (GEO) was switched on for this sprint by user user-peet");
   });
@@ -316,7 +316,7 @@ describe("turning AI search off again", () => {
     const geoTasks = GEO_TASK_KEYS.map((key, i) => taskRow({ id: `g-${i}`, sprint_id: "sp-1", template_key: key, task_type: key.startsWith("w2") ? "geo-mention-check" : "geo-crawler-access", status: i === 0 ? "in_progress" : i === 1 ? "done" : "not_started", issue_id: i === 0 ? "issue-9" : null, issue_status: i === 0 ? "todo" : null }));
     const w = world({ sprints: [sprintRow("sp-1", { geo_enabled: true })], tasks: [...liveTasks("sp-1"), ...geoTasks] });
     const answer = (await setSwitchTool(w.env, "co-1", user, { sprintId: "sp-1", feature: "geo", enabled: false })) as unknown as { effect: { tasksClosed: number; issuesCancelled: number }; note: string };
-    expect(answer.effect).toMatchObject({ tasksClosed: 10, issuesCancelled: 1 });
+    expect(answer.effect).toMatchObject({ tasksClosed: 11, issuesCancelled: 1 });
     // A pull request a cancelled task already opened is the person's to close: the answer and the confirmation both say so.
     expect(answer.note).toMatch(/A pull request one of those tasks already opened is not closed for you/);
     expect(FEATURES.geo.off).toMatch(/pull request .* is not closed for you/);
@@ -774,7 +774,7 @@ describe("the Cockpit and the weekly numbers", () => {
 
 describe("the extras in plain words", () => {
   it("each says what turning it on adds, and the AI-search one names the number of tasks", () => {
-    expect(FEATURES.geo.adds).toMatch(/^Adds up to 11 AI-search \(GEO\) tasks to this sprint/);
+    expect(FEATURES.geo.adds).toMatch(/^Adds up to 12 AI-search \(GEO\) tasks to this sprint/);
     expect(FEATURES.ga4.needs).toMatch(/Two one-time Google steps first \(not done yet\)/);
     expect(FEATURES.ga4.adds).toMatch(/read only/);
     expect(FEATURES.chunks.adds).toMatch(/Splits big site-wide tasks/);

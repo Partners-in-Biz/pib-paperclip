@@ -182,10 +182,14 @@ A small experiment loop per sprint: detect a problem, test one hypothesis, measu
 | zero_impression_content | content live for 14+ days has fewer than 5 impressions | medium |
 | unindexed_page | from week 2, a keyword with a target URL has no positions at all | high |
 | directory_silence | a backlink has been \`submitted\` for more than 30 days | low |
-| cwv_regression | a tracked page has LCP > 2.5 s or CLS > 0.1 (high above 4 s / 0.25) | medium/high |
+| cwv_regression | a tracked page has LCP > 2.5 s, CLS > 0.1, or INP > 200 ms (high above 4 s / 0.25 / 500 ms) | medium/high |
 | keyword_misalignment | a keyword has > 100 impressions and CTR < 1% | medium |
 | pillar_orphan | a live pillar has fewer than 3 content items listing it in \`linksToPillarIds\` | medium |
 | compound_stagnation | compounding phase, 5+ snapshots, each impressions change < 5% | medium |
+| unmatched_query | a 28-day GSC query has ≥ 50 impressions, position > 5, and no tracked keyword | medium/high |
+| keyword_cannibalization | 2+ live URLs split 28-day GSC impressions (≥ 50 total, rival ≥ 25% of leader) for the same query | medium/high |
+| content_decay | a live page dropped ≥ 30% in 28-day GSC impressions vs the prior 28-day window (prior ≥ 50) | medium/high |
+| ai_visibility_drop | a previously visible buyer query lost its mention/citation in the latest AI visibility sample | medium |
 
 GSC-based signals stay silent until Search Console has delivered data. Signals also update the sprint health score (100 minus 3/8/15 per low/medium/high signal).
 
@@ -195,14 +199,14 @@ Each signal maps to one or more hypotheses (e.g. stuck_page → "depth + FAQ" or
 
 ## 3. Approve or reject
 
-\`approve-optimization\` (people; agents only when autopilot is \`full\`) creates the proposed tasks **for the current week** (they open as issues immediately), records a **baseline** — the target keywords' average position, impressions and clicks (or site totals when there are no target keywords) and the page's Core Web Vitals — and sets \`measure_on\` to 14 days later. \`reject-optimization\` needs a reason. When every proposal on an approval issue is decided, the issue closes itself.
+\`approve-optimization\` (people; agents only when autopilot is \`full\`) creates the proposed tasks **for the current week** (they open as issues immediately), records a **baseline** — the target keywords' average position, impressions, clicks and CTR (or site totals when there are no target keywords) and the page's Core Web Vitals — and sets \`measure_on\` to 28 days later (automatically re-anchored to 28 days after the generated tasks finish deploying). \`reject-optimization\` needs a reason. When every proposal on an approval issue is decided, the issue closes itself.
 
-## 4. Measure (daily job, 14 days after approval)
+## 4. Measure (daily job, 28 days after deployment)
 
 The same metrics are read again and classified:
 
-- **win**: average position improved by ≥ 2, or impressions up ≥ 20 %
-- **loss**: average position worse by ≥ 2, or impressions down ≥ 20 %
+- **win**: average position improved by ≥ 2, impressions up ≥ 20 %, OR CTR improved by ≥ 25 % (at ≥ 100 impressions and ≥ 5 clicks)
+- **loss**: average position worse by ≥ 2, impressions down ≥ 20 %, OR CTR dropped by ≥ 25 % (at ≥ 100 impressions and ≥ 5 clicks)
 - **no_change**: neither, or the signals disagree
 - **inconclusive**: no positions and no impressions in either window
 
@@ -524,6 +528,11 @@ Works identically for your own organization (\`client: null\`) and for each CRM 
 
 ## 4. Article & feature video repurposing
 - When a person turns on **Article & feature video repurposing** (\`videoRepurpose\`), marking comparison, pillar or tool pages \`live\` signals Social & Studio to also draft a short/YouTube video alongside social posts.
+
+## 5. Semantic SEO Topical Authority & First-Party AI Data (0.57.0)
+- **Topical Map (\`get-topical-map\`, \`set-topical-map\`, \`audit-topical-map\`):** Structure every sprint around a \`centralEntity\`, \`sourceContext\`, commercial \`corePages\` (each with 3+ Google AI Mode Query Fan-Out sub-questions), and supporting \`outerPages\` that funnel contextual internal links inward to Core pages.
+- **Technical crawl depth & E-E-A-T checks:** \`internal-link-audit\` now reports BFS click depth (\`deepPages > 3\`), broken/redirected internal links, and generic anchors; always run \`check-soft404\`, \`check-thin-content\`, and \`check-byline\` on core/article pages.
+- **First-party AI search data:** Pull Google AI Overviews/AI Mode via \`gsc-query\` (\`dimensions: ["searchAppearance"]\`), read Bing organic queries & AI Performance links via \`bing-report\` / \`record-bing-ai-report\`, and run live grounded probes with \`probe-ai-visibility\`.
 `;
 
 export const OUTRANK_DOC = renderOutrank();

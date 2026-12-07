@@ -328,14 +328,19 @@ export function extractJsonLd(html: string, url: string | null = null): SchemaRe
 // Links, images, body text
 // ---------------------------------------------------------------------------
 
-export function extractLinks(html: string, baseUrl: string): Array<{ url: string; nofollow: boolean }> {
-  const out: Array<{ url: string; nofollow: boolean }> = [];
-  for (const attrs of findTags(html, "a")) {
+export function extractLinks(html: string, baseUrl: string): Array<{ url: string; nofollow: boolean; anchorText: string }> {
+  const out: Array<{ url: string; nofollow: boolean; anchorText: string }> = [];
+  const cleaned = stripComments(html);
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  for (const match of cleaned.matchAll(re)) {
+    const attrs = parseAttributes(`<a ${match[1]}>`);
     const href = attrs.href?.trim();
     if (!href || href.startsWith("#") || /^(mailto|tel|javascript|data):/i.test(href)) continue;
     const url = comparableUrl(href, baseUrl);
     if (!url) continue;
-    out.push({ url, nofollow: /\bnofollow\b/i.test(attrs.rel ?? "") });
+    const rawInner = match[2]!.replace(/<[^>]+>/g, " ");
+    const anchorText = collapse(rawInner || attrs["aria-label"] || attrs.title || "").slice(0, 160);
+    out.push({ url, nofollow: /\bnofollow\b/i.test(attrs.rel ?? ""), anchorText });
   }
   return out;
 }
@@ -379,6 +384,7 @@ export function bodyText(html: string): string {
 export interface RobotsGroup {
   agents: string[];
   rules: Array<{ type: "allow" | "disallow"; path: string }>;
+  crawlDelay?: number | null;
 }
 
 export interface ParsedRobots {
@@ -400,7 +406,7 @@ export function parseRobots(text: string): ParsedRobots {
     const value = line.slice(idx + 1).trim();
     if (key === "user-agent") {
       if (!current || !lastWasAgent) {
-        current = { agents: [], rules: [] };
+        current = { agents: [], rules: [], crawlDelay: null };
         groups.push(current);
       }
       current.agents.push(value.toLowerCase());
@@ -412,9 +418,23 @@ export function parseRobots(text: string): ParsedRobots {
       if (value) sitemaps.push(value);
       continue;
     }
+    if (key === "crawl-delay" && current) {
+      const delay = Number(value);
+      if (Number.isFinite(delay) && delay >= 0) current.crawlDelay = delay;
+      continue;
+    }
     if ((key === "allow" || key === "disallow") && current) current.rules.push({ type: key, path: value });
   }
   return { groups, sitemaps };
+}
+
+/** Effective Crawl-delay in seconds for `userAgent` (own group first, then `*`). */
+export function robotsCrawlDelay(robots: ParsedRobots, userAgent: string): number | null {
+  const ua = userAgent.toLowerCase();
+  const own = robots.groups.find((g) => g.agents.includes(ua));
+  if (own && own.crawlDelay != null) return own.crawlDelay;
+  const any = robots.groups.find((g) => g.agents.includes("*"));
+  return any?.crawlDelay ?? null;
 }
 
 export function ruleMatches(rulePath: string, path: string): boolean {
@@ -466,6 +486,10 @@ export function robotsFindings(input: { url: string; status: number; robots: Par
     if (!robotsAllows(input.robots, "Googlebot", "/")) add("critical", "robots.txt blocks Googlebot from the home page (Disallow: /)");
     else if (!robotsAllows(input.robots, "*", "/")) add("high", "robots.txt blocks all crawlers from the home page (User-agent: * Disallow: /)");
     if (input.robots.sitemaps.length === 0) add("low", "No Sitemap: line in robots.txt");
+    const delay = robotsCrawlDelay(input.robots, "bingbot") ?? robotsCrawlDelay(input.robots, "Claude-SearchBot");
+    if (delay != null && delay > 10) {
+      add("medium", `robots.txt sets Crawl-delay: ${delay}s, which heavily throttles Bingbot and Anthropic's crawlers (keep Crawl-delay <= 10s or omit it)`);
+    }
   }
   return out;
 }

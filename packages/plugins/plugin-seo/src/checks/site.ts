@@ -352,14 +352,14 @@ const PAGE_CACHE_MAX_ENTRIES = 1_000;
  * deadline is not wasted: it finishes in the background and the next paged call reads it from here.
  * Only links are kept, never page bodies.
  */
-const pageCache = new Map<string, { expiresAt: number; result: Promise<{ page: string; links: ReturnType<typeof extractLinks> }> }>();
+const pageCache = new Map<string, { expiresAt: number; result: Promise<{ page: string; status: number; redirected: boolean; links: ReturnType<typeof extractLinks> }> }>();
 
-function crawlPage(fetcher: SiteFetcher, page: string): Promise<{ page: string; links: ReturnType<typeof extractLinks> }> {
+function crawlPage(fetcher: SiteFetcher, page: string): Promise<{ page: string; status: number; redirected: boolean; links: ReturnType<typeof extractLinks> }> {
   const hit = pageCache.get(page);
   if (hit && hit.expiresAt > Date.now()) return hit.result;
   if (hit) pageCache.delete(page);
   const result = fetcher(page, { headers: { Accept: "text/html,application/xhtml+xml" }, maxChars: 1_500_000 })
-    .then((res) => ({ page, links: res.status < 400 ? extractLinks(res.text, res.url) : [] }));
+    .then((res) => ({ page, status: res.status, redirected: res.redirects.length > 0, links: res.status < 400 ? extractLinks(res.text, res.url) : [] }));
   const entry = { expiresAt: Date.now() + LINK_AUDIT_PENDING_MAX_MS, result };
   pageCache.set(page, entry);
   while (pageCache.size > PAGE_CACHE_MAX_ENTRIES) pageCache.delete(pageCache.keys().next().value!);
@@ -441,6 +441,8 @@ function cachedLinkAuditSitemap(
   return result;
 }
 
+export const GENERIC_ANCHOR = /^(click here|here|read more|learn more|more|see more|view more|details|link|this|page|continue|go)$/i;
+
 export interface LinkAuditResult {
   sitemapUrl: string | null;
   pagesInSitemap: number;
@@ -457,6 +459,17 @@ export interface LinkAuditResult {
   totalInternalLinks: number;
   /** Only on a complete crawl (partial: false): on a partial crawl orphans are not knowable. */
   orphans?: string[];
+  /** BFS click depth from the home page (0 = home). Computed when the home page was crawled. */
+  clickDepth?: Record<string, number>;
+  /** Pages more than 3 clicks deep from the home page (crawl budget & PageRank dilution). */
+  deepPages?: Array<{ url: string; depth: number }>;
+  maxDepth?: number;
+  /** Crawled internal targets that returned HTTP 4xx/5xx. */
+  brokenInternalLinks?: Array<{ url: string; status: number; linkedFrom: string[] }>;
+  /** Crawled internal targets that redirected (3xx) instead of linking directly to the final URL. */
+  redirectedInternalLinks?: Array<{ url: string; linkedFrom: string[] }>;
+  /** Sample of internal links using generic/empty anchor text (e.g. "click here", "read more"). */
+  genericAnchors?: Array<{ from: string; to: string; anchor: string }>;
   topLinked: Array<{ url: string; inbound: number }>;
   linkedNotInSitemap: string[];
   crawledPages: string[];
@@ -524,9 +537,15 @@ export async function runInternalLinkAudit(
   // [startAt, nextStartAt), so list it: every advanced URL is crawled or in skippedPages (PAR-10132).
   const failedPages = pages.slice(0, reported.length).filter((_, i) => reported[i] === null);
   skippedPages.push(...failedPages);
+  const adjacency = new Map<string, string[]>();
+  const inboundFrom = new Map<string, string[]>();
+  const statusByPage = new Map<string, { status: number; redirected: boolean }>();
+  const genericAnchors: Array<{ from: string; to: string; anchor: string }> = [];
   for (const entry of reported) {
     if (!entry) continue;
+    statusByPage.set(entry.page, { status: entry.status, redirected: entry.redirected });
     const seen = new Set<string>();
+    const outEdges: string[] = [];
     for (const link of entry.links) {
       let linkHost = "";
       try {
@@ -536,18 +555,57 @@ export async function runInternalLinkAudit(
       }
       if (linkHost !== host || link.url === entry.page || seen.has(link.url)) continue;
       seen.add(link.url);
+      outEdges.push(link.url);
       totalLinks += 1;
       if (inbound.has(link.url)) inbound.set(link.url, (inbound.get(link.url) ?? 0) + 1);
       else if (!sitemapSet.has(link.url)) outsideSitemap.add(link.url);
+      const fromList = inboundFrom.get(link.url) ?? [];
+      if (fromList.length < 5) fromList.push(entry.page);
+      inboundFrom.set(link.url, fromList);
+      const anchor = (link.anchorText ?? "").trim();
+      if (genericAnchors.length < 25 && (anchor === "" || GENERIC_ANCHOR.test(anchor))) {
+        genericAnchors.push({ from: entry.page, to: link.url, anchor: anchor || "(empty)" });
+      }
     }
+    adjacency.set(entry.page, outEdges);
   }
   const crawledPages = reported.filter(Boolean).map((r) => r!.page);
   const partial = startAt > 0 || nextStartAt !== null || sitemap.partial || skippedPages.length > 0;
+  // BFS click depth from home (only meaningful when home was crawled in this batch).
+  const clickDepth: Record<string, number> = {};
+  let maxDepth = 0;
+  if (adjacency.has(home)) {
+    const queue: Array<{ url: string; depth: number }> = [{ url: home, depth: 0 }];
+    clickDepth[home] = 0;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur.depth > maxDepth) maxDepth = cur.depth;
+      for (const next of adjacency.get(cur.url) ?? []) {
+        if (next in clickDepth) continue;
+        clickDepth[next] = cur.depth + 1;
+        if (adjacency.has(next)) queue.push({ url: next, depth: cur.depth + 1 });
+      }
+    }
+  }
+  const deepPages = Object.entries(clickDepth)
+    .filter(([, depth]) => depth > 3)
+    .map(([url, depth]) => ({ url, depth }))
+    .sort((a, b) => b.depth - a.depth);
+  const brokenInternalLinks = [...statusByPage.entries()]
+    .filter(([url, info]) => info.status >= 400 && (inboundFrom.get(url)?.length ?? 0) > 0)
+    .map(([url, info]) => ({ url, status: info.status, linkedFrom: inboundFrom.get(url) ?? [] }));
+  const redirectedInternalLinks = [...statusByPage.entries()]
+    .filter(([url, info]) => info.status < 400 && info.redirected && (inboundFrom.get(url)?.length ?? 0) > 0)
+    .map(([url]) => ({ url, linkedFrom: inboundFrom.get(url) ?? [] }));
+
   // Orphans need every page's links: only a complete crawl from startAt 0 reports them.
   const orphans = partial ? [] : crawledPages.filter((p) => p !== home && (inbound.get(p) ?? 0) === 0);
   const findings: CheckFinding[] = [
     ...sitemap.findings,
     ...orphans.slice(0, 20).map((url) => ({ category: "links", severity: "medium" as const, url, finding: "No internal links from other crawled pages (orphan)" })),
+    ...deepPages.slice(0, 15).map((d) => ({ category: "links", severity: (d.depth >= 5 ? "medium" : "low") as CheckFinding["severity"], url: d.url, finding: `Page is ${d.depth} clicks deep from the home page (target <= 3 clicks for crawl efficiency and internal PageRank)` })),
+    ...brokenInternalLinks.slice(0, 15).map((b) => ({ category: "links", severity: "high" as const, url: b.url, finding: `Internal link target returns HTTP ${b.status} (linked from ${b.linkedFrom.slice(0, 2).join(", ")})` })),
+    ...redirectedInternalLinks.slice(0, 10).map((r) => ({ category: "links", severity: "low" as const, url: r.url, finding: `Internal link redirects instead of pointing directly to the final URL (linked from ${r.linkedFrom.slice(0, 2).join(", ")})` })),
   ];
   const note = partial
     ? [
@@ -570,6 +628,10 @@ export async function runInternalLinkAudit(
     skippedPages,
     totalInternalLinks: totalLinks,
     ...(partial ? {} : { orphans }),
+    ...(Object.keys(clickDepth).length > 0 ? { clickDepth, deepPages, maxDepth } : {}),
+    brokenInternalLinks,
+    redirectedInternalLinks,
+    genericAnchors,
     note,
     topLinked: [...inbound.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([url, count]) => ({ url, inbound: count })),
     linkedNotInSitemap: [...outsideSitemap].slice(0, 25),

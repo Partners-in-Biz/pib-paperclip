@@ -25,6 +25,10 @@ const SEO_HYPOTHESIS_TYPES = [
   "orphan:cluster",
   "cwv:fix",
   "directory:reattempt",
+  "unmatched_query:new-page",
+  "cannibalization:merge",
+  "content_decay:refresh",
+  "ai_visibility:recover",
 ];
 
 export interface SeoAdapterDeps {

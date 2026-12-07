@@ -53,15 +53,18 @@ Procedure:
 6. For each sprint you touched, call partnersinbiz.seo:post-digest once, under 1,000 characters: what moved (real numbers) and what waits on whom.
 7. Close this routine issue with a one-line summary per sprint.`;
 
-const WEEKLY_ROUTINE_DESCRIPTION = `Weekly SEO review across active sprints (the seo-weekly job ran the detectors at 07:00 SAST).
+const WEEKLY_ROUTINE_DESCRIPTION = `Weekly SEO review across active sprints (the seo-weekly job ran the detectors at 07:00 SAST, including keyword cannibalization, content decay, INP regressions and AI visibility drops).
 
 Procedure:
 1. partnersinbiz.seo:list-sprints status active (and compounding).
 2. For each sprint: partnersinbiz.seo:list-optimizations status proposed, then partnersinbiz.seo:detect-signals (propose false) for context.
-3. Check each proposal's evidence yourself (gsc-query, crawler-sim, run-pagespeed, list-keywords). Comment your recommendation (approve / reject and why) on the proposal's approval issue.
+3. Check each proposal's evidence yourself (gsc-query, crawler-sim, run-pagespeed, internal-link-audit, list-keywords). Comment your recommendation (approve / reject and why) on the proposal's approval issue.
 4. Approve with partnersinbiz.seo:approve-optimization only when the sprint's autopilot is full; otherwise leave the decision to the owner.
-5. Numbers beyond rankings: detect-signals returns numbers (organic traffic and key events from GA4, AI-search readiness). Only for a sprint with Google Analytics switched on (today shows switches.ga4) and connected: call partnersinbiz.seo:list-ga4-summary and put in the digest the organic sessions with the change on the week before, the key events and the share that landed on the sprint's pages; quote only what the tools return. Skip this for a sprint where it is off: never call connect-ga4 there.
-6. Review measured optimizations (list-optimizations status measured) and note wins and losses in a post-digest on the sprint root issue. Each win or loss has a drafted playbook change: propose a clearer rule with partnersinbiz.seo:propose-playbook-change when one fits, and keep or discard pending changes with decide-playbook-change only when autopilot is full.
+5. Numbers beyond Google rankings: detect-signals returns numbers (organic traffic and key events from GA4, AI-search readiness, cannibalization, decay and AI visibility drops).
+   - GA4: only for a sprint with Google Analytics switched on (today shows switches.ga4) and connected, call partnersinbiz.seo:list-ga4-summary and put in the digest the organic sessions with the change on the week before, the key events and the share that landed on the sprint's pages; quote only what the tools return. Skip this for a sprint where it is off: never call connect-ga4 there.
+   - Bing & AI citations: when Bing is connected, call partnersinbiz.seo:bing-report to review Bing organic impressions/clicks and any recorded Bing AI Performance grounding queries.
+   - GEO & Topical Map: only when AI search is switched on (switches.geo), check partnersinbiz.seo:list-ai-mentions (and run partnersinbiz.seo:probe-ai-visibility if search-grounded API keys are configured); when a topical map exists (partnersinbiz.seo:get-topical-map), run partnersinbiz.seo:audit-topical-map to catch missing Core/Outer pages or missing Outer->Core links.
+6. Review measured optimizations (list-optimizations status measured, measured 28 days after deployment) and note wins and losses in a post-digest on the sprint root issue. Each win or loss has a drafted playbook change: propose a clearer rule with partnersinbiz.seo:propose-playbook-change when one fits, and keep or discard pending changes with decide-playbook-change only when autopilot is full.
 7. Close this routine issue with a summary: proposals per sprint, your recommendations, results measured this week.`;
 
 const COMPETITOR_ROUTINE_DESCRIPTION = `Weekly competitor watch across active sprints with Growth Scout switched on.

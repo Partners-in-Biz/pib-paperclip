@@ -159,7 +159,7 @@ describe("the stored audit", () => {
     const { fetcher } = site({ "https://acme.co.za/": refusing });
     const result = await runGeoAudit(fetcher, { siteUrl: "https://acme.co.za", needsAddress: true, brandNames: ["Acme Accounting"] });
     const sections = compactGeo(result);
-    expect(sections.serverProbes.map((p) => [p.token, p.kind, p.blocked]).sort()).toEqual([["Claude-SearchBot", "search", false], ["ClaudeBot", "training", true], ["GPTBot", "training", true], ["OAI-SearchBot", "search", false], ["PerplexityBot", "search", true]]);
+    expect(sections.serverProbes.map((p) => [p.token, p.kind, p.blocked]).sort()).toEqual([["ChatGPT-User", "user", false], ["Claude-SearchBot", "search", false], ["ClaudeBot", "training", true], ["GPTBot", "training", true], ["OAI-SearchBot", "search", false], ["PerplexityBot", "search", true]]);
     // The red "AI search is blocked" line, the weekly numbers and the change note name the search bot only.
     expect(blockedSearchBots(sections)).toEqual(["PerplexityBot"]);
     const training = { serverProbes: [{ token: "GPTBot", kind: "training" as const, status: 403, blocked: true }, { token: "ClaudeBot", kind: "training" as const, status: 403, blocked: true }] };

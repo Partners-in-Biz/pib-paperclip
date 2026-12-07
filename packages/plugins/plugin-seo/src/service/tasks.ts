@@ -24,6 +24,7 @@ import {
 } from "../engine/sprint.js";
 import { dueDayFor, OUTRANK_90, phaseForWeek } from "../templates/outrank-90.js";
 import { isGeoTemplateKey } from "../templates/geo.js";
+import { anchorOptimizationDeployed } from "./optimize.js";
 import {
   actorId,
   actorLabel,
@@ -653,6 +654,9 @@ export async function completeTask(env: Env, companyId: string, actor: Actor, pa
   // Social hears about a published page only once it answers 200; a merge task releases what waited for it.
   const announcement = await publishTaskDone(env, companyId, task.id);
   await releaseAnnouncements(env, companyId, task.id);
+  if (task.parentOptimizationId) {
+    await anchorOptimizationDeployed(env, companyId, task.parentOptimizationId).catch(() => null);
+  }
   await openNextQueuedTask(env, companyId, task);
   return {
     ...taskView({ ...task, status: "done", completedAt: now }),

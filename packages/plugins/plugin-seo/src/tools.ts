@@ -705,10 +705,11 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     group: "Google Search Console",
     name: "gsc-query",
     displayName: "Query GSC",
-    description: "Page+query rows for the last N days, optionally filtered by position band, page or query text (e.g. positionMin 8, positionMax 20 for stuck pages).",
+    description: "Query Search Console rows for the last N days, optionally filtered by position band, page or query text, or grouped by dimensions (e.g. ['searchAppearance'] for AI Overviews / AI Mode / rich results, or ['device']).",
     parametersSchema: schema(["sprintId"], {
       sprintId,
       days: int("Days back, ending yesterday, 1–90 (default 28)"),
+      dimensions: list("Optional dimensions: page, query, searchAppearance, device, country, date (default ['page','query'])"),
       positionMin: number("Only rows at this position or worse (0–200), e.g. 8"),
       positionMax: number("Only rows at this position or better (0–200), e.g. 20"),
       page: text("Only this page: URL or a path like /pricing"),
@@ -737,6 +738,39 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   { group: "Indexing and Bing", name: "bing-add-site", displayName: "Add site to Bing", description: "Bing Webmaster API AddSite; returns BingSiteAuth.xml and the msvalidate.01 meta tag to add through the repo, or on a WordPress site with a Connector 1.2+ through the CRM's wp-verify (metaTags [{ name: \"msvalidate.01\", content }] or files [{ path: \"/BingSiteAuth.xml\", content }]; the result carries the call). Without an API key it puts the key on Needs you.", parametersSchema: schema(["sprintId"], { sprintId, siteUrl: text("Site URL to add in Bing (default <site origin>/)"), taskId: bingTaskId }) },
   { group: "Indexing and Bing", name: "bing-verify-site", displayName: "Verify site in Bing", description: "Bing VerifySite once BingSiteAuth.xml or the msvalidate.01 tag is live (repo deploy, or wp-verify set on a WordPress site; fetch it on the live site first); enables Bing on the sprint and submits the sitemap.", parametersSchema: schema(["sprintId"], { sprintId, submitSitemap: flag("Also submit <site origin>/sitemap.xml to Bing (default true)"), taskId: bingTaskId }), timeoutMs: BING_VERIFY_SITE_TOOL_TIMEOUT_MS },
   { group: "Indexing and Bing", name: "bing-submit", displayName: "Submit to Bing", description: "SubmitFeed (sitemap) and/or SubmitUrlBatch (up to 500 URLs).", parametersSchema: schema(["sprintId"], { sprintId, urls: list("URLs or paths to submit (max 500)"), sitemapUrl: text("Sitemap URL or path to submit; without urls, default <site origin>/sitemap.xml"), taskId: bingTaskId }) },
+  {
+    group: "Indexing and Bing",
+    name: "bing-report",
+    displayName: "Bing organic & AI performance report",
+    description: "Read Bing organic performance (GetQueryStats, GetPageStats, GetLinkCounts), recorded Bing AI Performance Report snapshots, and the direct Bing Webmaster Tools AI Performance URL. Pass refresh: true to fetch fresh Bing query/page stats now.",
+    parametersSchema: schema(["sprintId"], { sprintId, refresh: flag("Fetch fresh GetQueryStats and GetPageStats from Bing API now (default false)") }),
+  },
+  {
+    group: "Indexing and Bing",
+    name: "record-bing-ai-report",
+    displayName: "Record Bing AI Performance Report",
+    description: "Record a first-party snapshot exported from Bing Webmaster Tools → AI Performance (totalCitations, avgCitedPages, groundingQueries, citedPages). Pass addToKeywords: true to add top grounding queries to the sprint's tracked keywords.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      reportedOn: text("YYYY-MM-DD report date (default today)"),
+      periodStart: text("YYYY-MM-DD start of reporting period"),
+      periodEnd: text("YYYY-MM-DD end of reporting period"),
+      totalCitations: int("Total AI citations shown in Bing AI Performance Report"),
+      avgCitedPages: number("Average cited pages per day/period"),
+      groundingQueries: {
+        type: "array",
+        description: "Grounding queries from Bing AI Performance Report (strings or { query, citations })",
+        items: { type: "object", properties: { query: text("Grounding query"), citations: int("Citation count") } },
+      },
+      citedPages: {
+        type: "array",
+        description: "Cited page URLs from Bing AI Performance Report (strings or { url, citations })",
+        items: { type: "object", properties: { url: text("Cited URL"), citations: int("Citation count") } },
+      },
+      addToKeywords: flag("Add top grounding queries to this sprint's tracked keywords (default false)"),
+      notes: text("Notes on trends or opportunities"),
+    }),
+  },
 
   // Site repo
   { group: "Site repo", name: "list-site-projects", displayName: "List site projects", description: "Paperclip projects that could hold the site repo (repo URL from their workspace), best match first, plus how to create one. With sprintId also the client's WordPress sites from the CRM (wordpressSites: siteId, url, summary, Connector status) for wordpress mode.", parametersSchema: schema([], { sprintId }) },
@@ -900,6 +934,19 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   },
   {
     group: "AI search (GEO)",
+    name: "probe-ai-visibility",
+    displayName: "Probe live AI search visibility",
+    description:
+      "Only on a sprint with AI search (GEO) switched on. Runs search-grounded API probes across configured providers (gemini, openai, perplexity) for 1-10 buyer queries, records verified answers into ai_mentions, and returns uncitedSources (third-party listicles/reviews cited instead of this business). Unconfigured engines return status 'unconfigured' and are never faked.",
+    parametersSchema: schema(["sprintId", "queries"], {
+      sprintId,
+      queries: list("1 to 10 buyer questions to probe"),
+      engines: list("Optional subset of providers: gemini, openai, perplexity (default all configured)"),
+    }),
+    timeoutMs: 60_000,
+  },
+  {
+    group: "AI search (GEO)",
     name: "list-ai-mentions",
     displayName: "List sampled AI answers",
     description:
@@ -931,7 +978,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   // Optimization
   { group: "Optimization", name: "detect-signals", displayName: "Detect SEO signals", description: "Run the detectors now and update sprint health. propose: true also records capped proposals and puts them on the owner's approval issue.", parametersSchema: schema(["sprintId"], { sprintId, propose: flag("Also record capped proposals on the owner's approval issue (default false)") }) },
   { group: "Optimization", name: "list-optimizations", displayName: "List optimizations", description: "Proposals and experiments with baseline, measure date, result, and the sprint scoreboard.", parametersSchema: schema(["sprintId"], { sprintId, status: choice(["proposed", "approved", "rejected", "measured"], "Only optimizations with this status") }) },
-  { group: "Optimization", name: "approve-optimization", displayName: "Approve optimization", description: "People only (agents only when autopilot is full): creates the tasks for the current week, takes the baseline, schedules measurement in 14 days.", parametersSchema: schema(["optimizationId"], { optimizationId, note: text("Approver note added to the created tasks (max 2000 chars)") }) },
+  { group: "Optimization", name: "approve-optimization", displayName: "Approve optimization", description: "People only (agents only when autopilot is full): creates the tasks for the current week, takes the baseline, schedules measurement 28 days after deployment.", parametersSchema: schema(["optimizationId"], { optimizationId, note: text("Approver note added to the created tasks (max 2000 chars)") }) },
   { group: "Optimization", name: "reject-optimization", displayName: "Reject optimization", description: "Reject a proposal with a reason.", parametersSchema: schema(["optimizationId", "reason"], { optimizationId, reason: text("Why it is rejected (max 2000 chars)") }) },
 
   // Learned playbook
@@ -1119,6 +1166,67 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
         },
         description: "Competitors to watch for this sprint",
       },
+    }),
+  },
+
+  // Semantic SEO Topical Map (0.57.0)
+  {
+    group: "Semantic SEO",
+    name: "get-topical-map",
+    displayName: "Get Semantic SEO topical map",
+    description: "Read this sprint's Semantic SEO topical map: Central Entity, Source Context, Central Search Intent, Core Section (money pages + Query Fan-Out sub-questions), and Outer Section (supporting authority pages).",
+    parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Semantic SEO",
+    name: "set-topical-map",
+    displayName: "Set Semantic SEO topical map",
+    description: "Save or update this sprint's Semantic SEO topical map (Central Entity, Source Context, Central Search Intent, Core pages with attributes & Query Fan-Out sub-questions, and Outer supporting pages mapped to their parent Core URL).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      centralEntity: text("The core entity/topic the entire site revolves around"),
+      sourceContext: text("The business identity, angle, and monetization model"),
+      centralSearchIntent: text("The primary user utility the site satisfies"),
+      corePages: {
+        type: "array",
+        description: "Commercial/conversion Core pages receiving internal link equity",
+        items: {
+          type: "object",
+          properties: {
+            url: text("Page URL or path"),
+            title: text("Page title"),
+            targetKeyword: text("Primary commercial keyword"),
+            attributes: list("Key entity attributes covered"),
+            fanOutQuestions: list("Query Fan-Out sub-questions AI assistants spawn for this topic"),
+          },
+          required: ["url", "title"],
+        },
+      },
+      outerPages: {
+        type: "array",
+        description: "Supporting informational/comparison Outer pages that funnel authority to a Core page",
+        items: {
+          type: "object",
+          properties: {
+            url: text("Outer page URL or path"),
+            title: text("Page title"),
+            targetKeyword: text("Primary supporting keyword"),
+            parentCoreUrl: text("The Core page URL this Outer page must link to"),
+            role: text("Optional role: guide, comparison, faq, case_study, glossary"),
+          },
+          required: ["url", "title", "parentCoreUrl"],
+        },
+      },
+    }),
+  },
+  {
+    group: "Semantic SEO",
+    name: "audit-topical-map",
+    displayName: "Audit topical map & Outer-to-Core links",
+    description: "Score topical completeness (0-100): verifies live Core/Outer coverage, Query Fan-Out question depth, and actual HTML Outer → Core internal links with anchor text.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      checkLinks: flag("Fetch live Outer pages to verify real <a href> links into their parent Core page (default true)"),
     }),
   },
 ];

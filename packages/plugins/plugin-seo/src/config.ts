@@ -65,7 +65,17 @@ export const instanceConfigSchema: JsonSchema = {
       },
     },
     pagespeedApiKey: secretField("PageSpeed Insights API key (optional)", "Raises the PageSpeed quota. Without it Google may rate-limit the daily checks."),
-    bingApiKey: secretField("Bing Webmaster API key (optional)", "From Bing Webmaster Tools → Settings → API access. Enables inbound link counts."),
+    bingApiKey: secretField("Bing Webmaster API key (optional)", "From Bing Webmaster Tools → Settings → API access. Enables inbound link counts and Bing organic query/page stats."),
+    aiProbes: {
+      type: "object",
+      title: "AI visibility probes (optional)",
+      description: "Optional API keys for deterministic search-grounded AI visibility checks (probe-ai-visibility). Unconfigured providers are skipped honestly and never faked.",
+      properties: {
+        geminiApiKey: secretField("Gemini API key (optional)", "Enables live Google Search-grounded Gemini visibility probes."),
+        openaiApiKey: secretField("OpenAI API key (optional)", "Enables live ChatGPT web-search visibility probes."),
+        perplexityApiKey: secretField("Perplexity API key (optional)", "Enables live Perplexity Sonar citation probes."),
+      },
+    },
     launchGate: {
       type: "string",
       title: "Site-live gate",

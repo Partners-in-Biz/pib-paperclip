@@ -210,6 +210,7 @@ export function compactGeo(result: GeoAuditResult) {
     llms: result.llms ? { quality: result.llms.quality, links: result.llms.links.length, problems: result.llms.problems } : null,
     entity: result.entity ? { found: result.entity.found, score: result.entity.score, types: result.entity.types, sameAs: result.entity.sameAs.length, missing: result.entity.checks.filter((c) => c.earned < 1).map((c) => c.key) } : null,
     answers: { checked: result.answers.length, ready: result.answers.filter((a) => a.answerReady).length },
+    extractability: { checked: (result.extractability ?? []).length, ready: (result.extractability ?? []).filter((e) => e.ready).length },
     sameAs: result.sameAs.map((s) => ({ kind: s.kind, state: s.state })),
     directories: result.directories.map((d) => ({ source: d.source, status: d.status, nameFound: d.nameFound, phoneFound: d.phoneFound })),
     snippets: result.snippets,

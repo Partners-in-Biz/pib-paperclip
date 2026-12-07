@@ -97,6 +97,8 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "bing-add-site": "refused",
   "bing-verify-site": "refused",
   "bing-submit": "refused",
+  "bing-report": "refused",
+  "record-bing-ai-report": "refused",
   // Site link
   "list-site-projects": "allowed",
   "link-site": "refused",
@@ -113,6 +115,7 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "resolve-finding": "refused",
   "audit-summary": "allowed",
   "geo-audit": "refused",
+  "probe-ai-visibility": "refused",
   "record-ai-mentions": "refused",
   "list-ai-mentions": "allowed",
   "connect-ga4": "refused",
@@ -133,6 +136,10 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "record-scout-ideas": "refused",
   "update-scout-idea": "refused",
   "set-competitors": "refused",
+  // Semantic SEO Topical Map (0.57.0)
+  "get-topical-map": "allowed",
+  "set-topical-map": "refused",
+  "audit-topical-map": "refused",
 };
 
 const idParam = (params: Params, key: string): string => (typeof params[key] === "string" ? String(params[key]).trim() : "");
