@@ -1,9 +1,12 @@
 import type {
+  CreateIssuePartnerComment,
+  CreateProjectPartnerTaskRequest,
   SharedProjectComment,
   SharedProjectDetail,
   SharedProjectInvite,
   SharedProjectTask,
   SharedProjectTaskPage,
+  SharedProjectTaskRequest,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -36,6 +39,14 @@ export const sharedProjectsApi = {
     api.get<SharedProjectTask>(`${sharePath(companyId, shareId)}/issues/${encodeURIComponent(issueId)}`),
   comments: (companyId: string, shareId: string, issueId: string) =>
     api.get<SharedProjectComment[]>(`${sharePath(companyId, shareId)}/issues/${encodeURIComponent(issueId)}/comments`),
+  /** Plain text only (422 otherwise); 429 over the per-share hourly limit. */
+  addComment: (companyId: string, shareId: string, issueId: string, body: CreateIssuePartnerComment) =>
+    api.post<SharedProjectComment>(`${sharePath(companyId, shareId)}/issues/${encodeURIComponent(issueId)}/comments`, body),
+  /** Collaborators only: a proposal the host accepts or declines, not a task. */
+  proposeTask: (companyId: string, shareId: string, body: CreateProjectPartnerTaskRequest) =>
+    api.post<SharedProjectTaskRequest>(`${sharePath(companyId, shareId)}/issues`, body),
+  taskRequests: (companyId: string, shareId: string) =>
+    api.get<SharedProjectTaskRequest[]>(`${sharePath(companyId, shareId)}/task-requests`),
   leave: (companyId: string, shareId: string) =>
     api.delete<SharedProjectDecision>(sharePath(companyId, shareId)),
 };

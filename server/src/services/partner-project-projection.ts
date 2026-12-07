@@ -6,6 +6,7 @@ import type {
   SharedProjectTask,
   SharedProjectTaskPage,
 } from "@paperclipai/shared";
+import { listOwnPartnerComments, type OwnPartnerCommentRow } from "./partner-input.js";
 import { partnerCommentCondition, partnerTaskCondition, partnerTaskJoin, type PartnerShareGrant } from "./partner-project-access.js";
 
 /**
@@ -143,7 +144,20 @@ export async function getSharedProjectTask(db: Db, grant: PartnerShareGrant, iss
   return row ? projectSharedTask(row, grant.partnerCompanyId) : null;
 }
 
-/** The host's shared comments of one shared task, oldest first; null when the task is not readable. */
+/** The caller company's own partner comment (B4b): its own people by display name, never an id. */
+export function projectOwnPartnerComment(row: OwnPartnerCommentRow): SharedProjectComment {
+  return {
+    id: row.id,
+    body: row.body,
+    createdAt: row.createdAt.toISOString(),
+    author: { kind: "partner", displayName: row.authorName?.trim() || "Partner member" },
+  };
+}
+
+/**
+ * The host's shared comments of one shared task merged by time with the caller company's own partner comments
+ * (plan 5.4), oldest first; null when the task is not readable. Another partner's comments are never included.
+ */
 export async function listSharedProjectTaskComments(db: Db, grant: PartnerShareGrant, issueId: string): Promise<SharedProjectComment[] | null> {
   if (!(await getSharedProjectTask(db, grant, issueId))) return null;
   const rows = await db
@@ -163,7 +177,13 @@ export async function listSharedProjectTaskComments(db: Db, grant: PartnerShareG
     .orderBy(asc(issueComments.createdAt), asc(issueComments.id))
     .limit(COMMENT_LIMIT);
   const hostName = await hostCompanyName(db, grant);
-  return rows.map((row) => projectSharedComment(row, hostName));
+  const own = await listOwnPartnerComments(db, grant, issueId, COMMENT_LIMIT);
+  const merged: Array<{ at: number; id: string; comment: SharedProjectComment }> = [
+    ...rows.map((row) => ({ at: row.createdAt.getTime(), id: row.id, comment: projectSharedComment(row, hostName) })),
+    ...own.map((row) => ({ at: row.createdAt.getTime(), id: row.id, comment: projectOwnPartnerComment(row) })),
+  ];
+  merged.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return merged.map((entry) => entry.comment);
 }
 
 export function encodeTaskCursor(createdAt: Date, id: string) {

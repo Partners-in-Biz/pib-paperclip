@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull } from "drizzle-orm";
 import {
   authUsers,
   companies,
@@ -8,12 +8,15 @@ import {
   projectPartnerTaskRequests,
   type Db,
 } from "@paperclipai/db";
-import type {
-  AcceptProjectPartnerTaskRequest,
-  IssuePartnerComment,
-  IssuePriority,
-  ProjectPartnerTaskRequestStatus,
-  ProjectPartnerTaskRequestView,
+import {
+  PARTNER_SHARED_PROJECT_LIMITS,
+  type AcceptProjectPartnerTaskRequest,
+  type CreateProjectPartnerTaskRequest,
+  type IssuePartnerComment,
+  type IssuePriority,
+  type ProjectPartnerTaskRequestStatus,
+  type ProjectPartnerTaskRequestView,
+  type SharedProjectTaskRequest,
 } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
 import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
@@ -28,7 +31,9 @@ import { hostProject, projectShareable } from "./project-partner-shares.js";
  * else (a structural test holds that). No agent path, wake, mention grant,
  * export, plugin read or chat mirror reads them, so partner text never becomes
  * a host agent's instruction. A host person reads it through the routes in
- * `routes/partner-input.ts` and decides what to pass on.
+ * `routes/partner-input.ts` and decides what to pass on. The partner writes it,
+ * and reads back its own company's rows only, through
+ * `routes/partner-shared-project-writes.ts` and the merged comments read (B4b).
  */
 
 type DbTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -319,4 +324,190 @@ export async function acceptProjectPartnerTaskRequest(
     if (err instanceof AcceptRefused) return err.refusal;
     throw err;
   }
+}
+
+// --- Partner side (M4 B4b, PAR-16433; plan 5.4, 5.9). ---
+//
+// Every query is scoped by the share id and the host company: each partner of a project has its own share, so
+// a second partner of the same project never reads or counts these rows. A partner write inserts one row and
+// nothing else: no `issue_comments` row, no wake, no mention handling, no activity entry, no live event, no
+// chat or Slack mirror. Callers resolve the grant (`resolvePartnerShare`) and the task predicate first.
+
+/** What the partner side needs of a grant from `resolvePartnerShare`. */
+export interface PartnerInputGrant {
+  hostCompanyId: string;
+  partnerCompanyId: string;
+  share: { id: string };
+  userId: string;
+}
+
+/** A refusal of a partner write: `refused` answers the one 404 of plan 5.2, the other two answer 429. */
+export type PartnerWriteResult<T> = { ok: true; value: T } | { ok: false; reason: "refused" | "rate_limited" | "pending_cap" };
+
+class PartnerWriteRefused extends Error {
+  constructor(readonly reason: "refused" | "rate_limited" | "pending_cap") {
+    super(reason);
+  }
+}
+
+/** One of the caller company's own comments on a task, for the merged comments read. */
+export interface OwnPartnerCommentRow {
+  id: string;
+  body: string;
+  createdAt: Date;
+  authorName: string | null;
+}
+
+const ownCommentColumns = {
+  id: issuePartnerComments.id,
+  body: issuePartnerComments.body,
+  createdAt: issuePartnerComments.createdAt,
+  authorName: authUsers.name,
+};
+
+/** The caller company's own partner comments on one task, oldest first, not removed. */
+export async function listOwnPartnerComments(db: Db, grant: PartnerInputGrant, issueId: string, limit = 500): Promise<OwnPartnerCommentRow[]> {
+  return db
+    .select(ownCommentColumns)
+    .from(issuePartnerComments)
+    .leftJoin(authUsers, eq(authUsers.id, issuePartnerComments.authorUserId))
+    .where(and(
+      eq(issuePartnerComments.companyId, grant.hostCompanyId),
+      eq(issuePartnerComments.shareId, grant.share.id),
+      eq(issuePartnerComments.issueId, issueId),
+      isNull(issuePartnerComments.deletedAt),
+    ))
+    .orderBy(asc(issuePartnerComments.createdAt), asc(issuePartnerComments.id))
+    .limit(limit);
+}
+
+/**
+ * Runs `write` in a transaction that holds the share row, so writes of one share run one at a time and the
+ * limits below are exact; a share revoked or moved since the resolver read it refuses. The hourly limit counts
+ * comments and proposals together, removed comments included.
+ */
+async function withShareWriteLock<T>(db: Db, grant: PartnerInputGrant, write: (tx: DbTx) => Promise<T>): Promise<PartnerWriteResult<T>> {
+  const limits = PARTNER_SHARED_PROJECT_LIMITS;
+  try {
+    const value = await db.transaction(async (tx) => {
+      const [share] = await tx.select({ id: projectPartnerShares.id }).from(projectPartnerShares)
+        .where(and(
+          eq(projectPartnerShares.id, grant.share.id),
+          eq(projectPartnerShares.companyId, grant.hostCompanyId),
+          eq(projectPartnerShares.partnerCompanyId, grant.partnerCompanyId),
+          eq(projectPartnerShares.status, "active"),
+        ))
+        .for("update");
+      if (!share) throw new PartnerWriteRefused("refused");
+      const since = new Date(Date.now() - 60 * 60 * 1000);
+      const [comments] = await tx.select({ n: count() }).from(issuePartnerComments).where(and(
+        eq(issuePartnerComments.companyId, grant.hostCompanyId),
+        eq(issuePartnerComments.shareId, grant.share.id),
+        gte(issuePartnerComments.createdAt, since),
+      ));
+      const [requests] = await tx.select({ n: count() }).from(projectPartnerTaskRequests).where(and(
+        eq(projectPartnerTaskRequests.companyId, grant.hostCompanyId),
+        eq(projectPartnerTaskRequests.shareId, grant.share.id),
+        gte(projectPartnerTaskRequests.createdAt, since),
+      ));
+      if ((comments?.n ?? 0) + (requests?.n ?? 0) >= limits.writesPerSharePerHour) throw new PartnerWriteRefused("rate_limited");
+      return write(tx);
+    });
+    return { ok: true, value };
+  } catch (err) {
+    if (err instanceof PartnerWriteRefused) return { ok: false, reason: err.reason };
+    throw err;
+  }
+}
+
+/** A partner comment on a shared task the caller already passed the task predicate for. */
+export async function createOwnPartnerComment(
+  db: Db,
+  grant: PartnerInputGrant,
+  input: { issueId: string; body: string },
+): Promise<PartnerWriteResult<OwnPartnerCommentRow>> {
+  return withShareWriteLock(db, grant, async (tx) => {
+    const [row] = await tx.insert(issuePartnerComments).values({
+      companyId: grant.hostCompanyId,
+      issueId: input.issueId,
+      shareId: grant.share.id,
+      authorUserId: grant.userId,
+      body: input.body,
+    }).returning({ id: issuePartnerComments.id, body: issuePartnerComments.body, createdAt: issuePartnerComments.createdAt });
+    const [author] = await tx.select({ name: authUsers.name }).from(authUsers).where(eq(authUsers.id, grant.userId));
+    return { ...row!, authorName: author?.name ?? null };
+  });
+}
+
+const ownRequestColumns = {
+  id: projectPartnerTaskRequests.id,
+  title: projectPartnerTaskRequests.title,
+  description: projectPartnerTaskRequests.description,
+  priority: projectPartnerTaskRequests.priority,
+  status: projectPartnerTaskRequests.status,
+  createdAt: projectPartnerTaskRequests.createdAt,
+  decidedAt: projectPartnerTaskRequests.decidedAt,
+  acceptedIssueId: projectPartnerTaskRequests.acceptedIssueId,
+  authorName: authUsers.name,
+};
+
+/** Built field by field: no host person's id, no share or company id. */
+function ownRequestView(row: {
+  id: string; title: string; description: string | null; priority: string; status: string; createdAt: Date;
+  decidedAt: Date | null; acceptedIssueId: string | null; authorName: string | null;
+}): SharedProjectTaskRequest {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description ?? null,
+    priority: row.priority,
+    status: row.status as ProjectPartnerTaskRequestStatus,
+    createdAt: row.createdAt.toISOString(),
+    decidedAt: row.decidedAt?.toISOString() ?? null,
+    acceptedIssueId: row.status === "accepted" ? row.acceptedIssueId ?? null : null,
+    authorDisplayName: row.authorName?.trim() || "Partner member",
+  };
+}
+
+/** The caller company's own proposals on this share, newest first. */
+export async function listOwnPartnerTaskRequests(db: Db, grant: PartnerInputGrant, limit = 200): Promise<SharedProjectTaskRequest[]> {
+  const rows = await db
+    .select(ownRequestColumns)
+    .from(projectPartnerTaskRequests)
+    .leftJoin(authUsers, eq(authUsers.id, projectPartnerTaskRequests.authorUserId))
+    .where(and(
+      eq(projectPartnerTaskRequests.companyId, grant.hostCompanyId),
+      eq(projectPartnerTaskRequests.shareId, grant.share.id),
+    ))
+    .orderBy(desc(projectPartnerTaskRequests.createdAt), desc(projectPartnerTaskRequests.id))
+    .limit(limit);
+  return rows.map(ownRequestView);
+}
+
+/** A collaborator's task proposal: a `pending` row, not a task, until a host person accepts it. */
+export async function createOwnPartnerTaskRequest(
+  db: Db,
+  grant: PartnerInputGrant,
+  input: CreateProjectPartnerTaskRequest,
+): Promise<PartnerWriteResult<SharedProjectTaskRequest>> {
+  return withShareWriteLock(db, grant, async (tx) => {
+    const [pending] = await tx.select({ n: count() }).from(projectPartnerTaskRequests).where(and(
+      eq(projectPartnerTaskRequests.companyId, grant.hostCompanyId),
+      eq(projectPartnerTaskRequests.shareId, grant.share.id),
+      eq(projectPartnerTaskRequests.status, "pending"),
+    ));
+    if ((pending?.n ?? 0) >= PARTNER_SHARED_PROJECT_LIMITS.pendingTaskRequestsPerShare) throw new PartnerWriteRefused("pending_cap");
+    const [row] = await tx.insert(projectPartnerTaskRequests).values({
+      companyId: grant.hostCompanyId,
+      shareId: grant.share.id,
+      authorUserId: grant.userId,
+      title: input.title,
+      description: input.description ?? null,
+      priority: input.priority,
+    }).returning({ id: projectPartnerTaskRequests.id });
+    const [created] = await tx.select(ownRequestColumns).from(projectPartnerTaskRequests)
+      .leftJoin(authUsers, eq(authUsers.id, projectPartnerTaskRequests.authorUserId))
+      .where(eq(projectPartnerTaskRequests.id, row!.id));
+    return ownRequestView(created!);
+  });
 }
