@@ -11588,19 +11588,35 @@ export function issueService(db: Db) {
         issueData.executionWorkspaceId !== undefined
           ? issueData.executionWorkspaceId
           : existing.executionWorkspaceId;
-      if (projectChanged) {
+      // A typed workspace selection that the project did not derive (an
+      // explicit pin, an existing workspace, a task directory) is the user's
+      // choice: a project move keeps it. Execution access is checked against
+      // the source's own project, so a pinned source in a denied project still
+      // blocks the run until that project is granted.
+      const existingSelection = existing.workspaceSelection as TaskWorkspaceIntent | null;
+      const projectDerivedSelection = existingSelection?.source === "project"
+        && existingSelection.selection.kind === "configured_source";
+      const pinnedWorkspaceSelection = existingSelection != null && !projectDerivedSelection;
+      let rederivedTargetPolicy: ReturnType<typeof parseProjectExecutionWorkspacePolicy> | undefined;
+      let rederiveProjectSelection = false;
+      if (projectChanged && !pinnedWorkspaceSelection) {
         if (issueData.projectWorkspaceId === undefined && nextProjectWorkspaceId) {
           const [existingPw] = await dbOrTx
             .select({ projectId: projectWorkspaces.projectId })
             .from(projectWorkspaces)
             .where(eq(projectWorkspaces.id, nextProjectWorkspaceId));
           if (!existingPw || existingPw.projectId !== nextProjectId) {
+            // A project-derived selection follows the source it was derived
+            // from; leaving it on the old source would keep runs in the
+            // previous project's workspace.
+            rederiveProjectSelection = projectDerivedSelection;
             if (nextProjectId) {
               const [targetProject] = await dbOrTx
                 .select({ executionWorkspacePolicy: projects.executionWorkspacePolicy })
                 .from(projects)
                 .where(and(eq(projects.id, nextProjectId), eq(projects.companyId, existing.companyId)));
               const targetPolicy = parseProjectExecutionWorkspacePolicy(targetProject?.executionWorkspacePolicy);
+              rederivedTargetPolicy = targetPolicy;
               nextProjectWorkspaceId = await resolveProjectDefaultWorkspaceId(dbOrTx, {
                 companyId: existing.companyId,
                 projectId: nextProjectId,
@@ -11685,10 +11701,37 @@ export function issueService(db: Db) {
             : null;
         }
       }
+      if (rederiveProjectSelection) {
+        // Mirrors create: the typed selection exists only for a git worktree
+        // source. Moving into a project whose boundary denies the assignee is
+        // allowed; execution access still gates the run.
+        let rederivedSelection: TaskWorkspaceIntent | null = null;
+        if (nextProjectWorkspaceId && nextProjectId && isolatedWorkspacesEnabled) {
+          try {
+            const sourceStrategy = await executionWorkspaceService(db).resolveSourceWorkspaceStrategy({
+              companyId: existing.companyId, assigneeAgentId: nextAssigneeAgentId,
+              assigneeAdapterOverrides: issueData.assigneeAdapterOverrides !== undefined
+                ? issueData.assigneeAdapterOverrides : existing.assigneeAdapterOverrides,
+              executionWorkspaceSettings: nextExecutionWorkspaceSettings, executionWorkspacePolicy: rederivedTargetPolicy ?? null,
+              sourceWorkspaceId: nextProjectWorkspaceId, typedSelection: false, projectId: nextProjectId,
+              executionPolicy: issueData.executionPolicy !== undefined ? issueData.executionPolicy : existing.executionPolicy,
+            }, dbOrTx);
+            if (sourceStrategy === "git_worktree") rederivedSelection = { version: 1, source: "project",
+              selection: { kind: "configured_source", projectWorkspaceId: nextProjectWorkspaceId, mode: "managed_isolated" } };
+          } catch (error) {
+            if (!(error instanceof HttpError) || error.status !== 403) throw error;
+          }
+        }
+        patch.workspaceSelection = rederivedSelection;
+      }
       if (nextProjectWorkspaceId) {
         await assertValidProjectWorkspace(
           existing.companyId,
-          nextProjectId ?? null,
+          // A pinned source may live in another project; only a source the
+          // move resolved must belong to the task's project.
+          pinnedWorkspaceSelection && nextProjectWorkspaceId === existing.projectWorkspaceId
+            ? null
+            : nextProjectId ?? null,
           nextProjectWorkspaceId,
           dbOrTx,
         );
@@ -11756,6 +11799,12 @@ export function issueService(db: Db) {
           .for("update")
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!receiptExisting) return null;
+        // The move re-derived the source from a row read before this lock; a
+        // workspace selection made in between must not be overwritten.
+        if (rederiveProjectSelection && (receiptExisting.workspaceBindingRevision !== existing.workspaceBindingRevision
+          || !isDeepStrictEqual(receiptExisting.workspaceSelection ?? null, existing.workspaceSelection ?? null))) {
+          throw conflict("The task workspace changed while this move was checked. Read the task again and retry.");
+        }
         if (issueData.executionPolicy !== undefined) assertQualityReviewPolicyMutation({ previousPolicy: receiptExisting.executionPolicy, nextPolicy: issueData.executionPolicy, actorAgentId, actorUserId });
         if ((patch.status ?? receiptExisting.status) === "done" &&
             (receiptExisting.status !== "done" || issueData.executionPolicy !== undefined)) {
