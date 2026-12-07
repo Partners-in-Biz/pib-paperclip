@@ -248,12 +248,15 @@ describe("partner shared project writes database support", () => {
     expect(await db.select({ n: count() }).from(issuePartnerComments)).toEqual(before);
   });
 
-  it("refused callers get the one 404 on all three routes: agent key, run JWT, restricted member, host owner, revoked share", async () => {
+  it("refused callers get the one 404 on all three routes: host agent, third company's agent, restricted member, host owner, revoked share", async () => {
     const { projectId, shareP } = await sharedProject();
     const t = await sharedTask(projectId);
+    const [agentQ] = await db.insert(agents).values({ companyId: Q, name: "Third agent", role: "engineer", adapterType: "process", status: "idle" }).returning();
     const callers: Array<[string, Headers, string]> = [
-      ["agent key", await agentKey(P, agentP, POWNER), P],
-      ["run JWT", bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), POWNER)!), P],
+      ["host agent key on the partner route", await agentKey(H, agentH, HOWNER), P],
+      ["host agent run JWT on the partner route", bearer(createLocalAgentJwt(agentH, H, "process", randomUUID(), HOWNER)!), P],
+      ["third company's agent key", await agentKey(Q, agentQ!.id, QOWNER), P],
+      ["third company's run with no person", bearer(createLocalAgentJwt(agentQ!.id, Q, "process", randomUUID(), null)!), P],
       ["host owner on the host's own outgoing share", as(HOWNER), H],
     ];
     const check = async (label: string, headers: Headers, companyId: string) => {
@@ -279,10 +282,75 @@ describe("partner shared project writes database support", () => {
     expect(await db.select().from(projectPartnerTaskRequests).where(eq(projectPartnerTaskRequests.shareId, shareP))).toEqual([]);
   });
 
+  it("partner agents (stage 5): agent key, run JWT and a run with no person comment and propose, stored with the agent author", async () => {
+    const { projectId, shareP } = await sharedProject();
+    const t = await sharedTask(projectId);
+    const callers: Array<[string, Headers, string | null]> = [
+      ["agent key", await agentKey(P, agentP, POWNER), POWNER],
+      ["run JWT", bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), POWNER)!), POWNER],
+      ["run with no person", bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), null)!), null],
+    ];
+    for (const [label, headers, person] of callers) {
+      const c = await postComment(shareP, t.id, headers, { body: `Agent note ${label}` });
+      expect({ label, status: c.status, body: c.body }).toEqual({ label, status: 201,
+        body: { id: expect.any(String), body: `Agent note ${label}`, createdAt: expect.any(String), author: { kind: "partner", displayName: "Partner agent" } } });
+      expect((await db.select().from(issuePartnerComments).where(eq(issuePartnerComments.id, c.body.id)))[0], label)
+        .toMatchObject({ companyId: H, issueId: t.id, shareId: shareP, authorAgentId: agentP, authorUserId: person });
+      const p = await propose(shareP, headers, proposal(`Agent proposal ${label}`));
+      expect({ label, status: p.status, author: p.body.authorDisplayName }).toEqual({ label, status: 201, author: "Partner agent" });
+      expect((await db.select().from(projectPartnerTaskRequests).where(eq(projectPartnerTaskRequests.id, p.body.id)))[0], label)
+        .toMatchObject({ companyId: H, shareId: shareP, status: "pending", authorAgentId: agentP, authorUserId: person });
+      expect((await listRequests(shareP, headers)).status, label).toBe(200);
+    }
+    // The partner's own read shows its agent's comments; the host's people see "<Partner company> agent", no id or name.
+    const own = await listComments(shareP, t.id, as(POWNER));
+    expect(own.body.filter((c: { body: string }) => c.body.startsWith("Agent note")).length).toBe(3);
+    const hostComments = await request(app).get(`/api/issues/${t.id}/partner-comments`).set(as(HOWNER));
+    expect(hostComments.status, hostComments.text).toBe(200);
+    expect(new Set(hostComments.body.map((c: { authorDisplayName: string }) => c.authorDisplayName))).toEqual(new Set(["Partner Co agent"]));
+    const hostRequests = await request(app).get(`/api/companies/${H}/projects/${projectId}/partner-task-requests`).set(as(HOWNER));
+    expect(new Set(hostRequests.body.map((r: { authorDisplayName: string }) => r.authorDisplayName))).toEqual(new Set(["Partner Co agent"]));
+    for (const text of [hostComments.text, hostRequests.text]) {
+      expect(text).not.toContain(agentP);
+      expect(text).not.toContain("Partner agent");
+    }
+    // Host agents still read none of it: the host partner-input routes refuse every agent credential.
+    for (const headers of [await agentKey(H, agentH, HOWNER), bearer(createLocalAgentJwt(agentH, H, "process", randomUUID(), HOWNER)!)]) {
+      const res = await request(app).get(`/api/issues/${t.id}/partner-comments`).set(headers);
+      expect(res.status).toBe(403);
+      expect(res.text).not.toContain("Agent note");
+    }
+  });
+
+  it("a partner agent acting for a viewer member comments but cannot propose; acting for a restricted member it is refused", async () => {
+    const { projectId, shareP } = await sharedProject();
+    const t = await sharedTask(projectId);
+    const viewerAgent = await agentKey(P, agentP, PVIEWER);
+    expect((await postComment(shareP, t.id, viewerAgent, { body: "Viewer's agent note" })).status).toBe(201);
+    expect((await propose(shareP, viewerAgent, proposal())).body).toEqual(REFUSAL);
+    const restrictedCallers = [await agentKey(P, agentP, PRESTRICTED), bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), PRESTRICTED)!)];
+    // `enforce`: the closed route-table row refuses before the handler; `report`: the resolver refuses itself.
+    for (const headers of restrictedCallers) expect((await listRequests(shareP, headers)).status).toBe(403);
+    await db.update(companies).set({ memberRestrictionMode: "report" }).where(eq(companies.id, P));
+    try {
+      for (const headers of restrictedCallers) {
+        for (const res of [
+          await postComment(shareP, t.id, headers, { body: "x" }),
+          await propose(shareP, headers, proposal()),
+          await listRequests(shareP, headers),
+        ]) expect({ status: res.status, body: res.body }).toEqual({ status: 404, body: REFUSAL });
+      }
+    } finally {
+      await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, P));
+    }
+    expect((await db.select({ body: issuePartnerComments.body }).from(issuePartnerComments).where(eq(issuePartnerComments.shareId, shareP))))
+      .toEqual([{ body: "Viewer's agent note" }]);
+  });
+
   it("the write itself re-checks the share under its lock: a share revoked after the resolver read it writes nothing", async () => {
     const { projectId, shareP } = await sharedProject();
     const t = await sharedTask(projectId);
-    const grant = { hostCompanyId: H, partnerCompanyId: P, share: { id: shareP }, userId: POWNER };
+    const grant = { hostCompanyId: H, partnerCompanyId: P, share: { id: shareP }, userId: POWNER, agentId: null };
     expect(await createOwnPartnerComment(db, grant, { issueId: t.id, body: "ok" })).toMatchObject({ ok: true });
     for (const change of [
       { status: "revoked", revokedAt: new Date() },

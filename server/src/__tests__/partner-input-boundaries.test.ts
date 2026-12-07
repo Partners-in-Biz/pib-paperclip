@@ -63,7 +63,9 @@ describe("partner input tables stay out of every agent path", () => {
     "packages/db/src/schema/issue_partner_comments.ts",
     "packages/db/src/schema/project_partner_task_requests.ts",
     "packages/db/src/migrations/0465_partner_shared_projects.sql",
-    // The host routes of B4a and the partner writes of B4b: people only, never an agent.
+    "packages/db/src/migrations/0467_partner_input_agent_author.sql",
+    // The host routes of B4a (people only, never an agent) and the partner writes of B4b and B5 (the partner's
+    // people and agents; a host agent never reaches them).
     "server/src/services/partner-input.ts",
   ]);
   const NEEDLE = /\b(issuePartnerComments|projectPartnerTaskRequests|issue_partner_comments|project_partner_task_requests)\b/;

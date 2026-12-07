@@ -498,9 +498,34 @@ describe("partner shared project reads database support", () => {
       await expectRefused({}, testApp({ type: "board", userId: POWNER, companyIds: [P], source: "cloud_tenant", memberships: [] }));
     });
 
-    it("agent key: refused", async () => expectRefused(await agentKey(P, agentP, POWNER)));
+    // Stage 5 (PAR-16434): the partner's own agents read through the same routes.
+    it("agent key: reads", async () => expectReads(await agentKey(P, agentP, POWNER)));
 
-    it("run JWT: refused", () => expectRefused(runJwt(P, agentP, POWNER)));
+    it("run JWT: reads", () => expectReads(runJwt(P, agentP, POWNER)));
+
+    it("run with no person: reads only when the agent's company is the partner", async () => {
+      await expectReads(bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), null)!));
+      // The same run with another company in the path, and a host agent's run on the partner route: refused.
+      await expectRefused(bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), null)!), app, H);
+      await expectRefused(bearer(createLocalAgentJwt(agentH, H, "process", randomUUID(), null)!));
+    });
+
+    it("host agent on the partner route: refused (key and run JWT)", async () => {
+      await expectRefused(await agentKey(H, agentH, HOWNER));
+      await expectRefused(runJwt(H, agentH, HOWNER));
+      // Its own company in the path: an outgoing share is not an incoming one.
+      await expectRefused(await agentKey(H, agentH, HOWNER), app, H);
+    });
+
+    it("agent of a third company: refused", async () => {
+      const [agentZ] = await db.insert(agents).values({ companyId: Z, name: "Unrelated agent", role: "engineer", adapterType: "process", status: "idle" }).returning();
+      await expectRefused(await agentKey(Z, agentZ!.id, ADMIN));
+      await expectRefused(runJwt(Z, agentZ!.id, ADMIN), app, Z);
+    });
+
+    it("a partner agent with a narrow (task bridge) key scope is refused", async () => {
+      await expectRefused(bearer(createLocalAgentJwt(agentP, P, "process", randomUUID(), POWNER, { kind: "task_bridge", projectId: randomUUID() })!));
+    });
 
     it("agent acting for a restricted member: refused", async () => {
       const callers = [await agentKey(P, agentP, PRESTRICTED), runJwt(P, agentP, PRESTRICTED)];
