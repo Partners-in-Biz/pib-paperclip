@@ -913,6 +913,38 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   { group: "Audits", name: "resolve-finding", displayName: "Resolve finding", description: "Mark a finding fixed (checks also resolve their own findings when a re-run no longer reports them). A crawl-gate finding is refused: it clears itself when the daily live check passes.", parametersSchema: schema(["findingId"], { findingId: text("Finding id (from audit-summary)") }) },
   { group: "Audits", name: "audit-summary", displayName: "Audit summary", description: "Snapshots over time, change from first to last, and open findings by severity and category.", parametersSchema: schema(["sprintId"], { sprintId }) },
 
+  // Google Business Profile (PAR-16197 T5a)
+  {
+    group: "Google Business Profile",
+    name: "record-gbp-snapshot",
+    displayName: "Record Google Business numbers",
+    description:
+      "Store one location's Google Business Profile numbers for one day (there is no API: read them from the profile, or take them from the client or a person). Business facts only: never reviewer names or review texts. A second record for the same location and day replaces the first. Record at least monthly; gbp-check and the review velocity read these.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      location: text("The profile's location name, e.g. the town (default main, for a business with one profile)"),
+      recordedOn: text("Day the numbers were read, YYYY-MM-DD (default today; not in the future)"),
+      reviewsTotal: int("Total Google reviews shown on the profile"),
+      rating: number("Average star rating, 0–5"),
+      unrepliedOver48h: int("Reviews older than 48 hours that have no owner reply"),
+      primaryCategory: text("The primary category exactly as on the profile"),
+      websiteUrl: text("The website link on the profile"),
+      source: choice(["client", "person", "agent"], "Who read the numbers (default agent for an agent, person for a person)"),
+    }),
+  },
+  {
+    group: "Google Business Profile",
+    name: "gbp-check",
+    displayName: "Check the Google Business Profile",
+    description:
+      "Judges the newest recorded snapshot of every location: a generic primary category (e.g. Lawyer, Store), a website link that is not the sprint's site or is the home page when there are several locations or city pages, and reviews waiting over 48 hours for a reply. Stores the findings (category gbp; fixed ones resolve on the next run) and returns the 30- and 90-day review velocity per location (or not enough history).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      services: list("The client's main services (from partnersinbiz.crm:get-client-profile), used to suggest a specific category"),
+      multiLocation: flag("Override: the client has several locations or city pages (default: more than one location recorded, or approved city pages)"),
+    }),
+  },
+
   // AI search (GEO)
   {
     group: "AI search (GEO)",

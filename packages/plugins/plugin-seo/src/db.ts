@@ -3916,3 +3916,35 @@ export async function listGbpSnapshots(db: SeoDb, companyId: string, sprintId: s
   );
   return rows.map(gbpSnapshotFrom);
 }
+
+/** The newest snapshot of each location of one sprint (PAR-16197 T5a), by location. */
+export async function latestGbpSnapshots(db: SeoDb, companyId: string, sprintId: string): Promise<GbpSnapshot[]> {
+  const rows = await db.query(
+    `SELECT DISTINCT ON (location) ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
+      WHERE company_id = $1 AND sprint_id = $2
+      ORDER BY location, recorded_on DESC LIMIT 200`,
+    [companyId, sprintId],
+  );
+  return rows.map(gbpSnapshotFrom);
+}
+
+/**
+ * The snapshot of one location with a review count recorded nearest `days` before `onDate` (strictly before it; a tie takes
+ * the older day). The base of the review velocity (engine/gbp.ts `velocity`). Null when there is none.
+ */
+export async function nearestGbpSnapshotBefore(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  location: string,
+  onDate: string,
+  days: number,
+): Promise<GbpSnapshot | null> {
+  const rows = await db.query(
+    `SELECT ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
+      WHERE company_id = $1 AND sprint_id = $2 AND location = $3 AND recorded_on < $4::date AND reviews_total IS NOT NULL
+      ORDER BY abs(recorded_on - ($4::date - $5::int)), recorded_on LIMIT 1`,
+    [companyId, sprintId, location, onDate, days],
+  );
+  return rows[0] ? gbpSnapshotFrom(rows[0]) : null;
+}

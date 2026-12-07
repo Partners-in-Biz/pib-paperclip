@@ -27,6 +27,7 @@ import * as report from "./service/report.js";
 import * as cancel from "./service/cancel.js";
 import * as rehearsalPreview from "./service/rehearsal-preview.js";
 import * as cityPage from "./service/city-page.js";
+import * as gbp from "./service/gbp.js";
 import * as preview from "./service/preview.js";
 import * as previewDecisions from "./service/preview-decisions.js";
 import * as playbook from "./service/playbook.js";
@@ -149,6 +150,9 @@ export const HANDLERS: Record<string, Handler> = {
   "record-finding": (env, c, a, p) => data.recordFinding(env, c, a, p),
   "resolve-finding": (env, c, _a, p) => data.resolveFindingTool(env, c, p),
   "audit-summary": (env, c, _a, p) => snapshots.auditSummaryTool(env, c, p),
+  // Google Business Profile (PAR-16197 T5a)
+  "record-gbp-snapshot": (env, c, a, p) => gbp.recordGbpSnapshotTool(env, c, a, p),
+  "gbp-check": (env, c, _a, p) => gbp.gbpCheckTool(env, c, p),
   // AI search (GEO) and Google Analytics
   "geo-audit": (env, c, a, p) => geo.geoAuditTool(env, c, a, p),
   "probe-ai-visibility": (env, c, a, p) => geo.probeAiVisibilityTool(env, c, a, p),

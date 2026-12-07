@@ -856,15 +856,19 @@ export const PLAN_ORDER_ALIAS: Readonly<Record<string, string>> = {
   "w12-city-pick": "w12-cluster-pick",
   "w12-service-city": "w12-cluster-publish",
   "w4-case-studies": "w4-internal-links",
+  // PAR-16197 T5a: the week-1 Map Pack tasks open after the week-1 technical checks, as the plan lists them.
+  "w1-gbp-complete": "w1-noindex",
+  "w1-review-engine": "w1-noindex",
 };
-const PLAN_ORDER_AFTER = new Set(["w4-case-studies"]);
+/** Keys that sit just after the slot they alias (in this order), not in it. */
+const PLAN_ORDER_AFTER: Readonly<Record<string, number>> = { "w4-case-studies": 0.5, "w1-gbp-complete": 0.5, "w1-review-engine": 0.6 };
 
 /** Position of a task in the plan (template order); tasks added by hand come after the template's. */
 export function planOrder(task: Pick<db.SprintTask, "templateKey">): number {
   const key = task.templateKey ? (PLAN_ORDER_ALIAS[task.templateKey] ?? task.templateKey) : null;
   const at = key ? OUTRANK_90.tasks.findIndex((t) => t.templateKey === key) : -1;
   if (at === -1) return Number.MAX_SAFE_INTEGER;
-  return task.templateKey && PLAN_ORDER_AFTER.has(task.templateKey) ? at + 0.5 : at;
+  return at + ((task.templateKey && PLAN_ORDER_AFTER[task.templateKey]) || 0);
 }
 
 export function inPlanOrder<T extends Pick<db.SprintTask, "templateKey" | "createdAt" | "title">>(tasks: T[]): T[] {

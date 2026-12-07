@@ -44,7 +44,7 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
   ...rows(work("create"), [
     "create-sprint", "add-task", "split-task", "request-build", "create-preview", "draft-progress-report",
     "propose-client-facts", "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add",
-    "record-finding", "record-ai-mentions", "propose-playbook-change", "add-redesign",
+    "record-finding", "record-gbp-snapshot", "record-ai-mentions", "propose-playbook-change", "add-redesign",
     "add-outreach-target", "record-scout-ideas", "record-bing-ai-report",
   ]),
   ...rows(work("edit"), [
@@ -52,7 +52,7 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
     "block-task", "compact-task-thread", "skip-task", "start-tasks-now", "review-preview", "set-rehearsal-preview", "cancel-previews",
     "update-keyword", "retire-keyword", "update-backlink", "update-content", "link-social-post", "gsc-pull",
     "gsc-submit-sitemap", "request-indexing", "bing-submit", "needs-you-resolve", "needs-you-give", "run-audit-snapshot",
-    "resolve-finding", "geo-audit", "probe-ai-visibility", "detect-signals",
+    "resolve-finding", "gbp-check", "geo-audit", "probe-ai-visibility", "detect-signals",
     "update-outreach-target", "verify-outreach-live", "update-scout-idea", "set-competitors", "set-topical-map",
   ]),
   "archive-sprint": work("delete"),
