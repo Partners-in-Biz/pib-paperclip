@@ -157,6 +157,28 @@ describe("LiveSession routes every turn to Agent Chat", () => {
     expect(socket.texts().some((t) => t.startsWith("[Update] PiB replied on PAR-1558: Audit done"))).toBe(true);
   });
 
+  it("speaks a markdown bullet-list reply as plain sentences (PAR-16826)", async () => {
+    const fake = fakeApi();
+    const { socket } = await make(fake.api);
+    heard(socket, "i1", "What is open?");
+    await vi.advanceTimersByTimeAsync(2_000);
+    fake.reply("## Status\n- **Login** fixed ([PR](https://x.test/1))\n- Billing `blocked`");
+    await vi.advanceTimersByTimeAsync(10_000);
+    const upd = socket.texts().find((t) => t.startsWith("[Update]"))!;
+    expect(upd).toBe("[Update] PiB replied on PAR-1558: Status. Login fixed (PR). Billing blocked.");
+  });
+
+  it("says in the transcript when the call ends before the reply is spoken (PAR-16826)", async () => {
+    const fake = fakeApi();
+    const onTranscript = vi.fn();
+    const { session, socket } = await make(fake.api, { onTranscript });
+    heard(socket, "i1", "Run the audit");
+    await vi.advanceTimersByTimeAsync(2_000);
+    session.stop();
+    const last = onTranscript.mock.calls.at(-1)![0] as Array<{ text: string }>;
+    expect(last.some((e) => e.text.includes("Call ended before the agent's reply"))).toBe(true);
+  });
+
   it("retries a failed send with the same clientRequestId, then tells the person", async () => {
     const fake = fakeApi({ failComments: 5 });
     const { socket } = await make(fake.api);

@@ -145,6 +145,33 @@ interface Watched {
 }
 
 /** Hang up after this much silence on both sides, so a pocketed phone does not run up a bill. */
+/** Agent comments are markdown; the voice gets plain whole sentences, never a cut-off list. */
+export function speakable(body: string | null | undefined, max = 800): string {
+  const t = (body ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, "")
+    .replace(/^\s*\|?[-:| ]{3,}\|?\s*$/gm, " ")
+    .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, "$1")
+    .replace(/\|/g, ", ")
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => (/[.!?:;]$/.test(l) ? l : `${l}.`))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  return `${end > max / 3 ? cut.slice(0, end + 1) : cut.replace(/\s\S*$/, "")} The rest is on the task.`;
+}
+
 const IDLE_HANGUP_MS = 4 * 60 * 1000;
 /** Earlier turns replayed into a new session after a drop. */
 const REPLAY_TURNS = 20;
@@ -793,12 +820,20 @@ export class LiveSession {
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
+    this.noteUnheardReplies();
     this.mic?.stop();
     this.player.flush();
     this.transport?.close(1000, "done");
     void this.opts.audioContext.close().catch(() => undefined);
     this.setState("ended");
     this.finish();
+  }
+
+  /** A reply the call never spoke stays on the task; say so in the transcript. */
+  private noteUnheardReplies(): void {
+    if (this.awaitingSince !== null || this.queuedUpdates.some((u) => u.startsWith("[Update]"))) {
+      this.addNote("Call ended before the agent's reply was spoken. The reply stays on the task for your next call.");
+    }
   }
 
   /** Hands the whole call to the host once, however the call ended. */
@@ -834,6 +869,7 @@ export class LiveSession {
     this.clearSetupTimer();
     this.clearRenewal();
     this.flushTurns();
+    this.noteUnheardReplies();
     this.mic?.stop();
     this.player.flush();
     this.transport?.close();
@@ -981,7 +1017,7 @@ export class LiveSession {
       for (const row of ordered) {
         const isNew = w.lastSeenId !== null || (row.createdAt ?? "") > w.lastSeenAt;
         if (isNew && row.authorAgentId) {
-          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: clip(row.body, 800) });
+          found.push({ ref: w.ref, from: await this.agentNameFor(row.authorAgentId), text: speakable(row.body) });
         }
       }
       const last = ordered[ordered.length - 1];
@@ -1014,7 +1050,11 @@ export class LiveSession {
     }
     this.awaitingSince = null;
     for (const r of replies) {
-      this.queuedUpdates.push(`[Update] ${r.from} replied on ${r.ref}: ${r.text}`);
+      this.queuedUpdates.push(
+        r.text
+          ? `[Update] ${r.from} replied on ${r.ref}: ${r.text}`
+          : `[Update] ${r.from} replied on ${r.ref}. The reply is not speakable; tell the person in one sentence that the agent replied and the details are on the task.`,
+      );
       this.addNote(`${r.from} replied on ${r.ref}.`);
     }
     if (!this.responseActive && !this.player.playing) this.deliverUpdates();
@@ -1029,10 +1069,20 @@ export class LiveSession {
     if (!this.responseActive && !this.player.playing) this.deliverUpdates();
   }
 
+  private heldNoted = false;
+
   private deliverUpdates(): void {
     // While the socket is down the queue stays: `send` drops frames, and the greeting after a reconnect
     // ends in `afterResponse`, which delivers what was kept.
-    if (this.closed || this.transport?.state !== "open") return;
+    if (this.closed) return;
+    if (this.transport?.state !== "open") {
+      if (this.queuedUpdates.length > 0 && !this.heldNoted) {
+        this.heldNoted = true;
+        this.addNote("A reply arrived while the connection was down; it will be spoken when the call reconnects.");
+      }
+      return;
+    }
+    this.heldNoted = false;
     const updates = this.queuedUpdates.splice(0);
     if (updates.length === 0) return;
     this.transport.sendUpdate(updates.join("\n\n"));
