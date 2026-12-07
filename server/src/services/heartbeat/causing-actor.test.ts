@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { heartbeatService } from "../heartbeat.js";
 import {
-  SYSTEM_CAUSING_ACTOR,
+  AGENT_SERVICE_WAKE_ORIGINS,
+  EVERY_WAKE_ORIGIN_DECIDED,
+  REFUSED_WAKE_ORIGINS,
+  SYSTEM_WAKE_ORIGINS,
+  WAKE_CAUSE_CONTEXT_KEY,
+  readWakeCause,
+  systemCausingActor,
   wakeCausingActorFromActor,
   wakeCausingActorFromActorRef,
   wakeCausingActorFromStoredWake,
@@ -17,7 +23,13 @@ function wakeCallsThatMustNotCompile(heartbeat: Heartbeat) {
   void heartbeat.wakeup("agent-1", { source: "on_demand", reason: "manual" });
   // @ts-expect-error the wake options themselves are required
   void heartbeat.wakeup("agent-1");
-  void heartbeat.wakeup("agent-1", { source: "on_demand", causingActor: SYSTEM_CAUSING_ACTOR });
+  // @ts-expect-error PAR-16697: a system cause without an origin does not compile
+  void heartbeat.wakeup("agent-1", { source: "on_demand", causingActor: "system" });
+  // @ts-expect-error PAR-16697: an origin outside the closed union does not compile
+  void heartbeat.wakeup("agent-1", { causingActor: systemCausingActor("made_up_origin") });
+  // @ts-expect-error PAR-16697: the actor-ref fallback must name its origin
+  void wakeCausingActorFromActorRef({ actorType: "user", actorId: "user-1" });
+  void heartbeat.wakeup("agent-1", { source: "on_demand", causingActor: systemCausingActor("routine_schedule") });
   void heartbeat.wakeup("agent-1", { causingActor: { type: "user", userId: "user-1" } });
   void heartbeat.wakeup("agent-1", { causingActor: { type: "agent", agentId: "agent-2", runId: null } });
 }
@@ -34,19 +46,57 @@ describe("wake causing actor", () => {
       .toEqual({ type: "agent", agentId: "agent-1", runId: "run-1" });
   });
 
-  it("maps a generic actor reference, falling back to system", () => {
-    expect(wakeCausingActorFromActorRef({ actorType: "agent", actorId: "agent-1" }))
+  it("maps a generic actor reference, falling back to the caller's named origin", () => {
+    expect(wakeCausingActorFromActorRef({ actorType: "agent", actorId: "agent-1" }, "unattributed"))
       .toEqual({ type: "agent", agentId: "agent-1", runId: null });
-    expect(wakeCausingActorFromActorRef({ actorType: "system", actorId: "heartbeat_scheduler" })).toBe("system");
-    expect(wakeCausingActorFromActorRef({ actorType: "user", actorId: null })).toBe("system");
-    expect(wakeCausingActorFromActorRef(undefined)).toBe("system");
+    expect(wakeCausingActorFromActorRef({ actorType: "system", actorId: "heartbeat_scheduler" }, "sla_watchdog_timer"))
+      .toEqual({ type: "system", origin: "sla_watchdog_timer" });
+    expect(wakeCausingActorFromActorRef({ actorType: "user", actorId: null }, "unattributed"))
+      .toEqual({ type: "system", origin: "unattributed" });
+    expect(wakeCausingActorFromActorRef(undefined, "routine_schedule")).toEqual({ type: "system", origin: "routine_schedule" });
   });
 
   it("reads a stored wake of the previous version, which has no causing actor", () => {
-    expect(wakeCausingActorFromStoredWake({ requestedByActorType: null, requestedByActorId: null })).toBe("system");
-    expect(wakeCausingActorFromStoredWake({})).toBe("system");
+    const unattributed = { type: "system", origin: "unattributed" };
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: null, requestedByActorId: null })).toEqual(unattributed);
+    expect(wakeCausingActorFromStoredWake({})).toEqual(unattributed);
     expect(wakeCausingActorFromStoredWake({ requestedByActorType: "user", requestedByActorId: "board" }))
       .toEqual({ type: "user", userId: "board" });
-    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "unknown", requestedByActorId: "x" })).toBe("system");
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "unknown", requestedByActorId: "x" })).toEqual(unattributed);
+  });
+
+  it("keeps the origin of a stored system wake across replay", () => {
+    const context = { [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "blocked_issue_sweeper" } };
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system", requestedByActorId: "blocked_issue_sweeper" }, context))
+      .toEqual({ type: "system", origin: "blocked_issue_sweeper" });
+    // An origin outside the union is not read back.
+    expect(readWakeCause({ [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "made_up" } })).toBeNull();
+    expect(readWakeCause({ [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: "u-1" } })).toEqual({ type: "user", userId: "u-1" });
+  });
+});
+
+// PAR-16697 stage 1, structural test: every origin is either in the service
+// list or in the refused list, never both. The build half is
+// `EVERY_WAKE_ORIGIN_DECIDED`, which stops compiling when an origin is in
+// neither list.
+describe("system wake origins (PAR-16697 structural)", () => {
+  it("decides every origin of the union exactly once", () => {
+    expect(EVERY_WAKE_ORIGIN_DECIDED).toBe(true);
+    const service = new Set<string>(AGENT_SERVICE_WAKE_ORIGINS);
+    const refused = new Set<string>(REFUSED_WAKE_ORIGINS);
+    for (const origin of SYSTEM_WAKE_ORIGINS) {
+      expect(service.has(origin) !== refused.has(origin), origin).toBe(true);
+    }
+    expect(service.size + refused.size).toBe(SYSTEM_WAKE_ORIGINS.length);
+  });
+
+  it("pins the service list to the plan's five origins", () => {
+    expect([...AGENT_SERVICE_WAKE_ORIGINS].sort()).toEqual([
+      "blocked_issue_sweeper",
+      "plugin_job",
+      "recovery_liveness",
+      "routine_schedule",
+      "sla_watchdog_timer",
+    ]);
   });
 });

@@ -410,7 +410,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -573,7 +573,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     }; });
 
     const sourceRun = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -682,7 +682,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     });
 
     const childRun = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_assigned",
@@ -828,7 +828,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_blockers_resolved",
@@ -989,7 +989,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -1134,7 +1134,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_blockers_resolved",

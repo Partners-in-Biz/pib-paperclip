@@ -413,7 +413,7 @@ type Mode = "off" | "report" | "enforce";
       const s = await seed();
       walkFails.on = true;
       await expect(heartbeat.wakeup(s.agentX, {
-        causingActor: "system", ...bySystem, source: "automation", triggerDetail: "system",
+        causingActor: { type: "system", origin: "unattributed" }, ...bySystem, source: "automation", triggerDetail: "system",
         payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId },
       })).rejects.toMatchObject({ status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } });
       expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, s.companyId))).toEqual([]);

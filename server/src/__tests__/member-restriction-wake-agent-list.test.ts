@@ -137,7 +137,7 @@ describe("agent list database support", () => {
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId, wakeReason: reason },
   });
   const systemWake = (s: Seed): WakeupOptions => ({
-    causingActor: "system", requestedByActorType: "system", source: "automation", triggerDetail: "system",
+    causingActor: { type: "system", origin: "unattributed" }, requestedByActorType: "system", source: "automation", triggerDetail: "system",
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId },
   });
 

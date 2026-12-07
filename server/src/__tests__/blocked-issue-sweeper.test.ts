@@ -488,7 +488,7 @@ describeEmbeddedPostgres("blocked issue sweeper", () => {
       expect(wakeup).toHaveBeenCalledWith(ownerId, {
         source: "automation",
         triggerDetail: "system",
-        causingActor: "system",
+        causingActor: { type: "system", origin: "blocked_issue_sweeper" },
         reason: "issue_unblock_requested",
         idempotencyKey: `issue-unblock:${issueId}:${blockedAt.toISOString()}:n1`,
         requestedByActorType: "system",

@@ -4383,7 +4383,7 @@ export function heartbeatService(
         source,
         triggerDetail,
         contextSnapshot,
-        causingActor: wakeCausingActorFromActorRef(actor),
+        causingActor: wakeCausingActorFromActorRef(actor, "unattributed"),
         requestedByActorType: actor?.actorType,
         requestedByActorId: actor?.actorId ?? null,
       }),

@@ -159,7 +159,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -249,7 +249,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
     const heartbeat = heartbeatService(db);
 
     await expect(heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "on_demand",
       triggerDetail: "manual",
       requestedByActorType: "user",
@@ -272,7 +272,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
     const heartbeat = heartbeatService(db);
 
     await expect(heartbeat.wakeup(childId, {
-      causingActor: "system",
+      causingActor: { type: "system", origin: "unattributed" },
       source: "on_demand",
       triggerDetail: "manual",
       requestedByActorType: "user",

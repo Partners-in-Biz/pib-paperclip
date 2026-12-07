@@ -647,7 +647,7 @@ export async function deliverConversationComments(
             triggerDetail: "manual",
             reason: "issue_commented",
             idempotencyKey: `conversation-comment:${comment.id}`,
-            causingActor: wakeCausingActorFromActorRef({ actorType: "user", actorId: comment.authorUserId }),
+            causingActor: wakeCausingActorFromActorRef({ actorType: "user", actorId: comment.authorUserId }, "unattributed"),
             requestedByActorType: "user",
             requestedByActorId: comment.authorUserId,
             payload: { issueId: issue.id, commentId: comment.id },

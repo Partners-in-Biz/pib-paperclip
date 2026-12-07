@@ -1,5 +1,5 @@
 import { confirmMcpAttachmentCleanup, recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "../services/public-mcp/upload-cleanup.js";
-import { SYSTEM_CAUSING_ACTOR, wakeCausingActorFromActor, wakeCausingActorFromActorRef } from "../services/heartbeat/causing-actor.js";
+import { systemCausingActor, wakeCausingActorFromActor, wakeCausingActorFromActorRef } from "../services/heartbeat/causing-actor.js";
 import { actingPersonBoundByH, assertNamesOnlyHimself } from "../services/member-restriction/acting-person.js";
 import { assertRestrictedActorMayCloseCard } from "../services/member-restriction/hard-stop-cards.js";
 import { refusedOnlyByMemberRestriction } from "../services/member-restriction/action-list.js";
@@ -2729,7 +2729,7 @@ async function queueResolvedInteractionContinuationWakeup(input: {
         input.idempotencyKey ??
         `interaction:${input.interaction.id}:${input.interaction.status}`,
       allowRunCoalescing: !hasExternalPromptBinding,
-      causingActor: wakeCausingActorFromActorRef(input.actor),
+      causingActor: wakeCausingActorFromActorRef(input.actor, "interaction_resolved"),
       requestedByActorType: input.actor.actorType,
       requestedByActorId: input.actor.actorId,
       contextSnapshot: {
@@ -3677,7 +3677,7 @@ export function issueRoutes(
         payload: { issueId, requestId, intent: "goal_control" },
         idempotencyKey: `goal_control:${requestId}`,
         // The person who asked (H1); a server-made stop before reassignment stays "system".
-        causingActor: causingActor ?? SYSTEM_CAUSING_ACTOR,
+        causingActor: causingActor ?? systemCausingActor("recovery_liveness"),
         requestedByActorType: "system",
         contextSnapshot: {
           issueId,

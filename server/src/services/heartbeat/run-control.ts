@@ -754,7 +754,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       // atomically adopts the deferred comments and still applies every gate.
       await enqueueWakeup(run.agentId, { source: wake.source as WakeupOptions["source"], triggerDetail: (wake.triggerDetail ?? undefined) as WakeupOptions["triggerDetail"],
         reason, payload, contextSnapshot: context,
-        causingActor: wakeCausingActorFromActorRef({ actorType: "user", actorId: requestedByActorId }),
+        causingActor: wakeCausingActorFromActorRef({ actorType: "user", actorId: requestedByActorId }, "unattributed"),
         requestedByActorType: "user", requestedByActorId,
         queuedCommentRequestId: wake.id,
         idempotencyKey: `remote-stop-comment:${run.id}:${wake.id}` }, wake.id);

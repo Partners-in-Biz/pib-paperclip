@@ -7,18 +7,96 @@ import { memberRestrictionKillSwitchOn, memberRestrictionUnavailable } from "../
 /**
  * The causing actor of a wake: who led to an agent's run (PAR-12608 4.7).
  *
- * Every wake names one: the acting user, the acting agent and its run, or the
- * literal "system" when no person's request leads to the call (timers,
- * sweepers, events). The field is required on the wake options, so a call
- * site that forgets it does not compile. The acting run is always taken from
- * the signed-in actor by the server, never from a request body.
+ * Every wake names one: the acting user, the acting agent and its run, or a
+ * system origin when no person's request leads to the call (timers, sweepers,
+ * events). The field is required on the wake options, so a call site that
+ * forgets it does not compile; a system cause without an origin does not
+ * compile either (PAR-16697 stage 1). The acting run is always taken from the
+ * signed-in actor by the server, never from a request body.
  */
 export type WakeCausingActor =
   | { type: "user"; userId: string }
   | { type: "agent"; agentId: string; runId: string | null }
-  | "system";
+  | SystemCausingActor;
 
-export const SYSTEM_CAUSING_ACTOR = "system" as const satisfies WakeCausingActor;
+/**
+ * Every system origin a wake can name (PAR-16697 stage 1, closed union). Each
+ * one is decided below: it gives `agent_service` or it is refused (`none`).
+ */
+export const SYSTEM_WAKE_ORIGINS = [
+  "routine_schedule",
+  "blocked_issue_sweeper",
+  "sla_watchdog_timer",
+  "recovery_liveness",
+  "plugin_job",
+  "unattributed",
+  "approval_decided",
+  "plugin_request",
+  "plugin_session_message",
+  "unblock_request",
+  "mail_channel",
+  "connection_intent",
+  "interaction_resolved",
+  "chat_completion",
+  "tool_action_decided",
+  "decision_decided",
+] as const;
+export type SystemWakeOrigin = (typeof SYSTEM_WAKE_ORIGINS)[number];
+
+/**
+ * The one list of origins whose system wakes run as `agent_service` (plan
+ * "Target design" 1, rule 6). A new origin is `none` until a reviewed change
+ * adds it here.
+ */
+export const AGENT_SERVICE_WAKE_ORIGINS = [
+  "routine_schedule",
+  "blocked_issue_sweeper",
+  "sla_watchdog_timer",
+  "recovery_liveness",
+  "plugin_job",
+] as const satisfies readonly SystemWakeOrigin[];
+
+/**
+ * Origins that are refused (`none`): a fallback with no named origin, and the
+ * sites the PAR-16710 census marks as possibly person-caused until stage 1b
+ * passes the person there.
+ */
+export const REFUSED_WAKE_ORIGINS = [
+  "unattributed",
+  "approval_decided",
+  "plugin_request",
+  "plugin_session_message",
+  "unblock_request",
+  "mail_channel",
+  "connection_intent",
+  "interaction_resolved",
+  "chat_completion",
+  "tool_action_decided",
+  "decision_decided",
+] as const satisfies readonly SystemWakeOrigin[];
+
+// Build-time check: an origin in neither list fails the typecheck until
+// someone decides it (structural test of plan "Verification" stage 1).
+type UndecidedWakeOrigin = Exclude<
+  SystemWakeOrigin,
+  (typeof AGENT_SERVICE_WAKE_ORIGINS)[number] | (typeof REFUSED_WAKE_ORIGINS)[number]
+>;
+export const EVERY_WAKE_ORIGIN_DECIDED: [UndecidedWakeOrigin] extends [never] ? true : UndecidedWakeOrigin = true;
+
+export type SystemCausingActor = { type: "system"; origin: SystemWakeOrigin };
+
+/** The causing actor of a wake no person's request leads to, with its origin. */
+export function systemCausingActor<O extends SystemWakeOrigin>(origin: O): { type: "system"; origin: O } {
+  return { type: "system", origin };
+}
+
+export function isSystemWakeOrigin(value: unknown): value is SystemWakeOrigin {
+  return typeof value === "string" && (SYSTEM_WAKE_ORIGINS as readonly string[]).includes(value);
+}
+
+export function isAgentServiceWakeOrigin(value: unknown): boolean {
+  return typeof value === "string" && (AGENT_SERVICE_WAKE_ORIGINS as readonly string[]).includes(value);
+}
 
 /** The signed-in actor of a request (the shape `getActorInfo` returns). */
 export interface CausingRequestActor {
@@ -33,22 +111,27 @@ export function wakeCausingActorFromActor(actor: CausingRequestActor): WakeCausi
   return { type: "agent", agentId: actor.agentId ?? actor.actorId, runId: actor.runId ?? null };
 }
 
-/** A causing actor from the generic `{ actorType, actorId }` shape services pass around. */
+/**
+ * A causing actor from the generic `{ actorType, actorId }` shape services pass
+ * around. Without a user or agent the wake is system work of the caller's
+ * named origin (PAR-16697 stage 1: the caller decides, no default).
+ */
 export function wakeCausingActorFromActorRef(
   actor: { actorType?: string | null; actorId?: string | null; runId?: string | null } | null | undefined,
+  systemOrigin: SystemWakeOrigin,
 ): WakeCausingActor {
-  if (!actor?.actorId) return SYSTEM_CAUSING_ACTOR;
-  if (actor.actorType === "user") return { type: "user", userId: actor.actorId };
-  if (actor.actorType === "agent") return { type: "agent", agentId: actor.actorId, runId: actor.runId ?? null };
-  return SYSTEM_CAUSING_ACTOR;
+  if (actor?.actorId && actor.actorType === "user") return { type: "user", userId: actor.actorId };
+  if (actor?.actorId && actor.actorType === "agent") return { type: "agent", agentId: actor.actorId, runId: actor.runId ?? null };
+  return systemCausingActor(systemOrigin);
 }
 
 /**
  * The causing actor of a stored wake request that is replayed. A wake stored
  * by the previous version carries only the optional requestedBy columns; when
- * they are empty the wake runs as "system", which is never restricted. The
+ * they are empty the wake runs as system work, which is never restricted. The
  * stored wake context (server-written) may carry the stamp of H1; when it names
  * the same actor as the columns it is kept, so a causing run survives replay.
+ * A system wake keeps the origin of its stored wake cause, else `unattributed`.
  */
 export function wakeCausingActorFromStoredWake(
   wake: {
@@ -57,12 +140,13 @@ export function wakeCausingActorFromStoredWake(
   },
   storedContext?: Record<string, unknown> | null,
 ): WakeCausingActor {
+  const storedCause = readWakeCause(storedContext);
   const fromColumns = wakeCausingActorFromActorRef({
     actorType: wake.requestedByActorType,
     actorId: wake.requestedByActorId,
-  });
+  }, storedCause?.type === "system" ? storedCause.origin : "unattributed");
   const stamped = readStampedWakeCausingActor(storedContext);
-  if (stamped && stamped !== "system" && fromColumns !== "system" && stamped.type === fromColumns.type &&
+  if (stamped && stamped.type !== "system" && fromColumns.type !== "system" && stamped.type === fromColumns.type &&
       (stamped.type === "user" ? stamped.userId : stamped.agentId) ===
       (fromColumns.type === "user" ? fromColumns.userId : fromColumns.agentId)) {
     return stamped;
@@ -76,6 +160,14 @@ export function wakeCausingActorFromStoredWake(
  * today's context byte for byte. A value from a caller's context is never kept.
  */
 export const WAKE_CAUSING_ACTOR_CONTEXT_KEY = "wakeCausingActor";
+
+/**
+ * Wake-context key of the wake cause (PAR-16697 stage 1): the causing actor of
+ * every wake, with the origin of a system wake, written by the server whether
+ * or not H binds the person. Run start classes the plugin caller from it. A
+ * value from a caller's context is never kept.
+ */
+export const WAKE_CAUSE_CONTEXT_KEY = "wakeCause";
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -94,6 +186,15 @@ export function readStampedWakeCausingActor(
   return null;
 }
 
+/** The server-written wake cause of a context, or null when absent or malformed. */
+export function readWakeCause(context: Record<string, unknown> | null | undefined): WakeCausingActor | null {
+  const value = context?.[WAKE_CAUSE_CONTEXT_KEY];
+  if (!value || typeof value !== "object") return null;
+  const actor = value as Record<string, unknown>;
+  if (actor.type === "system") return isSystemWakeOrigin(actor.origin) ? systemCausingActor(actor.origin) : null;
+  return readStampedWakeCausingActor({ [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: value });
+}
+
 export interface CausingPerson {
   personId: string;
   mode: Exclude<MemberRestrictionMode, "off">;
@@ -110,7 +211,7 @@ export async function causingPersonFor(
   companyId: string,
   actor: WakeCausingActor | null | undefined,
 ): Promise<CausingPerson | null> {
-  if (!actor || actor === "system" || memberRestrictionKillSwitchOn()) return null;
+  if (!actor || actor.type === "system" || memberRestrictionKillSwitchOn()) return null;
   let personId: string | null = actor.type === "user" ? actor.userId : null;
   if (actor.type === "agent" && actor.runId) {
     const runId = actor.runId;
@@ -129,8 +230,9 @@ export async function causingPersonFor(
 }
 
 /**
- * Replace any H1 stamp in a new wake's context with the server's own: the
- * causing actor, written only when its person is bound by H.
+ * Replace any H1 stamp and wake cause in a new wake's context with the
+ * server's own: the wake cause always (PAR-16697 stage 1), the H1 stamp only
+ * when the causing person is bound by H.
  */
 export async function stampWakeCausingActor(
   db: Db,
@@ -138,7 +240,12 @@ export async function stampWakeCausingActor(
   contexts: Array<Record<string, unknown>>,
   actor: WakeCausingActor | null | undefined,
 ): Promise<void> {
-  for (const context of contexts) delete context[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
-  if (!actor || actor === "system" || !(await causingPersonFor(db, companyId, actor))) return;
+  for (const context of contexts) {
+    delete context[WAKE_CAUSING_ACTOR_CONTEXT_KEY];
+    delete context[WAKE_CAUSE_CONTEXT_KEY];
+  }
+  if (!actor) return;
+  for (const context of contexts) context[WAKE_CAUSE_CONTEXT_KEY] = { ...actor };
+  if (actor.type === "system" || !(await causingPersonFor(db, companyId, actor))) return;
   for (const context of contexts) context[WAKE_CAUSING_ACTOR_CONTEXT_KEY] = { ...actor };
 }

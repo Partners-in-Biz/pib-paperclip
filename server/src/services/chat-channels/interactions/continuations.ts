@@ -290,7 +290,7 @@ export function createChatInteractionContinuations(db: Db, options: InteractionC
               },
               idempotencyKey,
               allowRunCoalescing: false,
-              causingActor: wakeCausingActorFromActorRef({ actorType: requestedByActorType, actorId: requestedByActorId }),
+              causingActor: wakeCausingActorFromActorRef({ actorType: requestedByActorType, actorId: requestedByActorId }, "unattributed"),
               requestedByActorType,
               requestedByActorId,
               contextSnapshot: {

@@ -1985,6 +1985,7 @@ export function routineService(
           mutation: "create",
           contextSource: "routine.dispatch",
           requestedByActorType: input.source === "schedule" ? "system" : undefined,
+          systemOrigin: input.source === "schedule" ? "routine_schedule" : "unattributed",
           rethrowOnError: true,
         });
         const updated = await finalizeRun(createdRun.id, {

@@ -45,7 +45,7 @@ describe("H1 stamp on stored wakes and failed reads", () => {
       .toEqual({ type: "agent", agentId: "agent-1", runId: "run-1" });
     expect(wakeCausingActorFromStoredWake({ requestedByActorType: "agent", requestedByActorId: "agent-2" }, stamped))
       .toEqual({ type: "agent", agentId: "agent-2", runId: null });
-    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system" }, stamped)).toBe("system");
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system" }, stamped)).toEqual({ type: "system", origin: "unattributed" });
   });
 
   it("answers 503 MEMBER_RESTRICTION_UNAVAILABLE and no person when the restriction read fails (AC-X1)", async () => {
@@ -66,7 +66,8 @@ describe("H1 stamp on stored wakes and failed reads", () => {
     const context: Record<string, unknown> = { [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: "forged" };
     await stampWakeCausingActor({ select } as unknown as Db, "company-1", [context], { type: "agent", agentId: "a", runId: "r" });
     expect(select).not.toHaveBeenCalled();
-    expect(context).toEqual({});
+    // No H1 stamp; the server's wake cause (PAR-16697) is written in every mode.
+    expect(context).toEqual({ wakeCause: { type: "agent", agentId: "a", runId: "r" } });
   });
 });
 
@@ -232,7 +233,7 @@ describe("H1 database support", () => {
   });
 
   const systemWake = (s: Seed, contextSnapshot: Record<string, unknown> = {}): WakeupOptions => ({
-    causingActor: "system", source: "automation", triggerDetail: "system", requestedByActorType: "system",
+    causingActor: { type: "system", origin: "unattributed" }, source: "automation", triggerDetail: "system", requestedByActorType: "system",
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId, ...contextSnapshot },
   });
 

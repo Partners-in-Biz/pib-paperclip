@@ -22,7 +22,7 @@ describe("createDecisionWakeOriginAgent", () => {
       source: "automation",
       triggerDetail: "system",
       reason: "decision_decided",
-      causingActor: "system",
+      causingActor: { type: "system", origin: "decision_decided" },
       payload: { issueId: "issue-1", decisionId: "decision-1", outcome: "decided" },
     });
   });
