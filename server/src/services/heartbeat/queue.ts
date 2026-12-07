@@ -187,7 +187,7 @@ import {
   WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
 } from "../execution-workspace-policy.js";
 import { readContinuationAttempt } from "../recovery/index.js";
-import { allowsIssueInteractionWake, isNonAssigneeWorkspaceBusyRetry, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
+import { allowsIssueInteractionWake, extractWakeCommentIds, isNonAssigneeWorkspaceBusyRetry, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
 import {
   BLOCKED_TICKET_NO_WAKE_REASON,
   evaluateTicketHourlyRunCap,
@@ -208,7 +208,6 @@ import {
   recordWakeLoopFlag,
 } from "../issue-wake-guard-store.js";
 import { withAgentStartLock } from "../agent-start-lock.js";
-import { extractWakeCommentIds } from "../../modules/run-dispatch/domain/wake-context.js";
 import {
   VOICE_TURN_CLAIM_KEY,
   countRunningSlotsForAgent,
