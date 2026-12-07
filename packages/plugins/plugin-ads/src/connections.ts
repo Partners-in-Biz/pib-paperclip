@@ -53,7 +53,9 @@ export async function tokenFor(rt: AdsRuntime, conn: ConnectionRow): Promise<Tok
 }
 
 /** Records that the platform rejected the token and asks a person to sign in again, once. */
-export async function markNeedsReconnect(rt: AdsRuntime, conn: ConnectionRow, reason: string): Promise<void> {
+type WakeCause = Parameters<typeof openIssueOnce>[1]["wakeActor"];
+
+export async function markNeedsReconnect(rt: AdsRuntime, conn: ConnectionRow, reason: string, cause?: WakeCause): Promise<void> {
   if (conn.status === "needs_reconnect" && conn.reconnect_issue_id) return;
   await updateConnection(rt.ctx, rt.companyId, conn.id, { status: "needs_reconnect", statusDetail: reason.slice(0, 400) });
   await audit(rt.ctx, rt.companyId, { actor: "system", action: "connection.needs_reconnect", subject: conn.id, detail: { platform: conn.platform, reason: reason.slice(0, 200) } });
@@ -61,6 +63,7 @@ export async function markNeedsReconnect(rt: AdsRuntime, conn: ConnectionRow, re
     const opened = await openIssueOnce(rt.ctx, {
       companyId: rt.companyId,
       originId: `${ADS_ORIGINS.reconnect}${conn.id}`,
+      wakeActor: cause ?? null,
       title: `Sign in again: ${conn.label}`,
       description: [
         `${platformLabel(conn.platform)} stopped accepting the sign-in "${conn.label}": ${reason.slice(0, 300)}`,

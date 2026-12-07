@@ -2,9 +2,10 @@
  * PAR-17088: a wake the ads agent's or the Reviewer's tool call causes names that agent run, not the standing service.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { recordReview, reviseProposal } from "../src/proposals.js";
+import { createProposal, recordReview, recordSignoff, reviseProposal } from "../src/proposals.js";
+import { ADS_ORIGINS } from "../src/platforms.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
-import { ADS_AGENT, REVIEWER, world, type World } from "./helpers/world.js";
+import { ADS_AGENT, OWNER, REVIEWER, world, type World } from "./helpers/world.js";
 import { CREATE, propose, syncedAccount } from "./helpers/scenario.js";
 
 const available = await embeddedAvailable();
@@ -54,5 +55,44 @@ describe.skipIf(!available)("run-caused wakes from the ads tools", () => {
     const mine = wakes.filter((x) => x.issueId === p.approval_issue_id);
     expect(mine).toHaveLength(1);
     expect(mine[0]!.options).toMatchObject({ actorRunId: "run-ads-1", actorAgentId: ADS_AGENT });
+  });
+});
+
+describe.skipIf(!available)("the approval an ads run opens names that run (PAR-17088)", () => {
+  let w: World;
+  let accountId: string;
+  beforeEach(async () => {
+    await pg.reset();
+    w = await world(pg);
+    ({ accountId } = await syncedAccount(w));
+  });
+
+  it("the approval issue an ads run opens names that run on the wake it sends the Reviewer", async () => {
+    const wakes = recordWakes(w);
+    const created = await createProposal(w.rt(), { agentId: ADS_AGENT, runId: "run-ads-open" }, CREATE(accountId));
+    const mine = wakes.filter((x) => x.issueId === created.issueId);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.options).toMatchObject({ actorRunId: "run-ads-open", actorAgentId: ADS_AGENT });
+  });
+});
+
+describe.skipIf(!available)("the run issue a person's approval opens names that person (PAR-17088)", () => {
+  let w: World;
+  let accountId: string;
+  beforeEach(async () => {
+    await pg.reset();
+    w = await world(pg, { roles: { reviewer: false } });
+    ({ accountId } = await syncedAccount(w));
+  });
+
+  it("the run issue names that person on its wake", async () => {
+    const created = await createProposal(w.rt(), { userId: OWNER }, CREATE(accountId));
+    const wakes = recordWakes(w);
+    await recordSignoff(w.rt(), { proposalId: created.proposalId, userId: OWNER, role: "owner", decision: "approved", via: "page" });
+    const run = (await w.issues()).find((i) => i.originId === `${ADS_ORIGINS.run}${created.proposalId}`);
+    expect(run).toBeDefined();
+    const mine = wakes.filter((x) => x.issueId === run!.id);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.options).toMatchObject({ actorUserId: OWNER });
   });
 });
