@@ -145,7 +145,14 @@ describe("loadBriefing", () => {
     vi.useFakeTimers();
     const a = api({ "/auth/get-session": () => new Promise(() => undefined), "/companies/c1/issues?": async () => Promise.reject(new Error("500")) });
     const pending = loadBriefing({ api: a as never, companyId: "c1", context: plainChatContext("a-ceo"), agents: [], companyName: null, now: NOW, timeZone: "UTC", timeoutMs: 1_000 });
-    await vi.advanceTimersByTimeAsync(1_001);
+    let settled = false;
+    void pending.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    // Each request was made once; nothing retries after the deadline.
+    expect(a.get.mock.calls.filter(([p]) => p === "/auth/get-session")).toHaveLength(1);
     const out = await pending;
     expect(out.personName).toBeNull();
     expect(out.openItems).toBeNull();
