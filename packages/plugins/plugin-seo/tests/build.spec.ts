@@ -107,6 +107,24 @@ describe("request-build", () => {
     expect(await onBuildIssueUpdated(host().env, "co-1", "other")).toBe(false);
   });
 
+  // PAR-17088: the issue.updated event of a build issue: a person's close names that person on the task wake.
+  it("PAR-17088: the build-done wake names the person who closed the build issue", async () => {
+    const task = { ...TASK, evidence: { builds: [{ issueId: "bld-1", agentId: "dev-1", at: "x" }] } };
+    const h = host({ task });
+    expect(await onBuildIssueUpdated(h.env, "co-1", "bld-1", { actorUserId: "user-1" })).toBe(true);
+    const wake = (h.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "iss-1");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-1" });
+  });
+
+  // PAR-17088: a person's request-build action opens the build issue: the Developer's wake names that person.
+  it("PAR-17088: a build a person requests wakes the Developer naming that person", async () => {
+    const h = host({ previewStatus: "approved" });
+    const person = { kind: "user", userId: "user-1" } as Actor;
+    await requestBuild(h.env, "co-1", person, { ...base, previewId: "p1", acceptance: "check-meta passes" });
+    const wake = (h.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "bld-1");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-1" });
+  });
+
   it("writes the brief with the rules and how to report", () => {
     const text = buildBrief({ taskTitle: "T", taskIdentifier: "PAR-9", summary: "S", changeSet: "C", acceptance: null, previewUrl: null, requester: "SEO", site: { url: "https://x.co.za", wordpressSiteId: null, repoUrl: "https://github.com/o/r", defaultBranch: "main", hosting: "vercel", policy: "merge_seo_scope", branch: "seo/t", access: "repo" } });
     expect(text).toMatch(/Do NOT merge/);

@@ -31,7 +31,7 @@ import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { decideAssignee } from "../engine/sprint.js";
 import { continuationStatus, continuationSummary, moveHold, parseRollMark, rollableIssue, rollReason, THREAD_ROLL_BYTES, type RollMark, type RollReason } from "../engine/thread.js";
 import { resolveAgent } from "./agent.js";
-import { assignableUser, bool, cockpitPath, companyInfo, errorMessage, num, str, type Env, type Params } from "./common.js";
+import { assignableUser, bool, cockpitPath, companyInfo, errorMessage, num, str, type Env, type Params, wakeActorOf, type Actor, type WakeCause } from "./common.js";
 import { sprintCopy } from "./context.js";
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { seoCompanies, seoOn } from "./setup-status.js";
@@ -130,7 +130,7 @@ async function agentGone(env: Env, companyId: string, agentId: string): Promise<
 }
 
 /** Move one task to a continuation issue. The caller has already decided it should move. */
-async function rollTask(env: Env, companyId: string, listed: db.SprintTask, old: NonNullable<Awaited<ReturnType<typeof getIssue>>>, facts: { bytes: number | null; comments: number | null; reason: RollReason }): Promise<Pick<RollOutcome, "action" | "detail" | "newIssueId" | "newIdentifier">> {
+async function rollTask(env: Env, companyId: string, listed: db.SprintTask, old: NonNullable<Awaited<ReturnType<typeof getIssue>>>, facts: { bytes: number | null; comments: number | null; reason: RollReason }, wake: WakeCause = {}): Promise<Pick<RollOutcome, "action" | "detail" | "newIssueId" | "newIdentifier">> {
   // The job and the 5-minute guard can overlap: work from the task as it is now.
   const task = await db.getTask(env.ctx.db, companyId, listed.id);
   if (!task || task.issueId !== old.id) return { action: "skipped", detail: "the task already moved to another issue" };
@@ -201,7 +201,7 @@ async function rollTask(env: Env, companyId: string, listed: db.SprintTask, old:
     await patchIssue(env, companyId, old.id, { assigneeAgentId: null });
     detail = "the old issue could not be closed, so its agent was taken off it";
   }
-  if (status === "todo") await wakeIssue(env.ctx, created.id, companyId, `Continuation of ${old.identifier ?? "a long task thread"}: carry on`);
+  if (status === "todo") await wakeIssue(env.ctx, created.id, companyId, `Continuation of ${old.identifier ?? "a long task thread"}: carry on`, wake);
   env.ctx.logger.info("SEO task thread moved to a continuation issue", { taskId: task.id, from: old.identifier, to: newIdentifier, bytes: facts.bytes, reason: facts.reason });
   return { action: "rolled", newIssueId: created.id, newIdentifier, ...(detail ? { detail } : {}) };
 }
@@ -211,7 +211,7 @@ async function rollTask(env: Env, companyId: string, listed: db.SprintTask, old:
  * the task's move record, written before anything is opened (so a move that fails, or dies, is not repeated at once).
  * An unreadable or unwritable record stops the automatic guard: without it a failing move could repeat every run.
  */
-async function claimAndRoll(env: Env, companyId: string, listed: db.SprintTask, old: NonNullable<Awaited<ReturnType<typeof getIssue>>>, facts: { bytes: number | null; comments: number | null; reason: RollReason }, named: boolean): Promise<Pick<RollOutcome, "action" | "detail" | "newIssueId" | "newIdentifier">> {
+async function claimAndRoll(env: Env, companyId: string, listed: db.SprintTask, old: NonNullable<Awaited<ReturnType<typeof getIssue>>>, facts: { bytes: number | null; comments: number | null; reason: RollReason }, named: boolean, wake: WakeCause = {}): Promise<Pick<RollOutcome, "action" | "detail" | "newIssueId" | "newIdentifier">> {
   const flight = `${companyId}:${listed.id}`;
   if (inFlight.has(flight)) return { action: "skipped", detail: "another run is moving this task right now" };
   inFlight.add(flight);
@@ -232,7 +232,7 @@ async function claimAndRoll(env: Env, companyId: string, listed: db.SprintTask, 
     }
     let outcome: Awaited<ReturnType<typeof rollTask>>;
     try {
-      outcome = await rollTask(env, companyId, listed, old, facts);
+      outcome = await rollTask(env, companyId, listed, old, facts, wake);
     } catch (error) {
       await writeMark(env, companyId, listed.id, "failed", failures + 1).catch(() => undefined);
       throw error;
@@ -253,6 +253,8 @@ export interface CompactOptions {
   /** One issue, by id or identifier (PAR-528): named issues skip the cooldown and may move on E2BIG or size. */
   issue?: string;
   taskId?: string;
+  /** The person or agent run whose call moves the task (the wake names it). None for the scheduled guard. */
+  actor?: Actor;
   minBytes?: number;
   /** At most this many moves in one run. */
   limit?: number;
@@ -325,7 +327,7 @@ export async function compactTaskThreads(env: Env, companyId: string, opts: Comp
       continue;
     }
     try {
-      const outcome = await claimAndRoll(env, companyId, task, issue, { bytes, comments: base.comments, reason }, Boolean(named));
+      const outcome = await claimAndRoll(env, companyId, task, issue, { bytes, comments: base.comments, reason }, Boolean(named), wakeActorOf(opts.actor));
       if (outcome.action === "rolled") result.rolled += 1;
       result.items.push({ ...base, ...outcome });
     } catch (error) {
@@ -337,12 +339,12 @@ export async function compactTaskThreads(env: Env, companyId: string, opts: Comp
 }
 
 /** The tool: dry run unless `dryRun` is false. */
-export async function compactTaskThreadTool(env: Env, companyId: string, params: Params) {
+export async function compactTaskThreadTool(env: Env, companyId: string, params: Params, actor?: Actor) {
   const dryRun = bool(params, "dryRun") ?? true;
   const issue = str(params, "issueId", { max: 100 });
   const taskId = str(params, "taskId", { max: 100 });
   const minBytes = num(params, "minBytes", { integer: true, min: 10_000, max: 120_000 });
-  const result = await compactTaskThreads(env, companyId, { dryRun, issue, taskId, minBytes });
+  const result = await compactTaskThreads(env, companyId, { dryRun, issue, taskId, minBytes, actor });
   const named = issue ?? taskId;
   return {
     ...result,

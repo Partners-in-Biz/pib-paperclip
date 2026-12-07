@@ -154,6 +154,13 @@ describePg("approve-page-apply and revoke-page-apply", () => {
     expect(requestWakeup).toHaveBeenCalledTimes(1);
   });
 
+  // PAR-17088: a person's approval wakes the task issue naming that person.
+  it("PAR-17088: the page-apply wake names the person who approved", async () => {
+    await approve(person);
+    expect(requestWakeup).toHaveBeenCalledTimes(1);
+    expect(requestWakeup.mock.calls[0]![2]).toMatchObject({ actorUserId: "user-peet" });
+  });
+
   it("an emit failure returns windowSent false with retry and leaves the row", async () => {
     emit.mockRejectedValueOnce(new Error("bus down"));
     const r = await approve(person);

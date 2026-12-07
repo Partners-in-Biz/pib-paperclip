@@ -11,7 +11,7 @@ import * as db from "../db.js";
 import { t } from "../db.js";
 import { APPROVAL_VALID_DAYS } from "../constants.js";
 import { TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
-import { actorLabel, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, type Actor, type Env, type Params } from "./common.js";
+import { actorLabel, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, wakeActorOf, type Actor, type Env, type Params } from "./common.js";
 import { assertWritable, requireSprint } from "./context.js";
 import { commentOn, getIssue } from "./issues.js";
 import { resolveNeedsYou } from "./needs-you.js";
@@ -309,7 +309,7 @@ export async function approvePageApply(env: Env, companyId: string, actor: Actor
   let needsYouResolved = false;
   if (needsYouKey) {
     try {
-      const result = await resolveNeedsYou(env, await companyInfo(env, companyId), sprint, needsYouKey, input.grantedBy, input.note, { person: actor.kind === "user" });
+      const result = await resolveNeedsYou(env, await companyInfo(env, companyId), sprint, needsYouKey, input.grantedBy, input.note, { person: actor.kind === "user", actor });
       if (result.resolved || (!result.stillOpen && (await needsYouItemDone(env, sprint, needsYouKey)))) needsYouResolved = true;
       else if (result.stillOpen) {
         failed = true;
@@ -339,7 +339,7 @@ export async function approvePageApply(env: Env, companyId: string, actor: Actor
       ].join("\n");
       if (await commentOn(env, companyId, task.issueId, body, { dedupeKey: `page-apply:${task.id}:${applyUntil}` })) {
         issueNotified = true;
-        await wakeIssue(env.ctx, task.issueId, companyId, "Page changes approved: apply them");
+        await wakeIssue(env.ctx, task.issueId, companyId, "Page changes approved: apply them", wakeActorOf(actor));
       } else {
         failed = true;
         warnings.push("The task issue could not be told.");

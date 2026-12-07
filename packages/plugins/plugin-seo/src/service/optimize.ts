@@ -347,7 +347,7 @@ export async function approveOptimization(env: Env, companyId: string, actor: Ac
   if (sprint.rootIssueId && isRunning(sprint.status)) {
     const result = await materialiseDueTasks(
       env,
-      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId: sprint.projectId },
+      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId: sprint.projectId, actor },
       { onlyTaskIds: tasks.map((t) => t.id) },
     );
     opened = result.created;

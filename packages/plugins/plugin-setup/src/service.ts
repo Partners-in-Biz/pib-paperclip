@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { PIB_PLUGINS, actionableCompanyIds, configSaved, createWorkIssue, readConfig } from "@partnersinbiz/pib-plugin-kit";
+import { PIB_PLUGINS, actionableCompanyIds, configSaved, createWorkIssue, readConfig, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { DRIVE_BINDING_EVENT, DRIVE_BINDING_SET_EVENT, parseDriveBindingEvent, type DriveBinding } from "./drive-checklist.js";
 import { listAllCompanies } from "./access.js";
 import { ENTITLEMENT_STATES, entitledModules, isPlan, planModules, type EntitlementRow, type EntitlementState } from "./entitlements.js";
@@ -131,7 +131,7 @@ export async function saveModules(
   }
   let issue: RefreshResult | null = null;
   try {
-    issue = await refreshFinishIssue(ctx, input.companyId, { allowCreate: true }, clock);
+    issue = await refreshFinishIssue(ctx, input.companyId, { allowCreate: true, wakeActor: input.userId ? { actorUserId: input.userId } : undefined }, clock);
   } catch (error) {
     ctx.logger.info("Finish setup refresh failed", { companyId: input.companyId, error: message(error) });
   }
@@ -337,7 +337,7 @@ async function weeklyIssueOn(ctx: PluginContext, companyId: string): Promise<boo
 export async function refreshFinishIssue(
   ctx: PluginContext,
   companyId: string,
-  options: { allowCreate: boolean },
+  options: { allowCreate: boolean; wakeActor?: WakeActor },
   clock: Clock = systemClock,
 ): Promise<RefreshResult> {
   const { choice, modules } = await moduleView(ctx, companyId, clock);
@@ -352,7 +352,7 @@ async function refreshIssue(
   ctx: PluginContext,
   companyId: string,
   choice: { modules: Partial<Record<string, boolean>>; updatedBy: string | null },
-  options: { allowCreate: boolean },
+  options: { allowCreate: boolean; wakeActor?: WakeActor },
   clock: Clock,
 ): Promise<RefreshResult> {
   const statuses = Object.fromEntries((await listStatuses(ctx, companyId)).map((row) => [row.pluginKey, row.status]));
@@ -408,6 +408,7 @@ async function refreshIssue(
     originKind: `plugin:${PLUGIN_ID}`,
     originId: `finish-setup:${companyId}`,
     ...(choice.updatedBy ? { assigneeUserId: choice.updatedBy } : {}),
+    wakeActor: options.wakeActor,
   });
   await saveFinishIssue(ctx, { companyId, issueId: created.id, fingerprint: print, missingCount: content.missing.length }, now);
   return { action: "created", issueId: created.id, missing: content.missing.length, summary };

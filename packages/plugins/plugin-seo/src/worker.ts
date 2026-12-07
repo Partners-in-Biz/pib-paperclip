@@ -205,7 +205,7 @@ const plugin = definePlugin({
       try {
         await (async () => {
           if (await onNeedsYouIssueUpdated(e, companyId, issueId)) return;
-          if (await onBuildIssueUpdated(e, companyId, issueId)) return;
+          if (await onBuildIssueUpdated(e, companyId, issueId, event.actorType === "user" && event.actorId ? { actorUserId: event.actorId } : {})) return;
           // A page group of a site-wide task: sync it, open the next group, wake the task when the last one closes.
           if (await onChunkIssueUpdated(e, companyId, issueId)) return;
           // An agent's close of a task issue is checked first: reopened when the sprint data does not show the work,

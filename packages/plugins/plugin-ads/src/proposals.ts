@@ -46,6 +46,17 @@ import { isSpendRaising, ownerDelegateAgentId, ownerRouteOf } from "./owner-rout
 export interface ProposalActor {
   userId?: string | null;
   agentId?: string | null;
+  /** The agent's run, when an agent's tool call acts (PAR-17088): a wake it causes names this run. */
+  runId?: string | null;
+}
+
+type WakeCause = Parameters<typeof wakeIssue>[4];
+
+/** The cause of a wake the actor's call makes: the agent's run and agent, else the person, else nobody (the standing service). */
+function wakeCauseOf(actor: ProposalActor): WakeCause {
+  if (actor.runId && actor.agentId) return { actorRunId: actor.runId, actorAgentId: actor.agentId };
+  if (actor.userId) return { actorUserId: actor.userId };
+  return undefined;
 }
 
 const hashOf = (kind: string, scopeKey: string, accountId: string | null, payload: Record<string, unknown>) => sha256(canonicalJson({ kind, scopeKey, accountId, payload })).slice(0, 40);
@@ -133,6 +144,7 @@ async function openApproval(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, act
     outward: true,
     actorUserId: actor.userId ?? null,
     createdByUserId: actor.userId ?? null,
+    wakeActor: wakeCauseOf(actor),
     wakeReason: "An ad change needs checking",
     reviewerBrief: (route) =>
       approvalReviewerBrief(route, `an ad change for ${label} (${PROPOSAL_KIND_LABELS[p.kind]})`, [
@@ -199,7 +211,7 @@ async function startReview(rt: AdsRuntime, actor: ProposalActor, proposalId: str
     await updateProposal(rt.ctx, rt.companyId, proposalId, { approvalIssueId: issueId, reviewState });
   }
   const fresh = (await getProposal(rt.ctx, rt.companyId, proposalId))!;
-  if (reviewState === "not_required") await maybeOpenClientAsk(rt, fresh, scope);
+  if (reviewState === "not_required") await maybeOpenClientAsk(rt, fresh, scope, wakeCauseOf(actor));
   return {
     proposalId,
     status: fresh.status,
@@ -212,7 +224,7 @@ async function startReview(rt: AdsRuntime, actor: ProposalActor, proposalId: str
 }
 
 /** The ask a client's yes needs: one task for the Account Manager, once the Reviewer's check (if any) stands. */
-async function maybeOpenClientAsk(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow): Promise<void> {
+async function maybeOpenClientAsk(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, cause?: WakeCause): Promise<void> {
   if (!p.requires_signoffs.includes("client") || p.client_ask_issue_id || !reviewStands(p) || (p.status !== "in_review" && p.status !== "approved")) return;
   const approvals = await listApprovals(rt.ctx, rt.companyId, p.id);
   if (signoffState(p, approvals, rt.now(), await ownerDelegateAgentId(rt.ctx, rt.companyId)).valid.client) return;
@@ -237,13 +249,14 @@ async function maybeOpenClientAsk(rt: AdsRuntime, p: ProposalRow, scope: ScopeRo
     ].join("\n"),
     assignee: await accountManagerAssignee(rt.ctx, rt.companyId),
     projectId: await projectForScope(rt.ctx, rt.companyId, p.scope_key),
+    wakeActor: cause ?? null,
     wakeReason: "A client's yes is needed for an ad change",
   });
   await updateProposal(rt.ctx, rt.companyId, p.id, { clientAskIssueId: opened.id });
 }
 
 /** Everything after a sign-off, a review verdict or a revision: where does the proposal stand now? */
-export async function refreshProposal(rt: AdsRuntime, proposalId: string): Promise<ProposalRow> {
+export async function refreshProposal(rt: AdsRuntime, proposalId: string, cause?: WakeCause): Promise<ProposalRow> {
   const p = (await getProposal(rt.ctx, rt.companyId, proposalId))!;
   if (!OPEN_PROPOSAL_STATUSES.includes(p.status)) return p;
   const scope = (await getScope(rt.ctx, rt.companyId, p.scope_key))!;
@@ -262,20 +275,20 @@ export async function refreshProposal(rt: AdsRuntime, proposalId: string): Promi
       const who = Object.values(state.valid).map((a) => `${a!.role} ${a!.decided_by}`).join(", ");
       await note(rt.ctx, rt.companyId, p.approval_issue_id, next === "cleared" ? `Copy cleared (${who}). Nothing changed in any ad platform.` : `Approved by ${who}. The numbers are locked: changing them cancels these approvals. ${writesNote(scope, p.kind, rt.config.writesEnabled)}`);
       await closeIssue(rt.ctx, rt.companyId, p.approval_issue_id, "done", "Decision recorded.");
-      if (next === "approved") await openRunIssue(rt, (await getProposal(rt.ctx, rt.companyId, p.id))!, scope);
+      if (next === "approved") await openRunIssue(rt, (await getProposal(rt.ctx, rt.companyId, p.id))!, scope, cause);
     }
   } else if (p.status === "approved") {
     // An approval lapsed (72 hours) or the review no longer stands: back to waiting for a yes.
     await updateProposal(rt.ctx, rt.companyId, p.id, { status: "in_review" });
     await note(rt.ctx, rt.companyId, p.approval_issue_id, `An approval lapsed${state.missing.length ? ` (still needed: ${state.missing.join(", ")})` : ""}. The numbers need a fresh yes before anything runs.`);
   } else {
-    await maybeOpenClientAsk(rt, p, scope);
+    await maybeOpenClientAsk(rt, p, scope, cause);
   }
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
 }
 
 /** A task for the ads agent: run the approved change with the approval id (or, with writes off, hand it to a person). */
-async function openRunIssue(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow): Promise<void> {
+async function openRunIssue(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow, cause?: WakeCause): Promise<void> {
   const approvals = await listApprovals(rt.ctx, rt.companyId, p.id);
   const owner = signoffState(p, approvals, rt.now(), await ownerDelegateAgentId(rt.ctx, rt.companyId)).valid.owner;
   const canRun = rt.config.writesEnabled && scope.allow_writes;
@@ -294,6 +307,7 @@ async function openRunIssue(rt: AdsRuntime, p: ProposalRow, scope: ScopeRow): Pr
     ].join("\n"),
     assignee: await adsAssignee(rt.ctx, rt.companyId),
     projectId: await projectForScope(rt.ctx, rt.companyId, p.scope_key),
+    wakeActor: cause ?? null,
     wakeReason: "An ad change was approved",
   });
 }
@@ -385,7 +399,7 @@ export async function recordSignoff(rt: AdsRuntime, input: SignoffInput): Promis
   });
   const actor = byAgent ? `agent:${input.agentId}` : `user:${input.userId}`;
   await audit(rt.ctx, rt.companyId, { actor, action: `proposal.${input.decision === "approved" ? "approved" : "rejected"}`, scopeKey: p.scope_key, subject: p.id, detail: { role: input.role, via: input.via, overCapAck: input.overCapAck === true && !byAgent, approvalId } });
-  return { proposal: await refreshProposal(rt, p.id), approvalId };
+  return { proposal: await refreshProposal(rt, p.id, input.userId ? { actorUserId: input.userId } : undefined), approvalId };
 }
 
 /**
@@ -438,15 +452,15 @@ export async function recordReview(rt: AdsRuntime, actor: ProposalActor, input: 
   if (input.verdict === "pass") {
     await note(rt.ctx, rt.companyId, p.approval_issue_id, `**Reviewer: PASS.**${notes ? ` ${notes}` : ""} Over to the approver.`);
     await handTo(rt, p, "approver");
-    return refreshProposal(rt, p.id);
+    return refreshProposal(rt, p.id, wakeCauseOf(actor));
   }
   await note(rt.ctx, rt.companyId, p.approval_issue_id, `**Reviewer: CHANGES NEEDED.** ${notes}\n\nThe ads agent revises the proposal (\`revise-ad-proposal\`); it comes back for review.`);
-  await handTo(rt, p, "agent");
+  await handTo(rt, p, "agent", wakeCauseOf(actor));
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
 }
 
 /** Hands the approval issue to the approver (a person) or back to the ads agent. Best effort: the proposal's state is the record. */
-async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent"): Promise<void> {
+async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent", cause?: WakeCause): Promise<void> {
   if (!p.approval_issue_id) return;
   try {
     if (to === "approver") {
@@ -455,7 +469,7 @@ async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent"):
     } else {
       const who = await adsAssignee(rt.ctx, rt.companyId);
       await rt.ctx.issues.update(p.approval_issue_id, { status: "todo", assigneeAgentId: who.assigneeAgentId ?? null, assigneeUserId: who.assigneeUserId ?? null }, rt.companyId);
-      if (who.assigneeAgentId) await wakeIssue(rt.ctx, p.approval_issue_id, rt.companyId, "The Reviewer asked for changes to an ad proposal");
+      if (who.assigneeAgentId) await wakeIssue(rt.ctx, p.approval_issue_id, rt.companyId, "The Reviewer asked for changes to an ad proposal", cause);
     }
   } catch (error) {
     rt.ctx.logger.info("Ads issue hand-off skipped", { issueId: p.approval_issue_id, error: errorMessage(error) });
@@ -547,7 +561,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
       );
       if (reviewer.reviewerAgentId) {
         await updateProposal(rt.ctx, rt.companyId, p.id, { reviewState: "pending" });
-        await wakeIssue(rt.ctx, fresh.approval_issue_id, rt.companyId, "An ad proposal was revised");
+        await wakeIssue(rt.ctx, fresh.approval_issue_id, rt.companyId, "An ad proposal was revised", wakeCauseOf(actor));
       }
     } catch (error) {
       rt.ctx.logger.info("Ads approval issue could not be refreshed", { issueId: fresh.approval_issue_id, error: errorMessage(error) });
@@ -560,7 +574,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
   }
   const result = await startReview(rt, actor, p.id);
   // A revision that changed nothing leaves the yes standing: say so (an approved proposal stays approved).
-  const settled = await refreshProposal(rt, p.id);
+  const settled = await refreshProposal(rt, p.id, wakeCauseOf(actor));
   return { ...result, status: settled.status };
 }
 

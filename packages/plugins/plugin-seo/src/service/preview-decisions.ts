@@ -11,7 +11,7 @@ import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { PREVIEW_LIVE_SQL } from "../constants.js";
 import * as db from "../db.js";
 import { t } from "../db.js";
-import { companyInfo, errorMessage, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
+import { companyInfo, errorMessage, oneOf, reqStr, SeoError, str, wakeActorOf, type Actor, type Env, type Params, type WakeCause } from "./common.js";
 import { loadSprintContext } from "./context.js";
 import { commentOn } from "./issues.js";
 import { quoted, recheckTaskAnswers } from "./client-signoff.js";
@@ -128,9 +128,9 @@ async function ownRows(env: Env, companyId: string, ids: string[], col: "decided
 }
 
 /** The hand-over per touched task. A failure is logged: the 5-minute sweep (retryHandovers) hands person decisions over. */
-async function handOver(env: Env, sprint: db.Sprint, taskIds: Iterable<string>): Promise<void> {
+async function handOver(env: Env, sprint: db.Sprint, taskIds: Iterable<string>, wake: WakeCause = {}): Promise<void> {
   for (const taskId of new Set(taskIds)) {
-    await recheckTaskAnswers(env, sprint, taskId).catch((error: unknown) =>
+    await recheckTaskAnswers(env, sprint, taskId, wake).catch((error: unknown) =>
       env.ctx.logger.info("SEO hand-over after a cockpit decision failed; the sweep retries it", { taskId, error: errorMessage(error) }),
     );
   }
@@ -141,7 +141,7 @@ async function handOver(env: Env, sprint: db.Sprint, taskIds: Iterable<string>):
  * (when no live preview of the task is still undecided) and the "send the approval email" line of each email batch (when no
  * preview of that batch is still undecided). Never throws: the decision is already recorded.
  */
-export async function closeDecidedItems(env: Env, sprint: db.Sprint, previewIds: string[]): Promise<void> {
+export async function closeDecidedItems(env: Env, sprint: db.Sprint, previewIds: string[], actor?: Actor): Promise<void> {
   if (previewIds.length === 0) return;
   const BY = "decided in Previews";
   try {
@@ -159,7 +159,7 @@ export async function closeDecidedItems(env: Env, sprint: db.Sprint, previewIds:
       if (r.task_id && r.task_done === true) taskIds.add(String(r.task_id));
       if (r.draft_key && r.draft_done === true) draftKeys.add(`approval-email:${String(r.draft_key)}`.slice(0, 120));
     }
-    for (const taskId of taskIds) await closeSignoffItems(env, sprint.companyId, sprint.id, taskId, "Every preview of the task is decided.", BY);
+    for (const taskId of taskIds) await closeSignoffItems(env, sprint.companyId, sprint.id, taskId, "Every preview of the task is decided.", BY, actor);
     if (draftKeys.size > 0) await closeNeedsYouItems(env, info, sprint, [...draftKeys], BY, "Every preview in the email is decided.");
   } catch (error) {
     env.ctx.logger.info("SEO Needs you lines not closed after a preview decision", { sprintId: sprint.id, error: errorMessage(error) });
@@ -219,8 +219,8 @@ export async function decidePreview(env: Env, companyId: string, actor: Actor, p
   for (const id of candidates) if (!mine.has(id)) skipped.push({ id, reason: "It changed while you decided (someone else answered, or it expired). Reload and try again." });
   const decided = candidates.filter((id) => mine.has(id));
   audit(env, "decide", companyId, sprint.id, userId, decided, skipped, { decision });
-  await closeDecidedItems(env, sprint, decided);
-  await handOver(env, sprint, decided.map((id) => rows.get(id)!.taskId).filter((x): x is string => Boolean(x)));
+  await closeDecidedItems(env, sprint, decided, actor);
+  await handOver(env, sprint, decided.map((id) => rows.get(id)!.taskId).filter((x): x is string => Boolean(x)), wakeActorOf(actor));
   return { sprintId: sprint.id, decision, decided, skipped };
 }
 
@@ -267,13 +267,13 @@ export async function undoPreviewDecision(env: Env, companyId: string, actor: Ac
       env.ctx.logger.info("SEO undo: window sync failed; the 5-minute job retries it", { sprintId: sprint.id, error: errorMessage(error) }),
     );
   }
-  for (const r of handed) await tellAgent(env, sprint, r).then((ok) => ok && told.push(r.id));
+  for (const r of handed) await tellAgent(env, sprint, r, wakeActorOf(actor)).then((ok) => ok && told.push(r.id));
   audit(env, "undo", companyId, sprint.id, userId, undone, skipped, { agentTold: told });
   return { sprintId: sprint.id, undone, skipped, agentTold: told };
 }
 
 /** The agent had this decision: do not apply it, revert if it already did. The page has left the page window (T3). */
-async function tellAgent(env: Env, sprint: db.Sprint, r: Row): Promise<boolean> {
+async function tellAgent(env: Env, sprint: db.Sprint, r: Row, wake: WakeCause): Promise<boolean> {
   try {
     const task = r.taskId ? await db.getTask(env.ctx.db, sprint.companyId, r.taskId) : null;
     const issueId = task?.issueId ?? r.issueId;
@@ -284,7 +284,7 @@ async function tellAgent(env: Env, sprint: db.Sprint, r: Row): Promise<boolean> 
       `The decision undone was ${r.status} at ${r.decidedAt ?? "-"}. The write lock no longer lets this page through (at the latest within 5 minutes). You are woken again when it is decided.`,
     ].join("\n");
     if (!(await commentOn(env, sprint.companyId, issueId, body))) return false;
-    await wakeIssue(env.ctx, issueId, sprint.companyId, "Preview decision undone");
+    await wakeIssue(env.ctx, issueId, sprint.companyId, "Preview decision undone", wake);
     return true;
   } catch (error) {
     env.ctx.logger.info("SEO undo: the agent was not told", { previewId: r.id, error: errorMessage(error) });
@@ -332,6 +332,6 @@ export async function confirmPreviewApproval(env: Env, companyId: string, actor:
   for (const id of candidates) if (!mine.has(id)) skipped.push({ id, reason: "It changed while you confirmed it. Reload and try again." });
   const confirmed = candidates.filter((id) => mine.has(id));
   audit(env, "confirm", companyId, sprint.id, userId, confirmed, skipped);
-  await handOver(env, sprint, confirmed.map((id) => rows.get(id)!.taskId).filter((x): x is string => Boolean(x)));
+  await handOver(env, sprint, confirmed.map((id) => rows.get(id)!.taskId).filter((x): x is string => Boolean(x)), wakeActorOf(actor));
   return { sprintId: sprint.id, confirmed, skipped };
 }

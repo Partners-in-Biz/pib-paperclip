@@ -6,7 +6,7 @@
  * and the agent's **Learned:** line is what the Cockpit keeps for next time (a plugin cannot write memory itself).
  */
 import { randomUUID } from "node:crypto";
-import { createWorkIssue, type MailAddress } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, type MailAddress, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import type { SqlStore } from "./db.js";
 import { MailboxError } from "./domain.js";
 import { getSendAsSignature } from "./gmail/api.js";
@@ -134,7 +134,7 @@ function quote(value: string, max: number): string {
   return value.slice(0, max).split("\n").map((line) => `> ${line}`).join("\n");
 }
 
-async function tellAgent(env: Env, companyId: string, agentId: string, title: string, description: string, originId: string): Promise<string | null> {
+export async function tellAgent(env: Env, companyId: string, agentId: string, title: string, description: string, originId: string, wakeActor?: WakeActor): Promise<string | null> {
   try {
     const created = await createWorkIssue(env.ctx, {
       companyId,
@@ -145,6 +145,7 @@ async function tellAgent(env: Env, companyId: string, agentId: string, title: st
       originId,
       priority: "low",
       wakeReason: "A person gave feedback on your draft",
+      wakeActor,
     });
     return created.id;
   } catch (error) {
@@ -161,7 +162,7 @@ function agentOf(row: MessageRow): string | null {
 }
 
 /** Remove a draft. The reason is required for an agent's draft, whose agent is asked to keep one lesson from it. A person's own draft needs none. */
-export async function deleteDraftWithReason(env: Env, companyId: string, params: Record<string, unknown>): Promise<{ deleted: true; agentTold: boolean }> {
+export async function deleteDraftWithReason(env: Env, companyId: string, params: Record<string, unknown>, userId: string | null = null): Promise<{ deleted: true; agentTold: boolean }> {
   const store = sqlStore(env);
   const row = await openDraft(env, companyId, String(params.messageId ?? ""));
   const reason = agentOf(row) ? reasonOf(params, "reason") : "";
@@ -186,6 +187,7 @@ export async function deleteDraftWithReason(env: Env, companyId: string, params:
         "**What I need from you:** do not draft it again. Reply with one closing comment that ends with a single **Learned:** line: what to do differently next time, as a rule or preference, in one sentence. Then mark this issue done.",
       ].join("\n"),
       `mailbox:draft-deleted:${row.id}`,
+      userId ? { actorUserId: userId } : undefined,
     );
     agentTold = Boolean(issueId);
   }
@@ -224,6 +226,7 @@ export async function requestRewrite(env: Env, companyId: string, params: Record
       `**What I need from you:** save the new version over the same draft with \`partnersinbiz.mailbox:update-draft\` (messageId \`${row.id}\`; send \`subject\`, \`body\` and, if you use one, \`html\`). Do not create a second draft and do not send it. Then comment what you changed. If the feedback holds a lasting preference, end the comment with one **Learned:** line.`,
     ].join("\n"),
     `mailbox:draft-rewrite:${row.id}:${Date.now()}`,
+    userId ? { actorUserId: userId } : undefined,
   );
   extras.rewrite = { note, requestedAt: new Date(env.now()).toISOString(), issueId };
   const saved = await store.updateDraft(companyId, row.id, { subject: row.subject, body: row.body ?? "", to: row.to_addrs ?? [], cc: row.cc_addrs ?? [], bcc: row.bcc_addrs ?? [], draft: extras });

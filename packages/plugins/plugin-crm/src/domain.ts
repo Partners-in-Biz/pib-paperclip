@@ -100,6 +100,16 @@ export interface Viewer {
   linkedCompanyIds?: readonly string[] | null;
 }
 
+/**
+ * The cause of a wake a viewer's call makes (PAR-17088): the agent's run when an agent's tool call made it (the run and
+ * its agent), else the signed-in person, else nobody (a host job, or an agent id with no run, which the host refuses).
+ */
+export function wakeCauseOf(viewer: Pick<Viewer, "userId" | "agentId" | "runId">): { actorUserId?: string; actorRunId?: string; actorAgentId?: string } | undefined {
+  if (viewer.runId && viewer.agentId) return { actorRunId: viewer.runId, actorAgentId: viewer.agentId };
+  if (viewer.userId) return { actorUserId: viewer.userId };
+  return undefined;
+}
+
 export interface Grant {
   principalType: PrincipalType;
   principalId: string;

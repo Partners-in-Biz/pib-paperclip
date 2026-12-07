@@ -21,7 +21,7 @@
  */
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { invoiceNumberLabel } from "./invoice-number.js";
-import { formatMoneyMinor, HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent, receiveOnce, type DealWon, type MailReceived } from "@partnersinbiz/pib-plugin-kit";
+import { formatMoneyMinor, HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent, receiveOnce, type DealWon, type MailReceived, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { invoiceBalances, iso } from "./balances.js";
 import { billingSettings, dunningStages, type BillingSettings } from "./config.js";
 import { draftedForDeal } from "./accepted-store.js";
@@ -190,7 +190,7 @@ export const quoteReplyKey = (quoteId: string) => `${WORK_ORIGINS.quoteReply}${q
 export const dealWonKey = (dealId: string) => `${WORK_ORIGINS.dealWon}${dealId}`;
 
 /** Daily: open, update, reopen or close the company's "Drafts to send" issue. */
-export async function syncDraftsDigest(ctx: PluginContext, companyId: string, now = new Date()): Promise<{ items: number; issueId: string | null }> {
+export async function syncDraftsDigest(ctx: PluginContext, companyId: string, now = new Date(), cause: WakeActor | null = null): Promise<{ items: number; issueId: string | null }> {
   const items = await draftsWaiting(ctx, companyId);
   const key = draftsKey(companyId);
   if (items.length === 0) {
@@ -212,6 +212,7 @@ export async function syncDraftsDigest(ctx: PluginContext, companyId: string, no
     wake: added.length > 0,
     comment: added.length ? `New drafts waiting: ${added.map((i) => i.number).join(", ")}.` : "Drafts are still waiting to be sent.",
     wakeReason: "Drafts waiting to be sent",
+    wakeActor: cause,
   });
   return { items: items.length, issueId: result.issueId };
 }
@@ -425,10 +426,12 @@ export async function onDealWon(ctx: PluginContext, event: PluginEvent): Promise
   const companyId = event.companyId;
   if (!companyId || !deal?.key || !deal.dealId) return;
   if (!(await billingOn(ctx, companyId))) return;
-  await receiveOnce(ctx, companyId, DEAL_WON_EVENT, `deal-won:${deal.key}`, () => openDealWonIssue(ctx, companyId, deal));
+  // A person who marked the deal won in the CRM caused this wake (PAR-17088); an event with no person behind it names nobody.
+  const cause: WakeActor | null = event.actorType === "user" && event.actorId ? { actorUserId: event.actorId } : null;
+  await receiveOnce(ctx, companyId, DEAL_WON_EVENT, `deal-won:${deal.key}`, () => openDealWonIssue(ctx, companyId, deal, cause));
 }
 
-export async function openDealWonIssue(ctx: PluginContext, companyId: string, deal: DealWon): Promise<Record<string, unknown>> {
+export async function openDealWonIssue(ctx: PluginContext, companyId: string, deal: DealWon, cause: WakeActor | null = null): Promise<Record<string, unknown>> {
   // The acceptance journeys win a deal on the canary client when they accept its quote and then convert that quote themselves. An issue
   // here woke a real agent that converted it first, so the journey's own step failed ("Only an accepted quote can be converted").
   if (isCanaryRef(deal.clientRef)) {
@@ -496,6 +499,7 @@ export async function openDealWonIssue(ctx: PluginContext, companyId: string, de
     wake: true,
     comment: null,
     wakeReason: "A deal was won",
+    wakeActor: cause,
     // The client, so the done check also finds a quote, invoice or retainer drafted without the deal id.
     detail: { clientKind: deal.clientKind === "contact" ? "contact" : "company", clientRef: deal.clientRef, title: deal.title, clientName: deal.clientName },
   });

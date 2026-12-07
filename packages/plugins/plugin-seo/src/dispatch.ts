@@ -68,7 +68,7 @@ export const HANDLERS: Record<string, Handler> = {
   "attach-task-issue": (env, c, a, p) => tasks.attachTaskIssue(env, c, a, p),
   "add-task": (env, c, a, p) => tasks.addTask(env, c, a, p),
   "start-tasks-now": (env, c, a, p) => tasks.startTasksNow(env, c, a, p),
-  "compact-task-thread": (env, c, _a, p) => thread.compactTaskThreadTool(env, c, p),
+  "compact-task-thread": (env, c, a, p) => thread.compactTaskThreadTool(env, c, p, a),
   "split-task": (env, c, a, p) => chunks.splitTaskTool(env, c, a, p),
   // Client previews
   "cancel-previews": (env, c, a, p) => cancel.cancelPreviews(env, c, a, p),

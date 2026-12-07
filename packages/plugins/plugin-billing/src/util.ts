@@ -1,5 +1,5 @@
 import type { PluginPerformActionContext, ToolRunContext } from "@paperclipai/plugin-sdk";
-import { clientScopeFromInput, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { clientScopeFromInput, type ClientScope, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { BillingError } from "./domain.js";
 
 export function requiredCompany(context: PluginPerformActionContext): string {
@@ -16,6 +16,15 @@ export function requirePerson(context: PluginPerformActionContext, what = "this"
 export function actorLabel(context: PluginPerformActionContext): string | null {
   if (context.actor.type === "agent") return context.actor.agentId ? `agent:${context.actor.agentId}` : "agent";
   return context.actor.userId ? `user:${context.actor.userId}` : context.actor.type ?? null;
+}
+
+/**
+ * The cause of a wake that a person's action or an agent run's tool call makes (PAR-17088): the person, or the agent and its run.
+ * Null when there is none. An agent with no run names nothing: the kit never pairs an agent with no run.
+ */
+export function wakeCauseOf(context: PluginPerformActionContext): WakeActor | null {
+  if (context.actor.type === "agent") return context.actor.agentId && context.actor.runId ? { actorAgentId: context.actor.agentId, actorRunId: context.actor.runId } : null;
+  return context.actor.userId ? { actorUserId: context.actor.userId } : null;
 }
 
 export function toolContext(run: ToolRunContext): PluginPerformActionContext {

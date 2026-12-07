@@ -37,6 +37,8 @@ import { assertCampaignCap } from "./campaignCap.js";
 export interface ExecuteActor {
   userId?: string | null;
   agentId?: string | null;
+  /** The agent's run, when an agent's tool call executes (PAR-17088): a wake it causes names this run. */
+  runId?: string | null;
 }
 
 export interface ExecuteResult {
@@ -271,7 +273,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
     } catch (error) {
       if (error instanceof ProviderError && error.tokenInvalid) {
         const conn = t.account.connection_id ? await getConnection(rt.ctx, rt.companyId, t.account.connection_id) : null;
-        if (conn) await markNeedsReconnect(rt, conn, error.message);
+        if (conn) await markNeedsReconnect(rt, conn, error.message, actor.agentId && actor.runId ? { actorRunId: actor.runId, actorAgentId: actor.agentId } : actor.userId ? { actorUserId: actor.userId } : undefined);
       }
       results.push({ what: t.target ? `${p.kind === "pause_campaign" ? "Pause" : "Resume"} "${t.target.campaignName}"` : p.kind === "create_campaign" ? `Create "${String(p.payload.name)}"` : p.kind === "create_ad_group" ? `Create ad group "${String(p.payload.name)}"` : p.kind === "add_keywords" ? "Add keywords" : p.kind === "create_responsive_search_ad" ? "Create responsive search ad" : "Change the budget", ok: false, error: errorMessage(error).slice(0, 300) });
       break;

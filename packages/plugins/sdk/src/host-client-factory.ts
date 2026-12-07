@@ -297,8 +297,9 @@ export interface HostServices {
     removeBlockers(params: WorkerToHostMethods["issues.relations.removeBlockers"][0]): Promise<WorkerToHostMethods["issues.relations.removeBlockers"][1]>;
     assertCheckoutOwner(params: WorkerToHostMethods["issues.assertCheckoutOwner"][0]): Promise<WorkerToHostMethods["issues.assertCheckoutOwner"][1]>;
     getSubtree(params: WorkerToHostMethods["issues.getSubtree"][0]): Promise<WorkerToHostMethods["issues.getSubtree"][1]>;
-    requestWakeup(params: WorkerToHostMethods["issues.requestWakeup"][0]): Promise<WorkerToHostMethods["issues.requestWakeup"][1]>;
-    requestWakeups(params: WorkerToHostMethods["issues.requestWakeups"][0]): Promise<WorkerToHostMethods["issues.requestWakeups"][1]>;
+    /** `context` carries the host-proven tool run, the wake's cause when the plugin names none (PAR-17088). */
+    requestWakeup(params: WorkerToHostMethods["issues.requestWakeup"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.requestWakeup"][1]>;
+    requestWakeups(params: WorkerToHostMethods["issues.requestWakeups"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.requestWakeups"][1]>;
     getOrchestrationSummary(params: WorkerToHostMethods["issues.summaries.getOrchestration"][0]): Promise<WorkerToHostMethods["issues.summaries.getOrchestration"][1]>;
     listComments(params: WorkerToHostMethods["issues.listComments"][0]): Promise<WorkerToHostMethods["issues.listComments"][1]>;
     createComment(params: WorkerToHostMethods["issues.createComment"][0]): Promise<WorkerToHostMethods["issues.createComment"][1]>;
@@ -1037,11 +1038,11 @@ export function createHostClientHandlers(
     "issues.getSubtree": gated("issues.getSubtree", async (params) => {
       return services.issues.getSubtree(params);
     }),
-    "issues.requestWakeup": gated("issues.requestWakeup", async (params) => {
-      return services.issues.requestWakeup(params);
+    "issues.requestWakeup": gated("issues.requestWakeup", async (params, context) => {
+      return services.issues.requestWakeup(params, context);
     }),
-    "issues.requestWakeups": gated("issues.requestWakeups", async (params) => {
-      return services.issues.requestWakeups(params);
+    "issues.requestWakeups": gated("issues.requestWakeups", async (params, context) => {
+      return services.issues.requestWakeups(params, context);
     }),
     "issues.summaries.getOrchestration": gated("issues.summaries.getOrchestration", async (params) => {
       return services.issues.getOrchestrationSummary(params);

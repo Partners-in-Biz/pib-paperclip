@@ -192,6 +192,8 @@ describe("browser.takeover.done", () => {
     expect(out.woken).toEqual(["PAR-1", "PAR-2"]);
     expect(comments.mock.calls.map((c) => [c[0], c[1]])).toEqual([[issue(1).id, "Browser login for pib:meta works again."], [issue(2).id, "Browser login for pib:meta works again."]]);
     expect(wakes.mock.calls.map((c) => [c[0], c[2]?.reason])).toEqual([[issue(1).id, SESSION_RESTORED_REASON], [issue(2).id, SESSION_RESTORED_REASON]]);
+    // PAR-17088: the person who clicked Done caused the wake, so it names them.
+    expect(wakes.mock.calls.every((c) => (c[2] as { actorUserId?: string }).actorUserId === OWNER)).toBe(true);
     // No status change on any task.
     for (const t of tasks) expect((await harness.ctx.issues.get(t.id, t.companyId))?.status).toBe(t.status);
     // Register row marked verified (upsert on the browser seed key).

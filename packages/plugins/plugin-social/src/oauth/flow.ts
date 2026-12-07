@@ -1,3 +1,4 @@
+import { wakeCauseOf } from "../wake-cause.js";
 /**
  * OAuth through the static bridge page.
  *
@@ -233,13 +234,14 @@ async function saveCandidate(
     created_by_user_id: input.userId,
   });
   // A scope with no plan yet gets its first one now, not at the next Monday routine (never fails the connection).
-  await startPlan(ctx, input.companyId, target);
+  await startPlan(ctx, input.companyId, target, wakeCauseOf({ isAgent: false, userId: input.userId }));
   // The agent that asked for this connection is told (and its issue handed back), and a "Reconnect ..." issue closes (never fails the connection).
   await resolveConnectRequests(
     ctx,
     input.companyId,
     { platform: c.platform, accountId: saved.id, displayName: c.displayName, scope: target.scope, reconnectIssueId: existing?.reconnect_issue_id ?? null, reconnected: Boolean(existing) },
     target.client?.name ?? null,
+    wakeCauseOf({ isAgent: false, userId: input.userId }),
   );
   return { ...saved, platform: c.platform, displayName: c.displayName, belongsTo: scopeLabel(target) };
 }

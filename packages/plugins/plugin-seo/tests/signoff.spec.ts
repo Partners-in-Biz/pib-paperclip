@@ -51,6 +51,7 @@ describe("approve-site-writes comment", () => {
 
   function approvedHost(count: number, changes?: unknown) {
     const comments: string[] = [];
+    const requestWakeup = vi.fn(async (..._args: unknown[]) => ({ queued: true, runId: null }));
     const previews = Array.from({ length: count }, (_, i) => ({ id: `p${i}`, task_id: "t-1", issue_id: "iss-1", page_url: `https://acme.co.za/category/page-${i}/`, title: `Page ${i}: ${"long title ".repeat(20)}`, changes }));
     const ctx = {
       db: {
@@ -62,11 +63,19 @@ describe("approve-site-writes comment", () => {
       companies: { get: vi.fn(async () => ({ id: "co-1", issuePrefix: "PAR" })) },
       state: { get: vi.fn(async () => null), set: vi.fn() },
       events: { emit: vi.fn() },
-      issues: { createComment: vi.fn(async (_id: string, body: string) => void comments.push(body)), requestWakeup: vi.fn(async () => ({ queued: true, runId: null })) },
+      issues: { createComment: vi.fn(async (_id: string, body: string) => void comments.push(body)), requestWakeup },
       logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
     } as unknown as PluginContext;
-    return { env: createEnv(ctx, { now: () => new Date("2026-10-02T12:00:00Z") }), comments };
+    return { env: createEnv(ctx, { now: () => new Date("2026-10-02T12:00:00Z") }), comments, requestWakeup };
   }
+
+  // PAR-17088: approving the pages is a person's act (a board user's action): the task wake names that person.
+  it("PAR-17088: the page-approval wake names the person who approved", async () => {
+    const h = approvedHost(2);
+    await approveSiteWrites(h.env, "co-1", owner, { sprintId: "sp-1" });
+    const wake = h.requestWakeup.mock.calls.find((c) => c[0] === "iss-1");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-1" });
+  });
 
   it("lists at most 15 page addresses and points at list-previews for the rest, so one approval cannot bloat a thread", async () => {
     const h = approvedHost(40);

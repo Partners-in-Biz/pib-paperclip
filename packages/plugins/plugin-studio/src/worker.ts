@@ -754,7 +754,7 @@ const plugin = definePlugin({
       const me = await videoEditor(context);
       const p = objectParams(params);
       await assertChatTargetOpen(me.companyId, p, me.restriction);
-      return sendStudioAgentChat(ctx, me.companyId, p);
+      return sendStudioAgentChat(ctx, me.companyId, p, { actorUserId: me.userId });
     });
     action("studio-chat-reset", async (params, context) => {
       const me = await videoEditor(context);

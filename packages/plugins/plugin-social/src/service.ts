@@ -1,3 +1,4 @@
+import { wakeCauseOf } from "./wake-cause.js";
 /**
  * Operations shared by UI actions and agent tools. Every function takes the
  * viewer (company + actor) resolved by the host; ids from params are always
@@ -1070,6 +1071,7 @@ export async function requestClientApprovalRecord(ctx: PluginContext, viewer: Vi
     recipientEmail: optionalString(params, "recipientEmail") ?? null,
     draft: draft as "me" | "account-manager" | undefined,
     byAgent: viewer.isAgent,
+    cause: wakeCauseOf(viewer),
   });
 }
 
@@ -1083,7 +1085,7 @@ export async function recordReviewVerdictRecord(ctx: PluginContext, viewer: View
   if (toneScore != null && (!Number.isInteger(toneScore) || toneScore < 0 || toneScore > 20)) {
     throw new SocialError("toneScore must be a whole number from 0 to 20");
   }
-  return recordReviewerVerdict(ctx, viewer.companyId, post, { agentId: viewer.agentId, verdict, notes: optionalString(params, "notes") ?? null, toneScore, toneReason: optionalString(params, "toneReason") ?? null });
+  return recordReviewerVerdict(ctx, viewer.companyId, post, { agentId: viewer.agentId, runId: viewer.runId, verdict, notes: optionalString(params, "notes") ?? null, toneScore, toneReason: optionalString(params, "toneReason") ?? null });
 }
 
 /** `approve-post-as-delegate`: only the agent a person named as the scope's delegated approver (checks in `approvePostByDelegate`). */
@@ -1120,7 +1122,7 @@ export async function changeNotesRecord(ctx: PluginContext, viewer: Viewer, para
 export async function requestCreativeRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const post = await requirePost(ctx, viewer, requiredString(params, "postId"));
   const durationS = params.durationS != null ? Number(params.durationS) : null;
-  return requestCreative(ctx, viewer.companyId, post, { brief: optionalString(params, "brief"), format: optionalString(params, "format"), durationS });
+  return requestCreative(ctx, viewer.companyId, post, { brief: optionalString(params, "brief"), format: optionalString(params, "format"), durationS, cause: wakeCauseOf(viewer) });
 }
 
 /** A person records that the client approved outside the approval page. */
@@ -1487,7 +1489,7 @@ export async function requestInboxDraftRecord(ctx: PluginContext, viewer: Viewer
   const account = item.account_id ? await getAccount(ctx, viewer.companyId, item.account_id) : null;
   if (!account) throw new SocialError("This item's account is no longer connected, so no agent can pick it up");
   const config = await loadSocialConfig(ctx, viewer.companyId);
-  const issueId = await askAgentForDraft(ctx, config, account, item);
+  const issueId = await askAgentForDraft(ctx, config, account, item, new Date(), wakeCauseOf(viewer));
   if (!issueId) throw new SocialError("The agent could not be asked just now. Try again in a minute.");
   return { itemId: item.id, issueId };
 }

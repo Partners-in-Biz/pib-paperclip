@@ -8,7 +8,7 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { HANDLERS } from "../src/dispatch.js";
 import { continuationStatus, continuationSummary, failureBackoffMs, moveHold, parseRollMark, plainText, rollableIssue, rollReason, THREAD_ROLL_BYTES } from "../src/engine/thread.js";
 import { NAMESPACE } from "../src/namespace.js";
-import { createEnv } from "../src/service/common.js";
+import { createEnv, type Actor } from "../src/service/common.js";
 import { compactTaskThreads, compactTaskThreadTool, guardTaskThreads } from "../src/service/thread.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
@@ -185,6 +185,7 @@ function host(fixtures: Fixture[], options: HostOptions = {}) {
   const created: Row[] = [];
   const comments: Array<{ id: string; body: string }> = [];
   const wakes: string[] = [];
+  const wakeOptions: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; patch: Row }> = [];
   const executes: Array<{ sql: string; params: unknown[] }> = [];
   const state = new Map<string, unknown>();
@@ -275,8 +276,9 @@ function host(fixtures: Fixture[], options: HostOptions = {}) {
         comments.push({ id, body });
         return { id: "c" };
       }),
-      requestWakeup: vi.fn(async (id: string) => {
+      requestWakeup: vi.fn(async (id: string, _companyId?: string, options?: Record<string, unknown>) => {
         wakes.push(id);
+        wakeOptions.push(options ?? {});
         return { queued: true, runId: null };
       }),
     },
@@ -292,6 +294,7 @@ function host(fixtures: Fixture[], options: HostOptions = {}) {
     created,
     comments,
     wakes,
+    wakeOptions,
     updates,
     executes,
     log,
@@ -677,5 +680,15 @@ describe("guardTaskThreads (the scheduled run)", () => {
       throw new Error("db down");
     }) as never;
     await expect(guardTaskThreads(broken.env, ["co-1"])).resolves.toEqual({ checked: 0, rolled: 0 });
+  });
+});
+
+describe("PAR-17088: the wake cause of a task-thread move", () => {
+  it("a move the tool call makes wakes the agent on the continuation issue naming the caller; nothing is named for a job", async () => {
+    const h = host([PAR528]);
+    const user = { kind: "user", userId: "u-peet" } as Actor;
+    await HANDLERS["compact-task-thread"]!(h.env, "co-1", user, { dryRun: false });
+    expect(h.wakes).toEqual([uuid(901)]);
+    expect(h.wakeOptions[0]).toMatchObject({ actorUserId: "u-peet" });
   });
 });

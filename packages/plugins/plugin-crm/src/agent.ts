@@ -269,7 +269,7 @@ function errorMessage(error: unknown): string {
  * `todo`/`backlog` CRM issues with no assignee or held by the Operator (the
  * fallback before the Account Manager existed).
  */
-export async function adoptWaitingWork(ctx: PluginContext, companyId: string, agent: { id: string; status: string }): Promise<number> {
+export async function adoptWaitingWork(ctx: PluginContext, companyId: string, agent: { id: string; status: string }, cause?: Parameters<typeof wakeIssue>[4]): Promise<number> {
   const operator = await operatorAgentId(ctx, companyId);
   let adopted = 0;
   for (const status of ["todo", "backlog"] as const) {
@@ -287,7 +287,7 @@ export async function adoptWaitingWork(ctx: PluginContext, companyId: string, ag
       if (!free && !operatorHeld) continue;
       try {
         await ctx.issues.update(issue.id, { assigneeAgentId: agent.id, assigneeUserId: null, status: "todo" }, companyId);
-        if (roleAgentUsable(agent.status)) await wakeIssue(ctx, issue.id, companyId, "CRM work handed to the Account Manager");
+        if (roleAgentUsable(agent.status)) await wakeIssue(ctx, issue.id, companyId, "CRM work handed to the Account Manager", cause);
         adopted += 1;
       } catch (error) {
         ctx.logger.info("CRM work hand-over skipped", { issueId: issue.id, error: errorMessage(error) });
@@ -363,7 +363,7 @@ export async function wireAgent(
   }
 
   // Sales roles pick up new work as it arrives; waiting work stays with whoever covers it now.
-  const adoptedIssues = role.roleKey === AM_ROLE_KEY ? await adoptWaitingWork(ctx, companyId, { id: agentId, status }).catch(() => 0) : 0;
+  const adoptedIssues = role.roleKey === AM_ROLE_KEY ? await adoptWaitingWork(ctx, companyId, { id: agentId, status }, userId ? { actorUserId: userId } : undefined).catch(() => 0) : 0;
   steps.push(adoptedIssues > 0
     ? `Handed ${name} ${adoptedIssues} waiting CRM issue${adoptedIssues === 1 ? "" : "s"}.`
     : role.roleKey === AM_ROLE_KEY

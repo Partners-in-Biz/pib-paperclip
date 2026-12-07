@@ -310,11 +310,11 @@ export async function linkSiteTool(env: Env, companyId: string, actor: Actor, pa
   const site = wpSite ?? (await sprintWordPressSite(env, fresh));
   if (linkChanged) {
     if (fresh.siteAccess !== "unlinked") {
-      resolved = (await resolveNeedsYou(env, info, fresh, "site_project", actorLabel(actor)).catch(() => ({ resolved: false }))).resolved;
+      resolved = (await resolveNeedsYou(env, info, fresh, "site_project", actorLabel(actor), undefined, { actor }).catch(() => ({ resolved: false }))).resolved;
     }
     // A WordPress site without a connected Connector: the one grant goes on Needs you straight away.
     if (fresh.siteAccess === "wordpress" && site && site.connector_status !== "connected") {
-      await addNeedsYou(env, info, fresh, wpConnectorItemFor(info, fresh, site)).catch((error: unknown) => {
+      await addNeedsYou(env, info, fresh, wpConnectorItemFor(info, fresh, site), { actor }).catch((error: unknown) => {
         env.ctx.logger.info("SEO wp_connector item not added", { sprintId: sprint.id, error: errorMessage(error) });
       });
     }

@@ -187,6 +187,7 @@ import {
   type Viewer,
   DEFAULT_STAGES,
   STAGE_KINDS,
+  wakeCauseOf,
 } from "./domain.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { crmCardKinds } from "./canvas-cards.js";
@@ -2202,7 +2203,7 @@ async function moveDeal(ctx: PluginContext, viewer: Viewer, params: Record<strin
   // The accepted quote this move closes (a "pick the deal" hand-off): the deal records it.
   const quoteId = optionalString(params, "quoteId");
   if (quoteId && stageKind(stage.kind) !== "won") throw new CrmError("quoteId goes with stageId won: an accepted quote closes the deal.");
-  const moved = await moveDealTo(ctx, quoteId ? await withQuote(ctx, deal, quoteId.slice(0, 200)) : deal, stage, how);
+  const moved = await moveDealTo(ctx, quoteId ? await withQuote(ctx, deal, quoteId.slice(0, 200)) : deal, stage, how, wakeCauseOf(viewer));
   return {
     ...moved.deal,
     stageName: stage.name,
@@ -2270,7 +2271,7 @@ async function updateDealRecord(ctx: PluginContext, viewer: Viewer, params: Reco
   let saved = next;
   if (stage && stage.id !== deal.stageId) {
     // The move saves every field above too, then runs the won / lost effects.
-    const moved = await moveDealTo(ctx, next, stage, how);
+    const moved = await moveDealTo(ctx, next, stage, how, wakeCauseOf(viewer));
     saved = moved.deal;
     won = moved.won;
   } else {
@@ -2281,7 +2282,7 @@ async function updateDealRecord(ctx: PluginContext, viewer: Viewer, params: Reco
     // A deal won without a client could not make anyone a customer or tell Billing: linking its client now does.
     const hadClient = Boolean(deal.accountId || deal.contactId);
     const isWon = stageKind(current?.kind ?? "open") === "won";
-    if (isWon && !hadClient && (next.accountId || next.contactId)) won = await onDealWon(ctx, next, `${how}, when its client was linked`);
+    if (isWon && !hadClient && (next.accountId || next.contactId)) won = await onDealWon(ctx, next, `${how}, when its client was linked`, wakeCauseOf(viewer));
   }
   await insertFacts(ctx, deal.companyId, "deal", deal.id, facts);
   const current = await getStage(ctx, saved.stageId).catch(() => null);
@@ -2412,7 +2413,7 @@ async function createSequence(ctx: PluginContext, viewer: Viewer, params: Record
   if (delivery === "email") {
     const sequence = await getSequence(ctx, id);
     if (sequence) {
-      const set = await setDelivery(ctx, viewer.companyId, sequence, "email");
+      const set = await setDelivery(ctx, viewer.companyId, sequence, "email", wakeCauseOf(viewer));
       return { id, name: requiredString(params, "name"), completionMode, delivery, emailApproved: set.emailApproved, approvalIssueId: set.approvalIssueId };
     }
   }
@@ -2424,7 +2425,7 @@ async function setSequenceDelivery(ctx: PluginContext, viewer: Viewer, params: R
   const sequence = await getSequence(ctx, requiredString(params, "sequenceId"));
   if (!sequence || sequence.company_id !== viewer.companyId) throw new CrmError("Sequence was not found");
   if (params.delivery !== "issue" && params.delivery !== "email") throw new CrmError("Delivery must be issue or email");
-  const result = await setDelivery(ctx, viewer.companyId, sequence, assertDelivery(params.delivery));
+  const result = await setDelivery(ctx, viewer.companyId, sequence, assertDelivery(params.delivery), wakeCauseOf(viewer));
   return {
     ...result,
     message: result.delivery === "issue"

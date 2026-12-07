@@ -12,7 +12,7 @@
  * The Cockpit lists approved posts without a time as waiting.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
+import { wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { getPost, iso, setPostScheduleIssue, setPostStatus, type PostRow } from "./db.js";
@@ -103,7 +103,7 @@ export function scheduleTaskDescription(post: PostRow, line: string, pagePath: s
  * Give an approved post without a usable time to the Social agent: comment
  * on the scope's open task, or open one. Never throws; returns the issue id.
  */
-export async function openScheduleTask(ctx: PluginContext, companyId: string, post: PostRow, why: string): Promise<string | null> {
+export async function openScheduleTask(ctx: PluginContext, companyId: string, post: PostRow, why: string, cause?: WakeActor): Promise<string | null> {
   const key = taskState(companyId, scopeKey(post));
   const line = postLine(post, why);
   try {
@@ -119,7 +119,7 @@ export async function openScheduleTask(ctx: PluginContext, companyId: string, po
       const issue = await ctx.issues.get(existing, companyId).catch(() => null);
       if (issue && OPEN.has(String(issue.status))) {
         await ctx.issues.createComment(existing, ["Another approved post needs a time:", "", line].join("\n"), companyId);
-        if (issue.assigneeAgentId) await wakeIssue(ctx, existing, companyId, "An approved social post needs a time");
+        if (issue.assigneeAgentId) await wakeIssue(ctx, existing, companyId, "An approved social post needs a time", cause);
         await setPostScheduleIssue(ctx, companyId, post.id, existing);
         return existing;
       }
@@ -135,6 +135,7 @@ export async function openScheduleTask(ctx: PluginContext, companyId: string, po
       assigneeAgentId: assignee.assigneeAgentId,
       assigneeUserId: assignee.assigneeUserId,
       wakeReason: "Approved social posts need a time",
+      wakeActor: cause,
     });
     await ctx.state.set(key, issue.id).catch(() => undefined);
     await setPostScheduleIssue(ctx, companyId, post.id, issue.id);
@@ -158,6 +159,7 @@ export async function scheduleApproved(
   validate: (postId: string) => Promise<{ ok: boolean; problems: string[] }>,
   now: Date = new Date(),
   approver = "A person",
+  cause?: WakeActor,
 ): Promise<ApprovalOutcome> {
   const post = await getPost(ctx, companyId, postId);
   if (!post || post.status !== "approved") {
@@ -182,7 +184,7 @@ export async function scheduleApproved(
     problems = check.problems;
   }
   const why = reasonText(reason, { proposed: when, problems });
-  const issueId = await openScheduleTask(ctx, companyId, post, why);
+  const issueId = await openScheduleTask(ctx, companyId, post, why, cause);
   const who = issueId ? "The Social agent has a task to pick a time." : "Pick a time on the post.";
   const what = reason === "invalid" ? "Approved, but not scheduled: a destination fails validation." : reason === "time_passed" ? "Approved, but its proposed time has passed." : "Approved. It has no proposed time yet.";
   return {

@@ -35,7 +35,7 @@ import {
   type HealthCheck,
   type OwnerSource,
 } from "./cockpit.js";
-import { createWorkIssue } from "./issues.js";
+import { createWorkIssue, type WakeActor } from "./issues.js";
 import { accessCompanyScope, parseAccessRow } from "./access/switch.js";
 import { cachedAccessFor } from "./access/cache.js";
 import { listManagedCrmCompanyIds } from "./crm-projection.js";
@@ -116,6 +116,8 @@ export interface ApprovalIssueInput {
   actorUserId?: string | null;
   /** The person whose click opened this: recorded as the task's creator ("Created by"). Leave out for automation. */
   createdByUserId?: string | null;
+  /** The run or person whose call opened this (PAR-17088): the wake it causes names them. Leave out for a job or timer. */
+  wakeActor?: WakeActor | null;
   /** Text appended for the Reviewer when it gets the issue first (kit `reviewerBrief`). Receives the resolved route. */
   reviewerBrief?: (route: ApproverRoute) => string;
   wakeReason?: string;
@@ -173,7 +175,7 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
   let lastError: unknown = null;
   for (const attempt of attempts) {
     try {
-      const created = await createWorkIssue(ctx, { ...base, ...extras, description: attempt.description, ...attempt.assignee, wake: attempt.wake, actingUserId: input.createdByUserId ?? null, ...(input.wakeReason ? { wakeReason: input.wakeReason } : {}) } as CreateInput & { wake?: boolean; wakeReason?: string });
+      const created = await createWorkIssue(ctx, { ...base, ...extras, description: attempt.description, ...attempt.assignee, wake: attempt.wake, actingUserId: input.createdByUserId ?? null, wakeActor: input.wakeActor ?? null, ...(input.wakeReason ? { wakeReason: input.wakeReason } : {}) } as CreateInput & { wake?: boolean; wakeReason?: string });
       if (attempt.to === "operator" || attempt.to === "nobody") {
         ctx.logger.warn("Approval opened without a person to decide it", { companyId: input.companyId, issueId: created.id, title: input.title, assignedTo: attempt.to, notes: route.notes });
       }

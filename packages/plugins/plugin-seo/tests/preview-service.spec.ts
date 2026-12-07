@@ -38,6 +38,7 @@ function host(previewRow?: Row, rounds = 0, evidence: Row | null = null, opts: {
   const created: Array<Record<string, unknown>> = [];
   const comments: Array<{ id: string; body: string }> = [];
   const wakes: string[] = [];
+  const wakeOptions: Array<Record<string, unknown>> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const ctx = {
     db: {
@@ -58,7 +59,7 @@ function host(previewRow?: Row, rounds = 0, evidence: Row | null = null, opts: {
     issues: {
       create: vi.fn(async (input: Record<string, unknown>) => { created.push(input); return { id: "rev-1" }; }),
       createComment: vi.fn(async (id: string, body: string) => { comments.push({ id, body }); return { id: "c" }; }),
-      requestWakeup: vi.fn(async (id: string) => { wakes.push(id); return { queued: true, runId: null }; }),
+      requestWakeup: vi.fn(async (id: string, _companyId?: string, options?: Record<string, unknown>) => { wakes.push(id); wakeOptions.push(options ?? {}); return { queued: true, runId: null }; }),
       update: vi.fn(async (id: string, patch: Record<string, unknown>) => { updates.push({ id, patch }); return { id, ...patch }; }),
     },
     logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
@@ -69,7 +70,7 @@ function host(previewRow?: Row, rounds = 0, evidence: Row | null = null, opts: {
     return { status: 200, url: "https://acme.co.za/", redirects: [], headers: {}, text: opts.live ?? LIVE, ms: 1 };
   });
   const fetch = vi.fn(opts.fetch ?? noRender);
-  return { env: createEnv(ctx, { now: () => new Date(clock), site: site as never, fetch }), executes, created, comments, wakes, updates, site, fetch };
+  return { env: createEnv(ctx, { now: () => new Date(clock), site: site as never, fetch }), executes, created, comments, wakes, wakeOptions, updates, site, fetch };
 }
 
 const seo: Actor = { kind: "agent", agentId: "seo-1", runId: "r", responsibleUserId: null };
@@ -235,6 +236,15 @@ describe("review-preview", () => {
 
   it("an agent cannot pass when the live page rendered 0 words or the count is missing", async () => {
     for (const r of [zeroLive, noWords]) await expect(reviewPreview(host(r).env, "co-1", reviewer, { sprintId: "sp-1", previewId: "p1", verdict: "pass" })).rejects.toThrow(/0 words/);
+  });
+
+  // PAR-17088: the Reviewer's verdict is a run's tool call: the task wake names that run and its agent.
+  it("PAR-17088: the wake names the Reviewer's run that passed the preview", async () => {
+    const h = host(row);
+    await reviewPreview(h.env, "co-1", reviewer, { sprintId: "sp-1", previewId: "p1", verdict: "pass" });
+    expect(h.wakeOptions).toHaveLength(1);
+    expect(h.wakeOptions[0]).toMatchObject({ actorRunId: "r2", actorAgentId: "rev-agent" });
+    expect(h.wakeOptions[0]).not.toHaveProperty("actorUserId");
   });
 
   it("pass releases the link and wakes the SEO agent; changes needs notes and holds it", async () => {

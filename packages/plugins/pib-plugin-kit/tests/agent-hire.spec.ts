@@ -33,6 +33,7 @@ function fakeCtx(agents: Array<Record<string, unknown>>) {
   const comments: Array<{ issueId: string; body: string }> = [];
   const created: Array<Record<string, unknown>> = [];
   const wakeups: string[] = [];
+  const wakeOptions: Array<Record<string, unknown> | undefined> = [];
   const ctx = {
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     state: {
@@ -48,11 +49,14 @@ function fakeCtx(agents: Array<Record<string, unknown>>) {
         created.push(input);
         return { id: "issue-1", identifier: "PAR-9", ...input };
       },
-      requestWakeup: async (id: string) => void wakeups.push(id),
+      requestWakeup: async (id: string, _companyId: string, options?: Record<string, unknown>) => {
+        wakeups.push(id);
+        wakeOptions.push(options);
+      },
       createComment: async (issueId: string, body: string) => void comments.push({ issueId, body }),
     },
   } as unknown as PluginContext;
-  return { ctx, state, comments, created, wakeups };
+  return { ctx, state, comments, created, wakeups, wakeOptions };
 }
 
 describe("agent hire", () => {
@@ -77,13 +81,15 @@ describe("agent hire", () => {
     const agents: Array<Record<string, unknown>> = [
       { id: "ceo", name: "CEO", status: "idle", createdAt: new Date("2026-01-01") },
     ];
-    const { ctx, created, wakeups, comments } = fakeCtx(agents);
+    const { ctx, created, wakeups, wakeOptions, comments } = fakeCtx(agents);
     const hire = await startHire(ctx, "co", role, { assigneeAgentId: "ceo", actorUserId: "u1" });
     expect(hire.identifier).toBe("PAR-9");
     expect(created[0]).toMatchObject({ companyId: "co", status: "todo", assigneeAgentId: "ceo", originKind: "plugin:partnersinbiz.seo", originId: "hire:seo-specialist" });
     expect(wakeups).toEqual(["issue-1"]);
 
     const onLinked = vi.fn(async () => ["Granted plugin tools"]);
+    // PAR-17088: the hire was started by a person, so the wake names them.
+    expect(wakeOptions[0]).toMatchObject({ actorUserId: "u1" });
     expect(await tryLinkPendingHire(ctx, "co", role, onLinked)).toBeNull();
 
     agents.push({ id: "seo", name: "Sam", status: "paused", createdAt: new Date(), adapterConfig: { paperclipSkillSync: { desiredSkills: ["pib-seo-sprint"] } } });

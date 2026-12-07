@@ -4,7 +4,7 @@
  * invoice rides on the issue as the `invoice` document (printable HTML as-is); no link is in the body.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { createWorkIssue, formatMoneyMinor, PIB_PLUGINS } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, formatMoneyMinor, PIB_PLUGINS, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { iso } from "./dates.js";
 import { isCanaryRef } from "./canary.js";
 import type { InvoiceRow } from "./db.js";
@@ -21,7 +21,7 @@ const CLIENTS_ID = "1FDrIxsipXHGSOCJzRls0kXAQqeCPFtnU";
 const safe = (text: string) => text.replace(/[/\\\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
 
 /** Open the filing issue once per paid invoice (deduped by origin). Skips canary clients. */
-export async function openInvoiceFilingIssue(ctx: PluginContext, invoice: InvoiceRow, paidAt: unknown): Promise<string | null> {
+export async function openInvoiceFilingIssue(ctx: PluginContext, invoice: InvoiceRow, paidAt: unknown, cause: WakeActor | null = null): Promise<string | null> {
   if (invoice.status !== "paid" || isCanaryRef(invoice.customer_ref)) return null;
   const originId = `${WORK_ORIGINS.driveFileInvoice}${invoice.id}`;
   const originKind = `plugin:${PIB_PLUGINS.billing}` as const;
@@ -38,6 +38,7 @@ export async function openInvoiceFilingIssue(ctx: PluginContext, invoice: Invoic
   // On a replay the issue exists; the upsert below re-attaches the document if an earlier attempt failed after creating it.
   const issue = existing[0] ?? await createWorkIssue(ctx, {
     companyId: invoice.company_id,
+    wakeActor: cause,
     title: `File paid invoice ${invoice.number} (${client})`.slice(0, 200),
     description: [
       `Invoice ${invoice.number} for ${client} (${total}) is paid. Save the invoice PDF to Drive.`,

@@ -42,6 +42,8 @@ import {
   SeoError,
   str,
   strList,
+  wakeActorOf,
+  type WakeCause,
   type Actor,
   type CompanyInfo,
   type Env,
@@ -255,7 +257,7 @@ export async function lastNeedsYouItem(env: Env, sprint: db.Sprint, key: string)
  * Add (or update) one item on this week's digest. A rehearsal sprint asks nobody for anything: nothing is recorded and no
  * issue is opened (engine/rehearsal.ts), whichever job or tool raised the item.
  */
-export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, item: NewNeedsYouItem, opts: { reopen?: boolean } = {}): Promise<{ issueId: string | null; added: boolean; key: string }> {
+export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, item: NewNeedsYouItem, opts: { reopen?: boolean; actor?: Actor } = {}): Promise<{ issueId: string | null; added: boolean; key: string }> {
   if (isRehearsalSprint(sprint)) return { issueId: null, added: false, key: item.key };
   const digest = await currentDigest(env, info, sprint, "write");
   if (!digest) return { issueId: null, added: false, key: item.key };
@@ -267,7 +269,7 @@ export async function addNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint
   if (merged.added && issueId && digest.issueId && !item.quiet) {
     await commentOn(env, sprint.companyId, issueId, `New item for ${sprintLabel(sprint)}: **${item.title}**. ${item.why}`, { pointer: "the whole item is on the client's SEO page" });
   }
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(opts.actor));
   return { issueId, added: merged.added, key: item.key };
 }
 
@@ -309,7 +311,7 @@ export async function parkTasksWaitingOnYou(env: Env): Promise<number> {
  * The client asked for changes: the sign-off items that waited on that answer for this one task are no longer
  * waiting (and must not park the task again). Setup items (logins, repo links) are left alone.
  */
-export async function closeSignoffItems(env: Env, companyId: string, sprintId: string, taskId: string, note: string, by = "client"): Promise<number> {
+export async function closeSignoffItems(env: Env, companyId: string, sprintId: string, taskId: string, note: string, by = "client", actor?: Actor): Promise<number> {
   const sprint = await requireSprint(env, companyId, sprintId);
   const info = await companyInfo(env, companyId);
   const digest = await currentDigest(env, info, sprint, "read");
@@ -325,7 +327,7 @@ export async function closeSignoffItems(env: Env, companyId: string, sprintId: s
   const next = { ...digest, items };
   await db.upsertNeedsYou(env.ctx.db, next);
   await syncDigestIssue(env, info, sprint, next);
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(actor));
   return closed;
 }
 
@@ -381,7 +383,7 @@ export async function closeNeedsYouItems(env: Env, info: CompanyInfo, sprint: db
 }
 
 /** Hand waiting tasks back: human tasks complete, agent tasks go back to the agent (todo + wake). */
-async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by: string, note?: string | null): Promise<number> {
+async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by: string, note?: string | null, actor?: Actor): Promise<number> {
   if (taskIds.length === 0) return 0;
   const agent = await resolveAgent(env, sprint.companyId);
   let resumed = 0;
@@ -401,7 +403,7 @@ async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by:
     await commentOn(env, sprint.companyId, task.issueId, `What this task waited for is done (${by}). Back to the SEO Specialist.${note ? ` ${note}` : ""}`);
     if (agent && !["paused", "pending_approval", "terminated"].includes(agent.status)) {
       try {
-        await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: "SEO task unblocked", idempotencyKey: `wake:${task.issueId}:${Date.now()}` });
+        await env.ctx.issues.requestWakeup(task.issueId, sprint.companyId, { reason: "SEO task unblocked", idempotencyKey: `wake:${task.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
       } catch (error) {
         env.ctx.logger.info("SEO wake skipped", { issueId: task.issueId, error: errorMessage(error) });
       }
@@ -412,7 +414,7 @@ async function continueTasks(env: Env, sprint: db.Sprint, taskIds: string[], by:
 }
 
 /** A page group's issue the agent blocked goes back to the agent (todo + wake) when its Needs you line is done. 1 when it was resumed. */
-async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: string): Promise<number> {
+async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: string, actor?: Actor): Promise<number> {
   const chunk = await db.getChunk(env.ctx.db, sprint.companyId, chunkId);
   if (!chunk?.issueId || (chunk.status !== "open" && chunk.status !== "queued")) return 0;
   const issue = await getIssue(env, sprint.companyId, chunk.issueId);
@@ -423,7 +425,7 @@ async function continueGroup(env: Env, sprint: db.Sprint, chunkId: string, by: s
   await commentOn(env, sprint.companyId, chunk.issueId, `What this group waited for is done (${by}). Back to the SEO Specialist: carry on with the pages.`);
   if (agent && !["paused", "pending_approval", "terminated"].includes(agent.status)) {
     try {
-      await env.ctx.issues.requestWakeup(chunk.issueId, sprint.companyId, { reason: "SEO page group unblocked", idempotencyKey: `wake:${chunk.issueId}:${Date.now()}` });
+      await env.ctx.issues.requestWakeup(chunk.issueId, sprint.companyId, { reason: "SEO page group unblocked", idempotencyKey: `wake:${chunk.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
     } catch (error) {
       env.ctx.logger.info("SEO wake skipped", { issueId: chunk.issueId, error: errorMessage(error) });
     }
@@ -525,7 +527,7 @@ async function tasksAllTerminal(env: Env, sprint: db.Sprint, ids: string[]): Pro
 }
 
 /** Mark one item done (by a person, or the agent on a person's word) and carry on. */
-export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, key: string, by: string, note?: string | null, opts: { person?: boolean } = {}): Promise<{ resolved: boolean; stillOpen: string | null; tasksContinued: number }> {
+export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sprint, key: string, by: string, note?: string | null, opts: { person?: boolean; actor?: Actor } = {}): Promise<{ resolved: boolean; stillOpen: string | null; tasksContinued: number }> {
   const digest = await currentDigest(env, info, sprint, "read");
   if (!digest) return { resolved: false, stillOpen: null, tasksContinued: 0 };
   const item = digest.items.find((i) => i.key === key && i.status === "open");
@@ -541,10 +543,11 @@ export async function resolveNeedsYou(env: Env, info: CompanyInfo, sprint: db.Sp
   const result = resolveItem(digest.items, key, by, nowIso(env), note);
   const next = { ...digest, items: result.items };
   await db.upsertNeedsYou(env.ctx.db, next);
-  const tasksContinued = (await continueTasks(env, fresh, item.taskIds ?? [], by, note)) + (key.startsWith("chunk:") ? await continueGroup(env, fresh, key.slice("chunk:".length), by) : 0);
+  // The person or agent run who resolved it causes the wakes (PAR-17088); a plugin check names none.
+  const tasksContinued = (await continueTasks(env, fresh, item.taskIds ?? [], by, note, opts.actor)) + (key.startsWith("chunk:") ? await continueGroup(env, fresh, key.slice("chunk:".length), by, opts.actor) : 0);
   const issueId = await syncDigestIssue(env, info, fresh, next);
   if (issueId && openItems(next.items).length > 0) await commentOn(env, sprint.companyId, issueId, `Done: **${item.title}** (${by}). ${item.after}`);
-  await tellSignoffDelegate(env, sprint.companyId, sprint.id);
+  await tellSignoffDelegate(env, sprint.companyId, sprint.id, wakeActorOf(opts.actor));
   return { resolved: true, stillOpen: null, tasksContinued };
 }
 
@@ -706,12 +709,12 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
     if (key === "wp_connector") {
       if (sprint.siteAccess !== "wordpress") throw new SeoError("wp_connector is for a sprint linked to a WordPress site (link-site with wordpressSiteId).");
       const item = wpConnectorItemFor(info, sprint, await sprintWordPressSite(env, sprint), taskIds);
-      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
     }
     if (key === "wp_sftp") {
       if (sprint.siteAccess !== "wordpress") throw new SeoError("wp_sftp is for a sprint linked to a WordPress site (link-site with wordpressSiteId).");
       const item = wpSftpItemFor(info, sprint, await sprintWordPressSite(env, sprint), taskIds);
-      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+      return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
     }
     const settings = await settingsPath(env, info);
     const item =
@@ -722,7 +725,7 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
           : key === "service_account"
             ? serviceAccountItem({ prefix: info.prefix, settingsPath: settings }, taskIds)
             : bingKeyItem({ prefix: info.prefix, settingsPath: settings }, taskIds);
-    return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true })), standard: true, by: actorLabel(actor) };
+    return { sprintId: sprint.id, ...(await addNeedsYou(env, info, sprint, item, { reopen: true, actor })), standard: true, by: actorLabel(actor) };
   }
   const kind = (str(params, "kind") ?? "grant") as NeedsYouItem["kind"];
   if (!KINDS.includes(kind as (typeof KINDS)[number])) throw new SeoError(`kind must be one of: ${KINDS.join(", ")}`);
@@ -779,7 +782,7 @@ export async function needsYouAddTool(env: Env, companyId: string, actor: Actor,
     }
     item.why = `${item.why}\n\nOnly a person: ${personOnly}`.slice(0, 2600);
   }
-  const result = await addNeedsYou(env, info, sprint, item, { reopen: true });
+  const result = await addNeedsYou(env, info, sprint, item, { reopen: true, actor });
   // A page change set on a pr_only manual sign-off WordPress sprint is opened for applying by needs-you-resolve with pageUrls,
   // which needs the task: without it the resolver must pass taskId. A wording heuristic, so a warning, never a refusal.
   const warning = taskIds.length === 0 && needsPageWindow(sprint) && isPageChangeTitle(item.title) ? PAGE_CHANGE_NO_TASK_WARNING : null;
@@ -825,7 +828,7 @@ export async function needsYouResolveTool(env: Env, companyId: string, actor: Ac
     });
     return { ...grant, sprintId: sprint.id, key, resolved: grant.needsYouResolved, applyWindow: "opened" as const };
   }
-  const result = await resolveNeedsYou(env, info, sprint, key, actorLabel(actor), note, { person: actor.kind === "user" });
+  const result = await resolveNeedsYou(env, info, sprint, key, actorLabel(actor), note, { person: actor.kind === "user", actor });
   if (result.stillOpen === PAUSED_SPRINT_REFUSAL) throw new SeoError(PAUSED_SPRINT_REFUSAL);
   if (!result.resolved && !result.stillOpen) throw new SeoError(`No open Needs you item ${key} on this sprint`);
   // Any caller: a person may also resolve a page change set without knowing the agent still may not write it.
@@ -913,7 +916,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
     const body = [`A person gave this back to you from the Needs you list: you can do ${entries.length === 1 ? "it" : "these"} yourself.`, "", ...entries.flatMap((e) => handoffSection(e.item, e.route, site, sprint.id, null))];
     await commentOn(env, companyId, task.issueId, body.join("\n").trimEnd());
     try {
-      await env.ctx.issues.requestWakeup(task.issueId, companyId, { reason: "Needs you item given to the SEO Specialist", idempotencyKey: `give:${task.issueId}:${Date.now()}` });
+      await env.ctx.issues.requestWakeup(task.issueId, companyId, { reason: "Needs you item given to the SEO Specialist", idempotencyKey: `give:${task.issueId}:${Date.now()}`, ...wakeActorOf(actor) });
     } catch (error) {
       env.ctx.logger.info("SEO wake skipped", { issueId: task.issueId, error: errorMessage(error) });
     }
@@ -944,6 +947,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
       priority: "medium",
       wake: true,
       wakeReason: "Needs you items given to the SEO Specialist",
+      wakeActor: wakeActorOf(actor),
     });
     createdIssueId = created.id;
     issues.push(created.id);
@@ -978,7 +982,7 @@ export async function prepareNeedsYouGive(env: Env, companyId: string, actor: Ac
 }
 
 /** Loaded on use: signoff-delegate reaches page-apply (via cockpit), which imports this module, so a static import would be a cycle. */
-async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string): Promise<void> {
+async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string, wake: WakeCause = {}): Promise<void> {
   const { tellSignoffDelegate: tell } = await import("./signoff-delegate.js");
-  await tell(env, companyId, sprintId);
+  await tell(env, companyId, sprintId, wake);
 }

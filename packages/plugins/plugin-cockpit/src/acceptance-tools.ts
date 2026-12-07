@@ -1,6 +1,7 @@
 /**
  * Runs the acceptance tools (declarations in `acceptance-tool-declarations.ts`).
  */
+import { runWakeActor } from "./wake-actor.js";
 import type { ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { toolFail, toolOk } from "@partnersinbiz/pib-plugin-kit";
 import { AcceptanceError, failurePlans, nextStep, settle, type Trigger } from "./acceptance-model.js";
@@ -97,7 +98,7 @@ export async function runAcceptanceTool(env: Env, name: string, raw: unknown, ru
           error: text(p.error, 1000) ?? null,
           evidence: Array.isArray(p.evidence) ? (p.evidence as Array<{ kind?: unknown; ref?: unknown; note?: unknown }>) : undefined,
           skip: text(p.skip) ?? null,
-        });
+        }, runWakeActor(run));
         const checks = done.result.checks.map((c) => `${c.ok ? "ok" : "NOT"}: ${c.detail}`);
         if (done.finished) {
           return ok(`Step ${stepId} ${done.result.status}. The run is finished: ${done.run.summary ?? done.status}`, {
@@ -115,7 +116,7 @@ export async function runAcceptanceTool(env: Env, name: string, raw: unknown, ru
         });
       }
       if (action === "abort") {
-        const row = await abortRunById(env, companyId, runId, text(p.reason) ?? "The agent stopped the run.");
+        const row = await abortRunById(env, companyId, runId, text(p.reason) ?? "The agent stopped the run.", runWakeActor(run));
         return ok(`Aborted run ${row.id}. An aborted run is not a pass.`, runBrief(row));
       }
       return fail("action is one of list, start, next, record, abort.");
@@ -138,7 +139,7 @@ export async function runAcceptanceTool(env: Env, name: string, raw: unknown, ru
         const journey = journeyByKey(current.journeyKey);
         const missing = !!journey && journey.version === current.journeyVersion && (!current.reportIssueId || failurePlans(journey, settle(journey, current.state), { runId: current.id, reportLink: "" }).some((plan) => !current.children[plan.stepId]));
         if (missing) {
-          row = await finishRun(env, current);
+          row = await finishRun(env, current, runWakeActor(run));
           refiled = true;
         }
       }

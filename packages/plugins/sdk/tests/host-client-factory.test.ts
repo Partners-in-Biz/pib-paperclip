@@ -69,6 +69,20 @@ describe("createHostClientHandlers invocation company scope", () => {
     }, context);
   });
 
+  // PAR-17088: the host-proven tool run in the context is the wake's cause when
+  // the plugin names none, so the handlers must hand the context on.
+  it("passes the host call context to issues.requestWakeup and issues.requestWakeups", async () => {
+    const requestWakeup = vi.fn(async () => ({ queued: true, runId: "run-2" }));
+    const requestWakeups = vi.fn(async () => []);
+    const services = { issues: { requestWakeup, requestWakeups } } as unknown as HostServices;
+    const handlers = createHostClientHandlers({ pluginId: "paperclip.test", capabilities: ["issues.wakeup"], services });
+    const context = { invocationScope: { companyId: "company-a", toolRun: { agentId: "agent-1", runId: "run-1" } } };
+    await handlers["issues.requestWakeup"]({ issueId: "issue-1", companyId: "company-a" }, context);
+    await handlers["issues.requestWakeups"]({ issueIds: ["issue-1"], companyId: "company-a" }, context);
+    expect(requestWakeup).toHaveBeenCalledWith({ issueId: "issue-1", companyId: "company-a" }, context);
+    expect(requestWakeups).toHaveBeenCalledWith({ issueIds: ["issue-1"], companyId: "company-a" }, context);
+  });
+
   it("rejects company-scoped host calls outside the current invocation company", async () => {
     const projectsList = vi.fn(async () => []);
     const services = {

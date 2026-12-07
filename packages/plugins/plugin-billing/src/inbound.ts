@@ -15,8 +15,7 @@ import {
   type BankMatched,
   type LedgerPostResult,
   type MailReceived,
-  type MailSendResult,
-} from "@partnersinbiz/pib-plugin-kit";
+  type MailSendResult, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { invoiceBalance } from "./balances.js";
 import { emitBankMatchResult, onBankMatched, settleBankMatch } from "./bank.js";
 import { billingSettings, type BillingSettings } from "./config.js";
@@ -252,6 +251,8 @@ export async function onIssueUpdated(ctx: PluginContext, issueId: string | undef
   const done = issue.status === "done";
   // The person who closed it (else its assignee): recorded on payments, credit notes and sends.
   const actor = actorType === "user" && actorId ? `user:${actorId}` : issue.assigneeUserId ? `user:${issue.assigneeUserId}` : "approval";
+  // A person who marked the decision issue done caused its wakes (PAR-17088); anyone else names nobody.
+  const cause: WakeActor | null = actorType === "user" && actorId ? { actorUserId: actorId } : null;
 
   const invoice = await invoiceByApproval(ctx, issue.id);
   if (invoice && invoice.pending_action) {
@@ -312,7 +313,7 @@ export async function onIssueUpdated(ctx: PluginContext, issueId: string | undef
   const settings: BillingSettings = await billingSettings(ctx, decision.company_id);
   if ((REQUEST_KINDS as readonly string[]).includes(decision.kind)) {
     try {
-      const line = await applyDecision(ctx, decision, done, actor, issue);
+      const line = await applyDecision(ctx, decision, done, actor, issue, cause);
       if (line) await comment(ctx, issue.id, decision.company_id, line);
     } catch (error) {
       ctx.logger.info("Billing decision not applied", { issueId: issue.id, kind: decision.kind, error: errorMessage(error) });
@@ -325,13 +326,13 @@ export async function onIssueUpdated(ctx: PluginContext, issueId: string | undef
     if (!pop || pop.status !== "pending") return;
     if (done) {
       try {
-        await confirmPop(ctx, { companyId: decision.company_id, popId: pop.id, createdBy: actor }, settings);
+        await confirmPop(ctx, { companyId: decision.company_id, popId: pop.id, createdBy: actor, cause }, settings);
       } catch (error) {
         ctx.logger.info("POP not confirmed from its issue", { popId: pop.id, error: errorMessage(error) });
         await reopenDecision(ctx, decision, `The payment could not be recorded: ${errorMessage(error)}. Use Money is in on the Billing page (Invoices → Payments) to pick the invoice or the amount, or cancel this issue.`);
       }
     } else {
-      await rejectPop(ctx, { companyId: decision.company_id, popId: pop.id, reason: "Rejected on its verification issue", reviewedBy: actor });
+      await rejectPop(ctx, { companyId: decision.company_id, popId: pop.id, reason: "Rejected on its verification issue", reviewedBy: actor, cause });
     }
     return;
   }

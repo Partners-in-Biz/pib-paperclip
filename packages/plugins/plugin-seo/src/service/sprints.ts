@@ -283,7 +283,7 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
   if (sprint.rootIssueId && !waitingForLaunch) {
     materialised = await materialiseDueTasks(
       env,
-      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId },
+      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId, actor },
       { limit: 12 },
     );
     warnings.push(...materialised.errors);
@@ -766,7 +766,7 @@ export async function setSprintStatus(env: Env, companyId: string, actor: Actor,
   let parked = 0;
   let restored: { restored: number; remaining: number } | null = null;
   if (!rehearsal && target === "paused") parked = await parkSprintTasks(env, sprint, "pause");
-  if (!rehearsal && target === "resume") restored = await restoreParkedTasks(env, { ...sprint, status });
+  if (!rehearsal && target === "resume") restored = await restoreParkedTasks(env, { ...sprint, status }, { actor });
   if (sprint.rootIssueId) {
     const parkedNote = parked ? ` ${parked} task issue${parked === 1 ? "" : "s"} parked (unassigned, backlog).` : "";
     const restoredNote = restored?.restored ? ` ${restored.restored} parked task issue${restored.restored === 1 ? "" : "s"} handed back${restored.remaining ? `; ${restored.remaining} more follow with the daily run` : ""}.` : "";

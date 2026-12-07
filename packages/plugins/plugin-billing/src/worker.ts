@@ -216,8 +216,7 @@ import {
   requiredCompany,
   requiredString,
   requirePerson,
-  toolContext,
-} from "./util.js";
+  toolContext, wakeCauseOf } from "./util.js";
 
 let pluginCtx: PluginContext | null = null;
 let access: AccessGuard | null = null;
@@ -300,13 +299,13 @@ const ACTIONS: Record<string, Handler> = {
     const createdBy = requirePerson(context, "applying credit");
     const sourceKind = requiredString(params, "sourceKind");
     if (sourceKind !== "credit_note" && sourceKind !== "payment") throw new BillingError("sourceKind is credit_note or payment");
-    return applyCustomerCredit(ctx, { companyId: requiredCompany(context), invoiceId: requiredString(params, "invoiceId"), sourceKind, sourceId: requiredString(params, "sourceId"), amountMinor: optionalInteger(params, "amountMinor") ?? null, createdBy });
+    return applyCustomerCredit(ctx, { companyId: requiredCompany(context), invoiceId: requiredString(params, "invoiceId"), sourceKind, sourceId: requiredString(params, "sourceId"), amountMinor: optionalInteger(params, "amountMinor") ?? null, createdBy, cause: wakeCauseOf(context) });
   },
   "billing.write-off": async (ctx, context, params) => {
     const createdBy = requirePerson(context, "writing off an invoice");
     const companyId = requiredCompany(context);
     await requireOwnInvoice(ctx, companyId, requiredString(params, "invoiceId"));
-    return writeOff(ctx, { companyId, invoiceId: requiredString(params, "invoiceId"), reason: optionalString(params, "reason") ?? null, createdBy }, await billingSettings(ctx, companyId));
+    return writeOff(ctx, { companyId, invoiceId: requiredString(params, "invoiceId"), reason: optionalString(params, "reason") ?? null, createdBy, cause: wakeCauseOf(context) }, await billingSettings(ctx, companyId));
   },
   "billing.pops": async (ctx, context, params, limit) => {
     const companyId = requiredCompany(context);
@@ -326,6 +325,7 @@ const ACTIONS: Record<string, Handler> = {
       paidAt: optionalDate(params, "paidAt") ?? null,
       reference: optionalString(params, "reference") ?? null,
       createdBy,
+      cause: wakeCauseOf(context),
     }, await billingSettings(ctx, companyId));
     await closePopIssues(ctx, companyId, [requiredString(params, "popId")]);
     return result;
@@ -334,14 +334,14 @@ const ACTIONS: Record<string, Handler> = {
     const reviewedBy = requirePerson(context, "linking a proof of payment");
     const companyId = requiredCompany(context);
     const popId = requiredString(params, "popId");
-    const result = await linkPopToPayment(ctx, { companyId, popId, invoiceId: requiredString(params, "invoiceId"), reviewedBy });
+    const result = await linkPopToPayment(ctx, { companyId, popId, invoiceId: requiredString(params, "invoiceId"), reviewedBy, cause: wakeCauseOf(context) });
     await closePopIssues(ctx, companyId, [popId]);
     return result;
   },
   "billing.reject-pop": async (ctx, context, params) => {
     const reviewedBy = requirePerson(context, "rejecting a proof of payment");
     const companyId = requiredCompany(context);
-    const result = await rejectPop(ctx, { companyId, popId: requiredString(params, "popId"), reason: optionalString(params, "reason") ?? null, reviewedBy });
+    const result = await rejectPop(ctx, { companyId, popId: requiredString(params, "popId"), reason: optionalString(params, "reason") ?? null, reviewedBy, cause: wakeCauseOf(context) });
     await closePopIssues(ctx, companyId, [requiredString(params, "popId")], "cancelled");
     return result;
   },
@@ -932,6 +932,7 @@ async function recordPayment(ctx: PluginContext, context: PluginPerformActionCon
     reference: optionalString(params, "reference") ?? null,
     paidAt: optionalString(params, "paidAt") ?? null,
     createdBy: actorLabel(context),
+    cause: wakeCauseOf(context),
   }, await billingSettings(ctx, companyId));
   await closePopIssues(ctx, companyId, result.confirmedPopIds);
   return {
@@ -984,6 +985,7 @@ async function registerPop(ctx: PluginContext, context: PluginPerformActionConte
     fileMime: optionalString(params, "mime") ?? null,
     subject: `Uploaded proof of payment for ${invoice.number}`,
     createdBy: actorLabel(context),
+    cause: wakeCauseOf(context),
   }, settings);
   return recorded;
 }

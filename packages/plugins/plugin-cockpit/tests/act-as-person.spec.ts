@@ -51,6 +51,12 @@ function decidesApprovals(source: string): boolean {
 /** Every `actorUserId` use outside decide-actions.ts, by file and line text. Each one must be named here with why. */
 const ALLOWED_ACTOR_USER_ID: Record<string, string> = {
   "register.ts": "cockpit.start-hire: the hire issue is created as the signed-in person (startHire, an issue create)",
+  // PAR-17088: a wake's causing person only. It narrows the run to that person's grant; it attributes no write.
+  "asks.ts": "handBack: the owner who answered the ask is the cause of the asker's wake (requestWakeup)",
+  "paper.ts": "paper.write-now: the person who clicked is the cause of the Operator's wake (requestWakeup / createWorkIssue wakeActor)",
+  // PAR-17088: the helpers that turn a person (a click, a person's event) into the cause of a wake. They attribute no write.
+  "wake-actor.ts": "personWakeActor / eventWakeActor: the person whose click or event caused a wake (requestWakeup), never a comment or a write",
+  "browser-takeover.ts": "takeoverDone: the person who finished the takeover is the cause of the agent's wake (requestWakeup)",
 };
 
 describe("acting as a person (PAR-15315 T2)", () => {

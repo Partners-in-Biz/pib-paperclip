@@ -384,7 +384,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     const result = await saveTeam(env, companyId, parseTeamInput(params), userId);
     let health: string | null = null;
     try {
-      health = (await refreshHealthIssue(env, companyId)).action;
+      health = (await refreshHealthIssue(env, companyId, undefined, { actingUserId: userId })).action;
     } catch (error) {
       ctx.logger.info("Health refresh after team save failed", { error: message(error) });
     }
@@ -449,10 +449,10 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   // A person asks for an acceptance check now (all journeys, or the named ones).
   guard.action("acceptance.request", async (params, context) => {
     const companyId = requiredCompany(context);
-    requireUser(context);
+    const userId = requireUser(context);
     const keys = Array.isArray(params.journeys) ? params.journeys.filter((k): k is string => typeof k === "string") : null;
     try {
-      return await requestAcceptanceNow(env, companyId, keys);
+      return await requestAcceptanceNow(env, companyId, keys, { actingUserId: userId });
     } catch (error) {
       if (error instanceof AcceptanceError) throw new CockpitError(error.message);
       throw error;
@@ -474,7 +474,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     return { agents: await listCompanyAgents(ctx, companyId) };
   });
 
-  guard.action("cockpit.refresh-health", async (_params, context) => refreshHealthIssue(env, requiredCompany(context)));
+  guard.action("cockpit.refresh-health", async (_params, context) =>
+    refreshHealthIssue(env, requiredCompany(context), undefined, { actingUserId: context.actor.type === "user" ? (context.actor.userId ?? null) : null }),
+  );
 
   // The company profile (Cockpit → Profile).
   guard.action("profile.load", async (_params, context) => readProfile(ctx, requiredCompany(context)));

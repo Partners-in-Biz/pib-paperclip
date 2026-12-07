@@ -26,7 +26,7 @@ import { whyOf } from "../engine/why.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { companyDisplayName } from "../preferences.js";
 import { isFrozenSprint, SIGNOFF_MODES, type SignoffMode } from "../engine/sprint.js";
-import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Actor, type Env, type Params } from "./common.js";
+import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Actor, type Env, type Params, type WakeCause } from "./common.js";
 import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { commentOn, patchIssue } from "./issues.js";
 import { closeNeedsYouItems, addNeedsYou } from "./needs-you.js";
@@ -383,12 +383,12 @@ export const quoted = (s: unknown, max: number): string => `\`${oneLine(s == nul
  * to the agent: lifts the lock for the approved ones, takes the task back and wakes the agent once. Runs after a client answer,
  * after previews were cancelled, and from the sweep. Always true: a failure after the claim is finished by `retryHandovers`.
  */
-export async function recheckTaskAnswers(env: Env, sprint: db.Sprint, taskId: string): Promise<boolean> {
-  await handOverTask(env, sprint, taskId);
+export async function recheckTaskAnswers(env: Env, sprint: db.Sprint, taskId: string, wake: WakeCause = {}): Promise<boolean> {
+  await handOverTask(env, sprint, taskId, wake);
   return true;
 }
 
-async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promise<HandoverOutcome> {
+async function handOverTask(env: Env, sprint: db.Sprint, taskId: string, wake: WakeCause = {}): Promise<HandoverOutcome> {
   // A paused sprint hands nothing back: nothing is claimed, and the hand-over sweep picks it up after resume (PAR-15785).
   if (isFrozenSprint(sprint)) return "waiting";
   const task = await db.getTask(env.ctx.db, sprint.companyId, taskId);
@@ -407,7 +407,7 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
     if (!(await patchIssue(env, sprint.companyId, task.issueId, { status: "todo" }))) return "nothing";
     await db.updateTask(env.ctx.db, sprint.companyId, task.id, { status: "in_progress", issue_status: "todo", assignee_kind: "agent", blocker_reason: null });
     if (await commentOn(env, sprint.companyId, task.issueId, "Every preview of this task was cancelled; make a new one or complete the task.")) {
-      await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Every preview of the task was cancelled");
+      await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Every preview of the task was cancelled", wake);
     }
     return "handed";
   }
@@ -425,7 +425,7 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
   );
   if (!claimed.rowCount) return "nothing";
   try {
-    await finishHandover(env, sprint, task, stamp);
+    await finishHandover(env, sprint, task, stamp, wake);
   } catch (error) {
     env.ctx.logger.info("SEO hand-over not finished; the sweep retries it", { taskId: task.id, error: errorMessage(error) });
   }
@@ -436,7 +436,7 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
  * The effects of one claim: unpark the task, open the lock, comment, wake, then mark the rows done. The comment is built only from
  * the stored rows, so a retry posts the same text (commentOn drops the repeat). Throws when an effect fails, leaving the rows to the sweep.
  */
-async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, stamp: string): Promise<boolean> {
+async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, stamp: string, wake: WakeCause = {}): Promise<boolean> {
   if (!task.issueId) throw new Error("the task has no issue");
   // A claim on a paused sprint stays open (no handover_done_at) and the sweep finishes it after resume (PAR-15785).
   if (isFrozenSprint(sprint)) return false;
@@ -485,7 +485,7 @@ async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, 
   // The whole page set of the site, sent after the claim (handed_at set), so these pages are in it. No site id: no lock to open.
   if (open) await syncApplyWindow(env, sprint, `client-approval:${task.id}`);
   if (!(await commentOn(env, sprint.companyId, task.issueId, lines.join("\n")))) throw new Error("the hand-over comment was not posted");
-  if (!(await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Previews decided"))) throw new Error("the agent was not woken");
+  if (!(await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Previews decided", wake))) throw new Error("the agent was not woken");
   await env.ctx.db.execute(
     `UPDATE ${t("previews")} SET handover_done_at = now() WHERE company_id = $1 AND task_id = $2 AND handed_at = $3::timestamptz AND handover_done_at IS NULL`,
     [sprint.companyId, task.id, stamp],

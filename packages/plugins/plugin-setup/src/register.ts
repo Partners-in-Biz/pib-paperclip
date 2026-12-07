@@ -116,7 +116,7 @@ export function registerSetup(ctx: PluginContext): AccessGuard {
   g.action("setup.refresh-issue", async (params, context) => {
     const companyId = requiredCompany(context);
     if (params.installed) await rememberInstalled(ctx, params.installed);
-    return refreshFinishIssue(ctx, companyId, { allowCreate: true });
+    return refreshFinishIssue(ctx, companyId, { allowCreate: true, wakeActor: context.actor.userId ? { actorUserId: context.actor.userId } : undefined });
   });
   // The Setup page reports what it read from LLM Wiki (Company wiki).
   g.action("setup.report-memory", async (params, context) => {

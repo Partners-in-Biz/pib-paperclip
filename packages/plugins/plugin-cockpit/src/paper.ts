@@ -271,7 +271,7 @@ async function writer(env: Env, companyId: string): Promise<{ id: string | null;
 }
 
 /** Opens (or wakes) the Operator's task to write an edition for today. One task per day and edition. */
-export async function requestEdition(env: Env, companyId: string, edition: PaperEditionKey, options: { force?: boolean; by?: string } = {}): Promise<RequestResult> {
+export async function requestEdition(env: Env, companyId: string, edition: PaperEditionKey, options: { force?: boolean; by?: string; actorUserId?: string | null } = {}): Promise<RequestResult> {
   const { ctx } = env;
   const settings = await readPaperSettings(env, companyId);
   if (!settings.editions[edition].enabled && !options.force) return { requested: false, reason: "off" };
@@ -288,7 +288,7 @@ export async function requestEdition(env: Env, companyId: string, edition: Paper
   const open = found.find((i) => !["done", "cancelled"].includes(String(i.status)));
   if (open) {
     await mark(open.id);
-    if (options.force) await ctx.issues.requestWakeup(open.id, companyId, { reason: `${options.by ?? "The owner"} asked for the ${edition} edition now.`, idempotencyKey: `paper:${open.id}:${env.now().toISOString()}` }).catch(() => undefined);
+    if (options.force) await ctx.issues.requestWakeup(open.id, companyId, { reason: `${options.by ?? "The owner"} asked for the ${edition} edition now.`, idempotencyKey: `paper:${open.id}:${env.now().toISOString()}`, ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}) }).catch(() => undefined);
     return { requested: true, issueId: open.id, created: false };
   }
   // A closed task for today means the edition was already written: only a person asking again opens another.
@@ -317,6 +317,8 @@ export async function requestEdition(env: Env, companyId: string, edition: Paper
     originId,
     wake: true,
     wakeReason: `The ${edition} edition of the paper is due.`,
+    // A person's click that opened the task is the cause of its first wake (PAR-17088); the scheduled edition has none.
+    wakeActor: options.actorUserId ? { actorUserId: options.actorUserId } : undefined,
   });
   await mark(made.id);
   return { requested: true, issueId: made.id, created: true };
@@ -709,7 +711,7 @@ export function registerPaper(env: Env, guard: AccessGuard): void {
       const result = await publishPersonalCompiled(env, companyId, edition, userId, "Compiled from your assigned items.");
       return { date: result.doc.date, edition: result.doc.edition, number: result.doc.number, personal: true };
     }
-    return requestEdition(env, companyId, edition, { force: true, by: "The owner" });
+    return requestEdition(env, companyId, edition, { force: true, by: "The owner", actorUserId: userId });
   });
   // An edition from the numbers right now (no writer): for a first look, or a day the Operator is down.
   guard.action("paper.compile-now", async (raw, context, check) => {

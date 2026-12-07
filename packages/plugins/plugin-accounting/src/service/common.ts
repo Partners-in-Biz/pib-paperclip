@@ -5,6 +5,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { createWorkIssue, formatMoneyMinor, presignUrl, readConfig, reopenApprovalForPerson, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { parseVatCategory, parseYearEndMonth, type VatCategory } from "../domain/periods.js";
 import { AccountingError } from "../domain/util.js";
 import { PLUGIN_ID } from "../namespace.js";
@@ -53,6 +54,13 @@ export function actorLabel(actor: Actor): string {
   if (actor.kind === "agent") return "an agent";
   if (actor.kind === "plugin") return actor.plugin;
   return "the plugin";
+}
+
+/** The cause of a wake this actor's call makes (PAR-17088): the agent's run, else the person, else nobody (a job). */
+export function wakeActorOf(actor: Actor): WakeActor | undefined {
+  if (actor.kind === "agent" && actor.runId) return { actorRunId: actor.runId, actorAgentId: actor.agentId };
+  if (actor.kind === "user") return { actorUserId: actor.userId };
+  return undefined;
 }
 
 /** Only a person may approve, lock or post money-moving work. */

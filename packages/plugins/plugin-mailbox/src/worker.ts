@@ -338,7 +338,7 @@ const plugin = definePlugin({
       const viewer = await resolveViewer(ctx, companyId, userId, check);
       const id = optionalString(params, "messageId") ?? optionalString(params, "draftId");
       if (id) await assertMessageVisible(companyId, id, viewer);
-      return deleteDraftWithReason(requireEnv(), companyId, params);
+      return deleteDraftWithReason(requireEnv(), companyId, params, userId);
     });
     user("mailbox.request-rewrite", async (companyId, userId, params, check) => {
       const viewer = await resolveViewer(ctx, companyId, userId, check);

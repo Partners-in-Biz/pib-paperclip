@@ -234,6 +234,8 @@ describe("access-request", () => {
     expect(request!.description).toContain("partnersinbiz.cockpit:access-grant");
     expect(s.issues.get("task-1")).toMatchObject({ status: "blocked", blockedByIssueIds: [request!.id] });
     expect(s.wakeups).toContain(request!.id);
+    // PAR-17088: an agent's tool call caused the wake, so it names the asking run and its agent.
+    expect(s.wakeOptions.find((w) => w.issueId === request!.id)!.options).toMatchObject({ actorRunId: "run-1", actorAgentId: DEV });
     expect(s.comments.find((c) => c.issueId === "task-1")!.body).toContain("**Access request with PiB**");
     expect(result.content).toMatch(/^Asked PiB on PIB-\d+\. PAR-100 is blocked on it/);
     expect(result.data).toMatchObject({ created: true, blocked: true, kind: "tool", name: STUDIO, decidedBy: { name: "PiB" } });
@@ -379,6 +381,8 @@ describe("access-grant", () => {
     const result = await s.tool("access-grant", { seat: "Dev", kind: "tool", name: "studio-usage", issueId: "PAR-100", reason: "Sweep: the task needs it." }, PIB);
     expect(result.content).toContain("Granted. Dev may now use partnersinbiz.studio:studio-usage.");
     expect(s.wakeups).toContain("task-1");
+    // PAR-17088: the decider's tool call caused the wake: its run and its seat are named.
+    expect(s.wakeOptions.find((w) => w.issueId === "task-1")!.options).toMatchObject({ actorRunId: "run-1", actorAgentId: PIB });
     expect(s.requests()).toHaveLength(0);
   });
   it("settles a request whose access is already in place, without changing anything", async () => {

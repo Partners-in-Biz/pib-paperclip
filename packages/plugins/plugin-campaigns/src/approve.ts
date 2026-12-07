@@ -8,7 +8,7 @@
  * `claimLaunch` is the second guard.
  */
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { readCompanyRoles } from "@partnersinbiz/pib-plugin-kit";
+import { readCompanyRoles, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { approvalAudience, audienceChangedMessage, customerCount } from "./approval-audience.js";
 import { isClientCampaign } from "./brands.js";
 import { getCampaign, listSteps, setApprovalAudience, setClientYes } from "./db.js";
@@ -20,7 +20,7 @@ import { optionalString, requiredString } from "./params.js";
 /** The worker's own launch and refusal paths, passed in so there is one of each. */
 export interface ApprovalPaths {
   launchOnApproval(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, approvedByUserId: string | null): Promise<{ status: string; enrolled: number; alreadyLaunched?: boolean } | null>;
-  onApprovalRefused(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string): Promise<void>;
+  onApprovalRefused(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, wakeActor?: WakeActor): Promise<void>;
 }
 
 /** The person calling, or a refusal: an agent, or a call with no signed-in user. */
@@ -97,15 +97,15 @@ export async function sendBackAction(ctx: PluginContext, context: PluginPerformA
   const { campaign, issueId } = await openApproval(ctx, companyId, requiredString(params, "campaignId"));
   const audience = await currentAudience(ctx, companyId, campaign);
   await assertMayDecide(ctx, companyId, userId, campaign, audience.contactIds);
-  await sendBackApproval(ctx, companyId, campaign, issueId, `Sent back: ${note}`, paths);
+  await sendBackApproval(ctx, companyId, campaign, issueId, `Sent back: ${note}`, paths, { actorUserId: userId });
   return { campaignId: campaign.id, sentBack: true, approvalIssueId: issueId };
 }
 
 /** Send back: the note on the issue, the issue cancelled, and the existing refusal path (the Revise issue). */
-async function sendBackApproval(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, comment: string, paths: ApprovalPaths): Promise<void> {
+async function sendBackApproval(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, comment: string, paths: ApprovalPaths, wakeActor?: WakeActor): Promise<void> {
   await ctx.issues.createComment(issueId, comment, companyId);
   await ctx.issues.update(issueId, { status: "cancelled" }, companyId);
-  await paths.onApprovalRefused(ctx, companyId, campaign, issueId);
+  await paths.onApprovalRefused(ctx, companyId, campaign, issueId, wakeActor);
 }
 
 /**

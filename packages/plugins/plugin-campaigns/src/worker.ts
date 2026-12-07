@@ -14,6 +14,7 @@ import {
   type CampaignMode,
   type PreferenceValue,
 } from "@partnersinbiz/pib-plugin-kit";
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
 import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
@@ -1233,7 +1234,7 @@ async function launchOnApproval(ctx: PluginContext, companyId: string, campaign:
 const APPROVAL_PATHS: ApprovalPaths = { launchOnApproval, onApprovalRefused };
 
 /** A person refused the launch: the draft can be fixed and sent for approval again; its agent gets a task to do that. */
-async function onApprovalRefused(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string): Promise<void> {
+async function onApprovalRefused(ctx: PluginContext, companyId: string, campaign: CampaignDraft, issueId: string, wakeActor?: WakeActor): Promise<void> {
   await clearApproval(ctx, campaign.id);
   const owner = await workOwner(ctx, companyId, campaign);
   await openIssueOnce(ctx, {
@@ -1253,6 +1254,7 @@ async function onApprovalRefused(ctx: PluginContext, companyId: string, campaign
     assignee: assigneeFields(owner),
     wakeReason: "A campaign launch was not approved",
     projectId: await projectForCampaign(ctx, companyId, campaign),
+    wakeActor,
   });
 }
 
