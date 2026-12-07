@@ -14,7 +14,13 @@ import { boundRunIssueIdSql } from "../run-task-binding.js";
 import { isBrowserUseConnection } from "../browser-use-client.js";
 import { restConnectorFor } from "../connectors/rest-registry.js";
 import { explicitOperatorRunIdentity } from "../run-identity.js";
-import { causingPersonFor, readStampedWakeCausingActor, type WakeCausingActor } from "./causing-actor.js";
+import {
+  WAKE_CAUSE_CONTEXT_KEY,
+  causingPersonFor,
+  coalescedWakeCause,
+  readStampedWakeCausingActor,
+  type WakeCausingActor,
+} from "./causing-actor.js";
 import { recordMemberRestrictionDenial } from "../member-restriction/admin.js";
 import { HONEST_PERSON_RUN_RULE_ID } from "../member-restriction/honest-person.js";
 import { restrictedTaskPersonFor } from "./task-person.js";
@@ -1890,6 +1896,11 @@ export function mergeCoalescedContextSnapshot(
   // admitted proof, but must never accept a new marker from an incoming wake.
   delete merged[PAPERCLIP_EXTERNAL_CHAT_EXECUTION_BOUND_KEY];
   delete merged[EXTERNAL_CHAT_QUESTION_RESPONSE_KEY];
+  // PAR-16697: a later system wake never replaces a person's or an agent's
+  // wake cause (the run's plugin caller class is read from it).
+  const wakeCause = coalescedWakeCause(existing, incoming);
+  if (wakeCause) merged[WAKE_CAUSE_CONTEXT_KEY] = { ...wakeCause };
+  else delete merged[WAKE_CAUSE_CONTEXT_KEY];
   const mergedAttachmentOmissions = mergeExternalAttachmentOmissions(
     existing,
     incoming,

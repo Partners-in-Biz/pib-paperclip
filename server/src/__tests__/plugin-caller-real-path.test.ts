@@ -191,6 +191,19 @@ describe("plugin caller real path database support", () => {
     expect(classOf(gateway)).toEqual({ kind: "none", origin: "approval_decided" });
   });
 
+  it("pins stage 1a: a `person` class from rules 2 to 5 does not deliver that person as onBehalfOfUserId", async () => {
+    // Rule 3 classes this run as the member's, but core's run person is the
+    // company default. Stage 1a hands the plugin the class only; which person
+    // a `person` call works for is decided in stage 2 (raised on PAR-16697).
+    const f = await fixture();
+    const gateway = await viaGateway(f, f.runs.person);
+    const route = await viaRoute(f, f.runs.person, "agent_jwt");
+    expect(classOf(gateway)).toEqual({ kind: "person", origin: null });
+    expect(gateway.onBehalfOfUserId).toBeNull();
+    expect(route.onBehalfOfUserId).toBe(f.owner);
+    expect([gateway.onBehalfOfUserId, route.onBehalfOfUserId]).not.toContain(f.member);
+  });
+
   it("keeps today's onBehalfOfUserId, so a kit that ignores the new fields decides as before", async () => {
     const f = await fixture();
     // The gateway blanks the company-default person (today's refusal path); the route does not.

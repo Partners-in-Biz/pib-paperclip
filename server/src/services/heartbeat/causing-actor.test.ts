@@ -6,6 +6,7 @@ import type { heartbeatService } from "../heartbeat.js";
 import {
   AGENT_SERVICE_WAKE_ORIGINS,
   classedWakeCausingActor,
+  coalescedWakeCause,
   EVERY_WAKE_ORIGIN_DECIDED,
   REFUSED_WAKE_ORIGINS,
   SYSTEM_WAKE_ORIGINS,
@@ -155,5 +156,32 @@ describe("system wake sites name their origin (PAR-16697 structural)", () => {
       readFileSync(file, "utf8").split("\n").flatMap((line, index) =>
         legacy.test(line) ? [`${path.relative(SERVER_SRC, file)}:${index + 1}`] : []));
     expect(offenders).toEqual([]);
+  });
+});
+
+// PAR-16697 stage 1 (review PAR-16711): coalescing keeps the strongest cause.
+describe("coalesced wake cause", () => {
+  const ctx = (cause: unknown) => ({ [WAKE_CAUSE_CONTEXT_KEY]: cause });
+  const user = { type: "user", userId: "u-1" };
+  const agent = { type: "agent", agentId: "a-1", runId: "r-1" };
+  const system = { type: "system", origin: "blocked_issue_sweeper" };
+
+  it.each([
+    ["user, then system", user, system, user],
+    ["user, then agent", user, agent, user],
+    ["agent, then system", agent, system, agent],
+    ["system, then user", system, user, user],
+    ["system, then agent", system, agent, agent],
+    ["user, then another user", user, { type: "user", userId: "u-2" }, { type: "user", userId: "u-2" }],
+    ["system, then another system", system, { type: "system", origin: "routine_schedule" }, { type: "system", origin: "routine_schedule" }],
+    ["user, then none", user, undefined, user],
+    ["none, then system", undefined, system, system],
+    ["user, then a malformed cause", user, { type: "system", origin: "made_up" }, user],
+  ])("%s", (_name, existing, incoming, expected) => {
+    expect(coalescedWakeCause(ctx(existing), ctx(incoming))).toEqual(expected);
+  });
+
+  it("is null when neither context has a cause", () => {
+    expect(coalescedWakeCause({}, {})).toBeNull();
   });
 });

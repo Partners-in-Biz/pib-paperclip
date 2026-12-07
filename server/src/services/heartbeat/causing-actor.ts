@@ -213,6 +213,25 @@ export function readWakeCause(context: Record<string, unknown> | null | undefine
   return readStampedWakeCausingActor({ [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: value });
 }
 
+const WAKE_CAUSE_RANK = { system: 0, agent: 1, user: 2 } as const;
+
+/**
+ * The wake cause a coalesced context keeps (PAR-16697 stage 1): a person's
+ * cause never turns into an agent's or into system work, and an agent's never
+ * into system work. Equal rank takes the later wake. A malformed or missing
+ * value counts as no cause.
+ */
+export function coalescedWakeCause(
+  existing: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown> | null | undefined,
+): ClassedWakeCausingActor | null {
+  const kept = readWakeCause(existing);
+  const next = readWakeCause(incoming);
+  if (!kept) return next;
+  if (!next) return kept;
+  return WAKE_CAUSE_RANK[next.type] >= WAKE_CAUSE_RANK[kept.type] ? next : kept;
+}
+
 export interface CausingPerson {
   personId: string;
   mode: Exclude<MemberRestrictionMode, "off">;

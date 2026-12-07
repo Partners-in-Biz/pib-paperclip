@@ -15,7 +15,8 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { initializeRunIdentity, listRunIdentityContexts } from "../services/run-identity.js";
 import { classifyPluginCaller } from "../services/run-plugin-caller.js";
 import { pluginCallerForRun } from "../services/member-restriction/plugin-acting-person.js";
-import { WAKE_CAUSE_CONTEXT_KEY, type WakeCausingActor } from "../services/heartbeat/causing-actor.js";
+import { WAKE_CAUSE_CONTEXT_KEY, stampWakeCausingActor, type WakeCausingActor } from "../services/heartbeat/causing-actor.js";
+import { mergeCoalescedContextSnapshot } from "../services/heartbeat/run-preparation.js";
 
 // PAR-16711 (plan PAR-16697 rev 11b59a5d, "Target design" 1 and 2,
 // "Verification" stage 1): core classes each run's plugin caller once per
@@ -174,6 +175,25 @@ describe("run plugin caller database support", () => {
       // A wake without any recorded cause (an older wake) is unattributed: none.
       expect(caller((await startRun({ ...c, cause: null })).context)).toEqual({ kind: "none", userId: null, origin: "unattributed" });
     });
+  });
+
+  it("a coalesced system wake never turns a person's wake into agent service (system, user, system)", async () => {
+    const c = await company();
+    // Each wake's context is stamped by the server, then coalesced into the
+    // queued run's context the way the wake queue does it.
+    const wake = async (cause: WakeCausingActor) => {
+      const context: Record<string, unknown> = {};
+      await stampWakeCausingActor(db, c.companyId, [context], cause);
+      return context;
+    };
+    let context = await wake(routine);
+    context = mergeCoalescedContextSnapshot(context, await wake({ type: "user", userId: "member-9" }));
+    context = mergeCoalescedContextSnapshot(context, await wake(sweeper));
+    expect(context[WAKE_CAUSE_CONTEXT_KEY]).toEqual({ type: "user", userId: "member-9" });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({ id: runId, companyId: c.companyId, agentId: c.agentId, status: "running", contextSnapshot: context });
+    expect(await classifyPluginCaller(db, { companyId: c.companyId, runId, cause: "company_default", responsibleUserId: "owner" }))
+      .toEqual({ kind: "person", userId: "member-9", origin: null });
   });
 
   it("classes every later context revision of the run again", async () => {
