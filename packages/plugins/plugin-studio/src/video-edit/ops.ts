@@ -62,9 +62,9 @@ const SOURCE_PROPS = ["assetId", "version", "in", "out", "start", "speed", "volu
 const PROPS: Record<TrackKind, readonly string[]> = {
   video: [...SOURCE_PROPS, "transform", "transitionIn", "keyframes", "adjust", "look", "effects"],
   overlay: [...SOURCE_PROPS, "sticker", "transform", "transitionIn", "keyframes", "adjust", "look", "effects", "blendMode", "chromaKey", "frame"],
-  audio: [...SOURCE_PROPS, "keyframes"],
+  audio: [...SOURCE_PROPS, "keyframes", "duckUnderSpeech"],
   text: ["text", "start", "duration", "font", "color", "fontSize", "fadeIn", "fadeOut", "transform", "transitionIn", "keyframes", "animation"],
-  caption: ["start", "style", "words"],
+  caption: ["start", "style", "words", "captionFormat"],
 };
 
 const ms = (n: number) => Math.round(n * 1000) / 1000;
@@ -325,6 +325,7 @@ function run(doc: EditDoc, raw: unknown, i: number): void {
       }
       if (props.assetId !== undefined && props.assetId !== null && props.sticker === undefined) delete swap.sticker;
       if ("animation" in props && "text" in clip && record(props.animation) && clip.animation) (next as typeof clip).animation = { ...clip.animation, ...record(props.animation) };
+      if ("captionFormat" in props && "words" in clip && record(props.captionFormat) && clip.captionFormat) (next as typeof clip).captionFormat = { ...clip.captionFormat, ...record(props.captionFormat) };
       // adjust and look merge into what the clip has; null removes them (normalizeEdit checks the result).
       if ("in" in clip && "transform" in clip) {
         const media = next as typeof clip;

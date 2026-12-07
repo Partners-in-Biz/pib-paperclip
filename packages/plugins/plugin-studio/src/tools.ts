@@ -20,6 +20,10 @@ import { MAX_OPS, OP_NAMES } from "./video-edit/ops.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS } from "./video-edit/looks.js";
 import { ADJUST_FIELDS, BLEND_MODES, CAPTION_STYLES, EASES, EFFECTS, LIMITS, SIZES, TEXT_ANIMATIONS, TRANSITIONS } from "./video-edit/timeline.js";
 import { STICKER_PACKS } from "./video-edit/sticker-packs.js";
+import { SFX_IDS } from "./video-edit/sfx-packs.js";
+import { MOTION_TEMPLATE_IDS } from "./video-edit/motion-cards.js";
+import { FACECAM_SLOT_IDS, MOTION_BACKGROUND_IDS, MOTION_CARD_IDS, MOTION_PALETTE_IDS } from "./video-edit/motion-style.js";
+import { STOCK_PROVIDERS } from "./stock.js";
 import { DEFAULT_VOICE, ELEVENLABS_VOICES, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
 import { MAX_PROMPT_CHARS, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_SECONDS, STABLE_AUDIO_MONTHLY_USD_CAP, STABLE_AUDIO_USD_PER_GENERATION } from "./music/stable-audio-price.js";
 import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
@@ -55,7 +59,7 @@ const GENERATE_FIELDS = {
 const EDIT_ID = text("The video edit, from video-edit-create or video-edit-list");
 const RENDER_ID = text("The render, from video-edit-render");
 
-/** The video edit tools (PAR-8276 A8b). Granted to no agent yet: an agent needs an explicit grant, and render time is the company's machine. */
+/** The video edit tools (PAR-8276 A8b + Pro upgrade). */
 const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
   {
     name: "video-edit-create",
@@ -145,6 +149,32 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "video-edit-use-cut-out",
+    displayName: "Apply a completed background cut-out to a clip",
+    description: "Replaces clip `clipId` with the finished cut-out video from `generationId` (returned by video-edit-remove-background once studio-generation-status is succeeded) at `baseRevision`. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "clipId", "generationId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      clipId: text("The video clip to replace with the cut-out"),
+      generationId: text("The generationId returned by video-edit-remove-background"),
+    }),
+  },
+  {
+    name: "video-edit-change-background",
+    displayName: "Recompose a background cut-out onto a new backdrop",
+    description: "Recomposes an already-computed background matte (`generationId`) onto a new solid #RRGGBB colour or Studio library picture without re-running ML. Free.",
+    parametersSchema: schema(["generationId", "background"], {
+      generationId: text("The matte generationId"),
+      background: text("A #RRGGBB colour or Studio library image asset id"),
+    }),
+  },
+  {
+    name: "video-edit-cancel-matte",
+    displayName: "Cancel a background removal job",
+    description: "Cancels a queued or running background removal job (`generationId`).",
+    parametersSchema: schema(["generationId"], { generationId: text("The matte generationId to cancel") }),
+  },
+  {
     name: "video-edit-voiceover",
     displayName: "Add a voiceover to a video edit",
     description:
@@ -174,6 +204,18 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       at: { type: "number", minimum: 0, description: "Where on the timeline it starts, in seconds; default 0 (moved past any sound already there)" } as JsonSchema,
       name: text("Optional Library name for the music"),
       issueId: ISSUE,
+    }),
+  },
+  {
+    name: "video-edit-add-sfx",
+    displayName: "Add a sound effect (SFX) to a video edit",
+    description: `Insert one of Studio's 16 bundled CC0 studio sound effects (${SFX_IDS.join(", ")}) onto an audio track at \`at\` seconds, at \`baseRevision\`. Ideal for punctuating motion graphics, hooks, pops, and scene transitions. Free (0 credits).`,
+    parametersSchema: schema(["editId", "baseRevision", "sfxId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      sfxId: { type: "string", enum: [...SFX_IDS], description: "Bundled SFX id" } as JsonSchema,
+      at: { type: "number", minimum: 0, description: "Timeline start time in seconds; default 0" } as JsonSchema,
+      volume: { type: "number", minimum: LIMITS.volume[0], maximum: LIMITS.volume[1], description: "Volume 0..2; default 0.85" } as JsonSchema,
     }),
   },
   {
@@ -213,6 +255,56 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "video-edit-transcript",
+    displayName: "Read timestamped speech segments with retake flags",
+    description: "Returns numbered, timestamped speech segments for a video/audio clip (reusing existing captions at $0 when present, else running STT) plus automatic flags for bad takes (`retake_phrase`, `repeated_start`, `filler_only`, `long_pause`). Review the segments and pass unwanted ranges to `video-edit-cut-ranges`.",
+    parametersSchema: schema(["editId", "clipId"], {
+      editId: EDIT_ID,
+      clipId: text("The speech video or audio clip"),
+      provider: text("Optional STT provider (xai or elevenlabs) when transcribing fresh"),
+      language: text("Optional language code, e.g. en or af"),
+      forceTranscribe: { type: "boolean", description: "True to force fresh STT even when captions exist" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-cut-ranges",
+    displayName: "Cut bad takes or ranges out of a clip",
+    description: "Ripple-cuts explicit timeline ranges (`removeRanges` OR `keepRanges`) out of a speech clip and keeps every other track (overlays, audio, captions, keyframes) in sync. Pair with `video-edit-transcript` to remove flubbed takes, repeated starts, and tangents atomically. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "clipId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      clipId: text("The video or sound clip to cut"),
+      removeRanges: { type: "array", items: { type: "object", required: ["start", "end"], properties: { start: { type: "number" }, end: { type: "number" } } }, description: "Timeline [start, end] ranges to cut out. Not with keepRanges." } as JsonSchema,
+      keepRanges: { type: "array", items: { type: "object", required: ["start", "end"], properties: { start: { type: "number" }, end: { type: "number" } } }, description: "Timeline [start, end] ranges to keep (everything else in the clip is cut). Not with removeRanges." } as JsonSchema,
+      padding: { type: "number", minimum: 0, maximum: 0.5, description: "Optional padding seconds kept next to kept speech; default 0" } as JsonSchema,
+      dryRun: { type: "boolean", description: "Preview ops and seconds removed without saving" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-motion-card",
+    displayName: "Render an animated 1080p SVG motion graphic card",
+    description: `Renders a crisp, agency-grade 1080p animated SVG/HTML motion-graphic clip (${MOTION_TEMPLATE_IDS.join(", ")}) at 0 API credits using the scope's saved Video Brand Kit Style Lab defaults (or custom \`style\`), stores it in Studio Library, and optionally places it onto the edit timeline. When \`facecamSlot\` is "right" or "bottom", also returns ready-to-apply \`facecamPlacement.overlayProps\` to seat a talking-head PiP clip cleanly in the reserved slot.`,
+    parametersSchema: schema(["template"], {
+      template: { type: "string", enum: [...MOTION_TEMPLATE_IDS], description: "Motion-graphic template id" } as JsonSchema,
+      data: { type: "object", description: "Template content fields (title, subtitle, steps, bars, metrics, items, headline, etc.)" } as JsonSchema,
+      style: {
+        type: "object",
+        description: `Optional Style Lab overrides: palette (${MOTION_PALETTE_IDS.join("|")}), background (${MOTION_BACKGROUND_IDS.join("|")}), card (${MOTION_CARD_IDS.join("|")}), headingFont/bodyFont (${FONT_IDS.join("|")}), facecamSlot (${FACECAM_SLOT_IDS.join("|")}), accentOverride (#RRGGBB)`,
+      } as JsonSchema,
+      facecamSlot: { type: "string", enum: [...FACECAM_SLOT_IDS], description: "Shortcut to reserve a PiP facecam slot (off, right, bottom)" } as JsonSchema,
+      size: { type: "string", enum: Object.keys(SIZES), description: "Aspect ratio when not attached to an edit; default 16:9 (or the edit's size)" } as JsonSchema,
+      duration: { type: "number", minimum: 1, maximum: 15, description: "Clip duration in seconds (1..15)" } as JsonSchema,
+      name: text("Optional Library name for the rendered clip"),
+      editId: text("Optional edit id to inherit size/fps and optionally place the clip on"),
+      baseRevision: { type: "integer", minimum: 1, description: "Pass with editId to immediately place the clip on the timeline" } as JsonSchema,
+      at: { type: "number", minimum: 0, description: "Timeline start time in seconds when placing on an edit; default 0" } as JsonSchema,
+      trackKind: { type: "string", enum: ["overlay", "video"], description: "Track kind when placing on an edit; default overlay" } as JsonSchema,
+      projectId: text("Optional project id"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
+  },
+  {
     name: "video-edit-brand-kit",
     displayName: "Read or save a video brand kit",
     description:
@@ -237,6 +329,10 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
           captionStyle: { type: "string", enum: [...CAPTION_STYLES] } as JsonSchema,
           look: { type: "string", enum: [...PIB_BASIC_IDS] } as JsonSchema,
           logoCorner: { type: "string", enum: [...LOGO_CORNERS] } as JsonSchema,
+          motionStyle: {
+            type: "object",
+            description: "Saved Style Lab tokens (palette, background, card, headingFont, bodyFont, facecamSlot, accentOverride) inherited by video-edit-motion-card.",
+          } as JsonSchema,
         },
       } as JsonSchema,
     }),
@@ -304,6 +400,28 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     displayName: "Cancel a video render",
     description: "Drop a queued render, or stop a running one.",
     parametersSchema: schema(["renderId"], { renderId: RENDER_ID }),
+  },
+  {
+    name: "video-edit-versions-list",
+    displayName: "List saved timeline versions",
+    description: "Lists named timeline snapshots saved on this video edit, newest first. Read-only.",
+    parametersSchema: schema(["editId"], { editId: EDIT_ID }),
+  },
+  {
+    name: "video-edit-version-save",
+    displayName: "Save a named timeline version checkpoint",
+    description: "Snapshots the current timeline under a name so you can safely experiment and restore later. Free.",
+    parametersSchema: schema(["editId", "name"], { editId: EDIT_ID, name: text("Checkpoint name, e.g. 'After rough cut'") }),
+  },
+  {
+    name: "video-edit-restore",
+    displayName: "Restore a saved timeline version",
+    description: "Restores a saved timeline version (`versionId`) as a new revision at `baseRevision`. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "versionId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "Current revision before restore" } as JsonSchema,
+      versionId: text("Version id from video-edit-versions-list"),
+    }),
   },
   {
     name: "video-edit-delete",
@@ -394,7 +512,7 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema([], {
       client: CLIENT,
       projectId: text("Only this project's assets"),
-      kind: { type: "string", enum: ["image", "video"], description: "Only images or only videos" },
+      kind: { type: "string", enum: ["image", "video", "audio"], description: "Only images, videos, or audio" },
       targetType: { type: "string", enum: [...LINK_TARGETS], description: "With targetId: only assets linked to this" },
       targetId: text("With targetType: only assets linked to this"),
       limit: { type: "integer", description: "At most this many (default 50, up to 200)" },
@@ -405,6 +523,33 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     displayName: "Open a Studio asset",
     description: "An asset's details and a local file path you can read. Not a link: use this path, and don't share it outward. Files are removed after a day; ask again if one is gone.",
     parametersSchema: schema(["assetId"], { assetId: text("Asset id") }),
+  },
+  {
+    name: "studio-search-stock",
+    displayName: "Search commercial-safe stock B-roll videos & photos",
+    description: "Searches Pexels or Pixabay (when configured in Studio settings) for free commercial-safe B-roll video clips or photos. Ideal for 3-second hook footage and contextual B-roll at 0 credits. Follow with studio-import-stock to save a pick into Studio Library.",
+    parametersSchema: schema(["query"], {
+      query: text("Search keywords, e.g. 'rocket launch', 'busy office laptop', 'coffee pour'"),
+      kind: { type: "string", enum: ["video", "image"], description: "Default video" } as JsonSchema,
+      orientation: { type: "string", enum: ["portrait", "landscape", "square"], description: "Optional orientation filter" } as JsonSchema,
+      limit: { type: "integer", minimum: 1, maximum: 15, description: "Number of results (1..15, default 6)" } as JsonSchema,
+      provider: { type: "string", enum: [...STOCK_PROVIDERS], description: "Optional provider: pexels or pixabay" } as JsonSchema,
+    }),
+  },
+  {
+    name: "studio-import-stock",
+    displayName: "Import a stock B-roll pick into Studio Library",
+    description: "Downloads a selected Pexels or Pixabay asset from studio-search-stock into private R2 Studio Library (capped at 200 MB, allowlisted CDN hosts only) and returns its assetId ready for video-edit-create or video-edit-apply-ops. Free.",
+    parametersSchema: schema(["provider", "stockId", "downloadUrl", "kind"], {
+      provider: { type: "string", enum: [...STOCK_PROVIDERS], description: "pexels or pixabay" } as JsonSchema,
+      stockId: text("The stockId returned by studio-search-stock"),
+      downloadUrl: text("The allowlisted https downloadUrl returned by studio-search-stock"),
+      kind: { type: "string", enum: ["video", "image"], description: "video or image" } as JsonSchema,
+      name: text("Optional Studio Library name"),
+      projectId: text("Optional project id"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
   },
   {
     name: "studio-drive-save",

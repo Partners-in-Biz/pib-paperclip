@@ -39,7 +39,8 @@ export type LayoutPosition = "top" | "middle" | "bottom" | "below";
 export type LayoutAlign = "left" | "center";
 export type LayoutScale = "s" | "m" | "l";
 export type LayoutStyle = "headline" | "body";
-export type LayoutFont = "sans" | "serif" | "rounded";
+export const LAYOUT_FONT_IDS = ["sans", "serif", "rounded", "display", "grotesk", "mono"] as const;
+export type LayoutFont = (typeof LAYOUT_FONT_IDS)[number];
 export type LayoutColour = "light" | "dark";
 
 export interface LayoutOptions {
@@ -60,7 +61,7 @@ export function layoutOptions(data: Record<string, string | undefined>): LayoutO
     align: pick(data.align, ["left", "center"], "center"),
     scale: pick(data.scale, ["s", "m", "l"], "m"),
     style: pick(data.style, ["headline", "body"], "headline"),
-    font: pick(data.font, ["sans", "serif", "rounded"], "sans"),
+    font: pick(data.font, ["sans", "serif", "rounded", "display", "grotesk", "mono"], "sans"),
     colour: pick(data.colour, ["light", "dark"], "light"),
   };
 }
@@ -69,6 +70,9 @@ export const FONT_STACKS: Record<LayoutFont, string> = {
   sans: 'Inter, "Helvetica Neue", Helvetica, Arial, sans-serif',
   serif: 'Georgia, "Times New Roman", Times, serif',
   rounded: '"Avenir Next", "Trebuchet MS", "Segoe UI", Verdana, sans-serif',
+  display: '"Chakra Petch", "Space Grotesk", sans-serif',
+  grotesk: '"Space Grotesk", Inter, sans-serif',
+  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
 };
 
 /** One Text card can hold many parts, one per page or slide, split by a line holding only `---`. */

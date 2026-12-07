@@ -70,6 +70,8 @@ export interface PipelineOptions {
   now?: () => number;
   /** How many chunk passes of one level run at a time. Default `PASS_CONCURRENCY`. */
   passConcurrency?: number;
+  /** EBU R128 -14 LUFS loudness normalization on the final delivery pass. Default `true`. */
+  loudnorm?: boolean;
 }
 
 /**
@@ -207,7 +209,7 @@ async function passProblem(pass: RenderPass, fps: number, run: RunOptions): Prom
 }
 
 export interface PassReport { plan: "single" | "multi"; weight: number; passes: string[] }
-export type PassOptions = Pick<PipelineOptions, "run" | "fontsDir" | "plan" | "deadlineSec" | "now" | "statfs" | "passConcurrency">;
+export type PassOptions = Pick<PipelineOptions, "run" | "fontsDir" | "plan" | "deadlineSec" | "now" | "statfs" | "passConcurrency" | "loudnorm">;
 
 /** Free space a multi-pass render needs: two intermediates at their size cap, plus 2 GiB, never under the single-pass floor. */
 export function multiPassMinFreeBytes(): number {
@@ -270,8 +272,9 @@ export async function renderPasses(doc: EditDoc, sources: CompileInputs, dir: st
     if (failed) throw failed;
   };
 
+  const loudnorm = options.loudnorm ?? true;
   if (plan.kind === "single") {
-    await run(compileVideo(doc, sources, OUTPUT_FILE, { fontsDir: options.fontsDir }), dir, FSIZE_BYTES);
+    await run(compileVideo(doc, sources, OUTPUT_FILE, { fontsDir: options.fontsDir, loudnorm }), dir, FSIZE_BYTES);
     return { plan: "single", weight: plan.weight, passes: [] };
   }
   // Before any pass spawns: intermediates can fill the shared disk mid-render (PAR-10764).
@@ -307,7 +310,7 @@ export async function renderPasses(doc: EditDoc, sources: CompileInputs, dir: st
     await together(plan.passes.slice(i, j), options.passConcurrency ?? PASS_CONCURRENCY, runPass);
     i = j;
   }
-  await run(compileVideo(plan.final.doc, plan.final.sources, OUTPUT_FILE, { fontsDir: options.fontsDir }), dir, FSIZE_BYTES);
+  await run(compileVideo(plan.final.doc, plan.final.sources, OUTPUT_FILE, { fontsDir: options.fontsDir, loudnorm }), dir, FSIZE_BYTES);
   await release(plan.final.sources);
   return { plan: "multi", weight: plan.weight, passes: plan.passes.map((p) => p.id) };
 }

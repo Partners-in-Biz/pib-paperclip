@@ -9,9 +9,16 @@ import { fontStack, UI_FONTS } from "../font-names.js";
 import { revealUnits, textAnimationAt, PRESETS, phases } from "../../video-edit/text-animation.js";
 
 /** A5a's font ids (`src/video-edit/fonts.ts` FONT_IDS; a test keeps them equal). Copied, not imported: fonts.ts reads the disk. */
-export const TEXT_FONTS = ["sans", "serif", "rounded"] as const satisfies readonly LayoutFont[];
+export const TEXT_FONTS = ["sans", "serif", "rounded", "display", "grotesk", "mono"] as const satisfies readonly LayoutFont[];
 /** The family each id renders with (fonts.ts FONTS[id].family). */
-export const FONT_NAMES: Record<LayoutFont, string> = { sans: "Inter", serif: "Lora", rounded: "Nunito" };
+export const FONT_NAMES: Record<LayoutFont, string> = {
+  sans: "Inter",
+  serif: "Lora",
+  rounded: "Nunito",
+  display: "Chakra Petch",
+  grotesk: "Space Grotesk",
+  mono: "JetBrains Mono",
+};
 export const NEW_TEXT_SECONDS = 3;
 const MAX_SECONDS = 180;
 export const MAX_TEXT = 500;

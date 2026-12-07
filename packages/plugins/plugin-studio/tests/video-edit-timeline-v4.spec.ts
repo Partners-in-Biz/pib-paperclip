@@ -44,7 +44,7 @@ describe("schema v4: FEATURE_VERSION rows for overlay layering", () => {
   it("reads 1 to 4 (and 5) and refuses 6 with unsupported_version", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(4);
     for (const v of [1, 2, 3, 4]) expect(normalizeEdit(overlay({}, v)).schemaVersion).toBe(1);
-    expect(refused(overlay({}, 6))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
+    expect(refused(overlay({}, 7))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
   });
 
   it("every leaf a max-feature doc emits has a row, and every v1-v4 row is emitted (no stale rows)", () => {
@@ -152,7 +152,7 @@ describe("schema v4: blendMode, chromaKey, frame", () => {
     expect(classifyRenderError(new EditError("schemaVersion: version 4 is not supported", "unsupported_version", "schemaVersion")).kind).toBe("deterministic");
     let caught: unknown;
     try {
-      normalizeEdit(overlay({}, 6));
+      normalizeEdit(overlay({}, 7));
     } catch (error) {
       caught = error;
     }

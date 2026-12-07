@@ -11,12 +11,13 @@
  * Studio 0.1.49 read version 1 only and do not have this guard.
  */
 import { StudioError } from "../errors.js";
+import { LAYOUT_FONT_IDS, type LayoutFont } from "../layout.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS, type Adjust, type LookRef } from "./looks.js";
 import { isSticker, STICKER_PACKS, type StickerRef } from "./sticker-packs.js";
 
 /** The newest schema version this build reads; `normalizeEdit` writes the lowest version that holds the doc. */
-export const SCHEMA_VERSION = 5;
-export const SCHEMA_VERSIONS = [1, 2, 3, 4, 5] as const;
+export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6] as const;
 export type SchemaVersion = (typeof SCHEMA_VERSIONS)[number];
 /** Transitions between main-track clips (ffmpeg xfade names). Only `fade` is version 1. */
 export const TRANSITIONS = [
@@ -69,6 +70,7 @@ export const LIMITS = {
   cornerRadius: [0, 50],
   maxEffects: 3,
   animationDuration: [0.05, 5],
+  captionYPercent: [5, 90],
 } as const;
 
 export interface Crop { left: number; top: number; right: number; bottom: number }
@@ -95,11 +97,13 @@ export interface MediaClip extends Timed { assetId: string; version: number; in:
 export type StickerClip = Omit<MediaClip, "assetId" | "version"> & { sticker: StickerRef };
 /** A clip on a video or overlay track (a sticker only on an overlay track). */
 export type PictureClip = MediaClip | StickerClip;
-export interface AudioClip extends Timed { assetId: string; version: number; in: number; out: number; speed: number; volume: number }
+export interface AudioClip extends Timed { assetId: string; version: number; in: number; out: number; speed: number; volume: number; duckUnderSpeech?: boolean }
 export interface TextClip extends Timed { text: string; duration: number; font: string | null; color: string; fontSize: number; transform: Transform; transitionIn: Transition | null; animation?: TextAnimation }
 export interface CaptionWord { text: string; start: number; end: number }
+/** Optional styling overrides on a caption clip (schema v6): font, base colour, karaoke highlight colour, vertical safe %. */
+export interface CaptionFormat { font?: LayoutFont; color?: string; highlightColor?: string; yPercent?: number }
 /** Word times are relative to the clip's start. */
-export interface CaptionClip { id: string; start: number; style: CaptionStyle; words: CaptionWord[] }
+export interface CaptionClip { id: string; start: number; style: CaptionStyle; words: CaptionWord[]; captionFormat?: CaptionFormat }
 export type Clip = MediaClip | StickerClip | AudioClip | TextClip | CaptionClip;
 export type Track =
   | { id: string; kind: "video"; clips: MediaClip[] }
@@ -332,6 +336,28 @@ function sticker(value: unknown, path: string): StickerRef {
   return { pack: s.pack, id: s.id as string };
 }
 
+/** Optional styling overrides on a caption clip (schema v6). Empty object / null is dropped so v1-v5 docs stay unchanged. */
+function captionFormat(value: unknown, path: string): { captionFormat?: CaptionFormat } {
+  const f = optionalObj(value, path);
+  if (!f) return {};
+  only(f, path, ["font", "color", "highlightColor", "yPercent"]);
+  const out: CaptionFormat = {};
+  if (f.font !== undefined && f.font !== null) {
+    if (typeof f.font !== "string" || !(LAYOUT_FONT_IDS as readonly string[]).includes(f.font)) fail("invalid", `${path}.font`, `must be one of ${LAYOUT_FONT_IDS.join(", ")}.`);
+    out.font = f.font as LayoutFont;
+  }
+  if (f.color !== undefined && f.color !== null) out.color = hex(f.color, `${path}.color`);
+  if (f.highlightColor !== undefined && f.highlightColor !== null) out.highlightColor = hex(f.highlightColor, `${path}.highlightColor`);
+  if (f.yPercent !== undefined && f.yPercent !== null) out.yPercent = number(f.yPercent, `${path}.yPercent`, LIMITS.captionYPercent[0], LIMITS.captionYPercent[1]);
+  return Object.keys(out).length ? { captionFormat: out } : {};
+}
+/** Optional audio ducking flag (schema v6); false/omitted is dropped so v1-v5 docs stay unchanged. */
+function duckUnderSpeech(value: unknown, path: string): { duckUnderSpeech?: true } {
+  if (value === undefined || value === null || value === false) return {};
+  if (value !== true) fail("invalid", path, "must be true or false.");
+  return { duckUnderSpeech: true };
+}
+
 /** Optional facts `normalizeEdit` can't see in the doc. `hasAudio` false = that asset version has no sound. */
 export interface NormalizeOptions { hasAudio?: (assetId: string, version: number) => boolean | undefined }
 function fades(c: Record<string, unknown>, path: string, length: number) {
@@ -391,7 +417,7 @@ function clip(kind: TrackKind, raw: unknown, path: string, ids: Set<string>, opt
       return { text: text(word.text, `${p}.text`, 100), start, end };
     });
     if (!words.length) fail("invalid", `${path}.words`, "a caption needs at least one word.");
-    return { ...base, style, words };
+    return { ...base, style, words, ...captionFormat(c.captionFormat, `${path}.captionFormat`) };
   }
   if (kind === "text") {
     const duration = number(c.duration, `${path}.duration`, 0.001, LIMITS.maxDuration);
@@ -408,7 +434,7 @@ function clip(kind: TrackKind, raw: unknown, path: string, ids: Set<string>, opt
   const src = source(c, path, kind);
   const length = ms((src.out - src.in) / src.speed);
   const silent = "sticker" in src || options.hasAudio?.(src.assetId, src.version) === false;
-  if (kind === "audio") return { ...base, ...(src as typeof src & { assetId: string; version: number }), ...fades(c, path, length), ...keyframes(c.keyframes, `${path}.keyframes`, length, AUDIO_KEYS, silent) };
+  if (kind === "audio") return { ...base, ...(src as typeof src & { assetId: string; version: number }), ...fades(c, path, length), ...keyframes(c.keyframes, `${path}.keyframes`, length, AUDIO_KEYS, silent), ...duckUnderSpeech(c.duckUnderSpeech, `${path}.duckUnderSpeech`) };
   return {
     ...base, ...src, ...fades(c, path, length), transform: transform(c.transform, `${path}.transform`), transitionIn: transition(c.transitionIn, `${path}.transitionIn`, length),
     ...keyframes(c.keyframes, `${path}.keyframes`, length, MEDIA_KEYS, silent), ...adjust(c.adjust, `${path}.adjust`), ...look(c.look, `${path}.look`),
@@ -443,6 +469,8 @@ export const FEATURE_VERSION: Readonly<Record<string, Since>> = {
   "clip.animation.in": Object.fromEntries(TEXT_ANIMATIONS.map((a) => [a, 5])),
   "clip.animation.out": Object.fromEntries(TEXT_ANIMATIONS.map((a) => [a, 5])),
   ...each(["clip.animation.inDuration", "clip.animation.outDuration"], 5),
+  "clip.duckUnderSpeech": 6,
+  ...each(["font", "color", "highlightColor", "yPercent"].map((k) => `clip.captionFormat.${k}`), 6),
 };
 
 /** Each leaf of a doc (without `schemaVersion`) as [FEATURE_VERSION path, value]. */

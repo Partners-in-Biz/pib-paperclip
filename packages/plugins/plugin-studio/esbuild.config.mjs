@@ -95,4 +95,7 @@ if (watch) {
   // is the same set for the browser preview. Closed manifest, so only listed files are ever opened.
   cpSync(new URL("./stickers", import.meta.url), new URL("./dist/stickers", import.meta.url), { recursive: true });
   cpSync(new URL("./stickers", import.meta.url), new URL("./dist/ui/stickers", import.meta.url), { recursive: true });
+  // The bundled CC0 SFX pack (`pib-sfx`): dist/sfx is read by src/video-edit/sfx.ts; dist/ui/sfx lets the UI audition them.
+  cpSync(new URL("./sfx", import.meta.url), new URL("./dist/sfx", import.meta.url), { recursive: true });
+  cpSync(new URL("./sfx", import.meta.url), new URL("./dist/ui/sfx", import.meta.url), { recursive: true });
 }
