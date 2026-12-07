@@ -7,11 +7,47 @@ import { ApiError } from "@/api/client";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 
 const sendChat = vi.fn();
+const uploadImage = vi.fn(async (..._a: unknown[]) => ({ contentPath: "/api/assets/img-1" }));
+const uploadAttachment = vi.fn(async (..._a: unknown[]) => ({ id: "att-1", contentPath: "/api/attachments/att-1/content", originalFilename: "notes.pdf" }));
 vi.mock("@/api/planningCanvases", () => ({ planningCanvasesApi: { sendChat: (...a: unknown[]) => sendChat(...a), readActions: async () => ({ actions: [{ tool: "t", name: "T", description: null, application: null }] }) } }));
-vi.mock("@/api/issues", () => ({ issuesApi: { list: vi.fn(async () => []), listComments: vi.fn(async () => []) } }));
-vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { liveRunsForIssue: vi.fn(async () => []) } }));
+vi.mock("@/api/issues", () => ({ issuesApi: { list: vi.fn(async () => []), listComments: vi.fn(async () => []), uploadAttachment: (...a: unknown[]) => uploadAttachment(...a) } }));
+vi.mock("@/api/assets", () => ({ assetsApi: { uploadImage: (...a: unknown[]) => uploadImage(...a) } }));
+vi.mock("@/api/auth", () => ({ authApi: { getSession: () => new Promise(() => {}) } }));
+vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { liveRunsForIssue: vi.fn(async () => []), cancel: vi.fn(async () => null) } }));
 vi.mock("@/components/planning-canvas/panels/sharing/useSessionUserId", () => ({ useSessionUserId: () => "u1" }));
 vi.mock("@/components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: string }) => <div>{children}</div> }));
+vi.mock("@/components/MarkdownEditor", async () => {
+  const React = await import("react");
+  const MarkdownEditor = React.forwardRef(
+    (
+      {
+        value,
+        onChange,
+        placeholder,
+        readOnly,
+      }: { value: string; onChange: (v: string) => void; placeholder?: string; readOnly?: boolean },
+      ref: React.ForwardedRef<{ focus: () => void; clear: () => void; getMarkdown: () => string }>,
+    ) => {
+      const taRef = React.useRef<HTMLTextAreaElement>(null);
+      React.useImperativeHandle(ref, () => ({
+        focus: () => taRef.current?.focus(),
+        clear: () => onChange(""),
+        getMarkdown: () => value,
+      }));
+      return (
+        <textarea
+          ref={taRef}
+          aria-label="Message"
+          value={value}
+          disabled={readOnly}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      );
+    },
+  );
+  return { MarkdownEditor };
+});
 
 import { ChatPanel } from "./ChatPanel";
 import { pickSearchableOption, stubSearchableSelectDom } from "@/test-utils/searchable-select";
@@ -35,6 +71,7 @@ function controller(memberAccess: string, chatAsk: unknown = null): CanvasContro
 let root: Root; let container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
   sendChat.mockReset();
   stubSearchableSelectDom();
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -57,7 +94,7 @@ async function pickAndType(text: string) {
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-const sendButton = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Send") as HTMLButtonElement;
+const sendButton = () => container.querySelector('[data-testid="task-chat-composer-send"]') as HTMLButtonElement;
 
 describe("ChatPanel", () => {
   it("gives edit access a composer and view access a read-only panel", async () => {
@@ -143,7 +180,9 @@ describe("ChatPanel", () => {
     expect(sendChat).toHaveBeenCalledTimes(1);
     const first = sendChat.mock.calls[0]![2].clientRequestId;
     expect(first).toBeTruthy();
-    await act(async () => { release(); });
+    await act(async () => { release(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(container.querySelector("textarea")!.value).toBe("hello");
+    expect(sendButton().disabled).toBe(false);
     await act(async () => { sendButton().click(); });
     expect(sendChat).toHaveBeenCalledTimes(2);
     expect(sendChat.mock.calls[1]![2].clientRequestId).toBe(first);
@@ -177,5 +216,13 @@ describe("ChatPanel", () => {
     await pickAndType("hi");
     await act(async () => { sendButton().click(); });
     expect(sendChat.mock.calls[0]![2].context).toBeUndefined();
+  });
+
+  it("mounts TaskChatComposer with upload menu and voice target attributes", async () => {
+    await mount("edit");
+    await pickAndType("hello");
+    expect(container.querySelector('[data-testid="task-chat-composer-actions"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="task-chat-composer-add"]')).not.toBeNull();
+    expect(container.querySelector('[data-pib-voice-agent-id="a1"]')).not.toBeNull();
   });
 });

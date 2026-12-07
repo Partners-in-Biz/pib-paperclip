@@ -17,6 +17,7 @@ import {
   type PlanningCanvasNodeKind,
 } from "../types/planning-canvas.js";
 import { planningCanvasWebLinkUrlProblem } from "../planning-canvas-weblink.js";
+import { issueAssigneeAdapterOverridesSchema } from "./issue.js";
 
 export const canvasNodeSchema = z.object({
   id: z.string().min(1).max(100),
@@ -465,12 +466,14 @@ export const planningCanvasChatMessageSchema = z.strictObject({
     })
     .optional(),
   clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
+  assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
 });
 export type PlanningCanvasChatMessage = z.infer<typeof planningCanvasChatMessageSchema>;
 
 /** `POST .../planning-canvases/:boardId/items/:itemKey/refresh`: the refresher is the signed-in person; the agent comes from the stored source. */
 export const planningCanvasSourceRefreshSchema = z.strictObject({
   clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
+  assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
 });
 export type PlanningCanvasSourceRefresh = z.infer<typeof planningCanvasSourceRefreshSchema>;
 
