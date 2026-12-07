@@ -9,6 +9,7 @@ import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionCo
 import { heartbeatService } from "../services/heartbeat.js";
 import { stopRuntimeServicesForExecutionWorkspace, type RuntimeServiceRef } from "../services/workspace-runtime.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const failedNotices = vi.hoisted(() => new Set<string>());
 vi.mock("../services/issues.js", async importOriginal => {
@@ -91,7 +92,7 @@ describePostgres("heartbeat runtime services through adapter dispatch", () => {
     // a cleared blocker. This actor-less manual wake follows a run whose review-path
     // recovery may leave the ticket blocked, so reopen it first.
     await db.update(issues).set({ status: "todo" }).where(eq(issues.id, f.issueId));
-    const run = await heartbeat.wakeup(f.agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual", payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } });
+    const run = await heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual", payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } });
     expect(run).not.toBeNull();
     await heartbeat.drainActiveRunExecutions();
     const [finished] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run!.id));

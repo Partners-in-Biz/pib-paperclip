@@ -24,6 +24,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 /**
  * PAR-12900 (chat privacy CP-2a-2b, breakdown F12, rule PAR-12618): every wake
@@ -141,9 +142,9 @@ describe("agent chat wakes database support", () => {
 
   it("manual run: the chat's person starting X runs for A; another person is refused", async () => {
     const f = await seed();
-    await expect(heartbeat.wakeup(f.X, { causingActor: "system", manualUserWake: true, source: "on_demand", triggerDetail: "manual",
+    await expect(heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), manualUserWake: true, source: "on_demand", triggerDetail: "manual",
       payload: { issueId: f.chatId }, requestedByActorType: "user", requestedByActorId: f.B })).rejects.toThrow("conversation owner");
-    const run = await heartbeat.wakeup(f.X, { causingActor: "system", manualUserWake: true, source: "on_demand", triggerDetail: "manual",
+    const run = await heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), manualUserWake: true, source: "on_demand", triggerDetail: "manual",
       payload: { issueId: f.chatId }, requestedByActorType: "user", requestedByActorId: f.A });
     expect(run?.responsibleUserId).toBe(f.A);
     await expectEveryRunFor(f.companyId, f.A);
@@ -151,7 +152,7 @@ describe("agent chat wakes database support", () => {
 
   it("system wake without a message: runs for the chat's person, not the task's person O", async () => {
     const f = await seed();
-    const run = await heartbeat.wakeup(f.X, { causingActor: "system", source: "automation", triggerDetail: "system",
+    const run = await heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: f.chatId }, requestedByActorType: "system", requestedByActorId: null,
       contextSnapshot: { issueId: f.chatId, taskId: f.chatId, wakeReason: "issue_assigned" } });
     expect(run).not.toBeNull();
@@ -160,7 +161,7 @@ describe("agent chat wakes database support", () => {
 
   it("system wake on a chat with no task person: the chat's person, not the company default O", async () => {
     const f = await seed({ responsibleUserId: null });
-    const run = await heartbeat.wakeup(f.X, { causingActor: "system", source: "automation", triggerDetail: "system",
+    const run = await heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: f.chatId }, requestedByActorType: "system", requestedByActorId: null,
       contextSnapshot: { issueId: f.chatId, taskId: f.chatId, wakeReason: "issue_assigned" } });
     expect(run).not.toBeNull();
@@ -170,7 +171,7 @@ describe("agent chat wakes database support", () => {
 
   it("wake naming another person in its context: still the chat's person", async () => {
     const f = await seed();
-    const run = await heartbeat.wakeup(f.X, { causingActor: "system", source: "automation", triggerDetail: "system",
+    const run = await heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: f.chatId }, requestedByActorType: "user", requestedByActorId: f.B,
       contextSnapshot: { issueId: f.chatId, taskId: f.chatId, wakeReason: "issue_assigned", responsibleUserId: f.B } });
     expect(run).not.toBeNull();
@@ -182,7 +183,7 @@ describe("agent chat wakes database support", () => {
     const [origin] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.X, status: "failed",
       finishedAt: new Date(), invocationSource: "automation", triggerDetail: "system", responsibleUserId: f.B,
       contextSnapshot: { issueId: f.chatId } }).returning();
-    const run = await heartbeat.wakeup(f.X, { causingActor: "system", source: "automation", triggerDetail: "system",
+    const run = await heartbeat.wakeup(f.X, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: f.chatId }, requestedByActorType: "system", requestedByActorId: null,
       contextSnapshot: { issueId: f.chatId, taskId: f.chatId, wakeReason: "issue_assigned", retryOfRunId: origin!.id } });
     expect(run).not.toBeNull();

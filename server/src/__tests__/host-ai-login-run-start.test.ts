@@ -21,6 +21,7 @@ import { companyService } from "../services/companies.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import { environmentService } from "../services/environments.js";
 import { recoveryPostgresSupport, startRecoveryPostgres } from "./helpers/recovery-postgres.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 /**
  * PAR-16389 (plan PAR-16383 rev 2, section 7 S1): the run-start refusal for
@@ -96,7 +97,7 @@ describePostgres("host AI login guardrail at run start", () => {
   }
 
   async function execute(f: { agentId: string; issueId: string }) {
-    const run = await heartbeat.wakeup(f.agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+    const run = await heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual",
       payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } });
     expect(run).not.toBeNull();
     await heartbeat.drainActiveRunExecutions();
@@ -266,9 +267,9 @@ describePostgres("host AI login guardrail at run start", () => {
       lastHeartbeatAt: new Date(Date.now() - 3_600_000) }).where(eq(agents.id, f.agentId));
     const attempt = async (wake: () => Promise<unknown>) => { await wake().catch(() => null); await heartbeat.drainActiveRunExecutions(); };
     await attempt(() => heartbeat.tickTimers(new Date()));
-    await attempt(() => heartbeat.wakeup(f.agentId, { causingActor: "system", source: "assignment", triggerDetail: "system", reason: "issue_assigned",
+    await attempt(() => heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system", reason: "issue_assigned",
       payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } }));
-    await attempt(() => heartbeat.wakeup(f.agentId, { causingActor: "system", source: "automation", triggerDetail: "system", reason: "issue_comment_mentioned",
+    await attempt(() => heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "automation", triggerDetail: "system", reason: "issue_comment_mentioned",
       payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId, wakeReason: "issue_comment_mentioned" } }));
     // Routine dispatch wakes its new issue through this helper (routines.ts).
     await attempt(async () => queueIssueAssignmentWakeup({ heartbeat, issue: { id: f.issueId, assigneeAgentId: f.agentId, status: "todo" },

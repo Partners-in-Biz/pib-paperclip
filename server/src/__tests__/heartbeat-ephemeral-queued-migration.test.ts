@@ -23,6 +23,7 @@ import { resolveManagedInstructionsRoot } from "../services/agent-instructions.j
 import { materializeInstructionBytes } from "../services/agent-instruction-files.js";
 import { flushInFlightRunLogMirrors } from "../services/run-log-store.js";
 import { CONTROL_PLANE_CONFORMANCE_RESULT, CONTROL_PLANE_CONFORMANCE_TERMINAL } from "../vendor/paperclip-runner/testing.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 vi.mock("@paperclipai/adapter-utils/execution-target", async importOriginal => ({
   ...await importOriginal<typeof import("@paperclipai/adapter-utils/execution-target")>(),
@@ -103,7 +104,7 @@ describe.skipIf(!process.env.PAPERCLIP_TEST_S3_ENDPOINT)("queued turn after pres
       title: "Migration fixture evidence", status: "ready_for_review", reviewState: "approved" });
     const predecessor = heartbeatService(db);
     startTaskDrain({});
-    await predecessor.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+    await predecessor.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual",
       requestedByActorType: "user", requestedByActorId: userId, payload: { issueId }, contextSnapshot: { issueId, skipIssueComment: true } });
     await predecessor.drainActiveRunExecutions();
     const [queued] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
