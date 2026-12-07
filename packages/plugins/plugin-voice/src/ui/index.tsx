@@ -613,8 +613,11 @@ export function LivePanel({
             paperclipApi.get<AgentRow[]>(`/companies/${companyId}/agents`).catch(() => [] as AgentRow[]),
             new Promise<AgentRow[]>((resolve) => window.setTimeout(() => resolve([]), CALL_CONTEXT_TIMEOUT_MS)),
           ]);
+          const targetEl = composerRoot?.closest<HTMLElement>("[data-pib-voice-agent-id], [data-pib-voice-issue-id]") ?? null;
           const ctx = await resolveCallContext(paperclipApi, companyId, pathname, agents, {
             timeoutMs: Math.max(0, CALL_CONTEXT_TIMEOUT_MS - (Date.now() - startedAt)),
+            agentIdOverride: targetEl?.dataset.pibVoiceAgentId ?? null,
+            issueRefOverride: targetEl?.dataset.pibVoiceIssueId ?? null,
           }).catch(() => plainChatContext());
           return { ctx, agents };
         })(),

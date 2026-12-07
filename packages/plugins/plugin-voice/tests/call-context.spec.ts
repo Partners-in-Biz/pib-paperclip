@@ -187,3 +187,20 @@ describe("required context and blockSent", () => {
     expect(chatBody("hi", { about: null, direct: true, block: null })).toBe("hi\n\n_Sent by voice: reply in short spoken sentences._");
   });
 });
+
+describe("composer target overrides (canvas board chat)", () => {
+  it("uses agentIdOverride on a non-task page when no thread issue exists yet", async () => {
+    const ctx = await resolveCallContext(api(null).api, "c1", "/PAR/canvases/b1", AGENTS, {
+      agentIdOverride: "a-dev",
+    });
+    expect(ctx).toEqual({ kind: "chat", agentId: "a-dev", agentRef: "a-dev", blockSent: false, notes: [] });
+  });
+
+  it("uses issueRefOverride on a non-task page when a board chat thread exists", async () => {
+    const ctx = await resolveCallContext(api(OPEN, []).api, "c1", "/PAR/canvases/b1", AGENTS, {
+      agentIdOverride: "a-dev",
+      issueRefOverride: "i1",
+    });
+    expect(ctx).toMatchObject({ kind: "task", agentId: "a-dev", issueId: "i1", saveRef: "i1" });
+  });
+});
