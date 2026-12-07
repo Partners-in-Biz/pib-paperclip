@@ -1,5 +1,4 @@
 import type {
-  IssueCommentVisibility,
   IssueExternalAuthor,
   IssueExternalVisibility,
   IssueSharedCopy,
@@ -1129,8 +1128,8 @@ export interface IssueComment {
   deletedByUserId?: string | null;
   deletedByRunId?: string | null;
   sourceTrust?: SourceTrustMetadata | null;
-  /** Marked shared with the task's project partners (M4). Anything but `shared` is internal. */
-  visibility?: IssueCommentVisibility;
+  /** Marked shared with the task's project partners (M4): `shared`; anything else is internal (`IssueCommentVisibility`). */
+  visibility?: string;
   followUpRequested?: boolean;
   /**
    * Only on the answer to a new comment: the assignee is not on the list of

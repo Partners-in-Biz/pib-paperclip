@@ -27,7 +27,7 @@ type IssueRow = typeof issues.$inferSelect;
 type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 type MarkableIssue = Pick<IssueRow, "id" | "companyId" | "projectId" | "visibility" | "conversationAgentId" |
-  "privacyRootIssueId" | "responsibleUserId" | "createdByUserId">;
+  "privacyRootIssueId" | "responsibleUserId" | "createdByUserId" | "assigneeUserId" | "assigneeAgentId">;
 
 /** Why `issue` may not be marked shared (plan 5.3: 422), or null. */
 export async function externalShareProblem(db: DbOrTx, issue: MarkableIssue): Promise<string | null> {
@@ -35,7 +35,7 @@ export async function externalShareProblem(db: DbOrTx, issue: MarkableIssue): Pr
   if (issue.visibility !== "open") return "A private task cannot be shared with partners";
   if (!issue.projectId) return "A task without a project cannot be shared with partners";
   // What a host member with no grants may read: no private task above it, no private project.
-  if (!(await canActorReadIssuePrivacy(db, { type: "none" }, issue as Parameters<typeof canActorReadIssuePrivacy>[2]))) {
+  if (!(await canActorReadIssuePrivacy(db, { type: "none" }, issue))) {
     return "A task under a private task or in a private project cannot be shared with partners";
   }
   return null;
@@ -103,7 +103,7 @@ export async function setIssueExternalVisibility(
         await tx.update(issues).set({ externalVisibility: "internal" }).where(eq(issues.id, issue.id));
       }
       if (previous || oldVisibility !== "internal") {
-        await logActivity(tx as Db, {
+        await logActivity(tx as unknown as Db, {
           ...activity,
           action: "issue.external_visibility_changed",
           details: { old: oldVisibility, new: "internal", sharedCopyRemoved: Boolean(previous), projectId: previous?.projectId ?? issue.projectId },
@@ -132,7 +132,7 @@ export async function setIssueExternalVisibility(
       await tx.update(issues).set({ externalVisibility: "shared" }).where(eq(issues.id, issue.id));
     }
     const sameMark = oldVisibility === "shared" && previous?.projectId === issue.projectId;
-    await logActivity(tx as Db, sameMark
+    await logActivity(tx as unknown as Db, sameMark
       ? {
         ...activity,
         action: "issue.shared_copy_updated",
@@ -183,7 +183,7 @@ export async function setIssueCommentVisibility(
     if (comment.visibility !== input.visibility || comment.externalSharedProjectId !== externalSharedProjectId) {
       await tx.update(issueComments).set({ visibility: input.visibility, externalSharedProjectId })
         .where(eq(issueComments.id, comment.id));
-      await logActivity(tx as Db, {
+      await logActivity(tx as unknown as Db, {
         companyId: issue.companyId,
         actorType: "user",
         actorId: input.userId,
@@ -239,7 +239,7 @@ export async function resetIssueExternalShares(
   for (const issueId of input.issueIds) {
     const commentsReset = commentCounts.get(issueId) ?? 0;
     if (!wasShared.has(issueId) && !copyProject.has(issueId) && commentsReset === 0) continue;
-    await logActivity(tx as Db, {
+    await logActivity(tx as unknown as Db, {
       companyId: input.companyId,
       actorType: agentId ? "agent" : userId ? "user" : "system",
       actorId: agentId ?? userId ?? "issue_service",
