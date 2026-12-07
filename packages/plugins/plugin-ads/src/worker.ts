@@ -137,7 +137,7 @@ function oneScope(params: Record<string, unknown>): string {
 
 async function dispatchTool(rt: AdsRuntime, v: Viewer, name: string, raw: Record<string, unknown>): Promise<unknown> {
   const p = toolParams(name, raw);
-  const actor = { agentId: v.agentId, userId: null };
+  const actor = { agentId: v.agentId, userId: null, runId: v.runId };
   switch (name) {
     case "list-ad-accounts":
       return accountsRecord(rt, p);

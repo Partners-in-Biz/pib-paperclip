@@ -46,6 +46,17 @@ import { isSpendRaising, ownerDelegateAgentId, ownerRouteOf } from "./owner-rout
 export interface ProposalActor {
   userId?: string | null;
   agentId?: string | null;
+  /** The agent's run, when an agent's tool call acts (PAR-17088): a wake it causes names this run. */
+  runId?: string | null;
+}
+
+type WakeCause = Parameters<typeof wakeIssue>[4];
+
+/** The cause of a wake the actor's call makes: the agent's run and agent, else the person, else nobody (the standing service). */
+function wakeCauseOf(actor: ProposalActor): WakeCause {
+  if (actor.runId && actor.agentId) return { actorRunId: actor.runId, actorAgentId: actor.agentId };
+  if (actor.userId) return { actorUserId: actor.userId };
+  return undefined;
 }
 
 const hashOf = (kind: string, scopeKey: string, accountId: string | null, payload: Record<string, unknown>) => sha256(canonicalJson({ kind, scopeKey, accountId, payload })).slice(0, 40);
@@ -441,12 +452,12 @@ export async function recordReview(rt: AdsRuntime, actor: ProposalActor, input: 
     return refreshProposal(rt, p.id);
   }
   await note(rt.ctx, rt.companyId, p.approval_issue_id, `**Reviewer: CHANGES NEEDED.** ${notes}\n\nThe ads agent revises the proposal (\`revise-ad-proposal\`); it comes back for review.`);
-  await handTo(rt, p, "agent");
+  await handTo(rt, p, "agent", wakeCauseOf(actor));
   return (await getProposal(rt.ctx, rt.companyId, p.id))!;
 }
 
 /** Hands the approval issue to the approver (a person) or back to the ads agent. Best effort: the proposal's state is the record. */
-async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent"): Promise<void> {
+async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent", cause?: WakeCause): Promise<void> {
   if (!p.approval_issue_id) return;
   try {
     if (to === "approver") {
@@ -455,7 +466,7 @@ async function handTo(rt: AdsRuntime, p: ProposalRow, to: "approver" | "agent"):
     } else {
       const who = await adsAssignee(rt.ctx, rt.companyId);
       await rt.ctx.issues.update(p.approval_issue_id, { status: "todo", assigneeAgentId: who.assigneeAgentId ?? null, assigneeUserId: who.assigneeUserId ?? null }, rt.companyId);
-      if (who.assigneeAgentId) await wakeIssue(rt.ctx, p.approval_issue_id, rt.companyId, "The Reviewer asked for changes to an ad proposal");
+      if (who.assigneeAgentId) await wakeIssue(rt.ctx, p.approval_issue_id, rt.companyId, "The Reviewer asked for changes to an ad proposal", cause);
     }
   } catch (error) {
     rt.ctx.logger.info("Ads issue hand-off skipped", { issueId: p.approval_issue_id, error: errorMessage(error) });
@@ -547,7 +558,7 @@ export async function reviseProposal(rt: AdsRuntime, actor: ProposalActor, propo
       );
       if (reviewer.reviewerAgentId) {
         await updateProposal(rt.ctx, rt.companyId, p.id, { reviewState: "pending" });
-        await wakeIssue(rt.ctx, fresh.approval_issue_id, rt.companyId, "An ad proposal was revised");
+        await wakeIssue(rt.ctx, fresh.approval_issue_id, rt.companyId, "An ad proposal was revised", wakeCauseOf(actor));
       }
     } catch (error) {
       rt.ctx.logger.info("Ads approval issue could not be refreshed", { issueId: fresh.approval_issue_id, error: errorMessage(error) });
