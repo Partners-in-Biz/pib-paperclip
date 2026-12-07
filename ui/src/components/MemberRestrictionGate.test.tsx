@@ -22,7 +22,7 @@ import { MemberRestrictionGate } from "./MemberRestrictionGate";
 
 const COMPANY = { id: "company-1", issuePrefix: "PAR", name: "Partners", status: "active" };
 
-const session = vi.hoisted(() => ({ memberRestrictions: [] as SessionMemberRestriction[] }));
+const session = vi.hoisted(() => ({ memberRestrictions: [] as SessionMemberRestriction[], pending: false }));
 const contributions = vi.hoisted(() => ({ rows: [] as unknown[] }));
 
 vi.mock("../context/CompanyContext", () => ({
@@ -31,7 +31,7 @@ vi.mock("../context/CompanyContext", () => ({
 vi.mock("../context/BreadcrumbContext", () => ({ useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }) }));
 vi.mock("../api/auth", () => ({
   authApi: {
-    getSession: async () => ({
+    getSession: async () => session.pending ? new Promise(() => undefined) : ({
       session: { id: "s", userId: "user-r" },
       user: { id: "user-r", email: "r@example.com", name: "R", image: null },
       memberRestrictions: session.memberRestrictions,
@@ -113,6 +113,7 @@ function pageText(): string {
 }
 
 beforeEach(() => {
+  session.pending = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -138,6 +139,15 @@ describe("member restriction on the screen (AC-G10)", () => {
     session.memberRestrictions = [{ companyId: COMPANY.id, restricted: true, mode: "enforce" }];
     await renderAt("/PAR/issues");
     expect(pageText()).toBe("Tasks page");
+  });
+
+  it("an open page does not wait for the session; a closed page does", async () => {
+    session.pending = true;
+    await renderAt("/PAR/issues");
+    expect(pageText()).toBe("Tasks page");
+    await renderAt("/PAR/costs");
+    expect(pageText()).not.toContain("Costs page");
+    expect(container.querySelector("[role=status]")).not.toBeNull();
   });
 
   it("R reaches an open plugin's page and not a closed one", async () => {
