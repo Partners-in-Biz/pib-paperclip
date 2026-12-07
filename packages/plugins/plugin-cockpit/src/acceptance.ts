@@ -13,10 +13,11 @@
  *   plugins; the version in each plugin's setup status is the signal);
  * - on demand: a person (`acceptance.request`) or any agent starting a run.
  */
+import { personWakeActor } from "./wake-actor.js";
 import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { configSaved, createWorkIssue, type CockpitKpi, type HealthCheck } from "@partnersinbiz/pib-plugin-kit";
+import { configSaved, createWorkIssue, type CockpitKpi, type HealthCheck, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { teamRoleChain, type TeamRoleKey } from "@partnersinbiz/pib-plugin-kit/team";
 import { recordActivity } from "./activity.js";
 import {
@@ -382,7 +383,7 @@ export interface RecordResult {
 }
 
 /** Records what the agent reported for the step it was given, decides the step, and ends the run when it is over. */
-export async function recordRunStep(env: Env, companyId: string, input: RecordInput): Promise<RecordResult> {
+export async function recordRunStep(env: Env, companyId: string, input: RecordInput, wakeActor?: WakeActor): Promise<RecordResult> {
   const run = await getRun(env.ctx, companyId, input.runId);
   if (!run) throw new AcceptanceError(`No run ${input.runId} in this company.`);
   if (run.status !== "running") throw new AcceptanceError(`Run ${run.id} is already ${run.status}.`);
@@ -406,18 +407,18 @@ export async function recordRunStep(env: Env, companyId: string, input: RecordIn
   }
   const status = runStatus(journey, state);
   let saved = await saveRun(env, run, { state, status: status === "running" ? "running" : run.status });
-  if (runFinished(journey, state)) saved = await finishRun(env, saved);
+  if (runFinished(journey, state)) saved = await finishRun(env, saved, wakeActor);
   return { run: saved, result: recorded.result, next: saved.status === "running" ? nextStep(journey, saved.state) : null, finished: saved.status !== "running", status: saved.status };
 }
 
-export async function abortRunById(env: Env, companyId: string, runId: string, reason: string): Promise<RunRow> {
+export async function abortRunById(env: Env, companyId: string, runId: string, reason: string, wakeActor?: WakeActor): Promise<RunRow> {
   const run = await getRun(env.ctx, companyId, runId);
   if (!run) throw new AcceptanceError(`No run ${runId} in this company.`);
   if (run.status !== "running") throw new AcceptanceError(`Run ${run.id} is already ${run.status}.`);
   const journey = journeyByKey(run.journeyKey);
   if (!journey) throw new AcceptanceError(`The journey ${run.journeyKey} no longer exists.`);
   const aborted = await saveRun(env, run, { state: abortRun(journey, run.state, reason), status: "aborted" });
-  return finishRun(env, aborted);
+  return finishRun(env, aborted, wakeActor);
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +570,8 @@ function linkFor(prefix: string | null, issue: { id: string; identifier?: string
 }
 
 /** Writes the report, opens a failure issue for each failed step and ends the run. Safe to call again: nothing is opened twice. */
-export async function finishRun(env: Env, run: RunRow): Promise<RunRow> {
+/** `wakeActor` is the cause of the wakes this ending makes (an agent's run, or none for the sweep). */
+export async function finishRun(env: Env, run: RunRow, wakeActor?: WakeActor): Promise<RunRow> {
   const journey = journeyByKey(run.journeyKey);
   if (!journey) return run;
   const companyId = run.companyId;
@@ -597,6 +599,7 @@ export async function finishRun(env: Env, run: RunRow): Promise<RunRow> {
         originKind: ORIGIN.acceptance as `plugin:${string}`,
         originId: `${ORIGIN_ID.acceptance}report:${run.id}`,
         ...(route.assigneeAgentId ? { assigneeAgentId: route.assigneeAgentId } : route.assigneeUserId ? { assigneeUserId: route.assigneeUserId } : {}),
+        wakeActor,
         wakeReason: `Acceptance ${status}: ${journey.title}`,
       });
       reportIssueId = made.id;
@@ -631,6 +634,7 @@ export async function finishRun(env: Env, run: RunRow): Promise<RunRow> {
         originId: `${failureOriginPrefix(journey.key, plan.stepId)}${run.id}`,
         ...(reportIssueId ? { parentId: reportIssueId } : {}),
         ...(route.assigneeAgentId ? { assigneeAgentId: route.assigneeAgentId } : route.assigneeUserId ? { assigneeUserId: route.assigneeUserId } : {}),
+        wakeActor,
         wakeReason: `Acceptance failure: ${journey.title}`,
       });
       children[plan.stepId] = linkFor(prefix, { id: made.id });
@@ -688,7 +692,7 @@ export function requestText(input: { journeys: Journey[]; why: string; date: str
 export type RequestResult = { action: "opened"; issueId: string } | { action: "exists" | "none" | "no-agent" } | { action: "failed"; reason: string };
 
 /** Opens one request for the Acceptance agent, once per (company, key). Without a linked agent nothing is claimed: the next one (tomorrow's) tries again. */
-export async function openAcceptanceRequest(env: Env, companyId: string, input: { key: string; trigger: Trigger; journeys: Journey[]; why: string }): Promise<RequestResult> {
+export async function openAcceptanceRequest(env: Env, companyId: string, input: { key: string; trigger: Trigger; journeys: Journey[]; why: string; wakeActor?: WakeActor }): Promise<RequestResult> {
   if (input.journeys.length === 0) return { action: "none" };
   const agentId = await acceptanceAgentId(env, companyId);
   if (!agentId) return { action: "no-agent" };
@@ -708,6 +712,7 @@ export async function openAcceptanceRequest(env: Env, companyId: string, input: 
       originKind: ORIGIN.acceptance as `plugin:${string}`,
       originId: `${ORIGIN_ID.acceptance}${input.key}`,
       assigneeAgentId: agentId,
+      wakeActor: input.wakeActor,
       wakeReason: `Acceptance request: ${input.trigger}`,
     });
     await env.ctx.db.execute(`UPDATE ${REQUESTS} SET issue_id = $3 WHERE company_id = $1 AND request_key = $2`, [companyId, input.key.slice(0, 200), made.id]);
@@ -770,10 +775,10 @@ export async function onPluginVersion(env: Env, companyId: string, pluginKey: st
 }
 
 /** A person asks for a check now (all journeys, or the named ones). */
-export async function requestAcceptanceNow(env: Env, companyId: string, keys: string[] | null): Promise<RequestResult> {
+export async function requestAcceptanceNow(env: Env, companyId: string, keys: string[] | null, options: { actingUserId?: string | null } = {}): Promise<RequestResult> {
   const journeys = keys && keys.length ? keys.map((k) => journeyByKey(k)).filter((j): j is Journey => !!j) : JOURNEYS;
   if (keys && keys.length && journeys.length === 0) throw new AcceptanceError(`No journey matches ${keys.join(", ")}. They are: ${JOURNEYS.map((j) => j.key).join(", ")}.`);
-  return openAcceptanceRequest(env, companyId, { key: `manual:${env.now().getTime()}`, trigger: "on-demand", journeys, why: "A check was asked for." });
+  return openAcceptanceRequest(env, companyId, { key: `manual:${env.now().getTime()}`, trigger: "on-demand", journeys, why: "A check was asked for.", wakeActor: personWakeActor(options.actingUserId) });
 }
 
 // ---------------------------------------------------------------------------

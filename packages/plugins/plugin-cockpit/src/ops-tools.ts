@@ -2,6 +2,7 @@
  * Runs the Cockpit's measurement, review, improvement, goal, credential and
  * evidence tools (declarations in `ops-tool-declarations.ts`).
  */
+import { runWakeActor } from "./wake-actor.js";
 import type { ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { toolFail, toolOk } from "@partnersinbiz/pib-plugin-kit";
 import { getRun } from "./acceptance.js";
@@ -61,7 +62,7 @@ export async function runOpsTool(env: Env, name: string, raw: unknown, run: Tool
     if (name === OPS_TOOL_NAMES.closeout) {
       const projectId = typeof p.projectId === "string" && p.projectId.trim() ? p.projectId.trim() : undefined;
       const issueId = typeof p.issueId === "string" && p.issueId.trim() ? p.issueId.trim() : undefined;
-      const result = await openCloseoutNow(env, companyId, { projectId, issueId });
+      const result = await openCloseoutNow(env, companyId, { projectId, issueId, wakeActor: runWakeActor(run) });
       if (result.action === "opened") return ok(`Opened the close-out review (${result.issueId}). It is assigned to the Operator with the numbers and a checklist.`, result);
       if (result.action === "exists") return ok(`A review for this work was already opened today. ${result.reason}`, result);
       return fail(result.action === "failed" ? `The review could not be opened: ${result.reason}` : result.reason);

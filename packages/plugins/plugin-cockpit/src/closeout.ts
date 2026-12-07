@@ -10,8 +10,9 @@
  * - the daily `closeout-sweep`, which also finds finished projects after a
  *   quiet spell and the milestones of evergreen projects.
  */
+import { eventWakeActor } from "./wake-actor.js";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { agentDesiredSkills, configSaved, createWorkIssue } from "@partnersinbiz/pib-plugin-kit";
+import { agentDesiredSkills, configSaved, createWorkIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { recordActivity } from "./activity.js";
 import { ORIGIN, ORIGIN_ID } from "./constants.js";
 import { getRoles, listRoles } from "./db.js";
@@ -172,7 +173,7 @@ async function skillsOf(env: Env, companyId: string, agentId: string): Promise<s
   }
 }
 
-async function openReview(env: Env, companyId: string, scope: Scope, plan: CloseoutPlan, since: string | null): Promise<OpenResult> {
+async function openReview(env: Env, companyId: string, scope: Scope, plan: CloseoutPlan, since: string | null, wakeActor?: WakeActor): Promise<OpenResult> {
   const now = env.now();
   // Claim the period first: a second event or the sweep finding the same work never opens a second issue.
   const claim = await env.ctx.db.execute(
@@ -212,6 +213,7 @@ async function openReview(env: Env, companyId: string, scope: Scope, plan: Close
       originKind: ORIGIN.closeout as `plugin:${string}`,
       originId: `${ORIGIN_ID.closeout}${scope.kind}:${scope.id}:${plan.periodKey}`,
       ...(route.assigneeAgentId ? { assigneeAgentId: route.assigneeAgentId } : route.assigneeUserId ? { assigneeUserId: route.assigneeUserId } : {}),
+      wakeActor,
       wakeReason: `Close-out review: ${scope.name}`,
     });
     await env.ctx.db.execute(`UPDATE ${T} SET issue_id = $5 WHERE company_id = $1 AND scope_kind = $2 AND scope_id = $3 AND period_key = $4`, [companyId, scope.kind, scope.id, plan.periodKey, issue.id]);
@@ -234,19 +236,19 @@ async function openReview(env: Env, companyId: string, scope: Scope, plan: Close
 const projectScope = (f: ProjectFacts): Scope => ({ kind: "project", id: f.projectId, name: f.name, label: `The ${f.name} project`, projectId: f.projectId, closed: f.done + f.cancelled });
 
 /** Opens the review a project's facts call for (when any). */
-export async function reviewProject(env: Env, companyId: string, f: ProjectFacts, options: { cursor?: Cursor | null; explicitlyCompleted?: boolean; quietDays?: number } = {}): Promise<OpenResult> {
+export async function reviewProject(env: Env, companyId: string, f: ProjectFacts, options: { cursor?: Cursor | null; explicitlyCompleted?: boolean; quietDays?: number; wakeActor?: WakeActor } = {}): Promise<OpenResult> {
   const cursor = options.cursor !== undefined ? options.cursor : (await readCursors(env.ctx, companyId)).get(f.projectId) ?? null;
   const plan = planProject(f, env.now(), cursor, { explicitlyCompleted: options.explicitlyCompleted, quietDays: options.quietDays });
   if (!plan) return { action: "skipped", reason: "Nothing to review yet." };
   // A milestone covers the time since the last review (or since counting began); a final review covers everything since the last real review.
   const since = plan.kind === "milestone" ? cursor?.at ?? null : cursor && !cursor.baseline ? cursor.at : null;
-  return openReview(env, companyId, projectScope(f), plan, since);
+  return openReview(env, companyId, projectScope(f), plan, since, options.wakeActor);
 }
 
-export async function reviewTree(env: Env, companyId: string, t: TreeFacts): Promise<OpenResult> {
+export async function reviewTree(env: Env, companyId: string, t: TreeFacts, wakeActor?: WakeActor): Promise<OpenResult> {
   const plan = planTree(t, env.now());
   if (!plan) return { action: "skipped", reason: "The epic is not finished." };
-  return openReview(env, companyId, { kind: "tree", id: t.rootId, name: `${t.identifier ?? "Epic"}: ${t.title ?? ""}`.trim(), label: `The epic ${t.identifier ?? ""} "${t.title ?? ""}"`.replace(/\s+/g, " "), projectId: null, closed: t.total }, plan, null);
+  return openReview(env, companyId, { kind: "tree", id: t.rootId, name: `${t.identifier ?? "Epic"}: ${t.title ?? ""}`.trim(), label: `The epic ${t.identifier ?? ""} "${t.title ?? ""}"`.replace(/\s+/g, " "), projectId: null, closed: t.total }, plan, null, wakeActor);
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +261,7 @@ async function actsFor(env: Env, companyId: string): Promise<boolean> {
 }
 
 /** `project.updated`: a project set to completed gets its final review at once. */
-export async function onProjectUpdated(env: Env, event: Pick<PluginEvent, "companyId" | "entityId" | "entityType" | "payload">): Promise<"opened" | "exists" | "ignored"> {
+export async function onProjectUpdated(env: Env, event: Pick<PluginEvent, "companyId" | "entityId" | "entityType" | "payload" | "actorType" | "actorId">): Promise<"opened" | "exists" | "ignored"> {
   const companyId = event.companyId;
   const projectId = event.entityType === "project" ? event.entityId ?? null : null;
   const changed = (event.payload as { changedKeys?: unknown } | null)?.changedKeys;
@@ -267,7 +269,7 @@ export async function onProjectUpdated(env: Env, event: Pick<PluginEvent, "compa
   if (!(await actsFor(env, companyId))) return "ignored";
   const facts = await readProjectFact(env.ctx, companyId, projectId);
   if (!facts || facts.status !== "completed") return "ignored";
-  const result = await reviewProject(env, companyId, facts, { explicitlyCompleted: true });
+  const result = await reviewProject(env, companyId, facts, { explicitlyCompleted: true, wakeActor: eventWakeActor(event) });
   return result.action === "opened" ? "opened" : result.action === "exists" ? "exists" : "ignored";
 }
 
@@ -276,14 +278,14 @@ export async function onProjectUpdated(env: Env, event: Pick<PluginEvent, "compa
  * closed may have finished its epic. Only a close (`status: done`) is read, so
  * every other update costs nothing.
  */
-export async function onIssueClosed(env: Env, event: Pick<PluginEvent, "companyId" | "entityId" | "entityType" | "payload">): Promise<"opened" | "exists" | "ignored"> {
+export async function onIssueClosed(env: Env, event: Pick<PluginEvent, "companyId" | "entityId" | "entityType" | "payload" | "actorType" | "actorId">): Promise<"opened" | "exists" | "ignored"> {
   const companyId = event.companyId;
   const issueId = event.entityType === "issue" ? event.entityId ?? null : null;
   if (!companyId || !issueId || (event.payload as { status?: unknown } | null)?.status !== "done") return "ignored";
   if (!(await actsFor(env, companyId))) return "ignored";
   const tree = await readTreeFacts(env.ctx, companyId, issueId);
   if (!tree) return "ignored";
-  const result = await reviewTree(env, companyId, tree);
+  const result = await reviewTree(env, companyId, tree, eventWakeActor(event));
   return result.action === "opened" ? "opened" : result.action === "exists" ? "exists" : "ignored";
 }
 
@@ -386,7 +388,7 @@ export async function resolveIssue(ctx: PluginContext, companyId: string, ref: s
  * now, whatever its state: for a project the Operator judges is done, or a
  * milestone it wants to look at. Deduplicated for the day.
  */
-export async function openCloseoutNow(env: Env, companyId: string, input: { projectId?: string; issueId?: string }): Promise<OpenResult & { kind?: CloseoutKind }> {
+export async function openCloseoutNow(env: Env, companyId: string, input: { projectId?: string; issueId?: string; wakeActor?: WakeActor }): Promise<OpenResult & { kind?: CloseoutKind }> {
   const now = env.now();
   if (input.projectId) {
     const found = await resolveProject(env.ctx, companyId, input.projectId);
@@ -395,14 +397,14 @@ export async function openCloseoutNow(env: Env, companyId: string, input: { proj
     if (!f || f.total === 0) return { action: "skipped", reason: "That project was not found in this company (pass its id or its exact name), or it has no issues of real work (routine runs and plugin housekeeping are not counted)." };
     const plan: CloseoutPlan = { kind: "milestone", periodKey: `manual:${now.toISOString().slice(0, 10)}`, reason: "The Operator asked for a review." };
     const cursor = (await readCursors(env.ctx, companyId)).get(f.projectId) ?? null;
-    return { ...(await openReview(env, companyId, projectScope(f), plan, cursor?.at ?? null)), kind: "milestone" };
+    return { ...(await openReview(env, companyId, projectScope(f), plan, cursor?.at ?? null, input.wakeActor)), kind: "milestone" };
   }
   if (input.issueId) {
     const issueId = await resolveIssue(env.ctx, companyId, input.issueId);
     const t = issueId ? await readTreeFacts(env.ctx, companyId, issueId) : null;
     if (!t) return { action: "skipped", reason: "That issue was not found in this company, or it is automated housekeeping (pass its id or its identifier, such as PAR-12)." };
     const plan: CloseoutPlan = { kind: "tree", periodKey: `manual:${now.toISOString().slice(0, 10)}`, reason: `The Operator asked for a review of ${t.identifier ?? "the epic"} and the ${Math.max(0, t.total - 1)} issues under it.` };
-    return { ...(await openReview(env, companyId, { kind: "tree", id: t.rootId, name: `${t.identifier ?? "Epic"}: ${t.title ?? ""}`.trim(), label: `The epic ${t.identifier ?? ""} "${t.title ?? ""}"`.replace(/\s+/g, " "), projectId: null, closed: t.total }, plan, null)), kind: "tree" };
+    return { ...(await openReview(env, companyId, { kind: "tree", id: t.rootId, name: `${t.identifier ?? "Epic"}: ${t.title ?? ""}`.trim(), label: `The epic ${t.identifier ?? ""} "${t.title ?? ""}"`.replace(/\s+/g, " "), projectId: null, closed: t.total }, plan, null, input.wakeActor)), kind: "tree" };
   }
   return { action: "skipped", reason: "Pass projectId or issueId." };
 }
