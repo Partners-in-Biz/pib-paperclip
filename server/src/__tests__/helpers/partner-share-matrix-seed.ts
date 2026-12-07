@@ -3,9 +3,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import {
-  agentApiKeys, agents, approvals, authUsers, boardApiKeys, budgetPolicies, chatEndpoints, companies, companyMemberships,
-  companySecrets, goals, heartbeatRuns, issueComments, issues, plugins, projectPartnerShares, projects, toolApplications,
-  toolConnections, type Db,
+  agentApiKeys, agentCommentary, agentConfigRevisions, agentInstructionRevisions, agents, aiConnectionPools, aiSubscriptions,
+  agentWakeupRequests, approvals, assets, authUsers, billingInvoices, boardApiKeys, browserUseBrowsers, browserUseSessions,
+  caseDocuments, caseHandoffs, chatGitHubReviews, budgetIncidents, budgetPolicies, cases, chatActions, chatConversations,
+  chatDeliveries, chatEndpoints, chatExternalPrincipals, chatPublications, chatSlackManagerGrants, chatVoiceSessions, companies,
+  companyMemberships, companySecretProposals, decisions, documentAnnotationThreads, feedbackExports, feedbackVotes,
+  mcpOauthClients, mcpOauthGrants, routineDocuments, smokeRuns, companySecretProviderConfigs, companySecrets, companySkillComments,
+  companySkillSources, companySkillTestInputs, companySkillTestRuns, companySkillTestRunTemplates, companySkills,
+  companySkillVersions, connectionGrantDelegations, connectionGrants, costEvents, decisionTrainingExamples, documentRevisions,
+  documents, environmentLeases, executionWorkspaces, folders, goals, heartbeatRuns, invites, issueAccessGrants,
+  issueAttachments, issueComments, issueDocuments, issues, issueThreadInteractions, issueTreeHolds, issueWorkProducts,
+  joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases, plugins,
+  projectAccessMembers, projectPartnerShares, projects, projectWorkspaces, routineRevisions, routines, routineTriggers,
+  statusCards, toolActionRequests, toolApplications, toolConnections, toolGatewaySessions, toolInvocations,
+  toolMcpGateways, toolMcpGatewayTokens, toolPolicies, toolProfileEntries, toolProfiles, toolRuntimeSlots,
+  toolStdioCommandTemplates, userSecretDefinitions, workflows, workspaceOperations, type Db,
 } from "@paperclipai/db";
 import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { createLocalAgentJwt } from "../../agent-auth-jwt.js";
@@ -81,7 +93,7 @@ export async function seedPartner(db: Db, options: { origin: string; humanSessio
  * A fresh host company with marker content, an active Partners link to `partnerId` and an active share of
  * its project with the partner. Rebuilt for every route file.
  */
-export async function seedHost(db: Db, options: { namespace: string; partnerId: string; partnerUser: string }) {
+export async function seedHost(db: Db, options: { namespace: string; partnerId: string; partnerUser: string; origin?: string }) {
   const tag = randomUUID().slice(0, 8);
   const now = new Date();
   const markers = {
@@ -105,8 +117,8 @@ export async function seedHost(db: Db, options: { namespace: string; partnerId: 
     identifier: `${host!.issuePrefix}-1`, title: markers.taskTitle, status: "todo", createdByUserId: hostUser }).returning();
   const [comment] = await db.insert(issueComments).values({ companyId: hostId, issueId: issue!.id,
     authorUserId: hostUser, body: markers.commentBody }).returning();
-  await db.insert(budgetPolicies).values({ companyId: hostId, scopeType: "company", scopeId: hostId,
-    windowKind: "calendar_month_utc", amount: Number(markers.budgetAmount) });
+  const [budgetPolicy] = await db.insert(budgetPolicies).values({ companyId: hostId, scopeType: "company", scopeId: hostId,
+    windowKind: "calendar_month_utc", amount: Number(markers.budgetAmount) }).returning();
   const [secret] = await db.insert(companySecrets).values({ companyId: hostId, name: markers.secretName, key: `MX_${tag.toUpperCase()}` }).returning();
   const [approval] = await db.insert(approvals).values({ companyId: hostId, type: "runner_review", status: "pending",
     requestedByAgentId: hostAgent!.id, payload: { title: `Approval ${tag}` } }).returning();
@@ -119,28 +131,257 @@ export async function seedHost(db: Db, options: { namespace: string; partnerId: 
   const [share] = await db.insert(projectPartnerShares).values({ companyId: hostId, projectId: project!.id, partnerCompanyId: options.partnerId,
     partnerLinkId: linkId, role: "collaborator", status: "active", invitedByUserId: hostUser, acceptedByUserId: options.partnerUser, acceptedAt: now }).returning();
 
+  // The host owner's board key, for the control pass: the owner must reach each route the partner was refused.
+  const ownerKey = `pcp_${randomUUID().replaceAll("-", "")}`;
+  await db.insert(boardApiKeys).values({ userId: hostUser, name: "matrix owner", keyHash: createHash("sha256").update(ownerKey).digest("hex") });
+  const owner: MatrixCredential = { name: "host owner", headers: { ...(options.origin ? { origin: options.origin } : {}), authorization: `Bearer ${ownerKey}` } };
+
   /** Host ids by entity name, for path parameters and request bodies. */
   const hostIds: Record<string, string> = {
     company: hostId, issue: issue!.id, project: project!.id, agent: hostAgent!.id, comment: comment!.id,
     goal: goal!.id, secret: secret!.id, approval: approval!.id, run: hostRun!.id, share: share!.id, user: hostUser,
+    ...await seedHostRows(db, { hostId, hostUser, agentId: hostAgent!.id, issueId: issue!.id, projectId: project!.id, runId: hostRun!.id,
+      approvalId: approval!.id, budgetPolicyId: budgetPolicy!.id, tag }),
   };
-  return { hostId, hostIds, markers: Object.values(markers) };
+  return { hostId, hostIds, owner, markers: Object.values(markers) };
+}
+
+/** An active chat endpoint of `provider` on its own chat connection. */
+async function insertChatEndpoint(db: Db, hostId: string, agentId: string, provider: "slack" | "speko" | "agentmail") {
+  const [application] = await db.insert(toolApplications).values({ companyId: hostId, name: `${provider}-${randomUUID()}`, type: "chat" })
+    .returning();
+  const connectionId = randomUUID();
+  await db.insert(toolConnections).values({ id: connectionId, companyId: hostId, applicationId: application!.id, name: provider,
+    uid: connectionId, transport: "chat_sdk", connectionPurpose: "channel" });
+  const [endpoint] = await db.insert(chatEndpoints).values({ companyId: hostId, connectionId, provider, publicId: randomUUID(),
+    assignedAgentId: agentId, status: "active",
+    ...(provider === "agentmail" ? { publicationMode: "explicit" as const, externalExecutionPolicy: "agent" as const } : {}) }).returning();
+  return { id: endpoint!.id, publicId: endpoint!.publicId, connectionId };
 }
 
 /** An active host chat endpoint per provider, for the webhook refusal test; returns each `publicId`. */
 export async function seedHostChatEndpoints(db: Db, hostId: string, agentId: string, providers: Array<"slack" | "speko" | "agentmail">) {
   const publicIds: Record<string, string> = {};
-  for (const provider of providers) {
-    const [application] = await db.insert(toolApplications).values({ companyId: hostId, name: provider, type: "chat" }).returning();
-    const connectionId = randomUUID();
-    await db.insert(toolConnections).values({ id: connectionId, companyId: hostId, applicationId: application!.id, name: provider,
-      uid: connectionId, transport: "chat_sdk", connectionPurpose: "channel" });
-    publicIds[provider] = randomUUID();
-    await db.insert(chatEndpoints).values({ companyId: hostId, connectionId, provider, publicId: publicIds[provider]!,
-      assignedAgentId: agentId, status: "active",
-      ...(provider === "agentmail" ? { publicationMode: "explicit" as const, externalExecutionPolicy: "agent" as const } : {}) });
-  }
+  for (const provider of providers) publicIds[provider] = (await insertChatEndpoint(db, hostId, agentId, provider)).publicId;
   return publicIds;
+}
+
+/**
+ * One host row of every other company-owned kind a route takes by id (PAR-17003), keyed by entity name for
+ * `fillPath` and the body generator. Rows are minimal: each only has to be found by its route.
+ */
+async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; agentId: string; issueId: string; projectId: string;
+  runId: string; approvalId: string; budgetPolicyId: string; tag: string }) {
+  const { hostId: companyId, hostUser, agentId, issueId, projectId, runId, tag } = host;
+  const now = new Date(), later = new Date(Date.now() + 86_400_000);
+  const one = async <T>(rows: Promise<T[]>) => (await rows)[0]!;
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+
+  // Tool access: an application, a tool connection with an organization grant, profiles, policies, gateways.
+  const application = await one(db.insert(toolApplications).values({ companyId, name: `mx-app-${tag}`, type: "mcp_http" }).returning());
+  const connectionId = randomUUID();
+  await db.insert(toolConnections).values({ id: connectionId, companyId, applicationId: application.id, name: `mx-conn-${tag}`,
+    uid: connectionId, transport: "mcp_remote", status: "active" });
+  const grant = await one(db.insert(connectionGrants).values({ companyId, connectionId, kind: "agent", subjectAgentId: agentId }).returning());
+  const delegation = await one(db.insert(connectionGrantDelegations).values({ companyId, grantId: grant.id, agentId,
+    createdByUserId: hostUser }).returning());
+  const aiConnectionId = randomUUID();
+  await db.insert(toolConnections).values({ id: aiConnectionId, companyId, applicationId: application.id, name: `mx-ai-${tag}`,
+    uid: aiConnectionId, transport: "runtime_auth", connectionPurpose: "ai", status: "active" });
+  const profile = await one(db.insert(toolProfiles).values({ companyId, profileKey: `mx-profile-${tag}`, name: `mx-profile-${tag}` }).returning());
+  const entry = await one(db.insert(toolProfileEntries).values({ companyId, profileId: profile.id, selectorType: "application",
+    applicationId: application.id }).returning());
+  const gateway = await one(db.insert(toolMcpGateways).values({ companyId, name: `mx-gw-${tag}`, slug: `mx-gw-${tag}`,
+    profileId: profile.id }).returning());
+  const gatewayToken = await one(db.insert(toolMcpGatewayTokens).values({ companyId, gatewayId: gateway.id, name: "mx",
+    tokenHash: sha(`gw-${tag}`) }).returning());
+  const policy = await one(db.insert(toolPolicies).values({ companyId, name: `mx-policy-${tag}`, policyType: "allow" }).returning());
+  const runtimeSlot = await one(db.insert(toolRuntimeSlots).values({ companyId, slotKey: `mx-slot-${tag}` }).returning());
+  const stdioTemplate = await one(db.insert(toolStdioCommandTemplates).values({ companyId, templateKey: `mx-tpl-${tag}`,
+    name: "mx", command: "true" }).returning());
+  const invocation = await one(db.insert(toolInvocations).values({ companyId, toolName: "mx_tool", connectionId }).returning());
+  const actionRequest = await one(db.insert(toolActionRequests).values({ companyId, invocationId: invocation.id,
+    canonicalArgumentsHash: sha("{}"), canonicalArgumentsSummary: {} }).returning());
+  const gatewaySession = await one(db.insert(toolGatewaySessions).values({ companyId, agentId, runId, tokenHash: sha(`gws-${tag}`),
+    expiresAt: later }).returning());
+  // A pool is itself an AI connection (its id references `tool_connections`).
+  const poolId = randomUUID();
+  await db.insert(toolConnections).values({ id: poolId, companyId, applicationId: application.id, name: `mx-pool-${tag}`,
+    uid: poolId, transport: "runtime_auth", connectionPurpose: "ai", status: "active" });
+  const pool = await one(db.insert(aiConnectionPools).values({ id: poolId, companyId, pluginKey: "mx", config: {} }).returning());
+  const subscription = await one(db.insert(aiSubscriptions).values({ companyId, provider: "anthropic", accountKey: `mx-${tag}`,
+    name: "mx" }).returning());
+
+  // Chat, email and voice: an endpoint per provider, with a conversation, delivery, publication, action and principal.
+  const endpoint = await insertChatEndpoint(db, companyId, agentId, "slack");
+  const emailEndpoint = await insertChatEndpoint(db, companyId, agentId, "agentmail");
+  const voiceEndpoint = await insertChatEndpoint(db, companyId, agentId, "speko");
+  const conversation = await one(db.insert(chatConversations).values({ companyId, endpointId: endpoint.id, issueId,
+    externalConversationId: `mx-${tag}`, externalLabel: "mx" }).returning());
+  const delivery = await one(db.insert(chatDeliveries).values({ companyId, endpointId: endpoint.id, conversationId: conversation.id,
+    providerEventId: `mx-${tag}`, deduplicationKey: `mx-${tag}`, eventKind: "message", normalizedEvent: {} }).returning());
+  const publication = await one(db.insert(chatPublications).values({ companyId, endpointId: endpoint.id, conversationId: conversation.id,
+    issueId, idempotencyKey: `mx-${tag}`, payload: {} }).returning());
+  const emailConversation = await one(db.insert(chatConversations).values({ companyId, endpointId: emailEndpoint.id, issueId,
+    externalConversationId: `mx-mail-${tag}`, externalLabel: "mx" }).returning());
+  const emailPublication = await one(db.insert(chatPublications).values({ companyId, endpointId: emailEndpoint.id,
+    conversationId: emailConversation.id, issueId, idempotencyKey: `mx-mail-${tag}`, payload: {} }).returning());
+  const action = await one(db.insert(chatActions).values({ companyId, endpointId: endpoint.id, kind: "slash_command",
+    providerActionId: `mx-${tag}` }).returning());
+  const principal = await one(db.insert(chatExternalPrincipals).values({ companyId, provider: "slack", providerAccountId: `mx-${tag}`,
+    externalId: `mx-${tag}` }).returning());
+  const slackManagerGrant = await one(db.insert(chatSlackManagerGrants).values({ companyId, userId: hostUser, slackUserId: "UMX",
+    workspaceId: "TMX", workspaceName: "mx", managerAppId: "AMX" }).returning());
+  const voiceConversation = await one(db.insert(chatConversations).values({ companyId, endpointId: voiceEndpoint.id, issueId,
+    externalConversationId: `mx-voice-${tag}`, externalLabel: "mx" }).returning());
+  const voiceSession = await one(db.insert(chatVoiceSessions).values({ companyId, endpointId: voiceEndpoint.id,
+    conversationId: voiceConversation.id, issueId, assignedAgentId: agentId, callerId: hostUser, callerAuthority: "member",
+    mode: "browser", generation: 1, credentialFingerprint: sha(`v-${tag}`), toolTokenHash: sha(`vt-${tag}`),
+    idempotencyKey: `mx-${tag}`, requestFingerprint: sha(`vr-${tag}`), expiresAt: later }).returning());
+
+  // Issue-side rows.
+  const asset = await one(db.insert(assets).values({ companyId, provider: "local_disk", objectKey: `mx/${tag}.txt`,
+    contentType: "text/plain", byteSize: 2, sha256: sha("mx") }).returning());
+  const attachment = await one(db.insert(issueAttachments).values({ companyId, issueId, assetId: asset.id }).returning());
+  const document = await one(db.insert(documents).values({ companyId, latestBody: "mx", title: "mx" }).returning());
+  await db.insert(issueDocuments).values({ companyId, issueId, documentId: document.id, key: "plan" });
+  const documentRevision = await one(db.insert(documentRevisions).values({ companyId, documentId: document.id, revisionNumber: 1,
+    body: "mx" }).returning());
+  const interaction = await one(db.insert(issueThreadInteractions).values({ companyId, issueId, kind: "request_confirmation",
+    payload: { version: 1, prompt: "mx" } }).returning());
+  const connectionIntent = await one(db.insert(issueThreadInteractions).values({ companyId, issueId, kind: "connection_intent",
+    payload: { version: 1, serviceSlug: "mx", serviceName: "mx", requestingAgentId: agentId, requestingAgentName: "mx",
+      phase: "requested" } }).returning());
+  const hold = await one(db.insert(issueTreeHolds).values({ companyId, rootIssueId: issueId, mode: "pause" }).returning());
+  const workProduct = await one(db.insert(issueWorkProducts).values({ companyId, issueId, type: "artifact", provider: "paperclip",
+    title: "mx", status: "active" }).returning());
+  const accessGrant = await one(db.insert(issueAccessGrants).values({ issueId, subjectType: "agent", subjectId: agentId,
+    source: "explicit" }).returning());
+  const label = await one(db.insert(labels).values({ companyId, name: `mx-${tag}`, color: "#000000" }).returning());
+  const hostCase = await one(db.insert(cases).values({ companyId, caseNumber: 1, identifier: `MXC-${tag}`, caseType: "general",
+    title: "mx" }).returning());
+
+  // Agents, routines, workflows, workspaces and the rest.
+  const agentRevision = await one(db.insert(agentConfigRevisions).values({ companyId, agentId, beforeConfig: {}, afterConfig: {} }).returning());
+  const instructionsRevision = await one(db.insert(agentInstructionRevisions).values({ companyId, agentId, entryFile: "AGENTS.md",
+    contentBase64: Buffer.from("mx").toString("base64"), contentHash: sha("mx"), byteLength: 2, source: "manual" }).returning());
+  const agentKey = await one(db.insert(agentApiKeys).values({ companyId, agentId, name: "mx", keyHash: sha(`ak-${tag}`) }).returning());
+  const boardKey = await one(db.insert(boardApiKeys).values({ userId: hostUser, name: "mx spare", keyHash: sha(`bk-${tag}`) }).returning());
+  const commentary = await one(db.insert(agentCommentary).values({ companyId, agentId, runId, kind: "suggestion", body: "mx",
+    idempotencyKey: `mx-${tag}`, payloadHash: sha("mx") }).returning());
+  const routine = await one(db.insert(routines).values({ companyId, title: `mx-routine-${tag}`, projectId, assigneeAgentId: agentId }).returning());
+  const routineTrigger = await one(db.insert(routineTriggers).values({ companyId, routineId: routine.id, kind: "webhook",
+    publicId: `mx${tag}` }).returning());
+  const routineRevision = await one(db.insert(routineRevisions).values({ companyId, routineId: routine.id, revisionNumber: 1,
+    title: "mx", snapshot: {} }).returning());
+  const workflow = await one(db.insert(workflows).values({ companyId, name: `mx-${tag}`, prompt: "mx" }).returning());
+  const statusCard = await one(db.insert(statusCards).values({ companyId, interestPrompt: "mx", refreshPolicy: { mode: "manual" } }).returning());
+  const executionWorkspace = await one(db.insert(executionWorkspaces).values({ companyId, projectId, mode: "shared_workspace",
+    strategyType: "project_primary", name: "mx" }).returning());
+  const workspace = await one(db.insert(projectWorkspaces).values({ companyId, projectId, name: "mx" }).returning());
+  const operation = await one(db.insert(workspaceOperations).values({ companyId, phase: "setup", heartbeatRunId: runId }).returning());
+  const lease = await one(db.insert(environmentLeases).values({ companyId }).returning());
+  const projectMember = await one(db.insert(projectAccessMembers).values({ companyId, projectId, subjectType: "agent",
+    subjectId: agentId }).returning());
+  const board = await one(db.insert(planningCanvases).values({ companyId, title: `mx-board-${tag}`, scope: "company" }).returning());
+  const boardComment = await one(db.insert(planningCanvasComments).values({ companyId, boardId: board.id, body: "mx" }).returning());
+  const boardGrant = await one(db.insert(planningCanvasAgentGrants).values({ companyId, boardId: board.id, agentId, issueId,
+    grantedByUserId: hostUser, source: "mention" }).returning());
+  const folder = await one(db.insert(folders).values({ companyId, kind: "skill", name: "mx", slug: `mx-${tag}` }).returning());
+  const note = await one(db.insert(personalNotes).values({ companyId, userId: hostUser, title: "mx" }).returning());
+  const event = await one(db.insert(costEvents).values({ companyId, provider: "anthropic", model: "mx", costCents: 1,
+    occurredAt: now, agentId }).returning());
+  const incident = await one(db.insert(budgetIncidents).values({ companyId, policyId: host.budgetPolicyId, scopeType: "company",
+    scopeId: companyId, metric: "billed_cents", windowKind: "calendar_month_utc", windowStart: now, windowEnd: later,
+    thresholdType: "hard", amountLimit: 1, amountObserved: 2 }).returning());
+  const definition = await one(db.insert(userSecretDefinitions).values({ companyId, key: `MX_${tag.toUpperCase()}`, name: "mx" }).returning());
+  const secretProposal = await one(db.insert(companySecretProposals).values({ companyId, kind: "secret", proposedName: "mx",
+    proposedKey: `MX_P_${tag.toUpperCase()}`, justification: "mx",
+    proposedByAgentId: agentId, originRunId: runId, expiresAt: later }).returning());
+  const secretProviderConfig = await one(db.insert(companySecretProviderConfigs).values({ companyId, provider: "local_encrypted",
+    displayName: "mx" }).returning());
+  const decisionTraining = await one(db.insert(decisionTrainingExamples).values({ companyId, sourceKind: "approval",
+    sourceId: host.approvalId, issueId, cutoffAt: now, snapshot: {}, createdByUserId: hostUser }).returning());
+  const invite = await one(db.insert(invites).values({ companyId, tokenHash: sha(`inv-${tag}`), expiresAt: later }).returning());
+  const joinRequest = await one(db.insert(joinRequests).values({ inviteId: invite.id, companyId, requestType: "agent",
+    agentName: "mx", requestIp: "127.0.0.1" }).returning());
+
+  // Skills: a skill with a version, comment, test input and test run; a source and a test-run template.
+  const skill = await one(db.insert(companySkills).values({ companyId, key: `mx-${tag}`, slug: `mx-${tag}`, name: "mx",
+    markdown: "# mx", sourceType: "managed" }).returning());
+  const skillVersion = await one(db.insert(companySkillVersions).values({ companyId, companySkillId: skill.id, revisionNumber: 1 }).returning());
+  const skillComment = await one(db.insert(companySkillComments).values({ companyId, companySkillId: skill.id, body: "mx" }).returning());
+  const skillInput = await one(db.insert(companySkillTestInputs).values({ companyId, skillId: skill.id, name: "mx", content: "mx" }).returning());
+  const skillTestRun = await one(db.insert(companySkillTestRuns).values({ companyId, skillId: skill.id, inputSnapshot: {},
+    skillVersionId: skillVersion.id, agentId, issueId }).returning());
+  const skillSource = await one(db.insert(companySkillSources).values({ companyId, repositoryUrl: "https://github.com/mx/mx",
+    fullName: "mx/mx", trackingRef: "main" }).returning());
+  const skillTemplate = await one(db.insert(companySkillTestRunTemplates).values({ companyId, name: "mx", body: "mx" }).returning());
+
+  // Decisions, members, annotation threads, feedback traces, browsers, invoices, handoffs, reviews, MCP grants.
+  const decision = await one(db.insert(decisions).values({ companyId, originAgentId: agentId, originIssueId: issueId, originRunId: runId,
+    title: "mx", body: "mx", options: [{ id: "a", label: "A" }], expiresAt: later, signedSpec: "mx", targetSnapshots: {} } as never).returning());
+  const memberUser = `matrix-member-${tag}`;
+  await db.insert(authUsers).values({ id: memberUser, name: "Matrix member", email: `${memberUser}@example.test`, emailVerified: true,
+    createdAt: now, updatedAt: now });
+  const member = await one(db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: memberUser,
+    status: "active", membershipRole: "member" }).returning());
+  const thread = async (owner: { issueId: string } | { caseId: string } | { routineId: string }, documentId: string, documentKey: string) =>
+    (await one(db.insert(documentAnnotationThreads).values({ companyId, ...owner, documentId, documentKey, originalRevisionNumber: 1, currentRevisionNumber: 1, selectedText: "mx", normalizedStart: 0,
+    normalizedEnd: 2, markdownStart: 0, markdownEnd: 2, anchorSelector: {} } as never).returning()) as { id: string }).id;
+  const caseDocument = await one(db.insert(documents).values({ companyId, latestBody: "mx", title: "mx" }).returning());
+  await db.insert(caseDocuments).values({ companyId, caseId: hostCase.id, documentId: caseDocument.id, key: "plan" });
+  const routineDocument = await one(db.insert(documents).values({ companyId, latestBody: "mx", title: "mx" }).returning());
+  await db.insert(routineDocuments).values({ companyId, routineId: routine.id, documentId: routineDocument.id, key: "description" });
+  const vote = await one(db.insert(feedbackVotes).values({ companyId, issueId, targetType: "issue_comment", targetId: issueId,
+    authorUserId: hostUser, vote: "up" }).returning());
+  const trace = await one(db.insert(feedbackExports).values({ companyId, feedbackVoteId: vote.id, issueId, authorUserId: hostUser,
+    targetType: "issue_comment", targetId: issueId, vote: "up", targetSummary: {} } as never).returning());
+  const browserSession = await one(db.insert(browserUseSessions).values({ companyId, issueId, agentId, connectionId,
+    grantId: grant.id } as never).returning());
+  const browser = await one(db.insert(browserUseBrowsers).values({ companyId, sessionId: (browserSession as { id: string }).id,
+    providerBrowserId: randomUUID() } as never).returning());
+  const invoice = await one(db.insert(billingInvoices).values({ companyId, biller: "anthropic", externalId: `mx-${tag}`, currency: "USD",
+    receiptHash: sha(`inv-${tag}`), importedBy: hostUser } as never).returning());
+  const wakeup = await one(db.insert(agentWakeupRequests).values({ companyId, agentId, source: "assignment" }).returning());
+  const handoff = await one(db.insert(caseHandoffs).values({ companyId, caseId: hostCase.id, issueId, version: 1, phase: "open",
+    instructions: "mx", actorType: "user", actorId: hostUser, wakeupRequestId: wakeup.id, idempotencyKey: `mx-${tag}`,
+    inputFingerprint: sha("mx"), destinationKind: "agent", toAgentId: agentId, state: "pending_dispatch" } as never).returning());
+  const review = await one(db.insert(chatGitHubReviews).values({ companyId, endpointId: endpoint.id, issueId, repositoryId: "1",
+    repository: "mx/mx", pullNumber: 1, headSha: "0".repeat(40), deliveryId: `mx-${tag}`, configurationRevision: 1,
+    policySnapshot: {}, event: {} } as never).returning());
+  const mcpClient = await one(db.insert(mcpOauthClients).values({ id: `mx-${tag}`, name: "mx", redirectUris: ["http://127.0.0.1/cb"] }).returning());
+  const mcpGrant = await one(db.insert(mcpOauthGrants).values({ companyId, userId: hostUser, clientId: mcpClient.id,
+    resource: "http://127.0.0.1/mcp", scopes: ["mcp"] } as never).returning());
+
+  const smokeRun = await one(db.insert(smokeRuns).values({ companyId, trigger: "manual" } as never).returning()) as { id: string };
+
+  return {
+    smokeRun: smokeRun.id, decision: decision.id, member: member.id, thread: await thread({ issueId }, document.id, "plan"),
+    caseThread: await thread({ caseId: hostCase.id }, caseDocument.id, "plan"),
+    routineThread: await thread({ routineId: routine.id }, routineDocument.id, "description"),
+    trace: (trace as { id: string }).id, browser: (browser as { id: string }).id, invoice: (invoice as { id: string }).id,
+    handoff: (handoff as { id: string }).id, review: (review as { id: string }).id, mcpConnection: (mcpGrant as { id: string }).id,
+    application: application.id, connection: connectionId, grant: grant.id, delegation: delegation.id, aiConnection: aiConnectionId,
+    profile: profile.id, entry: entry.id, gateway: gateway.id, gatewayPublic: gateway.gatewayPublicId, gatewayToken: gatewayToken.id,
+    policy: policy.id, runtimeSlot: runtimeSlot.id, stdioTemplate: stdioTemplate.id, actionRequest: actionRequest.id,
+    gatewaySession: gatewaySession.id, pool: pool.id, subscription: subscription.id,
+    endpoint: endpoint.id, emailEndpoint: emailEndpoint.id, emailConnection: emailEndpoint.connectionId, voiceEndpoint: voiceEndpoint.id,
+    conversation: conversation.id, delivery: delivery.id, publication: publication.id, emailPublication: emailPublication.id,
+    action: action.id, principal: principal.id, slackManagerGrant: slackManagerGrant.id, voiceSession: voiceSession.id,
+    asset: asset.id, attachment: attachment.id, document: document.id, documentKey: "plan", documentRevision: documentRevision.id,
+    interaction: interaction.id, connectionIntent: connectionIntent.id, hold: hold.id, workProduct: workProduct.id,
+    accessGrant: accessGrant.id, label: label.id, case: hostCase.id,
+    agentRevision: agentRevision.id, instructionsRevision: instructionsRevision.id, agentKey: agentKey.id, boardKey: boardKey.id,
+    agentCommentary: commentary.id, routine: routine.id, routineTrigger: routineTrigger.id, routineTriggerPublic: routineTrigger.publicId!,
+    routineRevision: routineRevision.id, workflow: workflow.id, statusCard: statusCard.id, executionWorkspace: executionWorkspace.id,
+    workspace: workspace.id, operation: operation.id, lease: lease.id, projectMember: projectMember.id, board: board.id,
+    boardComment: boardComment.id, boardGrant: boardGrant.id, folder: folder.id, note: note.id, event: event.id, incident: incident.id,
+    definition: definition.id, secretProposal: secretProposal.id, secretProviderConfig: secretProviderConfig.id,
+    decisionTraining: decisionTraining.id, invite: invite.id, joinRequest: joinRequest.id,
+    skill: skill.id, skillVersion: skillVersion.id, skillComment: skillComment.id, skillInput: skillInput.id,
+    skillTestRun: skillTestRun.id, skillSource: skillSource.id, skillTemplate: skillTemplate.id,
+  };
 }
 
 /**
