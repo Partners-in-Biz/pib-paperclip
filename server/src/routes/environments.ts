@@ -65,7 +65,7 @@ import {
   assertAgentsReadyForEnvironmentChange,
 } from "../services/plugin-environment-driver.js";
 import { getConfiguredSecretProvider } from "../secrets/configured-provider.js";
-import { assertBoardOrgAccess, getActorInfo } from "./authz.js";
+import { assertBoardOrgAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { environmentService } from "../services/environments.js";
 import { SANDBOX_PLATFORM_PROBE_METADATA_KEY } from "../services/environment-custom-image-runtime.js";
@@ -1163,16 +1163,21 @@ export function environmentRoutes(
     const leases = await svc.listLeases(environment.id, {
       status: req.query.status as string | undefined,
     });
-    res.json(leases);
+    // Environments are instance-scoped but each lease belongs to one company:
+    // list only the leases of companies the caller may read.
+    res.json(leases.filter((lease) => hasCompanyAccess(req, lease.companyId)));
   });
 
   router.get("/environment-leases/:leaseId", async (req, res) => {
     assertCanReadInstanceEnvironments(req);
-    const lease = await svc.getLeaseById(req.params.leaseId as string);
-    if (!lease) {
-      res.status(404).json({ error: "Environment lease not found" });
-      return;
-    }
+    // A lease of another company answers the same 404 as a missing one.
+    const lease = await getAccessibleResource(
+      req,
+      res,
+      svc.getLeaseById(req.params.leaseId as string),
+      "Environment lease not found",
+    );
+    if (!lease) return;
     res.json(lease);
   });
 
