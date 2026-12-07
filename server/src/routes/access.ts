@@ -4990,6 +4990,8 @@ export function accessRoutes(
     "/admin/companies/:companyId/host-ai-login",
     validate(updateCompanyHostAiLoginSchema),
     async (req, res) => {
+      // An authenticated agent (key or run token) is refused, not unauthenticated (PAR-16389).
+      if (req.actor.type === "agent") throw forbidden("Instance admin required");
       await assertInstanceAdmin(req);
       const companyId = req.params.companyId as string;
       const existing = await db
