@@ -4,7 +4,7 @@
  * playbooks are in playbooks.ts; the checks and tools are in checks/geo.ts and service/geo.ts.
  *
  * It is an add-on, not part of any plan: `plans.ts` never lists these tasks, so no plan, seed or plan change can add them.
- * They reach a sprint only when a person switches AI search on for it (`service/switches.ts` adds them, and closes the
+ * They reach a sprint when AI search is on for it (the default for new sprints since 0.57.0, or a person switched it on) (`service/switches.ts` adds them, and closes the
  * unfinished ones when it is switched off).
  *
  * Week 0 and 1 are one-time setup; weeks 2, 8 and 13 sample AI answers against a baseline; after day 90 the daily run

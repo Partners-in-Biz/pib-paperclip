@@ -805,7 +805,7 @@ export const PLAYBOOKS: Record<string, Playbook> = {
       "Never invent a listing URL. Keep the name, phone, address and description identical to the site's organisation data.",
     ],
     tools: ["get-client-facts", "needs-you-add", "geo-audit", "skip-task"],
-    done: "The summary says the listing is `claimed`, or that it is `not available for this listing or country` (complete-task checks this).",
+    done: "`complete-task` is the only close that checks this: its summary must say the listing is `claimed`, or that it is `not available for this listing or country` (complete-task checks this).",
     evidence: "The listing's URL and the owner's confirmation, or the page that shows it is not available for this listing or country.",
   },
   "w2-geo-review-profiles": {

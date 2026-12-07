@@ -10,6 +10,7 @@ const REVIEW = /No review-platform profile in sameAs/;
 
 describe("review profiles", () => {
   it("recognises yelp and keeps the other hosts", () => {
+    expect(profileKind("https://yelp.fakesite.com/biz/acme")).toBe("other");
     expect(profileKind("https://www.yelp.com/biz/acme-cape-town")).toBe("yelp");
     expect(profileKind("https://www.yelp.co.uk/biz/acme")).toBe("yelp");
     expect(profileKind("https://www.trustpilot.com/review/acme.co.za")).toBe("trustpilot");
@@ -46,5 +47,67 @@ describe("the two new GEO tasks", () => {
     expect(evidenceBlocker(key, "ChatGPT Business is not available for this listing or country (checked the help page).")).toBeNull();
     expect(evidenceBlocker(key, "Looked into it, nothing to report")).toMatch(/claimed/);
     expect(evidenceBlocker("w1-geo-entity", "anything")).toBeNull();
+  });
+});
+
+// --- call sites (reviewer: PR #1584) ---------------------------------------------------------------------------------
+import * as db from "../src/db.js";
+import { createSprint } from "../src/service/sprints.js";
+import { completeTask } from "../src/service/tasks.js";
+import { memTables } from "./helpers/mem-db.js";
+import { world as rehearsalWorld } from "./helpers/rehearsal-world.js";
+import { seoHost, sprintRoutes, taskRow } from "./helpers/seo-host.js";
+
+const agent = { kind: "agent" as const, agentId: "agent-1", runId: "run-1", responsibleUserId: null };
+const person = { kind: "user" as const, userId: "user-1" };
+
+describe("completing the ChatGPT Business task", () => {
+  const chatgpt = () => taskRow({ id: "t-1", template_key: "w1-geo-chatgpt-business", task_type: "geo-chatgpt-business", week: 1, phase: 1, due_day: 1, title: "Claim ChatGPT Business", playbook_key: "w1-geo-chatgpt-business", status: "in_progress" });
+  const host = () => {
+    const mem = memTables({ sprint_tasks: [chatgpt()] });
+    const h = seoHost({ routes: [...mem.routes, ...sprintRoutes] });
+    mem.attach(h);
+    return { ...h, mem };
+  };
+
+  it("refuses an agent whose summary says neither outcome, and leaves the task open", async () => {
+    const h = host();
+    await expect(completeTask(h.env, "co-1", agent, { taskId: "t-1", summary: "Looked into it, nothing to report" })).rejects.toThrow(/"claimed", or "not available for this listing or country"/);
+    expect(h.mem.tasks[0]!.status).toBe("in_progress");
+  });
+
+  it("closes on 'claimed' and on 'not available for this listing or country'", async () => {
+    for (const summary of ["The listing is claimed by the owner", "ChatGPT Business is not available for this listing or country"]) {
+      const h = host();
+      await expect(completeTask(h.env, "co-1", agent, { taskId: "t-1", summary })).resolves.toMatchObject({ status: "done" });
+    }
+  });
+
+  it("does not bind a person closing it by hand", async () => {
+    const h = host();
+    await expect(completeTask(h.env, "co-1", person, { taskId: "t-1", summary: "done by hand" })).resolves.toMatchObject({ status: "done" });
+  });
+});
+
+describe("create-sprint when the GEO default cannot be read", () => {
+  const user = { kind: "user" as const, userId: "user-1" };
+  const unreadable = () =>
+    rehearsalWorld({
+      routes: [[/FROM \S*switch_log WHERE company_id = \$1 AND scope = 'company' AND sprint_id IS NULL AND feature = 'geo'/, () => { throw new Error("switch_log unavailable"); }]],
+    });
+
+  it("starts with GEO off, seeds no GEO tasks and returns the warning", async () => {
+    const w = unreadable();
+    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://acme.co.za", businessType: "local" })) as { switches: Record<string, boolean>; warnings: string[]; seededTasks: number };
+    expect(result.switches.geo).toBe(false);
+    expect(result.warnings).toContain(db.GEO_DEFAULT_UNREADABLE);
+    expect(result.seededTasks).toBe(46);
+  });
+
+  it("a person's explicit GEO choice at creation still starts on, with no warning", async () => {
+    const w = unreadable();
+    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://acme.co.za", businessType: "local", switches: { geo: true } })) as { switches: Record<string, boolean>; warnings: string[] };
+    expect(result.switches.geo).toBe(true);
+    expect(result.warnings).not.toContain(db.GEO_DEFAULT_UNREADABLE);
   });
 });

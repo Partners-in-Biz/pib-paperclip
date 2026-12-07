@@ -333,7 +333,7 @@ const PROFILE_HOSTS: Array<[RegExp, ProfileKind]> = [
   [/(^|\.)maps\.google\.[a-z.]+$|^goo\.gl$|^g\.page$/, "google_maps"],
   [/(^|\.)trustpilot\.com$/, "trustpilot"],
   [/(^|\.)hellopeter\.com$/, "hellopeter"],
-  [/(^|\.)yelp\.[a-z.]+$/, "yelp"],
+  [/(^|\.)yelp\.(com|co\.uk|ca|de|fr|es|it|nl|pl|at|ch|dk|fi|no|se|cz|ie|jp|com\.au)$/, "yelp"],
 ];
 
 export function profileKind(url: string): ProfileKind {

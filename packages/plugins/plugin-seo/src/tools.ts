@@ -110,7 +110,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     group: "Sprints",
     name: "get-switches",
     displayName: "Which extras are on",
-    description: "Read only. The extras a person can switch on per sprint (AI search, Google Analytics, page groups), which are on for a sprint (or for every sprint in a scope) and what new sprints start with. All are off until a person turns them on; you cannot change them, and the tools of an extra that is off refuse and change nothing.",
+    description: "Read only. The extras a person can switch on per sprint (AI search, Google Analytics, page groups), which are on for a sprint (or for every sprint in a scope) and what new sprints start with. AI search is on for new sprints unless a person switched it off; the other extras are off until a person turns them on. You cannot change any of them, and the tools of an extra that is off refuse and change nothing.",
     parametersSchema: schema([], { sprintId: text("Sprint id: its switches and who changed them. Omit for every sprint (narrow with client)"), ...clientProps(CLIENT_FILTER) }),
   },
   { group: "Sprints", name: "today", displayName: "Today's SEO plan", description: "What to do now: due, in-progress and blocked tasks (with issue ids), proposals, integration status and next steps, per sprint with its client. Omit sprintId for every active sprint, rehearsal sprints excepted (narrow with client).", parametersSchema: schema([], { sprintId, ...clientProps(CLIENT_FILTER) }) },

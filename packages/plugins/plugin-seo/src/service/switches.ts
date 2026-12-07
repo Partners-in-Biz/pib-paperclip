@@ -237,7 +237,7 @@ export async function getSwitchesTool(env: Env, companyId: string, params: Param
     extras: SWITCH_FEATURES.map((key) => ({ key, label: FEATURES[key].label, adds: FEATURES[key].adds })),
     newSprintsStartWith: company.defaults,
     ...(company.warning ? { warning: company.warning } : {}),
-    note: "Every extra is off until a person turns it on for a sprint (SEO page → the sprint → Integrations → Extras). You can read this but never change it, and the tools of an extra that is off refuse and change nothing.",
+    note: "AI search starts on for new sprints (see newSprintsStartWith); every other extra is off until a person turns it on for a sprint (SEO page → the sprint → Integrations → Extras). You can read this but never change it, and the tools of an extra that is off refuse and change nothing.",
   };
   if (sprintId) {
     const sprint = await requireSprint(env, companyId, sprintId);

@@ -108,9 +108,9 @@ export function IntegrationsTab({ companyId, bundle, load, call, reload, onMessa
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
       <NeedsYouSection sprintId={sprintId} view={bundle.needsYou} call={call} onMessage={onMessage} issueLink={bundle.needsYou?.issueId ? <IssueLink id={bundle.needsYou.issueId} identifier={bundle.needsYou.issueIdentifier} /> : null} />
       {bundle.sprint.site ? <SiteRepoSection sprintId={sprintId} site={bundle.sprint.site} projects={bundle.projects ?? []} wordpressSites={bundle.wordpressSites ?? []} prefix={bundle.prefix} call={call} /> : null}
-      <Section title="Extras (off until you turn them on)" icon={Plug}>
+      <Section title="Extras (AI search starts on, the rest off)" icon={Plug}>
         <span style={{ fontSize: 13, color: tokens.muted }}>
-          Three optional extras. Each is off for every sprint until a person turns it on here, one sprint at a time: nothing is added, read or scheduled until then, and the agent cannot turn one on.
+          Three optional extras. AI search starts on for sprints created since 0.57.0; the others are off until a person turns them on here, one sprint at a time. Where one is off nothing is added, read or scheduled until then, and the agent cannot turn one on.
         </span>
         <ExtrasList states={bundle.extras ?? []} subject="sprint" serviceAccountReady={Boolean(load.settings.serviceAccountEmail)} busy={switching} onSet={setExtra} />
       </Section>

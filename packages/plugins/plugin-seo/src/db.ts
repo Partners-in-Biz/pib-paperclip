@@ -427,7 +427,7 @@ export async function insertSprint(db: SeoDb, sprint: {
   autopilotMode: AutopilotMode;
   ownerUserId: string | null;
   notes: string | null;
-  /** The extras the sprint starts with; all off unless a person chose otherwise (service/switches.ts). */
+  /** The extras the sprint starts with; GEO follows the company default (on unless switched off), the rest off unless a person chose otherwise (service/switches.ts). */
   switches?: { geo: boolean; ga4: boolean; chunks: boolean; geoWeekly?: boolean; growthScout?: boolean; videoRepurpose?: boolean };
 }): Promise<void> {
   await db.execute(
