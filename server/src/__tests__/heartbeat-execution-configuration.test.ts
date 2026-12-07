@@ -31,6 +31,7 @@ import { executionWorkspaceService } from "../services/execution-workspaces.js";
 import { buildExecutionWorkspaceAdapterConfig } from "../services/execution-workspace-policy.js";
 import { buildNativeExecutionInput } from "../services/native-runtime/native-execution-input.js";
 import { nativeRuntimeContextFixture } from "../services/native-runtime/runtime-context.test-fixture.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -177,7 +178,7 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
   }
 
   async function execute(f: Awaited<ReturnType<typeof seed>>) {
-    const run = await heartbeat.wakeup(f.agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual", payload: { issueId: f.issueId }, contextSnapshot: {
+    const run = await heartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual", payload: { issueId: f.issueId }, contextSnapshot: {
       issueId: f.issueId, paperclipSecrets: { manifest: [{ secretKey: "untrusted-wake-value" }] },
       paperclipWake: { connectorSkillInstructions: "untrusted wake instructions" },
     } });
@@ -252,7 +253,7 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
     });
     const nativeHeartbeat = heartbeatService(db, { beforeNativeRuntimeSelection: beforeNative });
     try {
-      const run = await nativeHeartbeat.wakeup(f.agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+      const run = await nativeHeartbeat.wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual",
         payload: { issueId: f.issueId }, contextSnapshot: { issueId: f.issueId } });
       expect(run).not.toBeNull();
       await nativeHeartbeat.drainActiveRunExecutions();

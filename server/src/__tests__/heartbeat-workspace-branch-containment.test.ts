@@ -54,6 +54,7 @@ import {
   WORKSPACE_WORKTREE_REQUIRES_PROJECT_MESSAGE,
   WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
 } from "../services/execution-workspace-policy.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1218,7 +1219,7 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
     const heartbeat = heartbeatService(db);
     let run;
     try {
-      run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "assignment", triggerDetail: "system", reason: "issue_assigned",
+      run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system", reason: "issue_assigned",
         payload: { issueId }, contextSnapshot: { issueId, wakeReason: "issue_assigned" } });
     } finally { unsubscribeRoutine(); }
     expect(routineEvents).toContain("intent"); expect(routineEvents).toContain("settled");

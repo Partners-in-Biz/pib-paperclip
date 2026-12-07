@@ -30,6 +30,7 @@ import { createHeartbeatAgentStatus } from "../services/heartbeat/agent-status.j
 import { issueService } from "../services/issues.js";
 import { resumeExternalConversation } from "../services/slack-conversation-state.js";
 import { idleWorkSnapshot, readTaskDrain, startTaskDrain, stopTaskDrain } from "../services/task-admission.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 vi.mock("../services/live-events.js", () => ({ publishLiveEvent: vi.fn() }));
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_AGENT_TIMER_TEST_DATABASE_URL");
@@ -346,7 +347,7 @@ describe.skipIf(!support.supported)("agent timer owned deadlines", () => {
       executionWorkspaceSettings: { mode: "isolated_workspace", workspaceStrategy: { type: "git_worktree" } } }).returning();
     await start(f);
     expect(coordinator!.nextWakeAt()).toBe(now.getTime() + 600_000);
-    expect(await f.queue.enqueueWakeup(f.agent.id, { causingActor: "system", source: "assignment", triggerDetail: "system",
+    expect(await f.queue.enqueueWakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "assignment", triggerDetail: "system",
       reason: "issue_assigned", payload: { issueId: issue.id }, contextSnapshot: { issueId: issue.id, wakeReason: "issue_assigned" },
     })).toBeNull();
     expect((await db.select().from(issues).where(eq(issues.id, issue.id)))[0].status).toBe("blocked");
@@ -666,7 +667,7 @@ describe.skipIf(!support.supported)("agent timer owned deadlines", () => {
     const events: string[] = [];
     const unsubscribe = subscribeDatabaseWork(db, DELIVERY_QUEUES.agentTimers, event => events.push(event));
     try {
-      expect(await f.queue.enqueueWakeup(f.agent.id, { causingActor: "system", source: "timer", reason: "heartbeat_timer",
+      expect(await f.queue.enqueueWakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "timer", reason: "heartbeat_timer",
         ...(issue ? { contextSnapshot: { issueId: issue.id } } : {}),
       })).toBeNull();
       expect(events).toContain("settled");
