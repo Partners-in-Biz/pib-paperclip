@@ -13,6 +13,7 @@ import { runningProcesses } from "../adapters/index.ts";
 import { createHeartbeatRunPreparation, type WakeupOptions } from "../services/heartbeat/run-preparation.js";
 import { restrictedTaskPersonFor, taskSessionPersonChanged } from "../services/heartbeat/task-person.js";
 import { initializeRunIdentity, reserveSteeredIdentity } from "../services/run-identity.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 /**
  * PAR-15255 3.2 (G3, G20, G21): under `enforce` a run on a task that a
@@ -413,7 +414,7 @@ type Mode = "off" | "report" | "enforce";
       const s = await seed();
       walkFails.on = true;
       await expect(heartbeat.wakeup(s.agentX, {
-        causingActor: "system", ...bySystem, source: "automation", triggerDetail: "system",
+        causingActor: systemCausingActor("unattributed"), ...bySystem, source: "automation", triggerDetail: "system",
         payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId },
       })).rejects.toMatchObject({ status: 503, details: { code: "MEMBER_RESTRICTION_UNAVAILABLE" } });
       expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, s.companyId))).toEqual([]);
