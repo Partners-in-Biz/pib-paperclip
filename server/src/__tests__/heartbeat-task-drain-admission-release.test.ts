@@ -34,6 +34,7 @@ import request from "supertest";
 import { instanceSettingsRoutes } from "../routes/instance-settings.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -256,7 +257,7 @@ describeEmbeddedPostgres("heartbeat task-drain admission release", () => {
       .where(eq(agents.id, agentId));
     startTaskDrain({});
     await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment", triggerDetail: "system", reason: "issue_assigned",
       payload: { issueId }, contextSnapshot: { issueId, wakeReason: "issue_assigned" },
       requestedByActorType: "system", requestedByActorId: "issue_assignment",
@@ -335,7 +336,7 @@ describeEmbeddedPostgres("heartbeat task-drain admission release", () => {
       await db.update(agents).set({ defaultEnvironmentId: environmentId }).where(eq(agents.id, agentId));
       startTaskDrain({});
       await heartbeat.wakeup(agentId, {
-        causingActor: "system",
+        causingActor: systemCausingActor("unattributed"),
         source: "assignment", triggerDetail: "system", reason: "issue_assigned",
         payload: { issueId }, contextSnapshot: { issueId, wakeReason: "issue_assigned" },
         requestedByActorType: "system", requestedByActorId: "issue_assignment",
@@ -377,7 +378,7 @@ describeEmbeddedPostgres("heartbeat task-drain admission release", () => {
     const heartbeat = heartbeatService(db);
     startTaskDrain({});
     await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment", triggerDetail: "system", reason: "issue_assigned",
       payload: { issueId }, contextSnapshot: { issueId, wakeReason: "issue_assigned" },
       requestedByActorType: "system", requestedByActorId: "issue_assignment",
@@ -410,7 +411,7 @@ describeEmbeddedPostgres("heartbeat task-drain admission release", () => {
     // as `skipped` and the issue sat in `todo` with no run and no path.)
     startTaskDrain({});
     await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment",
       triggerDetail: "system",
       reason: "issue_assigned",

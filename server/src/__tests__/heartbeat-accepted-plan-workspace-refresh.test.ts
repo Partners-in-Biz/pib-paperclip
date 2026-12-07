@@ -40,6 +40,7 @@ import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.j
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -410,7 +411,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -573,7 +574,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     }; });
 
     const sourceRun = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -682,7 +683,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
     });
 
     const childRun = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_assigned",
@@ -828,7 +829,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_blockers_resolved",
@@ -989,7 +990,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -1134,7 +1135,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_blockers_resolved",
