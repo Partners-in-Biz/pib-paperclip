@@ -14,6 +14,7 @@ import { linkSocialPost } from "../src/service/data.js";
 import { SEO_MATCH_ROLE, SEO_ROLE } from "../src/service/hire.js";
 import { activateShippedRoutines, routinesItem, saveRoutineReport, scheduleTriggersOn, type RoutineView } from "../src/service/routines.js";
 import { upgradeTarget, v4Target } from "../src/service/upgrade.js";
+import { TEMPLATE_VERSION, UPGRADE_CAP_VERSION } from "../src/templates/outrank-90.js";
 import { SKILL_BODY } from "../src/skills.js";
 import { PLAYBOOKS } from "../src/templates/playbooks.js";
 import { parseRoutine, routineRunning, switchOnRoutine } from "../src/ui/routine-client.js";
@@ -91,6 +92,14 @@ describe("plan v4: Social owns repurposing", () => {
     expect(v4Target(task({ templateKey: "w5-post-1" }))).toBeNull();
     expect(upgradeTarget(task(), 3)).toMatchObject({ title: expect.stringContaining("Hand post 1 to Social") });
     expect(upgradeTarget(task(), 4)).toBeNull();
+  });
+
+  it("v5 keys are never an upgrade target, and the daily upgrade stops at 4 while new sprints start on 5", () => {
+    expect(UPGRADE_CAP_VERSION).toBe(4);
+    expect(TEMPLATE_VERSION).toBe(5);
+    for (const key of ["w5-hire-guide", "w6-comparison", "w12-city-pick", "w12-service-city", "w4-case-studies"]) {
+      for (const from of [1, 2, 3, 4]) expect(upgradeTarget(task({ templateKey: key }), from), `${key} from v${from}`).toBeNull();
+    }
   });
 
   it("the playbook marks the post live and links Social's drafts; it never drafts social posts", () => {

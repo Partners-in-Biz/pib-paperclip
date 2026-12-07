@@ -6,6 +6,7 @@ import {
   phaseForWeek,
   TEMPLATE_ID,
   TEMPLATE_VERSION,
+  UPGRADE_CAP_VERSION,
 } from "../src/templates/outrank-90.js";
 import { PLAYBOOKS, playbookFor } from "../src/templates/playbooks.js";
 import { SEO_TOOL_DECLARATIONS } from "../src/tools.js";
@@ -13,8 +14,11 @@ import { SEO_TOOL_DECLARATIONS } from "../src/tools.js";
 describe("Outrank-90 template", () => {
   it("has the original 42 tasks with unique stable keys (the GEO tasks are an add-on a person switches on, not part of the plan)", () => {
     expect(TEMPLATE_ID).toBe("outrank-90");
-    expect(TEMPLATE_VERSION).toBe(4);
+    expect(TEMPLATE_VERSION).toBe(5);
+    expect(UPGRADE_CAP_VERSION).toBe(4);
     expect(OUTRANK_90.tasks).toHaveLength(42);
+    // The software plan keeps its post keys: v5 only changes the local and professional lists.
+    expect(OUTRANK_90.tasks.map((t) => t.templateKey)).toEqual(expect.arrayContaining(["w5-post-1", "w6-post-2", "w12-cluster-pick", "w12-cluster-publish"]));
     const keys = OUTRANK_90.tasks.map((t) => t.templateKey);
     expect(new Set(keys).size).toBe(42);
     for (const key of keys) expect(key).toMatch(/^w\d{1,2}-[a-z0-9-]+$/);
