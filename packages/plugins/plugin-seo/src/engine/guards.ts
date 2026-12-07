@@ -45,6 +45,17 @@ function geoAuditBlocker(facts: CompletionFacts): string | null {
     : null;
 }
 
+/** What the ChatGPT Business task's summary must say: the listing is claimed, or it is not available for this listing or country. */
+const CHATGPT_OUTCOME = /\bclaimed\b|not available for this listing or country/i;
+
+/** The evidence rule for tasks whose finish is a stated outcome, not a recorded audit. `summary` is the evidence summary. */
+export function evidenceBlocker(templateKey: string | null | undefined, summary: string): string | null {
+  if (templateKey === "w1-geo-chatgpt-business" && !CHATGPT_OUTCOME.test(summary)) {
+    return 'The summary must say the ChatGPT Business listing is "claimed", or "not available for this listing or country". If the claim waits on the owner\'s login, leave the task open and put the one step on Needs you.';
+  }
+  return null;
+}
+
 export function completionBlocker(taskType: string, facts: CompletionFacts, templateKey?: string | null): string | null {
   // A GEO task left open after AI search was switched off can be closed or skipped: its tools refuse, so the audit it asks for cannot be made.
   if (facts.geoOff && taskType.startsWith("geo-")) return null;

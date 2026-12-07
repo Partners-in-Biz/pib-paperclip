@@ -8,7 +8,7 @@ import { ORIGIN, taskOriginId } from "../constants.js";
 import * as db from "../db.js";
 import { BLOCK_COMMENT_MAX, blockComment, completionComment, taskIssueDescription, taskIssueTitle, type EvidenceArtifact, type SiteCopy, type TaskCopy } from "../engine/copy.js";
 import { branchFor, isCodeTask } from "../engine/site-change.js";
-import { completionBlocker } from "../engine/guards.js";
+import { completionBlocker, evidenceBlocker } from "../engine/guards.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
 import {
   decideAssignee,
@@ -626,7 +626,7 @@ export async function completeTask(env: Env, companyId: string, actor: Actor, pa
         "This task needs the owner's sign-off in safe mode. Call block-task with review: true, a clear humanAsk and your links; the owner completes it by marking the issue done.",
       );
     }
-    const blocker = completionBlocker(task.taskType, await db.completionFacts(env.ctx.db, sprint.id), task.templateKey);
+    const blocker = completionBlocker(task.taskType, await db.completionFacts(env.ctx.db, sprint.id), task.templateKey) ?? evidenceBlocker(task.templateKey, evidence.summary);
     if (blocker) throw new SeoError(blocker);
     // A task split into page groups is completed after the last group is done.
     const groups = await groupBlockerFor(env.ctx.db, companyId, task);

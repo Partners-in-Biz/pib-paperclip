@@ -3068,17 +3068,48 @@ export interface CompanySwitches {
   videoRepurpose: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
+  /** True when a person has recorded a company-wide GEO choice (a `switch_log` row); false while GEO is on only because nobody chose. */
+  geoChoiceRecorded: boolean;
+  /** Set when the GEO default could not be read: `geo` is then false (fail closed) and this says so. */
+  warning: string | null;
 }
 
-/** What a company's NEW sprints start with. No row: everything off. */
+export const GEO_DEFAULT_UNREADABLE = "The GEO default could not be read; this sprint starts with GEO off. Switch it on in the sprint's Extras.";
+
+/**
+ * The company's own GEO choice: the latest company-scope, no-sprint `switch_log` row for `geo`, or null when nobody has chosen.
+ * Sprint-scope rows and other companies' rows never count.
+ */
+export async function latestCompanyGeoChoice(db: SeoDb, companyId: string): Promise<boolean | null> {
+  const rows = await db.query(
+    `SELECT enabled FROM ${t("switch_log")} WHERE company_id = $1 AND scope = 'company' AND sprint_id IS NULL AND feature = 'geo' ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [companyId],
+  );
+  return rows[0] ? flag(rows[0].enabled) : null;
+}
+
+/** What a company's NEW sprints start with. GEO is on unless a person switched it off (no choice recorded: on); the other extras are off without a row. */
 export async function getCompanySwitches(db: SeoDb, companyId: string): Promise<CompanySwitches> {
   const rows = await db.query(
     `SELECT geo_default, ga4_default, chunks_default, geo_weekly_default, growth_scout_default, video_repurpose_default, updated_by, updated_at FROM ${t("company_switches")} WHERE company_id = $1 LIMIT 1`,
     [companyId],
   );
   const row = rows[0];
+  // Fail closed: if the GEO choice cannot be read, GEO is off for the sprint and the caller shows the warning.
+  let geo = false;
+  let geoChoiceRecorded = false;
+  let warning: string | null = null;
+  try {
+    const choice = await latestCompanyGeoChoice(db, companyId);
+    geo = choice ?? true;
+    geoChoiceRecorded = choice !== null;
+  } catch {
+    warning = GEO_DEFAULT_UNREADABLE;
+  }
   return {
-    geo: flag(row?.geo_default),
+    geo,
+    geoChoiceRecorded,
+    warning,
     ga4: flag(row?.ga4_default),
     chunks: flag(row?.chunks_default),
     geoWeekly: flag(row?.geo_weekly_default),

@@ -15,7 +15,7 @@ function botTable(kind: "search" | "user" | "training"): string {
 
 export const GEO_DOC = `# AI search (GEO)
 
-**Off until a person switches it on for a sprint** (SEO page → the sprint → Integrations → Extras; \`get-switches\` and \`today\` show it). On a sprint where it is off there are no GEO tasks, the plugin audits nothing, and \`geo-audit\` (with a sprintId), \`record-ai-mentions\` and \`list-ai-mentions\` refuse or say it is off: do not work around that, and never try to switch it on. Switching it off marks the unfinished GEO tasks not needed.
+**On by default for new sprints** (a person can switch the company default or any sprint off; a running sprint keeps its own setting). Where it is off (SEO page → the sprint → Integrations → Extras; \`get-switches\` and \`today\` show it). On a sprint where it is off there are no GEO tasks, the plugin audits nothing, and \`geo-audit\` (with a sprintId), \`record-ai-mentions\` and \`list-ai-mentions\` refuse or say it is off: do not work around that, and never try to switch it on. The tasks include claiming the ChatGPT Business listing (\`w1-geo-chatgpt-business\`, done when it is claimed or not available for this listing or country) and the review-platform profiles (\`w2-geo-review-profiles\`: Trustpilot, Hello Peter, Yelp; the "No review-platform profile in sameAs" finding applies to template version 5 sprints). Switching it off marks the unfinished GEO tasks not needed.
 
 GEO is making a site readable and quotable by AI answer engines (ChatGPT, Claude, Perplexity, Google AI Overviews and AI Mode, Copilot, Gemini). Two different things, never mixed up in a report:
 

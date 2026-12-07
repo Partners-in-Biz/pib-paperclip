@@ -258,6 +258,7 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
   }
   const projectId = rehearsal ? null : sprint.clientProjectId ?? (await ensureProject(env, companyId));
   const warnings: string[] = [];
+  if (start.warning) warnings.push(start.warning);
   try {
     // Opens nothing for a rehearsal sprint: the sprint stays without a root issue, so no task issue is opened below either.
     sprint = await ensureRootIssue(env, info, { ...sprint, projectId }, projectId);

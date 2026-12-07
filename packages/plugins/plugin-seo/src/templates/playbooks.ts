@@ -796,6 +796,31 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     done: "`geo-audit`'s entity section scores 80 or more, or each missing item is named as not available, with why.",
     evidence: "The JSON-LD you added (or its PR) and the entity score before and after.",
   },
+  "w1-geo-chatgpt-business": {
+    goal: "The business's ChatGPT Business listing is claimed by the owner, or the task records that it is not available for this listing or country.",
+    steps: [
+      "Look up the business in the OpenAI business listing programme (the official OpenAI help pages, and the listing itself if one exists). Never guess a listing or pay a third party to \"get listed\".",
+      "A listing exists and can be claimed: the claim needs the owner's own sign-in. Prepare the exact steps and the facts to enter (`get-client-facts`: name, phone, address, website, one sentence), then put the one login step on Needs you (`needs-you-add`, kind message, copy-ready). Leave the task open until the owner has claimed it.",
+      "No listing, or the programme is not available for this listing or country: record that plainly with the page you checked.",
+      "Never invent a listing URL. Keep the name, phone, address and description identical to the site's organisation data.",
+    ],
+    tools: ["get-client-facts", "needs-you-add", "geo-audit", "skip-task"],
+    done: "The summary says the listing is `claimed`, or that it is `not available for this listing or country` (complete-task checks this).",
+    evidence: "The listing's URL and the owner's confirmation, or the page that shows it is not available for this listing or country.",
+  },
+  "w2-geo-review-profiles": {
+    goal: "The business has claimed profiles on the review platforms AI answers lean on (Trustpilot, Hello Peter, Yelp where they exist for its market) and the site's organisation data links to them in sameAs.",
+    steps: [
+      "Run `geo-audit` (entity and brand sections): which review profiles the sameAs list already has. Recognised hosts: trustpilot.com, hellopeter.com, yelp.com.",
+      "Search each platform for the business by its exact name and town. Use only profiles that EXIST and are the business's own; never create a fake or duplicate profile, and never buy or write reviews.",
+      "A profile that needs the owner's login to claim: prepare the facts (`get-client-facts`) and put the one step on Needs you (`needs-you-add`, kind message, copy-ready).",
+      "Add each real profile URL to the Organization `sameAs` on the home page. " + SITE_CHANGE,
+      "Re-run `geo-audit`: the \"No review-platform profile in sameAs\" finding resolves, or each platform is named as not available with why.",
+    ],
+    tools: ["geo-audit", "validate-schema", "get-client-facts", "needs-you-add", "check-change-scope", "skip-task"],
+    done: "At least one review-platform profile is in sameAs and `geo-audit` no longer reports the missing review profile, or each platform is named as not available, with why.",
+    evidence: "The profile URLs, the JSON-LD change (or its PR) and the geo-audit result.",
+  },
   "w2-geo-baseline": {
     goal: "A baseline: how AI assistants answer the questions this business's customers ask, and whether the business is named or cited.",
     steps: [
