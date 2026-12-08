@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from "react";
+import { act, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,8 +35,9 @@ vi.mock("@/hooks/useWorkspaceIsolationControls", () => ({ useWorkspaceIsolationC
 // The admin Env editor stays a stub; the member's My env (memberMode) is the real editor.
 vi.mock("./environment-variables-editor", async (importActual) => {
   const actual = await importActual<typeof import("./environment-variables-editor")>();
+  const Actual = actual.EnvironmentVariablesEditor as unknown as ComponentType<Record<string, unknown>>;
   return { ...actual, EnvironmentVariablesEditor: (props: { memberMode?: boolean }) =>
-    props.memberMode ? <actual.EnvironmentVariablesEditor {...(props as never)} /> : <div data-testid="env-editor" /> };
+    props.memberMode ? <Actual {...props} /> : <div data-testid="env-editor" /> };
 });
 vi.mock("./InlineEditor", () => ({ InlineEditor: ({ value }: { value?: ReactNode }) => <div>{value}</div> }));
 vi.mock("./PathInstructionsModal", () => ({ ChoosePathButton: () => null }));
