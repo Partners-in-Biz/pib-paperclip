@@ -261,7 +261,11 @@ const answerOf = (res: request.Response) => {
           if (RECORD) continue;
           const cell = `${caller} ${route} ${label} ${mode}`;
           if (mode === "enforce" && BOUND.includes(caller)) {
-            if (refused) {
+            if (refused && caller === "R" && label === "repositoryIds [1]") {
+              // PAR-17407: his own session may send ids; one outside his own catalogue is 422, nothing written.
+              expect(answer, cell).toMatch(/^422 /);
+              expect(unchanged, cell).toBe(true);
+            } else if (refused) {
               expect(answer, cell).toBe(REFUSED);
               expect(unchanged, cell).toBe(true);
             } else {
@@ -299,7 +303,7 @@ const answerOf = (res: request.Response) => {
     }
   });
 
-  it("real bodies: NewProjectDialog (no repository: 201, readable to R, O and U; one repository: 403) and onboarding (201)", async () => {
+  it("real bodies: NewProjectDialog (no repository: 201, readable to R, O and U; a repository outside his catalogue: 422) and onboarding (201)", async () => {
     await setMode("enforce");
     const dialog = { name: `Dialog ${randomUUID().slice(0, 8)}`, color: "#6366f1", status: "planned", repositoryIds: [] };
     const made = await as(await board(R)).post(`/api/companies/${Y}/projects`).send(dialog);
@@ -307,8 +311,9 @@ const answerOf = (res: request.Response) => {
     for (const person of [R, O, U]) {
       expect((await as(await board(person)).get(`/api/projects/${made.body.id}`)).status, person).toBe(200);
     }
+    // PAR-17407: his session may send ids (stamped his); "42" is not in his own catalogue.
     const withRepo = await as(await board(R)).post(`/api/companies/${Y}/projects`).send({ ...dialog, repositoryIds: ["42"] });
-    expect(answerOf(withRepo)).toBe(REFUSED);
+    expect(answerOf(withRepo)).toMatch(/^422 /);
     const onboarding = await as(await board(R)).post(`/api/companies/${Y}/projects`)
       .send({ name: `Onboarding ${randomUUID().slice(0, 8)}`, status: "planned", goalIds: [] });
     expect(onboarding.status, JSON.stringify(onboarding.body)).toBe(201);

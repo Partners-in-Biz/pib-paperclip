@@ -161,6 +161,12 @@ export interface Project {
    * `enforce` (PAR-17397 5.0): whether his own project configuration is open.
    */
   memberConfig?: { open: boolean };
+  /**
+   * Present only for that member when `memberConfig.open` (single-project read
+   * and `PUT .../repositories`, PAR-17397 4.2): GitHub repository ids on the
+   * project he did not attach. They stay attached whatever he sends.
+   */
+  lockedRepositoryIds?: string[];
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;

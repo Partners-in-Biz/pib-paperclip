@@ -4,9 +4,11 @@ import { DOOR_CASES, expectedDoorAnswer, restrictedDoorCases, type DoorRoute } f
 
 /**
  * PAR-17405 (PAR-17397 stage 1, plan 5.0): the shared door-case helper run
- * against a row that stays closed in this stage. Every case keeps today's
- * answer, recorded with `DOOR_CASES_RECORD=1` on this branch before any row
- * opens (this stage does not touch `PUT /api/projects/:id/repositories`).
+ * against a row that is still closed. Every case keeps today's answer,
+ * recorded with `DOOR_CASES_RECORD=1`. Stage 3 (PAR-17407) opened
+ * `PUT /api/projects/:id/repositories`, so the live run moved to
+ * `PUT /api/projects/:id/git-authorization` (stage 4 opens it); the unit test
+ * below keeps the repositories row as its example.
  */
 
 const CLOSED = "403 MEMBER_RESTRICTED";
@@ -54,4 +56,23 @@ it("once a stage opens a row, the helper pins runs and keys to 403, a failed rea
   });
 });
 
-await restrictedDoorCases(ROUTE);
+await restrictedDoorCases({
+  row: "PUT /api/projects/:id/git-authorization",
+  body: { grantId: null },
+  routers: (db) => [projectRoutes(db)],
+  today: {
+    "bound session": CLOSED,
+    "run JWT for him": CLOSED,
+    "agent key for him": CLOSED,
+    "project he cannot read": CLOSED,
+    "project in another company": CLOSED,
+    "unknown project": CLOSED,
+    "unrestricted member": "200 {authorizedByUserId,grantId,options}",
+    "instance admin": "200 {authorizedByUserId,grantId,options}",
+    "local board": "200 {authorizedByUserId,grantId,options}",
+    "restricted at off": "200 {authorizedByUserId,grantId,options}",
+    "restricted at report": "200 {authorizedByUserId,grantId,options}",
+    "switch off": CLOSED,
+    "restriction read throws": CLOSED,
+  },
+});

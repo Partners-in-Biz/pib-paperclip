@@ -78,6 +78,35 @@ export async function ownProjectConfigBinding(db: Db, req: Request, companyId: s
 }
 
 /**
+ * For an opened door: the restricted person whose own session acts now under
+ * `enforce` with the release switch on; the stage applies his rule. `report`
+ * records the would-refuse and answers null, as does every caller that is not
+ * restricted: today's code runs. Throws as `ownProjectConfigBinding`.
+ */
+export async function ownProjectConfigPerson(db: Db, req: Request, companyId: string): Promise<string | null> {
+  const binding = await ownProjectConfigBinding(db, req, companyId);
+  if (!binding) return null;
+  if (binding.mode === "enforce") return binding.personId;
+  await recordMemberRestrictionDenial(db, {
+    companyId,
+    personId: binding.personId,
+    ruleId: OWN_PROJECT_CONFIG_RULE_ID,
+    target: `${req.method.toUpperCase()} ${(req.originalUrl ?? req.url).split("?")[0]}`,
+    mode: binding.mode,
+  });
+  return null;
+}
+
+/**
+ * True when `actor` is `personId`'s own browser session and the release
+ * switch is on: a body key classed for his own configuration passes for him
+ * (PAR-17397 4.2, `repositoryIds` on project create) and nobody else.
+ */
+export function ownProjectConfigSession(actor: Request["actor"], personId: string): boolean {
+  return actor?.type === "board" && actor.source === "session" && actor.userId === personId && ownProjectConfigReleaseOn();
+}
+
+/**
  * `memberConfig` of the project read: `{ open }` for a bound caller (his own
  * session under `enforce`), `open` false with the release switch off; absent
  * (undefined) for everybody else, so their answer is today's.

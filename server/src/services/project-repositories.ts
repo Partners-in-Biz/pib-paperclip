@@ -50,6 +50,18 @@ export function resolveProjectRepositorySelection(
   });
 }
 
+/**
+ * PAR-17397 4.2: the GitHub repositories on a project that are not `userId`'s
+ * own attach (no `attachedByUserId`, or another person's). He sees them locked;
+ * `replaceRepositories(..., { protectForUserId })` keeps them whatever he sends.
+ */
+export function lockedProjectRepositoryIds(workspaces: Pick<ProjectWorkspace, "metadata">[], userId: string): string[] {
+  return [...new Set(workspaces.flatMap((workspace) => {
+    const id = workspace.metadata?.githubRepositoryId;
+    return typeof id === "string" && workspace.metadata?.attachedByUserId !== userId ? [id] : [];
+  }))].sort();
+}
+
 /** Register an existing GitHub URL without assuming it is in the connection catalog.
  * No fetch or credential sharing: execution uses the normal repository access policy.
  */
