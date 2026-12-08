@@ -239,6 +239,7 @@ import { registerClientSignals } from "./client-signals.js";
 import { registerPrivacy } from "./privacy.js";
 import { reemitSensitivity, sensitivityOf } from "./register.js";
 import { onReplyIssueUpdated } from "./support.js";
+import { onDraftOutcome } from "./support-drafts.js";
 import { startNewClient } from "./new-client.js";
 import { backfillServices, noteHostedPlan, onServiceStepIssue, runServicesCheck } from "./service-onboarding.js";
 import {
@@ -563,6 +564,11 @@ const plugin = definePlugin({
       await onMailForCare(ctx, event);
     });
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.sendResult), (event) => onSendResult(ctx, event));
+    // A Mailbox draft was sent or deleted: its support case records the first response or the reason, with no agent run (PAR-17319).
+    ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.draftOutcome), async (event) => {
+      if (!event.companyId || !(await isModuleEnabled(ctx, event.companyId, PLUGIN_ID))) return;
+      await onDraftOutcome(ctx, event.companyId, event.payload).catch((error) => ctx.logger.info("CRM draft outcome failed", { error: String(error) }));
+    });
     // The Mailbox's answer for an approved email to a client (keys crm:msg:...); sequence emails (crm:seq:...) are handled above.
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, MAIL_EVENTS.sendResult), (event) => onCareSendResult(ctx, event));
     // The answer for a newsletter confirmation mail (keys crm:nl:...).
