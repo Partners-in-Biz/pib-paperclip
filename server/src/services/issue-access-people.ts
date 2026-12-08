@@ -3,10 +3,13 @@ import {
   heartbeatRuns,
   issueAccessPeople,
   runAccessTasks,
+  runIdentityContexts,
   type Db,
   type IssueAccessPeopleSource,
 } from "@paperclipai/db";
+import { isUuidLike } from "@paperclipai/shared";
 import { loadRunBoundIssue } from "./issue-creation-source.js";
+import { wakeCauseOfRun } from "./run-plugin-caller.js";
 
 /**
  * The people of a task (PAR-16697 plan rev 4, "Target design" 1 and 2).
@@ -24,6 +27,7 @@ import { loadRunBoundIssue } from "./issue-creation-source.js";
  */
 
 type PeopleTx = Pick<Db, "select" | "selectDistinct" | "insert">;
+type LinkTx = PeopleTx & Pick<Db, "execute">;
 
 function distinctIds(values: ReadonlyArray<string | null | undefined> | undefined): string[] {
   return [...new Set((values ?? []).map((value) => value?.trim() ?? "").filter((value) => value.length > 0))];
@@ -70,9 +74,14 @@ export async function addTaskPeople(
  */
 export async function resolveTaskInteraction<T extends {
   companyId: string; issueId: string; status: string; resolvedByUserId: string | null; resolvedByAgentId: string | null;
-}>(tx: PeopleTx, rows: T[]): Promise<T[]> {
+}>(tx: LinkTx, rows: T[], agentWrite: AgentTaskWrite | null = null): Promise<T[]> {
   for (const row of rows) {
-    if (row.status === "pending" || row.resolvedByAgentId) continue;
+    if (row.status === "pending") continue;
+    // Stage 1b: an agent's answer links its proven run, else marks the task unproven.
+    if (row.resolvedByAgentId) {
+      await recordAgentTaskWrite(tx, { companyId: row.companyId, issueId: row.issueId, write: agentWrite });
+      continue;
+    }
     await addTaskPersonForAction(tx, { companyId: row.companyId, issueId: row.issueId, userId: row.resolvedByUserId });
   }
   return rows;
@@ -114,6 +123,126 @@ export async function runAccessTaskIds(
  */
 export function provenActorRunId(actor: { type: string; source?: string; runId?: string | null }): string | null {
   return actor.type === "agent" && actor.source === "agent_jwt" ? actor.runId?.trim() || null : null;
+}
+
+/**
+ * An agent's write to a task (PAR-16697 stage 1b, "Target design" 2).
+ * `proven` only when the run is the caller's own: its run token
+ * (`agent_jwt`), the plugin host's proven tool run, or core acting for the run
+ * it executes. A long-lived key (with or without a run header), a run id in a
+ * body and a plugin-named run are not proven.
+ */
+export type AgentTaskWrite = { runId: string | null; proven: boolean };
+
+/** The agent write of a request actor; null for a person or the system. */
+export function agentTaskWriteFromActor(
+  actor: { type: string; source?: string; runId?: string | null },
+): AgentTaskWrite | null {
+  if (actor.type !== "agent") return null;
+  const proven = provenActorRunId(actor);
+  return proven ? { runId: proven, proven: true } : { runId: actor.runId?.trim() || null, proven: false };
+}
+
+
+/**
+ * Call in the write's transaction. A proven run is linked to the task and puts
+ * its people on it; any other agent write leaves an unproven write row, which
+ * makes the task unclassed until an owner takes it over. Null: not an agent
+ * write, nothing to record.
+ */
+export async function recordAgentTaskWrite(
+  tx: LinkTx,
+  input: { companyId: string; issueId: string; write: AgentTaskWrite | null | undefined },
+): Promise<void> {
+  if (!input.write) return;
+  if (input.write.proven && input.write.runId) {
+    await linkRunToTask(tx, { companyId: input.companyId, runId: input.write.runId, issueId: input.issueId });
+    return;
+  }
+  await addUnprovenWrite(tx, input);
+}
+
+async function addUnprovenWrite(tx: PeopleTx, input: { companyId: string; issueId: string }): Promise<void> {
+  await tx.insert(issueAccessPeople).values({
+    companyId: input.companyId, issueId: input.issueId, userId: null, kind: "unproven_write", source: "from_run",
+  }).onConflictDoNothing();
+}
+
+/**
+ * The people a run carries now: the live rows of every task it is linked to
+ * (and its wake's task), its class person and the person who caused its wake.
+ * Company-scoped: a run of another company carries nobody.
+ */
+export async function runPeople(
+  tx: LinkTx,
+  input: { companyId: string; runId: string },
+): Promise<{ userIds: string[]; taskIds: string[] }> {
+  const [run] = await tx.select({
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+    wakeupRequestId: heartbeatRuns.wakeupRequestId, contextSnapshot: heartbeatRuns.contextSnapshot,
+    classKind: runIdentityContexts.pluginCallerKind, classUserId: runIdentityContexts.pluginCallerUserId,
+  }).from(heartbeatRuns)
+    .leftJoin(runIdentityContexts, and(
+      eq(runIdentityContexts.id, heartbeatRuns.activeIdentityContextId),
+      eq(runIdentityContexts.companyId, heartbeatRuns.companyId),
+    ))
+    .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
+  if (!run) return { userIds: [], taskIds: [] };
+  const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: (run.contextSnapshot ?? null) as Record<string, unknown> | null });
+  return {
+    userIds: distinctIds([run.classKind === "person" ? run.classUserId : null, cause.type === "user" ? cause.userId : null]),
+    taskIds: await runAccessTaskIds(tx, input),
+  };
+}
+
+/**
+ * `linkRunToTask` (plan rev 4, "Target design" 2): links the run to the task
+ * and puts the run's current people on it (`from_run`), in the caller's
+ * transaction. A run core cannot read in the task's company proves nothing: the
+ * task gets an unproven write row instead.
+ */
+export async function linkRunToTask(
+  tx: LinkTx,
+  input: { companyId: string; runId: string; issueId: string },
+): Promise<void> {
+  const [run] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
+  if (!run) {
+    await addUnprovenWrite(tx, input);
+    return;
+  }
+  await tx.insert(runAccessTasks).values(input).onConflictDoNothing();
+  const people = await runPeople(tx, input);
+  await addTaskPeople(tx, {
+    companyId: input.companyId, issueId: input.issueId, source: "from_run", userIds: people.userIds, fromIssueIds: people.taskIds,
+  });
+}
+
+/**
+ * F21, run classing: in the classing transaction the run takes over the links
+ * of the run it continues or retries and of the agent run that caused its
+ * wake (a helper run inherits), then links its wake's task.
+ */
+export async function linkRunAtClassing(
+  tx: LinkTx,
+  input: { companyId: string; runId: string },
+): Promise<void> {
+  const [run] = await tx.select().from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
+  if (!run) return;
+  const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
+  const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
+  const sources = distinctIds([
+    run.retryOfRunId, context?.retryOfRunId as string | undefined, context?.parentRunId as string | undefined,
+    cause.type === "agent" ? cause.runId : null,
+  ]).filter((id) => id !== run.id && isUuidLike(id));
+  const inherited = distinctIds((await Promise.all(sources.map((runId) => runAccessTaskIds(tx, { companyId: input.companyId, runId })))).flat());
+  if (inherited.length > 0) {
+    await tx.insert(runAccessTasks).values(inherited.map((issueId) => ({ companyId: input.companyId, runId: run.id, issueId })))
+      .onConflictDoNothing();
+  }
+  const bound = await loadRunBoundIssue(tx as Db, run);
+  if (bound) await linkRunToTask(tx, { companyId: input.companyId, runId: run.id, issueId: bound.id });
 }
 
 /** The live people of a task, for tests and the stage 1c reader. */
