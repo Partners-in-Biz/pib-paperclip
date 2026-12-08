@@ -8645,6 +8645,17 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/access-people/take-over",
+  tags: ["issues"],
+  summary: "Take a task over as owner",
+  description:
+    "Signed-in company owner only (an instance admin counts as owner); agents, agent keys, run tokens and board keys are refused. Marks the non-owner people and the unproven write rows of the task and its open subtasks as removed, and writes one activity entry per task. A member who acts on the task afterwards is on its list again.",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/issues/{id}/tree-holds",
   tags: ["issues"],

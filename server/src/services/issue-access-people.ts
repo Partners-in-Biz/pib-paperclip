@@ -1,7 +1,9 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import {
+  companyMemberships,
   heartbeatRuns,
   issueAccessPeople,
+  issues,
   runAccessTasks,
   type Db,
   type IssueAccessPeopleSource,
@@ -13,7 +15,8 @@ import { loadRunBoundIssue } from "./issue-creation-source.js";
  *
  * `addTaskPeople` is the only live writer of `issue_access_people` (the
  * one-off backfill, `issue-access-people-backfill.ts`, is the other). It only ever
- * adds: a live row is never replaced, and nothing here removes one. Callers run
+ * adds: a live row is never replaced, and it removes none; the owner
+ * take-over (`takeOverTaskPeople`, stage 2) is the only remover. Callers run
  * it inside the transaction of the action that caused it, so a failed people
  * write fails the action (fail closed).
  *
@@ -131,6 +134,79 @@ export async function listTaskPeople(
 }
 
 const CLOSED_STATUSES = new Set(["done", "cancelled"]);
+
+export interface TaskTakeOverResult {
+  issueId: string;
+  removedUserIds: string[];
+  removedUnprovenWrites: number;
+}
+
+/**
+ * Owner take-over (PAR-16697 plan rev 4, "Target design" 5, stage 2). The only
+ * remover of `issue_access_people`: on the task and its open subtasks (any
+ * depth, reached through closed ones too), it marks every live row of a person
+ * who is not an active owner of the company, and every live unproven write
+ * row, as removed (`removed_at`, `removed_by_user_id`). Owner rows stay. Rows
+ * are never deleted, so a take-over is undone by clearing `removed_at` on the
+ * rows it stamped. A member who acts afterwards is added again by
+ * `addTaskPeople` (the live unique index ignores removed rows).
+ *
+ * The caller checks that `removedByUserId` is a signed-in owner (D2) and runs
+ * this in the transaction that writes the activity entries.
+ */
+export async function takeOverTaskPeople(
+  tx: Pick<Db, "execute" | "select" | "update">,
+  input: { companyId: string; issueId: string; removedByUserId: string },
+): Promise<TaskTakeOverResult[]> {
+  // Company-scoped tree walk; UNION (not UNION ALL) stops on a parent cycle.
+  const treeRows = await tx.execute<{ id: string; status: string }>(sql`
+    WITH RECURSIVE tree(id, status) AS (
+      SELECT ${issues.id}, ${issues.status} FROM ${issues}
+       WHERE ${issues.companyId} = ${input.companyId} AND ${issues.id} = ${input.issueId}
+      UNION
+      SELECT child.id, child.status FROM ${issues} child
+        JOIN tree ON child.parent_id = tree.id
+       WHERE child.company_id = ${input.companyId}
+    )
+    SELECT id, status FROM tree
+  `);
+  const issueIds = [...treeRows]
+    .filter((row) => row.id === input.issueId || !CLOSED_STATUSES.has(row.status))
+    .map((row) => row.id);
+  if (!issueIds.includes(input.issueId)) return [];
+
+  const owners = await tx.select({ userId: companyMemberships.principalId }).from(companyMemberships)
+    .where(and(
+      eq(companyMemberships.companyId, input.companyId),
+      eq(companyMemberships.principalType, "user"),
+      eq(companyMemberships.status, "active"),
+      eq(companyMemberships.membershipRole, "owner"),
+    ));
+  const ownerIds = owners.map((row) => row.userId);
+
+  const removed = await tx.update(issueAccessPeople)
+    .set({ removedAt: new Date(), removedByUserId: input.removedByUserId })
+    .where(and(
+      eq(issueAccessPeople.companyId, input.companyId),
+      inArray(issueAccessPeople.issueId, issueIds),
+      isNull(issueAccessPeople.removedAt),
+      ownerIds.length > 0
+        ? or(eq(issueAccessPeople.kind, "unproven_write"), notInArray(issueAccessPeople.userId, ownerIds))
+        : undefined,
+    ))
+    .returning({ issueId: issueAccessPeople.issueId, userId: issueAccessPeople.userId, kind: issueAccessPeople.kind });
+
+  // Root first, then the subtasks in a stable order.
+  const ordered = [input.issueId, ...issueIds.filter((id) => id !== input.issueId).sort()];
+  return ordered.map((issueId) => {
+    const rows = removed.filter((row) => row.issueId === issueId);
+    return {
+      issueId,
+      removedUserIds: rows.filter((row) => row.kind === "person" && row.userId).map((row) => row.userId!).sort(),
+      removedUnprovenWrites: rows.filter((row) => row.kind === "unproven_write").length,
+    };
+  });
+}
 
 type IssuePeopleRow = {
   id: string;
