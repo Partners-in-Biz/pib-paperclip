@@ -20,6 +20,7 @@ Run `pnpm test && pnpm typecheck` here after any change. `pnpm test` also runs t
 | `sender-scope.ts` | Per-sender suppression, sender identities, unsubscribe tokens (Q1a-3) |
 | `campaign-mode.ts` | Campaign modes `off \| safe \| full` (Off, Safe, Auto): **`agentMay(mode, action, { isClient, reachesClients })`** holds the rule table of the Campaigns plan (PAR-9192 rev. 2, 5.2); `agentMaySetMode` (an agent may lower, never raise) and `agentMayCreateIn` (never in `full`). SEO keeps its own mode code |
 | `canvas-cards.ts` | **`registerCanvasCards({ register, kinds })`**: the three `canvas.cards.*` actions for entity cards on a planning canvas. `register` is `guard.action` (guarded plugins) or `ctx.actions.register` itself. Repeats core's person rules (people only; restricted: hidden/empty; no restriction answer: `MEMBER_RESTRICTION_UNAVAILABLE` refusal), caps text, refuses an `href` that is not one-slash relative. Keys and schemas come from `@paperclipai/shared/canvas-cards`; a plugin that uses it bundles zod (PAR-14389 C.1) |
+| `gemini-files.ts`, `gemini-spend.ts` | Gemini Files API, blocking and background Interactions, paid-tier canary, per-call spend counter (0.35.0, PAR-16199; see "Gemini files and spend") |
 | `skills.ts`, `memory.ts`, `agent-hire.ts`, `done-checks.ts`, `outbox.ts`, `flows.ts`, … | Unchanged helpers (see their headers) |
 
 ## Q5-6: why approvals opened unassigned (root cause)
@@ -146,6 +147,17 @@ Small and additive; nothing here changes what a plugin already sends or reads.
 * **`MailSendResult.provider`** (optional, `resend` for a send through the email provider, absent for Gmail) and **`MailSendResult.replyTo`** (optional: the Reply-To the message went out with). A provider send has no Gmail `threadId` or Message-ID, so a sender that wants to attribute a later reply to its own record keeps `replyTo` and the send's key (Campaigns does).
 * **`HANDOFF_EVENTS.dealAccepted`** (`deal.accepted`, full name `plugin.partnersinbiz.crm.deal.accepted`) and **`DealAccepted`**: the CRM sends it when a client signs a document on the e-sign page (CRM README, "After a signature"). The shape is the CRM's, field for field (`DEAL_ACCEPTED_FIELDS` lists them); `key` is `crm:esign:<documentId>:accepted`, recorded once and re-sent hourly for a day, so a receiver dedupes by `key`. A signed quote also goes out as `quote.accepted` in the shape Billing already reads. The cross-plugin contract test `contract/crm-deal-accepted-contract.spec.ts` reads the CRM's source and fails when the CRM's hand-off and this type disagree (a field added or dropped on one side only).
 * The names follow the existing convention: `HANDOFF_EVENTS` and `MAIL_EVENTS` hold the bare event name and `pluginEvent(PIB_PLUGINS.<sender>, name)` builds the full one a receiver listens to.
+
+## Gemini files and spend (0.35.0, PAR-16199)
+
+For plugin jobs (telephony, accounting), not tool calls: one call can take minutes. No plugin uses it yet.
+
+* **Native fetch only.** `ctx.http.fetch` stringifies binary bodies, so uploads use the worker's own `fetch`, which skips the host's SSRF filter. The module guards itself: `redirect: "error"` on every request, and the resumable upload URL must be `https:` on `generativelanguage.googleapis.com` before any byte goes out. The same `Uint8Array` reaches fetch, never copied.
+* **Files.** `uploadGeminiFile` (resumable start + `upload, finalize`, then a poll for `ACTIVE` bounded by `deadline`), `geminiFileState`, `deleteGeminiFile`, `withGeminiFile` (deletes in `finally`, also when `fn` runs past the deadline), `sweepGeminiFiles` (all pages, own prefix only, older than 10 min). 403 or 404 on our own file means gone (a deleted file answers 403). Names come from `geminiFileDisplayName(plugin, companyId)`: never a person, client or file name.
+* **Calls.** `geminiInteract` (blocking, `store: false`), `geminiStartBackground` (`background: true` needs `store: true`), `geminiReadBackground` (`running | done | failed`, as Studio's `backgroundState`), `geminiDeleteInteraction` (call it right after reading the result). Outcomes are typed as Studio's: `charged: "no"` only for 400/401/403/404/429 on create, everything else `"maybe"`. Output and thinking share `maxOutputTokens`.
+* **`paidTierCanary(ctx, apiKey)`.** A 1-token `gemini-4-neon` call (no Free tier): HTTP 200 means the key bills. Cached 1 h per key hash; any other answer, a throw or an unreadable cache is false, and no content may be sent.
+* **Spend.** Plugin state namespace `gemini-files-spend`: instance `month:YYYY-MM` and `day:YYYY-MM-DD`, company `day:YYYY-MM-DD`, UTC, micro-USD. `reserveGeminiSpend` per call with the worst case (`geminiReserveMicroUsd` with the same `maxOutputTokens`), checks month, day, then the company share (60% of the day cap); a state error refuses. `settleGeminiSpend` is never refused and keeps the reservation without usage. `releaseGeminiSpend` only on `charged: "no"`.
+* **Logs and errors** carry constant text, HTTP statuses, Google's upper-case error status and numbers only: never the key, a URL or query, a prompt, a file name or uri, or output text.
 
 ## Budgets and rules to keep
 
