@@ -168,7 +168,7 @@ The guard judges an agent's call (tool, action, API route) by the kind core clas
 * **Refused.** Kind `none`, no kind sent (a core older than stage 1c), kind `person` with nobody on the list, and a failed members read (`CANNOT_VERIFY_ACCESS`).
 * **`CHANGES_ACCESS(entry)`** flags a table entry that changes access (grants, members, mode, keys). No agent run passes it, whatever its list (D1). A person's own call is judged as without the flag. Tables are flagged in stage 3b.
 * A person's own call, and the modes `off` and `report`, are unchanged; `report` records what `enforce` would refuse.
-* Plugin-to-plugin relays (`actingCaller` to the CRM Drive routes) do not carry kind and people yet (stage 3c), so under `enforce` the CRM refuses an agent's relayed save until then.
+* Plugin-to-plugin relays (`actingCaller` to the CRM Drive routes) do not carry kind and people yet (stage 3c). Until then the CRM's `parseActingCaller` keeps today's verdict for an agent's relayed save: one person is judged as a person's call by him alone; no person is unclassed and refused. A relay is never system work.
 
 ## Budgets and rules to keep
 
