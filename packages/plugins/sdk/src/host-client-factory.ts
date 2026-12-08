@@ -292,9 +292,9 @@ export interface HostServices {
     create(params: WorkerToHostMethods["issues.create"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.create"][1]>;
     update(params: WorkerToHostMethods["issues.update"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.update"][1]>;
     getRelations(params: WorkerToHostMethods["issues.relations.get"][0]): Promise<WorkerToHostMethods["issues.relations.get"][1]>;
-    setBlockedBy(params: WorkerToHostMethods["issues.relations.setBlockedBy"][0]): Promise<WorkerToHostMethods["issues.relations.setBlockedBy"][1]>;
-    addBlockers(params: WorkerToHostMethods["issues.relations.addBlockers"][0]): Promise<WorkerToHostMethods["issues.relations.addBlockers"][1]>;
-    removeBlockers(params: WorkerToHostMethods["issues.relations.removeBlockers"][0]): Promise<WorkerToHostMethods["issues.relations.removeBlockers"][1]>;
+    setBlockedBy(params: WorkerToHostMethods["issues.relations.setBlockedBy"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.relations.setBlockedBy"][1]>;
+    addBlockers(params: WorkerToHostMethods["issues.relations.addBlockers"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.relations.addBlockers"][1]>;
+    removeBlockers(params: WorkerToHostMethods["issues.relations.removeBlockers"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.relations.removeBlockers"][1]>;
     assertCheckoutOwner(params: WorkerToHostMethods["issues.assertCheckoutOwner"][0]): Promise<WorkerToHostMethods["issues.assertCheckoutOwner"][1]>;
     getSubtree(params: WorkerToHostMethods["issues.getSubtree"][0]): Promise<WorkerToHostMethods["issues.getSubtree"][1]>;
     /** `context` carries the host-proven tool run, the wake's cause when the plugin names none (PAR-17088). */
@@ -302,8 +302,8 @@ export interface HostServices {
     requestWakeups(params: WorkerToHostMethods["issues.requestWakeups"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.requestWakeups"][1]>;
     getOrchestrationSummary(params: WorkerToHostMethods["issues.summaries.getOrchestration"][0]): Promise<WorkerToHostMethods["issues.summaries.getOrchestration"][1]>;
     listComments(params: WorkerToHostMethods["issues.listComments"][0]): Promise<WorkerToHostMethods["issues.listComments"][1]>;
-    createComment(params: WorkerToHostMethods["issues.createComment"][0]): Promise<WorkerToHostMethods["issues.createComment"][1]>;
-    createInteraction(params: WorkerToHostMethods["issues.createInteraction"][0]): Promise<WorkerToHostMethods["issues.createInteraction"][1]>;
+    createComment(params: WorkerToHostMethods["issues.createComment"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.createComment"][1]>;
+    createInteraction(params: WorkerToHostMethods["issues.createInteraction"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.createInteraction"][1]>;
     listInteractions(params: WorkerToHostMethods["issues.listInteractions"][0]): Promise<WorkerToHostMethods["issues.listInteractions"][1]>;
     respondInteraction(params: WorkerToHostMethods["issues.respondInteraction"][0]): Promise<WorkerToHostMethods["issues.respondInteraction"][1]>;
     listAttachments(params: WorkerToHostMethods["issues.listAttachments"][0]): Promise<WorkerToHostMethods["issues.listAttachments"][1]>;
@@ -322,8 +322,8 @@ export interface HostServices {
   issueDocuments: {
     list(params: WorkerToHostMethods["issues.documents.list"][0]): Promise<WorkerToHostMethods["issues.documents.list"][1]>;
     get(params: WorkerToHostMethods["issues.documents.get"][0]): Promise<WorkerToHostMethods["issues.documents.get"][1]>;
-    upsert(params: WorkerToHostMethods["issues.documents.upsert"][0]): Promise<WorkerToHostMethods["issues.documents.upsert"][1]>;
-    delete(params: WorkerToHostMethods["issues.documents.delete"][0]): Promise<WorkerToHostMethods["issues.documents.delete"][1]>;
+    upsert(params: WorkerToHostMethods["issues.documents.upsert"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.documents.upsert"][1]>;
+    delete(params: WorkerToHostMethods["issues.documents.delete"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.documents.delete"][1]>;
   };
 
   /** Provides `agents.list`, `agents.get`, `agents.pause`, `agents.resume`, `agents.invoke`. */
@@ -1025,14 +1025,14 @@ export function createHostClientHandlers(
     "issues.relations.get": gated("issues.relations.get", async (params) => {
       return services.issues.getRelations(params);
     }),
-    "issues.relations.setBlockedBy": gated("issues.relations.setBlockedBy", async (params) => {
-      return services.issues.setBlockedBy(params);
+    "issues.relations.setBlockedBy": gated("issues.relations.setBlockedBy", async (params, context) => {
+      return services.issues.setBlockedBy(params, context);
     }),
-    "issues.relations.addBlockers": gated("issues.relations.addBlockers", async (params) => {
-      return services.issues.addBlockers(params);
+    "issues.relations.addBlockers": gated("issues.relations.addBlockers", async (params, context) => {
+      return services.issues.addBlockers(params, context);
     }),
-    "issues.relations.removeBlockers": gated("issues.relations.removeBlockers", async (params) => {
-      return services.issues.removeBlockers(params);
+    "issues.relations.removeBlockers": gated("issues.relations.removeBlockers", async (params, context) => {
+      return services.issues.removeBlockers(params, context);
     }),
     "issues.assertCheckoutOwner": gated("issues.assertCheckoutOwner", async (params) => {
       return services.issues.assertCheckoutOwner(params);
@@ -1052,7 +1052,7 @@ export function createHostClientHandlers(
     "issues.listComments": gated("issues.listComments", async (params) => {
       return services.issues.listComments(params);
     }),
-    "issues.createComment": gated("issues.createComment", async (params) => {
+    "issues.createComment": gated("issues.createComment", async (params, context) => {
       if (params.actorUserId && !capabilitySet.has("issue.comments.create_human_attributed")) {
         throw new CapabilityDeniedError(
           pluginId,
@@ -1060,10 +1060,10 @@ export function createHostClientHandlers(
           "issue.comments.create_human_attributed",
         );
       }
-      return services.issues.createComment(params);
+      return services.issues.createComment(params, context);
     }),
-    "issues.createInteraction": gated("issues.createInteraction", async (params) => {
-      return services.issues.createInteraction(params);
+    "issues.createInteraction": gated("issues.createInteraction", async (params, context) => {
+      return services.issues.createInteraction(params, context);
     }),
     "issues.listInteractions": gated("issues.listInteractions", async (params) => {
       return services.issues.listInteractions(params);
@@ -1099,11 +1099,11 @@ export function createHostClientHandlers(
     "issues.documents.get": gated("issues.documents.get", async (params) => {
       return services.issueDocuments.get(params);
     }),
-    "issues.documents.upsert": gated("issues.documents.upsert", async (params) => {
-      return services.issueDocuments.upsert(params);
+    "issues.documents.upsert": gated("issues.documents.upsert", async (params, context) => {
+      return services.issueDocuments.upsert(params, context);
     }),
-    "issues.documents.delete": gated("issues.documents.delete", async (params) => {
-      return services.issueDocuments.delete(params);
+    "issues.documents.delete": gated("issues.documents.delete", async (params, context) => {
+      return services.issueDocuments.delete(params, context);
     }),
 
     // Agents

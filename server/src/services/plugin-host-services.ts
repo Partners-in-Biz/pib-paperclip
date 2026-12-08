@@ -113,6 +113,7 @@ import {
 } from "./authorization.js";
 import { redactEventPayload, sanitizeRecord } from "../redaction.js";
 import type { WorkerHostCallContext } from "@paperclipai/plugin-sdk";
+import type { AgentTaskWrite } from "./issue-access-people.js";
 import { agentRunActor } from "./planning-canvas-access.js";
 import { boundRunIssueId } from "./run-task-binding.js";
 import { WORKSPACE_OPERATION_FAILURE_REASONS } from "@paperclipai/plugin-sdk";
@@ -1220,6 +1221,23 @@ export function buildHostServices(
     if (toolRun?.agentId && toolRun.runId) return { type: "agent", agentId: toolRun.agentId, runId: toolRun.runId };
     return systemCausingActor("plugin_job");
   };
+  /**
+   * PAR-16697 stage 1b: the agent write of a plugin's task write. The run the
+   * host proved made this tool call (`invocationScope.toolRun`, set only for a
+   * run JWT) is proven; a run or agent the plugin names is not (an unproven
+   * write row). Neither: a person's or the plugin's own write, no agent write.
+   */
+  const pluginAgentWrite = (
+    companyId: string,
+    named: { agentId?: string | null; runId?: string | null },
+    context: WorkerHostCallContext | undefined,
+  ): AgentTaskWrite | null => {
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.companyId === companyId ? scope.toolRun : null;
+    if (toolRun?.agentId && toolRun.runId) return { runId: toolRun.runId, proven: true };
+    const runId = named.runId?.trim() || null, agentId = named.agentId?.trim() || null;
+    return runId || agentId ? { runId, proven: false } : null;
+  };
   const pluginWakeRequestedBy = (cause: ClassedWakeCausingActor) =>
     cause.type === "user" ? { requestedByActorType: "user" as const, requestedByActorId: cause.userId }
       : cause.type === "agent" ? { requestedByActorType: "agent" as const, requestedByActorId: cause.agentId }
@@ -1448,6 +1466,7 @@ export function buildHostServices(
     actorAgentId?: string | null;
     actorUserId?: string | null;
     actorRunId?: string | null;
+    agentWrite?: AgentTaskWrite | null;
   }) => {
     const existing = requireInCompany("Issue", await issues.getById(params.issueId), params.companyId);
     const previous = await issues.getRelationSummaries(params.issueId);
@@ -1455,6 +1474,7 @@ export function buildHostServices(
       blockedByIssueIds: params.blockedByIssueIds,
       actorAgentId: params.actorAgentId ?? null,
       actorUserId: params.actorUserId ?? null,
+      agentWrite: params.agentWrite ?? null,
     } as any);
     const relations = await issues.getRelationSummaries(params.issueId);
     await logPluginActivity({
@@ -2398,6 +2418,8 @@ export function buildHostServices(
           createdByUserId: actorUserId ?? null,
           actorResponsibleUserId: actorUserId ?? null,
           trustExplicitResponsibleUserId: true,
+          // F1 (PAR-16697 stage 1b): only the host's proven tool run is linked; a plugin-named run is unproven.
+          agentWrite: pluginAgentWrite(companyId, { agentId: actorAgentId, runId: actorRunId ?? params.originRunId }, context),
         })) as Issue;
         await logPluginActivity({
           companyId,
@@ -2456,6 +2478,7 @@ export function buildHostServices(
           ...(patch as any),
           actorAgentId,
           actorUserId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: actorAgentId, runId: actorRunId }, context),
         })) as Issue;
         await logPluginActivity({
           companyId,
@@ -2486,7 +2509,7 @@ export function buildHostServices(
           await issues.getRelationSummaries(params.issueId),
         );
       },
-      async setBlockedBy(params) {
+      async setBlockedBy(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         // The echoed relation summary can name a private blocker target, so
@@ -2499,9 +2522,10 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
-      async addBlockers(params) {
+      async addBlockers(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2520,9 +2544,10 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
-      async removeBlockers(params) {
+      async removeBlockers(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2539,6 +2564,7 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
       async assertCheckoutOwner(params) {
@@ -2914,7 +2940,7 @@ export function buildHostServices(
         if (!(await pluginCanReadIssue(issue))) return [];
         return (await issues.listComments(params.issueId)) as IssueComment[];
       },
-      async createComment(params) {
+      async createComment(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2924,7 +2950,8 @@ export function buildHostServices(
         const comment = (await issues.addComment(
           params.issueId,
           params.body,
-          { agentId: params.actorUserId ? undefined : params.authorAgentId, userId: params.actorUserId },
+          { agentId: params.actorUserId ? undefined : params.authorAgentId, userId: params.actorUserId,
+            agentWrite: pluginAgentWrite(companyId, { agentId: params.actorUserId ? null : params.authorAgentId }, context) },
         )) as IssueComment;
         await logPluginActivity({
           companyId,
@@ -3001,12 +3028,13 @@ export function buildHostServices(
 
         return comment;
       },
-      async createInteraction(params) {
+      async createInteraction(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         const interaction = await issueThreadInteractionService(db).create(issue, params.interaction as CreateIssueThreadInteraction, {
           agentId: params.authorAgentId ?? null,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.authorAgentId }, context),
         });
         await logPluginActivity({
           companyId,
@@ -3368,7 +3396,7 @@ export function buildHostServices(
         const doc = await documents.getIssueDocumentByKey(params.issueId, params.key);
         return (doc ?? null) as any;
       },
-      async upsert(params) {
+      async upsert(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -3379,6 +3407,7 @@ export function buildHostServices(
           title: params.title ?? null,
           format: params.format ?? "markdown",
           changeSummary: params.changeSummary ?? null,
+          agentWrite: pluginAgentWrite(companyId, {}, context),
         });
         await logPluginActivity({
           companyId,
@@ -3394,11 +3423,11 @@ export function buildHostServices(
         });
         return result.document as any;
       },
-      async delete(params) {
+      async delete(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
-        await documents.deleteIssueDocument(params.issueId, params.key);
+        await documents.deleteIssueDocument(params.issueId, params.key, null, pluginAgentWrite(companyId, {}, context));
         await logPluginActivity({
           companyId,
           action: "issue.document_deleted",
