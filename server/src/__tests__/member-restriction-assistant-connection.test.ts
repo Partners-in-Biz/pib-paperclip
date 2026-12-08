@@ -269,7 +269,8 @@ describe("assistant connection database support", () => {
     expect(await read(actor)).toMatchObject({ allowed: false });
     // PAR-16697: an assistant connection has no run; it is its person's caller.
     await expect(pluginActingPersonForActor(memberRestrictionResolver(db), actor, companyId, db))
-      .resolves.toEqual({ onBehalfOfUserId: U, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfOrigin: null });
+      .resolves.toEqual({ onBehalfOfUserId: U, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfOrigin: null,
+        onBehalfOfPeople: [U] });
 
     const { actor: ownerActor } = await agentOAuth.authorizeGrant(await agentGrant(O));
     expect(ownerActor).toEqual({ type: "agent", source: "mcp_oauth", agentId, companyId });

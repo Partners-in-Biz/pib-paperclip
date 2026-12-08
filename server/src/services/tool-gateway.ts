@@ -4835,8 +4835,10 @@ export function createToolGatewayService(
   /**
    * The acting person a plugin tool called through this session receives
    * (PAR-12608 4.10, H3): the run's person, read as `resolveConnectionGrant`
-   * reads it, and the run's plugin caller class from the one reader
-   * (PAR-16697 stage 1). A failed read refuses the call with 503.
+   * reads it, and the run's plugin caller class and people from the one reader
+   * (PAR-16697 stage 1). Only a session a run token of that very run opened
+   * (`runProven`) proves the run (stage 1c). A failed read refuses the call
+   * with 503.
    */
   async function pluginActingPersonForSession(session: ToolGatewaySession): Promise<PluginActingPerson> {
     let personId = session.responsibleUserId ?? null;
@@ -4850,7 +4852,7 @@ export function createToolGatewayService(
     }
     try {
       return await pluginActingPersonForUser(memberRestrictionResolver(db), personId, session.companyId, {
-        db, runId: session.runId, agentId: session.agentId,
+        db, runId: session.runId, agentId: session.agentId, proven: session.runProven === true,
       });
     } catch (error) {
       if (!isMemberRestrictionUnavailable(error)) throw error;

@@ -29,6 +29,13 @@ export interface PluginCallerClass {
   origin: SystemWakeOrigin | null;
 }
 
+/**
+ * The classing version written with every new identity row (PAR-16697 stage
+ * 1c). Version 2 links the run to its tasks in the classing transaction (stage
+ * 1b); the reader gives `none` for a row with an older or no version.
+ */
+export const PLUGIN_CALLER_VERSION = 2;
+
 /** The identity cause core writes when no source named a person (run-preparation). */
 export const COMPANY_DEFAULT_IDENTITY_CAUSE = "company_default";
 

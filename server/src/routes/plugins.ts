@@ -854,9 +854,13 @@ export function pluginRoutes(
       recheck ? { fresh: true, record: false } : {});
   }
 
-  /** The acting person a plugin receives (PAR-12608 4.10, H3); a failed restriction read throws 503. */
-  function actingPerson(req: Request, companyId: string | null | undefined): Promise<PluginActingPerson> {
-    return pluginActingPersonForActor(resolveMemberRestriction, req.actor, companyId, db);
+  /**
+   * The acting person a plugin receives (PAR-12608 4.10, H3); a failed restriction read throws 503.
+   * `runId` is the run the plugin is told about when it is not the actor's (a tool run context);
+   * only the actor's own run token proves it (PAR-16697 stage 1c).
+   */
+  function actingPerson(req: Request, companyId: string | null | undefined, runId?: string): Promise<PluginActingPerson> {
+    return pluginActingPersonForActor(resolveMemberRestriction, req.actor, companyId, db, runId === undefined ? {} : { runId });
   }
 
   async function performActionActorContext(req: Request, companyId: string | undefined): Promise<PluginPerformActionActorContext> {
@@ -1186,10 +1190,11 @@ export function pluginRoutes(
     // A run can have no project. Plugins then get an empty projectId, the same
     // value the tool gateway sends, so both paths give plugins one contract.
     // The acting person and the caller class are core's to compute; a value in
-    // the request body is dropped (PAR-16697: kind and origin too).
+    // the request body is dropped (PAR-16697: kind, origin and people too).
     const {
       onBehalfOfUserId: _requestedPerson, onBehalfOfRestricted: _requestedMark,
-      onBehalfOfKind: _requestedKind, onBehalfOfOrigin: _requestedOrigin, ...requestedIds
+      onBehalfOfKind: _requestedKind, onBehalfOfOrigin: _requestedOrigin, onBehalfOfPeople: _requestedPeople,
+      ...requestedIds
     } = requestedRunContext as ToolRunContext;
     const runContext: ToolRunContext = { ...requestedIds, projectId: requestedProjectId ?? "" };
 
@@ -1213,7 +1218,7 @@ export function pluginRoutes(
       res.status(403).json({ error: scopeError });
       return;
     }
-    Object.assign(runContext, await actingPerson(req, runContext.companyId));
+    Object.assign(runContext, await actingPerson(req, runContext.companyId, runContext.runId));
 
     if (req.actor.type === "agent" && toolGatewayDeps) {
       try {
