@@ -6,6 +6,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { activityLog, agentApiKeys, agentWakeupRequests, agents, authSessions, authUsers, boardApiKeys, companyMemberships, principalPermissionGrants, caseAccessSources, caseEvents, caseHandoffs, caseIssueLinks, cases, companies, createDb, documentRevisions, documents, dotAgentBindings, heartbeatRuns, issueComments, issueDocuments, issues, issueWorkProducts } from "@paperclipai/db";
+import { issueAccessPeople, runAccessTasks } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { caseHandoffRoutes } from "../routes/case-handoffs.js";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -381,6 +382,38 @@ describe("durable same-task case handoffs", () => {
       .toMatchObject({ createdByAgentId: f.triage, createdByUserId: null, createdByRunId: runId, revisionNumber: 1 });
     expect(await canActorReadCase(db, { type: "agent", companyId: f.companyId, agentId: f.verifier },
       { id: first.caseId, companyId: f.companyId })).toBe(false);
+  });
+
+  describe("agent writes link the run or mark the task unproven (PAR-17491)", () => {
+    const linked = async (runId: string) => (await db.select({ issueId: runAccessTasks.issueId }).from(runAccessTasks)
+      .where(eq(runAccessTasks.runId, runId))).map(row => row.issueId);
+    const unproven = async (issueId: string) => (await db.select().from(issueAccessPeople)
+      .where(and(eq(issueAccessPeople.issueId, issueId), eq(issueAccessPeople.kind, "unproven_write")))).length > 0;
+
+    it("a kickoff's new task is linked to a run-token run, and marked unproven for a key", async () => {
+      for (const source of ["agent_jwt", "agent_key"] as const) {
+        const f = await fixture(), sourceId = randomUUID();
+        await db.insert(issues).values({ id: sourceId, companyId: f.companyId, title: "Intake", assigneeAgentId: f.triage });
+        const runId = await sourceRun(f.companyId, f.triage, sourceId);
+        const actor = { type: "agent" as const, companyId: f.companyId, agentId: f.triage, runId, source };
+        const first = await f.service.handoff(f.companyId, actor, { ...f.input, toAgentId: f.engineer });
+        expect(await linked(runId), source).toEqual(source === "agent_jwt" ? [first.taskId] : []);
+        expect(await unproven(first.taskId), source).toBe(source === "agent_key");
+      }
+    });
+
+    it("a handoff comment links the run-token run to the task", async () => {
+      const f = await delayedTransfer();
+      expect(await linked(f.runId)).toEqual([f.first.taskId]);
+      expect(await unproven(f.first.taskId)).toBe(false);
+    });
+
+    it("a done request by key marks the task unproven and links nothing", async () => {
+      const f = await terminalFixture();
+      await f.service.handoff(f.companyId, f.actor, f.input);
+      expect(await unproven(f.first.taskId)).toBe(true);
+      expect(await linked(f.runId)).toEqual([]);
+    });
   });
 
   it("rolls back case, task, earlier document, revision, history and audit if a document write fails", async () => {

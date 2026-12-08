@@ -736,6 +736,8 @@ async function materializeDecisionEffect(input: {
       priority: input.issue.priority,
       assigneeAgentId: effect.agentId,
       createdByAgentId: input.issue.assigneeAgentId,
+      // PAR-17491: core commits the decision of the run it executes: a proven write.
+      agentWrite: { runId: input.runId, proven: true },
       workMode: "standard",
       idempotencyKey: `native-delegation:${input.decisionId}`,
       inheritExecutionWorkspaceFromIssueId: input.issue.id,

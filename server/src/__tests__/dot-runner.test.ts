@@ -1,4 +1,5 @@
-import { applyPendingMigrations } from "@paperclipai/db";
+import { applyPendingMigrations, runAccessTasks } from "@paperclipai/db";
+import { listTaskPeople } from "../services/issue-access-people.js";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { createGrokRoutineDispatcher } from "../services/grok-bot/dispatcher.js";
 import { grokRoutineService } from "../services/grok-bot/routine.js";
@@ -388,6 +389,9 @@ describe("durable Dot Runner integration", () => {
       const intake = await db.select().from(issues).where(eq(issues.id, requests[0]!.issueId));
       expect(intake).toHaveLength(1);
       expect(intake[0]).toMatchObject({ assigneeAgentId: f.agent.id, createdByAgentId: f.agent.id, responsibleUserId: f.userId });
+      // PAR-17491: no run proves the bound agent's request, so the intake carries an unproven write row and no run link.
+      expect((await listTaskPeople(db, { companyId: f.company.id, issueId: intake[0]!.id })).map((row) => row.kind)).toContain("unproven_write");
+      expect(await db.select().from(runAccessTasks).where(eq(runAccessTasks.issueId, intake[0]!.id))).toEqual([]);
       expect(await f.broker.capabilities(f.principal)).toMatchObject({ agentId: f.agent.id, responsibleUser: { id: f.userId }, idle: { start: provider === "grok_bot" ? "paperclip_grok_request_turn" : "paperclip_dot_request_turn" } });
       await expect(f.broker.requestTurn(f.principal, "Different request", requestId)).rejects.toThrow("reused");
       const [budget] = await db.insert(budgetPolicies).values({ companyId: f.company.id, scopeType: "company", scopeId: f.company.id,
