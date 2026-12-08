@@ -19,7 +19,7 @@ import {
   runIdentityContexts,
   toolPolicies,
 } from "@paperclipai/db";
-import type { ToolRunContext } from "@paperclipai/plugin-sdk";
+import type { PluginContext, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -33,6 +33,7 @@ import { initializeRunIdentity } from "../services/run-identity.js";
 import { createToolGatewayService } from "../services/tool-gateway.js";
 import type { StorageService } from "../storage/types.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { ADMIN_ONLY, CHANGES_ACCESS, createAccessGuard } from "../../../packages/plugins/pib-plugin-kit/src/access/guard.js";
 
 /**
  * PAR-17368 (plan PAR-16697 rev 4, "Target design" 3, "Verification" stage 1):
@@ -373,6 +374,76 @@ describe("plugin caller at call time database support", () => {
       });
       expect(route.status, JSON.stringify(route.body)).toBe(503);
       expect(received).toHaveLength(0);
+    });
+  });
+
+  /**
+   * PAR-16713 (PAR-16697 stage 3a): what core really hands a plugin on the gateway and the tool route goes into
+   * the real kit guard under `enforce`. The plugin side is a stub context: OWNER owns the company, MEMBER is an
+   * operator with no grant.
+   */
+  describe("the kit guard judges what core sends (stage 3a)", () => {
+    function guarded() {
+      const state = new Map<string, unknown>([["company", { mode: "enforce", rev: 1, userIds: [], receivedAt: new Date().toISOString() }]]);
+      const members = [
+        { principalType: "user", principalId: OWNER, status: "active", membershipRole: "owner" },
+        { principalType: "user", principalId: MEMBER, status: "active", membershipRole: "operator" },
+      ];
+      const tools = new Map<string, (p: unknown, r: ToolRunContext) => Promise<ToolResult>>();
+      const ctx = {
+        state: { get: async (scope: { stateKey: string }) => state.get(scope.stateKey) ?? null },
+        access: { members: { list: async () => members } },
+        db: { query: async () => [] },
+        events: { on: () => undefined, emit: async () => undefined },
+        actions: { register: () => undefined },
+        tools: { register: (name: string, _d: unknown, h: (p: unknown, r: ToolRunContext) => Promise<ToolResult>) => void tools.set(name, h) },
+        logger: { info: () => undefined },
+      } as unknown as PluginContext;
+      const guard = createAccessGuard(ctx, {
+        pluginKey: "partnersinbiz.ads",
+        table: { "tool:view": { resource: "ads.work", action: "view" }, "tool:admin": ADMIN_ONLY, "tool:grant": CHANGES_ACCESS(ADMIN_ONLY) },
+      });
+      for (const name of ["view", "admin", "grant"]) {
+        guard.tool(name, { displayName: name, description: name, parametersSchema: { type: "object" } }, async () => ({ content: "reached" }));
+      }
+      /** "pass" when the guarded handler ran, else "refused", for the context core sent on the last call. */
+      return async (name: "view" | "admin" | "grant") => {
+        expect(received).toHaveLength(1);
+        const out = await tools.get(name)!({}, received[0]!);
+        return out.content === "reached" ? "pass" : "refused";
+      };
+    }
+    const judge = guarded();
+    const verdicts = async () => ({ view: await judge("view"), admin: await judge("admin"), grant: await judge("grant") });
+
+    it("proven system work passes, ADMIN_ONLY too; the flagged entry is refused; on the gateway and the route", async () => {
+      const { runId } = await systemRun();
+      await viaGateway(asRun(runId));
+      expect(await verdicts()).toEqual({ view: "pass", admin: "pass", grant: "refused" });
+      await viaRoute(asRun(runId), runId);
+      expect(await verdicts()).toEqual({ view: "pass", admin: "pass", grant: "refused" });
+    });
+
+    it("the member's run, and a system run once it checks out the member's task, are judged as the member", async () => {
+      const member = await memberRun();
+      await viaGateway(asRun(member.runId));
+      expect(await verdicts()).toEqual({ view: "refused", admin: "refused", grant: "refused" });
+
+      const { runId } = await systemRun();
+      const created = await request(app).post(`/api/companies/${companyId}/issues`).set(asMember)
+        .send({ title: "Member's task for the guard", projectId, status: "todo", assigneeAgentId: agentId });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      const checkout = await request(app).post(`/api/issues/${created.body.id}/checkout`).set(asRun(runId))
+        .send({ agentId, expectedStatuses: ["todo"] });
+      expect(checkout.status, JSON.stringify(checkout.body)).toBe(200);
+      await viaRoute(asRun(runId), runId);
+      expect(await verdicts()).toEqual({ view: "refused", admin: "refused", grant: "refused" });
+    });
+
+    it("a long-lived key naming the system run gets none and is refused, though its person is the owner", async () => {
+      const { runId } = await systemRun();
+      await viaGateway(asKey(runId));
+      expect(await verdicts()).toEqual({ view: "refused", admin: "refused", grant: "refused" });
     });
   });
 });
