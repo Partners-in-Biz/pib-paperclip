@@ -34,6 +34,7 @@
     "db:migrate": "pnpm --filter @paperclipai/db migrate",
     "issue-references:backfill": "pnpm run preflight:workspace-links && tsx scripts/backfill-issue-reference-mentions.ts",
     "issue-access-people:backfill": "pnpm run preflight:workspace-links && node cli/node_modules/tsx/dist/cli.mjs scripts/backfill-issue-access-people.ts",
+    "plugin-caller:shadow-check": "pnpm run preflight:workspace-links && node cli/node_modules/tsx/dist/cli.mjs scripts/plugin-caller-shadow-check.ts",
     "secrets:migrate-inline-env": "tsx scripts/migrate-inline-env-secrets.ts",
     "db:backup": "./scripts/backup-db.sh",
     "paperclipai": "node cli/node_modules/tsx/dist/cli.mjs cli/src/index.ts",
