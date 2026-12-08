@@ -765,7 +765,7 @@ export const MEMBER_RESTRICTION_MOUNT_TABLE: readonly MemberRestrictionMountEntr
       "USE <inline>", "USE \"/api\" apiCompression", "USE httpLogger", "USE privateHostnameGuard",
       "USE cloudRuntimeIdentityMiddleware", "USE cloudWarmStandbyMiddleware", "USE actorMiddleware",
       "USE cloudControlMiddleware", "USE skillAccessRequestContext", "USE errorHandler"] },
-  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" <inline>"] },
+  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" apiRouteNotFound"] },
   { row: 1, rule: "not bound: no company data", mounts: ["USE \"/api/liveness\" livenessRoutes", "USE \"/api/ready\" readinessRoutes"] },
   { row: 2, rule: "refused: only a managed-run bearer or a Cloud inspection permit, never a member's session or key",
     mounts: ["USE \"/api/customer-success/v1\" customerSuccessRoutes"], toProve: MOUNT_TEST },

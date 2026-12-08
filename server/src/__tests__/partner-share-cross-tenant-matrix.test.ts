@@ -173,6 +173,7 @@ const OWNER_NOT_FOUND: Record<string, string> = {
   "GET /api/companies/{companyId}/shared-projects/{shareId}/issues": "a receiving-company route: the host's own outgoing share is not an incoming one",
   "GET /api/companies/{companyId}/shared-projects/{shareId}/issues/{issueId}": "a receiving-company route: the host's own outgoing share is not an incoming one",
   "GET /api/companies/{companyId}/shared-projects/{shareId}/issues/{issueId}/comments": "a receiving-company route: the host's own outgoing share is not an incoming one",
+  "GET /api/projects/{id}/member-env": "answers 404 (no such route) to everyone but a restricted member's own session (PAR-17397 4.5)",
   "POST /api/companies/{companyId}/shared-projects/{shareId}/issues/{issueId}/comments": "a receiving-company route: the host's own outgoing share is not an incoming one",
   "POST /api/companies/{companyId}/shared-projects/{shareId}/issues": "a receiving-company route: the host's own outgoing share is not an incoming one",
   "GET /api/companies/{companyId}/shared-projects/{shareId}/task-requests": "a receiving-company route: the host's own outgoing share is not an incoming one",
@@ -233,6 +234,7 @@ const OWNER_NOT_FOUND: Record<string, string> = {
   "POST /api/projects/{id}/workspaces/{workspaceId}/runtime-services/{action}": "`action` names a workspace command; none is configured",
   "POST /api/tool-gateway/gateways/{gatewayId}/mcp": "JSON-RPC: the empty body answers method-not-found with 404",
   "POST /mcp/gateways/{gatewayPublicId}": "JSON-RPC: the empty body answers method-not-found with 404",
+  "PUT /api/projects/{id}/member-env": "answers 404 (no such route) to everyone but a restricted member's own session (PAR-17397 4.5)",
 };
 
 /**
