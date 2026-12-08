@@ -57,7 +57,7 @@ const notFoundCases = (path: string): readonly DoorCase[] => companyScoped(path)
 
 export interface DoorRoute {
   /**
-   * The route-table row, e.g. `PUT /api/projects/:id/repositories`; `:id` takes a project id and
+   * The route-table row, e.g. `PUT /api/projects/:id/repositories`; `:id` takes a project id, `:secretId` an unknown id and
    * `:companyId` his company (another company and an unknown id in the not-found cases).
    */
   row: string;
@@ -132,7 +132,7 @@ export async function restrictedDoorCases(route: DoorRoute): Promise<void> {
       return row!.id;
     };
     const send = (app: express.Express, projectId: string, headers: Record<string, string> = {}, companyId = Y) => {
-      let call = request(app)[verb](path.replace(":companyId", companyId).replace(/:id(?=\/|$)/, projectId));
+      let call = request(app)[verb](path.replace(":companyId", companyId).replace(/:id(?=\/|$)/, projectId).replace(":secretId", randomUUID()));
       for (const [name, value] of Object.entries(headers)) call = call.set(name, value);
       return route.body === undefined ? call : call.send(route.body as object);
     };

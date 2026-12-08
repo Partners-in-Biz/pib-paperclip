@@ -29,6 +29,7 @@ import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wak
 import { createRunSecretRedactionRegistry } from "../services/run-secret-redaction.js";
 import { notifySecretProposalResolution } from "../services/secret-proposal-notifications.js";
 import { assertCanResolveProposal } from "../services/secret-proposal-authorization.js";
+import { ownProjectConfigPerson } from "../services/member-restriction/own-project-config.js";
 
 type SecretRoutesDeps = {
   heartbeat?: IssueAssignmentWakeupDeps;
@@ -109,6 +110,12 @@ function isCompanyScopedSecret(secret: { scope?: string | null }) {
 export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   const router = Router();
   const svc = secretService(db);
+  // PAR-17397 5.6: a run or key working for a restricted person gets 403 `MEMBER_RESTRICTED`
+  // before the board check; the handler then runs `ownProjectConfigPerson` for his own session.
+  async function assertOwnUserSecretsDoor(req: Parameters<typeof assertBoard>[0]) {
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigPerson(db, req, req.actor.companyId);
+    assertBoard(req);
+  }
   const proposals = createSecretProposalsService(db);
   const access = accessService(db);
   const issues = deps.issues ?? issueService(db);
@@ -727,9 +734,10 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   });
 
   router.get("/companies/:companyId/me/user-secrets", async (req, res) => {
-    assertBoard(req);
+    await assertOwnUserSecretsDoor(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    await ownProjectConfigPerson(db, req, companyId);
     res.json(await svc.listCurrentUserSecretValues(companyId, currentUserId(req)));
   });
 
@@ -737,9 +745,10 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets",
     validate(createUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
+      await ownProjectConfigPerson(db, req, companyId);
       const ownerUserId = currentUserId(req);
       const created = await svc.createCurrentUserSecretValue(
         companyId,
@@ -777,10 +786,11 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets/:secretId",
     validate(updateUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       const secretId = req.params.secretId as string;
       assertCompanyAccess(req, companyId);
+      await ownProjectConfigPerson(db, req, companyId);
       const ownerUserId = currentUserId(req);
       const updated = await svc.updateCurrentUserSecretValue(
         companyId,
@@ -822,10 +832,11 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets/:secretId/rotate",
     validate(rotateUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       const secretId = req.params.secretId as string;
       assertCompanyAccess(req, companyId);
+      await ownProjectConfigPerson(db, req, companyId);
       const ownerUserId = currentUserId(req);
       const rotated = await svc.rotateCurrentUserSecretValue(
         companyId,
@@ -859,10 +870,11 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   );
 
   router.delete("/companies/:companyId/me/user-secrets/:secretId", async (req, res) => {
-    assertBoard(req);
+    await assertOwnUserSecretsDoor(req);
     const companyId = req.params.companyId as string;
     const secretId = req.params.secretId as string;
     assertCompanyAccess(req, companyId);
+    await ownProjectConfigPerson(db, req, companyId);
     const ownerUserId = currentUserId(req);
     const removed = await svc.removeCurrentUserSecretValue(companyId, ownerUserId, secretId);
     if (!removed) {
