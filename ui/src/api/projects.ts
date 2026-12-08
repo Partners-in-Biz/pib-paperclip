@@ -1,6 +1,7 @@
 import type {
   Project,
   ProjectAccessMember,
+  ProjectMemberEnv,
   ProjectRepositoryOptions,
   ProjectGitAuthorization,
   ProjectWorkspace,
@@ -23,6 +24,8 @@ function projectPath(id: string, companyId?: string, suffix = "") {
 export const projectsApi = {
   gitAuthorization: (id: string) => api.get<ProjectGitAuthorization>(projectPath(id, undefined, "/git-authorization")),
   setGitAuthorization: (id: string, grantId: string | null) => api.put<ProjectGitAuthorization>(projectPath(id, undefined, "/git-authorization"), { grantId }),
+  memberEnv: (id: string) => api.get<ProjectMemberEnv>(projectPath(id, undefined, "/member-env")),
+  setMemberEnv: (id: string, bindings: ProjectMemberEnv["bindings"]) => api.put<ProjectMemberEnv>(projectPath(id, undefined, "/member-env"), { bindings }),
   repositoryOptions: (companyId: string) => api.get<ProjectRepositoryOptions>(`/companies/${companyId}/project-repositories`),
   setRepositories: (id: string, repositoryIds: string[]) => api.put<Project>(projectPath(id, undefined, "/repositories"), { repositoryIds }),
   list: (companyId: string, opts: { includeArchived?: boolean } = {}) => {

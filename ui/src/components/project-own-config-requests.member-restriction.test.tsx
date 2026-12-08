@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from "react";
+import { act, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +21,8 @@ const C = "company-1";
 const classify = createRouteClassifier();
 const sent: Array<{ request: string; klass: string }> = [];
 let gitAuth: Record<string, unknown>;
+let memberEnv: Record<string, unknown>;
+let memberEnvPut: ((bindings: Record<string, unknown>) => Response | null) | null;
 
 // The session read is the visit's shell, not a request of these components.
 vi.mock("@/api/auth", () => ({ authApi: { getSession: async () => ({ session: { id: "s", userId: "user-1" }, user: { id: "user-1" },
@@ -30,7 +32,13 @@ vi.mock("../context/CompanyContext", () => ({
   useCompany: () => ({ companies: [{ id: "company-1", issuePrefix: "PAP" }], selectedCompanyId: "company-1", setSelectedCompanyId: vi.fn() }),
 }));
 vi.mock("@/hooks/useWorkspaceIsolationControls", () => ({ useWorkspaceIsolationControls: () => ({ visible: true, loaded: true }) }));
-vi.mock("./environment-variables-editor", () => ({ EnvironmentVariablesEditor: () => <div data-testid="env-editor" /> }));
+// The admin Env editor stays a stub; the member's My env (memberMode) is the real editor.
+vi.mock("./environment-variables-editor", async (importActual) => {
+  const actual = await importActual<typeof import("./environment-variables-editor")>();
+  const Actual = actual.EnvironmentVariablesEditor as unknown as ComponentType<Record<string, unknown>>;
+  return { ...actual, EnvironmentVariablesEditor: (props: { memberMode?: boolean }) =>
+    props.memberMode ? <Actual {...props} /> : <div data-testid="env-editor" /> };
+});
 vi.mock("./InlineEditor", () => ({ InlineEditor: ({ value }: { value?: ReactNode }) => <div>{value}</div> }));
 vi.mock("./PathInstructionsModal", () => ({ ChoosePathButton: () => null }));
 vi.mock("./ProjectAccessMembers", () => ({ ProjectAccessMembers: () => null }));
@@ -45,6 +53,8 @@ const options = { repositories: [{ id: "2", fullName: "me/own", url: "https://gi
 function body(method: string, path: string): unknown {
   if (path.endsWith("/project-repositories")) return options;
   if (path.endsWith("/git-authorization")) return gitAuth;
+  if (path.endsWith("/member-env")) return { bindings: memberEnv };
+  if (path.endsWith("/me/user-secrets")) return [{ definition: { id: "d1", key: "MY_TOKEN", name: "My token", status: "active" }, secret: null }];
   if (path.endsWith("/repositories")) return { ...project, lockedRepositoryIds: [] };
   if (method === "POST" && path.endsWith("/projects")) return { id: "project-new" };
   return {};
@@ -68,12 +78,15 @@ async function click(el: Element | null | undefined) {
   await act(async () => { (el as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   await settle();
 }
+const mySave = () => [...container.querySelectorAll('[data-testid="my-env"] button')].find((b) => b.textContent?.trim() === "Save");
 const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
 
 beforeEach(() => {
   sent.length = 0;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = () => {};
+  memberEnv = { A_VERY_LONG_ENVIRONMENT_VARIABLE_NAME_THAT_KEEPS_GOING: { type: "plain", value: "x".repeat(200) } };
+  memberEnvPut = null;
   gitAuth = { grantId: null, authorizedByUserId: null, options: [{ grantId: "11111111-1111-4111-8111-111111111111", connectionName: "Mine", login: "me" }] };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -85,6 +98,12 @@ beforeEach(() => {
       if (klass !== "open") {
         return new Response(JSON.stringify({ error: "refused", code: MEMBER_RESTRICTED_CODE }), { status: 403, headers: { "Content-Type": "application/json" } });
       }
+    }
+    if (method === "PUT" && url.pathname.endsWith("/member-env")) {
+      const sentBindings = JSON.parse(String(init?.body)).bindings as Record<string, unknown>;
+      const refused = memberEnvPut?.(sentBindings);
+      if (refused) return refused;
+      memberEnv = sentBindings;
     }
     return new Response(JSON.stringify(body(method, url.pathname)), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
@@ -128,5 +147,56 @@ describe("requests of the project screens for a restricted member under enforce"
     await settle();
     expect(sent.map((entry) => entry.request)).toEqual(["GET /api/companies/company-1/project-repositories"]);
     expect(sent.filter((entry) => entry.klass !== "open")).toEqual([]);
+  });
+
+  it("My env reads and writes member-env, never a company route, and says whose runs it applies to", async () => {
+    await mount(<ProjectProperties project={project} onFieldUpdate={() => {}} />);
+    await settle();
+    expect(container.textContent).toContain("My env");
+    expect(container.textContent).toContain("applies to your own runs only");
+    expect(container.textContent).toContain("keeps the project value");
+    const input = container.querySelector<HTMLInputElement>('[data-testid="my-env"] input[aria-label="Variable value"]');
+    expect(input?.value).toBe("x".repeat(200));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "changed");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(mySave());
+    const requests = sent.map((entry) => entry.request);
+    expect(requests).toContain("GET /api/projects/project-1/member-env");
+    expect(requests).toContain("GET /api/companies/company-1/me/user-secrets");
+    expect(requests).toContain("PUT /api/projects/project-1/member-env");
+    expect(requests.filter((r) => /\/secrets|user-secret-definitions|environments/.test(r) && !r.includes("/me/user-secrets"))).toEqual([]);
+    expect(sent.filter((entry) => entry.klass !== "open")).toEqual([]);
+  });
+
+  it("My env offers no company secret source", async () => {
+    await mount(<ProjectProperties project={project} onFieldUpdate={() => {}} />);
+    await settle();
+    const trigger = container.querySelector<HTMLElement>('[data-testid="my-env"] button[aria-label="Value source"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await settle();
+    const menu = document.body.textContent ?? "";
+    expect(menu).toContain("User secret");
+    expect(menu).not.toContain("Organization secret");
+    expect(container.textContent).not.toMatch(/Store as secret|Create secret/);
+  });
+
+  it("a 422 naming a key is shown on that key", async () => {
+    memberEnvPut = () => new Response(JSON.stringify({ error: "My env may not set PATH: reserved", code: "member_env_key_refused", details: { key: "PATH", code: "member_env_key_refused" } }), { status: 422, headers: { "Content-Type": "application/json" } });
+    memberEnv = { PATH: { type: "plain", value: "a" } };
+    await mount(<ProjectProperties project={project} onFieldUpdate={() => {}} />);
+    await settle();
+    const input = container.querySelector<HTMLInputElement>('[data-testid="my-env"] input[aria-label="Variable value"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "b");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(mySave());
+    expect(container.querySelector('[data-testid="my-env"] input[aria-label="Variable name"]')?.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector('[data-testid="my-env"]')?.textContent).toContain("My env may not set PATH");
   });
 });

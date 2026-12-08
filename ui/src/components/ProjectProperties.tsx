@@ -27,6 +27,7 @@ import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { DraftInput } from "./agent-config-primitives";
 import { InlineEditor } from "./InlineEditor";
 import { EnvironmentVariablesEditor } from "./environment-variables-editor";
+import { ProjectMemberEnv } from "./ProjectMemberEnv";
 import { Badge } from "@/components/ui/badge";
 import { ProjectAccessMembers } from "./ProjectAccessMembers";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -525,6 +526,9 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
         </PropertyRow>
         {hostConfigClosed && !ownConfigOpen ? null : repositories ?? <ProjectRepositories key={project.id} project={project} ownOnly={hostConfigClosed} />}
         {hostConfigClosed && !ownConfigOpen ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
+        {ownConfigOpen ? <PropertyRow label={<FieldLabel label="My env" state="idle" />} alignStart valueClassName="min-w-0">
+          <ProjectMemberEnv key={`my-env-${project.id}`} project={project} />
+        </PropertyRow> : null}
         {hostConfigClosed ? null : <PropertyRow
           label={<FieldLabel label="Env" state={fieldState("env")} />}
           alignStart
