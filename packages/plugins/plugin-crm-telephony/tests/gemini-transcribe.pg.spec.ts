@@ -374,6 +374,45 @@ describe.skipIf(!available)("telephony Gemini provider (real Postgres, fake Gemi
     expect(await pendingOf(h)).toEqual({});
   });
 
+  it("a failed R2 read throws (counts an attempt) with the spend released and the slot freed", async () => {
+    const h = harness();
+    const { id } = await seed();
+    const badR2 = (url: string, init: RequestInit) =>
+      url.startsWith("https://r2.example/") ? Promise.resolve(new Response("no", { status: 503 })) : h.gemini.fetch(url, init);
+    const s = makeTranscriptionStep({ deepgram: h.deepgram, audioUrl: async () => "https://r2.example/rec.wav?X-Amz-Signature=s", fetchImpl: badR2, resolveSecret: keys(), clock: h.clock });
+    await expect(h.run(id, s)).rejects.toThrow();
+    expect(h.uploads()).toBe(0);
+    expect(spentDay(h)).toBe(0);
+    expect(await pendingOf(h)).toEqual({});
+  });
+
+  it("a failed upload throws with the spend released and the slot freed", async () => {
+    const h = harness();
+    const { id } = await seed();
+    const badUpload = (url: string, init: RequestInit) =>
+      url === `${G}/upload/v1beta/files` ? Promise.resolve(new Response("{}", { status: 500 })) : h.gemini.fetch(url, init);
+    const s = makeTranscriptionStep({ deepgram: h.deepgram, audioUrl: async () => "https://r2.example/rec.wav?X-Amz-Signature=s", fetchImpl: badUpload, resolveSecret: keys(), clock: h.clock });
+    await expect(h.run(id, s)).rejects.toThrow();
+    expect(h.starts()).toHaveLength(0);
+    expect(spentDay(h)).toBe(0);
+    expect(await pendingOf(h)).toEqual({});
+  });
+
+  it("a slow upload that leaves under 60 s deletes the file and defers with the spend released and the slot freed", async () => {
+    const h = harness();
+    const { id } = await seed();
+    const slowUpload = (url: string, init: RequestInit) => {
+      if (url.startsWith(`${G}/upload/v1beta/files?upload_id=`)) h.advance(200_000);
+      return h.gemini.fetch(url, init);
+    };
+    const s = makeTranscriptionStep({ deepgram: h.deepgram, audioUrl: async () => "https://r2.example/rec.wav?X-Amz-Signature=s", fetchImpl: slowUpload, resolveSecret: keys(), clock: h.clock });
+    expect(await h.run(id, s)).toMatchObject({ defer: { reason: "tick deadline" } });
+    expect(h.gemini.calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([`${G}/v1beta/files/f1`]);
+    expect(h.starts()).toHaveLength(0);
+    expect(spentDay(h)).toBe(0);
+    expect(await pendingOf(h)).toEqual({});
+  });
+
   it("a no-gemini row without a Deepgram key goes dead with the marker's reason (PAR-17448)", async () => {
     const h = harness({ keys: { DEEPGRAM_API_KEY: null } });
     const { id, company } = await seed();
