@@ -121,7 +121,10 @@ const support = await getEmbeddedPostgresTestSupport();
       { companyId: Y, principalType: "user", principalId: O, status: "active", membershipRole: "owner" },
       ...[R, R2].map((principalId) => ({ companyId: Y, principalType: "user", principalId, status: "active", membershipRole: "operator", restricted: true })),
     ]);
-    await db.insert(userSecretDefinitions).values({ companyId: Y, key: "MY_PAT", name: "My PAT", status: "active" });
+    await db.insert(userSecretDefinitions).values([
+      { companyId: Y, key: "MY_PAT", name: "My PAT", status: "active" },
+      { companyId: Y, key: "EXT_PAT", name: "External PAT", status: "active", managedMode: "external_reference" },
+    ]);
   }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
 
   beforeEach(() => setMode("enforce"));
@@ -197,12 +200,46 @@ const support = await getEmbeddedPostgresTestSupport();
     }
   });
 
+  it("he cannot choose a storage reference or provider config on any write verb; nothing is written", async () => {
+    const mine = await create(R, { definitionKey: "MY_PAT", value: "first-secret" });
+    expect(mine.status).toBe(201);
+    const otherId = randomUUID();
+    const refused = [
+      await create(R, { definitionKey: "EXT_PAT", externalRef: "company/secret/path" }),
+      await create(R, { definitionKey: "MY_PAT", value: "x", providerConfigId: otherId }),
+      await create(R, { definitionKey: "MY_PAT", value: "x", providerVersionRef: "v9" }),
+      await as(R, (agent) => agent.patch(`${base()}/${mine.body.id}`).send({ externalRef: "company/secret/path" })),
+      await as(R, (agent) => agent.patch(`${base()}/${mine.body.id}`).send({ value: "y", providerConfigId: otherId })),
+      await as(R, (agent) => agent.post(`${base()}/${mine.body.id}/rotate`).send({ externalRef: "company/secret/path" })),
+      await as(R, (agent) => agent.post(`${base()}/${mine.body.id}/rotate`).send({ value: "y", providerVersionRef: "v9" })),
+    ];
+    for (const res of refused) expect(res.status, JSON.stringify(res.body)).toBe(422);
+    const rows = await stored(R);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: mine.body.id, latestVersion: 1, externalRef: null, status: "active" });
+  });
+
+  it("a definition stored outside Paperclip refuses his value; an unrestricted owner is unchanged", async () => {
+    const own = await create(R, { definitionKey: "EXT_PAT", value: "typed-secret" });
+    expect(own.status).toBe(422);
+    expect(JSON.stringify(own.body)).toContain("outside Paperclip");
+    expect(await stored(R)).toHaveLength(0);
+    // Snapshot of today's answer for the same body from the unrestricted owner (no restriction: the guard is not involved).
+    sessionUser = O;
+    const owner = await request(app).post(base()).send({ definitionKey: "EXT_PAT", value: "typed-secret" });
+    sessionUser = null;
+    expect(`${owner.status}`).not.toBe("403");
+    expect(owner.text).not.toContain("outside Paperclip");
+  });
+
   it("report records the would-refuse and still answers as today", async () => {
+    // The 403 test above leaves its own refusals in the log; count only this call's.
+    await db.delete(activityLog).where(and(eq(activityLog.companyId, Y), eq(activityLog.action, "member_restriction.denied")));
     await setMode("report");
     const res = await create(R, { definitionKey: "MY_PAT", value: "report-secret" });
     expect(res.status).toBe(201);
     const rows = await db.select({ id: activityLog.id }).from(activityLog)
       .where(and(eq(activityLog.companyId, Y), eq(activityLog.responsibleUserId, R), eq(activityLog.action, "member_restriction.denied")));
-    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(1); // one `R-own-project-config` row for the POST: the door and the handler do not both record
   });
 });
