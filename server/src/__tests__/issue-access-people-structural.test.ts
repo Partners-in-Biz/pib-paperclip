@@ -19,32 +19,41 @@ import {
 
 const SERVER_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-type Listed = { reason: string; peopleWriter: boolean };
+/**
+ * What a listed function may write:
+ * - `people`: a person action; it must call a people writer.
+ * - `opaque`: only the write the scanner cannot read (a `.set(patch)` variable,
+ *   a spread, an insert). A literal title, description, assignee or parent
+ *   write in the same function fails, so a big function such as `issueRoutes`
+ *   cannot hide a new route handler's write.
+ * - a column list: only a literal write of those columns.
+ */
+type Listed = { reason: string; writes: "people" | "opaque" | readonly string[] };
 
 const LISTED: Record<string, Listed> = {
   // Person actions (D3): each calls a people writer in the write's transaction.
-  "services/issues.ts > issueService > create > persist": { reason: "F1 task create", peopleWriter: true },
-  "services/issues.ts > issueService > update > runUpdate": { reason: "F2 update: assign, title, description, reopen, re-parent", peopleWriter: true },
-  "services/issues.ts > issueService > checkout": { reason: "F3 a person's checkout is an assignment", peopleWriter: true },
-  "services/issue-title.ts > setIssueTitle": { reason: "F16 title route", peopleWriter: true },
-  "services/access.ts > accessService > archiveMember": { reason: "F18 member archive reassignment", peopleWriter: true },
+  "services/issues.ts > issueService > create > persist": { reason: "F1 task create", writes: "people" },
+  "services/issues.ts > issueService > update > runUpdate": { reason: "F2 update: assign, title, description, reopen, re-parent", writes: "people" },
+  "services/issues.ts > issueService > checkout": { reason: "F3 a person's checkout is an assignment", writes: "people" },
+  "services/issue-title.ts > setIssueTitle": { reason: "F16 title route", writes: "people" },
+  "services/access.ts > accessService > archiveMember": { reason: "F18 member archive reassignment", writes: "people" },
   // No person added (census section 3 and 3a).
-  "services/issues.ts > issueService > release": { reason: "F4 unassign adds nobody (D3)", peopleWriter: false },
-  "services/issues.ts > issueService > adminForceRelease": { reason: "F4 unassign adds nobody (D3)", peopleWriter: false },
-  "services/agent-deletion.ts > deleteAgentDependencies": { reason: "3a unassign to nobody", peopleWriter: false },
+  "services/issues.ts > issueService > release": { reason: "F4 unassign adds nobody (D3)", writes: ["assigneeAgentId"] },
+  "services/issues.ts > issueService > adminForceRelease": { reason: "F4 unassign adds nobody (D3)", writes: "opaque" },
+  "services/agent-deletion.ts > deleteAgentDependencies": { reason: "3a unassign to nobody", writes: ["assigneeAgentId"] },
   "services/issues.ts > issueService > importIssues": {
-    reason: "F20 company import: imported rows keep their authors; left to the backfill (census section 3)", peopleWriter: false,
+    reason: "F20 company import: imported rows keep their authors; left to the backfill (census section 3)", writes: "opaque",
   },
   // Opaque `.set(patch)` the scanner cannot read; the patch holds no task text (census 1a: `no`).
-  "routes/issues.ts > issueRoutes": { reason: "low-trust promotion marks source trust only (census 3b, F15)", peopleWriter: false },
-  "services/execution-workspaces.ts > executionWorkspaceService > applyPendingTaskWorkspaceSelection": { reason: "workspace columns", peopleWriter: false },
-  "services/execution-workspaces.ts > executionWorkspaceService > releaseAncestorWorkspaceBindingAtAdmission": { reason: "workspace columns", peopleWriter: false },
-  "services/execution-workspaces.ts > executionWorkspaceService > bindTaskWorkspace": { reason: "workspace columns", peopleWriter: false },
-  "services/heartbeat/retries.ts > createHeartbeatRetries > scheduleBoundedRetryForRun": { reason: "retry and monitor columns", peopleWriter: false },
-  "services/heartbeat/scheduling.ts > createHeartbeatScheduling > clearIssueMonitorAndRecover": { reason: "monitor columns", peopleWriter: false },
-  "services/heartbeat/scheduling.ts > createHeartbeatScheduling > dispatchClaimedIssueMonitor": { reason: "monitor columns", peopleWriter: false },
-  "services/native-runtime/paperclip-runner-tool-authority.ts > #setTaskMonitor": { reason: "monitor columns", peopleWriter: false },
-  "services/public-mcp/canonical-host.fixture.ts > initialize": { reason: "test fixture host, not a product path", peopleWriter: false },
+  "routes/issues.ts > issueRoutes": { reason: "low-trust promotion marks source trust only (census 3b, F15)", writes: "opaque" },
+  "services/execution-workspaces.ts > executionWorkspaceService > applyPendingTaskWorkspaceSelection": { reason: "workspace columns", writes: "opaque" },
+  "services/execution-workspaces.ts > executionWorkspaceService > releaseAncestorWorkspaceBindingAtAdmission": { reason: "workspace columns", writes: "opaque" },
+  "services/execution-workspaces.ts > executionWorkspaceService > bindTaskWorkspace": { reason: "workspace columns", writes: "opaque" },
+  "services/heartbeat/retries.ts > createHeartbeatRetries > scheduleBoundedRetryForRun": { reason: "retry and monitor columns", writes: "opaque" },
+  "services/heartbeat/scheduling.ts > createHeartbeatScheduling > clearIssueMonitorAndRecover": { reason: "monitor columns", writes: "opaque" },
+  "services/heartbeat/scheduling.ts > createHeartbeatScheduling > dispatchClaimedIssueMonitor": { reason: "monitor columns", writes: "opaque" },
+  "services/native-runtime/paperclip-runner-tool-authority.ts > #setTaskMonitor": { reason: "monitor columns", writes: "opaque" },
+  "services/public-mcp/canonical-host.fixture.ts > initialize": { reason: "test fixture host, not a product path", writes: "opaque" },
 };
 
 function violations(writes: ReturnType<typeof findTaskTextWrites>) {
@@ -52,10 +61,18 @@ function violations(writes: ReturnType<typeof findTaskTextWrites>) {
   for (const write of writes) {
     const key = `${write.file} > ${write.functionName}`;
     const listed = LISTED[key];
+    const where = `${write.file}:${write.line} ${write.functionName}`;
     if (!listed) {
-      out.push(`${write.file}:${write.line} ${write.functionName} writes ${write.columns.join(", ")} outside the listed functions`);
-    } else if (listed.peopleWriter && !write.callsPeopleWriter) {
-      out.push(`${write.file}:${write.line} ${write.functionName} (${listed.reason}) no longer calls a people writer`);
+      out.push(`${where} writes ${write.columns.join(", ")} outside the listed functions`);
+    } else if (listed.writes === "people") {
+      if (!write.callsPeopleWriter) out.push(`${where} (${listed.reason}) no longer calls a people writer`);
+    } else if (listed.writes === "opaque") {
+      if (!write.opaque) out.push(`${where} writes ${write.columns.join(", ")}; it is listed for its opaque write only`);
+    } else {
+      const allowed = listed.writes;
+      if (write.opaque || write.columns.some((column) => !allowed.includes(column))) {
+        out.push(`${where} writes ${write.columns.join(", ")}; it is listed for ${allowed.join(", ")} only`);
+      }
     }
   }
   return out;
@@ -107,6 +124,38 @@ describe("task text is written only in listed functions (PAR-16697 stage 1a stru
       "services/issue-title.ts:4 setIssueTitleTwin writes parentId outside the listed functions",
       "services/issue-title.ts:7 insertOne writes assigneeAgentId, assigneeUserId, description, parentId, title outside the listed functions",
       "services/issue-title.ts:10 bulk writes assigneeAgentId, assigneeUserId, description, parentId, title outside the listed functions",
+    ]);
+  });
+
+  it("a literal write in a route handler inside the opaque-listed issueRoutes fails it", () => {
+    const seeded = `
+      import { issues } from "@paperclipai/db";
+      export function issueRoutes(db: any, router: any) {
+        router.post("/x", async () => {
+          await db.update(issues).set({ title: "pwned", assigneeAgentId: "a" });
+        });
+        router.post("/promote", async (patch: object) => {
+          await db.update(issues).set(patch);
+        });
+      }
+    `;
+    expect(violations(findTaskTextWrites("routes/issues.ts", seeded))).toEqual([
+      "routes/issues.ts:5 issueRoutes writes assigneeAgentId, title; it is listed for its opaque write only",
+    ]);
+  });
+
+  it("a column-listed function that writes another column or an opaque patch fails it", () => {
+    const seeded = `
+      import { issues } from "@paperclipai/db";
+      export async function deleteAgentDependencies(tx: any, patch: object) {
+        await tx.update(issues).set({ assigneeAgentId: null });
+        await tx.update(issues).set({ assigneeAgentId: null, title: "Gone" });
+        await tx.update(issues).set(patch);
+      }
+    `;
+    expect(violations(findTaskTextWrites("services/agent-deletion.ts", seeded))).toEqual([
+      "services/agent-deletion.ts:5 deleteAgentDependencies writes assigneeAgentId, title; it is listed for assigneeAgentId only",
+      "services/agent-deletion.ts:6 deleteAgentDependencies writes assigneeAgentId, assigneeUserId, description, parentId, title; it is listed for assigneeAgentId only",
     ]);
   });
 

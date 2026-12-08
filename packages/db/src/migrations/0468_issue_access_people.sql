@@ -1,3 +1,13 @@
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+-- PAR-17366 (plan PAR-16697 rev 4, "Target design" 1 and 2, stage 1a): the people of a task and the tasks
+-- of a run. Two new tables, empty until the stage 1a write functions run; no column on an existing table.
+-- The foreign keys to `issues` and `heartbeat_runs` take a short SHARE ROW EXCLUSIVE lock on those hot
+-- tables; the lock timeout above makes a busy table fail this migration instead of queueing every writer.
+-- Code from before this migration never reads or writes the tables; its inserts and deletes on `issues`
+-- and `heartbeat_runs` still pass (the foreign keys cascade).
+-- Forward only. Reverting the code leaves both tables in place, unread. Removing them is a NEW migration
+-- (DROP TABLE IF EXISTS "run_access_tasks"; DROP TABLE IF EXISTS "issue_access_people"), never a hand-run
+-- script; export `issue_access_people` first, it holds the people of every task.
 CREATE TABLE "issue_access_people" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"company_id" uuid NOT NULL,

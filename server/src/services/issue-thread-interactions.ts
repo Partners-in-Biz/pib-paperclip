@@ -2561,7 +2561,7 @@ export function issueThreadInteractionService(
           ),
         )
         .returning()
-          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
 
       if (!updated) {
         throw issueThreadInteractionResolutionError(
@@ -2853,7 +2853,7 @@ export function issueThreadInteractionService(
           ),
         )
         .returning()
-          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
 
       if (!resolved) {
         throw issueThreadInteractionResolutionError(
@@ -3184,7 +3184,7 @@ export function issueThreadInteractionService(
           ),
         )
         .returning()
-          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
         if (!row) throw interactionAlreadyResolvedError();
         if (status === "accepted" || status === "rejected") {
           await notifyDeliveryWork(tx, DELIVERY_QUEUES.connection);
@@ -4553,7 +4553,7 @@ export function issueThreadInteractionService(
             ),
           )
           .returning()
-            .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
 
         if (!claimed) {
           throw interactionAlreadyResolvedError();
@@ -4829,7 +4829,7 @@ export function issueThreadInteractionService(
             ),
           )
           .returning()
-            .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
 
         if (!updated) {
           throw interactionAlreadyResolvedError();
@@ -4899,7 +4899,7 @@ export function issueThreadInteractionService(
           ),
         )
         .returning()
-          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
         if (rows[0]) await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(rows[0]));
         if (rows[0]) await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(rows[0]));
         return rows;
@@ -5680,7 +5680,7 @@ export function issueThreadInteractionService(
             ),
           )
           .returning()
-            .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
 
         if (!row) throw interactionAlreadyResolvedError();
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
@@ -5833,7 +5833,7 @@ export function issueThreadInteractionService(
             ),
           )
           .returning()
-            .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows));
         if (!row) throw interactionAlreadyResolvedError();
         await enqueueTerminalIssueInteractionChatPublications(
           tx as unknown as Db,

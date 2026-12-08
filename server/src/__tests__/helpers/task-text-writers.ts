@@ -20,6 +20,11 @@ export type TaskTextWrite = {
   functionName: string;
   kind: "update" | "insert";
   columns: string[];
+  /**
+   * The scanner cannot read the columns: a `.set(patch)` variable, a spread, or
+   * an insert (its rows are not read). `columns` then lists all five.
+   */
+  opaque: boolean;
   /** The innermost named function around the write calls a people writer. */
   callsPeopleWriter: boolean;
 };
@@ -79,18 +84,20 @@ function functionName(node: AstNode, parent: AstNode | undefined): string | null
   return null;
 }
 
-function setColumns(argument: unknown): string[] {
-  if (!isNode(argument) || argument.type !== "ObjectExpression") return [...TASK_TEXT_COLUMNS];
+function setColumns(argument: unknown): { columns: string[]; opaque: boolean } {
+  if (!isNode(argument) || argument.type !== "ObjectExpression") return { columns: [...TASK_TEXT_COLUMNS], opaque: true };
   const columns = new Set<string>();
+  let opaque = false;
   for (const property of argument.properties as AstNode[]) {
     if (property.type === "SpreadElement") {
+      opaque = true;
       for (const column of TASK_TEXT_COLUMNS) columns.add(column);
       continue;
     }
     const name = property.computed ? null : nameOf(property.key);
     if (name && (TASK_TEXT_COLUMNS as readonly string[]).includes(name)) columns.add(name);
   }
-  return [...columns];
+  return { columns: [...columns], opaque };
 }
 
 /** The task-text writes in one source text. */
@@ -122,15 +129,16 @@ export function findTaskTextWrites(file: string, text: string): TaskTextWrite[] 
       const method = nameOf(node.callee.property);
       const [table] = node.arguments as AstNode[];
       if ((method === "update" || method === "insert") && table?.type === "Identifier" && tables.has(table.name as string)) {
-        let columns: string[] = [...TASK_TEXT_COLUMNS];
+        let read = { columns: [...TASK_TEXT_COLUMNS] as string[], opaque: true };
         if (method === "update") {
           // `.update(issues).set(x)`: the member access and call above this one.
           const access = ancestors[ancestors.length - 1];
           const call = ancestors[ancestors.length - 2];
-          columns = access?.type === "MemberExpression" && nameOf(access.property) === "set" && call?.type === "CallExpression"
-            ? setColumns((call.arguments as AstNode[])[0])
-            : [...TASK_TEXT_COLUMNS];
+          if (access?.type === "MemberExpression" && nameOf(access.property) === "set" && call?.type === "CallExpression") {
+            read = setColumns((call.arguments as AstNode[])[0]);
+          }
         }
+        const columns = read.columns;
         if (columns.length > 0) {
           writes.push({
             file,
@@ -138,6 +146,7 @@ export function findTaskTextWrites(file: string, text: string): TaskTextWrite[] 
             functionName: scope.length > 0 ? scope.join(" > ") : "<module>",
             kind: method,
             columns: columns.sort(),
+            opaque: read.opaque,
             callsPeopleWriter: callsPeopleWriter(),
           });
         }
@@ -149,7 +158,7 @@ export function findTaskTextWrites(file: string, text: string): TaskTextWrite[] 
       if (table?.type === "Identifier" && tables.has(table.name as string)) {
         writes.push({
           file, line: lineOf(node.start), functionName: scope.length > 0 ? scope.join(" > ") : "<module>",
-          kind: "insert", columns: [...TASK_TEXT_COLUMNS].sort(), callsPeopleWriter: callsPeopleWriter(),
+          kind: "insert", columns: [...TASK_TEXT_COLUMNS].sort(), opaque: true, callsPeopleWriter: callsPeopleWriter(),
         });
       }
     }
