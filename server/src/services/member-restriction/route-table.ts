@@ -60,6 +60,7 @@ const PLANNING_CANVAS_TEST = "server/src/__tests__/planning-canvas-access-routes
 const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-notes.test.ts";
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
+const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
 
 export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntry[] = [
   // C4b-1a (PAR-12730): the task routes of `routes/issues.ts`. Comments,
@@ -187,13 +188,17 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "POST", path: "/api/projects/:id/workspaces", class: "closed" },
   { method: "PATCH", path: "/api/projects/:id/workspaces/:workspaceId", class: "closed" },
   { method: "DELETE", path: "/api/projects/:id/workspaces/:workspaceId", class: "closed" },
-  // Closed: repositories and git authorization are the company's tool access
-  // (4.6 "tool access"); runtime services need `runtime:*`, which the action
-  // list denies; deleting a project, as deleting a task, is the owner's.
-  { method: "GET", path: "/api/companies/:companyId/project-repositories", class: "closed" },
+  // PAR-17397 4.2 (PAR-17407): his own session lists his own grants'
+  // repositories (5.1) and attaches and detaches them on a project he can edit;
+  // company-owned ones stay. Each handler also calls `ownProjectConfigPerson`,
+  // so a run or key working for him gets 403 (F2).
+  { method: "GET", path: "/api/companies/:companyId/project-repositories", class: "open", test: REPOSITORIES_TEST },
+  { method: "PUT", path: "/api/projects/:id/repositories", class: "open", test: REPOSITORIES_TEST },
+  // Closed: git authorization is the company's tool access (4.6 "tool
+  // access"); runtime services need `runtime:*`, which the action list
+  // denies; deleting a project, as deleting a task, is the owner's.
   { method: "GET", path: "/api/projects/:id/git-authorization", class: "closed" },
   { method: "PUT", path: "/api/projects/:id/git-authorization", class: "closed" },
-  { method: "PUT", path: "/api/projects/:id/repositories", class: "closed" },
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-services/:action", class: "closed" },
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-commands/:action", class: "closed" },
   { method: "DELETE", path: "/api/projects/:id", class: "closed" },

@@ -45,8 +45,21 @@ export type DoorCase = (typeof DOOR_CASES)[number];
 
 const NOT_FOUND_TRIO: readonly DoorCase[] = ["project he cannot read", "project in another company", "unknown project"];
 
+/**
+ * A row whose path names a company and no project
+ * (`GET /api/companies/:companyId/project-repositories`). Its not-found cases
+ * are another company and an unknown company id; "project he cannot read" is
+ * then his own company, so it answers as the bound session.
+ */
+const companyScoped = (path: string) => path.includes(":companyId") && !/:id(?=\/|$)/.test(path);
+const notFoundCases = (path: string): readonly DoorCase[] => companyScoped(path)
+  ? ["project in another company", "unknown project"] : NOT_FOUND_TRIO;
+
 export interface DoorRoute {
-  /** The route-table row, e.g. `PUT /api/projects/:id/repositories`; `:id` takes a project id. */
+  /**
+   * The route-table row, e.g. `PUT /api/projects/:id/repositories`; `:id` takes a project id and
+   * `:companyId` his company (another company and an unknown id in the not-found cases).
+   */
   row: string;
   body?: unknown;
   /** The routers the row lives in, mounted under `/api` behind the auth middleware and the route guard. */
@@ -73,10 +86,11 @@ export function answerOf(res: request.Response): string {
 /** What one case must answer. */
 export function expectedDoorAnswer(route: DoorRoute, name: DoorCase): string | null {
   if (!route.opened) return route.today[name];
-  if (name === "bound session") return route.opened;
+  const path = route.row.split(" ")[1]!;
+  if (name === "bound session" || (name === "project he cannot read" && companyScoped(path))) return route.opened;
   if (name === "run JWT for him" || name === "agent key for him") return "403 MEMBER_RESTRICTED";
   if (name === "restriction read throws") return "503 MEMBER_RESTRICTION_UNAVAILABLE";
-  if (NOT_FOUND_TRIO.includes(name)) return null; // only byte-equal to each other
+  if (notFoundCases(path).includes(name)) return null; // only byte-equal to each other
   return route.today[name];
 }
 
@@ -117,14 +131,14 @@ export async function restrictedDoorCases(route: DoorRoute): Promise<void> {
       await db.insert(projectAccessMembers).values({ companyId: Y, projectId: row!.id, subjectType: "user", subjectId: R });
       return row!.id;
     };
-    const send = (app: express.Express, projectId: string, headers: Record<string, string> = {}) => {
-      let call = request(app)[verb](path.replace(":id", projectId));
+    const send = (app: express.Express, projectId: string, headers: Record<string, string> = {}, companyId = Y) => {
+      let call = request(app)[verb](path.replace(":companyId", companyId).replace(/:id(?=\/|$)/, projectId));
       for (const [name, value] of Object.entries(headers)) call = call.set(name, value);
       return route.body === undefined ? call : call.send(route.body as object);
     };
-    const asUser = async (userId: string, projectId?: string) => {
+    const asUser = async (userId: string, projectId?: string, companyId?: string) => {
       sessionUser = userId;
-      try { return await send(authenticated, projectId ?? await readableProject()); } finally { sessionUser = null; }
+      try { return await send(authenticated, projectId ?? await readableProject(), {}, companyId); } finally { sessionUser = null; }
     };
     const setMode = (mode: "off" | "report" | "enforce") => db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, Y));
     const denials = () => db.select({ id: activityLog.id }).from(activityLog).where(and(eq(activityLog.companyId, Y),
@@ -143,9 +157,9 @@ export async function restrictedDoorCases(route: DoorRoute): Promise<void> {
       },
       "project in another company": async () => {
         const [other] = await db.insert(projects).values({ companyId: X, name: "Other company", privacyOwnerUserId: OX }).returning();
-        return asUser(R, other!.id);
+        return asUser(R, other!.id, X);
       },
-      "unknown project": () => asUser(R, randomUUID()),
+      "unknown project": () => asUser(R, randomUUID(), randomUUID()),
       "unrestricted member": () => asUser(U),
       "instance admin": () => asUser(ADMIN),
       "local board": async () => send(localBoard, await readableProject()),
@@ -225,14 +239,14 @@ export async function restrictedDoorCases(route: DoorRoute): Promise<void> {
       });
     }
 
-    it("the three not-found cases are byte-equal to each other", async () => {
+    it("the not-found cases are byte-equal to each other", async () => {
       const answers = [];
-      for (const name of NOT_FOUND_TRIO) {
+      for (const name of notFoundCases(path)) {
         const res = await cases[name]();
         answers.push({ status: res.status, text: res.text });
       }
       expect(answers[1]).toEqual(answers[0]);
-      expect(answers[2]).toEqual(answers[0]);
+      for (const answer of answers.slice(1)) expect(answer).toEqual(answers[0]);
     });
   });
 }

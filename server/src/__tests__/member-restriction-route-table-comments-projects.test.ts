@@ -105,10 +105,10 @@ const CLOSED_ROWS = [
   "POST /api/projects/:id/workspaces",
   "PATCH /api/projects/:id/workspaces/:workspaceId",
   "DELETE /api/projects/:id/workspaces/:workspaceId",
-  "GET /api/companies/:companyId/project-repositories",
+  // The two repository rows are open since PAR-17407 (their test:
+  // member-restriction-project-repositories.test.ts).
   "GET /api/projects/:id/git-authorization",
   "PUT /api/projects/:id/git-authorization",
-  "PUT /api/projects/:id/repositories",
   "POST /api/projects/:id/workspaces/:workspaceId/runtime-services/:action",
   "POST /api/projects/:id/workspaces/:workspaceId/runtime-commands/:action",
   "DELETE /api/projects/:id",
