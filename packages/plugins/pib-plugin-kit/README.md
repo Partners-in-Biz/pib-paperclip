@@ -159,6 +159,17 @@ For plugin jobs (telephony, accounting), not tool calls: one call can take minut
 * **Spend.** Plugin state namespace `gemini-files-spend`: instance `month:YYYY-MM` and `day:YYYY-MM-DD`, company `day:YYYY-MM-DD`, UTC, micro-USD. `reserveGeminiSpend` per call with the worst case (`geminiReserveMicroUsd` with the same `maxOutputTokens`), checks month, day, then the company share (60% of the day cap); a state error refuses. `settleGeminiSpend` is never refused and keeps the reservation without usage. `releaseGeminiSpend` only on `charged: "no"`.
 * **Logs and errors** carry constant text, HTTP statuses, Google's upper-case error status and numbers only: never the key, a URL or query, a prompt, a file name or uri, or output text.
 
+## Agent runs under the access guard (0.36.0, PAR-16697 stage 3a)
+
+The guard judges an agent's call (tool, action, API route) by the kind core classed its run as (`onBehalfOfKind`) and by everyone on the tasks it works on (`onBehalfOfPeople`), not by one person. The full table is at the top of `src/access/guard.ts`.
+
+* **System work.** Kind `agent_service` with nobody on the list passes with scope `all`, `ADMIN_ONLY` included. Each pass is logged (`Access: system work passed`) with agent, run, origin and key.
+* **People.** Each person is judged as his own call; all must pass. Owners and admins pass by role; a person who is not an active member refuses. Two people limited to their own companies on the key: refused.
+* **Refused.** Kind `none`, no kind sent (a core older than stage 1c), kind `person` with nobody on the list, and a failed members read (`CANNOT_VERIFY_ACCESS`).
+* **`CHANGES_ACCESS(entry)`** flags a table entry that changes access (grants, members, mode, keys). No agent run passes it, whatever its list (D1). A person's own call is judged as without the flag. Tables are flagged in stage 3b.
+* A person's own call, and the modes `off` and `report`, are unchanged; `report` records what `enforce` would refuse.
+* Plugin-to-plugin relays (`actingCaller` to the CRM Drive routes) do not carry kind and people yet (stage 3c), so under `enforce` the CRM refuses an agent's relayed save until then.
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).

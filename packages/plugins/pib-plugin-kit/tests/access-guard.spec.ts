@@ -65,6 +65,11 @@ function fake(mode: "off" | "report" | "enforce" | null, linkedCompanies?: (comp
 
 const user = (userId: string) => ({ type: "user", userId, agentId: null, runId: null });
 const agent = (runId: string | null = RUN) => ({ type: "agent", userId: null, agentId: AGENT, runId });
+/** What core sends for an agent's call since PAR-16697 stage 1c: the class and everyone on its tasks. */
+const people = (kind: "person" | "agent_service" | "none", ...ids: string[]) => ({
+  onBehalfOfUserId: ids[0] ?? null, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: ids,
+});
+const NO_CLASS = "This run could not be classed as system work or as a person's work";
 const refused = (r: unknown) => isRefusal(r) && (r as { code: string }).code === "PERMISSION_DENIED";
 const toolRefused = (r: ToolResult) => typeof r.error === "string" && r.error.startsWith("Access refused");
 
@@ -94,17 +99,25 @@ describe("createAccessGuard: callers of plan 4.4 under enforce", () => {
     for (const caller of [user("gone"), user("stranger"), { type: "user", userId: null }]) expect(refused(await f.act("open", caller))).toBe(true);
   });
 
-  it("agent: decided by the run's person, for actions and tools", async () => {
+  it("agent: decided by the people core sends for the run, for actions and tools (PAR-16697 3a)", async () => {
     const f = fake("enforce");
     f.member("own", "owner");
     f.member("op", "operator", ALLOW_VIEW);
     f.member("bare", "operator");
     for (const [person, pass] of [["own", true], ["op", true], ["bare", false]] as const) {
-      f.setRun({ responsible_user_id: person, status: "running" });
-      noteAccessReceived(f.ctx, CO); // drops the cached run
-      expect(refused(await f.act("view", agent()))).toBe(!pass);
-      expect(toolRefused(await f.tool())).toBe(!pass);
+      expect(refused(await f.act("view", { ...agent(), ...people("person", person) }))).toBe(!pass);
+      expect(toolRefused(await f.tool(people("person", person)))).toBe(!pass);
     }
+    expect(f.n.runs).toBe(0);
+  });
+
+  it("agent: a core that sends no kind is refused, whoever the run's person is, with no run read (PAR-16697 3a)", async () => {
+    const f = fake("enforce");
+    f.member("own", "owner");
+    f.setRun({ responsible_user_id: "own", status: "running" });
+    expect(refused(await f.act("view", agent()))).toBe(true);
+    expect((await f.tool()).error).toContain(NO_CLASS);
+    expect(f.n.runs).toBe(0);
   });
 
   it("agent: no person on the run, run not found, ended, failed read, no runId: refused", async () => {
@@ -124,7 +137,7 @@ describe("createAccessGuard: callers of plan 4.4 under enforce", () => {
   it("a refused tool names no record and points to Setup", async () => {
     const f = fake("enforce");
     const r = await f.tool({ runId: "" });
-    expect(r.error).toBe("Access refused: the person this run works for may not do this (This agent call has no run, so the person it works for is unknown). An owner can change it in Setup under People.");
+    expect(r.error).toBe(`Access refused: the person this run works for may not do this (${NO_CLASS}). An owner can change it in Setup under People.`);
     expect(r.content).toBe(r.error);
     expect(f.emitted).toEqual([{ name: "access.refusal", payload: { companyId: CO, pluginKey: PLUGIN, userId: null, key: "tool:look", permission: "crm.contacts:view", viaAgentId: AGENT } }]);
   });
@@ -163,8 +176,7 @@ describe("scope rule", () => {
     expect(refused(await f.act("view", user("cm")))).toBe(true);
     expect(asked).toHaveLength(1);
     // An agent working for him gets the same list.
-    f.setRun({ responsible_user_id: "cm", status: "running" });
-    expect(await f.act("scopedView", agent())).toEqual({ done: "scopedView" });
+    expect(await f.act("scopedView", { ...agent(), ...people("person", "cm") })).toEqual({ done: "scopedView" });
     expect(asked.at(-1)).toEqual([CO, "cm"]);
   });
 
@@ -244,25 +256,25 @@ describe("acting person from the host (H3)", () => {
     expect(toolCaller({ agentId: AGENT, runId: "", companyId: CO, projectId: "", ...host(" key-person ") }).onBehalfOf).toEqual({ userId: "key-person", restricted: false });
   });
 
-  it("agent: decided by the host's person with no run lookup; a run id is not trusted over it", async () => {
+  it("agent: decided by the host's people with no run lookup; a run id is not trusted over them", async () => {
     const f = fake("enforce");
     f.member("own", "owner");
     f.member("bare", "operator");
     // The run named in the call works for the owner; the host says the call works for "bare".
     f.setRun({ responsible_user_id: "own", status: "running" });
-    expect(refused(await f.act("view", { ...agent(), ...host("bare") }))).toBe(true);
-    expect(toolRefused(await f.tool(host("bare")))).toBe(true);
-    expect(await f.act("view", { ...agent(), ...host("own") })).toEqual({ done: "view" });
+    expect(refused(await f.act("view", { ...agent(), ...people("person", "bare") }))).toBe(true);
+    expect(toolRefused(await f.tool(people("person", "bare")))).toBe(true);
+    expect(await f.act("view", { ...agent(), ...people("person", "own") })).toEqual({ done: "view" });
     expect(f.n.runs).toBe(0);
   });
 
-  it("agent key with no run: takes the key's person instead of a refusal", async () => {
+  it("agent key with no run: takes the key's person, as core sends it, instead of a refusal", async () => {
     const f = fake("enforce");
     f.member("own", "owner");
     f.member("op", "operator", ALLOW_VIEW);
-    expect(await f.act("view", { ...agent(null), ...host("op") })).toEqual({ done: "view" });
-    expect(await f.tool({ runId: "", ...host("own") })).toEqual({ content: "looked" });
-    expect(f.seen.at(-1)?.caller.onBehalfOf).toEqual({ userId: "own", restricted: false });
+    expect(await f.act("view", { ...agent(null), ...people("person", "op") })).toEqual({ done: "view" });
+    expect(await f.tool({ runId: "", ...people("person", "own") })).toEqual({ content: "looked" });
+    expect(f.seen.at(-1)?.caller.onBehalfOf).toEqual({ userId: "own", restricted: false, kind: "person", origin: null, people: ["own"] });
     expect(f.n.runs).toBe(0);
   });
 
@@ -272,10 +284,10 @@ describe("acting person from the host (H3)", () => {
     f.setRun({ responsible_user_id: "own", status: "running" });
     expect(refused(await f.act("view", { ...agent(null), ...host(null) }))).toBe(true);
     expect(refused(await f.act("view", { ...agent(), ...host(null) }))).toBe(true);
-    const noRun = await f.tool({ runId: "", ...host(null) });
-    expect(noRun.error).toContain("This agent call has no run");
-    const noPerson = await f.tool(host(null));
-    expect(noPerson.error).toContain("The run of this call names no person");
+    const noRun = await f.tool({ runId: "", ...people("none") });
+    expect(noRun.error).toContain(NO_CLASS);
+    const noPerson = await f.tool(people("person"));
+    expect(noPerson.error).toContain("This run works for a person, but names nobody");
     expect(f.n.runs).toBe(0);
   });
 

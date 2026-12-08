@@ -60,7 +60,7 @@ describe("guarded call scope (currentAccessCheck)", () => {
       void new Promise((resolve) => setTimeout(resolve, 5)).then(() => ((later = currentAccessCheck()), done()));
       return { ok: true };
     });
-    await f.actions.get("act")!({}, { companyId: CO, actor: { type: "agent", agentId: AGENT, runId: RUN, onBehalfOfUserId: "r-1", onBehalfOfRestricted: true } });
+    await f.actions.get("act")!({}, { companyId: CO, actor: { type: "agent", agentId: AGENT, runId: RUN, onBehalfOfUserId: "r-1", onBehalfOfRestricted: true, onBehalfOfKind: "person", onBehalfOfPeople: ["r-1"] } });
     await finished;
     expect(later?.caller).toMatchObject({ type: "agent", agentId: AGENT, runId: RUN, onBehalfOf: { userId: "r-1", restricted: true } });
   });
