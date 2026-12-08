@@ -19,6 +19,7 @@ import { NAMESPACE } from "../src/namespace.js";
 import { OWN_SCOPE_RULES } from "../src/own-scope.js";
 import { accountVisible, getPostDetail, listPostsRecord, markInboxReadRecord, postVisible, type Viewer } from "../src/service.js";
 import plugin from "../src/worker.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 const EMBEDDED = fileURLToPath(new URL("../../../db/node_modules/embedded-postgres/dist/index.js", import.meta.url));
@@ -128,7 +129,7 @@ type Out = { data?: Record<string, unknown>; error?: string; content?: string };
 const items = <T = { id: string }>(out: Out) => (out.data?.items ?? []) as T[];
 /** An agent's run for MEMBER, as core sends it (the host names the person the run works for). */
 const tool = (w: World, name: string, params: Record<string, unknown> = {}, forMember = true, restricted = true) =>
-  w.harness.executeTool<Out>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", ...(forMember ? { onBehalfOfUserId: MEMBER, onBehalfOfRestricted: restricted } : {}) } as never);
+  w.harness.executeTool<Out>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", ...(forMember ? runFor(MEMBER, { restricted }) : {}) } as never);
 const act = <T = Record<string, unknown>>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 const refusedWith = (result: unknown) => (isRefusal(result) && result.code === PERMISSION_DENIED ? result.message : `not refused: ${JSON.stringify(result)?.slice(0, 200)}`);

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/pib-plugin-kit";
 import { BOARD, CO, bootCare, enableFor, makeDoc, tool } from "./helpers/esign.js";
 import { careSeed, company, type Route } from "./helpers/care.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const JAN = "user-jan";
 const at = "2026-11-01T00:00:00Z";
@@ -68,7 +69,7 @@ async function world(mode: "off" | "report" | "enforce" | null) {
     harness.performAction<T>(key, params, { companyId: CO, actor: { type: "user" as const, userId } });
   /** An agent tool for the person (the host sends the acting person). */
   const asJan = (name: string, params: Record<string, unknown>, userId = JAN) =>
-    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: userId, onBehalfOfRestricted: false });
+    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(userId) });
   /** Refused: a guard refusal or the handler's error. */
   const refused = async (key: string, params: Record<string, unknown>) => {
     const out = await act(key, params).then((value) => value, (error: unknown) => error as Error);
@@ -194,7 +195,7 @@ describe("stage B-3: a limited person on enforce works only on his companies' cl
     // a project another client already holds stays refused
     expect((await link("company:acme", "p-globex")).error).toMatch(/already belongs to/);
     // no acting person: refused
-    const agent = await harness.executeTool<{ error?: string }>("link-client-project", { client: "company:acme", projectId: "p-mine-2" }, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: null, onBehalfOfRestricted: false });
+    const agent = await harness.executeTool<{ error?: string }>("link-client-project", { client: "company:acme", projectId: "p-mine-2" }, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(null, { people: [] }), onBehalfOfKind: "person" });
     expect(agent.error).toBeTruthy();
     // the page action takes the same path, and the link shows for him
     expect((await act("crm.link-client-project", { client: "company:acme", projectId: "p-owner" }).then((v) => v, (e: Error) => ({ error: e.message }))) as { error?: string }).toHaveProperty("error");
