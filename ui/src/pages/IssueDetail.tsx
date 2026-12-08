@@ -373,6 +373,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
 import { IssuePartnerSharing } from "@/components/IssuePartnerSharing";
+import { PartnerCommentList } from "@/components/PartnerCommentList";
 import { usePartnerMarking } from "@/hooks/usePartnerMarking";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
@@ -2597,6 +2598,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
       {/* Chat-style: the button rides inside the thread's scroll viewport with
           the header so nothing sits above the thread in the page flow. */}
       {classicTaskInterfaceEnabled ? loadOlderButton : null}
+      <PartnerCommentList companyId={companyId} issueId={issueId} />
       {classicTaskInterfaceEnabled &&
       commentsInitialLoading &&
       commentsWithRunMeta.length === 0 &&
@@ -7727,6 +7729,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         )}
 
         <IssuePartnerSharing issue={issue} />
+        {issue.externalAuthor ? (
+          <Badge variant="outline" className="max-w-full truncate" data-testid="issue-proposed-by">
+            Proposed by {issue.externalAuthor.companyName ?? "a partner company"}
+          </Badge>
+        ) : null}
 
         {issue.originKind === "routine_execution" && issue.originId && (
           <Link

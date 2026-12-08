@@ -13,6 +13,7 @@ import { heartbeatsApi } from "../api/heartbeats";
 import { assetsApi } from "../api/assets";
 import { accessApi } from "../api/access";
 import { partnerSharesApi } from "../api/partnerShares";
+import { PartnerProposalsList, usePartnerProposals } from "../components/PartnerProposalsList";
 import { PartnerShareDialog, canShowPartnerShare } from "../components/PartnerShareDialog";
 import { usePanel } from "../context/PanelContext";
 import { useCompany } from "../context/CompanyContext";
@@ -405,6 +406,8 @@ export function ProjectDetail() {
     // The default retry already stops on that 404 and retries only transient failures.
     enabled: !!resolvedCompanyId && !!project?.id && canShareWithPartner && !memberGate.closed,
   });
+  const partnerProposalsQuery = usePartnerProposals(resolvedCompanyId, project?.id);
+  const pendingProposals = partnerProposalsQuery.data?.length ?? 0;
   const membershipsQuery = useResourceMemberships(resolvedCompanyId);
   const membershipMutation = useResourceMembershipMutation(resolvedCompanyId);
   const projectMembershipState = project?.id
@@ -845,6 +848,7 @@ export function ProjectDetail() {
             <>
               <Button type="button" size="sm" variant="outline" onClick={() => setPartnerShareOpen(true)}>
                 Share with partner{partnerSharesQuery.data!.shares.some((x) => x.status !== "revoked") ? ` (${partnerSharesQuery.data!.shares.filter((x) => x.status !== "revoked").length})` : ""}
+                {pendingProposals > 0 ? ` · ${pendingProposals} proposed` : ""}
               </Button>
               <PartnerShareDialog
                 open={partnerShareOpen}
@@ -870,6 +874,8 @@ export function ProjectDetail() {
           />}
         </div>
       </div>
+
+      {resolvedCompanyId ? <PartnerProposalsList companyId={resolvedCompanyId} projectId={project.id} /> : null}
 
       <SummarySlotCard
         companyId={resolvedCompanyId}
