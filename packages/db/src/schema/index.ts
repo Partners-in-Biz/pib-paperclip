@@ -291,3 +291,11 @@ export { projectPartnerShares } from "./project_partner_shares.js";
 export { issueExternalShares } from "./issue_external_shares.js";
 export { issuePartnerComments } from "./issue_partner_comments.js";
 export { projectPartnerTaskRequests } from "./project_partner_task_requests.js";
+export {
+  issueAccessPeople,
+  ISSUE_ACCESS_PEOPLE_KINDS,
+  ISSUE_ACCESS_PEOPLE_SOURCES,
+  type IssueAccessPeopleKind,
+  type IssueAccessPeopleSource,
+} from "./issue_access_people.js";
+export { runAccessTasks } from "./run_access_tasks.js";
