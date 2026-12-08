@@ -651,11 +651,14 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   }
 
-  /** The caller class (PAR-16697), passed on as the host does: only a known kind. */
-  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+  /** The caller class (PAR-16697), passed on as the host does: only a known kind; people only as a list. */
+  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin" | "onBehalfOfPeople"> {
     const kind = raw.onBehalfOfKind;
     if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
-    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
+    const people = Array.isArray(raw.onBehalfOfPeople)
+      ? { onBehalfOfPeople: Object.freeze([...new Set(raw.onBehalfOfPeople.map(stringOrNull).filter((id): id is string => id !== null))]) as string[] }
+      : {};
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin), ...people };
   }
 
   function actorTypeOrSystem(value: unknown): PluginPerformActionActorContext["type"] {

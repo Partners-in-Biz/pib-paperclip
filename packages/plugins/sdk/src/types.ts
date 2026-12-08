@@ -287,6 +287,14 @@ export interface PluginActingPersonContext {
   onBehalfOfKind?: "person" | "agent_service" | "none";
   /** The system origin the class came from (e.g. `routine_schedule`), or null. */
   onBehalfOfOrigin?: string | null;
+  /**
+   * Everyone behind the call, read by core at call time (PAR-16697 stage 1c):
+   * for a run, the people of every task it works on, the person who caused its
+   * wake and the people stored when it was classed; for a person's own call,
+   * that person. Empty when nobody is behind the call. A host older than this
+   * SDK leaves it out; treat a missing value as unknown, never as empty.
+   */
+  onBehalfOfPeople?: string[];
 }
 
 /**

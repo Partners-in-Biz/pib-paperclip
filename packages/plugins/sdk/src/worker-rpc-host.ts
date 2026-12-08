@@ -2116,11 +2116,17 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
     };
   }
 
-  /** The host's caller class (PAR-16697), kept only when the host sent a known kind. */
-  function callerClassFrom(raw: PluginActingPersonContext): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+  /** The host's caller class (PAR-16697), kept only when the host sent a known kind; people only when sent as a list. */
+  function callerClassFrom(raw: PluginActingPersonContext): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin" | "onBehalfOfPeople"> {
     const kind = raw.onBehalfOfKind;
     if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
-    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin), ...peopleFrom(raw.onBehalfOfPeople) };
+  }
+
+  function peopleFrom(value: unknown): Pick<PluginActingPersonContext, "onBehalfOfPeople"> {
+    if (!Array.isArray(value)) return {};
+    const people = value.map(stringOrNull).filter((id): id is string => id !== null);
+    return { onBehalfOfPeople: Object.freeze([...new Set(people)]) as string[] };
   }
 
   function actionContextFromParams(params: PerformActionParams): PluginPerformActionContext {

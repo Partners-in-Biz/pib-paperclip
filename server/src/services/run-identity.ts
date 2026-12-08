@@ -16,7 +16,7 @@ import { boundRunIssueId, boundRunIssueIdSql, runTaskContextColumn } from "./run
 import { isUuidLike } from "@paperclipai/shared";
 import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
-import { classifyPluginCaller } from "./run-plugin-caller.js";
+import { classifyPluginCaller, PLUGIN_CALLER_VERSION } from "./run-plugin-caller.js";
 import { linkRunAtClassing } from "./issue-access-people.js";
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
@@ -160,6 +160,7 @@ async function append(
       pluginCallerKind: caller.kind,
       pluginCallerUserId: caller.userId,
       pluginCallerOrigin: caller.origin,
+      pluginCallerVersion: PLUGIN_CALLER_VERSION,
       revision: (last?.revision ?? 0) + 1,
       acceptedAt: input.status === "pending" ? null : new Date(),
     })

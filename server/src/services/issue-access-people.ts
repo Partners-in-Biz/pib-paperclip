@@ -106,7 +106,7 @@ export async function addTaskPersonForAction(
  * data and never names a list. Company-scoped: a run of another company has no tasks.
  */
 export async function runAccessTaskIds(
-  tx: PeopleTx,
+  tx: Pick<Db, "select">,
   input: { companyId: string; runId: string | null | undefined },
 ): Promise<string[]> {
   if (!input.runId) return [];
@@ -198,6 +198,83 @@ export async function runPeople(
   };
 }
 
+/** What the one reader needs of a run's people at call time (stage 1c). */
+export interface RunPeopleAtCall {
+  /** The people of every task linked to the run, read now, the person who caused its wake and the people stored at classing. */
+  userIds: string[];
+  /** A linked task carries a live unproven write row. */
+  unprovenTask: boolean;
+  /** A run the classing took links over from (retried, helper parent, causing run) cannot be read now. */
+  unreadableSourceRun: boolean;
+}
+
+/**
+ * The people of a run at call time (PAR-16697 plan rev 4, "Target design" 3).
+ * People = the live person rows of every task linked to the run (its links and
+ * its wake's task), the person who caused its wake, and the people stored at
+ * classing: the run's own class person and the class person of each run it
+ * took links over from (retried run, helper parent, causing agent run).
+ * Company-scoped: a run of another company is null (no people). An agent wake
+ * that names no causing run counts as an unreadable causing run.
+ */
+export async function runPeopleAtCall(
+  tx: Pick<Db, "select" | "execute">,
+  input: { companyId: string; runId: string },
+): Promise<RunPeopleAtCall | null> {
+  const [run] = await tx.select({
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+    wakeupRequestId: heartbeatRuns.wakeupRequestId, retryOfRunId: heartbeatRuns.retryOfRunId,
+    contextSnapshot: heartbeatRuns.contextSnapshot,
+    classKind: runIdentityContexts.pluginCallerKind, classUserId: runIdentityContexts.pluginCallerUserId,
+  }).from(heartbeatRuns)
+    .leftJoin(runIdentityContexts, and(
+      eq(runIdentityContexts.id, heartbeatRuns.activeIdentityContextId),
+      eq(runIdentityContexts.companyId, heartbeatRuns.companyId),
+    ))
+    .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
+  if (!run) return null;
+  const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
+  const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
+
+  let unreadableSourceRun = cause.type === "agent" && !cause.runId;
+  const sourcePeople: Array<string | null> = [];
+  for (const sourceId of classingSourceRunIds(run, context, cause)) {
+    const [source] = isUuidLike(sourceId)
+      ? await tx.select({ kind: runIdentityContexts.pluginCallerKind, userId: runIdentityContexts.pluginCallerUserId })
+          .from(heartbeatRuns)
+          .leftJoin(runIdentityContexts, and(
+            eq(runIdentityContexts.id, heartbeatRuns.activeIdentityContextId),
+            eq(runIdentityContexts.companyId, heartbeatRuns.companyId),
+          ))
+          .where(and(eq(heartbeatRuns.id, sourceId), eq(heartbeatRuns.companyId, input.companyId)))
+      : [];
+    if (!source) {
+      unreadableSourceRun = true;
+      continue;
+    }
+    sourcePeople.push(source.kind === "person" ? source.userId : null);
+  }
+
+  const taskIds = await runAccessTaskIds(tx, input);
+  const rows = taskIds.length === 0 ? [] : await tx.select({ userId: issueAccessPeople.userId, kind: issueAccessPeople.kind })
+    .from(issueAccessPeople)
+    .where(and(
+      eq(issueAccessPeople.companyId, input.companyId),
+      inArray(issueAccessPeople.issueId, taskIds),
+      isNull(issueAccessPeople.removedAt),
+    ));
+  return {
+    userIds: distinctIds([
+      run.classKind === "person" ? run.classUserId : null,
+      cause.type === "user" ? cause.userId : null,
+      ...sourcePeople,
+      ...rows.filter((row) => row.kind === "person").map((row) => row.userId),
+    ]).sort(),
+    unprovenTask: rows.some((row) => row.kind === "unproven_write"),
+    unreadableSourceRun,
+  };
+}
+
 /**
  * `linkRunToTask` (plan rev 4, "Target design" 2): links the run to the task
  * and puts the run's current people on it (`from_run`), in the caller's
@@ -222,6 +299,21 @@ export async function linkRunToTask(
 }
 
 /**
+ * The runs a run takes its links over from at classing: the run it retries,
+ * the run that started it as a helper, and the agent run that caused its wake.
+ */
+function classingSourceRunIds(
+  run: { id: string; retryOfRunId: string | null },
+  context: Record<string, unknown> | null,
+  cause: Awaited<ReturnType<typeof wakeCauseOfRun>>,
+): string[] {
+  return distinctIds([
+    run.retryOfRunId, context?.retryOfRunId as string | undefined, context?.parentRunId as string | undefined,
+    cause.type === "agent" ? cause.runId : null,
+  ].map((id) => (typeof id === "string" ? id : null))).filter((id) => id !== run.id);
+}
+
+/**
  * F21, run classing: in the classing transaction the run takes over the links
  * of the run it continues or retries and of the agent run that caused its
  * wake (a helper run inherits), then links its wake's task.
@@ -235,10 +327,7 @@ export async function linkRunAtClassing(
   if (!run) return;
   const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
   const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
-  const sources = distinctIds([
-    run.retryOfRunId, context?.retryOfRunId as string | undefined, context?.parentRunId as string | undefined,
-    cause.type === "agent" ? cause.runId : null,
-  ]).filter((id) => id !== run.id && isUuidLike(id));
+  const sources = classingSourceRunIds(run, context, cause).filter((id) => isUuidLike(id));
   const inherited = distinctIds((await Promise.all(sources.map((runId) => runAccessTaskIds(tx, { companyId: input.companyId, runId })))).flat());
   if (inherited.length > 0) {
     await tx.insert(runAccessTasks).values(inherited.map((issueId) => ({ companyId: input.companyId, runId: run.id, issueId })))
