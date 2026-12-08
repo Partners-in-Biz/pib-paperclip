@@ -1096,6 +1096,29 @@ executor; other migrations remain transactional
 per file. Apply these migrations through `pnpm db:migrate` using a direct
 connection, before enabling the new server and UI.
 
+## The people of a task
+
+Migration 0468 (PAR-16697 stage 1a) adds `issue_access_people` and
+`run_access_tasks`. A live `issue_access_people` row (`removed_at` null) names
+a person whose request led to the task (`kind = 'person'`) or marks an agent
+write that no run proved (`kind = 'unproven_write'`, no user). There is one live
+row per task and user and one live unproven row per task. `run_access_tasks`
+lists the tasks a run works on; stage 1b writes it.
+
+Only `addTaskPeople` (`server/src/services/issue-access-people.ts`) writes
+people, inside the transaction of the action that caused it, so a failed people
+write fails the action. It only adds. The person actions that call it are task
+create (the creator, the parent's list and the list of the caller's run, proven
+by its own run token only; `originRunId` stays audit data), an update that
+assigns, edits the title or description, reopens or re-parents (the new
+parent's list too), a person's checkout to another agent, a comment, comment
+edit or removal, a document write, restore or delete, an attachment added or
+removed, an interaction answer (through `resolveTaskInteraction`), a tree
+restore, and a member archive's reassignment. A status, label or priority change
+adds nobody. `issue-access-people-structural.test.ts` fails when a write to a
+task's title, description, assignee or parent appears outside its listed
+functions. Company imports leave their people to the backfill.
+
 ## Migration snapshots
 
 `drizzle-kit generate` diffs `packages/db/src/schema/` against the newest snapshot in `packages/db/src/migrations/meta/`. That snapshot must describe the schema that every migration produces when they run in order. A snapshot that drifts from the schema makes the *next* migration wrong, because `generate` folds the drift into it. The drift can add a column that an earlier migration already created, which makes that migration fail on a fresh database. It can also drop a column that the schema still uses.

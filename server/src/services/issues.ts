@@ -276,6 +276,7 @@ import { buildIssueChanges } from "./issue-change-receipt.js";
 import { ensurePersonalPrivateProject } from "./projects.js";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
 import { issueThreadInteractionAttentionAgentAllowed } from "./issue-thread-interaction-resolution.js";
+import { addTaskPeople, addTaskPeopleForIssueUpdate, addTaskPersonForAction, runAccessTaskIds } from "./issue-access-people.js";
 
 const ALL_ISSUE_STATUSES = [
   "backlog",
@@ -2099,6 +2100,12 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId" | "title" |
   watchdog?: { agentId: string; instructions?: string | null } | null;
   watchdogActorRunId?: string | null;
   actorRunId?: string | null;
+  /**
+   * The caller's run, only when its own run token proved it (PAR-16697 rev 4,
+   * "Target design" 1). Its tasks' people go on the new task. `originRunId`
+   * and `actorRunId` stay audit data and never name a list.
+   */
+  authenticatedRunId?: string | null;
   actorResponsibleUserId?: string | null;
   trustExplicitResponsibleUserId?: boolean;
   idempotencyKey?: string | null;
@@ -10279,6 +10286,7 @@ export function issueService(db: Db) {
         watchdog,
         watchdogActorRunId,
         actorRunId,
+        authenticatedRunId,
         actorResponsibleUserId,
         trustExplicitResponsibleUserId,
         idempotencyKey: rawIdempotencyKey,
@@ -10891,6 +10899,14 @@ export function issueService(db: Db) {
         await notifyIssueAttentionRetentionWork(tx, { companyId, issueId: values.id, parentId: values.parentId, originKind: values.originKind, originId: values.originId });
         if (values.originKind === "routine_execution") await notifyRoutineExecutionStatus(tx, values.id, companyId);
         const [issue] = await tx.insert(issues).values(values).returning();
+        // F1: the creating person, the parent's list (also the one it was placed
+        // beside) and the list of the caller's proven run, in this transaction.
+        await addTaskPersonForAction(tx, { companyId, issueId: issue.id, userId: issueData.createdByUserId });
+        await addTaskPeople(tx, { companyId, issueId: issue.id, source: "from_parent", fromIssueIds: [issue.parentId, requestedParentId] });
+        if (authenticatedRunId) {
+          await addTaskPeople(tx, { companyId, issueId: issue.id, source: "from_run",
+            fromIssueIds: await runAccessTaskIds(tx, { companyId, runId: authenticatedRunId }) });
+        }
         await attachOwnedDraftImages(tx, issue, issue.description, { userId: issueData.createdByUserId, agentId: issueData.createdByAgentId });
         // A chat takes no grants (plan Q4): its two people read it through the chat rule.
         if (issue.visibility === "private" && !inheritedPrivateSubtree && issueData.createdByAgentId && !isChat) {
@@ -12101,6 +12117,7 @@ export function issueService(db: Db) {
           .returning()
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!updated) return null;
+        await addTaskPeopleForIssueUpdate(tx, receiptExisting, updated, actorUserId ?? null);
         if (externalReset) {
           await resetIssueExternalShares(tx, {
             companyId: updated.companyId, issueIds: [updated.id], reason: externalReset,
@@ -12593,7 +12610,21 @@ export function issueService(db: Db) {
       agentId: string,
       expectedStatuses: string[],
       checkoutRunId: string | null,
+      /** The signed-in person who checked the task out to the agent; null for an agent or system checkout. */
+      actorUserId: string | null = null,
     ) => {
+      // F3 (D3): a person's checkout that changes the assignee is an assignment.
+      const lockAssigneeForCheckout = async (tx: DbTransaction) => actorUserId
+        ? tx.select({ assigneeAgentId: issues.assigneeAgentId }).from(issues).where(eq(issues.id, id)).for("update")
+          .then((rows) => rows[0]?.assigneeAgentId ?? null)
+        : null;
+      const addCheckoutPerson = async <T extends { id: string; companyId: string }>(tx: DbTransaction, row: T | null,
+        previousAssigneeAgentId: string | null): Promise<T | null> => {
+        if (row && actorUserId && previousAssigneeAgentId !== agentId) {
+          await addTaskPersonForAction(tx, { companyId: row.companyId, issueId: row.id, userId: actorUserId });
+        }
+        return row;
+      };
       const issueCompany = await db
         .select({ companyId: issues.companyId })
         .from(issues)
@@ -12673,6 +12704,7 @@ export function issueService(db: Db) {
           )
         : isNull(issues.executionRunId);
       const updated = await db.transaction(async tx => {
+        const previousAssigneeAgentId = await lockAssigneeForCheckout(tx);
         await notifyStatusCardIssueChange(tx, issueCompany.companyId);
         await notifyIssueAttentionRetentionWork(tx, { companyId: issueCompany.companyId, issueId: id });
         await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
@@ -12700,7 +12732,7 @@ export function issueService(db: Db) {
             ),
           )
           .returning()
-          .then((rows) => rows[0] ?? null);
+          .then((rows) => addCheckoutPerson(tx, rows[0] ?? null, previousAssigneeAgentId));
       });
 
       if (updated) {
@@ -12836,6 +12868,7 @@ export function issueService(db: Db) {
                 ),
               )
               .returning()
+              // Only an agent run reaches this adoption (it needs a checkout run); a person's checkout has none.
               .then((rows) => rows[0] ?? null);
           });
           if (adopted) {
@@ -13354,7 +13387,7 @@ export function issueService(db: Db) {
       };
     },
 
-    removeComment: async (commentId: string) => {
+    removeComment: async (commentId: string, actorUserId: string | null = null) => {
       const currentUserRedactionOptions = {
         enabled: (await instanceSettings.getGeneral()).censorUsernameInLogs,
       };
@@ -13372,6 +13405,8 @@ export function issueService(db: Db) {
           .returning();
 
         if (!comment) return null;
+        // F7 (D3): removing text changes what the task tells an agent.
+        await addTaskPersonForAction(tx, { companyId: comment.companyId, issueId: comment.issueId, userId: actorUserId });
 
         await tx
           .update(issues)
@@ -13432,6 +13467,10 @@ export function issueService(db: Db) {
           .returning();
 
         if (!comment) return null;
+        // F7 (D3): a person's comment removal puts that person on the task.
+        if (actor.actorType === "user") {
+          await addTaskPersonForAction(tx, { companyId: comment.companyId, issueId: comment.issueId, userId: actor.userId });
+        }
 
         await tx
           .update(issues)
@@ -13792,6 +13831,8 @@ export function issueService(db: Db) {
         }));
       }
       if (!comment) throw new Error("Failed to create issue comment");
+      // F5 (D3): a person's comment puts that person on the task.
+      if (!actor.agentId) await addTaskPersonForAction(dbOrTx, { companyId: issue.companyId, issueId, userId: actor.userId });
       if (options?.completionReply && actor.agentId && createdByRunId) await acknowledgeChatCompletionReply(dbOrTx, createdByRunId, comment.id);
 
       const boundAttachments: Array<{
@@ -14290,6 +14331,10 @@ export function issueService(db: Db) {
             originatingRunId: registeredRunId,
           })
           .returning();
+        // F11 (D3): a person's attachment puts that person on the task.
+        if (!input.createdByAgentId) {
+          await addTaskPersonForAction(tx, { companyId: issue.companyId, issueId: issue.id, userId: input.createdByUserId });
+        }
         const contentPath = `/api/attachments/${attachment.id}/content`;
         const [artifactWorkProduct] = registeredRunId
           ? await tx
@@ -14429,7 +14474,7 @@ export function issueService(db: Db) {
         .where(eq(issueAttachments.id, id))
         .then((rows) => rows[0] ?? null),
 
-    removeAttachment: async (id: string, options?: { mcpCleanup?: McpAttachmentCleanup | null }) =>
+    removeAttachment: async (id: string, options?: { mcpCleanup?: McpAttachmentCleanup | null; actorUserId?: string | null }) =>
       db.transaction(async (tx) => {
         const existing = await tx
           .select({
@@ -14457,6 +14502,8 @@ export function issueService(db: Db) {
         if (!existing) return null;
 
         await notifyIssueRecovery(tx, { companyId: existing.companyId });
+        // F11 (D3): removing an attachment changes what the task tells an agent.
+        await addTaskPersonForAction(tx, { companyId: existing.companyId, issueId: existing.issueId, userId: options?.actorUserId });
         await tx.delete(issueAttachments).where(eq(issueAttachments.id, id));
         await tx.delete(assets).where(eq(assets.id, existing.assetId));
         if (options?.mcpCleanup?.id === existing.id && options.mcpCleanup.companyId === existing.companyId

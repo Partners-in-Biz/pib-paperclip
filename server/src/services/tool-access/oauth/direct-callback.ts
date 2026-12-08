@@ -29,6 +29,7 @@ import { groupedActions } from "../catalog/action-summary.js";
 
 import { assertOAuthRedirectConstraints, assertOAuthCallbackIssuer } from "./authorization-constraints.js";
 import type { createOrganizationGrantStore } from "../connections/organization-grant.js";
+import { resolveTaskInteraction } from "../../issue-access-people.js";
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value))
     return value as Record<string, unknown>;
@@ -402,7 +403,10 @@ export function createDirectOAuthCallback(db: Db, dependencies: Dependencies) {
                 eq(issueThreadInteractions.id, stateRow.interactionId),
                 eq(issueThreadInteractions.companyId, connection.companyId),
               ),
-            );
+            )
+            // F13: the person who completed the connection answered the confirmation.
+            .returning()
+            .then((rows) => resolveTaskInteraction(tx, rows));
         }
         await syncCredentialBindings(
           connection,

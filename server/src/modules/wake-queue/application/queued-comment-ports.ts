@@ -96,6 +96,8 @@ export interface QueuedCommentQueueTransaction {
     updatedAt: Date;
   }): Promise<boolean>;
   touchIssueUpdatedAt(input: { issueId: string; updatedAt: Date }): Promise<void>;
+  /** F6 (PAR-16697 D3): a person's comment edit puts that person on the task, in this transaction. */
+  addTaskPersonForAction(input: { issueId: string; userId: string }): Promise<void>;
   /** Compare-and-set on `id`; the wake's current status is not re-checked here because the row is already locked for the duration of this transaction. */
   updateWakeQueuedCommentIds(input: {
     wakeId: string;

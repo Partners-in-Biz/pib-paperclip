@@ -26,6 +26,7 @@ import type { RefreshConnectionCatalog } from "../catalog/contracts.js";
 
 import { toApplication } from "../applications/projection.js";
 import { groupedActions } from "../catalog/action-summary.js";
+import { resolveTaskInteraction } from "../../issue-access-people.js";
 
 type Dependencies = {
   now: () => Date;
@@ -441,7 +442,10 @@ export function createCloudOAuthCallback(db: Db, dependencies: Dependencies) {
             resolvedAt: now(),
             updatedAt: now(),
           })
-          .where(eq(issueThreadInteractions.id, stateRow.interactionId));
+          .where(eq(issueThreadInteractions.id, stateRow.interactionId))
+          // F13: the person who completed the connection answered the confirmation.
+          .returning()
+          .then((rows) => resolveTaskInteraction(tx, rows));
       }
     });
     // The transaction above committed the connection's lifecycle write; a

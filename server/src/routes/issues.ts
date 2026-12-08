@@ -56,6 +56,7 @@ import {
 } from "../services/issue-creation-source.js";
 import { activeIssueInteractionCondition, readTaskQuestionContext } from "../services/issue-question-context.js";
 import { setIssueTitle } from "../services/issue-title.js";
+import { provenActorRunId } from "../services/issue-access-people.js";
 import { setIssueTitleSchema } from "@paperclipai/shared";
 import { resolveConfirmationFromComment } from "../services/confirmation-comment-resolution.js";
 import { createIssueReadTiming } from "../services/issue-read-timing.js";
@@ -12121,6 +12122,7 @@ export function issueRoutes(
     const removed = await documentsSvc.deleteIssueDocument(
       issue.id,
       keyParsed.data,
+      req.actor.type === "board" ? req.actor.userId ?? null : null,
     );
     if (!removed) {
       res.status(404).json({ error: "Document not found" });
@@ -13440,6 +13442,8 @@ export function issueRoutes(
         ...(taskBridgeOriginForActor(req) ?? {}),
         id: issueId,
         originRunId: createBody.originRunId ?? actor.runId,
+        // Only the caller's own run token names a run whose people the task takes (PAR-16697).
+        authenticatedRunId: provenActorRunId(req.actor),
         originIdentityContextId: req.actor.identityContextId ?? null,
         executionPolicy,
         ...(sourceTrust ? { sourceTrust } : {}),
@@ -13958,6 +13962,7 @@ export function issueRoutes(
         createdByAgentId: actor.agentId,
         createdByUserId: actor.actorType === "user" ? actor.actorId : null,
         actorRunId: actor.runId,
+        authenticatedRunId: provenActorRunId(req.actor),
         actorResponsibleUserId: authenticatedActorResponsibleUserId(req),
         trustExplicitResponsibleUserId: actor.actorType === "user",
         actorAgentId: actor.agentId,
@@ -17432,6 +17437,7 @@ export function issueRoutes(
           req.body.agentId,
           req.body.expectedStatuses,
           checkoutRunId,
+          req.actor.type === "board" ? req.actor.userId ?? null : null,
         );
       } catch (error) {
         if (isUniqueViolation(error, "issues_open_routine_execution_uq")) {
@@ -19489,7 +19495,8 @@ export function issueRoutes(
           )
         ).deleted;
       } else {
-        removed = activeRun && isLegacyQueuedComment ? await svc.removeComment(commentId) : null;
+        removed = activeRun && isLegacyQueuedComment
+          ? await svc.removeComment(commentId, actor.actorType === "user" ? actor.actorId : null) : null;
       }
       if (!removed) {
         res.status(409).json({
@@ -21356,7 +21363,9 @@ export function issueRoutes(
       );
     }
 
-    const removed = await svc.removeAttachment(attachmentId, { mcpCleanup });
+    const removed = await svc.removeAttachment(attachmentId, {
+      mcpCleanup, actorUserId: req.actor.type === "board" ? req.actor.userId ?? null : null,
+    });
     if (!removed) {
       res.status(404).json({ error: "Attachment not found" });
       return;
