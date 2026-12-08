@@ -237,6 +237,50 @@ describe("client projects", () => {
     await harness.performAction("crm.unlink-client-project", { client: "company:acme", projectId: "proj-acme" }, { companyId: CO, actor: BOARD });
     expect(store.client_projects).toHaveLength(0);
   });
+
+  it("walks contact_companies to surface projects across all of a contact's companies and sibling companies of a projectless holding company", async () => {
+    const { harness, store } = await boot();
+    store.companies!.push({
+      id: "holding",
+      company_id: CO,
+      name: "Holding Co",
+      domain: "holding.co.za",
+      lifecycle: "customer",
+      currency: "ZAR",
+      tags: [],
+      custom: {},
+      human_owned_fields: [],
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    // Ada is already linked to acme (owner); link her to holding too.
+    store.contact_companies!.push({ id: "l-hold", company_id: CO, contact_id: "ada", account_id: "holding", role_label: "buyer", created_at: "2026-01-02T00:00:00Z" });
+    harness.seed({
+      projects: [{ id: "proj-acme", companyId: CO, name: "Acme Website", status: "in_progress" } as never],
+    });
+    await tool(harness, "link-client-project", { client: "company:acme", projectId: "proj-acme", kind: "website" });
+
+    // Querying by contact returns linkedCompanies and relatedCompanyProjects across all of Ada's companies.
+    const byContact = await tool(harness, "list-client-projects", { client: "contact:ada" });
+    expect(byContact.projects).toEqual([]);
+    expect(byContact.linkedCompanies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ client: "company:acme", name: "Acme Plumbing", projectCount: 1 }),
+        expect.objectContaining({ client: "company:holding", name: "Holding Co", projectCount: 0 }),
+      ]),
+    );
+    expect(byContact.relatedCompanyProjects).toEqual([
+      expect.objectContaining({ projectId: "proj-acme", name: "Acme Website", kind: "website", client: "company:acme", companyName: "Acme Plumbing", roleLabel: "owner" }),
+    ]);
+
+    // Querying the projectless holding company surfaces sibling companies' projects via shared contact Ada.
+    const byHolding = await tool(harness, "list-client-projects", { client: "company:holding" });
+    expect(byHolding.projects).toEqual([]);
+    expect(byHolding.relatedCompanyProjects).toEqual([
+      expect.objectContaining({ projectId: "proj-acme", name: "Acme Website", client: "company:acme", companyName: "Acme Plumbing", viaContacts: ["Ada Lovelace"] }),
+    ]);
+    expect(byHolding.next).toContain("relatedCompanyProjects");
+  });
 });
 
 describe("the bundled Connector", () => {

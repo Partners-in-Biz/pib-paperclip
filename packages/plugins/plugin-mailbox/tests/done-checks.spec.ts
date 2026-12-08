@@ -76,6 +76,56 @@ describe("reply done-check", () => {
     expect(needsReply(message("m1", { direction: "outbound" }))).toBe(false);
     expect(unansweredMessage([message("m1", { account_id: "acc-2" })], "acc-1")).toBeNull();
   });
+
+  it("blocks closing when an inbound mail asks for work and no child issue was opened after it arrived", async () => {
+    const workMsg = message("m-work", {
+      subject: "RE: Exclusive Auctions",
+      received_at: ago(15),
+      triage: {
+        category: "client",
+        urgency: 2,
+        needsReply: 0.96,
+        asksForWork: 0.92,
+        phishing: 0,
+        confidence: 0.9,
+        clientKind: "contact",
+        clientRef: "ct-werner",
+        clientName: "Werner Vos",
+        source: "jev",
+        clientSource: "email",
+        decisionIds: {},
+        model: "jev",
+        labels: [],
+      },
+    });
+    const fakeCtx = (children: Array<{ id: string; status: string; createdAt: string }>) =>
+      ({
+        issues: {
+          getSubtree: vi.fn(async () => ({ issues: children })),
+        },
+      }) as never;
+
+    // Draft exists, but NO child issue -> must NOT pass done-check.
+    const noChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([]));
+    expect(noChild.done).toBe(false);
+    expect(noChild.missing?.[0]).toContain("asks for changes or work, but no child issue was opened");
+
+    // Child issue created BEFORE the new work mail (e.g. from an earlier turn on the thread) -> still blocked.
+    const staleChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-old", status: "done", createdAt: ago(120) }]));
+    expect(staleChild.done).toBe(false);
+
+    // Cancelled child issue -> still blocked.
+    const cancelledChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-cancel", status: "cancelled", createdAt: ago(5) }]));
+    expect(cancelledChild.done).toBe(false);
+
+    // Active child issue created after the work mail arrived -> passes.
+    const okChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-new", status: "todo", createdAt: ago(5) }]));
+    expect(okChild).toEqual({ done: true });
+
+    // Agent explicitly cleared asksForWork via correct-triage -> passes without child issue.
+    const clearedMsg = { ...workMsg, triage: { ...workMsg.triage!, asksForWork: 0 } };
+    expect(await checkReplyThread(store([clearedMsg, draft("d1", 5)]), issue(), fakeCtx([]))).toEqual({ done: true });
+  });
 });
 
 describe("the store query", () => {

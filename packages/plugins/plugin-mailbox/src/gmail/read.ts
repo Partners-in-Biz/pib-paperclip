@@ -104,6 +104,7 @@ export interface TriageCorrection {
   category?: string | null;
   urgency?: number | null;
   needsReply?: boolean | null;
+  asksForWork?: boolean | null;
   /** `company:<id>`, `contact:<id>`, or `none`. */
   client?: string | null;
 }
@@ -157,6 +158,11 @@ export async function correctTriage(
     const yes = Boolean(correction.needsReply);
     if (before.needsReply == null || before.needsReply >= 0.5 !== yes) corrections.push(["needs_reply", yes ? "1" : "0"]);
     next.needsReply = yes ? 1 : 0;
+  }
+  if (correction.asksForWork != null) {
+    const yes = Boolean(correction.asksForWork);
+    if (before.asksForWork == null || before.asksForWork >= 0.5 !== yes) corrections.push(["asks_for_work", yes ? "1" : "0"]);
+    next.asksForWork = yes ? 1 : 0;
   }
   if (correction.client != null) {
     const value = correction.client.trim();

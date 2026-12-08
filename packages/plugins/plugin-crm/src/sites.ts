@@ -1127,16 +1127,180 @@ export async function clientProjects(ctx: PluginContext, viewer: Viewer, client:
   return { linked, candidates };
 }
 
+export interface RelatedCompanyProject {
+  projectId: string;
+  name: string;
+  status: string | null;
+  repoUrl: string | null;
+  archived: boolean;
+  kind: string | null;
+  link: string | null;
+  client: string;
+  companyId: string;
+  companyName: string;
+  roleLabel?: string | null;
+  viaContacts?: string[];
+}
+
+export interface LinkedCompanySummary {
+  client: string;
+  id: string;
+  name: string;
+  roleLabel: string | null;
+  projectCount: number;
+}
+
+interface ContactCompanyRow {
+  contact_id: string;
+  account_id: string;
+  role_label: string | null;
+}
+
+interface NamedRow {
+  id: string;
+  name: string;
+}
+
+/**
+ * Projects held by companies linked to a contact (when `client` is a contact)
+ * or by sibling companies that share contacts with a projectless company
+ * (e.g. a holding/operator company whose contact owns the brand companies that
+ * hold the Paperclip projects). Respects `viewer.linkedCompanyIds`.
+ */
+async function relatedClientProjects(
+  ctx: PluginContext,
+  viewer: Viewer,
+  client: { kind: ClientKind; id: string },
+  links: ProjectLinkRow[],
+  byId: Map<string, ProjectSummary>,
+  prefix: string | null,
+): Promise<{ relatedCompanyProjects: RelatedCompanyProject[]; linkedCompanies: LinkedCompanySummary[] }> {
+  const [ccRows, companies, contacts] = await Promise.all([
+    ctx.db
+      .query<ContactCompanyRow>(`SELECT contact_id, account_id, role_label FROM ${table(ctx, "contact_companies")} WHERE company_id = $1`, [viewer.companyId])
+      .catch(() => [] as ContactCompanyRow[]),
+    ctx.db
+      .query<NamedRow>(`SELECT id, name FROM ${table(ctx, "companies")} WHERE company_id = $1`, [viewer.companyId])
+      .catch(() => [] as NamedRow[]),
+    client.kind === "company"
+      ? ctx.db
+          .query<NamedRow>(`SELECT id, name FROM ${table(ctx, "contacts")} WHERE company_id = $1`, [viewer.companyId])
+          .catch(() => [] as NamedRow[])
+      : Promise.resolve([] as NamedRow[]),
+  ]);
+  const companyNames = new Map(companies.map((c) => [c.id, c.name]));
+  const contactNames = new Map(contacts.map((c) => [c.id, c.name]));
+  const allowedCompany = (accountId: string) =>
+    companyNames.has(accountId) && (!viewer.linkedCompanyIds || viewer.linkedCompanyIds.includes(accountId));
+
+  const projectFor = (link: ProjectLinkRow) => {
+    const project = byId.get(link.project_id);
+    return project
+      ? projectOut(project, prefix, link.kind)
+      : { projectId: link.project_id, name: "Project not found (deleted?)", status: null, repoUrl: null, archived: true, kind: link.kind, link: null };
+  };
+
+  if (client.kind === "contact") {
+    const seenAccounts = new Set<string>();
+    const linkedCompanies: LinkedCompanySummary[] = [];
+    const relatedCompanyProjects: RelatedCompanyProject[] = [];
+    for (const row of ccRows) {
+      if (row.contact_id !== client.id || seenAccounts.has(row.account_id) || !allowedCompany(row.account_id)) continue;
+      seenAccounts.add(row.account_id);
+      const companyName = companyNames.get(row.account_id) ?? row.account_id;
+      const accountLinks = links.filter((link) => link.client_kind === "company" && link.client_ref === row.account_id);
+      linkedCompanies.push({
+        client: refOf("company", row.account_id),
+        id: row.account_id,
+        name: companyName,
+        roleLabel: row.role_label ?? null,
+        projectCount: accountLinks.length,
+      });
+      for (const link of accountLinks) {
+        relatedCompanyProjects.push({
+          ...projectFor(link),
+          client: refOf("company", row.account_id),
+          companyId: row.account_id,
+          companyName,
+          roleLabel: row.role_label ?? null,
+        });
+      }
+    }
+    return { relatedCompanyProjects, linkedCompanies };
+  }
+
+  // Company: find contacts linked to this company, then sibling companies those contacts belong to.
+  const sharedContactIds = new Set(ccRows.filter((row) => row.account_id === client.id).map((row) => row.contact_id));
+  if (sharedContactIds.size === 0) return { relatedCompanyProjects: [], linkedCompanies: [] };
+  const siblingContacts = new Map<string, Set<string>>();
+  for (const row of ccRows) {
+    if (row.account_id === client.id || !sharedContactIds.has(row.contact_id) || !allowedCompany(row.account_id)) continue;
+    const names = siblingContacts.get(row.account_id) ?? new Set<string>();
+    names.add(contactNames.get(row.contact_id) ?? row.contact_id);
+    siblingContacts.set(row.account_id, names);
+  }
+  const relatedCompanyProjects: RelatedCompanyProject[] = [];
+  for (const [accountId, viaSet] of siblingContacts) {
+    const companyName = companyNames.get(accountId) ?? accountId;
+    const viaContacts = [...viaSet];
+    for (const link of links.filter((item) => item.client_kind === "company" && item.client_ref === accountId)) {
+      relatedCompanyProjects.push({
+        ...projectFor(link),
+        client: refOf("company", accountId),
+        companyId: accountId,
+        companyName,
+        viaContacts,
+      });
+    }
+  }
+  return { relatedCompanyProjects, linkedCompanies: [] };
+}
+
 export async function listClientProjectsTool(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const client = parseClientRef(params.client);
   const name = await requireClient(ctx, viewer, client);
-  const { linked, candidates } = await clientProjects(ctx, viewer, client, name, { candidates: true });
+  const prefix = await companyPrefix(ctx, viewer.companyId);
+  const [links, projects] = await Promise.all([projectLinks(ctx, viewer.companyId), companyProjects(ctx, viewer.companyId).catch(() => [] as ProjectSummary[])]);
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  const mine = links.filter((link) => link.client_kind === client.kind && link.client_ref === client.id);
+  const linked = mine.map((link) => {
+    const project = byId.get(link.project_id);
+    return project ? projectOut(project, prefix, link.kind) : { projectId: link.project_id, name: "Project not found (deleted?)", status: null, repoUrl: null, archived: true, kind: link.kind, link: null };
+  });
+  const candidates = viewer.linkedCompanyIds
+    ? []
+    : (() => {
+        const taken = new Set(links.map((link) => link.project_id));
+        const tokens = words(name);
+        return projects
+          .filter((project) => !taken.has(project.id) && !project.archived && !project.pluginManaged)
+          .map((project) => ({ ...projectOut(project, prefix), suggested: tokens.length > 0 && tokens.some((token) => project.name.toLowerCase().includes(token)) }))
+          .sort((a, b) => Number(b.suggested) - Number(a.suggested) || a.name.localeCompare(b.name));
+      })();
+
+  const needsRelated = client.kind === "contact" || linked.length === 0;
+  const related = needsRelated
+    ? await relatedClientProjects(ctx, viewer, client, links, byId, prefix)
+    : { relatedCompanyProjects: [] as RelatedCompanyProject[], linkedCompanies: [] as LinkedCompanySummary[] };
+
+  let next: string | undefined;
+  if (linked.length === 0 && related.relatedCompanyProjects.length > 0) {
+    next =
+      client.kind === "contact"
+        ? `Projects for ${name} live on their linked companies (see relatedCompanyProjects). Pick the company and project that match the work.`
+        : `No projects linked directly to ${name}, but its contact(s) are linked to other client companies with projects (see relatedCompanyProjects). Pick the right client project from there, or link one of unlinkedProjects.`;
+  } else if (linked.length === 0) {
+    next = "No projects linked yet. link-client-project links one of unlinkedProjects (suggested ones match the client's name).";
+  }
+
   return {
     client: refOf(client.kind, client.id),
     name,
     projects: linked,
-    unlinkedProjects: (candidates ?? []).slice(0, 40),
-    ...(linked.length === 0 ? { next: "No projects linked yet. link-client-project links one of unlinkedProjects (suggested ones match the client's name)." } : {}),
+    ...(related.linkedCompanies.length > 0 ? { linkedCompanies: related.linkedCompanies } : {}),
+    ...(related.relatedCompanyProjects.length > 0 ? { relatedCompanyProjects: related.relatedCompanyProjects } : {}),
+    unlinkedProjects: candidates.slice(0, 40),
+    ...(next ? { next } : {}),
   };
 }
 
