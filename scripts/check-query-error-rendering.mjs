@@ -72,6 +72,8 @@ export const ALLOWLIST = new Set([
   // Shared-project partner pages (M4 U4/U5): a 403/404 share is a final answer shown at once, not retried.
   "ui/src/pages/SharedProjectDetail.tsx:retry-false",
   "ui/src/components/SharedProjectPartnerInput.tsx:retry-false",
+  "ui/src/components/PartnerCommentList.tsx:retry-false",
+  "ui/src/components/PartnerProposalsList.tsx:retry-false",
 ]);
 
 /**
