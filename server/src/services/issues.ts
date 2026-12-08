@@ -12618,8 +12618,8 @@ export function issueService(db: Db) {
         ? tx.select({ assigneeAgentId: issues.assigneeAgentId }).from(issues).where(eq(issues.id, id)).for("update")
           .then((rows) => rows[0]?.assigneeAgentId ?? null)
         : null;
-      const addCheckoutPerson = async (tx: DbTransaction, row: { id: string; companyId: string } | null,
-        previousAssigneeAgentId: string | null) => {
+      const addCheckoutPerson = async <T extends { id: string; companyId: string }>(tx: DbTransaction, row: T | null,
+        previousAssigneeAgentId: string | null): Promise<T | null> => {
         if (row && actorUserId && previousAssigneeAgentId !== agentId) {
           await addTaskPersonForAction(tx, { companyId: row.companyId, issueId: row.id, userId: actorUserId });
         }
