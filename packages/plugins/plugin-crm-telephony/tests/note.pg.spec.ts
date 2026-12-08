@@ -308,7 +308,7 @@ describe.skipIf(!available)("call note emission and acking", () => {
     const ctx = createMockCtx(mockEvents);
     const step = makeNoteStep();
     const row = { id: recordingId, call_sid: callSid, company_id: companyId, recording_sid: `rec_${Date.now()}` } as any;
-    const result = await step({ ctx, namespace: NAMESPACE, row, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx, namespace: NAMESPACE, row, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
     expect(result.state).toBe("noted");
     expect(mockEvents.emit).toHaveBeenCalled();
   });
@@ -319,7 +319,7 @@ describe.skipIf(!available)("call note emission and acking", () => {
     const ctx = createMockCtx(mockEvents);
     const step = makeNoteStep();
     const row = { id: recordingId, call_sid: callSid, company_id: companyId, recording_sid: `rec_${Date.now()}` } as any;
-    const result = await step({ ctx, namespace: NAMESPACE, row, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx, namespace: NAMESPACE, row, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
     expect(result.state).toBe("erased");
     expect(mockEvents.emit).not.toHaveBeenCalled();
   });

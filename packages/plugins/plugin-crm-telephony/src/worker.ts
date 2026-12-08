@@ -16,6 +16,7 @@ import { handleCallStatus } from "./call-status.js";
 import { handleVoiceTwiml } from "./voice-twiml.js";
 import { resolveTelephonySecret } from "./secrets.js";
 import { makeTranscribeStep } from "./transcribe.js";
+import { makeR2AudioSource } from "./audio-source.js";
 import { makeSummariseStep } from "./summarise.js";
 import { makeNoteStep, registerNoteAck, sweepUnackedNotes } from "./note.js";
 import { syncFinance } from "./finance-emit.js";
@@ -185,14 +186,11 @@ const plugin = definePlugin({
     registerNoteAck(pluginCtx);
 
     pluginCtx.jobs.register("media-pipeline", async () => {
-      // Build pipeline steps: media recording -> transcribe -> summarise -> note
-      const audioUrlStub = async () => {
-        throw new Error("audioUrl presign not configured: R2 infrastructure not yet deployed");
-      };
-
+      // Build pipeline steps: media recording -> transcribe -> summarise -> note.
+      // Deepgram reads the R2 copy through a presigned GET (the Twilio copy is gone by twilio_deleted).
       const steps = {
         ...createMediaSteps(),
-        twilio_deleted: makeTranscribeStep({ audioUrl: audioUrlStub }),
+        twilio_deleted: makeTranscribeStep({ audioUrl: makeR2AudioSource() }),
         transcribed: makeSummariseStep(),
         summarised: makeNoteStep(),
       };

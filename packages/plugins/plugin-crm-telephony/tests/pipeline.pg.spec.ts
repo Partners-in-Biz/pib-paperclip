@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ErasedError, MAX_ATTEMPTS, runMediaPipeline, raiseDeadIssues, type PipelineSteps, type PipelineStepCtx, type StepResult } from "../src/pipeline.js";
+import { ErasedError, MAX_ATTEMPTS, TICK_DEADLINE_MS, runMediaPipeline, raiseDeadIssues, type PipelineSteps, type PipelineStepCtx, type StepResult } from "../src/pipeline.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { startHostDb } from "./helpers/host-db.js";
 import { embeddedAvailable } from "./helpers/pg.js";
@@ -243,6 +243,23 @@ describe.skipIf(!available)("media pipeline", () => {
     expect(issue.description).toContain(callSid);
     expect(issue.priority).toBe("high");
     expect(row[0].dead_issue_id).toBe(issue.id);
+    // No R2 copy was stored: the issue must not claim the recording was deleted from Twilio, nor that R2 holds it.
+    expect(issue.description).toContain("No R2 copy was stored, so the recording was not deleted from Twilio");
+  });
+
+  it("dead row with an R2 copy: issue says the Twilio copy is gone and R2 keeps it until retention", async () => {
+    const companyId = randomUUID();
+    const recordingId = randomUUID();
+    await seedRecording(recordingId, { companyId, state: "dead", attempts: 6 });
+    await db.db.execute(`UPDATE ${NAMESPACE}.tel_recordings SET r2_key = $1 WHERE id = $2::uuid`, ["crm-telephony/recordings/CA1/RE1.wav", recordingId]);
+    const { ctx: mockCtx, createdIssues } = createMockCtx();
+
+    expect(await raiseDeadIssues(mockCtx, NAMESPACE)).toBe(1);
+    const description: string = createdIssues[0].description;
+    expect(description).toContain("The Twilio copy is gone");
+    expect(description).toContain("The R2 copy is kept until the company's retention period ends");
+    expect(description).toContain("crm-telephony/recordings/CA1/RE1.wav");
+    expect(description).not.toContain("still available on Twilio");
   });
 
   it("issues.create throws => dead_issue_id stays NULL and next tick retries", async () => {
@@ -277,6 +294,82 @@ describe.skipIf(!available)("media pipeline", () => {
 
     row = await db_client.query<{ dead_issue_id: unknown }>(`SELECT dead_issue_id FROM ${NAMESPACE}.tel_recordings WHERE id = $1::uuid`, [recordingId]);
     expect(row[0].dead_issue_id).not.toBeNull();
+  });
+
+  it("defer: clears the lease, sets next_attempt_at = until, keeps attempts, state and last_error", async () => {
+    const recordingId = randomUUID();
+    await seedRecording(recordingId, { state: "twilio_deleted", attempts: 2 });
+    await db.db.execute(`UPDATE ${NAMESPACE}.tel_recordings SET last_error = 'earlier' WHERE id = $1::uuid`, [recordingId]);
+    const { ctx: mockCtx } = createMockCtx();
+    const until = new Date(Date.now() + 60 * 60_000);
+    let seenDeadline: Date | undefined;
+    const steps: PipelineSteps = {
+      twilio_deleted: async (sc) => {
+        seenDeadline = sc.deadline;
+        return { state: "transcribed", defer: { until, reason: "provider busy" } } as StepResult;
+      },
+    };
+
+    const result = await runMediaPipeline(mockCtx, { steps, namespace: NAMESPACE });
+    expect(result).toMatchObject({ processed: 0, failed: 0, dead: 0, abandoned: 0, deferred: 1, released: 0 });
+    expect(seenDeadline).toBeInstanceOf(Date);
+
+    const row = await db.db.query<{ state: string; attempts: number; lease_token: unknown; lease_until: unknown; next_attempt_at: Date; last_error: string }>(
+      `SELECT state, attempts, lease_token, lease_until, next_attempt_at, last_error FROM ${NAMESPACE}.tel_recordings WHERE id = $1::uuid`,
+      [recordingId],
+    );
+    expect(row[0].state).toBe("twilio_deleted");
+    expect(row[0].attempts).toBe(2);
+    expect(row[0].lease_token).toBeNull();
+    expect(row[0].lease_until).toBeNull();
+    expect(new Date(row[0].next_attempt_at).getTime()).toBe(until.getTime());
+    expect(row[0].last_error).toBe("earlier");
+
+    // Not claimable before `until` (claim filters on next_attempt_at <= now()).
+    const again = await runMediaPipeline(mockCtx, { steps, namespace: NAMESPACE });
+    expect(again).toMatchObject({ processed: 0, deferred: 0 });
+  });
+
+  it("tick deadline (fake clock): a row that would start after 240 s is released, not run; the tick returns", async () => {
+    const first = randomUUID();
+    const second = randomUUID();
+    await seedRecording(first, { recordingSid: "RE_first" });
+    await seedRecording(second, { recordingSid: "RE_second", attempts: 1 });
+    const { ctx: mockCtx } = createMockCtx();
+
+    let fakeNow = Date.parse("2026-12-08T10:00:00Z");
+    const clock = () => fakeNow;
+    const ran: string[] = [];
+    const deadlines: number[] = [];
+    const steps: PipelineSteps = {
+      received: async (sc) => {
+        ran.push(sc.row.recording_sid);
+        deadlines.push(sc.deadline.getTime());
+        fakeNow += TICK_DEADLINE_MS; // the first row uses the whole budget
+        return { state: "downloaded" };
+      },
+    };
+
+    const started = Date.now();
+    const result = await runMediaPipeline(mockCtx, { steps, namespace: NAMESPACE, clock });
+    expect(Date.now() - started).toBeLessThan(TICK_DEADLINE_MS);
+    expect(TICK_DEADLINE_MS).toBe(240_000);
+    expect(ran).toHaveLength(1);
+    expect(deadlines[0]).toBe(Date.parse("2026-12-08T10:00:00Z") + 240_000);
+    expect(result).toMatchObject({ processed: 1, failed: 0, released: 1, abandoned: 0 });
+
+    const rows = await db.db.query<{ recording_sid: string; state: string; attempts: number; lease_token: unknown; lease_until: unknown }>(
+      `SELECT recording_sid, state, attempts, lease_token, lease_until FROM ${NAMESPACE}.tel_recordings ORDER BY recording_sid`,
+    );
+    const notRun = rows.find((r) => r.recording_sid !== ran[0])!;
+    expect(notRun.state).toBe("received");
+    expect(notRun.lease_token).toBeNull();
+    expect(notRun.lease_until).toBeNull();
+    expect(notRun.attempts).toBe(notRun.recording_sid === "RE_second" ? 1 : 0);
+
+    // Released, so the next tick picks it up at once.
+    const next = await runMediaPipeline(mockCtx, { steps, namespace: NAMESPACE });
+    expect(next).toMatchObject({ processed: 1, released: 0 });
   });
 
   it("crash resume: expired lease reclaimable", async () => {
