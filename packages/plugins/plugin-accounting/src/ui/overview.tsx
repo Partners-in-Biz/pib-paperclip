@@ -45,6 +45,7 @@ export interface LoadResult {
     vatCategory: string;
     yearEndMonth: number;
     agentsMayAcceptCategorisation: boolean;
+    pdfPreRead?: boolean;
     jevConfigured: boolean;
     r2Configured: boolean;
   };
@@ -138,6 +139,7 @@ export function OverviewTab({ data, onMessage, onOpen, refresh, today = new Date
     { label: "Financial year ends", on: true, text: `End of ${yearEnd}` },
     { label: "Smart matching (optional)", on: data.settings.jevConfigured, text: data.settings.jevConfigured ? "On: suggests categories for bank lines" : "Off (bank rules and matching still work)" },
     { label: "Private file storage", on: data.settings.r2Configured, text: data.settings.r2Configured ? "Set up" : "Not set up (statement files up to 1 MB)" },
+    { label: "Gemini pre-reads PDF statements", on: data.settings.pdfPreRead === true, text: data.settings.pdfPreRead ? "On: the Bookkeeper gets a checked draft" : "Off: the Bookkeeper reads each PDF itself" },
     { label: "The Bookkeeper may accept bank suggestions", on: data.settings.agentsMayAcceptCategorisation, text: data.settings.agentsMayAcceptCategorisation ? "Yes (invoice matches only when exact)" : "No, a person accepts each one" },
   ];
 
