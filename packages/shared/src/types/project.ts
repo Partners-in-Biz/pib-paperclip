@@ -9,6 +9,11 @@ import type { AgentEnvConfig } from "./secrets.js";
 export interface ProjectGitAuthorization {
   grantId: string | null;
   authorizedByUserId: string | null;
+  /**
+   * Present only for a restricted member's own session (PAR-17397 4.3): another
+   * person holds the authorization. Then `grantId` and `authorizedByUserId` are null.
+   */
+  authorizedByOther?: boolean;
   options: Array<{ grantId: string; connectionName: string; login: string }>;
 }
 

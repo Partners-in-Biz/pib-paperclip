@@ -34,6 +34,9 @@ function transientGitToken(token: string | undefined): string {
   return token;
 }
 
+/** The restricted person a bound call acts for (`ownProjectConfigPerson`). */
+export type ProjectGitAuthorizationBinding = { personId: string };
+
 /** Consent is for this exact personal grant, independent of tasks and agent delegation. */
 export function projectGitAuthorizationService(db: Db) {
   async function project(companyId: string, projectId: string, allowArchived = false) {
@@ -91,11 +94,22 @@ export function projectGitAuthorizationService(db: Db) {
         grant.providerTenant.github.installationCount > 0,
     );
   }
-  async function read(companyId: string, projectId: string, userId: string): Promise<ProjectGitAuthorization> {
+  /** PAR-17397 4.3: someone other than the restricted person holds the authorization. */
+  const heldByOther = (row: { gitAuthorizationGrantId: string | null; gitAuthorizedByUserId: string | null }, personId: string) =>
+    (row.gitAuthorizedByUserId !== null || row.gitAuthorizationGrantId !== null) && row.gitAuthorizedByUserId !== personId;
+  /**
+   * `binding` is set for a restricted member's own session (PAR-17397 5.3): another
+   * person's grant id and user id are never returned, only `authorizedByOther`.
+   */
+  async function read(
+    companyId: string, projectId: string, userId: string, binding?: ProjectGitAuthorizationBinding | null,
+  ): Promise<ProjectGitAuthorization> {
     const row = await project(companyId, projectId, true);
+    const other = binding ? heldByOther(row, binding.personId) : false;
     return {
-      grantId: row.gitAuthorizationGrantId,
-      authorizedByUserId: row.gitAuthorizedByUserId,
+      grantId: other ? null : row.gitAuthorizationGrantId,
+      authorizedByUserId: other ? null : row.gitAuthorizedByUserId,
+      ...(binding ? { authorizedByOther: other } : {}),
       options: (await eligible(companyId, userId)).map(({ grant, connection }) => ({
         grantId: grant.id,
         connectionName: connection.name,
@@ -105,7 +119,9 @@ export function projectGitAuthorizationService(db: Db) {
   }
   return {
     read,
-    async set(companyId: string, projectId: string, userId: string, grantId: string | null) {
+    async set(
+      companyId: string, projectId: string, userId: string, grantId: string | null, binding?: ProjectGitAuthorizationBinding | null,
+    ) {
       const publication = await db.transaction(async (tx) => {
         const [row] = await tx
           .select()
@@ -113,6 +129,8 @@ export function projectGitAuthorizationService(db: Db) {
           .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
           .for("update");
         if (!row || (row.archivedAt && grantId)) throw notFound("Active project not found");
+        // Decided under the row lock, so a holder who changes while he waits is still protected (PAR-17397 5.3, F9).
+        if (binding && heldByOther(row, binding.personId)) throw forbidden("Authorized by another member");
         if (grantId && !(await eligible(companyId, userId)).some(({ grant }) => grant.id === grantId)) {
           throw forbidden("Select your own active company-installed GitHub authorization");
         }
@@ -137,7 +155,7 @@ export function projectGitAuthorizationService(db: Db) {
         return publication;
       });
       publishActivity(publication);
-      return read(companyId, projectId, userId);
+      return read(companyId, projectId, userId, binding);
     },
     async resolve(
       input: { companyId: string; projectId: string; workspaceId: string; expectedRepository?: string },

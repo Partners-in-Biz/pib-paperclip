@@ -6,12 +6,17 @@ import { DOOR_CASES, expectedDoorAnswer, restrictedDoorCases, type DoorRoute } f
  * PAR-17405 (PAR-17397 stage 1, plan 5.0): the shared door-case helper run
  * against a row that is still closed. Every case keeps today's answer,
  * recorded with `DOOR_CASES_RECORD=1`. Stage 3 (PAR-17407) opened
- * `PUT /api/projects/:id/repositories`, so the live run moved to
- * `PUT /api/projects/:id/git-authorization` (stage 4 opens it); the unit test
- * below keeps the repositories row as its example.
+ * `PUT /api/projects/:id/repositories` and stage 4 (PAR-17408) opened
+ * `GET`/`PUT /api/projects/:id/git-authorization`, so the live run moved to the
+ * still-closed `DELETE /api/projects/:id`; the unit test below keeps the
+ * repositories row as its example.
  */
 
 const CLOSED = "403 MEMBER_RESTRICTED";
+/** What `DELETE /api/projects/:id` answers an unrestricted caller (recorded, route code unchanged). */
+const DELETED = "200 {archivedAt,color,companyId,createdAt,description,env,executionWorkspacePolicy,gitAuthorizationGrantId,"
+  + "gitAuthorizedByUserId,goalId,icon,id,leadAgentId,name,pauseReason,pausedAt,personalOwnerUserId,privacyOwnerUserId,status,"
+  + "targetDate,updatedAt,urlKey,visibility}";
 /** The project the handler answers with, as an unrestricted caller sees it. */
 const PROJECT = "200 {archivedAt,codebase,color,companyId,createdAt,description,env,executionWorkspacePolicy,gitAuthorizationGrantId,"
   + "gitAuthorizedByUserId,goalId,goalIds,goals,icon,id,leadAgentId,managedByPlugin,name,pauseReason,pausedAt,personalOwnerUserId,"
@@ -57,8 +62,7 @@ it("once a stage opens a row, the helper pins runs and keys to 403, a failed rea
 });
 
 await restrictedDoorCases({
-  row: "PUT /api/projects/:id/git-authorization",
-  body: { grantId: null },
+  row: "DELETE /api/projects/:id",
   routers: (db) => [projectRoutes(db)],
   today: {
     "bound session": CLOSED,
@@ -67,11 +71,11 @@ await restrictedDoorCases({
     "project he cannot read": CLOSED,
     "project in another company": CLOSED,
     "unknown project": CLOSED,
-    "unrestricted member": "200 {authorizedByUserId,grantId,options}",
-    "instance admin": "200 {authorizedByUserId,grantId,options}",
-    "local board": "200 {authorizedByUserId,grantId,options}",
-    "restricted at off": "200 {authorizedByUserId,grantId,options}",
-    "restricted at report": "200 {authorizedByUserId,grantId,options}",
+    "unrestricted member": DELETED,
+    "instance admin": DELETED,
+    "local board": DELETED,
+    "restricted at off": DELETED,
+    "restricted at report": DELETED,
     "switch off": CLOSED,
     "restriction read throws": CLOSED,
   },
