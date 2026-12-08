@@ -348,12 +348,13 @@ describe("createHostClientHandlers invocation company scope", () => {
         actorUserId: "user-a",
       }, context),
     ).resolves.toEqual({ id: "comment-1" });
+    // The call context reaches the host (PAR-16697 stage 1b: it carries the proven tool run).
     expect(createComment).toHaveBeenCalledWith({
       issueId: "issue-a",
       body: "hello",
       companyId: "company-a",
       actorUserId: "user-a",
-    });
+    }, context);
   });
 
   it("still allows a plain agent-attributed createComment call without the human-attribution capability", async () => {
