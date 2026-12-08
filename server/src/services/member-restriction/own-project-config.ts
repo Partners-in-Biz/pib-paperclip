@@ -1,0 +1,91 @@
+import type { Request } from "express";
+import type { Db } from "@paperclipai/db";
+import { MEMBER_RESTRICTED_CODE } from "@paperclipai/shared";
+import { forbidden } from "../../errors.js";
+import { recordMemberRestrictionDenial } from "./admin.js";
+import { memberRestrictionForActor } from "./actor-memberships.js";
+import { memberRestrictionOrUnavailable, memberRestrictionResolver } from "./resolver.js";
+import { MEMBER_RESTRICTED_MESSAGE } from "./route-middleware.js";
+
+/**
+ * PAR-17397 plan 5.0: the one seam through which a restricted member's own
+ * project configuration doors open (repositories, background GitHub
+ * authorization, his env, his personal secrets). Every new door is
+ * session-only: a run, an agent or board key, or an assistant connection
+ * working for him gets the closed answer. Unrestricted callers, mode `off`
+ * and the kill switch run today's code untouched.
+ *
+ * The release switch `PAPERCLIP_MEMBER_OWN_PROJECT_CONFIG` is read here and
+ * nowhere else. Default on; exactly `off` closes every door this seam opens.
+ */
+
+export const MEMBER_OWN_PROJECT_CONFIG_ENV = "PAPERCLIP_MEMBER_OWN_PROJECT_CONFIG";
+export const OWN_PROJECT_CONFIG_RULE_ID = "R-own-project-config";
+
+/** True unless the release switch is exactly `off`. Read on every call, never cached. */
+export function ownProjectConfigReleaseOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[MEMBER_OWN_PROJECT_CONFIG_ENV] !== "off";
+}
+
+export type OwnProjectConfigBinding = { personId: string; mode: "report" | "enforce" };
+
+type RestrictedCaller = OwnProjectConfigBinding & { ownSession: boolean };
+
+/**
+ * The restricted person this caller works for in one company, and whether it
+ * is his own browser session. Null for the local board, an instance admin,
+ * an unrestricted person, mode `off` and the kill switch (as the route
+ * guard). A failed read throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`.
+ */
+async function restrictedCaller(db: Db, actor: Request["actor"], companyId: string): Promise<RestrictedCaller | null> {
+  if (!actor || actor.type === "none" || actor.source === "local_implicit" || actor.isInstanceAdmin) return null;
+  const resolve = memberRestrictionResolver(db);
+  const carried = await memberRestrictionForActor(resolve, actor, companyId);
+  if (carried?.restricted && carried.mode !== "off") {
+    const ownSession = actor.type === "board" && actor.source === "session" && actor.userId === carried.personId;
+    return { personId: carried.personId, mode: carried.mode, ownSession };
+  }
+  // A run he authorized works for him too.
+  const authorizer = actor.authorizingUserId;
+  if (!authorizer || authorizer === carried?.personId) return null;
+  const answer = await memberRestrictionOrUnavailable(resolve, authorizer, companyId);
+  return answer.restricted && answer.mode !== "off" ? { personId: authorizer, mode: answer.mode, ownSession: false } : null;
+}
+
+/**
+ * Call before an opened door's handler does anything.
+ * - `null`: not restricted, mode `off`, kill switch; or a closed door under
+ *   `report` (recorded). Run today's code.
+ * - `{ personId, mode }`: the restricted person's own session with the release
+ *   switch on. The stage decides; under `report` it records and runs today's code.
+ * - Throws 403 `MEMBER_RESTRICTED` under `enforce` for a run, key or assistant
+ *   connection working for him, and for his session with the switch off.
+ * - Throws 503 when the restriction cannot be read.
+ */
+export async function ownProjectConfigBinding(db: Db, req: Request, companyId: string): Promise<OwnProjectConfigBinding | null> {
+  const caller = await restrictedCaller(db, req.actor, companyId);
+  if (!caller) return null;
+  if (caller.ownSession && ownProjectConfigReleaseOn()) return { personId: caller.personId, mode: caller.mode };
+  await recordMemberRestrictionDenial(db, {
+    companyId,
+    personId: caller.personId,
+    ruleId: OWN_PROJECT_CONFIG_RULE_ID,
+    target: `${req.method.toUpperCase()} ${(req.originalUrl ?? req.url).split("?")[0]}`,
+    mode: caller.mode,
+  });
+  if (caller.mode === "report") return null;
+  throw forbidden(MEMBER_RESTRICTED_MESSAGE, { code: MEMBER_RESTRICTED_CODE });
+}
+
+/**
+ * `memberConfig` of the project read: `{ open }` for a bound caller (his own
+ * session under `enforce`), `open` false with the release switch off; absent
+ * (undefined) for everybody else, so their answer is today's.
+ */
+export async function ownProjectMemberConfig(db: Db, req: Request, companyId: string): Promise<{ open: boolean } | undefined> {
+  // Only a browser session can be bound; nobody else pays for a restriction read here.
+  if (req.actor?.type !== "board" || req.actor.source !== "session") return undefined;
+  const caller = await restrictedCaller(db, req.actor, companyId);
+  if (!caller?.ownSession || caller.mode !== "enforce") return undefined;
+  return { open: ownProjectConfigReleaseOn() };
+}

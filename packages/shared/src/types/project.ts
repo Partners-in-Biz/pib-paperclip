@@ -156,6 +156,11 @@ export interface Project {
    * endpoint (IA Phase 4 — PAP-60); omitted on single-project payloads.
    */
   budget?: ProjectBudgetSummary | null;
+  /**
+   * Present only on the single-project read for a restricted member at
+   * `enforce` (PAR-17397 5.0): whether his own project configuration is open.
+   */
+  memberConfig?: { open: boolean };
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;

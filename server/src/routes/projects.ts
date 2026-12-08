@@ -40,6 +40,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
 import { ensureProjectAccessMember } from "../services/projects.js";
 import { assertRestrictedBodyAllowed } from "../services/member-restriction/body-allowlist.js";
+import { ownProjectMemberConfig } from "../services/member-restriction/own-project-config.js";
 import { projectReadSqlCondition } from "../services/authorization.js";
 import {
   memberRestrictionForActor,
@@ -388,7 +389,9 @@ export function projectRoutes(db: Db) {
     const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
     if (!project) return;
     if (!(await assertProjectReadAllowed(req, res, project))) return;
-    res.json(project);
+    // PAR-17397 5.0: a bound caller learns whether his own project doors are open.
+    const memberConfig = await ownProjectMemberConfig(db, req, project.companyId);
+    res.json(memberConfig ? { ...project, memberConfig } : project);
   });
 
   router.get("/projects/:id/external-object-summary", async (req, res) => {
