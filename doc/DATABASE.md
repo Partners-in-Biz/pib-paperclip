@@ -1131,6 +1131,24 @@ rows it stamped (a row whose person has acted again since has a newer live
 row; leave that one removed). A member who acts after the take-over gets a new
 live row through the normal person actions.
 
+### The reader at call time
+
+Migration 0469 (PAR-16697 stage 1c) adds `run_identity_contexts.plugin_caller_version`.
+Classing writes version 2 on every new identity row; a null or older version
+means the row predates the run-to-task links. The one reader,
+`pluginCallerForRun` (`server/src/services/member-restriction/plugin-acting-person.ts`),
+answers on every plugin call with the stored class and the run's people, read
+then: the live person rows of every task in `run_access_tasks` for the run and
+of its wake's task, the person who caused the wake, the run's class person and
+the class person of each run its classing took links over from (retried run,
+helper parent, causing agent run). It sends them as `onBehalfOfPeople`. It
+lowers the kind to `none` when the call is not proven to be that run (only the
+run's own token: `runProven` on a gateway session, `agent_jwt` for that run on
+plugin routes and actions), the run is not `running`, a linked task has a live
+unproven row, a source run cannot be read (or an agent wake names none), or the
+row predates version 2. `onBehalfOfUserId` and `onBehalfOfRestricted` are
+unchanged. Rollback: revert the deploy; the column stays, unread.
+
 ### Backfill of the people of a task
 
 Tasks from before migration 0468 have nobody on them. A one-off command fills

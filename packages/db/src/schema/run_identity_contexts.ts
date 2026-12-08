@@ -46,6 +46,10 @@ export const runIdentityContexts = pgTable(
     // The person of a `person` class (rules 2 to 5 may name someone other than
     // `responsible_user_id`, which stays the run's person in core).
     pluginCallerUserId: text("plugin_caller_user_id"),
+    // PAR-16697 stage 1c: the classing version that wrote the row. Version 2
+    // also links the run to its tasks in the same transaction (stage 1b). A
+    // reader treats null (a row from before) as kind `none`.
+    pluginCallerVersion: integer("plugin_caller_version"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
