@@ -38,12 +38,12 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "video-edit-template-list", "video-edit-transcript", "studio-search-stock", "studio-qa-asset", "studio-chat-get",
   ]),
   ...rows(CREATE, [
-    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
+    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "svg-export-png", "give-prepare", "give-record", "give-discard",
     "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
     "gemini-write", "video-edit-motion-card", "studio-import-stock", "studio-chat-send", "studio-chat-reset",
   ]),
   ...rows(EDIT, [
-    "review", "request-partner-signoff", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
+    "review", "request-partner-signoff", "svg-save-version", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
     "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
     "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-remove-background", "video-edit-use-cut-out",
     "video-edit-change-background", "video-edit-cancel-matte", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-cut-ranges",
