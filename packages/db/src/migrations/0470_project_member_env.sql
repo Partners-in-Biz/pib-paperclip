@@ -4,7 +4,7 @@ SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 -- foreign key to `projects` takes a short SHARE ROW EXCLUSIVE lock; the lock timeout above makes a busy table
 -- fail this migration instead of queueing every writer. Code from before this migration never reads it.
 -- Forward only. Reverting the code leaves the table in place, unread. Removing it is a NEW migration
---> statement-breakpoint
+-- (DROP TABLE IF EXISTS "project_member_env"), never a hand-run script.
 CREATE TABLE "project_member_env" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"company_id" uuid NOT NULL,
