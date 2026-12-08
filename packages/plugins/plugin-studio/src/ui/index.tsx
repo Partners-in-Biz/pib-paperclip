@@ -19,6 +19,7 @@ import { LipsyncForm } from "./LipsyncForm.js";
 import type { LipsyncOption } from "./lipsync-form.js";
 import { useNarrow } from "./narrow.js";
 import { usePreviewUrls } from "./previews.js";
+import { SvgEditorModal } from "./SvgEditorModal.js";
 
 import { StudioCanvasPage as CanvasPageBody } from "./CanvasPage.js";
 import { StudioEditorPage as EditorPageBody } from "./editor/EditorPage.js";
@@ -459,6 +460,7 @@ function AssetDetail({
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editingSvg, setEditingSvg] = useState(false);
 
   async function review(decision: "approved" | "rejected") {
     setBusy(true);
@@ -574,6 +576,11 @@ function AssetDetail({
               </Button>
             ) : null}
             <Button onClick={() => void download()}>Download</Button>
+            {d?.asset.mime === "image/svg+xml" ? (
+              <Button variant="secondary" disabled={busy} onClick={() => setEditingSvg(true)}>
+                Edit SVG layers
+              </Button>
+            ) : null}
             {canReview && kind === "video" ? (
               <Button variant="secondary" disabled={busy} onClick={() => void editVideo()}>
                 Edit video
@@ -664,6 +671,19 @@ function AssetDetail({
           </div>
         ) : null}
       </Section>
+      {editingSvg && d ? (
+        <SvgEditorModal
+          companyId={companyId}
+          assetId={assetId}
+          assetName={d.asset.name}
+          canSave={canReview}
+          onClose={() => setEditingSvg(false)}
+          onSaved={() => {
+            setV((n) => n + 1);
+            onReviewed();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
