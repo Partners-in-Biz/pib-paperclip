@@ -89,3 +89,26 @@ export async function ownProjectMemberConfig(db: Db, req: Request, companyId: st
   if (!caller?.ownSession || caller.mode !== "enforce") return undefined;
   return { open: ownProjectConfigReleaseOn() };
 }
+
+/**
+ * PAR-17397 plan 4.1 / 5.1: true when the GitHub repository catalogue and the
+ * server-side GitHub reads for `personId` must show his own grants only
+ * (no organization grant, no legacy shared connection). True only for a
+ * restricted person under `enforce` with the release switch on. `report`
+ * records and answers false; `off`, the kill switch, no person (local board)
+ * and an unrestricted person answer false. A failed restriction read throws
+ * 503, never false.
+ */
+export async function restrictedGitHubCatalog(db: Db, personId: string | null, companyId: string): Promise<boolean> {
+  if (!personId) return false;
+  const restriction = await memberRestrictionOrUnavailable(memberRestrictionResolver(db), personId, companyId);
+  if (!restriction.restricted || restriction.mode === "off") return false;
+  if (!ownProjectConfigReleaseOn()) return false;
+  if (restriction.mode === "report") {
+    await recordMemberRestrictionDenial(db, {
+      companyId, personId, ruleId: OWN_PROJECT_CONFIG_RULE_ID, target: "github repository catalogue", mode: "report",
+    });
+    return false;
+  }
+  return true;
+}

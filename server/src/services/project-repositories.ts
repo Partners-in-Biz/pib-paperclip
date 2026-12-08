@@ -10,10 +10,13 @@ export function canBrowseProjectRepositoryGrant(input: {
   userId: string | null;
   activeMember: boolean;
   audience: string[];
+  /** A restricted member browses his own grants only (PAR-17397 plan 4.1). */
+  restricted: boolean;
 }) {
-  const { grant, userId, activeMember, audience } = input;
+  const { grant, userId, activeMember, audience, restricted } = input;
   if (grant.status !== "active") return false;
   if (grant.kind === "user") return Boolean(userId && activeMember && grant.subjectUserId === userId);
+  if (restricted) return false;
   return grant.kind === "organization" && isConnectionGrantAudienceAllowed(audience, userId, activeMember);
 }
 
