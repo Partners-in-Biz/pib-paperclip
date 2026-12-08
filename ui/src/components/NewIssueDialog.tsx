@@ -929,7 +929,14 @@ function AccountNewIssueDialog({ ignoreDefaults }: { ignoreDefaults: boolean }) 
       return;
     }
     const draft = loadDraft(draftOwner);
-    defaultProjectPendingRef.current = newIssueDefaults.projectId === undefined && !newIssueDefaults.parentId;
+    // Only apply the remembered last-used project to a fresh blank task composer.
+    // Prefilled hand-offs (e.g. plugin "Give to agent") without a projectId must stay
+    // unassigned rather than silently inheriting an unrelated client project.
+    defaultProjectPendingRef.current =
+      newIssueDefaults.projectId === undefined &&
+      !newIssueDefaults.parentId &&
+      !newIssueDefaults.title &&
+      !newIssueDefaults.description;
     defaultAssigneePendingRef.current = !newIssueDefaults.assigneeAgentId && !newIssueDefaults.assigneeUserId;
     setComposerSettings(null);
     setIsPrivate(false);

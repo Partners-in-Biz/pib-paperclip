@@ -118,6 +118,7 @@ vi.mock("../context/SidebarContext", () => ({ useSidebar: () => ({ isMobile: fal
 
 vi.mock("../context/CompanyContext", () => ({
   useCompany: () => companyState,
+  useOptionalCompany: () => companyState,
 }));
 
 vi.mock("../context/ToastContext", () => ({
@@ -255,6 +256,7 @@ vi.mock("@/components/ui/dialog", () => ({
   DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogDescription: ({ children }: { children: ReactNode }) => <p>{children}</p>,
   DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DialogClose: ({ children }: { children: ReactNode }) => <>{children}</>,
   Dialog: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div>{children}</div> : null),
   DialogContent: ({
     children,
@@ -528,6 +530,21 @@ describe("NewIssueDialog", () => {
     const next = renderDialog(container);
     await waitForAssertion(() => expect(container.querySelector('[data-slot="new-issue-compact-control"]')?.textContent).toContain("project-1"));
     act(() => next.root.unmount());
+  });
+
+  it("does not inherit the last-used project for prefilled plugin hand-offs without projectId", async () => {
+    trackRecentProject("project-1", "company-1");
+    dialogState.newIssueDefaults = {
+      title: "Send link-swap DM",
+      description: "**From SEO Needs you** (Partners in Biz)",
+    };
+    const { root } = renderDialog(container);
+    await flush();
+    expect(container.querySelector('[data-slot="new-issue-compact-control"]')?.textContent).toContain("Project");
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Create task"]')!.click());
+    await waitForAssertion(() => expect(mockIssuesApi.create).toHaveBeenCalled());
+    expect(mockIssuesApi.create.mock.calls[0][1].projectId).toBeUndefined();
+    act(() => root.unmount());
   });
 
   it("shows No project first and lets a selected project be cleared", async () => {

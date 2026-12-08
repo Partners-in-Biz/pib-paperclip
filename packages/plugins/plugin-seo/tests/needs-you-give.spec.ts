@@ -243,6 +243,50 @@ describe("needs-you-give-prepare", () => {
     expect(out.title).toBe("[AHS Law] Publish 2 case studies or client stories (with permission)");
   });
 
+  it("falls back to the sprint's own SEO project for own-site sprints (no CRM client project)", async () => {
+    const ownSprint = wpSprint({
+      client_kind: null,
+      client_ref: null,
+      client_name: null,
+      client_project_id: null,
+      project_id: "proj-seo",
+      site_name: "Partners in Biz",
+      site_url: "https://partnersinbiz.online",
+    });
+    const w = world({
+      sprints: [ownSprint],
+      needsYouRecent: [digestRow([item("link-swap", "Send link-swap DM to Monsoon Photography")])],
+      routes: [sites],
+    });
+    const out = (await dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "link-swap" })) as {
+      title: string;
+      projectId?: string;
+    };
+    expect(out.projectId).toBe("proj-seo");
+    expect(out.title).toBe("Send link-swap DM to Monsoon Photography");
+  });
+
+  it("opens loose needs-you-give issues in the sprint's own SEO project when there is no client project", async () => {
+    const ownSprint = wpSprint({
+      client_kind: null,
+      client_ref: null,
+      client_name: null,
+      client_project_id: null,
+      project_id: "proj-seo",
+      site_name: "Partners in Biz",
+      site_url: "https://partnersinbiz.online",
+    });
+    const w = world({
+      sprints: [ownSprint],
+      needsYouRecent: [digestRow([item("par-7468", "Approve page refresh: pricing page")])],
+      routes: [sites],
+      agent: { id: "agent-seo", status: "idle" },
+    });
+    await dispatch(w.env, "co-1", user, "needs-you-give", { sprintId: "sp-real", key: "par-7468" });
+    expect(w.created).toHaveLength(1);
+    expect(w.created[0]!.input.projectId).toBe("proj-seo");
+  });
+
   it("refuses an unknown or already-done item", async () => {
     const w = setup([item("done-1", "Already done", { status: "done" })]);
     await expect(dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "missing" })).rejects.toThrow(/No open Needs you item/);
