@@ -100,7 +100,7 @@ describe("producer Drive read routes check the acting person (PAR-16363)", () =>
     expect(await runAsGuardedAction("company-a", rsRun, () => driveList(studio, { ...t, client: own }))).toMatchObject({ status: "listed", files: [{ id: FILE_A }] });
     expect(await runAsGuardedAction("company-a", rsRun, () => driveRead(studio, { ...t, client: own, fileId: FILE_A }))).toMatchObject({ status: "read" });
     expect(await runAsGuardedAction("company-a", rsRun, () => driveThumbs(studio, { ...t, client: own, fileIds: [FILE_A] }))).toMatchObject({ status: "thumbs" });
-    expect(decide).toHaveBeenCalledWith("company-a", { type: "agent", userId: null, agentId: "agent-1", runId: "run-1", onBehalfOf: { userId: R, restricted: true } });
+    expect(decide).toHaveBeenCalledWith("company-a", { type: "agent", userId: null, agentId: "agent-1", runId: "run-1", onBehalfOf: { userId: R, restricted: true, kind: "person", origin: null, people: [R] } });
   });
 
   it("R is refused on another client's folder: no_project, nothing listed or read", async () => {
