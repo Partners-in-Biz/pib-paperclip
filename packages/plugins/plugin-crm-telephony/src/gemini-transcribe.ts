@@ -172,6 +172,17 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
     if (!companyId) throw new Error("company_id missing on recording");
     const defer = (ms: number, reason: string): StepResult => ({ state: row.state, defer: { until: new Date(clock() + ms), reason } });
     const left = () => sc.deadline.getTime() - clock() - SAFETY_MS;
+    /** A row Gemini may not take (again): Deepgram when the company has its key, else `dead` with the reason. */
+    const deepgramOrDead = async (reason: string): Promise<StepResult> => {
+      let deepgramKey: string | null = null;
+      try {
+        deepgramKey = await resolveSecret(ctx, companyId, "DEEPGRAM_API_KEY");
+      } catch {
+        return defer(10 * MINUTE, "Deepgram key unreadable");
+      }
+      if (deepgramKey) return deps.deepgram(sc);
+      return { state: "dead", error: `Gemini transcription failed (${reason}) and the company has no Deepgram key to fall back to.` };
+    };
 
     let provider: TranscriptionProvider;
     try {
@@ -191,7 +202,11 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
     } catch {
       return defer(10 * MINUTE, "Gemini key or state unreadable");
     }
-    if (noGemini) return deps.deepgram(sc);
+    if (noGemini) {
+      // Marked earlier (a "maybe" outcome or the sweeper): the same Deepgram-or-dead rule as `giveUp`.
+      const why = (noGemini as { reason?: unknown }).reason;
+      return deepgramOrDead(typeof why === "string" && why ? why : "marked no-gemini");
+    }
     if (!apiKey) throw new Error("GEMINI_API_KEY not set");
     if (left() < MIN_LEFT_MS) return defer(0, "tick deadline");
     const conn = (ms: number): GeminiConn => ({ apiKey: apiKey!, fetchImpl, now: clock, log: logTo(ctx), timeoutMs: Math.max(1, Math.min(ms, left())) });
@@ -215,14 +230,7 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
       await ctx.state.set(noGeminiSlot(companyId, row.id), { at: new Date(clock()).toISOString(), reason });
       await dropHandle(gone);
       ctx.logger.warn("telephony gemini: falling back", { reason });
-      let deepgramKey: string | null = null;
-      try {
-        deepgramKey = await resolveSecret(ctx, companyId, "DEEPGRAM_API_KEY");
-      } catch {
-        return defer(10 * MINUTE, "Deepgram key unreadable");
-      }
-      if (deepgramKey) return deps.deepgram(sc);
-      return { state: "dead", error: `Gemini transcription failed (${reason}) and the company has no Deepgram key to fall back to.` };
+      return deepgramOrDead(reason);
     };
 
     const handle = pending[row.id];
@@ -310,20 +318,35 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
       return defer(GEMINI_POLL_MS, "gemini-pending is full");
     }
 
+    /** Nothing reached the model: the reservation goes back and the slot is freed. */
+    const undoStart = async () => {
+      await notCharged();
+      await removePendingHandle(ctx, row.id).catch(() => undefined);
+    };
+    let audio: Uint8Array<ArrayBuffer>;
+    try {
+      audio = await readAudio(await deps.audioUrl(sc), fetchImpl, Math.min(60_000, left()));
+    } catch (error) {
+      // The throw counts an attempt.
+      await undoStart();
+      throw error;
+    }
+    // A slow R2 read can leave too little of the tick for the upload: defer, no attempt.
+    if (left() < MIN_LEFT_MS) {
+      await undoStart();
+      return defer(0, "tick deadline");
+    }
     let file: Awaited<ReturnType<typeof uploadGeminiFile>>;
     try {
-      const audio = await readAudio(await deps.audioUrl(sc), fetchImpl, Math.min(60_000, left()));
       file = await uploadGeminiFile({ ...conn(120_000), bytes: audio, mimeType: "audio/wav", displayName: geminiFileDisplayName(GEMINI_PLUGIN, companyId), deadline: clock() + Math.min(120_000, left()) });
     } catch (error) {
       // Nothing reached the model: give the reservation back; the throw counts an attempt.
-      await notCharged();
-      await removePendingHandle(ctx, row.id).catch(() => undefined);
+      await undoStart();
       throw error;
     }
     if (left() < MIN_LEFT_MS) {
       await deleteGeminiFile(conn(20_000), file.name);
-      await notCharged();
-      await removePendingHandle(ctx, row.id).catch(() => undefined);
+      await undoStart();
       return defer(0, "tick deadline");
     }
 
@@ -471,7 +494,15 @@ export async function runGeminiSweep(ctx: PluginContext, opts: GeminiSweepOption
       result.companies += 1;
       const conn: GeminiConn = { apiKey: apiKey ?? "", fetchImpl, now: clock, log: logTo(ctx), timeoutMs: 20_000 };
       for (const h of stale) {
-        await ctx.state.set(noGeminiSlot(companyId, h.recordingId), { at: new Date(clock()).toISOString(), reason: "swept" }).catch(() => undefined);
+        // The marker first: without it the row could get a second Gemini job, so a failed write keeps the handle
+        // (and deletes nothing) for the next sweep.
+        try {
+          await ctx.state.set(noGeminiSlot(companyId, h.recordingId), { at: new Date(clock()).toISOString(), reason: "swept" });
+        } catch {
+          ctx.logger.warn("gemini-sweep: the no-gemini marker write failed; the handle stays", {});
+          result.errors += 1;
+          continue;
+        }
         // Cleared only when Google says both are gone; otherwise (or without a key) the handle stays for the next sweep.
         if (!apiKey || !(await deleteRemote(conn, h))) {
           ctx.logger.warn("gemini-sweep: a Google delete failed or the key is missing; the handle stays", {});

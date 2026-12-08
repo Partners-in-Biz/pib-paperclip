@@ -162,8 +162,15 @@ export async function getTranscript(
     language: row.language as string | undefined,
     segments: row.segments,
     summary: row.summary as string | undefined,
-    next_actions: row.next_actions,
+    next_actions: publicNextActions(row.next_actions),
   };
+}
+
+/** `next_actions` also carries the Gemini cost (`costMicroUsd`, `costSettled`) for Finance only; the UI never sees it. */
+function publicNextActions(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const { costMicroUsd: _cost, costSettled: _settled, ...rest } = value as Record<string, unknown>;
+  return rest;
 }
 
 /**
