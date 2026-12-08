@@ -18,6 +18,7 @@ import {
   githubCredentialsRefused,
   PROJECT_GITHUB_CREDENTIALS_RESTRICTED_REASON,
 } from "./member-restriction/github-credentials.js";
+import { hostCloneOfOwnRepository } from "./member-restriction/own-project-config.js";
 import { normalizeProjectRepositoryUrl, projectRepositoryIsPrivate } from "./project-repositories.js";
 import { recordProjectLifecycleEvent } from "./resource-lifecycle-events.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
@@ -264,7 +265,14 @@ export function projectGitAuthorizationService(db: Db) {
       }
       // 4.6a row 5: background work does not borrow a restricted authorizer's
       // GitHub credential either. Denied before the credential store is read.
-      if (await githubCredentialsRefused(db, {
+      // PAR-17397 4.4a: except the host's own work on a repository he attached
+      // (his stamp, stage 3), with the release switch on. One answer opens both
+      // refusals on this path (here and `git-credentials.ts`, plan 5.4 rev 3).
+      // A company-owned workspace on the same project stays refused; `eligible`
+      // above already refused a revoked grant, an uninstalled connector and a
+      // removed member.
+      const ownRepositoryHostClone = hostCloneOfOwnRepository(workspace.metadata, row.gitAuthorizedByUserId);
+      if (!ownRepositoryHostClone && await githubCredentialsRefused(db, {
         companyId: input.companyId, personIds: [row.gitAuthorizedByUserId],
         target: "project_git_authorization", objectId: row.id,
       })) throw forbidden(PROJECT_GITHUB_CREDENTIALS_RESTRICTED_REASON);
@@ -272,6 +280,7 @@ export function projectGitAuthorizationService(db: Db) {
         responsibleUserId: row.gitAuthorizedByUserId,
         explicitGrantId: row.gitAuthorizationGrantId,
         allowStandingDelegation: false,
+        ownRepositoryHostClone,
       });
       if (!resolved.credential || resolved.credential.grantId !== row.gitAuthorizationGrantId)
         throw forbidden("Project GitHub credential unavailable; reconnect the selected authorization");

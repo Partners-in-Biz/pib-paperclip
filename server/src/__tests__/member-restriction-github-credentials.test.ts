@@ -7,7 +7,7 @@ import request from "supertest";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, agents, companies, companyMemberships, connectionGrantDelegations, createDb, heartbeatRuns, issueWorkProducts,
-  runIdentityContexts } from "@paperclipai/db";
+  runIdentityContexts, toolConnectionInstalls } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { githubCredentialsFixture } from "./helpers/github-credentials-fixture.js";
 import { errorHandler } from "../middleware/index.js";
@@ -403,4 +403,64 @@ describe("4.6a row 5 database support", () => {
       expect((await denials(input.companyId)).map((d) => (d as { mode: string }).mode)).toEqual(mode === "report" ? ["report"] : []);
     });
   }
+  /**
+   * PAR-17409 (PAR-17397 5.4 rev 3, rule 4.4a): `ownRepositoryHostClone` opens
+   * the managed-grant refusal only on the pinned, no-run, no-issue, no-agent
+   * call for the grant subject's own grant. Every other shape stays refused.
+   */
+  describe("4.4a ownRepositoryHostClone on resolveManagedGitHubCredential", () => {
+    async function pinned() {
+      const input = await company();
+      const own = await grant(input, R);
+      const other = await grant(input, O);
+      for (const { connectionId } of [own, other]) {
+        await db.insert(toolConnectionInstalls).values({ companyId: input.companyId, connectionId, targetType: "company", targetId: input.companyId });
+      }
+      vi.clearAllMocks();
+      const call = (context: Parameters<typeof resolveManagedGitHubCredential>[3]) =>
+        resolveManagedGitHubCredential(db, secretService(db), input.companyId, context);
+      return { input, own, other, call, base: { responsibleUserId: R, explicitGrantId: own.id, allowStandingDelegation: false } };
+    }
+
+    it("control: option true on the pinned no-run call for his own grant resolves his token", async () => {
+      const { input, call, base } = await pinned();
+      expect(await call({ ...base, ownRepositoryHostClone: true })).toMatchObject({ credential: { token: `test-token-${R}` } });
+      expect(await denials(input.companyId)).toEqual([]);
+    });
+
+    it.each([
+      ["option absent on the pinned no-run call", {}],
+      ["option true without explicitGrantId", { ownRepositoryHostClone: true, explicitGrantId: undefined }],
+      ["option true with a heartbeatRunId", { ownRepositoryHostClone: true, heartbeatRunId: "run" }],
+      ["option true with an agentId", { ownRepositoryHostClone: true, agentId: "agent" }],
+      ["option true with an issueId", { ownRepositoryHostClone: true, issueId: "issue" }],
+    ] as const)("%s: refused before the credential store is read", async (_name, change) => {
+      const { input, call, base } = await pinned();
+      const context: Parameters<typeof resolveManagedGitHubCredential>[3] = { ...base, ...change };
+      if (context.heartbeatRunId) context.heartbeatRunId = input.runId;
+      if (context.agentId) context.agentId = input.agentId;
+      if (context.issueId) context.issueId = input.issueId;
+      const result = await call(context);
+      expect(result).toMatchObject({ configured: true, error: GRANT_GITHUB_CREDENTIALS_RESTRICTED_REASON });
+      expect(result.credential).toBeUndefined();
+      expect(vault.resolveUserSecretValue).not.toHaveBeenCalled();
+      expect(await denials(input.companyId)).toEqual([expect.objectContaining({
+        personId: R, ruleId: GITHUB_CREDENTIALS_RULE_ID, target: "managed_github_grant", mode: "enforce",
+      })]);
+    });
+
+    it("option true with an explicitGrantId whose grant is another person's: never his token, nothing read", async () => {
+      const { call, own, other } = await pinned();
+      // R names O's grant; and O names R's grant. Neither hands out a credential.
+      for (const context of [
+        { responsibleUserId: R, explicitGrantId: other.id, allowStandingDelegation: false, ownRepositoryHostClone: true },
+        { responsibleUserId: O, explicitGrantId: own.id, allowStandingDelegation: false, ownRepositoryHostClone: true },
+      ]) {
+        const result = await call(context);
+        expect(result.credential, JSON.stringify(context)).toBeUndefined();
+        expect(result.error).toBeTruthy();
+      }
+      expect(vault.resolveUserSecretValue).not.toHaveBeenCalled();
+    });
+  });
 });
