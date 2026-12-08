@@ -6,31 +6,37 @@ import { SearchableSelect } from "./SearchableSelect";
 import { Button } from "./ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 
-function RepoRow({ repo, onRemove }: { repo: ProjectRepository; onRemove: () => void }) {
+function RepoRow({ repo, onRemove, locked = false }: { repo: ProjectRepository; onRemove: () => void; locked?: boolean }) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-md border border-border px-3 py-2">
       <GithubIcon className="size-4 shrink-0 text-muted-foreground" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate text-sm font-medium" title={repo.fullName}>{repo.fullName}</span>
+        {locked && <span className="text-xs text-muted-foreground">Added by your organization</span>}
         {repo.connections.length > 0 && <span className="truncate text-xs text-muted-foreground" title={repo.connections.join(" · ")}>
           {repo.connections.join(" · ")}
         </span>}
       </div>
       {repo.private && <LockKeyhole className="size-3 shrink-0 text-muted-foreground" aria-label="Private repository" />}
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${repo.fullName}`} onClick={onRemove}><X className="size-4" /></Button>
+      {locked
+        ? null
+        : <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove ${repo.fullName}`} onClick={onRemove}><X className="size-4" /></Button>}
     </div>
   );
 }
 
 /** Shared by both review surfaces, ready to extract after design approval. */
-export function RepositoryEditor({ selected, onChange, state = "ready", available = [], onRetry, onConnect, disabled = false }: {
+export function RepositoryEditor({ selected, onChange, state = "ready", available = [], onRetry, onConnect, disabled = false, lockedIds = [] }: {
   selected: ProjectRepository[];
   onChange: (repos: ProjectRepository[]) => void;
   state?: "ready" | "loading" | "disconnected" | "empty" | "error";
   available?: ProjectRepository[];
   onRetry: () => void;
   disabled?: boolean;
-  onConnect: () => void;
+  /** Absent for a restricted member: connecting GitHub is not his to do (PAR-17397 section 12). */
+  onConnect?: () => void;
+  /** Repositories the company attached: shown, never removable (PAR-17397 4.2). */
+  lockedIds?: string[];
 }) {
   const [showPicker, setShowPicker] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
@@ -46,8 +52,10 @@ export function RepositoryEditor({ selected, onChange, state = "ready", availabl
   return (
     <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-3">
       <div className="flex items-baseline gap-2"><span className="text-sm font-medium">Source repos</span><span className="text-xs text-muted-foreground">optional</span></div>
-      {selected.map((repo) => <RepoRow key={repo.id} repo={repo} onRemove={() => onChange(selected.filter((item) => item.id !== repo.id))} />)}
-      {state === "disconnected" ? (
+      {selected.map((repo) => <RepoRow key={repo.id} repo={repo} locked={lockedIds.includes(repo.id)} onRemove={() => onChange(selected.filter((item) => item.id !== repo.id))} />)}
+      {state === "disconnected" && !onConnect ? (
+        <p className="text-xs text-muted-foreground">None of your GitHub accounts is connected, so there are no repositories to pick.</p>
+      ) : state === "disconnected" ? (
         <Popover>
           <PopoverTrigger asChild><Button type="button" variant="outline" className={addClassName}><GithubIcon className="size-4" />{addLabel}</Button></PopoverTrigger>
           <PopoverContent align="start" className="w-72">
@@ -71,10 +79,10 @@ export function RepositoryEditor({ selected, onChange, state = "ready", availabl
             onValueChange={(_, option) => { onChange([...selected, option.repo]); setShowPicker(false); }}
             createItem={state === "error"
               ? { render: () => <>Try again</>, onSelect: () => { onRetry(); } }
-              : { render: () => <><Plus className="size-4" />Connect another GitHub account</>, onSelect: onConnect }}
+              : onConnect ? { render: () => <><Plus className="size-4" />Connect another GitHub account</>, onSelect: onConnect } : undefined}
           />
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">{"All GitHub connections you can use."}</p>
+            <p className="text-xs text-muted-foreground">{onConnect ? "All GitHub connections you can use." : "Repositories of your own GitHub accounts."}</p>
             <Button type="button" variant="ghost" size="sm" onClick={() => setShowPicker(false)}>Cancel</Button>
           </div>
         </div>

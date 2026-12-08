@@ -21,6 +21,12 @@ export interface MemberRestrictionGate {
    */
   closed: boolean;
   /**
+   * True once the session is known and the person is restricted under `enforce`
+   * (PAR-17397): the screens that open for his own configuration key on it.
+   * False while the session loads, so nothing opens early.
+   */
+  enforced: boolean;
+  /**
    * Wraps the closed list's fetch. A 403 `MEMBER_RESTRICTED` (a stale session:
    * the owner switched to `enforce` while the page was open) answers `empty`,
    * so no error state or toast shows, and refreshes the session so `closed`
@@ -52,7 +58,8 @@ export function useMemberRestrictionGate(companyId: string | null | undefined): 
   // restriction mode may be old (PAR-12932). A failed session read opens it: the server
   // still refuses, and `guard` catches that.
   const unknown = (isPending || hasUnverifiedSession(queryClient)) && !isError;
-  const closed = unknown || memberRestrictionFor(session?.memberRestrictions, companyId).enforced;
+  const enforced = !unknown && memberRestrictionFor(session?.memberRestrictions, companyId).enforced;
+  const closed = unknown || enforced;
   const guard = useCallback(
     <T>(fetch: () => Promise<T>, empty: T) => async () => {
       try {
@@ -65,5 +72,5 @@ export function useMemberRestrictionGate(companyId: string | null | undefined): 
     },
     [companyId, queryClient],
   );
-  return { closed, guard };
+  return { closed, enforced, guard };
 }

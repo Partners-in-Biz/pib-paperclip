@@ -29,9 +29,14 @@ export function NewProjectForm({ companyId, onClose }: { companyId: string; onCl
   const [repos, setRepos] = useState<ProjectRepository[]>([]);
   const [connecting, setConnecting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  // Repositories are the company's tool access, closed for a restricted member at
-  // `enforce` (AC-G10): no picker, no repository list, and `repositoryIds: []`.
-  const reposClosed = useMemberRestrictionGate(companyId).closed;
+  // PAR-17397 stage 9: a restricted member at `enforce` picks from his own GitHub
+  // accounts (the server lists his grants only). The picker waits for the session; if the
+  // server refuses it (his own project configuration is switched off) it goes away and
+  // `repositoryIds: []` is sent, as before.
+  const gate = useMemberRestrictionGate(companyId);
+  const [refused, setRefused] = useState(false);
+  const reposClosed = gate.closed && !(gate.enforced && !refused);
+  const ownCatalogue = gate.enforced;
   const create = useMutation({
     mutationFn: () => projectsApi.create(companyId, { name: name.trim(), color, status: "planned", repositoryIds: reposClosed ? [] : repos.map((repo) => repo.id) }),
     onSuccess: (project) => {
@@ -63,7 +68,7 @@ export function NewProjectForm({ companyId, onClose }: { companyId: string; onCl
           </div>
         </div>
         {reposClosed ? null : <div role="region" aria-label="Source repositories" tabIndex={0} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
-          <ProjectRepositoryInput companyId={companyId} selected={repos} onChange={setRepos} onConnect={() => setConnecting(true)} disabled={create.isPending} />
+          <ProjectRepositoryInput companyId={companyId} selected={repos} onChange={setRepos} onConnect={ownCatalogue ? undefined : () => setConnecting(true)} disabled={create.isPending} onRefused={ownCatalogue ? () => setRefused(true) : undefined} />
         </div>}
         {create.status === "error" && <p role="alert" className="px-5 pt-3 text-sm text-destructive">{describeError(create.error).body}</p>}
         <div className="flex shrink-0 justify-end gap-2 px-5 py-5">
