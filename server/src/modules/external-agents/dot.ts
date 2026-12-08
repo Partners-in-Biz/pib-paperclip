@@ -354,6 +354,8 @@ function createBroker(db: Db) {
           title: `${b.providerKind === "grok_bot" ? "Grok Bot" : "Dot"} request: ${prompt.trim().split("\n")[0]!.slice(0, 120)}`, description: prompt,
           status: "todo", projectId: projectId ?? null, assigneeAgentId: b.agentId, responsibleUserId: b.operatorId, trustExplicitResponsibleUserId: true,
           createdByAgentId: b.agentId, originKind: "manual", originId, originFingerprint: fingerprint,
+          // PAR-17491: a bound external agent's request comes from no run: an unproven agent write.
+          agentWrite: { runId: null, proven: false },
         });
         await logActivity(tx as unknown as Db, { companyId: b.companyId, actorType: "agent", actorId: b.agentId,
           action: "dot.intake_created", entityType: "issue", entityId: issue.id, details: { bindingId: b.id, requestId } });

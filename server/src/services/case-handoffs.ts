@@ -18,6 +18,7 @@ import { documentService } from "./documents.js";
 import { applyCaseWorkflow, captureCaseWorkflow } from "./case-workflows.js";
 import type { CurrentCloudOwnerAuthority } from "./cloud-tenant-authority.js";
 import { resolveActorSourceTrustForIssue } from "./source-trust.js";
+import { agentTaskWriteFromActor } from "./issue-access-people.js";
 import { completeTerminalCaseHandoffsForIssue, pendingCaseHandoffForRun } from "./heartbeat/case-handoff-lifecycle.js";
 import { assertCaseHandoffDispatchAuthority, caseHandoffActorContext, loadCaseHandoffCloudAuthority, lockCaseHandoffAuthorityRun, restoreCaseHandoffActor } from "./case-handoff-authority.js";
 
@@ -318,6 +319,7 @@ export function caseHandoffService(db: Db) {
     const comment = await issueService(tx).addComment(issue.id, `Case completion requested\n\n${input.instructions}`, {
       agentId: actor.type === "agent" ? actor.agentId! : undefined,
       userId: actor.type === "board" ? actor.userId ?? undefined : undefined, runId: source?.id,
+      agentWrite: agentTaskWriteFromActor(actor),
     }, { sourceTrust: trust ?? undefined }, tx);
     const version = caseRow.handoffVersion + 1;
     const workflow = await captureCaseWorkflow(tx, companyId, caseRow, issue.id, "done");
@@ -475,6 +477,7 @@ export function caseHandoffService(db: Db) {
             createdByAgentId: actor.type === "agent" ? actor.agentId : null, createdByUserId: actor.type === "board" ? actor.userId ?? null : null,
             actorRunId: source?.id ?? null, actorResponsibleUserId: actor.onBehalfOfUserId ?? actor.userId ?? null,
             workspaceSelectionActor: actor, originRunId: source?.id ?? null, idempotencyKey: `case-handoff:${id}`, allowDuplicate: true,
+            agentWrite: agentTaskWriteFromActor(actor),
           }, tx);
           publications.push((await persistActivity(tx, { companyId, ...who, agentId: actor.type === "agent" ? actor.agentId : null,
             runId: source?.id ?? null, issueId: issue.id, action: "issue.created", entityType: "issue", entityId: issue.id,
@@ -509,6 +512,7 @@ export function caseHandoffService(db: Db) {
         if (trust) throw forbidden("Low-trust work must use its governed review path before handing off");
         const comment = await issueService(tx).addComment(issue.id, `Handoff to ${input.phase}\n\n${input.instructions}`, {
           agentId: actor.type === "agent" ? actor.agentId! : undefined, userId: actor.type === "board" ? actor.userId ?? undefined : undefined, runId: source?.id,
+          agentWrite: agentTaskWriteFromActor(actor),
         }, { sourceTrust: trust ?? undefined }, tx);
         const sourceRunId = issue.executionRunId ?? issue.checkoutRunId;
         const workflow = await captureCaseWorkflow(tx, companyId, caseRow!, issue.id, input.phase, input.workflowId);

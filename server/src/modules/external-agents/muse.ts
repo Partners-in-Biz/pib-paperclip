@@ -32,6 +32,8 @@ import { buildMuseSetupInstruction, musePublicOrigin } from "../../services/muse
 type Heartbeat = Pick<ReturnType<typeof heartbeatService>,"wakeup"|"cancelRun">;
 type Execution = {binding:{companyId:string;agentId:string;runId:string};provider:{binding:MuseBindingSnapshot}};
 const iso=(value:Date|null)=>value?.toISOString()??null;
+// PAR-17491: a Muse idle command comes from no run: an unproven agent write.
+const MUSE_AGENT_WRITE={runId:null,proven:false} as const;
 const instances=new WeakMap<Db,ReturnType<typeof createMuseBroker>>();
 const heartbeatContexts=new WeakMap<Db,Heartbeat>();
 export function museExternalAgents(db:Db, options?:{heartbeat?:Heartbeat;publicOrigin?:string}) {
@@ -534,7 +536,7 @@ function createMuseBroker(db:Db, publicOrigin?:string) {
           const issue=await assertIssue(s,c.issueId,undefined,tx);
           await assertWrite(issue,"issue:comment");
           const sourceTrust=await resolveActorSourceTrustForIssue({db:tx as unknown as Db,issue,actor:{actorType:"agent",actorId:s.agentId,agentId:s.agentId,runId:null}});
-          const comment=await issueService(db).addComment(c.issueId,c.body,{agentId:s.agentId,onBehalfOfUserId:s.authorizingUserId},{sourceTrust},tx);
+          const comment=await issueService(db).addComment(c.issueId,c.body,{agentId:s.agentId,onBehalfOfUserId:s.authorizingUserId,agentWrite:MUSE_AGENT_WRITE},{sourceTrust},tx);
           outcome={status:"commented",issueId:c.issueId,commentId:comment.id};
         } else {
           const parent=c.parentId?await assertIssue(s,c.parentId,undefined,tx):null;
@@ -551,7 +553,7 @@ function createMuseBroker(db:Db, publicOrigin?:string) {
           const trust=resolveCoreTrustPreset({companyId:s.companyId,agent,project,issue:parent});
           if(trust.kind==="denied")throw forbidden(trust.detail);
           const issueId=randomUUID();
-          const issue=await issueService(tx as unknown as Db).create(s.companyId,{id:issueId,title:c.title,description:c.description,parentId:c.parentId,projectId,status:"todo",assigneeAgentId:scope.assigneeAgentId,createdByAgentId:s.agentId,responsibleUserId:s.authorizingUserId,actorResponsibleUserId:s.authorizingUserId,
+          const issue=await issueService(tx as unknown as Db).create(s.companyId,{id:issueId,title:c.title,description:c.description,parentId:c.parentId,projectId,status:"todo",assigneeAgentId:scope.assigneeAgentId,createdByAgentId:s.agentId,agentWrite:MUSE_AGENT_WRITE,responsibleUserId:s.authorizingUserId,actorResponsibleUserId:s.authorizingUserId,
             ...(trust.kind==="low_trust_review"?{executionPolicy:{...normalizeIssueExecutionPolicy({authorizationPolicy:{trustPreset:trust.preset,trustBoundary:trust.boundary}})},sourceTrust:buildLowTrustSourceTrust({issueId,agentId:s.agentId})}:{}),
           },tx);
           outcome={status:"created",issueId:issue.id,identifier:issue.identifier};

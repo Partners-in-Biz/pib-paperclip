@@ -69,6 +69,7 @@ import {
   type SkillPolicyPrincipal,
 } from "../services/company-skill-policy.js";
 import { authorizationDeniedDetails, projectReadSqlCondition, type AuthorizationActor } from "../services/authorization.js";
+import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 import {
   normalizeSkillPolicySourceLocator,
   type SkillPolicyAction,
@@ -805,6 +806,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
             createdByAgentId: actor.agentId,
             createdByUserId: actor.actorType === "user" ? actor.actorId : null,
             actorRunId: actor.runId,
+            agentWrite: agentTaskWriteFromActor(req.actor),
           });
           await logActivity(db, {
             companyId,
@@ -844,6 +846,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
             hiddenAt: new Date(),
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.actorType === "user" ? actor.actorId : null,
+            agentWrite: agentTaskWriteFromActor(req.actor),
           });
           await logActivity(db, {
             companyId,
@@ -901,6 +904,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
             status: "cancelled",
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.actorType === "user" ? actor.actorId : null,
+            agentWrite: agentTaskWriteFromActor(req.actor),
           });
         }
       },
@@ -940,6 +944,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
           hiddenAt: new Date(),
           actorAgentId: actor.agentId ?? null,
           actorUserId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
         });
       },
     });

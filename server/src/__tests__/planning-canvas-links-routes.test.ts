@@ -18,6 +18,7 @@ import {
   projectAccessMembers,
   projects,
 } from "@paperclipai/db";
+import { heartbeatRuns, runAccessTasks } from "@paperclipai/db";
 import { forbidden } from "../errors.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -27,7 +28,8 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
 import { PLANNING_CANVAS_AGENT_GRANTS_ENV } from "../services/planning-canvas-access.js";
 import { PLANNING_CANVAS_SINGLE_BUCKET_PER_HOUR } from "../services/planning-canvas-comments.js";
-import { PLANNING_CANVAS_BATCH_BUCKET_PER_HOUR, PLANNING_CANVAS_HANDOFF_ORIGIN_KIND } from "../services/planning-canvas-links.js";
+import { PLANNING_CANVAS_BATCH_BUCKET_PER_HOUR, PLANNING_CANVAS_HANDOFF_ORIGIN_KIND, planningCanvasLinksService } from "../services/planning-canvas-links.js";
+import { listTaskPeople } from "../services/issue-access-people.js";
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -243,6 +245,24 @@ describe("planning canvas links database support", () => {
   });
 
   describe("handoff", () => {
+    it("an agent's handoff links its run-token run to each new issue, and marks it unproven for a key (PAR-17491)", async () => {
+      for (const source of ["agent_jwt", "agent_key"] as const) {
+        const board = await makeBoard({ scope: "company", memberAccess: "edit", projectId: null });
+        const [run] = await db.insert(heartbeatRuns).values({ companyId: Y, agentId: agentA, invocationSource: "on_demand", status: "running",
+          startedAt: new Date() }).returning();
+        const actor = { type: "agent" as const, agentId: agentA, companyId: Y, runId: run!.id, source };
+        const result = await planningCanvasLinksService(db).handoff(
+          { board, actor, caller: { type: "agent", id: agentA }, guard: async () => {} },
+          { keys: ["n1"], mode: "one_per_node", idempotencyKey: `k-agent-${source}` },
+        );
+        const issueId = result.issues[0]!.id;
+        const linked = await db.select().from(runAccessTasks).where(eq(runAccessTasks.runId, run!.id));
+        const kinds = (await listTaskPeople(db, { companyId: Y, issueId })).map((row) => row.kind);
+        expect(linked.map((row) => row.issueId), source).toEqual(source === "agent_jwt" ? [issueId] : []);
+        expect(kinds.includes("unproven_write"), source).toBe(source === "agent_key");
+      }
+    });
+
     it("one_per_node: one issue per node, assigned and woken, linked on its node; a replay returns the same issues and writes nothing", async () => {
       const board = await makeBoard({ scope: "company", memberAccess: "edit", projectId: null });
       const body = { keys: ["n2", "n1"], mode: "one_per_node", idempotencyKey: "k-one", assigneeAgentId: agentA };

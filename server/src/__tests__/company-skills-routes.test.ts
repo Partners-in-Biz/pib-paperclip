@@ -2100,6 +2100,45 @@ describe("company skill mutation permissions", () => {
   });
 
   it.each([
+    ["agent_jwt", { runId: "run-1", proven: true }],
+    ["agent_key", { runId: "run-1", proven: false }],
+  ] as const)("passes an agent's write to the harness issue create, cancel and hide (%s, PAR-17491)", async (source, agentWrite) => {
+    mockCompanySkillService.createTestRun.mockImplementationOnce(async (_c: string, _s: string, _b: unknown, _a: unknown,
+      deps: { createHarnessIssue: (input: Record<string, unknown>) => Promise<unknown> }) => {
+      await deps.createHarnessIssue({ id: "44444444-4444-4444-8444-444444444444", title: "Skill test", description: "Try the skill",
+        assigneeAgentId: "55555555-5555-4555-8555-555555555555", harnessKind: "skill_test", workMode: "skill_test", status: "todo" });
+      return { ...createSkillTestRunDetails(), createdAt: new Date(), updatedAt: new Date(),
+        cost: { costCents: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }, taskExpired: false };
+    });
+    mockCompanySkillService.cancelTestRun.mockImplementationOnce(async (_c: string, _s: string, _r: string,
+      deps: { cancelHarnessIssue: (issueId: string) => Promise<unknown> }) => {
+      await deps.cancelHarnessIssue("44444444-4444-4444-8444-444444444444");
+      return { ...createSkillTestRunDetails({ status: "cancelled" }), createdAt: new Date(), updatedAt: new Date(),
+        cost: { costCents: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }, taskExpired: false };
+    });
+    mockCompanySkillService.deleteTestRun.mockImplementationOnce(async (_c: string, _s: string, _r: string,
+      deps: { hideHarnessIssue: (issueId: string) => Promise<unknown> }) => {
+      await deps.hideHarnessIssue("44444444-4444-4444-8444-444444444444");
+      return { deleted: true };
+    });
+    const app = await createApp({ type: "agent", agentId: "agent-1", companyId: "company-1", keyScope: null, runId: "run-1", source });
+    const created = await request(app).post("/api/companies/company-1/skills/skill-1/test-runs")
+      .send({ inputId: "11111111-1111-4111-8111-111111111111", agentId: "55555555-5555-4555-8555-555555555555" });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(mockIssueService.create).toHaveBeenCalledWith("company-1", expect.objectContaining({ createdByAgentId: "agent-1", agentWrite }));
+    const cancelled = await request(app).post("/api/companies/company-1/skills/skill-1/test-runs/22222222-2222-4222-8222-222222222222/cancel")
+      .send({});
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+    expect(mockIssueService.update).toHaveBeenCalledWith("44444444-4444-4444-8444-444444444444",
+      expect.objectContaining({ status: "cancelled", actorAgentId: "agent-1", agentWrite }));
+    mockIssueService.update.mockClear();
+    const removed = await request(app).delete("/api/companies/company-1/skills/skill-1/test-runs/22222222-2222-4222-8222-222222222222");
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(mockIssueService.update).toHaveBeenCalledWith("44444444-4444-4444-8444-444444444444",
+      expect.objectContaining({ hiddenAt: expect.any(Date), actorAgentId: "agent-1", agentWrite }));
+  });
+
+  it.each([
     ["create", "post", "/api/companies/company-1/skills/skill-1/test-runs"],
     ["cancel", "post", "/api/companies/company-1/skills/skill-1/test-runs/22222222-2222-4222-8222-222222222222/cancel"],
     ["delete", "delete", "/api/companies/company-1/skills/skill-1/test-runs/22222222-2222-4222-8222-222222222222"],

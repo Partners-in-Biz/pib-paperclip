@@ -19,12 +19,14 @@ import {
   issues,
   principalPermissionGrants,
   projects,
+  routines,
   runAccessTasks,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { issueRoutes } from "../routes/issues.js";
+import { routineRoutes } from "../routes/routines.js";
 import { linkRunToTask, listTaskPeople, runPeople } from "../services/issue-access-people.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import type { StorageService } from "../storage/types.js";
@@ -94,6 +96,7 @@ describe("run access tasks database support", () => {
       },
     }));
     app.use("/api", issueRoutes(db, storage));
+    app.use("/api", routineRoutes(db));
     app.use(errorHandler);
 
     companyId = randomUUID();
@@ -424,6 +427,67 @@ describe("run access tasks database support", () => {
       const [child] = await db.select({ id: issues.id }).from(issues).where(eq(issues.parentId, source.id));
       expect(await people(child!.id)).toContain(UNPROVEN);
       expect(await linked(runId)).not.toContain(child!.id);
+    });
+  });
+
+  describe("suggested tasks an agent accepts (PAR-17491, a caller outside the census)", () => {
+    async function acceptSuggestion(headers: Record<string, string>) {
+      const target = await task({ assigneeAgentId: agentId });
+      // The child goes under a clean parent: the answer marks the target itself, and a child would inherit that.
+      const parent = await task();
+      const [interaction] = await db.insert(issueThreadInteractions).values({
+        companyId, issueId: target.id, kind: "suggest_tasks", status: "pending", continuationPolicy: "none",
+        requestedResolverPolicy: "anyone", effectiveResolverPolicy: "anyone",
+        payload: { version: 1, defaultParentId: parent.id, tasks: [{ clientKey: "t1", title: "Follow-up" }] } as never,
+      }).returning();
+      const res = await request(app).post(`/api/issues/${target.id}/interactions/${interaction!.id}/accept`).set(headers)
+        .send({ selectedClientKeys: ["t1"] });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const [child] = await db.select({ id: issues.id, createdByAgentId: issues.createdByAgentId }).from(issues)
+        .where(eq(issues.parentId, parent.id));
+      expect(child?.createdByAgentId).toBe(agentId);
+      return child!;
+    }
+
+    it("a run token links the run to each created child", async () => {
+      const { runId } = await limitedRun();
+      const child = await acceptSuggestion(asRun(runId));
+      expect(await linked(runId)).toContain(child.id);
+      expect(await people(child.id)).not.toContain(UNPROVEN);
+    });
+
+    it("a key naming the run leaves an unproven row on each child and no link", async () => {
+      const { runId } = await limitedRun();
+      const child = await acceptSuggestion(asKey(runId));
+      expect(await people(child.id)).toContain(UNPROVEN);
+      expect(await linked(runId)).not.toContain(child.id);
+    });
+  });
+
+  describe("a routine an agent runs by hand (PAR-17491, a caller outside the census)", () => {
+    async function runRoutine(headers: Record<string, string>) {
+      const [routine] = await db.insert(routines).values({ companyId, projectId, assigneeAgentId: agentId, title: `Routine ${randomUUID()}` })
+        .returning();
+      const res = await request(app).post(`/api/routines/${routine!.id}/run`).set(headers).send({});
+      expect(res.status, JSON.stringify(res.body)).toBe(202);
+      const [created] = await db.select({ id: issues.id, createdByAgentId: issues.createdByAgentId }).from(issues)
+        .where(eq(issues.id, res.body.linkedIssueId as string));
+      expect(created?.createdByAgentId).toBe(agentId);
+      return created!;
+    }
+
+    it("a run token links the run to the routine's task", async () => {
+      const { runId } = await limitedRun();
+      const created = await runRoutine(asRun(runId));
+      expect(await linked(runId)).toContain(created.id);
+      expect(await people(created.id)).not.toContain(UNPROVEN);
+    });
+
+    it("a key naming the run leaves an unproven row and no link", async () => {
+      const { runId } = await limitedRun();
+      const created = await runRoutine(asKey(runId));
+      expect(await people(created.id)).toContain(UNPROVEN);
+      expect(await linked(runId)).not.toContain(created.id);
     });
   });
 

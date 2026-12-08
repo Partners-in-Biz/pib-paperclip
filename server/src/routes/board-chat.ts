@@ -10,6 +10,7 @@ import type { Db } from "@paperclipai/db";
 import type { DeploymentMode } from "@paperclipai/shared";
 import { instanceSettingsService, issueService } from "../services/index.js";
 import { issueReadSqlCondition } from "../services/authorization.js";
+import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 /**
@@ -195,6 +196,7 @@ export function boardChatRoutes(
       agentId: actor.agentId ?? undefined,
       userId: actor.agentId ? undefined : actor.actorId,
       runId: actor.runId,
+      ...(actor.agentId ? { agentWrite: agentTaskWriteFromActor(req.actor) } : {}),
     });
     await db.transaction(tx => enqueueFastResponse(tx as unknown as Db, { companyId, issueId: resolvedIssueId, agentId: null,
       responsibleUserId: actor.actorId, sourceCommentId: humanComment.id, sourceKey: `board:${humanComment.id}`, acceptedAt: new Date(humanComment.createdAt) })).catch(() => undefined);

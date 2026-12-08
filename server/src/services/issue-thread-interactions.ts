@@ -4596,6 +4596,8 @@ export function issueThreadInteractionService(
             originRunId: interaction.sourceRunId ?? null,
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.userId ?? null,
+            // PAR-17491: each accepted child is an agent write of the accepting agent.
+            agentWrite: actor.agentWrite ?? null,
             ...(sourceConversation ? { conversationHandoff: {
               conversationId: sourceConversation.id,
               sessionGeneration: sourceConversation.conversationSessionGeneration,

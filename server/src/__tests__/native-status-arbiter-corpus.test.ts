@@ -43,6 +43,7 @@ import {
   statusDecisions,
   workAssessments,
   workspaceOperations,
+  runAccessTasks,
 } from "@paperclipai/db";
 import type { NativeEvidenceAssessment } from "../services/native-runtime/evidence-classifier.js";
 import { classifyNativeEvidence } from "../services/native-runtime/evidence-classifier.js";
@@ -1607,6 +1608,12 @@ describe("P6-31 Section 18.13 executable status-authority corpus", () => {
         const target = await db.select({ id: issues.id }).from(issues)
           .where(eq(issues.id, effectRow.targetId!)).then((rows) => rows[0] ?? null);
         expect(target, `${fixture.id}:${effectRow.effectKind}:issue-target`).not.toBeNull();
+        if (effectRow.targetType === "delegated_issue") {
+          // PAR-17491: core commits its own run's decision, so the delegated task is linked to that run.
+          const link = await db.select({ issueId: runAccessTasks.issueId }).from(runAccessTasks)
+            .where(and(eq(runAccessTasks.runId, seeded.runId), eq(runAccessTasks.issueId, effectRow.targetId!)));
+          expect(link, `${fixture.id}:${effectRow.effectKind}:delegated-run-link`).toHaveLength(1);
+        }
       } else if (effectRow.targetType === "issue_recovery_action") {
         const target = await db.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions)
           .where(eq(issueRecoveryActions.id, effectRow.targetId!)).then((rows) => rows[0] ?? null);

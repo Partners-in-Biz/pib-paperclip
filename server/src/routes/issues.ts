@@ -20335,6 +20335,7 @@ export function issueRoutes(
               : "done",
           actorAgentId: actor.agentId ?? null,
           actorUserId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
         };
 
         const sourceTrust = await sourceTrustForActorWrite(currentIssue, actor);
