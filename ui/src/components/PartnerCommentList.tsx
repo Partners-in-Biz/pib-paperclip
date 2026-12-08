@@ -54,7 +54,7 @@ export function PartnerCommentList({ companyId, issueId }: { companyId: string; 
       {comments.data.map((comment) => (
         <article key={comment.id} className="flex min-w-0 flex-col gap-1" data-testid="partner-comment">
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant="outline" className="max-w-full truncate">{comment.partnerCompanyName ?? "Partner company"}</Badge>
+            <Badge variant="outline" className="max-w-full justify-start truncate">{comment.partnerCompanyName ?? "Partner company"}</Badge>
             <span className="min-w-0 truncate">{comment.authorDisplayName}</span>
             <span>{timeAgo(comment.createdAt)}</span>
             {canRemove ? (

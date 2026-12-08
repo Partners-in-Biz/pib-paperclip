@@ -146,7 +146,7 @@ export function PartnerProposalsList({ companyId, projectId }: { companyId: stri
       {proposals.data.map((proposal) => (
         <article key={proposal.id} className="flex min-w-0 flex-col gap-1" data-testid="partner-proposal">
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant="outline" className="max-w-full truncate">{proposal.partnerCompanyName ?? "Partner company"}</Badge>
+            <Badge variant="outline" className="max-w-full justify-start truncate">{proposal.partnerCompanyName ?? "Partner company"}</Badge>
             <span className="min-w-0 truncate">{proposal.authorDisplayName}</span>
             <span>{timeAgo(proposal.createdAt)}</span>
           </div>
