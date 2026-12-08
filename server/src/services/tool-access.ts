@@ -100,6 +100,7 @@ import {
   emitConnectionUpdated,
 } from "./connector-telemetry.js";
 import { canBrowseProjectRepositoryGrant, mergeProjectRepository } from "./project-repositories.js";
+import { restrictedGitHubCatalog } from "./member-restriction/own-project-config.js";
 
 import { measureRunPhase } from "./execution-preparation-timing.js";
 
@@ -707,10 +708,11 @@ async function gitHubReadGrantAccess(db: Db, companyId: string, connectionId: st
   }
   const [membership] = userId ? await db.select().from(companyMemberships).where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalId, userId), eq(companyMemberships.principalType, "user"), eq(companyMemberships.status, "active"))) : [];
   if (!localTrusted && (!membership || membership.membershipRole === "viewer")) throw forbidden("GitHub access requires an active company member.");
+  const restricted = await restrictedGitHubCatalog(db, userId, companyId);
   const grants = await db.select().from(connectionGrants).where(and(eq(connectionGrants.companyId, companyId), eq(connectionGrants.connectionId, connectionId)));
   const members = await db.select().from(connectionGrantMembers).where(eq(connectionGrantMembers.companyId, companyId));
   const candidates = grants.filter(grant => !(grant.kind === "organization" && ["per_user", "per_agent"].includes(connection.credentialPolicy)) && canBrowseProjectRepositoryGrant({
-    grant, userId, activeMember: localTrusted || Boolean(membership), audience: members.filter(member => member.grantId === grant.id).map(member => member.subjectId),
+    grant, userId, restricted, activeMember: localTrusted || Boolean(membership), audience: members.filter(member => member.grantId === grant.id).map(member => member.subjectId),
   }));
   const allowed: typeof candidates = [];
   for (const grant of candidates) {
@@ -723,7 +725,7 @@ async function gitHubReadGrantAccess(db: Db, companyId: string, connectionId: st
       if (!(error instanceof HttpError && asRecord(error.details).code === "grant_credential_invalid")) throw error;
     }
   }
-  const legacyShared = !grants.length && connection.credentialPolicy === "shared";
+  const legacyShared = !restricted && !grants.length && connection.credentialPolicy === "shared";
   if (!allowed.length && !legacyShared) throw forbidden("Choose a GitHub connection with an active authorization you can use.");
   return { connection, allowed, legacyShared };
 }
@@ -4358,6 +4360,7 @@ export function toolAccessService(
               ))
           : Promise.resolve([]),
       ]);
+      const restricted = await restrictedGitHubCatalog(db, userId, companyId);
       const repositories = new Map<
         string,
         import("@paperclipai/shared").ProjectRepository
@@ -4384,6 +4387,7 @@ export function toolAccessService(
             canBrowseProjectRepositoryGrant({
               grant,
               userId,
+              restricted,
               activeMember: localTrusted || memberships.length > 0,
               audience: members
                 .filter((member) => member.grantId === grant.id)
@@ -4393,6 +4397,7 @@ export function toolAccessService(
         // Legacy shared PAT connections predate grants. Never fall back when a
         // grant exists but is revoked, private, or outside the caller's audience.
         const legacyShared =
+          !restricted &&
           connectionGrants.length === 0 &&
           connection.credentialPolicy === "shared" &&
           (localTrusted || (!!userId && memberships.length > 0));
