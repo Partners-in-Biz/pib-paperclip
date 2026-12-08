@@ -2010,14 +2010,14 @@ export async function queuePdfRead(db: Db, companyId: string, batchId: string, o
 
 /**
  * Claims one due row (any company), before any upload or spend. The claim is one statement, so two ticks at once
- * never get the same row. A skimmed row (`checks` set) waits for the zoom (T3b) and is not claimed here.
+ * never get the same row. A skimmed row (`reading`, `checks` set) is claimed again for its one zoom (T3b).
  */
 export async function claimPdfRead(db: Db, token: string, leaseSeconds: number): Promise<PdfReadRow | null> {
   await db.execute(
     `UPDATE ${N}.pdf_reads SET claim_token = $1, claimed_until = now() + make_interval(secs => $2::int)
       WHERE (company_id, object_key) IN (
         SELECT company_id, object_key FROM ${N}.pdf_reads
-         WHERE status IN ('queued', 'reading') AND checks IS NULL AND next_try_at <= now() AND (claimed_until IS NULL OR claimed_until < now())
+         WHERE status IN ('queued', 'reading') AND next_try_at <= now() AND (claimed_until IS NULL OR claimed_until < now())
          ORDER BY next_try_at LIMIT 1 FOR UPDATE SKIP LOCKED)`,
     [token, leaseSeconds],
   );
@@ -2058,6 +2058,38 @@ export async function finishPdfRead(db: Db, row: Pick<PdfReadRow, "companyId" | 
     [row.companyId, row.objectKey, row.claimToken, patch.status ?? null, patch.attempt ? 1 : 0, Math.round(patch.retryInMinutes ?? 0), patch.pages ?? null, patch.draftCsv ?? null, patch.checks === undefined ? null : json(patch.checks)],
   );
   return (res.rowCount ?? 0) > 0;
+}
+
+export interface PdfDraftRow {
+  objectKey: string;
+  status: PdfReadStatus;
+  draftCsv: string | null;
+  checks: Record<string, unknown> | null;
+}
+
+/** The pre-read rows of these files (T3b: what `pdf-statements` shows). */
+export async function pdfReadsFor(db: Db, companyId: string, objectKeys: string[]): Promise<PdfDraftRow[]> {
+  if (objectKeys.length === 0) return [];
+  const rows = await db.query<Record<string, unknown>>(
+    `SELECT object_key, status, draft_csv, checks FROM ${N}.pdf_reads WHERE company_id = $1 AND object_key IN (SELECT jsonb_array_elements_text($2::jsonb))`,
+    [companyId, JSON.stringify(objectKeys)],
+  );
+  return rows.map((r) => ({ objectKey: String(r.object_key), status: String(r.status) as PdfReadStatus, draftCsv: (r.draft_csv as string | null) ?? null, checks: (r.checks ?? null) as Record<string, unknown> | null }));
+}
+
+/** The file was imported: its draft is no longer needed. Status and checks stay. */
+export async function clearPdfDraft(db: Db, companyId: string, objectKey: string): Promise<void> {
+  await db.execute(`UPDATE ${N}.pdf_reads SET draft_csv = NULL WHERE company_id = $1 AND object_key = $2 AND draft_csv IS NOT NULL`, [companyId, objectKey]);
+}
+
+/** Retention (T3b): rows not finished after 30 days become `expired` with no draft; every row is deleted after 90 days. */
+export async function retirePdfReads(db: Db): Promise<{ expired: number; deleted: number }> {
+  const deleted = await db.execute(`DELETE FROM ${N}.pdf_reads WHERE created_at < now() - interval '90 days'`);
+  const expired = await db.execute(
+    `UPDATE ${N}.pdf_reads SET status = 'expired', draft_csv = NULL, claim_token = NULL, claimed_until = NULL
+      WHERE expires_at < now() AND status IN ('queued', 'reading', 'drafted')`,
+  );
+  return { expired: expired.rowCount ?? 0, deleted: deleted.rowCount ?? 0 };
 }
 
 /** Companies with a pre-read row in the last 3 days: the sweeper's list. */

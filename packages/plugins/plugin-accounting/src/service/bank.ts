@@ -335,6 +335,7 @@ export async function importStatement(
   const seen = await db.statementByDigest(ctx.db, bank.id, parsed.digest);
   if (seen) {
     if (objectKey && !seen.objectKey) await db.linkStatementObjectKey(ctx.db, companyId, seen.id, objectKey);
+    if (objectKey) await db.clearPdfDraft(ctx.db, companyId, objectKey).catch(() => undefined);
     return {
       statementId: seen.id,
       statementEmail: messageId ? { messageId, status: await linkImportToEmail(ctx, companyId, messageId, seen.id, 0, actor) } : null,
@@ -429,6 +430,7 @@ export async function importStatement(
   }));
   const added = await db.insertBankLines(ctx.db, companyId, rows);
   await db.updateStatementCounts(ctx.db, companyId, statementId, added, parsed.lines.length - added);
+  if (objectKey) await db.clearPdfDraft(ctx.db, companyId, objectKey).catch(() => undefined);
   const refreshed = added > 0 ? await refreshSuggestions(ctx, companyId, { statementId }) : { lines: 0, suggested: 0, jevAsked: 0 };
   const future = linesDatedAfter(rows, todayIso());
   let issueId: string | null = null;
@@ -639,7 +641,7 @@ export function pdfBatchIssueText(bank: { id: string; name: string }, batchId: s
     ...fileNames.slice(0, 20).map((n) => `- ${n}`),
     ...(fileNames.length > 20 ? [`- …and ${fileNames.length - 20} more`] : []),
     "",
-    `1. \`pdf-statements\` with \`batchId: "${batchId}"\`: each PDF already downloaded to a local path you can open, and which are imported already.`,
+    `1. \`pdf-statements\` with \`batchId: "${batchId}"\`: each PDF already downloaded to a local path you can open, and which are imported already. A file may also carry a \`draft\`: when its status is \`drafted\` the \`csv\` passed the balance, total and date checks, so use it (compare it with the first page) and go to step 5; it is still checked again at import. With no draft, or a draft that \`failed\` or \`expired\`, do steps 2 to 4 yourself as before.`,
     "2. Read each page as a picture (Claude: read the PDF pages; Hermes: `pdf_page_image.py`), not as extracted text, which runs columns together and loses the sign. Cross-check numbers with `pdf_read.py --text`. A page with no text is a scan: use the OCR route.",
     "3. Know the layout first. FNB: Date (no year: take it from the \"Statement Period\" line), Description, Amount, Balance, Accrued Bank Charges. An amount followed by `Cr` is money in, one without it is money out. The charges column (the 3.68 on card purchases) is not an amount and stays out. Text extraction drops about a third of the descriptions: read them from the picture. The sign of an amount is the direction its balance moved, and your first and last balances must match the statement's printed Opening and Closing Balance.",
     "4. Write the CSV: header `Date,Description,Reference,Amount,Balance`, every line in the order printed, dates YYYY-MM-DD, money in positive and money out negative, the running Balance on every row, the Description exactly as printed without the amount.",
@@ -714,6 +716,21 @@ async function fileExists(file: string): Promise<boolean> {
   }
 }
 
+export interface PdfDraft {
+  status: db.PdfReadStatus;
+  csv: string | null;
+  checks: Record<string, unknown> | null;
+  pagesZoomed: number[];
+}
+
+/** What the agent sees of a pre-read row: the CSV only while it is a passed draft; the skim rows stay in the database. */
+function pdfDraftOf(r: db.PdfDraftRow | undefined): PdfDraft | null {
+  if (!r) return null;
+  const { skim: _skim, ...checks } = r.checks ?? {};
+  const zoomed = Array.isArray(checks.zoomed) ? (checks.zoomed as unknown[]).filter((n): n is number => typeof n === "number") : [];
+  return { status: r.status, csv: r.status === "drafted" ? r.draftCsv : null, checks: r.checks ? checks : null, pagesZoomed: zoomed };
+}
+
 /**
  * Agent tool: the batch's PDFs, each already downloaded to a local path the
  * agent can open, and whether it is imported. A file that is imported is
@@ -729,12 +746,14 @@ export async function pdfStatementsTool(ctx: PluginContext, companyId: string, i
   const imported = await db.importedObjectKeys(ctx.db, companyId, batch.files.map((f) => f.objectKey));
   const dir = statementWorkDir(companyId, batchId);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const files: Array<{ fileName: string; objectKey: string; imported: boolean; path: string | null }> = [];
+  const reads = new Map((await db.pdfReadsFor(ctx.db, companyId, batch.files.map((f) => f.objectKey))).map((r) => [r.objectKey, r]));
+  const files: Array<{ fileName: string; objectKey: string; imported: boolean; path: string | null; draft?: PdfDraft }> = [];
   for (const [i, f] of batch.files.entries()) {
+    const draft = pdfDraftOf(reads.get(f.objectKey));
     const local = path.join(dir, `${String(i + 1).padStart(2, "0")}-${safeFileName(f.fileName)}`);
     if (imported.has(f.objectKey)) {
       await rm(local, { force: true });
-      files.push({ fileName: f.fileName, objectKey: f.objectKey, imported: true, path: null });
+      files.push({ fileName: f.fileName, objectKey: f.objectKey, imported: true, path: null, ...(draft ? { draft } : {}) });
       continue;
     }
     if (!(await fileExists(local))) {
@@ -745,14 +764,14 @@ export async function pdfStatementsTool(ctx: PluginContext, companyId: string, i
       if (bytes.byteLength > MAX_STATEMENT_BYTES) throw new AccountingError("Statement files can be at most 10 MB");
       await writeFile(local, bytes, { mode: 0o600 });
     }
-    files.push({ fileName: f.fileName, objectKey: f.objectKey, imported: false, path: local });
+    files.push({ fileName: f.fileName, objectKey: f.objectKey, imported: false, path: local, ...(draft ? { draft } : {}) });
   }
   return {
     bankAccount: bank ? { id: bank.id, name: bank.name } : { id: batch.bankAccountId, name: null },
     files,
     next: files.every((f) => f.imported)
       ? ["Every file is imported. Work the reconcile issues, then mark the PDF issue done."]
-      : ["Open each file at its path and read its pages as pictures, oldest statement first, then import it with import-statement (content = the CSV, pdfObjectKey = its objectKey). The path is a local file on this server."],
+      : ["A file with a draft whose status is `drafted` has a CSV that passed the balance, total and date checks: use it as the CSV, check it against the first page, then import it with import-statement (content = the CSV, pdfObjectKey = its objectKey). Import re-checks it. A file with no draft, or a draft with status `failed` or `expired`, you read yourself: open its path and read its pages as pictures, oldest statement first. The path is a local file on this server."],
   };
 }
 

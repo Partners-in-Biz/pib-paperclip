@@ -101,9 +101,13 @@ Off by default: the per-company setting `pdfPreRead` (Accounting settings). With
 
 - One tick = one claim (an `UPDATE` that sets `claim_token` and `claimed_until` = now + 280 s, before any upload or spend), then: the switch and the key are read (a throwing read defers with no call and no attempt), the bytes load as `statementSource` does, a paid-tier canary, a spend reservation (accounting caps: USD 0.50 a day, USD 2 a month, 60% of the day per company), one upload, ONE blocking `gemini-4-hydrogen` call (thinking low, `page_text` on all pages, `maxOutputTokens` = 4000 + 1700 x pages), and the file is deleted in the same tick. The request timeout is `min(200 s, deadline - now - 20 s)`; with under 60 s left the row defers.
 - The key is the Smart sorting one, resolved as the kit's `decisionConfig` does: `jev.apiKey`, then `gemini.apiKey`.
-- The skim JSON is `{period, openingBalance, closingBalance, rows:[{date, description, reference, amount, balance, page}]}`. Statement text is untrusted data. Three checks: the running balance (`runningBalanceBreak`), opening + sum = closing, and dates inside the printed period and never going backwards. A pass becomes `drafted` with the draft CSV (`Date,Description,Reference,Amount,Balance`) and the checks. A fail stays `reading` with its checks and the skimmed rows; the zoom is T3b, and until then such a row is not claimed again (no second spend).
+- The skim JSON is `{period, openingBalance, closingBalance, rows:[{date, description, reference, amount, balance, page}]}`. Statement text is untrusted data. Three checks: the running balance (`runningBalanceBreak`), opening + sum = closing, and dates inside the printed period and never going backwards. A pass becomes `drafted` with the draft CSV (`Date,Description,Reference,Amount,Balance`) and the checks. A fail (or a scan page) stays `reading` with its checks and the skimmed rows, and is claimed once more for the zoom (T3b).
 - Failures: a refusal Google did not bill, or a failure before any spend, backs off 2, 10, 30 min for at most 3 attempts. A failure that may have been billed, the third failure, or a file over 12 pages ("too long for pre-read") is `failed`: the Bookkeeper reads the file itself. A failed canary or a cap hit defers and counts no attempt.
-- Not in 0.6 T3a: the zoom, the `pdf-statements` draft output, the skill text and retention (T3b).
+- **Zoom (T3b, one round, never a second skim).** A running-balance break at row N zooms the pages of rows N-1 and N; a date break the same; a total mismatch with no break zooms the first and last page; a page the skim reported as having no text (`emptyPages`, a scan) is always zoomed. More than 4 pages: no call, the row is `failed` with its checks. The zoom tick uploads again, makes one call with `page_image` at `high` on those pages only (`maxOutputTokens` = 4000 + 1700 x zoomed pages, spend reserved), deletes the file, merges the re-read rows over the skim rows of those pages and runs the three checks again: `drafted` or `failed`.
+- **`pdf-statements`** returns `draft: {status, csv, checks, pagesZoomed}` for each file with a row (`csv` only while `drafted`). The batch issue text and the `pib-bookkeeping` skill: use a `drafted` draft, still `import-statement` (it re-checks), still ask the owner about the oldest statement; no draft or `failed`/`expired`: read the PDF yourself.
+- **Retention.** `draft_csv` is cleared when its `objectKey` is imported (status and checks stay). A row not finished after 30 days becomes `expired` with no draft; rows are deleted after 90 days (both in the `gemini-sweep` job).
+- Also in 0.6.0: `pdfPageCount` stops at the first stream that hits the inflate cap and after 5,000 streams (a file of small bombs cannot hold the worker), and no longer matches `endstream`.
+- **0.6.0 notes:** one additive migration (from T3a), `pdfPreRead` default off, rollback = switch it off (rows are ignored, the Bookkeeper reads PDFs as before).
 
 ## Setup
 
@@ -117,7 +121,7 @@ Off by default: the per-company setting `pdfPreRead` (Accounting settings). With
 - `month-end` (daily 03:20 UTC): depreciation through last month; on days 1–7 FX revaluation of last month and the month-end close issue (once per month; Bookkeeper, else the Operator or the owner).
 - `fx-rates` (daily 16:30 UTC): frankfurter.app rates to ZAR.
 - `pdf-read` (every 2 min, PAR-16199 T3a): with the company's `pdfPreRead` switch on, claims one queued PDF statement and skims it with one Gemini call (see "PDF pre-read").
-- `gemini-sweep` (every 10 min): deletes this plugin's own Gemini uploads older than 10 minutes, per company with its key.
+- `gemini-sweep` (every 10 min): deletes this plugin's own Gemini uploads older than 10 minutes, per company with its key, and applies the pre-read retention (30-day expiry, 90-day delete).
 - `sync-skills-all` (kit `SKILL_SYNC_JOB`, `41 */6 * * *`): refreshes the Bookkeeper skill in every company.
 
 ## Tests
