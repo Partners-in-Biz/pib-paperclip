@@ -134,7 +134,10 @@ describe("own source repos and git authorization (PAR-17397 stage 9)", () => {
     expect(container.textContent).toContain("Added by your organization");
     expect(container.querySelector('[aria-label="Remove o/company-owned-repository-with-a-very-long-name"]')).toBeNull();
     expect(container.textContent).not.toContain("Existing repo URL");
-    expect(container.querySelector('[data-testid="env-editor"]')).toBeNull();
+    // Only his own "My env" editor shows; the admin Env row stays hidden (PAR-17397 stage 10).
+    expect(container.textContent).toContain("My env");
+    expect(container.querySelectorAll('[data-testid="env-editor"]').length).toBe(1);
+    expect(container.querySelector('[data-testid="my-env"] [data-testid="env-editor"]')).not.toBeNull();
     for (const text of hidden) expect(container.textContent).not.toContain(text);
     for (const read of [api.secrets, api.userSecrets, api.environments]) expect(read).not.toHaveBeenCalled();
     expect(api.gitAuth).toHaveBeenCalled();
