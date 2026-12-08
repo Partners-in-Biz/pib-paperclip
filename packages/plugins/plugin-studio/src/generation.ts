@@ -33,7 +33,7 @@ import { DEFAULT_PRESET_MODEL, DEFAULT_PRESET_RATIO, PHOTO_PRESETS, buildPhotoPr
 import { assertAudioCount, assertJobCeiling, assertReferenceCount, findModel, providerOf, referenceIds, type ModelProvider } from "./models.js";
 import { assertModel, FAKE_OUTPUT_PNG_BASE64, fakeProvider, fakeProviderOn, higgsfieldProvider, ProviderError, type GenerationProvider, type InlineImage } from "./provider.js";
 import { geminiClientFor } from "./gemini/client.js";
-import { assertGeminiParams, assertInlineReferenceRows, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isProviderMarker, readReferenceImages } from "./gemini/media.js";
+import { assertGeminiParams, assertInlineReferenceRows, DEFAULT_DECOMPOSE_PROMPT, GEMINI_LICENCE, GEMINI_LOCK, geminiProvider, isNanoBanana3, isProviderMarker, nb3TaskOf, readReferenceImages } from "./gemini/media.js";
 import { checkGeminiCap, isTextRow, settleCredits } from "./gemini/price.js";
 import { assertOpenToPerson, assertReachable, scopeForWork, scopeInput, type ResolvedScope } from "./scope.js";
 import { isTablePriced, localCredits } from "./seedance-price.js";
@@ -352,11 +352,14 @@ export function requestBody(params: Record<string, unknown>): { model: string; p
   if (presetId !== null && !preset) throw new StudioError(`Unknown preset ${String(presetId)}. Known presets: ${PHOTO_PRESETS.map((p) => p.id).join(", ")}.`, "unknown_preset");
   const model = String(params.model ?? (preset ? DEFAULT_PRESET_MODEL : "")).trim();
   assertModel(model);
-  // With a preset, "prompt" is only the optional note; the preset builds the wording.
-  const prompt = (preset ? buildPhotoPresetPrompt(preset, String(params.prompt ?? "")) : String(params.prompt ?? "")).trim();
-  if (!prompt) throw new StudioError("prompt is required.", "bad_request");
   const extra = params.params ?? {};
   if (typeof extra !== "object" || Array.isArray(extra) || extra === null) throw new StudioError("params must be an object of the model's own fields.", "bad_request");
+  const nb3Task = isNanoBanana3(model) ? nb3TaskOf(extra as Record<string, unknown>) : null;
+  // With a preset, "prompt" is only the optional note; the preset builds the wording.
+  // For Nano Banana 3 upscale / decompose, a blank prompt gets a safe default.
+  const rawPrompt = (preset ? buildPhotoPresetPrompt(preset, String(params.prompt ?? "")) : String(params.prompt ?? "")).trim();
+  const prompt = rawPrompt || (nb3Task === "upscale" ? "Upscale image" : nb3Task === "decompose" ? DEFAULT_DECOMPOSE_PROMPT : "");
+  if (!prompt) throw new StudioError("prompt is required.", "bad_request");
   const defaults = preset ? { aspect_ratio: DEFAULT_PRESET_RATIO } : {};
   const body: Record<string, unknown> = { ...defaults, ...(extra as Record<string, unknown>), prompt };
   applyDuration(model, body);
@@ -377,6 +380,9 @@ export function requestBody(params: Record<string, unknown>): { model: string; p
   if (references.length > 0 && field && field in body) throw new StudioError(`Pass reference images as referenceAssetIds, not as ${field}.`, "bad_request");
   // A caller may still give its own public link in the model's field; then the minimum is met without library assets.
   if (!(field && field in body)) assertReferenceCount(model, references.length);
+  if ((nb3Task === "upscale" || nb3Task === "decompose") && references.length === 0) {
+    throw new StudioError(`${known?.label ?? model} (${nb3Task}) requires at least 1 reference image in referenceAssetIds.`, "bad_request");
+  }
   const audio = referenceIds(params.audioAssetIds, "audioAssetIds");
   const audioField = known?.audioRefField;
   if (audio.length > 0 && audioField && audioField in body) throw new StudioError(`Pass audio as audioAssetIds, not as ${audioField}.`, "bad_request");
@@ -473,13 +479,15 @@ export async function requestGeneration(ctx: PluginContext, companyId: string, p
   return { groupId, generationIds: ids, model, batchSize: batch, status: "queued", creditsReserved: total, usedThisMonthAfter: after, client: where.scope };
 }
 
-function generationOut(row: GenerationRow) {
+function generationOut(row: GenerationRow, extraAssets?: Array<{ id: string; name: string }>) {
+  const assetIds = extraAssets && extraAssets.length > 0 ? extraAssets.map((a) => a.id) : row.asset_id ? [row.asset_id] : [];
   return {
     id: row.id,
     groupId: row.group_id,
     status: row.status,
     model: row.model,
     assetId: row.asset_id,
+    ...(assetIds.length > 1 ? { assetIds } : {}),
     // A Gemini write (gemini/write.ts) is text returned to its caller, never a file: no asset id to open.
     output: isTextRow(row) ? ("text" as const) : ("file" as const),
     estimatedCredits: num(row.estimated_credits),
@@ -491,13 +499,30 @@ function generationOut(row: GenerationRow) {
   };
 }
 
+async function assetsForGenerations(ctx: PluginContext, companyId: string, genIds: readonly string[]): Promise<Map<string, Array<{ id: string; name: string }>>> {
+  const out = new Map<string, Array<{ id: string; name: string }>>();
+  if (genIds.length === 0) return out;
+  const rows = await ctx.db.query<{ id: string; name: string; generation_id: string | null }>(
+    `SELECT id, name, generation_id FROM ${table(ctx, "assets")} WHERE company_id = $1 AND generation_id IN (SELECT jsonb_array_elements_text($2::jsonb)) ORDER BY created_at ASC, id ASC`,
+    [companyId, JSON.stringify([...genIds])],
+  );
+  for (const r of rows) {
+    if (!r.generation_id) continue;
+    const list = out.get(r.generation_id) ?? [];
+    list.push({ id: r.id, name: r.name });
+    out.set(r.generation_id, list);
+  }
+  return out;
+}
+
 export async function generationStatus(ctx: PluginContext, companyId: string, params: Record<string, unknown>, projectId: string | null) {
   const id = String(params.generationId ?? params.groupId ?? "").trim();
   if (!id) throw new StudioError("generationId or groupId is required.", "bad_request");
   const rows = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE company_id = $1 AND (id = $2 OR group_id = $2) ORDER BY created_at`, [companyId, id]);
   if (!rows[0]) throw new StudioError(`Generation ${id} was not found in this company.`, "unknown_generation");
   await assertReachable(ctx, companyId, scopeOfRow(rows[0]), projectId);
-  return { generations: rows.map(generationOut) };
+  const byGen = await assetsForGenerations(ctx, companyId, rows.map((r) => r.id));
+  return { generations: rows.map((r) => generationOut(r, byGen.get(r.id))) };
 }
 
 async function update(ctx: PluginContext, row: GenerationRow, fields: Record<string, unknown>): Promise<void> {
@@ -525,9 +550,13 @@ async function reportIfGroupDone(ctx: PluginContext, row: GenerationRow): Promis
   try {
     const rows = await ctx.db.query<GenerationRow>(`SELECT * FROM ${table(ctx, "generations")} WHERE group_id = $1 ORDER BY created_at`, [row.group_id]);
     if (rows.some((r) => OPEN.includes(r.status))) return;
-    const lines = rows.map((r) =>
-      r.status !== "succeeded" ? `- Failed: ${r.error_message ?? "unknown"}` : r.asset_id ? `- Asset \`${r.asset_id}\` (${r.name ?? "untitled"})` : `- Text (${r.name ?? "untitled"}), returned when it was written; no file`,
-    );
+    const byGen = await assetsForGenerations(ctx, row.company_id, rows.filter((r) => r.status === "succeeded").map((r) => r.id));
+    const lines = rows.flatMap((r) => {
+      if (r.status !== "succeeded") return [`- Failed: ${r.error_message ?? "unknown"}`];
+      const assets = byGen.get(r.id);
+      if (assets && assets.length > 1) return assets.map((a) => `- Asset \`${a.id}\` (${a.name})`);
+      return [r.asset_id ? `- Asset \`${r.asset_id}\` (${r.name ?? "untitled"})` : `- Text (${r.name ?? "untitled"}), returned when it was written; no file`];
+    });
     const done = rows.filter((r) => r.status === "succeeded").length;
     await ctx.issues.createComment(row.issue_id, `Studio finished ${done} of ${rows.length} from ${row.model}.\n${lines.join("\n")}\n\nOpen a file with \`studio-get-asset\`.`, row.company_id);
   } catch (error) {
@@ -804,30 +833,46 @@ export function settledCredits(ctx: PluginContext, row: Pick<GenerationRow, "id"
 async function store(ctx: PluginContext, runtime: Runtime, row: GenerationRow, config: StudioConfig, provider: GenerationProvider | null = null): Promise<boolean> {
   try {
     // A provider with its own output (Gemini) is read through it; its marker in output_url is never fetched as a URL.
-    let bytes: Uint8Array<ArrayBuffer>;
-    if (provider?.fetchOutput && row.provider_job_id) bytes = await provider.fetchOutput(row.provider_job_id, row.model);
-    else if (isProviderMarker(row.output_url)) throw new StudioError("This result can only be read through its provider.", "no_output");
-    else bytes = await runtime.download(String(row.output_url));
-    const mime = sniffMime(bytes);
-    if (!mime) throw new StudioError("The provider's file is not an image or video Studio stores.", "unsupported_type");
+    let items: Array<{ bytes: Uint8Array<ArrayBuffer>; mime: string; label?: string }>;
+    if (provider?.fetchOutputs && row.provider_job_id) {
+      items = await provider.fetchOutputs(row.provider_job_id, row.model);
+      if (items.length === 0) throw new StudioError("The provider finished without a file Studio stores.", "no_output");
+    } else {
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (provider?.fetchOutput && row.provider_job_id) bytes = await provider.fetchOutput(row.provider_job_id, row.model);
+      else if (isProviderMarker(row.output_url)) throw new StudioError("This result can only be read through its provider.", "no_output");
+      else bytes = await runtime.download(String(row.output_url));
+      const mime = sniffMime(bytes);
+      if (!mime) throw new StudioError("The provider's file is not an image or video Studio stores.", "unsupported_type");
+      items = [{ bytes, mime }];
+    }
     const scope: ClientScope = scopeOfRow(row);
-    // The generation's id is the asset's id, so repeating this after a restart lands on the same file and row.
-    await storeAsset(ctx, config, {
-      id: row.id,
-      companyId: row.company_id,
-      scope,
-      clientName: row.client_name,
-      projectId: row.project_id,
-      issueId: row.issue_id,
-      name: row.name ?? row.prompt.slice(0, 80),
-      source: "generated",
-      sourceRef: `generation:${row.id}`,
-      generationId: row.id,
-      agentId: row.agent_id,
-      userId: row.user_id,
-      bytes,
-      mime,
-    });
+    const baseName = row.name ?? row.prompt.slice(0, 80);
+    // The primary output uses `row.id`; companion outputs (e.g. SVG preview or decomposed layers) use deterministic
+    // `${row.id}-p<i>` ids so retries after a restart land on the exact same rows and keys.
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      const mime = sniffMime(item.bytes);
+      if (!mime) throw new StudioError("The provider's file is not an image or video Studio stores.", "unsupported_type");
+      const assetId = i === 0 ? row.id : `${row.id}-p${i}`;
+      const name = items.length > 1 && item.label ? `${baseName} (${item.label})`.slice(0, 200) : baseName;
+      await storeAsset(ctx, config, {
+        id: assetId,
+        companyId: row.company_id,
+        scope,
+        clientName: row.client_name,
+        projectId: row.project_id,
+        issueId: row.issue_id,
+        name,
+        source: "generated",
+        sourceRef: i === 0 ? `generation:${row.id}` : `generation:${row.id}:part:${i}`,
+        generationId: row.id,
+        agentId: row.agent_id,
+        userId: row.user_id,
+        bytes: item.bytes,
+        mime,
+      });
+    }
     const actual = settledCredits(ctx, row);
     if (actual !== null && actual !== num(row.estimated_credits)) await adjust(ctx, target(row), credits(actual - num(row.estimated_credits)));
     await update(ctx, row, { status: "succeeded", asset_id: row.id, finished_at: new Date(runtime.now()).toISOString(), error_message: null, error_code: null });

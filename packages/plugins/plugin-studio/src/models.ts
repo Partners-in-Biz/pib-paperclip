@@ -51,6 +51,10 @@ export interface StudioModel {
   note: string | null;
   /** Most Higgsfield credits one job may cost; a dearer job is refused before anything is reserved. null: no ceiling. */
   maxCreditsPerJob: number | null;
+  /** Optional background modes offered by the model (e.g. Nano Banana 3: auto, opaque, transparent). */
+  backgrounds?: string[];
+  /** Optional special image task modes offered by the model (e.g. Nano Banana 3: upscale, svg_layering, decompose). */
+  tasks?: string[];
 }
 
 /**
@@ -137,12 +141,34 @@ function unavailable(registryId: string, label: string, kind: StudioModel["kind"
 }
 
 /**
+ * Nano Banana 3 on the Gemini API (`gemini-nano-banana-3`). Verified against live docs
+ * https://aistudio.google.com/docs/models/gemini-nano-banana-3 and /docs/image-generation (2026-12-08).
+ * Same 14 aspect ratios and 1K/2K price as 2.1, plus 4K/8K, native RGBA alpha transparency (`background`),
+ * configurable `thinking_level`, direct `upscale` (2K/4K/8K), editable layered SVG (`svg_layering`), and
+ * 3-6 layer decomposition (`decompose`). Ceiling 12 credits (USD 0.75) guards 8K (~5.8 cr) and 4K multi-layer splits.
+ */
+export const NB3_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
+export const NB3_SIZES = ["1K", "2K", "4K", "8K"];
+export const NB3_BACKGROUNDS = ["auto", "opaque", "transparent"] as const;
+export const NB3_THINKING_LEVELS = ["minimal", "medium", "high"] as const;
+export const NB3_TASKS = ["upscale", "svg_layering", "decompose"] as const;
+export const NB3_MAX_REFS = 14;
+export const NB3_MAX_CREDITS_PER_JOB = 12;
+const NANO_BANANA_3: StudioModel = {
+  ...live("gemini-nano-banana-3", "gemini_nano_banana_3", "Nano Banana 3 (Gemini image, transparent/4K/8K/SVG/layers, up to 14 refs)", "image", NB3_RATIOS, NB3_SIZES, { field: "inline", max: NB3_MAX_REFS }),
+  provider: "gemini",
+  maxCreditsPerJob: NB3_MAX_CREDITS_PER_JOB,
+  backgrounds: [...NB3_BACKGROUNDS],
+  tasks: [...NB3_TASKS],
+};
+
+/**
  * Nano Banana 2.1 on the Gemini API (PAR-16131, plan PAR-16114 T3 AC3). Ratios are the Nano Banana 2.1 table in
  * https://ai.google.dev/gemini-api/docs/image-generation#aspect-ratios-and-image-size (read 2026-12-02). Sizes 1K and
  * 2K only (plan Q7; 4K is left out). Up to 14 reference images, sent inline. Priced locally (`gemini/media.ts`). Its
  * ceiling: 2K plus 14 references plus the longest prompt is about USD 0.08 (1.3 credits), so 2 credits is a guard.
  */
-export const NB21_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
+export const NB21_RATIOS = NB3_RATIOS;
 export const NB21_SIZES = ["1K", "2K"];
 export const NB21_MAX_REFS = 14;
 const NANO_BANANA_21: StudioModel = {
@@ -174,6 +200,7 @@ export const MODEL_CATALOG: readonly StudioModel[] = [
   live("higgsfield-ai/soul/cinema", "soul_cinematic", "Soul Cinema (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("z-image/turbo", "z_image", "Z-Image Turbo (image)", "image", ["1:1", "2:3", "3:2", "3:4", "4:3", "7:9", "9:7", "9:16", "16:9", "21:9"], ["1k", "2k"]),
   live("xai/grok-imagine-image-2.0", "grok_image", "Grok Image 2.0 (image, up to 10 references)", "image", ["auto", "1:1", "1:2", "2:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], ["1k", "2k"], { field: "image_urls", max: 10 }),
+  NANO_BANANA_3,
   NANO_BANANA_21,
   OMNI_FLASH,
   live("recraft/v4.1/text-to-image", "recraft_v4_1", "Recraft V4.1 (image)", "image", ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16"], ["1k"]),

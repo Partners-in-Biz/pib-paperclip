@@ -40,10 +40,10 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 }
 
 const GENERATE_FIELDS = {
-  model: text("Model id, e.g. higgsfield-ai/soul/v2/standard, or gemini-nano-banana-2.1 (Google Gemini image, 1K or 2K, up to 14 references; runs only when Studio's Gemini key is set)"),
-  prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt."),
+  model: text("Model id, e.g. gemini-nano-banana-3 (Google Gemini image: 1K/2K/4K/8K, transparent RGBA PNGs via params.background='transparent', direct upscale via params.task='upscale', editable layered SVG via params.task='svg_layering', 3-6 layer split via params.task='decompose', exact hex colors & typography, up to 14 refs), gemini-nano-banana-2.1, or higgsfield-ai/soul/v2/standard"),
+  prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt. Optional for Nano Banana 3 params.task='upscale' or 'decompose'."),
   preset: { type: "string", enum: PHOTO_PRESETS.map((preset) => preset.id), description: "Optional Photo Studio style. It builds the prompt and sets the default model and ratio (1:1)." } as JsonSchema,
-  params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"9:16"}' } as JsonSchema,
+  params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"16:9","resolution":"4K","background":"transparent"} or {"task":"svg_layering","resolution":"2K"} or {"task":"upscale","resolution":"4K"} or {"task":"decompose","resolution":"2K"}' } as JsonSchema,
   batchSize: { type: "integer", minimum: 1, maximum: MAX_BATCH, description: `How many to make (1 to ${MAX_BATCH}). Each is charged separately.` } as JsonSchema,
   referenceAssetIds: {
     type: "array",

@@ -236,37 +236,48 @@ export interface GeminiOutput {
 }
 
 /**
- * The result: from the last `model_output` step that holds a block of `type`, the last such block (media) or its text
- * blocks joined (text). `thought` and other steps are skipped. Null when there is none.
+ * All results of `type` from the last `model_output` step that holds any block of `type`. Used for multi-output
+ * Nano Banana 3 calls (`svg_layering` returns SVG + PNG preview; `decompose` returns 3–6 PNG layers).
  */
-export function geminiOutput(body: unknown, type: GeminiOutputType): GeminiOutput | null {
+export function geminiOutputs(body: unknown, type: GeminiOutputType): GeminiOutput[] {
   const steps = (body as { steps?: unknown } | null)?.steps;
-  if (!Array.isArray(steps)) return null;
-  let found: GeminiOutput | null = null;
+  if (!Array.isArray(steps)) return [];
+  let found: GeminiOutput[] = [];
   for (const step of steps) {
     const rec = step as { type?: unknown; content?: unknown } | null;
     if (rec?.type !== "model_output" || !Array.isArray(rec.content)) continue;
     const blocks = rec.content.filter((b): b is Record<string, unknown> => !!b && typeof b === "object" && (b as { type?: unknown }).type === type);
     if (type === "text") {
       const text = blocks.map((b) => (typeof b.text === "string" ? b.text : "")).join("");
-      if (text) found = { type, mimeType: null, data: null, text };
+      if (text) found = [{ type, mimeType: null, data: null, text }];
       continue;
     }
+    const items: GeminiOutput[] = [];
     for (const b of blocks) {
-      if (typeof b.data === "string" && b.data) found = { type, mimeType: typeof b.mime_type === "string" ? b.mime_type : null, data: b.data, text: null };
+      if (typeof b.data === "string" && b.data) items.push({ type, mimeType: typeof b.mime_type === "string" ? b.mime_type : null, data: b.data, text: null });
     }
+    if (items.length > 0) found = items;
   }
   return found;
 }
 
-export type BackgroundState = { state: "pending" } | { state: "done"; output: GeminiOutput } | { state: "failed"; charged: "maybe"; code: GeminiErrorCode; message: string };
+/**
+ * The result: from the last `model_output` step that holds a block of `type`, the last such block (media) or its text
+ * blocks joined (text). `thought` and other steps are skipped. Null when there is none.
+ */
+export function geminiOutput(body: unknown, type: GeminiOutputType): GeminiOutput | null {
+  const all = geminiOutputs(body, type);
+  return all.length > 0 ? all[all.length - 1]! : null;
+}
+
+export type BackgroundState = { state: "pending" } | { state: "done"; output: GeminiOutput; outputs: GeminiOutput[] } | { state: "failed"; charged: "maybe"; code: GeminiErrorCode; message: string };
 
 /** What a background interaction read by `get` means for the job (plan T3 queue mapping). Every failure is "maybe". */
 export function backgroundState(interaction: GeminiInteraction, expect: GeminiOutputType): BackgroundState {
   if (interaction.status === "in_progress") return { state: "pending" };
   if (interaction.status === "completed") {
-    const output = geminiOutput(interaction.body, expect);
-    if (output) return { state: "done", output };
+    const outputs = geminiOutputs(interaction.body, expect);
+    if (outputs.length > 0) return { state: "done", output: outputs[outputs.length - 1]!, outputs };
     return { state: "failed", charged: "maybe", code: "no_output", message: "Gemini finished without a result; it may still have been charged." };
   }
   if (interaction.status === "incomplete") return { state: "failed", charged: "maybe", code: "incomplete", message: "Gemini cut the job short; it was still charged." };

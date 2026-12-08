@@ -18,10 +18,12 @@ import {
   readReferenceImages,
 } from "../src/gemini/media.js";
 import { usageCost } from "../src/gemini/price.js";
-import { findModel, MODEL_CATALOG, NB21_RATIOS, OMNI_MAX_CREDITS_PER_JOB, providerOf } from "../src/models.js";
-import { GEMINI_NOT_SET_NOTE, pageModelsFor, PAGE_MODELS } from "../src/page.js";
+import { backgroundChips, taskChips } from "../src/canvas-settings.js";
+import { findModel, MODEL_CATALOG, NB21_RATIOS, NB3_BACKGROUNDS, NB3_SIZES, NB3_TASKS, OMNI_MAX_CREDITS_PER_JOB, providerOf } from "../src/models.js";
+import { GEMINI_NOT_SET_NOTE, pageModelsFor, PAGE_MODELS, pageRequest } from "../src/page.js";
 import { FAKE_OUTPUT_PNG_BASE64, ProviderError } from "../src/provider.js";
-import { BOARD_MODELS, boardModels, geminiReadyFrom } from "../src/ui/board-generate.js";
+import { sanitizeSvg, sniffMime } from "../src/storage.js";
+import { BOARD_MODELS, boardModels, geminiReadyFrom, propsFromSettings, settingsFromProps } from "../src/ui/board-generate.js";
 import { geminiReady } from "../src/service.js";
 
 const NB = "gemini-nano-banana-2.1";
@@ -53,10 +55,11 @@ describe("AC1/AC4: catalog entry and routing", () => {
   });
 
   it("every other catalog model, and any unknown id (gemini-foo included), routes to Higgsfield", () => {
-    for (const m of MODEL_CATALOG) if (m.id !== NB && m.id !== "gemini-omni-1.2-flash") expect([m.id, m.provider, providerOf(m.id)]).toEqual([m.id, "higgsfield", "higgsfield"]);
+    for (const m of MODEL_CATALOG) if (m.id !== NB && m.id !== "gemini-nano-banana-3" && m.id !== "gemini-omni-1.2-flash") expect([m.id, m.provider, providerOf(m.id)]).toEqual([m.id, "higgsfield", "higgsfield"]);
     expect(providerOf("gemini-foo")).toBe("higgsfield");
     expect(providerOf("gemini-nano-banana-2.1/x")).toBe("higgsfield");
     expect(providerOf(NB)).toBe("gemini");
+    expect(providerOf("gemini-nano-banana-3")).toBe("gemini");
   });
 });
 
@@ -194,7 +197,7 @@ describe("AC10: pickers list NB2.1 when configured", () => {
     const off = pageModelsFor(false);
     expect(off.models.map((m) => m.id)).not.toContain(NB);
     expect(off.unavailableModels.find((m) => m.id === NB)).toMatchObject({ note: GEMINI_NOT_SET_NOTE });
-    expect(off.models).toHaveLength(PAGE_MODELS.length - 2);
+    expect(off.models).toHaveLength(PAGE_MODELS.length - 3);
   });
 
   it("the board card lists it only with the key", () => {
@@ -294,5 +297,140 @@ describe("T5: Gemini Omni 1.2 Flash video (PAR-16133)", () => {
     expect(Buffer.from(await provider.fetchOutput!("v1_vid", OMNI))).toEqual(mp4);
     await provider.cleanup!("v1_vid");
     expect(calls.map((c) => c.method)).toEqual(["GET", "GET", "GET", "DELETE"]);
+  });
+});
+
+const NB3 = "gemini-nano-banana-3";
+
+describe("Nano Banana 3 (gemini-nano-banana-3)", () => {
+  it("exposes 1K/2K/4K/8K, 14 refs, backgrounds, tasks and 12-credit ceiling in catalog & pickers", () => {
+    const nb3 = findModel(NB3)!;
+    expect(nb3).toMatchObject({
+      provider: "gemini",
+      kind: "image",
+      resolutions: NB3_SIZES,
+      refField: "inline",
+      minRefs: 0,
+      maxRefs: 14,
+      backgrounds: [...NB3_BACKGROUNDS],
+      tasks: [...NB3_TASKS],
+      maxCreditsPerJob: 12,
+      offered: true,
+      priced: true,
+    });
+    expect(pageModelsFor(true).models.map((m) => m.id)).toContain(NB3);
+    expect(pageModelsFor(false).models.map((m) => m.id)).not.toContain(NB3);
+    expect(boardModels(true).map((m) => m.id)).toContain(NB3);
+    expect(boardModels(false).map((m) => m.id)).not.toContain(NB3);
+  });
+
+  it("builds transparent RGBA PNG, thinking_level, upscale, svg_layering and decompose bodies", () => {
+    const transparent = geminiImageBody(NB3, { prompt: "a brass compass icon", aspect_ratio: "1:1", resolution: "4K", background: "transparent", thinking_level: "high" });
+    expect(transparent).toEqual({
+      model: NB3,
+      input: [{ type: "text", text: "a brass compass icon" }],
+      generation_config: { thinking_level: "high" },
+      response_format: { type: "image", aspect_ratio: "1:1", image_size: "4K", background: "transparent", mime_type: "image/png" },
+      background: true,
+    });
+
+    const upscale = geminiImageBody(NB3, { prompt: "Upscale image", resolution: "8K", task: "upscale" }, [{ mime_type: "image/png", data: "AAAA" }]);
+    expect(upscale).toEqual({
+      model: NB3,
+      input: [{ type: "image", mime_type: "image/png", data: "AAAA" }],
+      generation_config: { image_config: { task: "upscale" } },
+      response_format: { type: "image", image_size: "8K" },
+      background: true,
+    });
+
+    const svg = geminiImageBody(NB3, { prompt: "Paris jazz poster", aspect_ratio: "3:4", resolution: "2K", task: "svg_layering" });
+    expect(svg).toEqual({
+      model: NB3,
+      input: [{ type: "text", text: "Paris jazz poster" }],
+      response_modalities: ["text", "image"],
+      generation_config: { image_config: { task: "svg_layering" }, thinking_level: "medium" },
+      response_format: { type: "image", aspect_ratio: "3:4", image_size: "2K" },
+      background: true,
+    });
+
+    const decompose = geminiImageBody(NB3, { prompt: "Split into 4 layers", aspect_ratio: "3:4", resolution: "2K", task: "decompose" }, [{ mime_type: "image/png", data: "AAAA" }]);
+    expect(decompose).toEqual({
+      model: NB3,
+      input: [{ type: "image", mime_type: "image/png", data: "AAAA" }, { type: "text", text: "Split into 4 layers" }],
+      generation_config: { thinking_level: "high" },
+      response_format: { type: "image", aspect_ratio: "3:4", mime_type: "image/png", image_size: "2K" },
+      background: true,
+    });
+  });
+
+  it("refuses invalid NB3 combinations (1K upscale, background on upscale, transparent on decompose, 8K decompose/svg)", () => {
+    expect(() => assertGeminiImageParams(NB3, { prompt: "x", task: "upscale", resolution: "1K" })).toThrow(/2K, 4K, 8K/);
+    expect(() => assertGeminiImageParams(NB3, { prompt: "x", task: "upscale", resolution: "4K", background: "transparent" })).toThrow(/omit background/);
+    expect(() => assertGeminiImageParams(NB3, { prompt: "x", task: "decompose", resolution: "2K", background: "transparent" })).toThrow(/Layer 0 opaque/);
+    expect(() => assertGeminiImageParams(NB3, { prompt: "x", task: "decompose", resolution: "8K" })).toThrow(/1K, 2K, 4K/);
+    expect(() => assertGeminiImageParams(NB3, { prompt: "x", task: "svg_layering", resolution: "8K" })).toThrow(/1K, 2K, 4K/);
+    expect(() => assertGeminiImageParams(NB, { prompt: "x", background: "transparent" })).toThrow(/takes only/);
+  });
+
+  it("prices 1K/2K/4K/8K, svg_layering and decompose accurately under the 12-credit ceiling", () => {
+    expect(geminiImageCredits(NB3, { prompt: "", resolution: "1K" }, 0)).toBeCloseTo(0.0336 / 0.0625, 4);
+    expect(geminiImageCredits(NB3, { prompt: "", resolution: "2K" }, 0)).toBeCloseTo(0.0504 / 0.0625, 4);
+    expect(geminiImageCredits(NB3, { prompt: "", resolution: "4K" }, 0)).toBeCloseTo(0.113 / 0.0625, 4);
+    expect(geminiImageCredits(NB3, { prompt: "", resolution: "8K" }, 0)).toBeCloseTo(0.3402 / 0.0625, 4);
+    expect(geminiImageCredits(NB3, { prompt: "abcd", resolution: "8K" }, 14)).toBeLessThanOrEqual(12);
+    expect(geminiImageCredits(NB3, { prompt: "split", resolution: "4K", task: "decompose" }, 1)).toBeLessThanOrEqual(12);
+  });
+
+  it("sniffs and sanitizes SVG outputs (strips script/foreignObject/event handlers while keeping editable text)", () => {
+    const dirty = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>evil()</script><foreignObject><b>x</b></foreignObject><g id="title"><text x="10" y="20">Hello</text><a href="javascript:alert(1)">link</a></g></svg>', "utf8");
+    expect(sniffMime(dirty)).toBe("image/svg+xml");
+    const cleanText = Buffer.from(sanitizeSvg(dirty)).toString("utf8");
+    expect(cleanText).not.toMatch(/<script|foreignObject|onload|javascript:/i);
+    expect(cleanText).toContain('<g id="title"><text x="10" y="20">Hello</text>');
+  });
+
+  it("fetchOutputs returns Editable SVG first + Preview PNG for svg_layering, and Layer 0..N for decompose", async () => {
+    const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><g><text>Jazz</text></g></svg>', "utf8").toString("base64");
+    const pngB64 = FAKE_OUTPUT_PNG_BASE64;
+    const { client: svgClient } = realClient(() =>
+      json(200, {
+        id: "v1_svg",
+        status: "completed",
+        steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data: pngB64 }, { type: "image", mime_type: "image/svg+xml", data: svgB64 }] }],
+      }),
+    );
+    const svgOut = await geminiProvider(svgClient).fetchOutputs!("v1_svg", NB3);
+    expect(svgOut.map((o) => [o.mime, o.label])).toEqual([
+      ["image/svg+xml", "Editable SVG"],
+      ["image/png", "Preview PNG"],
+    ]);
+
+    const { client: layerClient } = realClient(() =>
+      json(200, {
+        id: "v1_layers",
+        status: "completed",
+        steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data: pngB64 }, { type: "image", mime_type: "image/png", data: pngB64 }, { type: "image", mime_type: "image/png", data: pngB64 }] }],
+      }),
+    );
+    const layerOut = await geminiProvider(layerClient).fetchOutputs!("v1_layers", NB3);
+    expect(layerOut.map((o) => o.label)).toEqual(["Layer 0 - Background", "Layer 1", "Layer 2"]);
+  });
+
+  it("wires NB3 options through pageRequest, canvas-settings chips, and Planning Canvas card props", () => {
+    const req = pageRequest({ model: NB3, prompt: "icon", ratio: "1:1", resolution: "4K", background: "transparent", task: "svg_layering" });
+    expect(req.params).toEqual({ aspect_ratio: "1:1", resolution: "4K", background: "transparent", task: "svg_layering" });
+
+    const nb3 = findModel(NB3)!;
+    expect(backgroundChips(nb3).map((c) => [c.value, c.disabled])).toEqual([
+      ["auto", null],
+      ["transparent", null],
+      ["opaque", null],
+    ]);
+    expect(backgroundChips(nb3, "decompose").find((c) => c.value === "transparent")?.disabled).toBeTruthy();
+    expect(taskChips(nb3, 0).find((c) => c.value === "upscale")?.disabled).toBeTruthy();
+    expect(taskChips(nb3, 1).find((c) => c.value === "upscale")?.disabled).toBeNull();
+
+    const props = propsFromSettings({ prompt: "hero", kind: "image", model: NB3, inputKeys: [], lastGenerationId: null, resolution: "4K", background: "transparent", task: "svg_layering" });
+    expect(settingsFromProps(props)).toMatchObject({ model: NB3, resolution: "4K", background: "transparent", task: "svg_layering" });
   });
 });

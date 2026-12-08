@@ -48,10 +48,16 @@ export interface GenerateCardViewProps {
 export function GenerateCardView(v: GenerateCardViewProps) {
   const { settings: s, canEdit, step } = v;
   const busy = step.step === "estimating" || step.step === "sending";
-  const canGo = canEdit && !busy && Boolean(s.prompt.trim()) && Boolean(s.model);
   const offered = v.models ?? boardModels(false);
   const models = offered.filter((m) => m.kind === s.kind);
-  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: offered.find((m) => m.kind === kind)?.id ?? "" }, true);
+  const activeModel = models.find((m) => m.id === s.model);
+  const taskVal = activeModel?.tasks?.length && s.task && activeModel.tasks.includes(s.task) ? s.task : undefined;
+  const promptOptional = taskVal === "upscale" || taskVal === "decompose";
+  const canGo = canEdit && !busy && Boolean(s.model) && (promptOptional ? s.inputKeys.length > 0 : Boolean(s.prompt.trim()));
+  const setKind = (kind: "image" | "video") => v.onChange({ ...s, kind, model: offered.find((m) => m.kind === kind)?.id ?? "", resolution: undefined, background: undefined, task: undefined }, true);
+  const allowedRes = (activeModel?.resolutions ?? []).filter((r) => !(taskVal === "upscale" && r === "1K") && !((taskVal === "svg_layering" || taskVal === "decompose") && r === "8K"));
+  const resVal = s.resolution && allowedRes.includes(s.resolution) ? s.resolution : (taskVal && allowedRes.includes("2K") ? "2K" : allowedRes[0] ?? "");
+  const bgVal = activeModel?.backgrounds?.length && s.background && activeModel.backgrounds.includes(s.background) ? s.background : "auto";
   const toggle = (key: string) => {
     const has = s.inputKeys.includes(key);
     if (!has && s.inputKeys.length >= MAX_INPUTS) return;
@@ -74,10 +80,43 @@ export function GenerateCardView(v: GenerateCardViewProps) {
       </div>
       <label style={{ display: "grid", gap: 4, minWidth: 0 }}>
         <span style={label}>Model</span>
-        <select value={s.model} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, model: e.target.value }, true)} style={control}>
+        <select value={s.model} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, model: e.target.value, resolution: undefined, background: undefined, task: undefined }, true)} style={control}>
           {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
         </select>
       </label>
+      {activeModel && (activeModel.backgrounds?.length || activeModel.tasks?.length || allowedRes.length > 1) ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(96px, 1fr))", gap: 6, minWidth: 0 }}>
+          {allowedRes.length > 1 ? (
+            <label style={{ display: "grid", gap: 2, minWidth: 0 }}>
+              <span style={label}>Size</span>
+              <select aria-label="Size" value={resVal} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, resolution: e.target.value }, true)} style={control}>
+                {allowedRes.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {activeModel.tasks?.length ? (
+            <label style={{ display: "grid", gap: 2, minWidth: 0 }}>
+              <span style={label}>Mode</span>
+              <select aria-label="Mode" value={taskVal ?? ""} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, task: e.target.value || undefined }, true)} style={control}>
+                <option value="">Image</option>
+                <option value="svg_layering">Editable SVG</option>
+                <option value="upscale">Upscale</option>
+                <option value="decompose">Split layers</option>
+              </select>
+            </label>
+          ) : null}
+          {activeModel.backgrounds?.length && taskVal !== "upscale" ? (
+            <label style={{ display: "grid", gap: 2, minWidth: 0 }}>
+              <span style={label}>Background</span>
+              <select aria-label="Background" value={bgVal} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, background: e.target.value }, true)} style={control}>
+                {activeModel.backgrounds.filter((b) => !(taskVal === "decompose" && b === "transparent")).map((b) => (
+                  <option key={b} value={b}>{b === "transparent" ? "Transparent" : b === "opaque" ? "Opaque" : "Auto"}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+      ) : null}
       <label style={{ display: "grid", gap: 4, minWidth: 0 }}>
         <span style={label}>Prompt</span>
         <textarea value={s.prompt} rows={3} maxLength={1200} disabled={!canEdit || busy} onChange={(e) => v.onChange({ ...s, prompt: e.target.value }, false)} onBlur={() => v.onChange(s, true)} style={{ ...control, resize: "none" }} />
@@ -162,7 +201,17 @@ export function StudioGenerateCard(props: PluginCanvasNodeProps) {
     readBoard(companyId, props.boardId).then((items) => setInputs(inputCandidates(items, props.nodeKey)), () => setInputs([]));
   };
 
-  const request = (assetIds: string[]) => ({ companyId, boardScope, model: settings.model, prompt: settings.prompt, inputKeys: settings.inputKeys, ...(assetIds.length ? { referenceAssetIds: assetIds } : {}) });
+  const request = (assetIds: string[]) => ({
+    companyId,
+    boardScope,
+    model: settings.model,
+    prompt: settings.prompt,
+    inputKeys: settings.inputKeys,
+    ...(settings.resolution ? { resolution: settings.resolution } : {}),
+    ...(settings.background && settings.background !== "auto" && settings.task !== "upscale" ? { background: settings.background } : {}),
+    ...(settings.task ? { task: settings.task } : {}),
+    ...(assetIds.length ? { referenceAssetIds: assetIds } : {}),
+  });
 
   // Every click asks for a price first; nothing runs until the person confirms that amount.
   const onGenerate = async () => {

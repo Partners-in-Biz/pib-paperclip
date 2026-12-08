@@ -41,7 +41,18 @@ Scope: pass the same `client` (`company:<id>` or `contact:<id>`) on every call, 
 3. When woken, run `studio-qa-asset` (when Gemini is configured) and/or `studio-get-asset` to inspect the file for artifacts (hands, faces, text, logos, flicker, lip-sync, warped products). Keep the strongest, note why, and reject duds with `studio-review-asset`.
 4. Hand the keeper on: `studio-review-asset` `approved` for social work (then `list-media-assets` in Social for its media id), or `studio-link-asset` to where it is used. Record the model, prompt and asset ids on the issue so the result can be reproduced.
 
-Models: `higgsfield-ai/soul/v2/standard` is the cheapest image; `recraft/v4.1/text-to-image` and `bytedance/seedance/v2/text-to-video` have worked. For another model, try it with `studio-estimate` first: an unknown model or bad field fails there for free.
+Models:
+- **`gemini-nano-banana-3` (recommended default for images when Gemini is configured):** same 1K/2K cost as 2.1 (\$0.0336 / \$0.0504), plus `4K` (\$0.113) and `8K` (\$0.3402), up to 14 inline references, exact hex color control, custom typography, object isolation, and multi-turn consistency. Supports `params`:
+  - `aspect_ratio`: `"1:1"`, `"16:9"`, `"9:16"`, `"4:5"`, `"3:4"`, `"4:3"`, `"3:2"`, `"2:3"`, `"5:4"`, `"21:9"`, etc.
+  - `resolution`: `"1K"` (default), `"2K"`, `"4K"`, `"8K"`.
+  - `background`: `"transparent"` (true RGBA PNG cutout — great for icons, product packshots, parallax foregrounds, video overlays), `"opaque"`, or `"auto"`.
+  - `thinking_level`: `"minimal"`, `"medium"`, or `"high"` (use `"high"` for complex layouts, exact hex palettes, or multi-object edits).
+  - `task`:
+    - `"upscale"`: upscale 1+ `referenceAssetIds` to `"2K"`, `"4K"`, or `"8K"` while preserving composition (no prompt required).
+    - `"svg_layering"`: generate an **editable layered SVG** (live `<text>` and `<g>` groups, saved as `.svg`) + flattened PNG preview (`1K`/`2K`/`4K`; both asset ids returned in `studio-generation-status.assetIds` and the wake comment).
+    - `"decompose"`: split a reference image into **3–6 full-canvas registered PNG layers** (Layer 0 = inpainted opaque background; Layers 1–N = transparent RGBA foreground cutouts at exact pixel coordinates; omit `background` or leave `"auto"`, `1K`/`2K`/`4K`).
+- **`gemini-omni-1.2-flash`:** video with native sound (`360p`/`720p`/`1080p`, 3–15 s, up to 6 refs).
+- **Higgsfield fallbacks:** `higgsfield-ai/soul/v2/standard`, `recraft/v4.1/text-to-image`, `bytedance/seedance-2.0/text-to-video`. Always test an unfamiliar model with `studio-estimate` first (free).
 
 ## When it fails
 
@@ -63,6 +74,6 @@ Models: `higgsfield-ai/soul/v2/standard` is the cheapest image; `recraft/v4.1/te
 
 - Follow the brand guidelines and voice for the product (company wiki / task context, `get-client-profile`). If none exist, ask rather than invent a style.
 - Match the platform: 9:16 Reels/TikTok/Shorts/Stories, 4:5 or 1:1 feed, 16:9 YouTube/LinkedIn. Keep the subject inside safe margins.
-- Generate 2-3 candidates only when the task needs a choice; each costs credits. AI text is unreliable: add copy, logos and UI afterwards, not in the prompt.
+- Generate 2-3 candidates only when the task needs a choice; each costs credits. For designs with copy or brand hex codes, use `gemini-nano-banana-3` (with `params.task: "svg_layering"` when you want editable SVG `<text>` layers) or set final copy in HTML/Canvas layout afterwards; always inspect rendered text with `studio-get-asset` / `studio-qa-asset`.
 - Show real products, people and logos accurately. No likenesses of real people without consent. Disclose AI media where required.
 - Nothing is published without the normal review path; generating an asset is not approval to post it (`pib-creative-studio`, `pib-social-content`, `pib-social-publish`).

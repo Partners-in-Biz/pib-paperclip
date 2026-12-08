@@ -43,38 +43,63 @@ export const FAKE_PAIRED_ANSWER = [
   "```",
 ].join("\n");
 
-type FakeKind = "image" | "video" | "wav" | "mp3" | "text" | "paired";
+/** A minimal valid editable SVG for fake `svg_layering` outputs. */
+export const FAKE_OUTPUT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><g id="background"><rect width="1024" height="1024" fill="#111827"/></g><g id="title"><text x="64" y="160" fill="#ffffff" font-size="72">Fake SVG</text></g></svg>';
 
-const KIND_OF_ID = /^fake-(image|video|wav|mp3|text|paired)-[0-9a-f]{12}$/;
+type FakeKind = "image" | "svg" | "layers" | "video" | "wav" | "mp3" | "text" | "paired";
+
+const KIND_OF_ID = /^fake-(image|svg|layers|video|wav|mp3|text|paired)-[0-9a-f]{12}$/;
 
 function kindFor(body: GeminiCreateBody): FakeKind {
   const type = body.response_format?.type;
-  if (type === "image" || type === "video" || type === "text") return type;
+  if (type === "image") {
+    const genCfg = body.generation_config as { image_config?: { task?: string } } | undefined;
+    if (genCfg?.image_config?.task === "svg_layering") return "svg";
+    const inputText = Array.isArray(body.input)
+      ? body.input.map((p) => (p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string" ? (p as { text: string }).text : "")).join(" ")
+      : typeof body.input === "string"
+        ? body.input
+        : "";
+    if (/decompose .* into .* layers/i.test(inputText)) return "layers";
+    return "image";
+  }
+  if (type === "video" || type === "text") return type;
   if (type === "audio") return "wav";
   // A paired-prompt write (gemini/write.ts) asks for one json block: the fake answers with a valid one.
   if (typeof body.system_instruction === "string" && body.system_instruction.includes("image_prompt")) return "paired";
   return body.model.startsWith("lyria-") ? "mp3" : "text";
 }
 
-function outputBlock(kind: FakeKind): Record<string, unknown> {
+function outputBlocks(kind: FakeKind): Array<Record<string, unknown>> {
   switch (kind) {
     case "image":
-      return { type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 };
+      return [{ type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 }];
+    case "svg":
+      return [
+        { type: "image", mime_type: "image/svg+xml", data: Buffer.from(FAKE_OUTPUT_SVG, "utf8").toString("base64") },
+        { type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 },
+      ];
+    case "layers":
+      return [
+        { type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 },
+        { type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 },
+        { type: "image", mime_type: "image/png", data: FAKE_OUTPUT_PNG_BASE64 },
+      ];
     case "video":
-      return { type: "video", mime_type: "video/mp4", data: Buffer.from(FAKE_MP4).toString("base64") };
+      return [{ type: "video", mime_type: "video/mp4", data: Buffer.from(FAKE_MP4).toString("base64") }];
     case "wav":
-      return { type: "audio", mime_type: "audio/wav", data: Buffer.from(fakeWav()).toString("base64") };
+      return [{ type: "audio", mime_type: "audio/wav", data: Buffer.from(fakeWav()).toString("base64") }];
     case "mp3":
-      return { type: "audio", mime_type: "audio/mpeg", data: Buffer.from(FAKE_MUSIC_MP3).toString("base64") };
+      return [{ type: "audio", mime_type: "audio/mpeg", data: Buffer.from(FAKE_MUSIC_MP3).toString("base64") }];
     case "text":
-      return { type: "text", text: "Fake Gemini answer." };
+      return [{ type: "text", text: "Fake Gemini answer." }];
     case "paired":
-      return { type: "text", text: FAKE_PAIRED_ANSWER };
+      return [{ type: "text", text: FAKE_PAIRED_ANSWER }];
   }
 }
 
 function completed(id: string, kind: FakeKind): GeminiInteraction {
-  const body = { id, status: "completed", steps: [{ type: "model_output", content: [outputBlock(kind)] }], usage: { ...FAKE_GEMINI_USAGE } };
+  const body = { id, status: "completed", steps: [{ type: "model_output", content: outputBlocks(kind) }], usage: { ...FAKE_GEMINI_USAGE } };
   return { id, status: "completed", body };
 }
 

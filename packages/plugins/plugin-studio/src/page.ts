@@ -28,6 +28,8 @@ export interface PageModel {
   durations: number[];
   durationField: string | null;
   defaultDuration: number | null;
+  backgrounds?: string[];
+  tasks?: string[];
 }
 
 /**
@@ -35,7 +37,7 @@ export interface PageModel {
  * the real cost of the request as sent. Seedance (billed by tokens) and Veo (not on REST) are listed in
  * UNAVAILABLE_MODELS with the reason instead; agents keep the full tool surface.
  */
-export const PAGE_MODELS: readonly PageModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, resolutions, minRefs, maxRefs, durations, durationField, defaultDuration }) => ({
+export const PAGE_MODELS: readonly PageModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, resolutions, minRefs, maxRefs, durations, durationField, defaultDuration, backgrounds, tasks }) => ({
   id,
   label,
   kind,
@@ -46,6 +48,8 @@ export const PAGE_MODELS: readonly PageModel[] = MODEL_CATALOG.filter((m) => isS
   durations,
   durationField,
   defaultDuration,
+  ...(backgrounds?.length ? { backgrounds } : {}),
+  ...(tasks?.length ? { tasks } : {}),
 }));
 
 /** Shown on the page as not offered or not priced, never hidden. */
@@ -75,9 +79,12 @@ export function pageRequest(input: Record<string, unknown>): Record<string, unkn
   if (!model) throw new StudioError("Pick one of the models the Studio page offers.", "bad_model");
   const preset = input.preset === undefined || input.preset === null || input.preset === "" ? null : getPhotoPreset(input.preset);
   if (input.preset && !preset) throw new StudioError("Pick one of the styles the Studio page offers.", "unknown_preset");
+  const task = typeof input.task === "string" && input.task.trim() ? input.task.trim() : null;
+  if (task !== null && !model.tasks?.includes(task)) throw new StudioError(`${model.label} doesn't offer task ${task}.`, "bad_request");
   // A model without ratios or resolutions takes no such field, so none is sent.
   const ratio = model.ratios.length ? String(input.ratio ?? (preset ? DEFAULT_PRESET_RATIO : model.ratios[0])) : null;
-  const resolution = model.resolutions.length ? String(input.resolution ?? model.resolutions[0]) : null;
+  const defaultRes = task && model.resolutions.includes("2K") ? "2K" : model.resolutions[0];
+  const resolution = model.resolutions.length ? String(input.resolution ?? defaultRes) : null;
   if (ratio !== null && !model.ratios.includes(ratio)) throw new StudioError(`${model.label} doesn't offer the ratio ${ratio}.`, "bad_request");
   if (resolution !== null && !model.resolutions.includes(resolution)) throw new StudioError(`${model.label} doesn't offer ${resolution}.`, "bad_request");
   // Only a model with a duration field gets one; a request naming a length the model lacks is refused by requestBody.
@@ -85,13 +92,23 @@ export function pageRequest(input: Record<string, unknown>): Record<string, unkn
   const duration = input.duration === undefined || input.duration === null || input.duration === "" ? null : Number(input.duration);
   if (duration !== null && !durationKey) throw new StudioError(`${model.label} takes no duration in Studio.`, "no_duration");
   if (duration !== null && !model.durations.includes(duration)) throw new StudioError(`${model.label} doesn't offer ${String(input.duration)} seconds.`, "bad_duration");
+  const background = typeof input.background === "string" && input.background.trim() ? input.background.trim() : null;
+  if (background !== null && !model.backgrounds?.includes(background)) throw new StudioError(`${model.label} doesn't offer background ${background}.`, "bad_request");
+  const thinkingLevel = typeof input.thinking_level === "string" && input.thinking_level.trim() ? input.thinking_level.trim() : null;
   const references = referenceIds(input.referenceAssetIds);
   assertReferenceCount(model.id, references.length);
   const out: Record<string, unknown> = {
     model: model.id,
     prompt: input.prompt,
     ...(preset ? { preset: preset.id } : {}),
-    params: { ...(ratio === null ? {} : { aspect_ratio: ratio }), ...(resolution === null ? {} : { resolution }), ...(duration === null || !durationKey ? {} : { [durationKey]: duration }) },
+    params: {
+      ...(ratio === null ? {} : { aspect_ratio: ratio }),
+      ...(resolution === null ? {} : { resolution }),
+      ...(duration === null || !durationKey ? {} : { [durationKey]: duration }),
+      ...(background === null ? {} : { background }),
+      ...(task === null ? {} : { task }),
+      ...(thinkingLevel === null ? {} : { thinking_level: thinkingLevel }),
+    },
     batchSize: input.batchSize === undefined || input.batchSize === "" ? 1 : Number(input.batchSize),
     ...(references.length ? { referenceAssetIds: references } : {}),
   };
@@ -188,19 +205,37 @@ export async function pageGenerations(ctx: PluginContext, companyId: string, gro
     [companyId, JSON.stringify(ids)],
   );
   assertListOpen(rows.some((r) => r.client_ref), restriction);
+  const doneIds = rows.filter((r) => r.status === "succeeded").map((r) => r.id);
+  const byGen = new Map<string, string[]>();
+  if (doneIds.length > 0) {
+    const assetRows = await ctx.db.query<{ id: string; generation_id: string | null }>(
+      `SELECT id, generation_id FROM ${table(ctx, "assets")} WHERE company_id = $1 AND generation_id IN (SELECT jsonb_array_elements_text($2::jsonb)) ORDER BY created_at ASC, id ASC`,
+      [companyId, JSON.stringify(doneIds)],
+    );
+    for (const a of assetRows) {
+      if (!a.generation_id) continue;
+      const list = byGen.get(a.generation_id) ?? [];
+      list.push(a.id);
+      byGen.set(a.generation_id, list);
+    }
+  }
   return {
-    generations: rows.map((r) => ({
-      id: r.id,
-      groupId: r.group_id,
-      status: r.status,
-      model: r.model,
-      name: r.name,
-      assetId: r.asset_id,
-      // A Gemini write is text, never a file: the page must not wait for or draw a file for it.
-      output: isTextRow(r) ? ("text" as const) : ("file" as const),
-      estimatedCredits: num(r.estimated_credits),
-      error: r.error_message,
-      createdAt: iso(r.created_at),
-    })),
+    generations: rows.map((r) => {
+      const idsForRow = byGen.get(r.id);
+      return {
+        id: r.id,
+        groupId: r.group_id,
+        status: r.status,
+        model: r.model,
+        name: r.name,
+        assetId: r.asset_id,
+        ...(idsForRow && idsForRow.length > 1 ? { assetIds: idsForRow } : {}),
+        // A Gemini write is text, never a file: the page must not wait for or draw a file for it.
+        output: isTextRow(r) ? ("text" as const) : ("file" as const),
+        estimatedCredits: num(r.estimated_credits),
+        error: r.error_message,
+        createdAt: iso(r.created_at),
+      };
+    }),
   };
 }
