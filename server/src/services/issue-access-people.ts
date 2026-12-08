@@ -11,7 +11,8 @@ import { loadRunBoundIssue } from "./issue-creation-source.js";
 /**
  * The people of a task (PAR-16697 plan rev 4, "Target design" 1 and 2).
  *
- * `addTaskPeople` is the only writer of `issue_access_people`. It only ever
+ * `addTaskPeople` is the only live writer of `issue_access_people` (the
+ * one-off backfill, `issue-access-people-backfill.ts`, is the other). It only ever
  * adds: a live row is never replaced, and nothing here removes one. Callers run
  * it inside the transaction of the action that caused it, so a failed people
  * write fails the action (fail closed).

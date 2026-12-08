@@ -14,7 +14,8 @@ export type IssueAccessPeopleSource = (typeof ISSUE_ACCESS_PEOPLE_SOURCES)[numbe
  * `unproven_write` row (no user) marks a task an agent wrote to without proving
  * which run it was. The list is the rows with `removed_at` null; one live row
  * per task and user, and one live unproven row per task. Only
- * `addTaskPeople` writes rows; nothing an agent does removes one (stage 2's
+ * `addTaskPeople` and the one-off backfill (`issue-access-people-backfill.ts`,
+ * source `backfill`) write rows; nothing an agent does removes one (stage 2's
  * owner take-over is the only remover).
  */
 export const issueAccessPeople = pgTable(
