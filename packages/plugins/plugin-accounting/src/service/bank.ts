@@ -230,7 +230,7 @@ interface StatementSource {
   objectKey: string | null;
 }
 
-async function statementSource(ctx: PluginContext, companyId: string, input: { content?: unknown; objectKey?: unknown; url?: unknown; fileName?: unknown }): Promise<StatementSource> {
+export async function statementSource(ctx: PluginContext, companyId: string, input: { content?: unknown; objectKey?: unknown; url?: unknown; fileName?: unknown }): Promise<StatementSource> {
   if (typeof input.content === "string" && input.content.trim()) {
     // `content` is plain text (pasted or read client-side with file.text()), so it can only ever carry CSV/OFX/MT940:
     // a PDF's bytes are already corrupted by the time they reach here as a JSON string. PDFs must use url or objectKey.
@@ -673,6 +673,12 @@ export async function queuePdfStatements(ctx: PluginContext, companyId: string, 
   });
   const batchId = newId();
   await db.setMark(ctx.db, companyId, pdfBatchMark(batchId), JSON.stringify({ bankAccountId: bank.id, files } satisfies PdfBatch));
+  // pdfPreRead on: one queued row per file for the `pdf-read` job. Never blocks the batch issue, even when the config read throws.
+  try {
+    if ((await readSettings(ctx, companyId)).pdfPreRead) for (const f of files) await db.queuePdfRead(ctx.db, companyId, batchId, f.objectKey);
+  } catch (error) {
+    ctx.logger.warn("PDF pre-read rows not queued", { companyId, error: errorMessage(error) });
+  }
   const route = await routeBookkeeping(ctx, companyId);
   const issue = await openIssue(ctx, {
     companyId,

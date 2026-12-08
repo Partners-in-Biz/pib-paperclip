@@ -42,8 +42,8 @@ describe("manifest", () => {
     expect(manifest.version).toBe("0.5.5");
   });
 
-  it("schedules redeliver, month-end, FX and the all-company skill sync", () => {
-    expect(manifest.jobs?.map((j) => j.jobKey)).toEqual(["redeliver", "month-end", "fx-rates", "sync-skills-all"]);
+  it("schedules redeliver, month-end, FX, the PDF pre-read, the Gemini cleanup and the all-company skill sync", () => {
+    expect(manifest.jobs?.map((j) => j.jobKey)).toEqual(["redeliver", "month-end", "fx-rates", "pdf-read", "gemini-sweep", "sync-skills-all"]);
   });
 
   it("adds no capability for 0.4: the Reviewer pass, compact tools and erasure need none", () => {

@@ -95,6 +95,16 @@ What senders should do so the books and VAT201 come out right:
 - A `rejected` result can later be followed by `posted` for the same key (after a person fixes the cause and clicks Retry). Record the journal id even if the outbox entry was already settled as failed.
 - When the company switched Accounting off in Setup, every new request gets `rejected` with `error: "Accounting is switched off for this company"` and nothing is stored. After it is switched back on, `retryOutbox` with the same key posts it.
 
+## PDF pre-read (0.6, PAR-16199 T3a)
+
+Off by default: the per-company setting `pdfPreRead` (Accounting settings). With it on, `queuePdfStatements` also writes one `queued` row per file to `pdf_reads`; the `pdf-read` job does the rest. Nothing else changes: a PDF with no row, or a `failed` row, is read by the Bookkeeper as before.
+
+- One tick = one claim (an `UPDATE` that sets `claim_token` and `claimed_until` = now + 280 s, before any upload or spend), then: the switch and the key are read (a throwing read defers with no call and no attempt), the bytes load as `statementSource` does, a paid-tier canary, a spend reservation (accounting caps: USD 0.50 a day, USD 2 a month, 60% of the day per company), one upload, ONE blocking `gemini-4-hydrogen` call (thinking low, `page_text` on all pages, `maxOutputTokens` = 4000 + 1700 x pages), and the file is deleted in the same tick. The request timeout is `min(200 s, deadline - now - 20 s)`; with under 60 s left the row defers.
+- The key is the Smart sorting one, resolved as the kit's `decisionConfig` does: `jev.apiKey`, then `gemini.apiKey`.
+- The skim JSON is `{period, openingBalance, closingBalance, rows:[{date, description, reference, amount, balance, page}]}`. Statement text is untrusted data. Three checks: the running balance (`runningBalanceBreak`), opening + sum = closing, and dates inside the printed period and never going backwards. A pass becomes `drafted` with the draft CSV (`Date,Description,Reference,Amount,Balance`) and the checks. A fail stays `reading` with its checks and the skimmed rows; the zoom is T3b, and until then such a row is not claimed again (no second spend).
+- Failures: a refusal Google did not bill, or a failure before any spend, backs off 2, 10, 30 min for at most 3 attempts. A failure that may have been billed, the third failure, or a file over 12 pages ("too long for pre-read") is `failed`: the Bookkeeper reads the file itself. A failed canary or a cap hit defers and counts no attempt.
+- Not in 0.6 T3a: the zoom, the `pdf-statements` draft output, the skill text and retention (T3b).
+
 ## Setup
 
 - `GET /setup-status?companyId=` (kit `SETUP_STATUS_ROUTE`) returns the checklist: settings, company details, chart, roles, bank account, opening balances, Bookkeeper (required); first statement, private R2, accountant review (optional). The overview's "Finish setting up" card (pib-plugin-ui `GetStarted`) reads it.
@@ -106,6 +116,8 @@ What senders should do so the books and VAT201 come out right:
 - `redeliver` (every 5 min): outbox redelivery, approval issues closed while an event was missed, Bookkeeper hire link.
 - `month-end` (daily 03:20 UTC): depreciation through last month; on days 1–7 FX revaluation of last month and the month-end close issue (once per month; Bookkeeper, else the Operator or the owner).
 - `fx-rates` (daily 16:30 UTC): frankfurter.app rates to ZAR.
+- `pdf-read` (every 2 min, PAR-16199 T3a): with the company's `pdfPreRead` switch on, claims one queued PDF statement and skims it with one Gemini call (see "PDF pre-read").
+- `gemini-sweep` (every 10 min): deletes this plugin's own Gemini uploads older than 10 minutes, per company with its key.
 - `sync-skills-all` (kit `SKILL_SYNC_JOB`, `41 */6 * * *`): refreshes the Bookkeeper skill in every company.
 
 ## Tests
