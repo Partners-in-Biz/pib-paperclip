@@ -383,6 +383,50 @@ describe("run access tasks database support", () => {
     });
   });
 
+  describe("accepted-plan decomposition (F1 through createChild, review of PR #1645)", () => {
+    /** A source task the run executes, with an accepted plan revision. */
+    async function plannedSource() {
+      const source = await task({ assigneeAgentId: agentId, status: "in_progress" });
+      const { runId } = await limitedRun(source.id);
+      await db.update(issues).set({ executionRunId: runId, checkoutRunId: runId }).where(eq(issues.id, source.id));
+      const plan = await request(app).put(`/api/issues/${source.id}/documents/plan`).set("x-test-session", OWNER)
+        .send({ title: "Plan", format: "markdown", body: "1. One\n2. Two" });
+      expect(plan.status, JSON.stringify(plan.body)).toBe(201);
+      const revisionId = plan.body.latestRevisionId as string;
+      await db.insert(issueThreadInteractions).values({
+        companyId, issueId: source.id, kind: "request_confirmation", status: "accepted", continuationPolicy: "none",
+        payload: { version: 1, prompt: "Accept the plan?", target: { type: "issue_document", key: "plan", revisionId } } as never,
+        result: { version: 1, outcome: "accepted" } as never, resolvedAt: new Date(),
+      });
+      return { source, runId, revisionId };
+    }
+
+    it("a limited run's children are linked to the run", async () => {
+      const { source, runId, revisionId } = await plannedSource();
+      const res = await request(app).post(`/api/issues/${source.id}/accepted-plan-decompositions`).set(asRun(runId))
+        .send({ acceptedPlanRevisionId: revisionId, children: [{ title: "Step one" }, { title: "Step two" }] });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const children = await db.select({ id: issues.id }).from(issues).where(eq(issues.parentId, source.id));
+      expect(children).toHaveLength(2);
+      for (const child of children) {
+        expect(await linked(runId)).toContain(child.id);
+        // The owner wrote the plan on the source, so the child inherits him too.
+        expect(await people(child.id)).toEqual([MEMBER, OWNER].sort());
+        expect(await people(child.id)).not.toContain(UNPROVEN);
+      }
+    });
+
+    it("children made by key naming the run carry an unproven row and are not linked", async () => {
+      const { source, runId, revisionId } = await plannedSource();
+      const res = await request(app).post(`/api/issues/${source.id}/accepted-plan-decompositions`).set(asKey(runId))
+        .send({ acceptedPlanRevisionId: revisionId, children: [{ title: "Key step" }] });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const [child] = await db.select({ id: issues.id }).from(issues).where(eq(issues.parentId, source.id));
+      expect(await people(child!.id)).toContain(UNPROVEN);
+      expect(await linked(runId)).not.toContain(child!.id);
+    });
+  });
+
   describe("tenant", () => {
     it("no link or people row crosses companies", async () => {
       const { runId } = await limitedRun();
