@@ -60,7 +60,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   // ── agent tools: the same permission as the page action ──
   ...tools(mail("view"), [
     "list-mailboxes", "list-inbox", "list-email-templates", "list-threads", "search-mail", "get-message",
-    "get-attachment", "mail-status",
+    "get-attachment", "attach-to-issue", "mail-status",
   ]),
   ...tools(mail("create"), ["create-draft", "send-draft", "create-email-template"]),
   ...tools(mail("edit"), ["update-draft", "mark-read", "correct-triage"]),

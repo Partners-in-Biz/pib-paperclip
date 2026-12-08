@@ -23,6 +23,7 @@ import {
   redeliver,
   resolveClientProjectId,
   routeWork,
+  wakeIssue,
   wakeIssueWhenIdle,
   type ClientScope,
   type MailReceived,
@@ -43,6 +44,7 @@ import {
   type GmailMessage,
   type GmailPart,
 } from "./api.js";
+import { attachMessageFilesToIssue, isPhishingMessage } from "./attachments.js";
 import { errorMessage, type Env } from "./env.js";
 import { decodeEncodedWords, headerMap, isBounceMail, isBulkMail, parseAddressList, parseMessageIds } from "./headers.js";
 import { ensureLabelIds } from "./labels.js";
@@ -602,6 +604,7 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
   const { projectId: clientProjectId, sender } = await resolveSenderProjectContext(env, loaded.companyId, row, scope);
   const projectId = clientProjectId ?? await threadSourceProjectId(env, loaded.companyId, threadId);
   const actingUserId = account.owner_user_id && !account.owner_user_id.startsWith("agent:") ? account.owner_user_id : null;
+  const shouldAttachFiles = (row.attachments ?? []).length > 0 && !isPrivateMail(row.sent_context) && !isPhishingMessage(row);
   const input = {
     companyId: loaded.companyId,
     title: `Reply needed: ${row.subject}`.slice(0, 200),
@@ -610,7 +613,9 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
     originKind: `plugin:${PLUGIN_ID}` as const,
     originId: replyOrigin(account.id, threadId),
     priority: (row.triage?.urgency ?? 0) >= 2.5 ? ("high" as const) : ("medium" as const),
-    wake: Boolean(assignee.assigneeAgentId),
+    // Defer the agent wakeup until email attachments are uploaded onto the issue,
+    // so the agent's very first wake prompt includes all attached files.
+    wake: shouldAttachFiles ? false : Boolean(assignee.assigneeAgentId),
     wakeReason: "Mail needs a reply",
   };
   const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false, sender) });
@@ -627,6 +632,22 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
     created = await withoutProject();
   }
   await env.store.setThreadIssue(account.id, threadId, created.id);
+  if (shouldAttachFiles) {
+    const outcome = await attachMessageFilesToIssue(env, loaded, account, row, created.id, { skipPhishing: true });
+    if (outcome.skipped.length > 0) {
+      const skippedLines = outcome.skipped.map((item) => `- ${item.filename}: ${item.reason}`).join("\n");
+      await env.ctx.issues.createComment(
+        created.id,
+        `Some email attachments could not be attached automatically:\n${skippedLines}`,
+        loaded.companyId,
+      ).catch((error) => {
+        env.ctx.logger.info("Could not note skipped email attachments", { issueId: created.id, error: errorMessage(error) });
+      });
+    }
+    if (assignee.assigneeAgentId) {
+      await wakeIssue(env.ctx, created.id, loaded.companyId, "Mail needs a reply", actingUserId ? { actorUserId: actingUserId } : undefined);
+    }
+  }
 }
 
 /**
@@ -650,7 +671,14 @@ async function handleFollowUp(env: Env, loaded: LoadedConfig, account: AccountRo
     const unassigned = !issue.assigneeAgentId && !issue.assigneeUserId;
     await env.ctx.issues.update(issue.id, { status: "todo", ...(unassigned ? await assignee() : {}) }, loaded.companyId);
   }
-  await env.ctx.issues.createComment(issue.id, followUpComment(row, closed, sender, Boolean(issue.projectId)), loaded.companyId);
+  const shouldAttachFiles = (row.attachments ?? []).length > 0 && !isPrivateMail(row.sent_context) && !isPhishingMessage(row);
+  const attachOutcome = shouldAttachFiles
+    ? await attachMessageFilesToIssue(env, loaded, account, row, issue.id, { skipPhishing: true })
+    : null;
+  const skippedNote = attachOutcome?.skipped.length
+    ? `\n\nAttachments not auto-attached:\n${attachOutcome.skipped.map((item) => `- ${item.filename}: ${item.reason}`).join("\n")}`
+    : "";
+  await env.ctx.issues.createComment(issue.id, `${followUpComment(row, closed, sender, Boolean(issue.projectId))}${skippedNote}`, loaded.companyId);
   if (closed || (issue.status !== "in_progress" && issue.status !== "todo")) await wakeIssueWhenIdle(env.ctx, issue.id, loaded.companyId, "New mail on this thread needs a reply");
   return "done";
 }
@@ -721,7 +749,7 @@ export function replyIssueDescription(row: MessageRow, accountAddress: string, i
     "",
     `> ${(row.snippet ?? "").slice(0, 400)}`,
     "",
-    `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`)${(row.attachments ?? []).length ? `; open an attachment with \`get-attachment\`` : ""}.`,
+    `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`)${(row.attachments ?? []).length ? `; email attachments are auto-attached to this task (or copy them onto a child issue with \`partnersinbiz.mailbox:attach-to-issue\`)` : ""}.`,
     `2. Draft the answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`) and send it with \`send-draft\` when your delegation allows sending. Log it on the client in the CRM${row.client_ref ? ` (\`${row.client_kind ?? "company"}:${row.client_ref}\`)` : ""}.`,
     inClientProject
       ? "3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work. This issue is in the client's own project; use another of the client's projects only if the work belongs there (`partnersinbiz.crm:list-client-projects`)."

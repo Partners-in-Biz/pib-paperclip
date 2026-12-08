@@ -30,6 +30,14 @@ export function buildPaperclipTaskMarkdown(input: {
     title?: string | null;
     status?: string | null;
     priority?: string | null;
+    attachments?: Array<{
+      id: string;
+      filename: string;
+      contentType: string;
+      byteSize: number;
+      contentPath: string;
+    }> | null;
+    attachmentsTruncated?: boolean;
   }> | null;
   wakeComment?: {
     id: string;
@@ -374,6 +382,7 @@ export function buildPaperclipTaskMarkdown(input: {
   }
   if (ancestors.length > 0) {
     lines.push("", "Authoritative parent / ancestor context:");
+    let hasAncestorAttachments = false;
     for (const [index, ancestor] of ancestors.entries()) {
       const label = ancestor.identifier || ancestor.id;
       const status = ancestor.status ? ` (${ancestor.status})` : "";
@@ -381,6 +390,30 @@ export function buildPaperclipTaskMarkdown(input: {
       const title = ancestor.title ? ` ${ancestor.title}` : "";
       lines.push(
         `- ${index === 0 ? "Parent" : `Ancestor ${index + 1}`}: ${label}${title}${status}${priority}`,
+      );
+      if (ancestor.attachments?.length) {
+        hasAncestorAttachments = true;
+        for (const attachment of ancestor.attachments) {
+          lines.push(
+            `  - Attachment: ${JSON.stringify({
+              id: attachment.id,
+              filename: attachment.filename,
+              contentType: attachment.contentType,
+              byteSize: attachment.byteSize,
+              contentPath: input.nativeRunner ? undefined : attachment.contentPath,
+            })}`,
+          );
+        }
+        if (ancestor.attachmentsTruncated) {
+          lines.push(
+            `  - (more attachments exist on ${label}: list them with GET /api/issues/${ancestor.id}/attachments)`,
+          );
+        }
+      }
+    }
+    if (hasAncestorAttachments) {
+      lines.push(
+        "Files attached to parent/ancestor tasks above are part of the originating request (for example email attachments or briefs). Download any relevant file with the Paperclip API (GET its contentPath with your run auth) and process it with `handle-attachment --attachment <id>`.",
       );
     }
     if ((input.ancestors ?? []).length > ancestors.length) {

@@ -57,7 +57,7 @@ import {
 import { ACCESS_TABLE } from "./access-table.js";
 import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer } from "./mailbox-scope.js";
 import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
-import { getAttachment, listMailboxes } from "./agent-mail.js";
+import { attachToIssue, getAttachment, listMailboxes } from "./agent-mail.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import type { ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { prepareHandoff, recordHandoff, type HandoffDeps, type HandoffScope } from "./handoff.js";
@@ -637,6 +637,20 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
     if (name === "get-attachment") {
       const data = await getAttachment(requireEnv(), run.companyId, run.agentId, requiredString(body, "messageId"), requiredString(body, "attachmentId"), optionalString(body, "account"));
       return { content: `${data.filename} (${data.mime}, ${data.bytes} bytes)${data.url ? ", url valid 15 minutes" : ""}${data.text != null ? ", text included" : ""}`, data };
+    }
+    if (name === "attach-to-issue") {
+      const data = await attachToIssue(requireEnv(), run.companyId, run.agentId, {
+        messageId: requiredString(body, "messageId"),
+        issueId: requiredString(body, "issueId"),
+        attachmentId: optionalString(body, "attachmentId"),
+        account: optionalString(body, "account"),
+      });
+      const parts = [
+        `${data.attached.length} attached`,
+        ...(data.alreadyAttached.length ? [`${data.alreadyAttached.length} already attached`] : []),
+        ...(data.skipped.length ? [`${data.skipped.length} skipped`] : []),
+      ];
+      return { content: `${parts.join(", ")} on issue ${data.issueId}`, data };
     }
     return { error: "Unknown mailbox tool" };
   } catch (error) {

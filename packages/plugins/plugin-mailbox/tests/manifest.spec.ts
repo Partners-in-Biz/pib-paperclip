@@ -29,8 +29,8 @@ describe("manifest", () => {
   });
 
   it("declares the Gmail job, the OAuth route and the capabilities it uses", () => {
-    expect(manifest.version).toBe("0.11.5");
-    for (const cap of ["jobs.schedule", "http.outbound", "secrets.read-ref", "events.emit", "events.subscribe", "api.routes.register", "plugin.state.read", "plugin.state.write", "issues.create", "issues.wakeup", "issues.read", "issues.update", "issue.comments.create", "ui.page.register", "agents.read", "webhooks.receive", "access.members.read"]) {
+    expect(manifest.version).toBe("0.12.0");
+    for (const cap of ["jobs.schedule", "http.outbound", "secrets.read-ref", "events.emit", "events.subscribe", "api.routes.register", "plugin.state.read", "plugin.state.write", "issues.create", "issues.wakeup", "issues.read", "issues.update", "issue.comments.create", "issue.attachments.read", "issue.attachments.write", "ui.page.register", "agents.read", "webhooks.receive", "access.members.read"]) {
       expect(manifest.capabilities).toContain(cap);
     }
     expect(manifest.jobs).toEqual([
@@ -57,7 +57,7 @@ describe("manifest", () => {
 
   it("keeps every existing tool name and adds the new ones", () => {
     const names = manifest.tools!.map((t) => t.name);
-    for (const name of ["create-draft", "send-draft", "list-inbox", "mark-read", "create-email-template", "list-email-templates", "list-threads", "search-mail", "get-message", "correct-triage", "mail-status", "list-mailboxes", "get-attachment", "check-sender-domain", "sender-domain-health", "map-client-mail", "list-client-mail-maps", "remove-client-mail-map", "add-sending-domain", "list-sending-domains"]) {
+    for (const name of ["create-draft", "send-draft", "list-inbox", "mark-read", "create-email-template", "list-email-templates", "list-threads", "search-mail", "get-message", "correct-triage", "mail-status", "list-mailboxes", "get-attachment", "attach-to-issue", "check-sender-domain", "sender-domain-health", "map-client-mail", "list-client-mail-maps", "remove-client-mail-map", "add-sending-domain", "list-sending-domains"]) {
       expect(names).toContain(name);
     }
     const draft = manifest.tools!.find((t) => t.name === "create-draft")!.parametersSchema as { required: string[] };

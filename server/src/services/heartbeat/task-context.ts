@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
-import { authUsers, type Db, type agents, type agentTaskSessions, type heartbeatRuns } from "@paperclipai/db";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { assets, authUsers, issueAttachments, issues, type Db, type agents, type agentTaskSessions, type heartbeatRuns } from "@paperclipai/db";
 import { FAST_RESPONSE_AGENT_GUIDANCE, fastResponseHistoryBody } from "@paperclipai/shared";
 import type { PaperclipTurnContext } from "@paperclipai/adapter-utils/server-utils";
 import { parseObject } from "../../adapters/utils.js";
@@ -16,6 +16,7 @@ import { getTaskPlanContext } from "../task-plan-context.js";
 import { caseExecutionMarkdown, getCaseExecutionContext } from "../case-context.js";
 import type { TrustPresetResolution } from "../trust-preset-resolver.js";
 import { liveVoiceExecutionGuidance } from "../voice/voice-execution-guidance.js";
+import { issueReadSqlCondition } from "../authorization.js";
 import { buildPaperclipWakePayload, ConfigurationIncompleteFailure, readHeartbeatWakeComments, PAPERCLIP_WAKE_PAYLOAD_KEY, type createHeartbeatRunPreparation } from "./run-preparation.js";
 import { buildPaperclipTaskMarkdown } from "./task-markdown.js";
 import { buildReferencedEntitiesMarkdown } from "../referenced-entity-context.js";
@@ -45,6 +46,92 @@ export interface HeartbeatTaskContextInput {
     issuesSvc: Pick<ReturnType<typeof issueService>, "getAncestors">;
     getPinnedSkillTestContext: RunPreparation["getPinnedSkillTestContext"];
   };
+}
+
+const MAX_ANCESTOR_ISSUES_FOR_ATTACHMENTS = 6;
+const MAX_INLINE_ANCESTOR_ATTACHMENTS_PER_ISSUE = 10;
+
+async function readAncestorIssueAttachments(
+  db: Db,
+  input: { companyId: string; agentId: string; ancestorIds: string[] },
+): Promise<
+  Map<
+    string,
+    {
+      attachments: Array<{
+        id: string;
+        filename: string;
+        contentType: string;
+        byteSize: number;
+        contentPath: string;
+      }>;
+      truncated: boolean;
+    }
+  >
+> {
+  const result = new Map<
+    string,
+    {
+      attachments: Array<{
+        id: string;
+        filename: string;
+        contentType: string;
+        byteSize: number;
+        contentPath: string;
+      }>;
+      truncated: boolean;
+    }
+  >();
+  const targetIds = input.ancestorIds.slice(0, MAX_ANCESTOR_ISSUES_FOR_ATTACHMENTS);
+  if (targetIds.length === 0) return result;
+  const readableCondition = await issueReadSqlCondition(db, {
+    type: "agent",
+    agentId: input.agentId,
+    companyId: input.companyId,
+  });
+  const rows = await db
+    .select({
+      issueId: issueAttachments.issueId,
+      id: issueAttachments.id,
+      filename: assets.originalFilename,
+      contentType: assets.contentType,
+      byteSize: assets.byteSize,
+    })
+    .from(issueAttachments)
+    .innerJoin(
+      issues,
+      and(eq(issueAttachments.issueId, issues.id), eq(issues.companyId, input.companyId)),
+    )
+    .innerJoin(
+      assets,
+      and(eq(issueAttachments.assetId, assets.id), eq(assets.companyId, input.companyId)),
+    )
+    .where(
+      and(
+        eq(issueAttachments.companyId, input.companyId),
+        inArray(issueAttachments.issueId, targetIds),
+        isNull(issueAttachments.issueCommentId),
+        isNull(issues.conversationAgentId),
+        readableCondition,
+      ),
+    )
+    .orderBy(asc(issueAttachments.createdAt), asc(issueAttachments.id));
+  for (const row of rows) {
+    const bucket = result.get(row.issueId) ?? { attachments: [], truncated: false };
+    if (bucket.attachments.length >= MAX_INLINE_ANCESTOR_ATTACHMENTS_PER_ISSUE) {
+      bucket.truncated = true;
+    } else {
+      bucket.attachments.push({
+        id: row.id,
+        filename: row.filename?.trim() || "attachment",
+        contentType: row.contentType,
+        byteSize: row.byteSize,
+        contentPath: `/api/attachments/${row.id}/content`,
+      });
+    }
+    result.set(row.issueId, bucket);
+  }
+  return result;
 }
 
 // Task-level attachment descriptors from the wake payload (see buildPaperclipWakePayload).
@@ -285,6 +372,24 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
       : (await workspacePreferenceService(db).get(issueContext.conversationUserId)).coordinatorWorkspaceEnabled
     : false;
   context.paperclipCoordinatorWorkspaceEnabled = Boolean(coordinatorWorkspace);
+  const ancestorAttachmentsByIssueId =
+    !isConversation(issueContext) && issueAncestors.length > 0
+      ? await readAncestorIssueAttachments(db, {
+          companyId: agent.companyId,
+          agentId: agent.id,
+          ancestorIds: issueAncestors.map((ancestor) => ancestor.id),
+        })
+      : new Map();
+  const ancestorsWithAttachments = issueAncestors.map((ancestor) => {
+    const entry = ancestorAttachmentsByIssueId.get(ancestor.id);
+    return entry?.attachments.length
+      ? {
+          ...ancestor,
+          attachments: entry.attachments,
+          attachmentsTruncated: entry.truncated,
+        }
+      : ancestor;
+  });
   const taskMarkdownInput = {
     coordinatorWorkspace: Boolean(coordinatorWorkspace),
     conferenceRoomEnabled: experimentalInstanceSettings.enableConferenceRoomChat === true,
@@ -308,7 +413,7 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
               ?.attachmentsTruncated === true,
         }
       : null,
-    ancestors: issueAncestors,
+    ancestors: ancestorsWithAttachments,
     wakeComment: safeWakeCommentContext,
     wakeComments: safeWakeComments,
     attachmentOmissions: paperclipWakePayload?.attachmentOmissions,

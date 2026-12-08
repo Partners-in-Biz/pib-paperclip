@@ -225,4 +225,34 @@ describe("heartbeat task markdown rendering", () => {
     expect(multi).toContain('Wake comment 1 ("comment-1"):\n- Author: type: "user", name: "Stean van Wyk", role: "member", id: "user-stean"');
     expect(multi).toContain('Wake comment 2 ("comment-2"):\n- Author: type: "user", name: "Peet Stander", role: "owner", id: "user-peet"');
   });
+
+  it("renders attachments attached to parent and ancestor tasks", () => {
+    const markdown = buildPaperclipTaskMarkdown({
+      issue,
+      ancestors: [
+        {
+          id: "parent-1",
+          identifier: "PAR-17459",
+          title: "Reply needed: Veranderinge",
+          status: "done",
+          priority: "medium",
+          attachments: [
+            {
+              id: "att-1",
+              filename: "Auction Rooms.png",
+              contentType: "image/png",
+              byteSize: 1241715,
+              contentPath: "/api/attachments/att-1/content",
+            },
+          ],
+          attachmentsTruncated: true,
+        },
+      ],
+    })!;
+
+    expect(markdown).toContain("- Parent: PAR-17459 Reply needed: Veranderinge (done) [medium]");
+    expect(markdown).toContain('  - Attachment: {"id":"att-1","filename":"Auction Rooms.png","contentType":"image/png","byteSize":1241715,"contentPath":"/api/attachments/att-1/content"}');
+    expect(markdown).toContain("GET /api/issues/parent-1/attachments");
+    expect(markdown).toContain("Files attached to parent/ancestor tasks above are part of the originating request");
+  });
 });

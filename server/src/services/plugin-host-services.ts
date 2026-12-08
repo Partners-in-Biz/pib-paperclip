@@ -77,7 +77,13 @@ import {
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
-import { badRequest, forbidden, unprocessable } from "../errors.js";
+import { badRequest, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
+import {
+  formatAttachmentSize,
+  isAllowedContentType,
+  MAX_ATTACHMENT_BYTES,
+  normalizeUploadAttachmentContentType,
+} from "../attachment-types.js";
 import { financeService } from "./finance.js";
 import { costService } from "./costs.js";
 import { z } from "zod";
@@ -3175,6 +3181,94 @@ export function buildHostServices(
           originalFilename: attachment.originalFilename ?? null,
           contentBase64: bytes.toString("base64"),
         };
+      },
+      async createAttachment(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = await issues.getById(params.issueId);
+        if (!inCompany(issue, companyId) || !(await pluginCanReadIssue(issue))) {
+          throw notFound("Issue not found");
+        }
+        const filename = typeof params.filename === "string" ? params.filename.trim().slice(0, 255) : "";
+        if (!filename) {
+          throw badRequest("Attachment filename is required");
+        }
+        if (typeof params.contentBase64 !== "string" || params.contentBase64.length === 0) {
+          throw unprocessable("Attachment is empty");
+        }
+        const bytes = Buffer.from(params.contentBase64, "base64");
+        if (bytes.length <= 0) {
+          throw unprocessable("Attachment is empty");
+        }
+        if (bytes.length > MAX_ATTACHMENT_BYTES) {
+          throw unprocessable(
+            `Attachment is larger than the ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} limit`,
+          );
+        }
+        const contentType = normalizeUploadAttachmentContentType({
+          contentType: params.contentType,
+          originalFilename: filename,
+          isAllowedContentType,
+        });
+        if (!isAllowedContentType(contentType)) {
+          throw unprocessable(`Unsupported attachment content type: ${contentType}`);
+        }
+        const storage = getStorageService();
+        const stored = await storage.putFile({
+          companyId,
+          namespace: `issues/${issue.id}`,
+          originalFilename: filename,
+          contentType,
+          body: bytes,
+        });
+        let attachment: Awaited<ReturnType<typeof issues.createAttachment>>;
+        try {
+          attachment = await issues.createAttachment({
+            issueId: issue.id,
+            issueCommentId: params.issueCommentId ?? null,
+            provider: stored.provider,
+            objectKey: stored.objectKey,
+            contentType: stored.contentType,
+            byteSize: stored.byteSize,
+            sha256: stored.sha256,
+            originalFilename: stored.originalFilename,
+            createdByAgentId: null,
+            createdByUserId: null,
+            createdByRunId: null,
+          });
+        } catch (err) {
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+            try {
+              await storage.deleteObject(companyId, stored.objectKey);
+            } catch (cleanupErr) {
+              logger.warn(
+                { cleanupErr, companyId, issueId: issue.id },
+                "failed to remove stored object after plugin attachment registration was rejected",
+              );
+            }
+          }
+          throw err;
+        }
+        await logPluginActivity({
+          companyId,
+          action: "issue.attachment.create",
+          entityType: "issue",
+          entityId: issue.id,
+          details: {
+            attachmentId: attachment.id,
+            originalFilename: attachment.originalFilename,
+            contentType: attachment.contentType,
+            byteSize: attachment.byteSize,
+          },
+        });
+        const { artifactWorkProductId: _artifactWorkProductId, ...attachmentResponse } = attachment;
+        const contentPath = `/api/attachments/${attachment.id}/content`;
+        return {
+          ...attachmentResponse,
+          contentPath,
+          openPath: contentPath,
+          downloadPath: `${contentPath}?download=1`,
+        } as any;
       },
     },
 

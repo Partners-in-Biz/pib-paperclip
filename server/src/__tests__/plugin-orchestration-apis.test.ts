@@ -1288,6 +1288,55 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
     ).rejects.toThrow("over the");
   });
 
+  it("createAttachment uploads an issue attachment and enforces company scope and content-type allowlist", async () => {
+    const { companyId } = await seedCompanyAndAgent();
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId, companyId, title: "Email task", status: "todo", priority: "medium",
+    });
+    const services = buildHostServices(db, "plugin-record-id", "partnersinbiz.mailbox", createEventBusStub());
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const created = await services.issues.createAttachment({
+      issueId,
+      companyId,
+      filename: "Auction Rooms.png",
+      contentType: "image/png",
+      contentBase64: pngBytes.toString("base64"),
+    });
+    expect(created).toMatchObject({
+      companyId,
+      issueId,
+      originalFilename: "Auction Rooms.png",
+      contentType: "image/png",
+      byteSize: pngBytes.length,
+      contentPath: `/api/attachments/${created.id}/content`,
+    });
+    const listed = await services.issues.listAttachments({ issueId, companyId });
+    expect(listed.map((row) => row.id)).toContain(created.id);
+
+    // Unsupported MIME type must be refused.
+    await expect(
+      services.issues.createAttachment({
+        issueId,
+        companyId,
+        filename: "malware.exe",
+        contentType: "application/x-msdownload",
+        contentBase64: Buffer.from("MZ").toString("base64"),
+      }),
+    ).rejects.toThrow("Unsupported attachment content type");
+
+    // Unknown or cross-company issue id must be refused.
+    await expect(
+      services.issues.createAttachment({
+        issueId: randomUUID(),
+        companyId,
+        filename: "ok.png",
+        contentType: "image/png",
+        contentBase64: pngBytes.toString("base64"),
+      }),
+    ).rejects.toThrow("Issue not found");
+  });
+
   // PAP-16091 / PAP-16050: a plugin is a non-member principal. Every issue-read
   // path the host exposes (which a Slack notifier/digest plugin would fan out
   // to shared channels) must apply the canonical visibility predicate so private

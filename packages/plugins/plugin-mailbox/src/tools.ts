@@ -128,10 +128,22 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
     name: "get-attachment",
     displayName: "Get an attachment",
     description:
-      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url.",
+      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url. To share an email attachment with downstream agents on a task, use attach-to-issue.",
     parametersSchema: schema(["messageId", "attachmentId"], {
       messageId,
       attachmentId: str("attachmentId from get-message, list-inbox or the Bank statement received issue."),
+      account: str("The mailbox (account id or address) when several are connected. Omit to find it from the message id."),
+    }),
+  },
+  {
+    name: "attach-to-issue",
+    displayName: "Attach email files to an issue",
+    description:
+      "Download one or all attachments from a Gmail message and upload them directly as Paperclip issue attachments on the target issue. Use this so downstream agents (including seats without mailbox read access) can inspect the files via Paperclip's normal attachment API without presigned URLs.",
+    parametersSchema: schema(["messageId", "issueId"], {
+      messageId,
+      issueId: str("Target Paperclip issue UUID (e.g. a child work issue or spec ticket)."),
+      attachmentId: str("Optional attachmentId from get-message. Omit to attach every attachment on the message."),
       account: str("The mailbox (account id or address) when several are connected. Omit to find it from the message id."),
     }),
   },

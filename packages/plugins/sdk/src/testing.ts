@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createIssueThreadInteractionSchema, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   PaperclipPluginManifestV1,
@@ -1966,6 +1966,43 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           originalFilename: attachment.originalFilename ?? null,
           contentBase64,
         };
+      },
+      async createAttachment(input) {
+        requireCapability(manifest, capabilitySet, "issue.attachments.write");
+        if (!isInCompany(issues.get(input.issueId), input.companyId)) {
+          throw new Error(`Issue not found: ${input.issueId}`);
+        }
+        const bytes = Buffer.from(input.contentBase64, "base64");
+        if (bytes.length === 0) {
+          throw new Error("Attachment is empty");
+        }
+        const id = randomUUID();
+        const now = new Date();
+        const attachment: IssueAttachment = {
+          id,
+          companyId: input.companyId,
+          issueId: input.issueId,
+          issueCommentId: input.issueCommentId ?? null,
+          assetId: randomUUID(),
+          provider: "local_disk",
+          objectKey: `issues/${input.issueId}/${id}`,
+          contentType: input.contentType,
+          byteSize: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          originalFilename: input.filename.trim() || null,
+          createdByAgentId: null,
+          createdByUserId: null,
+          createdAt: now,
+          updatedAt: now,
+          contentPath: `/api/attachments/${id}/content`,
+          openPath: `/api/attachments/${id}/content`,
+          downloadPath: `/api/attachments/${id}/content?download=1`,
+        };
+        const list = issueAttachments.get(input.issueId) ?? [];
+        list.push(attachment);
+        issueAttachments.set(input.issueId, list);
+        attachmentContentById.set(id, input.contentBase64);
+        return attachment;
       },
       documents: {
         async list(issueId, companyId) {

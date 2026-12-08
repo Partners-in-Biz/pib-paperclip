@@ -510,8 +510,9 @@ describe("createHostClientHandlers capability gating for LOOA-641 methods", () =
     const listInteractions = vi.fn(async () => []);
     const list = vi.fn(async () => []);
     const getAttachmentContent = vi.fn(async () => null);
+    const createAttachment = vi.fn(async () => ({ id: "att-1" }));
     const services = {
-      issues: { listInteractions, getAttachmentContent },
+      issues: { listInteractions, getAttachmentContent, createAttachment },
       approvals: { list },
     } as unknown as HostServices;
     const handlers = createHostClientHandlers({
@@ -528,9 +529,39 @@ describe("createHostClientHandlers capability gating for LOOA-641 methods", () =
     await expect(
       handlers["issues.getAttachmentContent"]({ attachmentId: "at", companyId: "company-a" }, context),
     ).rejects.toBeInstanceOf(CapabilityDeniedError);
+    await expect(
+      handlers["issues.createAttachment"](
+        { issueId: "i", companyId: "company-a", filename: "a.png", contentType: "image/png", contentBase64: "AQID" },
+        context,
+      ),
+    ).rejects.toBeInstanceOf(CapabilityDeniedError);
     expect(listInteractions).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
     expect(getAttachmentContent).not.toHaveBeenCalled();
+    expect(createAttachment).not.toHaveBeenCalled();
+  });
+
+  it("allows issues.createAttachment with issue.attachments.write within company scope", async () => {
+    const createAttachment = vi.fn(async () => ({ id: "att-1", contentPath: "/api/attachments/att-1/content" }));
+    const services = { issues: { createAttachment } } as unknown as HostServices;
+    const handlers = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["issue.attachments.write"],
+      services,
+    });
+    await expect(
+      handlers["issues.createAttachment"](
+        { issueId: "i", companyId: "company-a", filename: "a.png", contentType: "image/png", contentBase64: "AQID" },
+        context,
+      ),
+    ).resolves.toMatchObject({ id: "att-1" });
+    expect(createAttachment).toHaveBeenCalledOnce();
+    await expect(
+      handlers["issues.createAttachment"](
+        { issueId: "i", companyId: "company-b", filename: "a.png", contentType: "image/png", contentBase64: "AQID" },
+        context,
+      ),
+    ).rejects.toBeInstanceOf(InvocationScopeDeniedError);
   });
 
   it("enforces invocation company scope on the new methods", async () => {
