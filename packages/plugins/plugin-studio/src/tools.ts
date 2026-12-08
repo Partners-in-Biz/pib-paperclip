@@ -608,6 +608,41 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "canvas-list",
+    displayName: "List Studio canvases",
+    description:
+      "List Studio canvas boards available in this company (scoped to your task's project/client). Returns each canvas id, title, revision, and card count.",
+    parametersSchema: schema([], {
+      client: CLIENT,
+      projectId: text("Optional project id filter"),
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Maximum canvases to return (default 50)" } as JsonSchema,
+    }),
+  },
+  {
+    name: "canvas-get",
+    displayName: "Read a Studio canvas",
+    description:
+      "Read a Studio canvas board by id, including its title, current revision, cards (nodes), and connections (edges). Read the canvas first before calling canvas-update.",
+    parametersSchema: schema(["canvasId"], {
+      canvasId: text("The Studio canvas id"),
+    }),
+  },
+  {
+    name: "canvas-update",
+    displayName: "Update a Studio canvas",
+    description:
+      "Save changes to a Studio canvas board (cards/nodes, connections/edges, and/or title) with an optimistic baseRevision lock. Always call canvas-get first to read the current revision and nodes, and preserve existing cards you do not intend to change.",
+    parametersSchema: schema(["canvasId", "baseRevision", "doc"], {
+      canvasId: text("The Studio canvas id"),
+      baseRevision: { type: "integer", minimum: 1, description: "Current revision from canvas-get" } as JsonSchema,
+      title: text("Optional updated canvas title"),
+      doc: {
+        type: "object",
+        description: "Full Studio canvas document: { nodes: [...], edges: [...], viewport?: { x, y, zoom } }",
+      } as JsonSchema,
+    }),
+  },
+  {
     name: "canvas-write-text",
     displayName: "Write the words on a Studio canvas Text card",
     description:

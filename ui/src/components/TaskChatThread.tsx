@@ -3587,6 +3587,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                       ) : null}
                       <div className="relative z-10">
                         <TaskChatComposer
+                          issueId={issueId}
                           onAdd={handleThreadAdd}
                           confirmedSubmissionIds={new Set(comments.filter((comment) =>
                             comment.authorUserId === currentUserId && comment.clientRequestId &&

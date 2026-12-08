@@ -1,16 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAgentMentionHref,
+  buildCanvasMentionHref,
+  buildEntityMentionHref,
+  buildNoteMentionHref,
   buildProjectMentionHref,
   buildRoutineMentionHref,
   buildSkillMentionHref,
   buildUserMentionHref,
   extractAgentMentionIds,
+  extractCanvasMentionIds,
+  extractEntityMentions,
+  extractNoteMentionIds,
   extractProjectMentionIds,
   extractRoutineMentionIds,
   extractSkillMentionIds,
   extractUserMentionIds,
+  normalizeEntityMentionPrefix,
   parseAgentMentionHref,
+  parseCanvasMentionHref,
+  parseEntityMentionHref,
+  parseNoteMentionHref,
   parseProjectMentionHref,
   parseRoutineMentionHref,
   parseSkillMentionHref,
@@ -59,5 +69,56 @@ describe("project-mentions", () => {
       routineId: "routine-123",
     });
     expect(extractRoutineMentionIds(`[/routine:Weekly review](${href})`)).toEqual(["routine-123"]);
+  });
+
+  it("round-trips canvas mentions", () => {
+    const href = buildCanvasMentionHref("board-123");
+    expect(parseCanvasMentionHref(href)).toEqual({
+      canvasId: "board-123",
+    });
+    expect(extractCanvasMentionIds(`[@canvas:Q3 Plan](${href})`)).toEqual(["board-123"]);
+  });
+
+  it("round-trips note mentions", () => {
+    const href = buildNoteMentionHref("note-123");
+    expect(parseNoteMentionHref(href)).toEqual({
+      noteId: "note-123",
+    });
+    expect(extractNoteMentionIds(`[@note:Standup](${href})`)).toEqual(["note-123"]);
+  });
+
+  it("round-trips plugin entity mentions and rejects unsafe app hrefs", () => {
+    const href = buildEntityMentionHref({
+      pluginKey: "partnersinbiz.crm",
+      entityKind: "company",
+      entityId: "comp-42",
+      href: "/crm?company=comp-42",
+    });
+    expect(parseEntityMentionHref(href)).toEqual({
+      pluginKey: "partnersinbiz.crm",
+      entityKind: "company",
+      entityId: "comp-42",
+      href: "/crm?company=comp-42",
+    });
+    expect(extractEntityMentions(`Check [@company:Acme](${href}) and [@company:Acme](${href})`)).toEqual([
+      {
+        pluginKey: "partnersinbiz.crm",
+        entityKind: "company",
+        entityId: "comp-42",
+        href: "/crm?company=comp-42",
+        label: "@company:Acme",
+      },
+    ]);
+
+    const unsafe = buildEntityMentionHref({
+      pluginKey: "partnersinbiz.studio",
+      entityKind: "asset",
+      entityId: "asset-1",
+      href: "https://evil.example/x",
+    });
+    expect(parseEntityMentionHref(unsafe)?.href).toBeNull();
+    expect(parseEntityMentionHref("entity://partnersinbiz.studio/asset/asset-1?href=//evil.example")?.href).toBeNull();
+    expect(normalizeEntityMentionPrefix("card-post")).toBe("post");
+    expect(normalizeEntityMentionPrefix("company")).toBe("company");
   });
 });

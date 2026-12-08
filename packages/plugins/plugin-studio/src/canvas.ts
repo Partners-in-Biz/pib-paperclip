@@ -10,7 +10,7 @@ import { sameClient, scopeOfRow, type ActingRestriction, type ClientScope } from
 import { iso, num, table } from "./db.js";
 import { StudioError } from "./errors.js";
 import { clientFilter } from "./page.js";
-import { assertListOpen, assertOpenToPerson, personFilter, scopeForWork, scopeInput } from "./scope.js";
+import { assertListOpen, assertOpenToPerson, assertReachable, personFilter, scopeForWork, scopeInput } from "./scope.js";
 import { canConnect, emptyDoc, hasCycle, MAX_EDGES, MAX_LABEL, MAX_NODES, MAX_TEXT, MAX_TITLE, NODE_TYPES, type CanvasDoc, type CanvasEdge, type CanvasNode, type NodeType } from "./canvas-rules.js";
 
 // The rules live in canvas-rules.ts so the page bundle shares them; existing imports from this file keep working.
@@ -227,7 +227,7 @@ export async function getCanvas(ctx: PluginContext, companyId: string, id: strin
 }
 
 /** Saves the whole board, if nobody saved since `baseRevision`. Returns the new revision. */
-export async function saveCanvas(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: { userId: string }) {
+export async function saveCanvas(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: { userId?: string | null }) {
   const id = String(params.canvasId ?? "").trim();
   const base = Number(params.baseRevision);
   if (!Number.isInteger(base) || base < 1) bad("baseRevision is required: the revision this save starts from.");
@@ -238,13 +238,78 @@ export async function saveCanvas(ctx: PluginContext, companyId: string, params: 
   const out = await ctx.db.execute(
     `UPDATE ${table(ctx, "canvases")} SET doc = $1::jsonb, title = $2, revision = revision + 1, updated_by_user_id = $3, updated_at = now()
      WHERE id = $4 AND company_id = $5 AND revision = $6 AND archived_at IS NULL`,
-    [JSON.stringify(doc), name, actor.userId, id, companyId, base],
+    [JSON.stringify(doc), name, actor.userId ?? null, id, companyId, base],
   );
   if (!out.rowCount) {
     const now = await getRow(ctx, companyId, id);
     throw new StudioError(`Someone saved this canvas since you opened it (now revision ${num(now.revision)}). Reload to see their changes.`, "canvas_conflict");
   }
   return { id, revision: base + 1 };
+}
+
+/** Lists Studio canvases reachable by an agent for the current project/client scope. */
+export async function listCanvasesForAgent(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  projectId: string | null,
+) {
+  const values: unknown[] = [companyId];
+  let where = "WHERE company_id = $1 AND archived_at IS NULL";
+  const clientParam = scopeInput(params);
+  if (clientParam !== undefined) {
+    const resolved = await scopeForWork(ctx, companyId, clientParam, projectId);
+    if (resolved.scope) {
+      values.push(resolved.scope.kind, resolved.scope.id);
+      where += ` AND client_kind = $${values.length - 1} AND client_ref = $${values.length}`;
+    } else {
+      where += " AND client_ref IS NULL";
+    }
+  } else if (projectId) {
+    const resolved = await scopeForWork(ctx, companyId, undefined, projectId);
+    if (resolved.scope) {
+      values.push(resolved.scope.kind, resolved.scope.id);
+      where += ` AND ((client_kind = $${values.length - 1} AND client_ref = $${values.length}) OR client_ref IS NULL)`;
+    } else {
+      where += " AND client_ref IS NULL";
+    }
+  }
+  if (typeof params.projectId === "string" && params.projectId.trim()) {
+    values.push(params.projectId.trim());
+    where += ` AND project_id = $${values.length}`;
+  }
+  values.push(Math.min(Math.max(typeof params.limit === "number" ? params.limit : 50, 1), 200));
+  const rows = await ctx.db.query<CanvasRow>(
+    `SELECT * FROM ${table(ctx, "canvases")} ${where} ORDER BY updated_at DESC LIMIT $${values.length}`,
+    values,
+  );
+  return rows.map(summary);
+}
+
+/** Reads a Studio canvas for an agent after checking client reachability. */
+export async function getCanvasForAgent(
+  ctx: PluginContext,
+  companyId: string,
+  canvasId: string,
+  projectId: string | null,
+) {
+  const row = await getRow(ctx, companyId, String(canvasId ?? "").trim());
+  await assertReachable(ctx, companyId, scopeOfRow(row), projectId);
+  const doc = normalizeDoc(typeof row.doc === "string" ? JSON.parse(row.doc) : row.doc);
+  return { ...summary(row), doc };
+}
+
+/** Updates a Studio canvas for an agent after checking client reachability and optimistic revision lock. */
+export async function updateCanvasForAgent(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  projectId: string | null,
+) {
+  const id = String(params.canvasId ?? "").trim();
+  const row = await getRow(ctx, companyId, id);
+  await assertReachable(ctx, companyId, scopeOfRow(row), projectId);
+  return saveCanvas(ctx, companyId, params, { userId: null });
 }
 
 export async function archiveCanvas(ctx: PluginContext, companyId: string, id: string) {

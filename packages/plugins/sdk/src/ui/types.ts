@@ -309,6 +309,8 @@ export interface PluginTaskSidePanelTabProps {
     entityId: string;
     entityType: "issue";
   };
+  /** Optional host callback to insert a markdown reference chip into the task's chat composer. */
+  onInsertToChat?: (markdown: string) => void;
 }
 
 /** A single installed contribution replaces the organization menu. The host

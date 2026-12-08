@@ -1,12 +1,12 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { instanceConfigSchema } from "./config.js";
-import { NAMESPACE_SLUG, PLUGIN_ID, STUDIO_GENERATE_CARD, STUDIO_MEDIA_CARD } from "./namespace.js";
+import { NAMESPACE_SLUG, PLUGIN_ID, STUDIO_ASSET_CARD, STUDIO_CANVAS_CARD, STUDIO_EDIT_CARD, STUDIO_GENERATE_CARD, STUDIO_MEDIA_CARD } from "./namespace.js";
 import { STUDIO_TOOLS } from "./tools.js";
 
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.1.104",
+  version: "0.1.105",
   displayName: "Studio",
   description: "Creative assets and image and video generation for people and agents. Every file is saved to private storage and tied to a company, client, project and task. Credits are tracked per client, under monthly caps a company owner sets.",
   author: "Partners in Biz",
@@ -39,6 +39,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "finance.events.create",
     "ui.page.register",
     "ui.sidebar.register",
+    "ui.detailTab.register",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: {
@@ -84,7 +85,18 @@ const manifest: PaperclipPluginManifestV1 = {
       { type: "canvasNode", id: STUDIO_MEDIA_CARD, displayName: "Studio media", exportName: "StudioCanvasCard" },
       // The generate card (PAR-14281): model, estimate and confirm, queue state; the output is its own studio-media card.
       { type: "canvasNode", id: STUDIO_GENERATE_CARD, displayName: "Studio generate", exportName: "StudioGenerateCard" },
+      { type: "canvasNode", id: STUDIO_ASSET_CARD, displayName: "Studio asset", exportName: "StudioAssetCard", entityCard: { kind: "asset", search: true, related: false } },
+      { type: "canvasNode", id: STUDIO_CANVAS_CARD, displayName: "Studio canvas", exportName: "StudioBoardCard", entityCard: { kind: "studio", search: true, related: false } },
+      { type: "canvasNode", id: STUDIO_EDIT_CARD, displayName: "Video edit", exportName: "StudioVideoEditCard", entityCard: { kind: "edit", search: true, related: false } },
       { type: "canvasPanel", id: "studio-board-library", displayName: "Studio library", exportName: "StudioBoardLibrary" },
+      {
+        type: "taskSidePanelTab",
+        id: "studio-task-library",
+        displayName: "Studio",
+        exportName: "StudioTaskLibrary",
+        entityTypes: ["issue"],
+        sidePanelTab: { visibilityDataKey: "task.studio.tab-visible" },
+      },
     ],
   },
 };

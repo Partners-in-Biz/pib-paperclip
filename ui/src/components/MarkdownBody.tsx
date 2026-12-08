@@ -15,6 +15,9 @@ import { Link, useCaseHref } from "@/lib/router";
 import { useTheme } from "../context/ThemeContext";
 import { useOptionalCompany } from "../context/CompanyContext";
 import { mentionChipInlineStyle, parseMentionChipHref } from "../lib/mention-chips";
+import { applyCompanyPrefix } from "../lib/company-routes";
+import { iconForReferencePrefix } from "../hooks/useEntityReferenceSearch";
+import { normalizeEntityMentionPrefix } from "@paperclipai/shared";
 import { issuesApi } from "../api/issues";
 import { ApiError } from "../api/client";
 import { LockedIssueChip } from "./LockedIssueChip";
@@ -915,6 +918,50 @@ function MarkdownBodyImpl({
             <MarkdownAgentMention agentId={parsed.agentId} style={linkStyle as React.CSSProperties | undefined}>
               {linkChildren}
             </MarkdownAgentMention>
+          );
+        }
+        if (parsed.kind === "canvas" || parsed.kind === "note" || parsed.kind === "entity") {
+          const rawPath = parsed.kind === "canvas"
+            ? `/planning-canvas?board=${encodeURIComponent(parsed.canvasId)}`
+            : parsed.kind === "note"
+              ? `/notes/${encodeURIComponent(parsed.noteId)}`
+              : parsed.href;
+          const prefixedHref = rawPath
+            ? applyCompanyPrefix(rawPath, company?.selectedCompany?.issuePrefix ?? null)
+            : null;
+          const prefixKey = parsed.kind === "entity"
+            ? normalizeEntityMentionPrefix(parsed.entityKind)
+            : parsed.kind;
+          const RefIcon = iconForReferencePrefix(prefixKey);
+          const chipClassName = cn(
+            "paperclip-mention-chip",
+            `paperclip-mention-chip--${parsed.kind}`,
+          );
+          const chipStyle = { ...mergeWrapStyle(linkStyle as React.CSSProperties | undefined), ...mentionChipInlineStyle(parsed) };
+          if (prefixedHref) {
+            return (
+              <a
+                href={prefixedHref}
+                className={chipClassName}
+                data-mention-kind={parsed.kind}
+                data-mention-entity-prefix={parsed.kind === "entity" ? prefixKey : undefined}
+                style={chipStyle}
+              >
+                <RefIcon className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden />
+                <span>{linkChildren}</span>
+              </a>
+            );
+          }
+          return (
+            <span
+              className={chipClassName}
+              data-mention-kind={parsed.kind}
+              data-mention-entity-prefix={parsed.kind === "entity" ? prefixKey : undefined}
+              style={chipStyle}
+            >
+              <RefIcon className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden />
+              <span>{linkChildren}</span>
+            </span>
           );
         }
         const targetHref = parsed.kind === "project"

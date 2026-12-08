@@ -18,6 +18,7 @@ import type { TrustPresetResolution } from "../trust-preset-resolver.js";
 import { liveVoiceExecutionGuidance } from "../voice/voice-execution-guidance.js";
 import { buildPaperclipWakePayload, ConfigurationIncompleteFailure, readHeartbeatWakeComments, PAPERCLIP_WAKE_PAYLOAD_KEY, type createHeartbeatRunPreparation } from "./run-preparation.js";
 import { buildPaperclipTaskMarkdown } from "./task-markdown.js";
+import { buildReferencedEntitiesMarkdown } from "../referenced-entity-context.js";
 import { deriveCommentId, extractWakeCommentIds } from "../../modules/run-dispatch/index.js";
 import { workspacePreferenceService } from "../workspace-preferences.js";
 
@@ -366,20 +367,43 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
   if (workflowCase) context.paperclipCase = workflowCase;
   else delete context.paperclipCase;
   const assignmentPrefix = liveVoiceTaskPrefix + caseExecutionMarkdown(workflowCase);
-  let taskMarkdown = assignmentPrefix + buildPaperclipTaskMarkdown({ ...taskMarkdownInput, taskPlan }) + chatCompletionInstruction(context);
+  const referencedEntitiesMarkdown = issueRef
+    ? await buildReferencedEntitiesMarkdown(db, {
+        companyId: agent.companyId,
+        agentId: agent.id,
+        responsibleUserId:
+          issueContext?.responsibleUserId
+          ?? issueContext?.conversationUserId
+          ?? issueContext?.createdByUserId
+          ?? null,
+        sources: [
+          ...(issueRef.description
+            ? [{ body: issueRef.description, authorUserId: issueContext?.createdByUserId ?? null }]
+            : []),
+          ...safeWakeComments.map((comment) => ({
+            body: comment.body,
+            authorUserId: comment.author?.type === "user" ? (comment.author.id ?? null) : null,
+          })),
+        ],
+      })
+    : null;
+  let taskMarkdown = assignmentPrefix + buildPaperclipTaskMarkdown({ ...taskMarkdownInput, taskPlan, referencedEntitiesMarkdown }) + chatCompletionInstruction(context);
   let taskMarkdownAssignment = assignmentPrefix + buildPaperclipTaskMarkdown({
     ...taskMarkdownInput,
     taskPlan,
+    referencedEntitiesMarkdown,
     includeWakeComments: false,
   }) + chatCompletionInstruction(context);
   const taskMarkdownCompact = assignmentPrefix + buildPaperclipTaskMarkdown({
     ...taskMarkdownInput,
     taskPlan,
+    referencedEntitiesMarkdown,
     includeDescription: false,
   }) + chatCompletionInstruction(context);
   const taskMarkdownAssignmentCompact = assignmentPrefix + buildPaperclipTaskMarkdown({
     ...taskMarkdownInput,
     taskPlan,
+    referencedEntitiesMarkdown,
     includeDescription: false,
     includeWakeComments: false,
   }) + chatCompletionInstruction(context);

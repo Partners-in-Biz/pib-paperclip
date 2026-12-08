@@ -6,7 +6,8 @@ import { boardScopeInput, boardTarget } from "./board-scope.js";
 import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
 import { boardClientView, setBoardClient } from "./board-clients.js";
 import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets } from "./assets.js";
-import { archiveCanvas, canvasScope, createCanvas, getCanvas, listCanvases, saveCanvas } from "./canvas.js";
+import { archiveCanvas, canvasScope, createCanvas, getCanvas, getCanvasForAgent, listCanvases, listCanvasesForAgent, saveCanvas, updateCanvasForAgent } from "./canvas.js";
+import { registerStudioCanvasCards } from "./canvas-cards.js";
 import { getRender } from "./video-edit/render-queue.js";
 import { videoEditScope } from "./video-edit/store.js";
 import { addComment, listComments, listVersions, restoreVersion, saveVersion } from "./canvas-versions.js";
@@ -216,6 +217,18 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       const work = await workOf(ctx, run, params);
       return brandKitFor(ctx, companyId, await scopeForWork(ctx, companyId, scopeInput(params), work.projectId));
     }
+    case "canvas-list": {
+      const work = await workOf(ctx, run, params);
+      return listCanvasesForAgent(ctx, companyId, params, work.projectId);
+    }
+    case "canvas-get": {
+      const work = await workOf(ctx, run, {});
+      return getCanvasForAgent(ctx, companyId, String(params.canvasId ?? "").trim(), work.projectId);
+    }
+    case "canvas-update": {
+      const work = await workOf(ctx, run, {});
+      return updateCanvasForAgent(ctx, companyId, params, work.projectId);
+    }
     case "canvas-create-from-brief":
       return createFromBrief(ctx, params, run);
     case "canvas-write-text": {
@@ -234,6 +247,7 @@ const plugin = definePlugin({
     const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: STUDIO_ACCESS_TABLE });
     type ActionHandler = (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>;
     const action = (key: string, handler: ActionHandler) => guard.action(key, guardAction(handler, isStudioError));
+    registerStudioCanvasCards(ctx, guard.action);
     registerCrmProjection(ctx, ctx.db.namespace);
     registerClientProjectWatch(ctx);
     registerSocialMediaSync(ctx);
@@ -258,6 +272,11 @@ const plugin = definePlugin({
       const companyId = String(objectParams(params).companyId ?? "");
       if (!companyId) throw new StudioError("Company is required");
       return overview(ctx, companyId, actingRestriction(context?.actor));
+    });
+
+    ctx.data.register("task.studio.tab-visible", async (params) => {
+      const companyId = String(objectParams(params).companyId ?? "").trim();
+      return { visible: Boolean(companyId) };
     });
 
     action("set-cap", async (params, context) => {

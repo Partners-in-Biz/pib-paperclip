@@ -28,4 +28,30 @@ describe("agent mention avatars", () => {
     expect(anchor.hasAttribute("data-mention-kind")).toBe(false);
     expect(anchor.style.getPropertyValue("--paperclip-mention-avatar-image")).toBe("");
   });
+
+  it("parses and decorates canvas, note, and plugin entity mention chips", () => {
+    const canvas = parseMentionChipHref("canvas://board-1");
+    expect(canvas).toEqual({ kind: "canvas", canvasId: "board-1" });
+
+    const note = parseMentionChipHref("note://note-2");
+    expect(note).toEqual({ kind: "note", noteId: "note-2" });
+
+    const entity = parseMentionChipHref("entity://partnersinbiz.studio/card-studio/st-3?href=%2Fstudio-canvas%3Fcanvas%3Dst-3");
+    expect(entity).toEqual({
+      kind: "entity",
+      pluginKey: "partnersinbiz.studio",
+      entityKind: "card-studio",
+      entityId: "st-3",
+      href: "/studio-canvas?canvas=st-3",
+    });
+
+    const anchor = document.createElement("a");
+    applyMentionChipDecoration(anchor, entity!);
+    expect(anchor.dataset.mentionKind).toBe("entity");
+    expect(anchor.dataset.mentionEntityPrefix).toBe("studio");
+    expect(anchor.classList.contains("paperclip-mention-chip--entity")).toBe(true);
+    clearMentionChipDecoration(anchor);
+    expect(anchor.dataset.mentionKind).toBeUndefined();
+    expect(anchor.dataset.mentionEntityPrefix).toBeUndefined();
+  });
 });

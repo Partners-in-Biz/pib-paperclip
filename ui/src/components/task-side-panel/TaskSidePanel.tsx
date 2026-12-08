@@ -30,6 +30,7 @@ import {
   FileCode2,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   Lightbulb,
   ListChecks,
   ListTree,
@@ -102,6 +103,7 @@ import { TaskDocumentPanel } from "./TaskDocumentPanel";
 import { parseDocumentAnnotationHash } from "@/lib/document-annotation-hash";
 import { TaskWorkspaceFilePanel } from "./TaskWorkspaceFilePanel";
 import { TaskSkillPanel } from "./TaskSkillPanel";
+import { insertIntoTaskComposer } from "@/lib/task-composer-insert";
 
 export interface TaskSidePanelProps {
   issue: Issue;
@@ -149,11 +151,16 @@ export interface TaskSidePanelProps {
 const EMPTY_ISSUE_DOCUMENTS: IssueDocument[] = [];
 const EMPTY_PLUGIN_PANELS: TaskPluginPanel[] = [];
 
+function pluginTabIcon(pluginKey: string | undefined): ReactNode {
+  if (pluginKey === "partnersinbiz.studio") return <ImageIcon />;
+  return <AppWindow />;
+}
+
 function tabIcon(tab: SidePanelTabRecord<TaskSidePanelTabPayload>): ReactNode {
   switch (tab.payload.kind) {
     case "browser": return <Globe />;
     case "plugin-panel": return <AppWindow />;
-    case "plugin-tab": return <AppWindow />;
+    case "plugin-tab": return pluginTabIcon(tab.payload.pluginKey);
     case "properties": return <SlidersHorizontal />;
     case "subtasks": return <ListTree />;
     case "artifacts": return <Box />;
@@ -706,7 +713,7 @@ function TaskSidePanelForScope({
     }
     for (const slot of pluginSideTabs) {
       const id = taskSidePanelPluginTabId(slot);
-      primary.push({ id, label: slot.displayName, icon: <AppWindow />, alreadyOpen: controller.tabs.some((tab) => tab.id === id) });
+      primary.push({ id, label: slot.displayName, icon: pluginTabIcon(slot.pluginKey), alreadyOpen: controller.tabs.some((tab) => tab.id === id) });
     }
     const documentItems: SidePanelLauncherItem[] = [
       ...(planDocument ? [{
@@ -860,7 +867,16 @@ function TaskSidePanelForScope({
   } else if (activeTab.payload.kind === "plugin-tab") {
     const slot = pluginSideTabs.find((candidate) => taskSidePanelPluginTabId(candidate) === activeTab.id);
     content = slot ? (
-      <PluginSlotMount key={activeTab.id} slot={slot} context={{ companyId: issue.companyId, projectId: issue.projectId, entityId: issue.id, entityType: "issue" }} />
+      <PluginSlotMount
+        key={activeTab.id}
+        slot={slot}
+        context={{ companyId: issue.companyId, projectId: issue.projectId, entityId: issue.id, entityType: "issue" }}
+        componentProps={{
+          onInsertToChat: (markdown: string) => {
+            insertIntoTaskComposer(issue.id, markdown);
+          },
+        }}
+      />
     ) : null;
   } else if (activeTab.payload.kind === "plugin-panel") {
     const panel = pluginPanels.find(panel => taskPluginPanelId(panel) === activeTab.id);

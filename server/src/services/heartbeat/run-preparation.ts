@@ -131,6 +131,7 @@ import {
   writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
+  extractCanvasMentionIds,
   extractSkillMentionIds,
   isUuidLike,
 } from "@paperclipai/shared";
@@ -782,32 +783,43 @@ export async function resolveRunScopedMentionedSkillKeys(input: {
     sources = [issue.title, issue.description ?? "", ...comments.map((comment) => comment.body)];
   }
   const mentionedSkillIds = extractMentionedSkillIdsFromSources(sources);
-  if (mentionedSkillIds.length === 0) return [];
+  const hasCanvasMention = sources.some(
+    (source) => typeof source === "string" && extractCanvasMentionIds(source).length > 0,
+  );
+  if (mentionedSkillIds.length === 0 && !hasCanvasMention) return [];
 
-  const skillRows = await input.db
-    .select({
-      id: companySkillsTable.id,
-      key: companySkillsTable.key,
-    })
-    .from(companySkillsTable)
-    .where(
-      and(
-        eq(companySkillsTable.companyId, input.companyId),
-        inArray(companySkillsTable.id, mentionedSkillIds),
-      ),
-    );
-  for (const skillId of mentionedSkillIds) {
-    try { await skillAccessService(input.db, input.actor).assertSkill(input.companyId, skillId); }
-    catch {
-      throw new ConfigurationIncompleteFailure("A referenced skill is unavailable or you do not have project access. Update the task's skill reference or project access.", {
-        configurationIncomplete: { reason: "skill_unavailable", companyId: input.companyId, actionUrl: "/skills" },
-      });
+  const resolvedKeys: string[] = [];
+  if (mentionedSkillIds.length > 0) {
+    const skillRows = await input.db
+      .select({
+        id: companySkillsTable.id,
+        key: companySkillsTable.key,
+      })
+      .from(companySkillsTable)
+      .where(
+        and(
+          eq(companySkillsTable.companyId, input.companyId),
+          inArray(companySkillsTable.id, mentionedSkillIds),
+        ),
+      );
+    for (const skillId of mentionedSkillIds) {
+      try { await skillAccessService(input.db, input.actor).assertSkill(input.companyId, skillId); }
+      catch {
+        throw new ConfigurationIncompleteFailure("A referenced skill is unavailable or you do not have project access. Update the task's skill reference or project access.", {
+          configurationIncomplete: { reason: "skill_unavailable", companyId: input.companyId, actionUrl: "/skills" },
+        });
+      }
+    }
+    const skillKeyById = new Map(skillRows.map((row) => [row.id, row.key]));
+    for (const skillId of mentionedSkillIds) {
+      const key = skillKeyById.get(skillId);
+      if (key) resolvedKeys.push(key);
     }
   }
-  const skillKeyById = new Map(skillRows.map((row) => [row.id, row.key]));
-  return mentionedSkillIds
-    .map((skillId) => skillKeyById.get(skillId) ?? null)
-    .filter((skillKey): skillKey is string => Boolean(skillKey));
+  if (hasCanvasMention && !resolvedKeys.includes("paperclipai/paperclip/paperclip-canvas")) {
+    resolvedKeys.push("paperclipai/paperclip/paperclip-canvas");
+  }
+  return resolvedKeys;
 }
 
 

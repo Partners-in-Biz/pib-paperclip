@@ -57,7 +57,7 @@ import { ACCESS_EVENTS, accessCompanyScope, parseAccessRow } from "./switch.js";
  * handlers became actions in stage B-3 (PAR-15205), so the CRM may register none.
  */
 export const NAMED_DATA_HANDLERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  "partnersinbiz.studio": ["overview", "assets", "asset", "client-summaries", "generations", "canvases", "canvas", "canvas-versions", "canvas-comments"],
+  "partnersinbiz.studio": ["overview", "assets", "asset", "client-summaries", "generations", "canvases", "canvas", "canvas-versions", "canvas-comments", "task.studio.tab-visible"],
   "partnersinbiz.voice": ["status", "agent-voice"],
   // `member-economics` (PAR-16299) runs its own owner gate first (`assertOwner`); it is not a table-guard row.
   "partnersinbiz.cockpit": ["browser.live.tab-visible", "member-economics"],

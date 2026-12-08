@@ -58,6 +58,7 @@ import { activeIssueInteractionCondition, readTaskQuestionContext } from "../ser
 import { setIssueTitle } from "../services/issue-title.js";
 import { provenActorRunId } from "../services/issue-access-people.js";
 import { setIssueTitleSchema } from "@paperclipai/shared";
+import { grantReferencedResourcesForIssueMention } from "../services/referenced-entity-context.js";
 import { resolveConfirmationFromComment } from "../services/confirmation-comment-resolution.js";
 import { createIssueReadTiming } from "../services/issue-read-timing.js";
 import { isNativeWorkspaceExportRepairCause } from "@paperclipai/shared";
@@ -13502,6 +13503,13 @@ export function issueRoutes(
       await retainBacklogHumanAssignment(db, issue, actor);
       await issueReferencesSvc.syncIssue(issue.id);
       await externalObjectsSvc.syncIssueSafely(issue.id);
+      await grantReferencedResourcesForIssueMention(db, {
+        actor: req.actor,
+        companyId,
+        issueId: issue.id,
+        text: issue.description,
+        agentIds: [issue.assigneeAgentId, issue.conversationAgentId],
+      });
       const referenceSummary =
         await issueReferencesSvc.listIssueReferenceSummary(issue.id);
       const referenceDiff = issueReferencesSvc.diffIssueReferenceSummary(
@@ -16168,6 +16176,13 @@ export function issueRoutes(
       if (titleOrDescriptionChanged) {
         await issueReferencesSvc.syncIssue(issue.id);
         await externalObjectsSvc.syncIssueSafely(issue.id);
+        await grantReferencedResourcesForIssueMention(db, {
+          actor: req.actor,
+          companyId: issue.companyId,
+          issueId: issue.id,
+          text: issue.description,
+          agentIds: [issue.assigneeAgentId, issue.conversationAgentId],
+        });
       }
       const updateReferenceSummaryAfter = titleOrDescriptionChanged
         ? await issueReferencesSvc.listIssueReferenceSummary(issue.id)
@@ -19873,6 +19888,13 @@ export function issueRoutes(
         });
         for (const publication of publications) publishActivity(publication);
         await issueReferencesSvc.syncComment(comment.id);
+        await grantReferencedResourcesForIssueMention(db, {
+          actor: req.actor,
+          companyId: issue.companyId,
+          issueId: issue.id,
+          text: req.body.body,
+          agentIds: [issue.conversationAgentId, issue.assigneeAgentId],
+        });
         await deliverConversationComments(db, issue, heartbeat.wakeup);
         res.status(201).json(comment);
         return;
@@ -20516,6 +20538,13 @@ export function issueRoutes(
       });
       else await issueReferencesSvc.syncComment(comment.id);
       await externalObjectsSvc.syncCommentSafely(comment.id);
+      await grantReferencedResourcesForIssueMention(db, {
+        actor: req.actor,
+        companyId: currentIssue.companyId,
+        issueId: currentIssue.id,
+        text: req.body.body,
+        agentIds: [currentIssue.assigneeAgentId, currentIssue.conversationAgentId],
+      });
       if (
         currentIssue.assigneeAgentId &&
         // Slack-linked messages need the normal attributed wake boundary so

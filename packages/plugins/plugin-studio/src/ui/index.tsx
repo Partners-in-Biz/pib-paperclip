@@ -1387,3 +1387,7 @@ export const StudioSidebar = withStudioAccess(StudioSidebarBody, "sidebar");
 export { StudioCanvasCard } from "./BoardCard.js";
 export { StudioGenerateCard } from "./BoardGenerateCard.js";
 export { StudioBoardLibrary } from "./BoardLibrary.js";
+export { StudioAssetCard } from "./BoardEntityCards.js";
+export { StudioBoardCard } from "./BoardEntityCards.js";
+export { StudioVideoEditCard } from "./BoardEntityCards.js";
+export { StudioTaskLibrary } from "./BoardTaskLibrary.js";

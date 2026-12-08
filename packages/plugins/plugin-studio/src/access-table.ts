@@ -33,6 +33,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(VIEW, [
     "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "board-client", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
     "prompt-templates", "canvas-templates", "canvas-text-drafts",
+    "canvas.cards.resolve", "canvas.cards.search",
     "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats", "video-edit-brand-kit-get",
     "video-edit-template-list", "video-edit-transcript", "studio-search-stock", "studio-qa-asset", "studio-chat-get",
   ]),
@@ -57,6 +58,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(VIEW, [
     "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset", "tool:studio-qa-asset",
     "tool:studio-drive-transfer", "tool:studio-brand-kit", "tool:studio-search-stock",
+    "tool:canvas-list", "tool:canvas-get",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
     "tool:video-edit-template-list", "tool:video-edit-versions-list", "tool:video-edit-transcript",
   ]),
@@ -67,7 +69,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:video-edit-motion-card", "tool:studio-write",
   ]),
   ...rows(EDIT, [
-    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text",
+    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text", "tool:canvas-update",
     "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-remove-background",
     "tool:video-edit-use-cut-out", "tool:video-edit-change-background", "tool:video-edit-cancel-matte",
     "tool:video-edit-voiceover", "tool:video-edit-music", "tool:video-edit-add-sfx",

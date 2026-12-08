@@ -9,10 +9,12 @@ import {
   splitPersonalNoteChecklistSchema,
   updatePersonalNoteSchema,
 } from "@paperclipai/shared";
-import { forbidden, notFound } from "../errors.js";
+import { badRequest, forbidden, notFound } from "../errors.js";
 import { validate } from "../middleware/validate.js";
+import { logActivity } from "../services/activity-log.js";
 import { personalNoteService } from "../services/personal-notes.js";
-import { assertBoard, hasCompanyAccess } from "./authz.js";
+import { canAgentAccessPersonalNoteForRun } from "../services/referenced-entity-context.js";
+import { assertBoard, getActorInfo, hasCompanyAccess } from "./authz.js";
 
 export function personalNoteRoutes(db: Db) {
   const router = Router();
@@ -77,6 +79,20 @@ export function personalNoteRoutes(db: Db) {
   router.get("/companies/:companyId/personal-notes/:noteId", async (req, res) => {
     const companyId = req.params.companyId as string;
     const noteId = req.params.noteId as string;
+    if (req.actor.type === "agent") {
+      if (!req.actor.agentId || !hasCompanyAccess(req, companyId)) {
+        throw notFound("Personal note not found");
+      }
+      const grant = await canAgentAccessPersonalNoteForRun(db, {
+        companyId,
+        noteId,
+        agentId: req.actor.agentId,
+        runId: req.actor.runId,
+      });
+      if (!grant.allowed) throw notFound("Personal note not found");
+      res.json(await svc.getById(companyId, grant.ownerUserId, noteId));
+      return;
+    }
     const userId = await assertPersonalNotesAccess(req, companyId);
     res.json(await svc.getById(companyId, userId, noteId));
   });
@@ -87,6 +103,41 @@ export function personalNoteRoutes(db: Db) {
     async (req, res) => {
       const companyId = req.params.companyId as string;
       const noteId = req.params.noteId as string;
+      if (req.actor.type === "agent") {
+        if (!req.actor.agentId || !hasCompanyAccess(req, companyId)) {
+          throw notFound("Personal note not found");
+        }
+        const grant = await canAgentAccessPersonalNoteForRun(db, {
+          companyId,
+          noteId,
+          agentId: req.actor.agentId,
+          runId: req.actor.runId,
+        });
+        if (!grant.allowed) throw notFound("Personal note not found");
+        const allowedPatch: Record<string, unknown> = {};
+        for (const key of ["title", "body", "tags", "color", "pinned"] as const) {
+          if (req.body[key] !== undefined) allowedPatch[key] = req.body[key];
+        }
+        if (Object.keys(allowedPatch).length === 0) {
+          throw badRequest("Agents may only update title, body, tags, color, or pinned on a referenced personal note");
+        }
+        const updated = await svc.update(companyId, grant.ownerUserId, noteId, allowedPatch);
+        const actor = getActorInfo(req);
+        await logActivity(db, {
+          companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          agentId: actor.agentId,
+          runId: actor.runId,
+          agentApiKeyId: actor.agentApiKeyId,
+          action: "personal_note.updated",
+          entityType: "personal_note",
+          entityId: noteId,
+          details: { issueId: grant.issueId, fields: Object.keys(allowedPatch) },
+        });
+        res.json(updated);
+        return;
+      }
       const userId = await assertPersonalNotesAccess(req, companyId);
       res.json(await svc.update(companyId, userId, noteId, req.body));
     },

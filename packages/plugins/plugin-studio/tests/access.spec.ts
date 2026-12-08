@@ -32,8 +32,8 @@ describe("Studio access guard (PAR-12687)", () => {
     await assertPluginAccess({ harness, setup: plugin.definition.setup, manifest, table: STUDIO_ACCESS_TABLE, srcDir: SRC });
   });
 
-  it("keeps its 9 data handlers (S13) and has no API routes", () => {
-    expect(NAMED_DATA_HANDLERS[manifest.id]).toHaveLength(9);
+  it("keeps its 10 data handlers (S13) and has no API routes", () => {
+    expect(NAMED_DATA_HANDLERS[manifest.id]).toHaveLength(10);
     expect(manifest.apiRoutes ?? []).toEqual([]);
     expect(Object.keys(STUDIO_ACCESS_TABLE).some((key) => key.startsWith("api:"))).toBe(false);
   });
@@ -61,8 +61,8 @@ describe("Studio access guard (PAR-12687)", () => {
     const slots = manifest.ui?.slots ?? [];
     expect(slots.length).toBeGreaterThan(0);
     for (const slot of slots) {
-      // Planning Canvas slots (PAR-14280) draw a placeholder when the guard refuses, so they are not page-gated.
-      if (slot.type === "canvasNode" || slot.type === "canvasPanel") {
+      // Planning Canvas and task side panel slots draw their own access gate / placeholder, so they are not page-gated.
+      if (slot.type === "canvasNode" || slot.type === "canvasPanel" || slot.type === "taskSidePanelTab") {
         expect(index, slot.exportName).toMatch(new RegExp(`export \\{ ${slot.exportName} \\} from "\\./Board\\w+\\.js";`));
         continue;
       }
