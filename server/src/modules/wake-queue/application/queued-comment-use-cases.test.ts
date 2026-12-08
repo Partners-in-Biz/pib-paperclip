@@ -111,6 +111,7 @@ function createFakeTransaction(overrides: Partial<QueuedCommentQueueTransaction>
     updateCommentBody: vi.fn(async () => true),
     touchIssueUpdatedAt: vi.fn(async () => {}),
     addTaskPersonForAction: vi.fn(async () => {}),
+    recordAgentTaskWrite: vi.fn(async () => {}),
     updateWakeQueuedCommentIds: vi.fn(async (input) => wakeRow({ id: input.wakeId })),
     updateQueueRunCommentIds: vi.fn(async (input) => runRow({ id: input.queueRunId })),
     deleteComment: vi.fn(async () => commentFixture()),

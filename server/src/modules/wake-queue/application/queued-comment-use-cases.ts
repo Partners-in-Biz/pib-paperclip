@@ -73,6 +73,8 @@ export type EditQueuedCommentInput = {
   revision: string;
   body: string;
   now: Date;
+  /** PAR-16697 stage 1b (F6): the agent write of an agent's edit. */
+  agentWrite?: { runId: string | null; proven: boolean } | null;
 };
 
 export type EditQueuedCommentResult = {
@@ -105,6 +107,7 @@ export function createEditQueuedComment(deps: { issueLock: QueuedCommentIssueLoc
         }
         await tx.touchIssueUpdatedAt({ issueId: input.issue.id, updatedAt: input.now });
         if (input.actor.actorType === "user") await tx.addTaskPersonForAction({ issueId: input.issue.id, userId: input.actor.actorId });
+        await tx.recordAgentTaskWrite({ issueId: input.issue.id, write: input.agentWrite });
         await tx.syncCommentReferences(input.commentId);
         await tx.syncCommentExternalObjectsSafely(input.commentId);
 

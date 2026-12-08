@@ -56,7 +56,7 @@ import {
 } from "../services/issue-creation-source.js";
 import { activeIssueInteractionCondition, readTaskQuestionContext } from "../services/issue-question-context.js";
 import { setIssueTitle } from "../services/issue-title.js";
-import { provenActorRunId } from "../services/issue-access-people.js";
+import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 import { setIssueTitleSchema } from "@paperclipai/shared";
 import { grantReferencedResourcesForIssueMention } from "../services/referenced-entity-context.js";
 import { resolveConfirmationFromComment } from "../services/confirmation-comment-resolution.js";
@@ -10954,6 +10954,7 @@ export function issueRoutes(
             ...updateFields,
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.actorType === "user" ? actor.actorId : null,
+            agentWrite: agentTaskWriteFromActor(req.actor),
           };
           const updatedIssue =
             sourceIssueStatus === "done" || sourceIssueStatus === "cancelled"
@@ -11651,6 +11652,7 @@ export function issueRoutes(
         createdByAgentId: actor.agentId ?? null,
         createdByUserId: actor.actorType === "user" ? actor.actorId : null,
         createdByRunId: actor.runId ?? null,
+        agentWrite: agentTaskWriteFromActor(req.actor),
         sourceTrust,
         lockedDocumentStrategy:
           req.actor.type === "agent" ? "create_new_document" : "conflict",
@@ -11976,6 +11978,7 @@ export function issueRoutes(
         revisionId,
         createdByAgentId: actor.agentId ?? null,
         createdByUserId: actor.actorType === "user" ? actor.actorId : null,
+        agentWrite: agentTaskWriteFromActor(req.actor),
       });
       await issueReferencesSvc.syncDocument(result.document.id);
       const referenceSummaryAfter =
@@ -12124,6 +12127,7 @@ export function issueRoutes(
       issue.id,
       keyParsed.data,
       req.actor.type === "board" ? req.actor.userId ?? null : null,
+      agentTaskWriteFromActor(req.actor),
     );
     if (!removed) {
       res.status(404).json({ error: "Document not found" });
@@ -12289,6 +12293,7 @@ export function issueRoutes(
             issue.id,
             issue.companyId,
             createInput,
+            agentTaskWriteFromActor(req.actor),
           );
       if (!product) {
         res.status(422).json({ error: "Invalid work product payload" });
@@ -13443,8 +13448,8 @@ export function issueRoutes(
         ...(taskBridgeOriginForActor(req) ?? {}),
         id: issueId,
         originRunId: createBody.originRunId ?? actor.runId,
-        // Only the caller's own run token names a run whose people the task takes (PAR-16697).
-        authenticatedRunId: provenActorRunId(req.actor),
+        // Only the caller's own run token proves the creating run (PAR-16697 stage 1b).
+        agentWrite: agentTaskWriteFromActor(req.actor),
         originIdentityContextId: req.actor.identityContextId ?? null,
         executionPolicy,
         ...(sourceTrust ? { sourceTrust } : {}),
@@ -13970,7 +13975,7 @@ export function issueRoutes(
         createdByAgentId: actor.agentId,
         createdByUserId: actor.actorType === "user" ? actor.actorId : null,
         actorRunId: actor.runId,
-        authenticatedRunId: provenActorRunId(req.actor),
+        agentWrite: agentTaskWriteFromActor(req.actor),
         actorResponsibleUserId: authenticatedActorResponsibleUserId(req),
         trustExplicitResponsibleUserId: actor.actorType === "user",
         actorAgentId: actor.agentId,
@@ -14792,7 +14797,7 @@ export function issueRoutes(
     }
     const actor = getActorInfo(req);
     const { result, publication } = await db.transaction(tx => setIssueTitle(
-      tx as unknown as Db, existing.companyId, existing.id, req.body, actor,
+      tx as unknown as Db, existing.companyId, existing.id, req.body, { ...actor, agentWrite: agentTaskWriteFromActor(req.actor) },
     ));
     if (publication) publishActivity(publication);
     await externalObjectsSvc.syncIssueSafely(existing.id);
@@ -15833,6 +15838,7 @@ export function issueRoutes(
         actorRunId: actor.agentId ? actor.runId : null,
         actorRunStopId: actor.agentId && interruptedRunId === actor.runId ? issueMutationStopId : null,
         actorUserId: actor.actorType === "user" ? actor.actorId : null,
+        agentWrite: agentTaskWriteFromActor(req.actor),
       };
       const shouldCollectCompletionPublication =
         actor.actorType === "user" &&
@@ -16009,6 +16015,7 @@ export function issueRoutes(
                     actor.actorType === "user" ? actor.actorId : undefined,
                   runId: actor.runId,
                   onBehalfOfUserId: authenticatedActorResponsibleUserId(req),
+                  agentWrite: agentTaskWriteFromActor(req.actor),
                 },
                 {
                   attachmentIds: commentAttachmentIds,
@@ -16631,6 +16638,7 @@ export function issueRoutes(
             userId: actor.actorType === "user" ? actor.actorId : undefined,
             runId: actor.runId,
             onBehalfOfUserId: authenticatedActorResponsibleUserId(req),
+            agentWrite: agentTaskWriteFromActor(req.actor),
           },
           {
             authorizationReason: issueMutationAuthorizationReason,
@@ -17453,6 +17461,7 @@ export function issueRoutes(
           req.body.expectedStatuses,
           checkoutRunId,
           req.actor.type === "board" ? req.actor.userId ?? null : null,
+          agentTaskWriteFromActor(req.actor),
         );
       } catch (error) {
         if (isUniqueViolation(error, "issues_open_routine_execution_uq")) {
@@ -17533,6 +17542,7 @@ export function issueRoutes(
       id,
       req.actor.type === "agent" ? req.actor.agentId : undefined,
       actorRunId,
+      agentTaskWriteFromActor(req.actor),
     );
     if (!released) {
       res.status(404).json({ error: "Issue not found" });
@@ -17760,6 +17770,7 @@ export function issueRoutes(
           revision: req.body.revision,
           body: req.body.body,
           now: new Date(),
+          agentWrite: agentTaskWriteFromActor(req.actor),
         }),
       );
       publishActivity(activityPublication as ActivityPublication);
@@ -18359,6 +18370,7 @@ export function issueRoutes(
           identityContextId: req.actor.identityContextId,
           agentId: actor.agentId,
           userId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
         },
       );
 
@@ -18546,6 +18558,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           runId: actor.runId,
           userId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
           resolverPolicyRestriction:
             resolutionAuthorization.resolverPolicyRestriction,
           suggestedTaskEffectsAuthorized,
@@ -18863,6 +18876,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           runId: actor.runId,
           userId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
           resolverPolicyRestriction:
             resolutionAuthorization.resolverPolicyRestriction,
         },
@@ -18951,6 +18965,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           runId: actor.runId,
           userId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
           resolverPolicyRestriction:
             resolutionAuthorization.resolverPolicyRestriction,
         },
@@ -19033,6 +19048,7 @@ export function issueRoutes(
             agentId: actor.agentId,
             runId: actor.runId,
             userId: actor.actorType === "user" ? actor.actorId : null,
+            agentWrite: agentTaskWriteFromActor(req.actor),
             resolverPolicyRestriction:
               resolutionAuthorization.resolverPolicyRestriction,
           },
@@ -19137,6 +19153,7 @@ export function issueRoutes(
           agentId: actor.agentId,
           runId: actor.runId,
           userId: actor.actorType === "user" ? actor.actorId : null,
+          agentWrite: agentTaskWriteFromActor(req.actor),
         },
         {
           afterResolveInTransaction: async (tx, resolved) => {
@@ -19261,6 +19278,7 @@ export function issueRoutes(
         agentId: actor.agentId,
         runId: actor.runId,
         userId: actor.actorType === "user" ? actor.actorId : null,
+        agentWrite: agentTaskWriteFromActor(req.actor),
       });
 
       await logActivity(db, {
@@ -19511,7 +19529,7 @@ export function issueRoutes(
         ).deleted;
       } else {
         removed = activeRun && isLegacyQueuedComment
-          ? await svc.removeComment(commentId, actor.actorType === "user" ? actor.actorId : null) : null;
+          ? await svc.removeComment(commentId, actor.actorType === "user" ? actor.actorId : null, agentTaskWriteFromActor(req.actor)) : null;
       }
       if (!removed) {
         res.status(409).json({
@@ -19570,6 +19588,7 @@ export function issueRoutes(
         agentId: actor.agentId,
         userId: actor.actorType === "user" ? actor.actorId : null,
         runId: actor.runId,
+        agentWrite: agentTaskWriteFromActor(req.actor),
       },
       {
         afterTombstone: async (deletedComment, tx) => {
@@ -20341,6 +20360,7 @@ export function issueRoutes(
                 userId: actor.actorType === "user" ? actor.actorId : undefined,
                 runId: actor.runId,
                 onBehalfOfUserId: authenticatedActorResponsibleUserId(req),
+                agentWrite: agentTaskWriteFromActor(req.actor),
               },
               {
                 ...commentOptions,
@@ -20450,6 +20470,7 @@ export function issueRoutes(
               userId: actor.actorType === "user" ? actor.actorId : undefined,
               runId: actor.runId,
               onBehalfOfUserId: authenticatedActorResponsibleUserId(req),
+              agentWrite: agentTaskWriteFromActor(req.actor),
             },
             commentOptions,
             dbOrTx,
@@ -21203,6 +21224,7 @@ export function issueRoutes(
           createdByAgentId: actor.agentId,
           createdByUserId: actor.actorType === "user" ? actor.actorId : null,
           createdByRunId: actor.runId,
+          agentWrite: agentTaskWriteFromActor(req.actor),
         });
       } catch (err) {
         // A known 4xx means the registration transaction definitely rejected
@@ -21394,6 +21416,7 @@ export function issueRoutes(
 
     const removed = await svc.removeAttachment(attachmentId, {
       mcpCleanup, actorUserId: req.actor.type === "board" ? req.actor.userId ?? null : null,
+      agentWrite: agentTaskWriteFromActor(req.actor),
     });
     if (!removed) {
       res.status(404).json({ error: "Attachment not found" });
