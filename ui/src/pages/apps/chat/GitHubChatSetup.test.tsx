@@ -22,7 +22,8 @@ const fixture = vi.hoisted(() => ({
   setBreadcrumbs: vi.fn(),
 }));
 vi.mock("@/lib/router", async () => import("react-router-dom"));
-vi.mock("@/context/CompanyContext", () => ({
+vi.mock("@/context/CompanyContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/context/CompanyContext")>()),
   useCompany: () => ({
     selectedCompanyId: "company-1",
     selectedCompany: {
