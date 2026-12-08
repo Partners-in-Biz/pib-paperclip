@@ -8,7 +8,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { assertPluginAccess, ACCESS_TEST_IDS } from "@partnersinbiz/pib-plugin-kit/access-testing";
+import { assertPluginAccess, ACCESS_TEST_IDS, runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 import { ACTING_PERSON_SQL, PERMISSION_DENIED, accessCompanyScope, accessGrantScope, guardProbes, isRefusal } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
@@ -105,7 +105,7 @@ describe("Paid ads access guard", () => {
     const outcome = async (k: (typeof MONEY_KEYS)[number], userId: string, runId: string) => {
       reached.length = 0;
       const result = k.startsWith("tool:")
-        ? await harness.executeTool(k.slice(5), {}, { agentId: agent, runId, companyId: company })
+        ? await harness.executeTool(k.slice(5), {}, { agentId: agent, runId, companyId: company, ...runFor(runs.get(runId) ?? null) })
         : await harness.performAction(k, {}, { companyId: company, actor: { type: "user", userId } });
       if (reached.length) return "pass";
       const r = result as { error?: unknown } | null;

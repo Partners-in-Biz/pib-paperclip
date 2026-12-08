@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginApiRequestInput } from "@paperclipai/plugin-sdk";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import { ADMIN_ONLY, accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/pib-plugin-kit";
-import { assertPluginAccess, ACCESS_TEST_IDS } from "@partnersinbiz/pib-plugin-kit/access-testing";
+import { assertPluginAccess, ACCESS_TEST_IDS, runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 import manifest from "../src/manifest.js";
 import plugin, { TOOL_ACTIONS } from "../src/worker.js";
 import { ACCESS_TABLE, SCOPED_ACTION_KEYS, TOOL_ACTION_KEYS } from "../src/access-table.js";
@@ -132,7 +132,7 @@ describe("Billing actions that reach a client with no further approval need bill
   it("autoSend: a person core restricts is decided by his grant with Setup off (PAR-15255 T4), as himself and through an agent", async () => {
     const mark = { onBehalfOfUserId: OPERATOR, onBehalfOfRestricted: true };
     const asHimself = { companyId: CO, actor: { type: "user" as const, userId: OPERATOR, ...mark } };
-    const asAgent = { companyId: CO, actor: { type: "agent" as const, agentId: "a1500000-0000-4000-8000-0000000000c1", runId: null, ...mark } };
+    const asAgent = { companyId: CO, actor: { type: "agent" as const, agentId: "a1500000-0000-4000-8000-0000000000c1", runId: null, ...runFor(OPERATOR, { restricted: true }) } };
     const plansOnly = await boot("off", ["billing.plans:create"]);
     const refused = await plansOnly.performAction("billing.create-subscription", { autoSend: true }, asHimself);
     expect(isRefusal(refused) && refused.message).toMatch(/automatic sending needs billing\.invoices approve/);

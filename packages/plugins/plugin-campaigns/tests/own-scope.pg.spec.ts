@@ -15,6 +15,7 @@ import { NAMESPACE } from "../src/namespace.js";
 import { limitToOwnClients, ONE_CAMPAIGN_ONLY, OWN_SCOPE_RULES, TAG_AUDIENCE_CLOSED } from "../src/own-scope.js";
 import plugin from "../src/worker.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const available = await embeddedAvailable();
 let pg: PgHarness;
@@ -80,7 +81,7 @@ type ToolData = {
 type ToolOut = { data?: ToolData; error?: string };
 /** An agent's run for MEMBER, as core sends it (the host names the person the run works for). */
 const tool = (w: World, name: string, params: Record<string, unknown> = {}, forUser = MEMBER, restricted = forUser === MEMBER) =>
-  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", onBehalfOfUserId: forUser, onBehalfOfRestricted: restricted } as never);
+  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", ...runFor(forUser, { restricted }) } as never);
 const act = <T = Load>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 const route = (userId: string, query: Record<string, string>) =>
