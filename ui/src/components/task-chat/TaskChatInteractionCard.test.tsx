@@ -1210,6 +1210,154 @@ describe("TaskChatInteractionCard", () => {
       "I want to write a normal message.",
     );
   });
+
+  it("resets checkbox selections when switching to another pending checkbox interaction and ignores stale option IDs in drafts", async () => {
+    const first = {
+      ...pendingRequestCheckboxConfirmationInteraction,
+      id: "checkbox-first",
+      payload: {
+        ...pendingRequestCheckboxConfirmationInteraction.payload,
+        options: [
+          { id: "opt-first-only", label: "First client" },
+          { id: "opt-first-two", label: "Second client" },
+        ],
+        defaultSelectedOptionIds: [],
+        acceptLabel: "Send ticked reports",
+      },
+    };
+    const second = {
+      ...pendingRequestCheckboxConfirmationInteraction,
+      id: "checkbox-second",
+      payload: {
+        ...pendingRequestCheckboxConfirmationInteraction.payload,
+        options: [
+          { id: "opt-covalonic", label: "Covalonic" },
+          { id: "opt-gundemy", label: "Gundemy" },
+        ],
+        defaultSelectedOptionIds: [],
+        acceptLabel: "Send ticked reports",
+      },
+    };
+    const onAccept = vi.fn().mockResolvedValue(undefined);
+    const firstDraftKey = "test-checkbox-switch:first";
+    const secondDraftKey = "test-checkbox-switch:second";
+    localStorage.removeItem(firstDraftKey);
+    localStorage.removeItem(secondDraftKey);
+
+    flushSync(() => {
+      root.render(
+        <TooltipProvider>
+          <ThemeProvider>
+            <TaskChatInteractionCard
+              item={interactionItem(first)}
+              presentation="takeover"
+              draftKey={firstDraftKey}
+              onAcceptInteraction={onAccept}
+            />
+          </ThemeProvider>
+        </TooltipProvider>,
+      );
+    });
+
+    const firstCheckbox = container.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]',
+    );
+    expect(firstCheckbox).not.toBeNull();
+    flushSync(() => {
+      firstCheckbox?.click();
+    });
+    expect(container.textContent).toContain("1 selected");
+
+    // Switch the same card slot to the second checkbox interaction (e.g. after resolving the first).
+    flushSync(() => {
+      root.render(
+        <TooltipProvider>
+          <ThemeProvider>
+            <TaskChatInteractionCard
+              item={interactionItem(second)}
+              presentation="takeover"
+              draftKey={secondDraftKey}
+              onAcceptInteraction={onAccept}
+            />
+          </ThemeProvider>
+        </TooltipProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain("0 selected");
+    const secondCheckbox = container.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]',
+    );
+    flushSync(() => {
+      secondCheckbox?.click();
+    });
+    expect(container.textContent).toContain("1 selected");
+
+    const submitButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.includes("Send ticked reports"),
+    );
+    expect(submitButton).toBeDefined();
+    await act(async () => {
+      submitButton?.click();
+    });
+
+    expect(onAccept).toHaveBeenCalledWith(second, undefined, ["opt-covalonic"]);
+    localStorage.removeItem(firstDraftKey);
+    localStorage.removeItem(secondDraftKey);
+  });
+
+  it("drops unknown option IDs restored from a poisoned checkbox confirmation draft", async () => {
+    const interaction = {
+      ...pendingRequestCheckboxConfirmationInteraction,
+      id: "checkbox-poisoned-draft",
+      payload: {
+        ...pendingRequestCheckboxConfirmationInteraction.payload,
+        options: [
+          { id: "opt-covalonic", label: "Covalonic" },
+          { id: "opt-gundemy", label: "Gundemy" },
+        ],
+        defaultSelectedOptionIds: [],
+        acceptLabel: "Send ticked reports",
+      },
+    };
+    const draftKey = "test-checkbox-poisoned-draft";
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        selected: ["fdc6b722-d6f4-4897-8284-7f20a6880347", "opt-covalonic"],
+        reason: "",
+      }),
+    );
+    const onAccept = vi.fn().mockResolvedValue(undefined);
+
+    flushSync(() => {
+      root.render(
+        <TooltipProvider>
+          <ThemeProvider>
+            <TaskChatInteractionCard
+              item={interactionItem(interaction)}
+              presentation="takeover"
+              draftKey={draftKey}
+              onAcceptInteraction={onAccept}
+            />
+          </ThemeProvider>
+        </TooltipProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain("1 selected");
+    const submitButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.includes("Send ticked reports"),
+    );
+    await act(async () => {
+      submitButton?.click();
+    });
+
+    expect(onAccept).toHaveBeenCalledWith(interaction, undefined, [
+      "opt-covalonic",
+    ]);
+    localStorage.removeItem(draftKey);
+  });
 });
 
 describe("TaskChatThreadView interaction items", () => {
