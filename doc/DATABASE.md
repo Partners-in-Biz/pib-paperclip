@@ -1206,8 +1206,14 @@ pnpm plugin-caller:shadow-check
 # options: --company <company-id>, --json
 ```
 
-The open-task query takes the last run of any agent on the task. Stage 3's
-entry conditions need both counts at zero, or each mismatch explained.
+The two counts are not the same check. The run check reads only the classed
+agent's own session on the task (`agent_last_run`); the open-task query reads
+the session of every agent on the task, so it can name a member the run check
+never sees. A zero in one count is not a zero in the other: stage 3's entry
+conditions need both at zero, or each mismatch explained.
+
+An `origin_run_id` that is not a uuid finds no creating run; the check does
+not fail on it.
 
 ## Migration snapshots
 

@@ -24,7 +24,9 @@ import type { PluginCallerClass } from "./run-plugin-caller.js";
  * - `creating_run`: the creating run's person (`issues.origin_run_id`: the
  *   run's `responsible_user_id` and its classed `person`), task or ancestor;
  * - `agent_last_run`: the agent's last run on the task (`agent_task_sessions`),
- *   when it was classed `person` (rule 4). The open-task query takes any agent.
+ *   when it was classed `person` (rule 4). The open-task query takes the
+ *   session of every agent on the task, so it can name a member the run check
+ *   (this agent only) does not.
  *
  * Additive: the check never changes the class, the list or anybody's access.
  * It runs in a savepoint after the classing; a failure rolls back only the
@@ -43,6 +45,7 @@ export type ShadowFinder = (typeof SHADOW_FINDERS)[number];
 
 /** Parent chain safety bound; the walk also stops on a cycle. */
 const CHAIN_MAX_NODES = 1_000;
+const UUID_PATTERN = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 export interface ShadowMember {
   companyId: string;
@@ -68,10 +71,9 @@ function rowsOf<T>(result: unknown): T[] {
  */
 async function restrictedMembersInOldAnswer(
   executor: Reader,
-  input: { targets: SQL; agentId?: string | null; excludeRunId?: string | null },
+  input: { targets: SQL; agentId?: string | null },
 ): Promise<ShadowMember[]> {
   const agentFilter = input.agentId ? sql`AND s.agent_id = ${input.agentId}` : sql``;
-  const runFilter = input.excludeRunId ? sql`AND s.last_run_id <> ${input.excludeRunId}` : sql``;
   const rows = rowsOf<{
     company_id: string; issue_id: string; user_id: string; role: string | null; finder: ShadowFinder; depth: number | null;
   }>(await executor.execute(sql`
@@ -97,7 +99,9 @@ async function restrictedMembersInOldAnswer(
       UNION ALL
       SELECT c.task_id, c.company_id, person.user_id, 'creating_run', c.depth
         FROM chain c
-        JOIN heartbeat_runs r ON r.company_id = c.company_id AND r.id::text = c.origin_run_id
+        -- Compared as a uuid so the run's primary key is used; a value that is not a uuid finds no run.
+        JOIN heartbeat_runs r ON r.company_id = c.company_id
+          AND r.id = CASE WHEN c.origin_run_id ~* ${UUID_PATTERN} THEN c.origin_run_id::uuid END
         LEFT JOIN run_identity_contexts ric ON ric.id = r.active_identity_context_id AND ric.company_id = r.company_id
           AND ric.plugin_caller_kind = 'person'
         CROSS JOIN LATERAL (VALUES (r.responsible_user_id), (ric.plugin_caller_user_id)) AS person(user_id)
@@ -105,7 +109,7 @@ async function restrictedMembersInOldAnswer(
       UNION ALL
       SELECT t.task_id, t.company_id, ric.plugin_caller_user_id, 'agent_last_run', NULL::int
         FROM targets t
-        JOIN agent_task_sessions s ON s.company_id = t.company_id AND s.task_key = t.task_id::text ${agentFilter} ${runFilter}
+        JOIN agent_task_sessions s ON s.company_id = t.company_id AND s.task_key = t.task_id::text ${agentFilter}
         JOIN heartbeat_runs r ON r.id = s.last_run_id AND r.company_id = s.company_id AND r.agent_id = s.agent_id
         JOIN run_identity_contexts ric ON ric.id = r.active_identity_context_id AND ric.company_id = r.company_id
         WHERE ric.plugin_caller_kind = 'person' AND ric.plugin_caller_user_id IS NOT NULL
@@ -172,8 +176,9 @@ export async function checkPluginCallerShadow(
       SELECT i.id AS task_id, i.company_id FROM issues i
       WHERE i.company_id = ${input.companyId}
         AND i.id IN (${sql.join(taskIds.map((id) => sql`${id}::uuid`), sql`, `)})`,
+    // The run's own session needs no filter: a run whose own class is `person`
+    // has people, so the check returned above.
     agentId: run.agentId,
-    excludeRunId: input.runId,
   });
   if (members.length === 0) return [];
   await tx.insert(activityLog).values({
@@ -219,4 +224,35 @@ export async function runPluginCallerShadowCheck(
       "plugin caller shadow check failed; the run's class is unchanged",
     );
   }
+}
+
+/**
+ * `pnpm plugin-caller:shadow-check` (scripts/plugin-caller-shadow-check.ts):
+ * prints the open-task comparison and returns the exit code: 0 when it lists
+ * none, 2 when it lists any. Options: `--company <id>`, `--json`. Throws on an
+ * unknown option (the script exits 1).
+ */
+export async function runOpenTaskShadowCheckCli(
+  db: Reader,
+  argv: readonly string[],
+  write: (line: string) => void = (line) => console.log(line),
+): Promise<number> {
+  const known = new Set(["--company", "--json"]);
+  const unknown = argv.filter((arg) => arg.startsWith("--") && arg !== "--" && !known.has(arg));
+  if (unknown.length > 0) throw new Error(`unknown option ${unknown.join(", ")}`);
+  const companyIndex = argv.indexOf("--company");
+  const companyId = companyIndex >= 0 ? argv[companyIndex + 1] : undefined;
+  if (companyIndex >= 0 && (!companyId || companyId.startsWith("--"))) throw new Error("--company needs a company id");
+
+  const rows = await findOpenTaskShadowMismatches(db, { companyId });
+  if (argv.includes("--json")) {
+    write(JSON.stringify(rows, null, 2));
+  } else {
+    const tasks = new Set(rows.map((row) => `${row.companyId}\u0000${row.issueId}`));
+    write(`open tasks with an empty list and a member in the old answer: ${tasks.size} tasks, ${rows.length} (task, member) pairs`);
+    for (const row of rows) {
+      write(`- company ${row.companyId} task ${row.issueId}: member ${row.userId} (${row.role ?? "no role"}) by ${row.finder}${row.depth === null ? "" : ` at depth ${row.depth}`}`);
+    }
+  }
+  return rows.length > 0 ? 2 : 0;
 }
