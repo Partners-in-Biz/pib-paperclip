@@ -61,6 +61,8 @@ export * from "./brand-kit.js";
 export * from "./monthly-focus.js";
 export * from "./brand-extract.js";
 export * from "./preferences.js";
+export * from "./gemini-files.js";
+export * from "./gemini-spend.js";
 
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
