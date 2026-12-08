@@ -167,7 +167,8 @@ describe("plugin caller shadow check database support", () => {
     const gateway = createToolGatewayService(db, {
       pluginToolDispatcher: dispatcher(received), toolActionSigningSecret: "plugin-caller-shadow-check",
     });
-    const session = await gateway.createSession({ companyId: f.companyId, agentId: f.agentId, runId });
+    // The run's own token proves the run (stage 1c, #1656); an unproven session reads `none` by design.
+    const session = await gateway.createSession({ companyId: f.companyId, agentId: f.agentId, runId, runProven: true });
     await gateway.executeTool({ sessionToken: session.token, tool: TOOL, parameters: {} });
     return received[0]!;
   }
