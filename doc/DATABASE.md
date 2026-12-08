@@ -1119,6 +1119,40 @@ adds nobody. `issue-access-people-structural.test.ts` fails when a write to a
 task's title, description, assignee or parent appears outside its listed
 functions. Company imports leave their people to the backfill.
 
+### Backfill of the people of a task
+
+Tasks from before migration 0468 have nobody on them. A one-off command fills
+them (PAR-16697 stage 1, PAR-17370). It is the only other writer of the table
+and only inserts `kind = 'person'`, `source = 'backfill'` rows. For every task
+of every status it takes the creator, the task's person
+(`issues.responsible_user_id`), comment authors, users who set an assignee or
+checked the task out (activity log), the creating run's person
+(`issues.origin_run_id`: the run's `responsible_user_id` and its classed plugin
+caller) and the old 12-level creator search, then copies each task's live list
+down its tree with no depth limit.
+
+A pair that already has any row, live or removed, is skipped, so a second run
+adds nothing and a person an owner removed is never put back. Unproven-write
+rows are not copied. Each batch is one short `INSERT` (500 rows by default); no
+transaction spans the run. The dry run only reads.
+
+```sh
+# counts per source, writes nothing
+pnpm issue-access-people:backfill -- --dry-run
+# the backfill; run it again to prove it adds 0 rows
+pnpm issue-access-people:backfill
+# options: --company <company-id>, --batch-size <rows per insert>
+```
+
+Each run prints the live person rows per source before and after, the new rows
+each finder found (a row can be found by several), and how many new rows name
+a person who is not an active member of the task's company. Run it after the
+stage 1a write functions are live, so tasks created during the run are covered.
+Rollback: none needed before stage 3, as no guard reads the rows. To remove
+them anyway, export them, then `DELETE FROM issue_access_people WHERE source =
+'backfill'`; a person whose later action met an existing backfill row (and so
+added no row of its own) leaves the task too, so do this only before stage 3.
+
 ## Migration snapshots
 
 `drizzle-kit generate` diffs `packages/db/src/schema/` against the newest snapshot in `packages/db/src/migrations/meta/`. That snapshot must describe the schema that every migration produces when they run in order. A snapshot that drifts from the schema makes the *next* migration wrong, because `generate` folds the drift into it. The drift can add a column that an earlier migration already created, which makes that migration fail on a fresh database. It can also drop a column that the schema still uses.
