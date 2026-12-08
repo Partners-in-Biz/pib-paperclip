@@ -237,6 +237,7 @@ describe("plugin scoped API routes", () => {
       assigneeAgentId: agentId,
     });
     const { app, workerManager } = await createApp({
+      db: { select: () => ({ from: () => ({ leftJoin: () => ({ where: async () => [] }) }) }) }, // run lookup: no stored run
       actor: {
         type: "agent",
         agentId,
@@ -286,6 +287,7 @@ describe("plugin scoped API routes", () => {
       assigneeAgentId: agentId,
     });
     const { app, workerManager } = await createApp({
+      db: { select: () => ({ from: () => ({ leftJoin: () => ({ where: async () => [] }) }) }) }, // run lookup: no stored run
       actor: {
         type: "agent",
         agentId: peerAgentId,
@@ -335,6 +337,7 @@ describe("plugin scoped API routes", () => {
       assigneeAgentId: agentId,
     });
     const { app, workerManager } = await createApp({
+      db: { select: () => ({ from: () => ({ leftJoin: () => ({ where: async () => [] }) }) }) }, // run lookup: no stored run
       actor: {
         type: "agent",
         agentId,
@@ -379,6 +382,7 @@ describe("plugin scoped API routes", () => {
     conflict.status = 409;
     mockIssueService.assertCheckoutOwner.mockRejectedValue(conflict);
     const { app, workerManager } = await createApp({
+      db: { select: () => ({ from: () => ({ leftJoin: () => ({ where: async () => [] }) }) }) }, // run lookup: no stored run
       actor: {
         type: "agent",
         agentId,
