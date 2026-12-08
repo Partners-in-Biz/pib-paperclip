@@ -10,6 +10,7 @@ import { PHASE_NAMES, type SprintPhase } from "../templates/outrank-90.js";
 import { planOf } from "../templates/plans.js";
 import { resolveAgent } from "./agent.js";
 import { companyInfo, type Env } from "./common.js";
+import { isGateHeld } from "./launch.js";
 import { isActiveSprint, sprintOverviews } from "./overview.js";
 
 export interface ClientSummary {
@@ -29,10 +30,10 @@ export function summaryClient(query: PluginApiRequestInput["query"]): ClientRef 
   return parseClientParam(`${kind}:${id}`);
 }
 
-export function sprintHeadline(day: number, phase: number, status: string): string {
+export function sprintHeadline(day: number, phase: number, status: string, waitingForLaunch = false): string {
   const phaseName = PHASE_NAMES[Math.min(Math.max(phase, 0), 4) as SprintPhase];
   const when = day < 0 ? `Starts in ${-day} day${day === -1 ? "" : "s"}` : day <= 90 ? `Day ${day}/90` : `Day ${day}`;
-  return `${status === "paused" ? "Paused · " : ""}${when} · ${phaseName}`;
+  return `${status === "paused" ? (waitingForLaunch ? "Waiting for launch · " : "Paused · ") : ""}${when} · ${phaseName}`;
 }
 
 function healthTone(score: number): "ok" | "warn" | "bad" {
@@ -85,7 +86,7 @@ export async function clientSummary(env: Env, companyId: string, client: ClientR
     health == null ? { label: "Health", value: "—" } : { label: "Health", value: `${Math.round(health)}/100`, tone: healthTone(health) },
     { label: "Keywords tracked", value: keywords },
   ];
-  return { headline: `${sprintHeadline(clock.day, clock.phase, lead.status)} · ${planOf(lead.templateId).label}${more}`, stats };
+  return { headline: `${sprintHeadline(clock.day, clock.phase, lead.status, isGateHeld(lead))} · ${planOf(lead.templateId).label}${more}`, stats };
 }
 
 export async function clientSummaryRoute(env: Env, input: PluginApiRequestInput): Promise<PluginApiResponse> {

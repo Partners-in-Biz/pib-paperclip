@@ -464,6 +464,9 @@ export interface WaitingData {
 /** Needs you item kinds that are a sign-off of a site change or content (the rest are grants, messages and tasks). */
 export const SIGNOFF_KINDS = new Set<NeedsYouItem["kind"]>(["review", "pr"]);
 
+/** Task types whose sign-off is a send to somebody outside (review asks, link asks, pitches, community posts, announcements): never the delegate's. */
+export const OUTREACH_TASK_TYPES = new Set(["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach", "audit-announce"]);
+
 /**
  * One row per task: a sign-off, its `task:` line and a re-added copy from a later week all name the same single task.
  * The first row for a (sprint, task) wins, sign-offs (review, pr) before the rest. Rows with no or several tasks stay.
@@ -486,7 +489,7 @@ async function loadWaiting(ctx: PluginContext, companyId: string): Promise<Waiti
   const digests = await ctx.db.query<DigestRow>(
     `SELECT n.items, n.issue_id, s.id AS sprint_id, s.site_name, s.site_url, s.client_kind, s.client_ref, s.client_name
        FROM ${t("needs_you")} n JOIN ${t("sprints")} s ON s.id = n.sprint_id
-      WHERE n.company_id = $1 AND n.status = 'open' AND s.status <> 'archived' ORDER BY n.week_start DESC LIMIT 30`,
+      WHERE n.company_id = $1 AND n.status = 'open' AND s.status IN ${RUNNING} ORDER BY n.week_start DESC LIMIT 30`,
     [companyId],
   );
   const seen = new Set<string>();
@@ -527,7 +530,7 @@ async function awaitingPreviews(ctx: PluginContext, companyId: string): Promise<
        FROM (SELECT DISTINCT ON (sprint_id, task_id, page_url) sprint_id, status, review_status, expires_at, created_at, task_id
                FROM ${t("previews")} WHERE company_id = $1 AND status <> 'cancelled' ORDER BY sprint_id, task_id, page_url, created_at DESC) l
        JOIN ${t("sprints")} s ON s.id = l.sprint_id
-      WHERE l.status = 'pending' AND l.expires_at > now() AND s.status <> 'archived'
+      WHERE l.status = 'pending' AND l.expires_at > now() AND s.status IN ${RUNNING}
       GROUP BY s.id ORDER BY min(l.created_at) LIMIT 30`,
     [companyId],
   );
@@ -551,6 +554,8 @@ export async function delegateWaitsOn(env: Env, companyId: string, sprintId: str
     const sprint = await db.getSprint(env.ctx.db, companyId, sprintId);
     const task = sprint ? await db.getTask(env.ctx.db, companyId, taskId) : null;
     if (!sprint || !task || task.sprintId !== sprint.id) return null;
+    // PAR-16446: outreach is a send the owner or client makes; no delegate may sign it off, so it stays on the owner's list.
+    if (OUTREACH_TASK_TYPES.has(task.taskType)) return null;
     const actor = { kind: "agent" as const, agentId: delegate, runId: null, responsibleUserId: null };
     const pageUrls = hasPageLock(sprint) ? await taskPageSet(env, companyId, task, sprint.siteUrl) : [];
     if (pageUrls.length > MAX_GRANT_PAGES) return null;

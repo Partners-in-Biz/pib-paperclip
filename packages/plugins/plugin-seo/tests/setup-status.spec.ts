@@ -42,6 +42,8 @@ function host(input: { configured?: boolean; modules?: Record<string, boolean>; 
   if (configured && routinesOn !== null) {
     state.set("report:seo-run-today", { routineId: "r-daily", status: "active", triggersOn: routinesOn, checkedAt: "2026-09-26T07:00:00Z" });
     state.set("report:seo-weekly-review", { routineId: "r-weekly", status: "active", triggersOn: routinesOn, checkedAt: "2026-09-26T07:00:00Z" });
+    state.set("report:seo-competitor-watch", { routineId: "r-competitor", status: "active", triggersOn: routinesOn, checkedAt: "2026-09-26T07:00:00Z" });
+    state.set("report:seo-trend-tool-scout", { routineId: "r-scout", status: "active", triggersOn: routinesOn, checkedAt: "2026-09-26T07:00:00Z" });
   }
   const ctx = {
     db: {
@@ -81,7 +83,14 @@ function host(input: { configured?: boolean; modules?: Record<string, boolean>; 
       managed: {
         get: vi.fn(async (key: string) => {
           if (!configured) return { routineId: null, routine: null, status: "missing" };
-          const id = key === "seo-run-today" ? "r-daily" : "r-weekly";
+          const id =
+            key === "seo-run-today"
+              ? "r-daily"
+              : key === "seo-weekly-review"
+                ? "r-weekly"
+                : key === "seo-competitor-watch"
+                  ? "r-competitor"
+                  : "r-scout";
           return { routineId: id, status: "resolved", routine: { id, status: input.routineStatus ?? "active", assigneeAgentId: "agent-1", updatedByUserId: null, updatedByAgentId: null } };
         }),
         update: vi.fn(async () => ({})),
@@ -114,7 +123,7 @@ describe("SEO setup status", () => {
   it("maps the checklist for a new company, with exact next steps", async () => {
     const { env } = host();
     const status = await seoSetupStatus(env, "co-1");
-    expect(status).toMatchObject({ plugin: "partnersinbiz.seo", module: "seo", title: "SEO", version: "0.54.3", checkedAt: "2026-09-26T08:00:00.000Z" });
+    expect(status).toMatchObject({ plugin: "partnersinbiz.seo", module: "seo", title: "SEO", version: "0.62.1", checkedAt: "2026-09-26T08:00:00.000Z" });
     expect(status.items[0]!.key).toBe("settings");
     const items = byKey(status.items);
     expect(items.settings).toMatchObject({ status: "missing", required: true, href: "/company/settings/instance/plugins/051bbf0b-aeb5-42d7-b0b6-c4cabd271cdc" });

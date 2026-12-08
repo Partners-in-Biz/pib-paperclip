@@ -369,7 +369,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   const showCreateRunPolicySection = props.showCreateRunPolicySection ?? true;
   const hideInstructionsFile = props.hideInstructionsFile ?? false;
   const canConfigureProviderTrace = props.canConfigureProviderTrace === true;
-  const { selectedCompanyId } = useCompany();
+  const { selectedCompany, selectedCompanyId } = useCompany();
+  const hostAiLoginAllowed = selectedCompany?.hostAiLoginAllowed !== false;
   const queryClient = useQueryClient();
   const environmentVariablesEditorRef = useRef<EnvironmentVariablesEditorHandle | null>(null);
 
@@ -423,8 +424,15 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     if (experimentalSettings?.enableOpenAiDot !== true || disabledTypes.has("paperclip_runner")) {
       next.add("openai_dot");
     }
+    if (!hostAiLoginAllowed) {
+      next.add("hermes_local");
+      next.add("process");
+      next.add("hermes_gateway");
+      next.add("openclaw_gateway");
+      next.add("cursor_cloud");
+    }
     return next;
-  }, [disabledTypes, experimentalSettings?.enableNativeRunner, experimentalSettings?.enableOpenAiDot]);
+  }, [disabledTypes, experimentalSettings?.enableNativeRunner, experimentalSettings?.enableOpenAiDot, hostAiLoginAllowed]);
   const environmentsEnabled = experimentalSettings?.enableEnvironments === true;
   // Managed-sandbox-only policy: every agent runs in the platform-managed
   // environment, so the form hides each host filesystem path and each

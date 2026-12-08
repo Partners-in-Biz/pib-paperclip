@@ -5,13 +5,14 @@ import {
   useHostNavigation,
   type PluginPageProps,
   type PluginSidebarProps,
+  type PluginTaskSidePanelTabProps,
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
-import { AccessGate, Activity, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
+import { AccessGate, Activity, Banknote, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
 import { MODULES } from "@partnersinbiz/pib-plugin-kit/setup";
 import { PLUGIN_KEY } from "../constants.js";
-import { KPI_GROUP_TITLES, type RunLite } from "../merge.js";
+import { KPI_GROUP_TITLES, scopedCompanyIssuesToWaiting, type IssueLite, type RunLite } from "../merge.js";
 import type { CockpitView, LoadResult } from "../view.js";
 import { ActivityList, AgentsTable, Card, HealthList, HealthSummary, KPI_GROUPS_ROW, KpiGroup, Light, Muted, TodayCard, TodayCardStatus, TodayHero, WaitingKinds, WaitingList, WaitingOthers, type LinkPropsFor } from "./components.js";
 import { uiBase, useCockpitData, useSidebarView } from "./data.js";
@@ -24,8 +25,10 @@ import { MaintenancePanel } from "./maintenance.js";
 import { PolicyPanel } from "./policy.js";
 import { BrowserPanel } from "./browser-page.js";
 import { BrowserLiveChipBody } from "./browser-live-chip.js";
+import { BrowserLiveTabBody } from "./browser-live-tab.js";
 import { ProfilePanel } from "./profile.js";
 import { NotificationsPage } from "./NotificationsPage.js";
+import { EconomicsView, economicsAllowed, useMemberEconomics } from "./economics.js";
 import { HostedView, hostedAllowed, useHostedUsage } from "./hosted.js";
 import { PaperPanel } from "./paper.js";
 import { DecidePanel } from "./decide.js";
@@ -72,7 +75,7 @@ function Shell({ children }: { children: ReactNode }) {
   return <PageFrame accent="cockpit">{children}</PageFrame>;
 }
 
-const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted"] as const;
+const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted", "economics"] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 /** `?tab=decide`, `?tab=paper`, `?tab=flows`, `?tab=profile`, `?tab=memory`, `?tab=notifications` and `?tab=maintenance` open those tabs; anything else is the overview. */
@@ -145,6 +148,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const [decideCount, setDecideCount] = useState<number | null>(null);
   const hosted = useHostedUsage(companyId);
   const showHosted = hostedAllowed(hosted.state);
+  const economics = useMemberEconomics(companyId);
+  const showEconomics = economicsAllowed(economics.state);
   const moved = movedTabTarget(location.search);
 
   // Follow the address (a `/cockpit?tab=memory` link while the page is open).
@@ -168,30 +173,37 @@ function CockpitPageBody({ context }: PluginPageProps) {
   }
 
   const view = data.view;
-  const memoryTab = tab === "memory";
-  const profileTab = tab === "profile";
-  const maintenanceTab = tab === "maintenance";
-  const policyTab = tab === "policy";
-  const hostedTab = tab === "hosted";
-  const browserTab = tab === "browser";
-  const paperTab = tab === "paper";
-  const decideTab = tab === "decide";
-  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || browserTab || paperTab;
+  const isScoped = Boolean(data.raw?.load?.scoped);
+  const scopedTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
+  // Not the owner: no Member Economics section, even from a `?tab=economics` link (PAR-16398).
+  const effectiveTab: TabId = scopedTab === "economics" && economics.state.status === "refused" ? "overview" : scopedTab;
+  const memoryTab = effectiveTab === "memory";
+  const profileTab = effectiveTab === "profile";
+  const maintenanceTab = effectiveTab === "maintenance";
+  const policyTab = effectiveTab === "policy";
+  const hostedTab = effectiveTab === "hosted";
+  const economicsTab = effectiveTab === "economics";
+  const browserTab = effectiveTab === "browser";
+  const paperTab = effectiveTab === "paper";
+  const decideTab = effectiveTab === "decide";
+  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || economicsTab || browserTab || paperTab;
   const settingsHref = settingsPath(data.raw?.installed?.[PLUGIN_KEY]?.id ?? installationIdFromUiBase(uiBase()));
   return (
     <Shell>
       <PageHeader
         title="Cockpit"
-        description="What needs you, what the agents did, and how the company is doing."
+        description={isScoped ? "Your tasks, your Daily Paper, and your notifications." : "What needs you, what the agents did, and how the company is doing."}
         actions={(
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {/* Setup leaves the sidebar once it is finished; it stays one click away here (the team is staffed there). */}
-            <a
-              {...linkFor("/setup")}
-              style={{ display: "inline-flex", alignItems: "center", height: 34, padding: "0 12px", borderRadius: 8, border: `1px solid ${tokens.border}`, fontSize: 13, fontWeight: 600, color: tokens.fg, textDecoration: "none" }}
-            >
-              Setup
-            </a>
+            {!isScoped ? (
+              <a
+                {...linkFor("/setup")}
+                style={{ display: "inline-flex", alignItems: "center", height: 34, padding: "0 12px", borderRadius: 8, border: `1px solid ${tokens.border}`, fontSize: 13, fontWeight: 600, color: tokens.fg, textDecoration: "none" }}
+              >
+                Setup
+              </a>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -204,6 +216,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
                 else if (policyTab) setPolicyTick((n) => n + 1);
                 else if (browserTab) setBrowserTick((n) => n + 1);
                 else if (hostedTab) void hosted.reload();
+                else if (economicsTab) economics.reload();
                 if (!pageTab || data.error) void data.reload();
               }}
               disabled={!pageTab && data.loading}
@@ -216,7 +229,11 @@ function CockpitPageBody({ context }: PluginPageProps) {
       <PageMessage message={data.error || undefined} tone={data.error ? "bad" : undefined} />
       {moved ? <Muted>The team moved to <a {...linkFor(moved)} style={{ color: tokens.primary, fontWeight: 600 }}>Setup → Team</a>.</Muted> : null}
       <Tabs
-        tabs={[
+        tabs={isScoped ? [
+          { id: "overview", label: "Overview", icon: Activity, count: view?.waiting.filter(needsAction).length || null, countTone: "warn" },
+          { id: "paper", label: "Paper", icon: Newspaper },
+          { id: "notifications", label: "Notifications", icon: Megaphone },
+        ] : [
           { id: "overview", label: "Overview", icon: Activity, count: view?.waiting.filter(needsAction).length || null, countTone: view?.waiting.some((w) => w.kind === "money" || w.kind === "legal") ? "bad" : "warn" },
           { id: "decide", label: "Decide", icon: Scale, count: decideCount || null, countTone: "warn" },
           { id: "paper", label: "Paper", icon: Newspaper },
@@ -229,17 +246,21 @@ function CockpitPageBody({ context }: PluginPageProps) {
           { id: "browser", label: "Browser", icon: KeyRound },
           // Owner company only: other companies get no tab (a `?tab=hosted` link there shows "not available").
           ...(showHosted ? [{ id: "hosted", label: "Hosted clients", icon: Building2 }] : []),
+          // Owner only: the worker refuses everyone else first; a refusal means no tab (a `?tab=economics` link shows "not available").
+          ...(showEconomics ? [{ id: "economics", label: "Member economics", icon: Banknote }] : []),
         ]}
-        active={tab}
+        active={effectiveTab}
         onChange={(id) => selectTab(id as TabId)}
       />
       {decideTab ? (
         <DecidePanel key={companyId} refreshKey={decideTick} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} onCount={setDecideCount} />
       ) : paperTab ? (
         <PaperPanel key={companyId} search={location.search} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} refreshKey={paperTick} />
+      ) : economicsTab ? (
+        <EconomicsView key={companyId} state={economics.state} onRetry={economics.reload} />
       ) : hostedTab ? (
         <HostedView key={companyId} state={hosted.state} now={new Date()} onRetry={() => void hosted.reload()} />
-      ) : tab === "notifications" ? (
+      ) : effectiveTab === "notifications" ? (
         <NotificationsPage key={companyId} />
       ) : browserTab ? (
         <BrowserPanel key={companyId} companyId={companyId} refreshKey={browserTick} identity={new URLSearchParams(location.search).get("identity")} />
@@ -257,10 +278,10 @@ function CockpitPageBody({ context }: PluginPageProps) {
           billingSettingsHref={settingsPath(data.raw?.installed?.[MODULES.billing.plugins[0]]?.id ?? null)}
           accountingSettingsHref={settingsPath(data.raw?.installed?.[MODULES.accounting.plugins[0]]?.id ?? null)}
         />
-      ) : view && tab === "flows" ? (
+      ) : view && effectiveTab === "flows" ? (
         <FlowsPanel view={view.flows} linkFor={linkFor} focus={location.hash} />
       ) : view ? (
-        <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
+        <Overview view={view} load={data.raw!.load} runs={data.raw!.runs} scopedIssues={data.raw!.scopedIssues} linkFor={linkFor} windowHours={windowHours} onWindow={setWindowHours} onDismiss={(key) => void dismissCard({ id: key }).then(() => data.reload(), () => undefined)} />
       ) : emptyViewText(data) ? <Muted>{emptyViewText(data)}</Muted> : null}
     </Shell>
   );
@@ -268,13 +289,15 @@ function CockpitPageBody({ context }: PluginPageProps) {
 
 const NUMBER_GROUPS = ["money", "pipeline", "marketing", "delivery"] as const;
 
-export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
+export function Overview({ view, load, runs, scopedIssues, linkFor, windowHours, onWindow, onDismiss, now = new Date() }: {
   /** Dismiss an info card (a Tier A client send) by its waiting key. */
   onDismiss?: (key: string) => void;
   view: CockpitView;
   load: LoadResult;
   /** Host heartbeat runs, for the runs-per-day chart and the Today card's run line. */
   runs?: RunLite[];
+  /** Open issues across a scoped employee's accessible company projects. */
+  scopedIssues?: IssueLite[];
   linkFor: LinkPropsFor;
   windowHours: number;
   onWindow: (hours: number) => void;
@@ -310,6 +333,41 @@ export function Overview({ view, load, runs, linkFor, windowHours, onWindow, onD
   const shownNumbers = numbers.reduce((sum, g) => sum + g.shown.length, 0);
   const quietGroups = numbers.filter((g) => g.all.length > 0 && g.shown.length === 0).map((g) => KPI_GROUP_TITLES[g.group]);
   const smallToggle = { minHeight: 40 } as const;
+  if (load.scoped) {
+    const mine = view.waiting.filter(needsAction);
+    const mineIds = mine.map((w) => w.issueId).filter((id): id is string => Boolean(id));
+    const companyTasks = scopedCompanyIssuesToWaiting(scopedIssues ?? [], mineIds);
+    return (
+      <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
+        <Card
+          id="waiting"
+          title={`On your desk${mine.length ? ` (${mine.length})` : ""}`}
+          icon={Inbox}
+          tone={mine.length ? "warn" : "ok"}
+          subtitle="Tasks assigned to you right now."
+        >
+          {mine.length > 0 ? (
+            <WaitingList items={mine} linkFor={linkFor} now={now} />
+          ) : (
+            <Muted>Nothing waiting on you right now.</Muted>
+          )}
+        </Card>
+        <Card
+          id="company-tasks"
+          title={`Your companies' open tasks${companyTasks.length ? ` (${companyTasks.length})` : ""}`}
+          icon={Building2}
+          tone={companyTasks.length ? "neutral" : "ok"}
+          subtitle="Open tasks across the companies you manage."
+        >
+          {companyTasks.length > 0 ? (
+            <WaitingList items={companyTasks} linkFor={linkFor} now={now} />
+          ) : (
+            <Muted>No other open tasks across your companies right now.</Muted>
+          )}
+        </Card>
+      </div>
+    );
+  }
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
       <TodayHero health={view.health} today={view.today} waiting={view.waiting} problems={view.problems} warnings={warnings} agentAlerts={agentAlerts} activeAgents={activeAgents} runAlert={runLine} linkFor={linkFor}>
@@ -413,6 +471,19 @@ export function BrowserLiveChip(props: PluginWidgetProps) {
   return (
     <AccessGate state={access} kind="widget">
       <BrowserLiveChipBody {...props} />
+    </AccessGate>
+  );
+}
+
+/**
+ * The task side panel's "Live browser" tab (PAR-16238 T3). The host shows it only while the worker's
+ * `browser.live.tab-visible` says so; the gate still keeps a person without the Cockpit from polling anything.
+ */
+export function BrowserLiveTab(props: PluginTaskSidePanelTabProps) {
+  const access = useAccess(useAccessMe(), props.context.companyId);
+  return (
+    <AccessGate state={access} kind="widget">
+      <BrowserLiveTabBody {...props} />
     </AccessGate>
   );
 }

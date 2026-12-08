@@ -42,7 +42,8 @@ describe("migration 012_growth: structure", () => {
 const available = await embeddedAvailable();
 const d = available ? describe : describe.skip;
 
-d("migration 012_growth: application (Postgres)", () => {
+// Each test boots embedded Postgres, which exceeds the 5 s default on the self-hosted runner.
+d("migration 012_growth: application (Postgres)", { timeout: 120_000 }, () => {
   it("applies on a fresh schema", async () => {
     const h = await startPg();
     try {

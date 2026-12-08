@@ -10,6 +10,8 @@ const VALID_CAPS = new Set([
   "plugin.state.read", "plugin.state.write",
   // A3 (PAR-12643): the access guard reads the caller's role.
   "access.members.read",
+  // PAR-16296: finance emitter.
+  "finance.events.create",
 ]);
 
 describe("CRM Telephony manifest", () => {

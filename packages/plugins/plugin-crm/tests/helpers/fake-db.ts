@@ -208,6 +208,28 @@ export function createFakeDb(store: Store, options: FakeDbOptions) {
   function insert(sql: string, params: unknown[]): { rowCount: number } {
     const flat = sql.replace(/\s+/g, " ").trim();
     const name = tableRe("INTO").exec(flat)![1]!;
+    // A multi-row `VALUES (..), (..)` with no ON CONFLICT (PAR-15264): all tuples go in, or none (a duplicate key throws first).
+    const multi = /^(.*\(([^)]+)\) VALUES )(\(.+\))$/i.exec(flat);
+    if (multi && !/ON CONFLICT/i.test(flat)) {
+      const tuples: string[] = [];
+      let depth = 0;
+      let start = -1;
+      for (let at = 0; at < multi[3]!.length; at++) {
+        const ch = multi[3]![at];
+        if (ch === "(") { if (depth === 0) start = at; depth += 1; }
+        else if (ch === ")") { depth -= 1; if (depth === 0) tuples.push(multi[3]!.slice(start, at + 1)); }
+      }
+      if (tuples.length > 1) {
+        const snapshot = rowsOf(name).length;
+        try {
+          for (const tuple of tuples) insert(`${multi[1]}${tuple}`, params);
+        } catch (error) {
+          store[name] = rowsOf(name).slice(0, snapshot);
+          throw error;
+        }
+        return { rowCount: tuples.length };
+      }
+    }
     const m = /\(([^)]+)\) VALUES \((.+?)\)(?: ON CONFLICT \(([^)]+)\)(?: WHERE [^D]+?)? DO (NOTHING|UPDATE SET (.+?)(?: WHERE .+)?))?$/i.exec(flat);
     if (!m) throw new Error(`fake db: cannot parse insert ${flat.slice(0, 160)}`);
     const columns = m[1]!.split(",").map((col) => col.trim());

@@ -9,6 +9,7 @@ import {
   PLANNING_CANVAS_LIMITS,
   PLANNING_CANVAS_MEMBER_ACCESS,
   PLANNING_CANVAS_NODE_KINDS,
+  PLANNING_CANVAS_PARTNER_ACCESS,
   PLANNING_CANVAS_REF_NODE_KINDS,
   PLANNING_CANVAS_SCOPES,
   PLANNING_CANVAS_TABLE_COLUMN_TYPES,
@@ -16,6 +17,7 @@ import {
   type PlanningCanvasNodeKind,
 } from "../types/planning-canvas.js";
 import { planningCanvasWebLinkUrlProblem } from "../planning-canvas-weblink.js";
+import { issueAssigneeAdapterOverridesSchema } from "./issue.js";
 
 export const canvasNodeSchema = z.object({
   id: z.string().min(1).max(100),
@@ -228,6 +230,13 @@ export const planningCanvasWebLinkDataSchema = z.strictObject({
       title: z.string().max(L.webLinkPreviewTitleMaxLength),
       description: z.string().max(L.webLinkPreviewDescriptionMaxLength),
       siteName: z.string().max(L.webLinkPreviewSiteNameMaxLength),
+      image: z
+        .string()
+        .superRefine((imageUrl, ctx) => {
+          const problem = planningCanvasWebLinkUrlProblem(imageUrl);
+          if (problem) ctx.addIssue({ code: "custom", message: problem });
+        })
+        .optional(),
       fetchedAt: z.string().min(1).max(40),
     })
     .optional(),
@@ -434,6 +443,12 @@ export const updatePlanningCanvasSharingSchema = z
   });
 export type UpdatePlanningCanvasSharing = z.infer<typeof updatePlanningCanvasSharingSchema>;
 
+/** `PUT .../:boardId/partner-shares/:partnerCompanyId` (M5, PAR-16414). */
+export const putPlanningCanvasPartnerShareSchema = z.strictObject({
+  access: z.enum(PLANNING_CANVAS_PARTNER_ACCESS),
+});
+export type PutPlanningCanvasPartnerShare = z.infer<typeof putPlanningCanvasPartnerShareSchema>;
+
 export const createPlanningCanvasCommentSchema = z.strictObject({
   itemKey: planningCanvasItemKeySchema.nullable().optional(),
   parentId: z.string().uuid().nullable().optional(),
@@ -458,12 +473,14 @@ export const planningCanvasChatMessageSchema = z.strictObject({
     })
     .optional(),
   clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
+  assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
 });
 export type PlanningCanvasChatMessage = z.infer<typeof planningCanvasChatMessageSchema>;
 
 /** `POST .../planning-canvases/:boardId/items/:itemKey/refresh`: the refresher is the signed-in person; the agent comes from the stored source. */
 export const planningCanvasSourceRefreshSchema = z.strictObject({
   clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
+  assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
 });
 export type PlanningCanvasSourceRefresh = z.infer<typeof planningCanvasSourceRefreshSchema>;
 

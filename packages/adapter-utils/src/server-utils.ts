@@ -577,6 +577,9 @@ type PaperclipWakeComment = {
   createdAt: string | null;
   authorType: string | null;
   authorId: string | null;
+  authorName?: string | null;
+  authorEmail?: string | null;
+  authorRole?: string | null;
 };
 
 type PaperclipWakePlanReviewAuthor = {
@@ -937,14 +940,35 @@ function normalizePaperclipWakeComment(
   const author = parseObject(comment.author);
   const body = asString(comment.body, "");
   if (!body.trim()) return null;
+  const authorName =
+    asString(author.name, "").trim() ||
+    asString(comment.authorName, "").trim() ||
+    null;
+  const authorEmail =
+    asString(author.email, "").trim() ||
+    asString(comment.authorEmail, "").trim() ||
+    null;
+  const authorRole =
+    asString(author.role, "").trim() ||
+    asString(comment.authorRole, "").trim() ||
+    null;
   return {
     id: asString(comment.id, "").trim() || null,
     issueId: asString(comment.issueId, "").trim() || null,
     body,
     bodyTruncated: asBoolean(comment.bodyTruncated, false),
     createdAt: asString(comment.createdAt, "").trim() || null,
-    authorType: asString(author.type, "").trim() || null,
-    authorId: asString(author.id, "").trim() || null,
+    authorType:
+      asString(author.type, "").trim() ||
+      asString(comment.authorType, "").trim() ||
+      null,
+    authorId:
+      asString(author.id, "").trim() ||
+      asString(comment.authorId, "").trim() ||
+      null,
+    ...(authorName ? { authorName } : {}),
+    ...(authorEmail ? { authorEmail } : {}),
+    ...(authorRole ? { authorRole } : {}),
   };
 }
 
@@ -2331,7 +2355,9 @@ export function boundContinuationHistory(
 ): ContinuationHistoryWindow {
   const maxMessages = limits.maxMessages ?? CONTINUATION_HISTORY_MAX_MESSAGES;
   const maxBytes = limits.maxBytes ?? CONTINUATION_HISTORY_MAX_BYTES;
-  const messages = continuation.messages;
+  // A wake payload that only carries a resume delta (or an older stored envelope) has no
+  // top-level messages; a cold or reset session then renders no prior history instead of crashing.
+  const messages = continuation.messages ?? [];
   const size = (message: ContinuationMessage) => Buffer.byteLength(message.body ?? "", "utf8");
   if (messages.length <= maxMessages && messages.reduce((total, message) => total + size(message), 0) <= maxBytes) {
     return { messages, omitted: null };
@@ -3302,9 +3328,26 @@ function renderPaperclipWakePromptBody(
     if (comments.length === 0) return;
     lines.push(heading);
     for (const { index, comment } of comments) {
-      const authorLabel = comment.authorId
-        ? `${comment.authorType ?? "unknown"} ${comment.authorId}`
-        : (comment.authorType ?? "unknown");
+      const baseType = comment.authorType ?? "unknown";
+      const authorLabel =
+        comment.authorName || comment.authorEmail || comment.authorRole
+          ? [
+              baseType,
+              comment.authorName ? JSON.stringify(comment.authorName) : null,
+              comment.authorEmail ? `<${comment.authorEmail}>` : null,
+              (() => {
+                const details = [
+                  comment.authorRole ? `role: ${comment.authorRole}` : null,
+                  comment.authorId ? `id: ${comment.authorId}` : null,
+                ].filter(Boolean);
+                return details.length > 0 ? `(${details.join(", ")})` : null;
+              })(),
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : comment.authorId
+            ? `${baseType} ${comment.authorId}`
+            : baseType;
       lines.push(
         `${index + 1}. comment ${comment.id ?? "unknown"} at ${comment.createdAt ?? "unknown"} by ${authorLabel}`,
         comment.body,

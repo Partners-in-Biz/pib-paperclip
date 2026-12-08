@@ -1,4 +1,5 @@
 import { skillPackageStore, skillVersionMetadataColumns } from "../skill-package-store.js";
+import { resolveCommentAuthors } from "../comment-authors.js";
 import { skillAccessService } from "../skill-access.js";
 import { buildReviewPathRecoveryDisposition } from "../recovery/review-path-recovery.js";
 import type { AuthorizationActor } from "../authorization.js";
@@ -13,9 +14,16 @@ import { boundRunIssueIdSql } from "../run-task-binding.js";
 import { isBrowserUseConnection } from "../browser-use-client.js";
 import { restConnectorFor } from "../connectors/rest-registry.js";
 import { explicitOperatorRunIdentity } from "../run-identity.js";
-import { causingPersonFor, readStampedWakeCausingActor, type WakeCausingActor } from "./causing-actor.js";
+import {
+  WAKE_CAUSE_CONTEXT_KEY,
+  causingPersonFor,
+  coalescedWakeCause,
+  readStampedWakeCausingActor,
+  type WakeCausingActor,
+} from "./causing-actor.js";
 import { recordMemberRestrictionDenial } from "../member-restriction/admin.js";
 import { HONEST_PERSON_RUN_RULE_ID } from "../member-restriction/honest-person.js";
+import { restrictedTaskPersonFor } from "./task-person.js";
 import {
   type DurableChatWakeupRequest,
 } from "../durable-chat-wakeup.js";
@@ -1888,6 +1896,11 @@ export function mergeCoalescedContextSnapshot(
   // admitted proof, but must never accept a new marker from an incoming wake.
   delete merged[PAPERCLIP_EXTERNAL_CHAT_EXECUTION_BOUND_KEY];
   delete merged[EXTERNAL_CHAT_QUESTION_RESPONSE_KEY];
+  // PAR-16697: a later system wake never replaces a person's or an agent's
+  // wake cause (the run's plugin caller class is read from it).
+  const wakeCause = coalescedWakeCause(existing, incoming);
+  if (wakeCause) merged[WAKE_CAUSE_CONTEXT_KEY] = { ...wakeCause };
+  else delete merged[WAKE_CAUSE_CONTEXT_KEY];
   const mergedAttachmentOmissions = mergeExternalAttachmentOmissions(
     existing,
     incoming,
@@ -2400,6 +2413,10 @@ export async function buildPaperclipWakePayload(input: {
     continuationSummary && !input.exposeLowTrustRaw
       ? redactQuarantinedBodyForHigherTrust(continuationSummary)
       : continuationSummary;
+  const resolvedCommentAuthors = await resolveCommentAuthors(input.db, input.companyId, {
+    userIds: commentIds.map((id) => commentsById.get(id)?.authorUserId),
+    agentIds: commentIds.map((id) => commentsById.get(id)?.authorAgentId),
+  });
 
   for (const commentId of commentIds) {
     const row = commentsById.get(commentId);
@@ -2436,6 +2453,14 @@ export async function buildPaperclipWakePayload(input: {
     if (bodyTruncated) truncated = true;
     remainingBodyChars -= body.length;
 
+    const agentAuthor = row.authorAgentId
+      ? resolvedCommentAuthors.agents.get(row.authorAgentId)
+      : null;
+    const userAuthor =
+      !row.authorAgentId && row.authorUserId
+        ? resolvedCommentAuthors.users.get(row.authorUserId)
+        : null;
+
     comments.push({
       id: row.id,
       issueId: row.issueId,
@@ -2454,9 +2479,19 @@ export async function buildPaperclipWakePayload(input: {
       sourceTrust: row.sourceTrust ?? null,
       createdAt: row.createdAt.toISOString(),
       author: row.authorAgentId
-        ? { type: "agent", id: row.authorAgentId }
+        ? {
+            type: "agent",
+            id: row.authorAgentId,
+            ...(agentAuthor?.name ? { name: agentAuthor.name } : {}),
+          }
         : row.authorUserId
-          ? { type: "user", id: row.authorUserId }
+          ? {
+              type: "user",
+              id: row.authorUserId,
+              ...(userAuthor?.name ? { name: userAuthor.name } : {}),
+              ...(userAuthor?.email ? { email: userAuthor.email } : {}),
+              ...(userAuthor?.role ? { role: userAuthor.role } : {}),
+            }
           : { type: "system", id: null },
     });
   }
@@ -2996,6 +3031,9 @@ export function createHeartbeatRunPreparation(db: Db) {
         conversationState: issues.conversationState,
         conversationSessionGeneration: issues.conversationSessionGeneration,
         conversationBoundaryCommentId: issues.conversationBoundaryCommentId,
+        // Read with the task, so the task-person checks (PAR-15255 3.2) add no
+        // read for a company on `off` or `report`. Null: no company row.
+        memberRestrictionMode: sql<string | null>`(select ${companies.memberRestrictionMode} from ${companies} where ${companies.id} = ${issues.companyId})`,
         id: issues.id,
         identifier: issues.identifier,
         title: issues.title,
@@ -3262,6 +3300,8 @@ export function createHeartbeatRunPreparation(db: Db) {
       parentId: string | null;
       conversationAgentId?: string | null;
       conversationUserId?: string | null;
+      /** The company's mode read with the task; absent when the caller did not read it. */
+      memberRestrictionMode?: string | null;
     } | null;
     routineEnvContext: Awaited<
       ReturnType<typeof getRoutineEnvForExecutionIssue>
@@ -3285,17 +3325,36 @@ export function createHeartbeatRunPreparation(db: Db) {
   }
 
   /**
+   * PAR-15255 3.2 (G3): under `enforce`, the restricted person of the run's
+   * task or of one of its ancestors. Null on a chat (F12), without a task, or
+   * in any other mode. A failed read throws 503 `MEMBER_RESTRICTION_UNAVAILABLE`.
+   */
+  async function resolveTaskPersonId(
+    companyId: string,
+    issueContext: RunSeedInput["issueContext"],
+  ) {
+    if (!issueContext || chatRunPerson(issueContext)) return null;
+    return restrictedTaskPersonFor(db, companyId, issueContext.id, issueContext.memberRestrictionMode);
+  }
+
+  /**
    * The person a run works for (C36). A chat's person comes first (F12). Then
-   * H1 (PAR-12608 4.10): when the wake's stamped causing person is bound by
-   * rule group H, the run works for him under `enforce`; under `report` the
-   * present person is kept and a "would differ" is recorded. Otherwise, and in
-   * mode `off`, the present order.
+   * the task's restricted person under `enforce` (PAR-15255 3.2), whoever
+   * caused the start. Then H1 (PAR-12608 4.10): when the wake's stamped causing
+   * person is bound by rule group H, the run works for him under `enforce`;
+   * under `report` the present person is kept and a "would differ" is
+   * recorded. Otherwise, and in mode `off`, the present order.
    */
   async function resolveResponsibleUserIdForRunSeed(input: RunSeedInput) {
     const chatPerson = chatRunPerson(input.issueContext);
     if (chatPerson) {
       delete input.contextSnapshot.executionIdentityCause;
       return chatPerson;
+    }
+    const taskPerson = await resolveTaskPersonId(input.companyId, input.issueContext);
+    if (taskPerson) {
+      delete input.contextSnapshot.executionIdentityCause;
+      return taskPerson;
     }
     const causing = await causingPersonFor(
       db, input.companyId, readStampedWakeCausingActor(input.contextSnapshot),
@@ -3419,8 +3478,13 @@ export function createHeartbeatRunPreparation(db: Db) {
     >;
   }) {
     const operatorIdentity = await explicitOperatorRunIdentity(db, input.run);
-    // The operator check above still validates; on a chat its person wins (F12).
-    const responsibleUserId = chatRunPerson(input.issueContext) ?? operatorIdentity?.actorId ?? await resolveResponsibleUserIdForRunSeed({
+    // The operator check above still validates; on a chat its person wins
+    // (F12), and on a restricted member's task under `enforce` his (3.2; the
+    // seed function applies the same rule when no operator acted).
+    const operatorPerson = operatorIdentity
+      ? (await resolveTaskPersonId(input.run.companyId, input.issueContext)) ?? operatorIdentity.actorId
+      : null;
+    const responsibleUserId = chatRunPerson(input.issueContext) ?? operatorPerson ?? await resolveResponsibleUserIdForRunSeed({
       companyId: input.run.companyId,
       contextSnapshot: input.contextSnapshot,
       issueContext: input.issueContext,
@@ -3480,5 +3544,6 @@ export function createHeartbeatRunPreparation(db: Db) {
     resolveResponsibleUserIdForRun,
     resolveResponsibleUserIdForRunContext,
     resolveEnforcedCausingPersonId,
+    resolveTaskPersonId,
   };
 }

@@ -7,7 +7,7 @@
  * null and the CRM falls back to its rules.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { decisionConfig, readConfig, SecretResolver, type DecisionClientConfig, type JevAnswer, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
+import { decide, decisionConfig, isYes, readConfig, SecretResolver, type DecisionClientConfig, type JevAnswer, type JevQuestions } from "@partnersinbiz/pib-plugin-kit";
 import type { LeadDimension } from "./lead-levels.js";
 
 const CACHE_MS = 5 * 60_000;
@@ -136,4 +136,99 @@ export function leadScoreState(input: LeadStateInput): Record<string, unknown> {
 
 export function scoreValue(answer: JevAnswer | undefined): number | null {
   return answer && answer.type === "score" && Number.isFinite(answer.score) ? answer.score : null;
+}
+
+export const LEAD_SPAM_QUESTIONS: JevQuestions = {
+  is_spam: {
+    type: "noul",
+    instructions:
+      "The input is an inbound lead (email address, name, company, source, and message). Is this spam, a bot submission, a scam, a cold SEO/link-building/marketing pitch, an automated notification/receipt/newsletter, or a fake/gibberish enquiry rather than a genuine business lead?",
+    criteria: {
+      true: "Spam, bot, scam, obfuscated/dot-stuffed bot email (e.g. b.e.tter.t.o.ge.th.e.rl.i.f.e@gmail.com), cold sales/SEO/backlink pitch, mass mailing, automated receipt/notification, or gibberish.",
+      false: "A genuine person or business enquiring about services, pricing, a quote, a call, or replying to an outreach message.",
+    },
+  },
+};
+
+/**
+ * Catches Gmail dot-trick bot addresses like `b.e.tter.t.o.ge.th.e.rl.i.f.e@gmail.com`
+ * or `d.ela.n.eyc87@gmail.com` (Gmail ignores dots in the local part, so bots scatter
+ * dots to bypass per-address deduplication).
+ */
+export function isSuspiciousGmailDotTrick(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const trimmed = email.trim().toLowerCase();
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0) return false;
+  const domain = trimmed.slice(at + 1);
+  if (domain !== "gmail.com" && domain !== "googlemail.com") return false;
+  const local = (trimmed.slice(0, at).split("+")[0] ?? "").trim();
+  const segments = local.split(".");
+  const dotCount = segments.length - 1;
+  if (dotCount >= 4) return true;
+  if (dotCount >= 3) {
+    const singleCharSegments = segments.filter((s) => s.length === 1).length;
+    if (singleCharSegments >= 2) return true;
+  }
+  return false;
+}
+
+export interface LeadSpamCheckInput {
+  key: string;
+  email: string | null;
+  name?: string | null;
+  company?: string | null;
+  source: string;
+  text: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface LeadSpamVerdict {
+  spam: boolean;
+  reason?: string;
+  source?: "rules" | "gemini";
+  probability?: number;
+}
+
+/**
+ * Checks whether an incoming lead is spam BEFORE it is stored in the CRM or
+ * handed to speed-to-lead. Runs cheap deterministic checks first, then asks
+ * Gemini Decisions API (`gemini-decision-1`) when configured. Fails open if
+ * Gemini is not configured or unreachable so genuine leads are never dropped.
+ */
+export async function checkLeadSpam(ctx: PluginContext, companyId: string, input: LeadSpamCheckInput): Promise<LeadSpamVerdict> {
+  if (isSuspiciousGmailDotTrick(input.email)) {
+    return { spam: true, reason: "gmail_dot_trick", source: "rules" };
+  }
+  const config = await jevConfigFor(ctx, companyId);
+  if (!config) return { spam: false };
+  const result = await decide(ctx, companyId, {
+    config,
+    purpose: "crm.lead_spam",
+    subject: { kind: "lead", id: input.key },
+    state: {
+      email: input.email ? clip(input.email, 200) : null,
+      name: input.name ? clip(input.name, 120) : null,
+      company: input.company ? clip(input.company, 120) : null,
+      source: input.source,
+      message: clip(input.text || "", 800),
+    },
+    questions: LEAD_SPAM_QUESTIONS,
+    acting: ["is_spam"],
+    fetchImpl: input.fetchImpl,
+  });
+  const answer = result?.answers.is_spam;
+  if (isYes(answer, "update")) {
+    return {
+      spam: true,
+      reason: "gemini_spam",
+      source: "gemini",
+      probability: answer?.type === "noul" ? answer.noul : undefined,
+    };
+  }
+  return {
+    spam: false,
+    source: result ? "gemini" : undefined,
+    probability: answer?.type === "noul" ? answer.noul : undefined,
+  };
 }

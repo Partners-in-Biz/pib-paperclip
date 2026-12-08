@@ -15,6 +15,8 @@ import { notifyChatRunMilestones } from "./chat-run-milestone-notifications.js";
 import { boundRunIssueId, boundRunIssueIdSql, runTaskContextColumn } from "./run-task-binding.js";
 import { isUuidLike } from "@paperclipai/shared";
 import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
+import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
+import { classifyPluginCaller } from "./run-plugin-caller.js";
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
 export async function explicitOperatorRunIdentity(
@@ -58,7 +60,7 @@ export async function explicitOperatorRunIdentity(
 }
 
 export type RunIdentityContext = typeof runIdentityContexts.$inferSelect;
-type Executor = Pick<Db, "select" | "insert" | "update">;
+type Executor = Pick<Db, "select" | "insert" | "update" | "execute">;
 
 /**
  * Lock the task before the run, matching task mutation ordering. Identity
@@ -144,11 +146,19 @@ async function append(
     .orderBy(desc(runIdentityContexts.revision))
     .limit(1);
   const chatPerson = await chatPersonForRun(executor, input.companyId, input.runId);
+  const responsibleUserId = chatPerson ?? input.responsibleUserId;
+  // PAR-16697 stage 1: every revision is classed again, in this transaction.
+  const caller = await classifyPluginCaller(executor, {
+    companyId: input.companyId, runId: input.runId, cause: input.cause, responsibleUserId,
+  });
   const [created] = await executor
     .insert(runIdentityContexts)
     .values({
       ...input,
-      responsibleUserId: chatPerson ?? input.responsibleUserId,
+      responsibleUserId,
+      pluginCallerKind: caller.kind,
+      pluginCallerUserId: caller.userId,
+      pluginCallerOrigin: caller.origin,
       revision: (last?.revision ?? 0) + 1,
       acceptedAt: input.status === "pending" ? null : new Date(),
     })
@@ -215,6 +225,13 @@ export async function initializeRunIdentity(
      * on a chat run (F12) or a board-message retry.
      */
     causingPersonId?: string | null;
+    /**
+     * PAR-15255 3.2: under `enforce`, the restricted person of the run's task
+     * or an ancestor. He outranks every other context (operator click,
+     * inherited context, causing person, message authors), recorded as the
+     * last context on top of them. Never set on a chat run (F12).
+     */
+    taskPersonId?: string | null;
   },
 ) {
   return db.transaction(async (tx) => {
@@ -359,6 +376,16 @@ export async function initializeRunIdentity(
         correlationId: `message:${id}`,
       });
     }
+    if (input.taskPersonId && current.responsibleUserId !== input.taskPersonId) {
+      current = await append(tx, {
+        companyId: input.companyId,
+        runId: input.runId,
+        responsibleUserId: input.taskPersonId,
+        parentContextId: current.id,
+        cause: TASK_PERSON_IDENTITY_CAUSE,
+        correlationId: TASK_PERSON_IDENTITY_CAUSE,
+      });
+    }
     return current;
   });
 }
@@ -373,6 +400,8 @@ export async function prepareSteeredIdentity(
     issueId: string;
     source?: "comment" | "interaction";
   },
+  /** PAR-15255 3.2: the task's restricted person keeps the run; the message author does not take it. */
+  taskPersonId: string | null = null,
 ) {
   const [run] = await executor
     .select()
@@ -399,9 +428,10 @@ export async function prepareSteeredIdentity(
     eq(issueThreadInteractions.issueId, input.issueId),
     inArray(issueThreadInteractions.status, ["accepted", "answered", "rejected"]),
   )) : [];
-  const responsibleUserId = interaction?.resolvedByUserId ?? comment?.authorUserId;
-  if (!run || !responsibleUserId)
+  const author = interaction?.resolvedByUserId ?? comment?.authorUserId;
+  if (!run || !author)
     throw forbidden("Steering requires an authenticated message author");
+  const responsibleUserId = taskPersonId ?? author;
   if (
     run.status !== "running" ||
     boundRunIssueId(run) !== input.issueId
@@ -467,7 +497,12 @@ export async function reserveSteeredIdentity(
         ),
       );
     if (existing) return existing;
-    const context = await prepareSteeredIdentity(tx, input);
+    const [chat] = await tx.select({ conversationAgentId: issues.conversationAgentId }).from(issues)
+      .where(and(eq(issues.id, input.issueId), eq(issues.companyId, input.companyId)));
+    const taskPersonId = chat?.conversationAgentId
+      ? null
+      : await restrictedTaskPersonFor(tx as unknown as Db, input.companyId, input.issueId);
+    const context = await prepareSteeredIdentity(tx, input, taskPersonId);
     if (context.status === "rejected") {
       await tx
         .update(runIdentityContexts)

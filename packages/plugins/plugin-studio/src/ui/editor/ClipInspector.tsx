@@ -12,6 +12,7 @@ import { KeyFramePanel } from "./KeyFramePanel.js";
 import { LayerPanel } from "./LayerPanel.js";
 import { EffectsPanel } from "./EffectsPanel.js";
 import { hasEffectsPanel } from "./effects-panel.js";
+import { MatteButton } from "./MatteButton.js";
 import { ReframeButton } from "./ReframeButton.js";
 import { LookPanel } from "./LookPanel.js";
 import { hasLookPanel } from "./look-panel.js";
@@ -119,6 +120,7 @@ export function ClipInspector({ store, history }: { store: EditorStore; history:
       {found && found.kind === "overlay" ? <LayerPanel store={store} clip={found.clip as MediaClip} /> : null}
       {found && found.kind === "overlay" ? <KeyFramePanel store={store} clip={found.clip as MediaClip} /> : null}
       {found && (found.kind === "video" || found.kind === "overlay") ? <ReframeButton store={store} clip={found.clip as MediaClip} /> : null}
+      {found && found.kind === "video" ? <MatteButton store={store} clip={found.clip as MediaClip} /> : null}
       {found && hasLookPanel(found.kind) ? <LookPanel store={store} clip={found.clip as MediaClip} /> : null}
       {found && hasEffectsPanel(found.kind) ? <EffectsPanel store={store} clip={found.clip as MediaClip} /> : null}
     </section>

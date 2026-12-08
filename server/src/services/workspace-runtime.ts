@@ -1,4 +1,6 @@
 import { formatCommandForDisplay } from "./workspace-command-display.js";
+import { assertCompanyAllowsHostCommands } from "./host-ai-login-policy.js";
+import { logger } from "../middleware/logger.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { insertIssueComment } from "./issue-comment-writes.js";
 import { restoreGitWorkspaceContents } from "./git-workspace-contents.js";
@@ -3513,7 +3515,34 @@ async function recordWorkspaceCommandOperation(
   );
 }
 
+/**
+ * Host-command guard (PAR-16382 / PAR-16742). Runs right before a workspace
+ * provision, cleanup, job, runtime provision or runtime service command starts
+ * on the host.
+ *
+ * Every production caller passes a database handle (pinned by
+ * `host-command-db-call-sites.test.ts`). A call without one cannot read the
+ * organization policy; it is logged, not refused, because many unit fixtures
+ * run these helpers without a database (PAR-16742 kept fail-closed out for that
+ * reason).
+ */
+async function assertHostCommandAllowed(
+  db: Db | null | undefined,
+  companyId: string,
+  phase: "workspace_provision" | "workspace_cleanup" | "workspace_job" | "runtime_provision" | "runtime_service",
+) {
+  if (!db) {
+    logger.warn(
+      { companyId, phase },
+      "host command started without a database handle; organization host-command policy not checked",
+    );
+    return;
+  }
+  await assertCompanyAllowsHostCommands(db, companyId);
+}
+
 async function provisionExecutionWorktree(input: {
+  db?: Db | null;
   strategy: Record<string, unknown>;
   base: ExecutionWorkspaceInput;
   repoRoot: string;
@@ -3528,6 +3557,7 @@ async function provisionExecutionWorktree(input: {
   if (input.skipHostProvision) return;
   const provisionCommand = resolveWorkspaceProvisionCommand(input.strategy, input.repoRoot);
   if (!provisionCommand) return;
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "workspace_provision");
   const resolvedProvisionCommand = resolveRepoManagedWorkspaceCommand(provisionCommand, input.repoRoot);
 
   await recordWorkspaceCommandOperation(input.recorder, {
@@ -3773,6 +3803,7 @@ export async function realizeExecutionWorkspace(input: {
     }
     await input.afterSourceCopy?.(repoRoot, reusablePath);
     await provisionExecutionWorktree({
+      db: input.db,
       skipHostProvision: input.skipHostProvision,
       strategy: rawStrategy,
       base: input.base,
@@ -3933,6 +3964,7 @@ export async function realizeExecutionWorkspace(input: {
     }
     await input.afterSourceCopy?.(repoRoot, worktreePath);
     await provisionExecutionWorktree({
+      db: input.db,
       skipHostProvision: input.skipHostProvision,
       strategy: rawStrategy,
       base: input.base,
@@ -4030,6 +4062,7 @@ export async function realizeExecutionWorkspace(input: {
   }
   await input.afterSourceCopy?.(repoRoot, worktreePath);
   await provisionExecutionWorktree({
+    db: input.db,
     skipHostProvision: input.skipHostProvision,
     strategy: rawStrategy,
     base: input.base,
@@ -4380,6 +4413,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     await applyRestorePoint(repoRoot, realized.worktreePath ?? cwd);
     if (restoration && !restoration.contentsRestored) await restoreContents();
     await provisionExecutionWorktree({
+      db: input.db,
       skipHostProvision: input.skipHostProvision,
       strategy: {
         type: "git_worktree",
@@ -4489,6 +4523,7 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
   await applyRestorePoint(repoRoot, worktreePath);
   await restoreContents();
   await provisionExecutionWorktree({
+    db: input.db,
     skipHostProvision: input.skipHostProvision,
     strategy: {
       type: "git_worktree",
@@ -4619,6 +4654,7 @@ async function deleteGitBranchAtVerifiedTip(input: {
 }
 
 export async function cleanupExecutionWorkspaceArtifacts(input: {
+  db?: Db | null;
   workspace: {
     id: string;
     companyId: string;
@@ -4695,6 +4731,9 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
         .map((value) => asString(value, "").trim())
         .filter(Boolean);
 
+  if (cleanupCommands.length > 0) {
+    await assertHostCommandAllowed(input.db, input.workspace.companyId, "workspace_cleanup");
+  }
   for (const command of cleanupCommands) {
     try {
       const resolvedCommand = repoRoot
@@ -5644,6 +5683,7 @@ function resolveWorkspaceCommandExecution(input: {
 }
 
 export async function runWorkspaceJobForControl(input: {
+  db?: Db | null;
   actor: ExecutionWorkspaceAgentRef;
   issue: ExecutionWorkspaceIssueRef | null;
   workspace: RealizedExecutionWorkspace;
@@ -5652,6 +5692,7 @@ export async function runWorkspaceJobForControl(input: {
   recorder?: WorkspaceOperationRecorder | null;
   metadata?: Record<string, unknown> | null;
 }) {
+  await assertHostCommandAllowed(input.db, input.actor.companyId, "workspace_job");
   const resolved = resolveWorkspaceCommandExecution({
     command: input.command,
     workspace: input.workspace,
@@ -6461,6 +6502,7 @@ function runtimeProvisionWorkspaceKey(input: StartLocalRuntimeServiceInput) {
 async function runRuntimeProvisionWithWorkspaceMutex(input: StartLocalRuntimeServiceInput) {
   const command = asString(input.runtimeProvisionCommand, "").trim();
   if (!command) return;
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "runtime_provision");
 
   const workspaceKey = runtimeProvisionWorkspaceKey(input);
   const existing = runtimeProvisionByWorkspace.get(workspaceKey);
@@ -6568,6 +6610,7 @@ function createProvisioningRuntimeServiceRecord(
 }
 
 async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): Promise<LocalRuntimeServiceStart> {
+  await assertHostCommandAllowed(input.db, input.agent.companyId, "runtime_service");
   const leaseRunId = input.leaseRunId === undefined ? input.runId : input.leaseRunId;
   const startedByRunId = input.startedByRunId === undefined ? input.runId : input.startedByRunId;
   const identity = resolveRuntimeServiceReuseIdentity({

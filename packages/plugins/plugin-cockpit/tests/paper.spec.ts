@@ -240,6 +240,10 @@ describe("the page actions", () => {
     const again = await s.action<{ created: boolean; issueId: string }>("paper.write-now", { edition: "morning" });
     expect(again).toMatchObject({ created: false, issueId: r.issueId });
     expect(s.wakeups.filter((id) => id === r.issueId).length).toBe(2);
+    // PAR-17088: the owner's click caused the forced wake, so it names the owner.
+    expect(s.wakeOptions.filter((w) => w.issueId === r.issueId).at(-1)!.options).toMatchObject({ actorUserId: OWNER });
+    // PAR-17088: the owner's click opened the task, so the first wake (the create's) names the owner too.
+    expect(s.wakeOptions.filter((w) => w.issueId === r.issueId)[0]!.options).toMatchObject({ actorUserId: OWNER });
 
     const none = await setup("2026-11-13T05:00:00.000Z", { operator: false });
     expect(await none.action("paper.write-now", { edition: "evening" })).toEqual({ requested: false, reason: "no-operator" });

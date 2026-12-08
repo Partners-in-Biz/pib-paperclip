@@ -13,12 +13,15 @@ import type { LayoutFont } from "../layout.js";
 export type FontWeight = "regular" | "bold";
 export interface FontFamily { family: string; regular: string; bold: string }
 
-export const FONT_IDS = ["sans", "serif", "rounded"] as const satisfies readonly LayoutFont[];
+export const FONT_IDS = ["sans", "serif", "rounded", "display", "grotesk", "mono"] as const satisfies readonly LayoutFont[];
 /** `family` is the name inside the TTF: ASS styles select by it, so it must match exactly. */
 export const FONTS: Record<LayoutFont, FontFamily> = {
   sans: { family: "Inter", regular: "Inter-Regular.ttf", bold: "Inter-Bold.ttf" },
   serif: { family: "Lora", regular: "Lora-Regular.ttf", bold: "Lora-Bold.ttf" },
   rounded: { family: "Nunito", regular: "Nunito-Regular.ttf", bold: "Nunito-Bold.ttf" },
+  display: { family: "Chakra Petch", regular: "ChakraPetch-Regular.ttf", bold: "ChakraPetch-Bold.ttf" },
+  grotesk: { family: "Space Grotesk", regular: "SpaceGrotesk-Regular.ttf", bold: "SpaceGrotesk-Bold.ttf" },
+  mono: { family: "JetBrains Mono", regular: "JetBrainsMono-Regular.ttf", bold: "JetBrainsMono-Bold.ttf" },
 };
 export const DEFAULT_FONT: LayoutFont = "sans";
 

@@ -162,7 +162,12 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
   }
 
   /** The thread body a new thread gets. The create guards run on exactly this. */
-  function threadBody(board: BoardRow, agentId: string, link: string) {
+  function threadBody(
+    board: BoardRow,
+    agentId: string,
+    link: string,
+    assigneeAdapterOverrides?: PlanningCanvasChatMessage["assigneeAdapterOverrides"],
+  ) {
     return {
       title: `Board chat (${board.id.slice(0, 8)})`,
       description: [
@@ -178,6 +183,7 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
       projectId: board.scope === "project" ? (board.projectId ?? null) : null,
       ...(board.scope === "personal" ? { visibility: "private" } : {}),
       assigneeAgentId: agentId,
+      ...(assigneeAdapterOverrides !== undefined ? { assigneeAdapterOverrides } : {}),
       executionWorkspaceSettings: { mode: "agent_default" },
     } satisfies Record<string, unknown>;
   }
@@ -277,7 +283,7 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
       const context = await checkContext(board, input.context);
       const link = planningCanvasBoardLink(ctx.issuePrefix, board.id);
       const body = planningCanvasChatCommentBody(input.body, link, context);
-      const newThread = threadBody(board, agent.id, link);
+      const newThread = threadBody(board, agent.id, link, input.assigneeAdapterOverrides);
       // The same guards as an issue create of this body: company access, the
       // restricted-member body check, `tasks:assign` and the agent list.
       await ctx.guard(newThread);
@@ -335,11 +341,23 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
             tx,
           )) as unknown as IssueRow;
           state = "created";
-        } else if (CLOSED_ISSUE_STATUSES.has(thread.status)) {
-          const reopened = await issueSvc.update(thread.id, { status: "todo", actorUserId: askerUserId, companyGuard: board.companyId }, tx, publications, postCommit);
-          if (!reopened) throw unprocessable("Board chat thread not found");
-          thread = reopened as unknown as IssueRow;
-          state = "reopened";
+        } else if (CLOSED_ISSUE_STATUSES.has(thread.status) || input.assigneeAdapterOverrides !== undefined) {
+          const needsReopen = CLOSED_ISSUE_STATUSES.has(thread.status);
+          const updated = await issueSvc.update(
+            thread.id,
+            {
+              ...(needsReopen ? { status: "todo" } : {}),
+              ...(input.assigneeAdapterOverrides !== undefined ? { assigneeAdapterOverrides: input.assigneeAdapterOverrides } : {}),
+              actorUserId: askerUserId,
+              companyGuard: board.companyId,
+            },
+            tx,
+            publications,
+            postCommit,
+          );
+          if (!updated) throw unprocessable("Board chat thread not found");
+          thread = updated as unknown as IssueRow;
+          if (needsReopen) state = "reopened";
         }
         // A3: the thread's chat grant, in this transaction. A revoke that landed after the precheck still refuses.
         const grant = await writePlanningCanvasAgentGrant(tx, { actor: ctx.asker, board, agentId: agent.id, issueId: thread.id, source: "chat", now });

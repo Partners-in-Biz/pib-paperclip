@@ -1,11 +1,13 @@
 import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
 import { cardTitle } from "@/components/planning-canvas/nodes/typed-meta";
-import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, NotebookPen, Plus, Redo2, Search, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, NotebookPen, Plus, Redo2, Search, TriangleAlert, Undo2 } from "lucide-react";
 import { PresenceAvatars } from "@/components/planning-canvas/realtime/PresenceAvatars";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BoardSelect } from "@/components/planning-canvas/panels/sharing/BoardSections";
+import { BoardMenu } from "@/components/planning-canvas/panels/BoardMenu";
+import { SharedWithUsMenu } from "@/components/planning-canvas/partner/SharedWithUsMenu";
 import { ShareControls } from "@/components/planning-canvas/panels/sharing/ShareControls";
 import { CANVAS_BOARD_TEMPLATES } from "@/lib/planning-canvas-helpers";
 
@@ -45,13 +47,12 @@ export function BoardBar({ c }: { c: CanvasController }) {
     boards,
     personalNotes,
     setActiveBoardId,
+    setPartnerBoard,
+    selectedCompanyId,
     activeBoard,
-    boardTitle,
-    setBoardTitle,
     nodes,
     setViewport,
     dirty,
-    setDirty,
     snapEnabled,
     setSnapEnabled,
     notesDrawerOpen,
@@ -64,7 +65,6 @@ export function BoardBar({ c }: { c: CanvasController }) {
     createBoardMutation,
     saveTitleMutation,
     opStore,
-    deleteBoardMutation,
     exportBoardAsNoteMutation,
     focusNodeOnBoard,
     commitCanvasChange,
@@ -76,16 +76,9 @@ export function BoardBar({ c }: { c: CanvasController }) {
       <div className="flex flex-wrap items-center gap-2 max-md:w-full max-md:flex-nowrap max-md:overflow-x-auto max-md:*:shrink-0">
         <BoardSelect boards={boards} activeId={activeBoard?.id ?? ""} onSelect={setActiveBoardId} />
 
-        <input
-          type="text"
-          aria-label="Board title"
-          value={boardTitle}
-          onChange={(e) => {
-            setBoardTitle(e.target.value);
-            setDirty(true);
-          }}
-          className={`h-7 w-44 ${MOBILE_TAP_H} rounded-md border border-transparent bg-transparent px-2 text-sm font-semibold text-foreground outline-none hover:border-border focus:border-ring`}
-        />
+        <BoardMenu c={c} />
+
+        {selectedCompanyId ? <SharedWithUsMenu companyId={selectedCompanyId} onOpen={setPartnerBoard} /> : null}
 
         <Button
           type="button"
@@ -109,20 +102,6 @@ export function BoardBar({ c }: { c: CanvasController }) {
         </Button>
 
         <ShareControls c={c} />
-
-        {boards.length > 1 && activeBoard ? (
-          <Button
-            type="button"
-            size="icon-sm"
-            className={MOBILE_TAP_SIZE}
-            variant="ghost"
-            title="Delete board"
-            aria-label="Delete board"
-            onClick={() => deleteBoardMutation.mutate(activeBoard.id)}
-          >
-            <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
-          </Button>
-        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 max-md:w-full max-md:flex-nowrap max-md:overflow-x-auto max-md:*:shrink-0">

@@ -37,7 +37,15 @@ function rangeConditions(companyId: string, range?: FinanceDateRange) {
   return conditions;
 }
 
-export async function createFinanceEventInTransaction(tx: Db, publications: ActivityPublication[], companyId: string, data: Omit<typeof financeEvents.$inferInsert, "companyId" | "receiptHash" | "amountCents"> & { amountCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) {
+type FinanceEventInput = Omit<typeof financeEvents.$inferInsert, "companyId" | "receiptHash" | "amountCents"> & { amountCents: MoneyInput };
+type FinanceEventActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId">;
+
+export async function createFinanceEventInTransaction(tx: Db, publications: ActivityPublication[], companyId: string, data: FinanceEventInput, actor?: FinanceEventActor) {
+  return (await recordFinanceEventInTransaction(tx, publications, companyId, data, actor)).event;
+}
+
+/** Same as createFinanceEventInTransaction, and says whether a row was written (false: same key, same receipt). */
+export async function recordFinanceEventInTransaction(tx: Db, publications: ActivityPublication[], companyId: string, data: FinanceEventInput, actor?: FinanceEventActor) {
       const db = tx;
       const parsed = createFinanceEventSchema.safeParse({ ...data, occurredAt: data.occurredAt.toISOString() });
       if (!parsed.success) throw unprocessable("Invalid finance receipt", parsed.error.flatten());
@@ -50,7 +58,7 @@ export async function createFinanceEventInTransaction(tx: Db, publications: Acti
         if (existing) {
           if (existing.receiptHash !== receiptHash && existing.receiptHash !== legacyHash) throw conflict("Idempotency key already used for a different finance receipt");
           const [exact] = await db.select({ amount: sql<string>`${financeEvents.amountCents}::text` }).from(financeEvents).where(eq(financeEvents.id, existing.id));
-          return { ...existing, amountCentsExact: normalizeCents(exact.amount) };
+          return { event: { ...existing, amountCentsExact: normalizeCents(exact.amount) }, created: false };
         }
       }
       if (data.agentId) await assertBelongsToCompany(db, agents, data.agentId, companyId, "Agent");
@@ -73,7 +81,7 @@ export async function createFinanceEventInTransaction(tx: Db, publications: Acti
         action: "finance_event.reported", entityType: "finance_event", entityId: event.id,
         details: { amountCents: event.amountCents, amountCentsExact: values.amountCents, currency: event.currency, biller: event.biller, eventKind: event.eventKind, direction: event.direction },
       }, publications);
-      return { ...event, amountCentsExact: values.amountCents };
+      return { event: { ...event, amountCentsExact: values.amountCents }, created: true };
 }
 
 export function financeService(db: Db) {
@@ -82,7 +90,10 @@ export function financeService(db: Db) {
   const estimatedDebitExpr = sql<string>`coalesce(sum(case when ${financeEvents.direction} = 'debit' and ${financeEvents.estimated} = true and ${financeEvents.metadataJson}->>'source' is distinct from 'provider_cost_report' then ${financeEvents.amountCents} else 0 end), 0)`;
 
   return {
-    createEvent: async (companyId: string, data: Omit<typeof financeEvents.$inferInsert, "companyId" | "receiptHash" | "amountCents"> & { amountCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) => withAccountingTransaction(db, companyId, (tx, publications) => createFinanceEventInTransaction(tx, publications, companyId, data, actor)),
+    createEvent: async (companyId: string, data: FinanceEventInput, actor?: FinanceEventActor) => withAccountingTransaction(db, companyId, (tx, publications) => createFinanceEventInTransaction(tx, publications, companyId, data, actor)),
+
+    /** createEvent plus whether a row was written; a replay of the same receipt answers created: false. */
+    recordEvent: async (companyId: string, data: FinanceEventInput, actor?: FinanceEventActor) => withAccountingTransaction(db, companyId, (tx, publications) => recordFinanceEventInTransaction(tx, publications, companyId, data, actor)),
 
     summary: async (companyId: string, range?: FinanceDateRange) => {
       const conditions = rangeConditions(companyId, range);

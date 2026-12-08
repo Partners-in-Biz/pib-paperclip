@@ -57,6 +57,7 @@ import {
   type EnrollmentDraft,
 } from "./domain.js";
 import { failStep, personalVars } from "./mail.js";
+import { renderGaps } from "./merge.js";
 import { firstHeldLog, messagingSetup, providerPaused, readinessOf, recordProviderResult, type MessagingSetup, type OutboundMessage, type SendOutcome } from "./messaging.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { resolveRecipient } from "./recipient.js";
@@ -252,6 +253,12 @@ export async function sendMessagingStep(ctx: PluginContext, input: MessagingStep
   }
   const vars = await personalVars(ctx, companyId, campaign, contact);
   const composed = composeMessage(step, vars);
+  // The send guard: a value missing for this contact holds the step (nothing claimed, no provider call) until it is added.
+  const gaps = renderGaps([composed.text, ...Object.values(composed.template?.vars ?? {})], step, vars.custom);
+  if (gaps.length > 0) {
+    if (firstHeldLog(`${campaign.id}:merge:${gaps[0]}`)) ctx.logger.warn("Campaign message held: a merge field has no value for a contact", { campaignId: campaign.id, channel, gaps });
+    return "held";
+  }
   const key = campaignMessageKey(enrollment.id, step.position);
   const tooLong = messageLengthProblem(channel, composed.text, Boolean(composed.template));
   if (tooLong) {

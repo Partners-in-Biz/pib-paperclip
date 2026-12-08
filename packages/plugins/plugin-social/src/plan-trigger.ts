@@ -1,3 +1,4 @@
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 /**
  * The first plan for a scope.
  *
@@ -130,7 +131,7 @@ export type PlanOutcome =
  * call as often as you like. Throws on a database or host failure (`startPlan`
  * and `planSweep` catch).
  */
-export async function ensurePlanForScope(ctx: PluginContext, companyId: string, target: ResolvedScope): Promise<PlanOutcome> {
+export async function ensurePlanForScope(ctx: PluginContext, companyId: string, target: ResolvedScope, cause?: WakeActor): Promise<PlanOutcome> {
   if (!(await socialOn(ctx, companyId))) return { status: "off" };
   const { scope } = target;
   const handoffs = table(ctx, "handoffs");
@@ -169,15 +170,16 @@ export async function ensurePlanForScope(ctx: PluginContext, companyId: string, 
     assigneeAgentId: assignee.assigneeAgentId,
     assigneeUserId: assignee.assigneeUserId,
     wakeReason: "First social plan for a connected scope",
+    wakeActor: cause,
   });
   await ctx.db.execute(`UPDATE ${handoffs} SET issue_id = $3 WHERE key = $1 AND company_id = $2`, [key, companyId, issue.id]);
   return { status: "opened", issueId: issue.id };
 }
 
 /** `ensurePlanForScope` for the connect flow: never throws, so a failed plan never fails the connection. */
-export async function startPlan(ctx: PluginContext, companyId: string, target: ResolvedScope): Promise<PlanOutcome | null> {
+export async function startPlan(ctx: PluginContext, companyId: string, target: ResolvedScope, cause?: WakeActor): Promise<PlanOutcome | null> {
   try {
-    const outcome = await ensurePlanForScope(ctx, companyId, target);
+    const outcome = await ensurePlanForScope(ctx, companyId, target, cause);
     if (outcome.status === "opened") ctx.logger.info("Opened the first social plan", { companyId, scope: planScopeKey(target.scope), issueId: outcome.issueId });
     return outcome;
   } catch (error) {

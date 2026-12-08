@@ -1,6 +1,6 @@
 import { logger } from "../middleware/logger.js";
 import type { DurableChatWakeupRequest } from "./durable-chat-wakeup.js";
-import { wakeCausingActorFromActorRef, type WakeCausingActor } from "./heartbeat/causing-actor.js";
+import { wakeCausingActorFromActorRef, type SystemWakeOrigin, type WakeCausingActor } from "./heartbeat/causing-actor.js";
 
 type WakeupTriggerDetail = "manual" | "ping" | "callback" | "system";
 type WakeupSource = "timer" | "assignment" | "on_demand" | "automation";
@@ -32,6 +32,8 @@ export function queueIssueAssignmentWakeup(input: {
   contextSource: string;
   /** Who led to the wake; defaults to the requestedBy actor (PAR-12608 4.7). */
   causingActor?: WakeCausingActor;
+  /** Origin of the wake when no user or agent caused it (PAR-16697); `unattributed` when not named. */
+  systemOrigin?: SystemWakeOrigin;
   requestedByActorType?: "user" | "agent" | "system";
   requestedByActorId?: string | null;
   taskKey?: string | null;
@@ -65,7 +67,7 @@ export function queueIssueAssignmentWakeup(input: {
       causingActor: input.causingActor ?? wakeCausingActorFromActorRef({
         actorType: input.requestedByActorType ?? "system",
         actorId: input.requestedByActorId,
-      }),
+      }, input.systemOrigin ?? "unattributed"),
       requestedByActorType: input.requestedByActorType,
       requestedByActorId: input.requestedByActorId ?? null,
       ...(input.durableChatRequest

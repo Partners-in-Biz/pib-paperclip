@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import express from "express";
 import request from "supertest";
+
+/** What `request(app)` returns (a supertest TestAgent). */
+type Client = ReturnType<typeof request>;
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { assets, authUsers, companies, companyLogos, companyMemberships, createDb, executionWorkspaces, issues } from "@paperclipai/db";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -59,7 +62,7 @@ type Actor = Express.Request["actor"];
 type Ids = { companyId: string; ownerId: string; issueId: string; assetId: string; workspaceId: string };
 type Case = {
   row: string;
-  send: (client: request.SuperTest<request.Test>, ids: Ids) => request.Test;
+  send: (client: Client, ids: Ids) => request.Test;
   /** R's answer for O's object under `enforce`. */
   refused: (res: request.Response, ids: Ids) => void;
 };

@@ -2,15 +2,25 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { COCKPIT_ROUTE, SETUP_STATUS_ROUTE, withMemoryInstruction } from "@partnersinbiz/pib-plugin-kit";
 import { buildInstanceConfigSchema, DEFAULT_TIMEZONE } from "./config.js";
 import { SOCIAL_AGENT_CAPABILITIES, SOCIAL_AGENT_ICON, SOCIAL_AGENT_NAME, SOCIAL_HIRE_INSTRUCTIONS, SOCIAL_HIRE_ROLE } from "./hire.js";
-import { PLAN_ROUTINE_KEY, PLUGIN_ID, SOCIAL_AGENT_KEY, SOCIAL_PROJECT_KEY } from "./platforms.js";
+import { FEATURE_VIDEO_ROUTINE_KEY, PLAN_ROUTINE_KEY, PLUGIN_ID, REDDIT_ROUTINE_KEY, SOCIAL_AGENT_KEY, SOCIAL_PROJECT_KEY } from "./platforms.js";
 import { POST_CARD_SLOT } from "./slots.js";
-import { DESIRED_SKILLS, PIB_ONLY_SKILLS, PLAN_ROUTINE_DESCRIPTION, PLAN_ROUTINE_TITLE, SKILLS } from "./skills.js";
+import {
+  DESIRED_SKILLS,
+  FEATURE_VIDEO_ROUTINE_DESCRIPTION,
+  FEATURE_VIDEO_ROUTINE_TITLE,
+  PIB_ONLY_SKILLS,
+  PLAN_ROUTINE_DESCRIPTION,
+  PLAN_ROUTINE_TITLE,
+  REDDIT_ROUTINE_DESCRIPTION,
+  REDDIT_ROUTINE_TITLE,
+  SKILLS,
+} from "./skills.js";
 import { SOCIAL_TOOLS } from "./tools.js";
 
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.20.0",
+  version: "0.21.2",
   displayName: "Social",
   description:
     "Connect social accounts for PiB's own work or one CRM client at a time (Meta, LinkedIn, X, TikTok, YouTube, Pinterest, Reddit, Bluesky, Mastodon, Dribbble), draft posts, approve them (a team member by default; a client can approve on a link) and publish on schedule with retries. Inbox triage; Growth Lab. " +
@@ -89,6 +99,12 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "9,24,39,54 * * * *",
     },
     {
+      jobKey: "scan-reddit",
+      displayName: "Scan Reddit opportunities",
+      description: "Every 4 hours: scans configured subreddits and keywords for each enabled per-scope Reddit Watch rule and queues matching threads.",
+      schedule: "17 */4 * * *",
+    },
+    {
       jobKey: "score-posts",
       displayName: "Score posts (Growth Lab)",
       description: "Scores each post's 7-day engagement against the account's trailing 30-day median and tags post features (in code, plus one Jev call per post when a key is set).",
@@ -152,7 +168,7 @@ const manifest: PaperclipPluginManifestV1 = {
       adapterConfig: {
         paperclipSkillSync: { desiredSkills: DESIRED_SKILLS },
       },
-      permissions: { pluginTools: [PLUGIN_ID, "partnersinbiz.crm"] },
+      permissions: { pluginTools: [PLUGIN_ID, "partnersinbiz.crm", "partnersinbiz.studio"] },
       status: "paused",
       budgetMonthlyCents: 0,
       // One AGENTS.md for every Social agent: the hire's (never materialised by this plugin; kept for the host's drift check).
@@ -192,6 +208,50 @@ const manifest: PaperclipPluginManifestV1 = {
         },
       ],
       // No issueTemplate (see PLAN_ROUTINE_KEY): the host's own routine origin is what its dispatch and the Routines page expect.
+    },
+    {
+      routineKey: REDDIT_ROUTINE_KEY,
+      title: REDDIT_ROUTINE_TITLE,
+      description: REDDIT_ROUTINE_DESCRIPTION,
+      status: "active",
+      priority: "medium",
+      assigneeRef: { resourceKind: "agent", resourceKey: SOCIAL_AGENT_KEY },
+      projectRef: { resourceKind: "project", resourceKey: SOCIAL_PROJECT_KEY },
+      concurrencyPolicy: "skip_if_active",
+      catchUpPolicy: "skip_missed",
+      triggers: [
+        {
+          kind: "schedule",
+          label: "Daily 08:00",
+          enabled: true,
+          cronExpression: "0 8 * * *",
+          timezone: DEFAULT_TIMEZONE,
+          signingMode: null,
+          replayWindowSec: null,
+        },
+      ],
+    },
+    {
+      routineKey: FEATURE_VIDEO_ROUTINE_KEY,
+      title: FEATURE_VIDEO_ROUTINE_TITLE,
+      description: FEATURE_VIDEO_ROUTINE_DESCRIPTION,
+      status: "active",
+      priority: "medium",
+      assigneeRef: { resourceKind: "agent", resourceKey: SOCIAL_AGENT_KEY },
+      projectRef: { resourceKind: "project", resourceKey: SOCIAL_PROJECT_KEY },
+      concurrencyPolicy: "skip_if_active",
+      catchUpPolicy: "skip_missed",
+      triggers: [
+        {
+          kind: "schedule",
+          label: "Mon & Thu 10:00",
+          enabled: true,
+          cronExpression: "0 10 * * 1,4",
+          timezone: DEFAULT_TIMEZONE,
+          signingMode: null,
+          replayWindowSec: null,
+        },
+      ],
     },
   ],
   skills: [...SKILLS, ...PIB_ONLY_SKILLS].map((skill) => ({

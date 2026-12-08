@@ -30,6 +30,7 @@ import { plural } from "../engine/plain.js";
 import {
   actorLabel,
   assignableUser,
+  bool,
   canonicalSiteUrl,
   cockpitPath,
   companyInfo,
@@ -40,6 +41,7 @@ import {
   reqStr,
   SeoError,
   str,
+  strList,
   type Actor,
   type CompanyInfo,
   type Env,
@@ -49,7 +51,9 @@ import { assertWritable, clockFor, loadSprintContext, requireSprint, sprintCopy 
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { requireClient, scopeParam } from "./scope.js";
 import { cancelRehearsalIssues } from "./rehearsal.js";
-import { materialiseDueTasks, parkSprintTasks, startTasksNow, unparkSprintTasks } from "./tasks.js";
+import { CRAWL_GATE_SELF_CLEARS, crawlHoldLine } from "../engine/crawl-gate.js";
+import { crawlHoldReason } from "./crawl-hold.js";
+import { flagHandParkedTasks, materialiseDueTasks, PARK_ISSUES_MAX, parkSprintTasks, restoreParkedTasks, startTasksNow } from "./tasks.js";
 import { nextWeekToRelease } from "../engine/pacing.js";
 import { groupViews } from "./chunks.js";
 import { geoSummary } from "./geo.js";
@@ -63,6 +67,7 @@ import { autoLinkClientProject, siteLinkView } from "./site.js";
 import { autoLinkWordPressSite, sprintWordPressSite, wordPressSiteView } from "./wordpress.js";
 import { isCodeTask } from "../engine/site-change.js";
 import { geoLine } from "../engine/geo.js";
+import { checkLaunch, isGateHeld, launchOf, WAITING_FOR_LAUNCH } from "./launch.js";
 
 /** The plan to seed: `businessType` when given, else local for a client and software for our own sites. */
 export function businessTypeParam(params: Params, forClient: boolean): BusinessType {
@@ -241,8 +246,21 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
   // A client sprint works in the client's own project when one exists; the company SEO project is the fallback.
   // A rehearsal sprint has no issues, so it needs neither: no project is linked or created for it.
   if (!rehearsal) sprint = await autoLinkClientProject(env, sprint);
+  const requestedClientProjectId = str(params, "clientProjectId", { max: 200 });
+  if (client && !rehearsal && !sprint.clientProjectId && requestedClientProjectId) {
+    try {
+      const proj = (await env.ctx.projects.get(requestedClientProjectId, companyId)) as { archivedAt?: unknown } | null;
+      if (proj && !proj.archivedAt) {
+        await db.updateSprint(env.ctx.db, companyId, sprint.id, { client_project_id: requestedClientProjectId, project_id: requestedClientProjectId });
+        sprint = { ...sprint, clientProjectId: requestedClientProjectId, projectId: requestedClientProjectId };
+      }
+    } catch (error) {
+      env.ctx.logger.info("SEO requested clientProjectId skipped", { sprintId: sprint.id, projectId: requestedClientProjectId, error: errorMessage(error) });
+    }
+  }
   const projectId = rehearsal ? null : sprint.clientProjectId ?? (await ensureProject(env, companyId));
   const warnings: string[] = [];
+  if (start.warning) warnings.push(start.warning);
   try {
     // Opens nothing for a rehearsal sprint: the sprint stays without a root issue, so no task issue is opened below either.
     sprint = await ensureRootIssue(env, info, { ...sprint, projectId }, projectId);
@@ -250,11 +268,22 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     warnings.push(`Root issue not created yet (${errorMessage(error)}); the daily run retries.`);
   }
   await db.updateSprint(env.ctx.db, companyId, id, { current_day: clock.day, current_week: clock.week, current_phase: clock.phase });
+  // The site-live gate before any task issue opens (PAR-15787): under enforce a site that is not live holds the new sprint.
+  let waitingForLaunch: { reason: string } | null = null;
+  if (!rehearsal) {
+    try {
+      const gate = await checkLaunch(env, info, sprint);
+      if (gate.held) waitingForLaunch = { reason: gate.reason ?? "the site is not live yet" };
+      if (gate.warning) warnings.push(gate.warning);
+    } catch (error) {
+      warnings.push(`Site-live check: ${errorMessage(error)}`);
+    }
+  }
   let materialised = { created: 0, remaining: 0, errors: [] as string[] };
-  if (sprint.rootIssueId) {
+  if (sprint.rootIssueId && !waitingForLaunch) {
     materialised = await materialiseDueTasks(
       env,
-      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId },
+      { info, sprint, day: clock.day, agent: await resolveAgent(env, companyId), projectId, actor },
       { limit: 12 },
     );
     warnings.push(...materialised.errors);
@@ -268,7 +297,7 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     clientRef,
     clientName,
     startDate,
-    status: clock.runningStatus,
+    status: waitingForLaunch ? "paused" : clock.runningStatus,
     day: clock.day,
     week: clock.week,
     autopilotMode,
@@ -285,9 +314,12 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
     siteAccess: sprint.siteAccess,
     ...(rehearsal ? { rehearsal: true, note: REHEARSAL_NOTE } : {}),
     ...(wordpressLinked ? { wordpressSite: wordpressLinked } : {}),
+    ...(waitingForLaunch ? { waitingForLaunch } : {}),
     next: rehearsal
       ? "Read the plan with list-tasks or get-sprint; end the rehearsal with archive-sprint."
-      : wordpressLinked
+      : waitingForLaunch
+        ? `${WAITING_FOR_LAUNCH}: ${waitingForLaunch.reason}. No SEO work runs until the site is live; it is checked daily and the plan starts (Day 0) the day it is live. If it is live already, a person uses The site is live on the SEO page (mark-site-live).`
+        : wordpressLinked
         ? `Linked to the client's WordPress site ${wordpressLinked} through the PiB Connector: the agent makes SEO changes there itself. The agent verifies Search Console itself with the service account; anything only a person can do goes on the weekly Needs you issue. Wrong plan for this business? change-plan.`
         : "Link the site's repo project (link-site, or the sprint's Integrations tab) so code tasks open there. The agent verifies Search Console itself with the service account; anything only a person can do goes on the weekly Needs you issue. Wrong plan for this business? change-plan.",
   };
@@ -333,6 +365,8 @@ export function sprintView(sprint: db.Sprint, today: string, overview?: SprintOv
     clientName: sprint.clientName,
     ...(sprint.legacyClientName ? { legacyClientName: sprint.legacyClientName } : {}),
     status: sprint.status,
+    /** Why the sprint is paused (the person's reason, or the gate's); null for a resumed sprint or an old paused row with none. */
+    pausedReason: sprint.pausedReason,
     legacy: !sprint.seededAt,
     startDate: sprint.startDate,
     day: clock.day,
@@ -361,7 +395,9 @@ export function sprintView(sprint: db.Sprint, today: string, overview?: SprintOv
     /** The extras a person switched on for this sprint (AI search, Google Analytics, page groups); all off until then. */
     switches: switchesOf(sprint),
     site: siteLinkView(sprint),
-    ...(overview ? { tasks: overview.numbers, next: overview.next } : {}),
+    /** The site-live gate's record (verdict, reason, checkedAt, liveAt, pausedByGate = held as Waiting for launch); null before the first check. */
+    launch: launchOf(sprint),
+    ...(overview ? { tasks: overview.numbers, next: overview.next, ...(overview.crawlHold ? { crawlHold: overview.crawlHold } : {}) } : {}),
   };
 }
 
@@ -392,6 +428,8 @@ export async function getSprintTool(env: Env, companyId: string, params: Params)
     snapshots: snapshots.map((s) => ({ day: s.day, kind: s.kind, capturedOn: s.capturedOn, traffic: s.traffic, rankings: s.rankings, ...(on.geo ? { geo: s.geo } : {}), ...(on.ga4 ? { analytics: s.analytics } : {}) })),
     // AI-search readiness and how often sampled AI answers named the business (geo-audit, record-ai-mentions): only where a person switched AI search on.
     ...(on.geo ? { geo: await geoSummary(env, ctx.sprint).catch(() => null) } : {}),
+    ...(on.growthScout ? { competitors: ctx.sprint.competitorUrls } : {}),
+    outreachMaxAutoUsd: ctx.sprint.outreachMaxAutoUsd,
     scoreboard: ctx.sprint.scoreboard,
   };
 }
@@ -468,7 +506,10 @@ export async function sprintToday(env: Env, info: CompanyInfo, sprint: db.Sprint
   const next: string[] = [];
   const rehearsal = isRehearsalSprint(sprint);
   if (rehearsal) next.push(REHEARSAL_NOTE);
-  if (!isRunning(sprint.status)) next.push(`Sprint is ${sprint.status}; nothing runs until it is resumed.`);
+  if (isGateHeld(sprint)) next.push(`${WAITING_FOR_LAUNCH}: ${launchOf(sprint)?.reason ?? "the site is not live yet"}. Nothing runs until the site is live; it is checked daily.`);
+  else if (!isRunning(sprint.status)) next.push(`Sprint is ${sprint.status}; nothing runs until it is resumed.`);
+  const crawlHold = await crawlHoldReason(env, sprint).catch(() => null);
+  if (crawlHold) next.push(`${crawlHoldLine(crawlHold)}. Posts, pages and pitches wait; technical tasks keep opening, so fix the crawl block first. ${CRAWL_GATE_SELF_CLEARS}`);
   if (sprint.clientSignoff === "auto") {
     next.push("Client sign-off is automatic: for any page a client must approve, make previews with create-preview (one per page) and end your turn. The plugin parks the task, drafts the approval email and wakes you when the client has answered; never use Needs you or block-task for it. Carry on with the next due task meanwhile.");
   }
@@ -671,30 +712,75 @@ export async function setAutopilot(env: Env, companyId: string, actor: Actor, pa
 
 export async function setSprintStatus(env: Env, companyId: string, actor: Actor, params: Params, target: "paused" | "resume" | "archived") {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  // A paused sprint's rows a person parked by hand are flagged by issue identifier, so a later resume hands them back. Nothing else
+  // changes: the sprint stays paused, nothing is parked or restored, no comment is posted.
+  const parkIssues = target === "paused" ? strList(params, "parkIssues", { itemMax: 40 }) : [];
+  // dryRun only previews parkIssues: alone it must never fall through to a real pause (Vera, PAR-15785).
+  if (bool(params, "dryRun") === true && parkIssues.length === 0) throw new SeoError("dryRun works only with parkIssues: nothing was changed.");
+  if (parkIssues.length > 0) {
+    if (sprint.status !== "paused") throw new SeoError("parkIssues is for a sprint that is already paused: pause it first.");
+    if (parkIssues.length > PARK_ISSUES_MAX) throw new SeoError(`parkIssues takes at most ${PARK_ISSUES_MAX} issue identifiers`);
+    const result = await flagHandParkedTasks(env, sprint, parkIssues, bool(params, "dryRun") === true);
+    return { sprintId: sprint.id, status: sprint.status, ...result };
+  }
   const reason = str(params, "reason", { max: 1000 }) ?? null;
   const info = await companyInfo(env, companyId);
   let status: SprintStatus;
   if (target === "resume") {
     if (isRunning(sprint.status)) return { sprintId: sprint.id, status: sprint.status, unchanged: true };
+    // The site-live gate first (PAR-15787): a site that is still not live keeps the sprint paused, now as Waiting for launch (it
+    // starts by itself the day the site is live); a held sprint whose site is live starts with this check.
+    if (!isRehearsalSprint(sprint)) {
+      const gate = await checkLaunch(env, info, sprint, { resuming: true }).catch((error: unknown) => {
+        env.ctx.logger.info("SEO site-live check on resume failed; resuming", { sprintId: sprint.id, error: errorMessage(error) });
+        return null;
+      });
+      if (gate?.held) {
+        return {
+          sprintId: sprint.id,
+          status: "paused" as const,
+          previous: sprint.status,
+          waitingForLaunch: { reason: gate.reason ?? "the site is not live yet" },
+          next: `Not resumed: ${WAITING_FOR_LAUNCH.toLowerCase()} (${gate.reason ?? "the site is not live yet"}). The sprint is checked daily and starts by itself the day the site is live. If it is live, a person uses The site is live on the SEO page (mark-site-live).`,
+        };
+      }
+      if (gate?.released) {
+        return { sprintId: sprint.id, status: gate.status ?? "active", previous: sprint.status, siteLive: true, ...(gate.tasksRestored ? { tasksRestored: gate.tasksRestored } : {}), ...(gate.issuesOpened ? { issuesOpened: gate.issuesOpened } : {}) };
+      }
+    }
     status = nextSprintStatus("active", clockFor(sprint, info.today));
   } else {
     status = target;
   }
   await db.updateSprint(env.ctx.db, companyId, sprint.id, { status, paused_reason: target === "resume" ? null : reason });
+  // A person's pause, archive or resume takes the pause over from the gate: it is no longer lifted by the site going live.
+  if (launchOf(sprint)?.pausedByGate) await db.mergeLaunchFields(env.ctx.db, companyId, sprint.id, { pausedByGate: false });
   // Archiving a rehearsal sprint also closes any issue it still has (from before issues were refused for it): nobody has to clean up after a rehearsal.
   const rehearsal = isRehearsalSprint(sprint);
   if (rehearsal && target === "archived") {
     const closed = await cancelRehearsalIssues(env, sprint);
     return { sprintId: sprint.id, status, previous: sprint.status, rehearsal: true, issuesCancelled: closed.cancelled };
   }
-  // Pause stops the host waking the agent on the sprint's untouched task issues; resume puts them back (PAR-14132).
+  // Pause takes every agent task issue away from the agent (unassigned, backlog); resume hands the flagged ones back, as many as
+  // the sprint has room for, and the daily run restores the rest (PAR-14132, PAR-15785). Archive parks nothing new.
   let parked = 0;
-  if (!rehearsal && target === "paused") parked = await parkSprintTasks(env, sprint);
-  if (!rehearsal && target === "resume") await unparkSprintTasks(env, sprint);
+  let restored: { restored: number; remaining: number } | null = null;
+  if (!rehearsal && target === "paused") parked = await parkSprintTasks(env, sprint, "pause");
+  if (!rehearsal && target === "resume") restored = await restoreParkedTasks(env, { ...sprint, status }, { actor });
   if (sprint.rootIssueId) {
-    await commentOn(env, companyId, sprint.rootIssueId, `Sprint ${target === "resume" ? `resumed (${status})` : status} by ${actorLabel(actor)}${reason ? `: ${reason}` : ""}.`);
+    const parkedNote = parked ? ` ${parked} task issue${parked === 1 ? "" : "s"} parked (unassigned, backlog).` : "";
+    const restoredNote = restored?.restored ? ` ${restored.restored} parked task issue${restored.restored === 1 ? "" : "s"} handed back${restored.remaining ? `; ${restored.remaining} more follow with the daily run` : ""}.` : "";
+    await commentOn(env, companyId, sprint.rootIssueId, `Sprint ${target === "resume" ? `resumed (${status})` : status} by ${actorLabel(actor)}${reason ? `: ${reason}` : ""}.${parkedNote}${restoredNote}`);
   }
-  return { sprintId: sprint.id, status, previous: sprint.status, ...(parked ? { tasksParked: parked } : {}), ...(rehearsal ? { rehearsal: true } : {}) };
+  return {
+    sprintId: sprint.id,
+    status,
+    previous: sprint.status,
+    ...(parked ? { tasksParked: parked } : {}),
+    ...(restored?.restored ? { tasksRestored: restored.restored } : {}),
+    ...(restored?.remaining ? { tasksStillParked: restored.remaining } : {}),
+    ...(rehearsal ? { rehearsal: true } : {}),
+  };
 }
 
 export async function updateSprintTool(env: Env, companyId: string, actor: Actor, params: Params) {

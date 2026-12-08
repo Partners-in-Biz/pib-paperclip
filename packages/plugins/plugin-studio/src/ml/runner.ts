@@ -8,6 +8,8 @@
  *   node dist/ml/runner.mjs track --in <file> --from <s> --to <s>   face boxes at 5 samples per second (`track.ts`)
  *   node dist/ml/runner.mjs matte --engine local-fast --in <file> --from <s> --to <s> --out <file.mp4>
  *                                   colour over grey matte, one MP4 (`matte.ts`)
+ *   node dist/ml/runner.mjs matte --engine local-fine --model <modnet.onnx> ...   the same with MODNet (PAR-15819), a
+ *                                   file outside the repo whose SHA-256 must equal the pin in external-models.ts
  *
  * Exit codes are named (`EXIT`); on failure stdout holds `{"ok":false,"code":"<name>","error":"..."}`.
  */
@@ -18,6 +20,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT, RunnerError, type ExitName } from "./errors.js";
 import { parseTrackArgs, track } from "./track.js";
+import { MODNET, type ExternalModel } from "./external-models.js";
 import { matte, parseMatteArgs } from "./matte.js";
 
 export { EXIT, RunnerError, type ExitName };
@@ -89,6 +92,15 @@ export function readModel(ml: string, spec: ModelSpec): { bytes: Buffer; sha256:
   return { bytes, sha256 };
 }
 
+/** Reads a model kept outside the repo (`--model`) after checking its SHA-256 against the pin in external-models.ts. */
+export function readExternalModel(file: string, pin: ExternalModel): { bytes: Buffer; sha256: string } {
+  if (!existsSync(file)) throw new RunnerError("model_missing", `${pin.file} is missing at ${file} (place it with dist/ml/fetch-model.mjs)`);
+  const bytes = readFileSync(file);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (sha256 !== pin.sha256) throw new RunnerError("model_bad", `${file} SHA-256 ${sha256} differs from the pinned ${pin.sha256}`);
+  return { bytes, sha256 };
+}
+
 function peakRssMb(): number | null {
   try {
     const m = /VmHWM:\s+(\d+)/.exec(readFileSync("/proc/self/status", "utf8"));
@@ -127,15 +139,16 @@ export async function selftest(ml = mlDir()) {
   return { ok: true as const, runtime: { onnxruntime: ort.env.versions.node ?? ort.env.versions.common, path }, threads: THREADS, models, peakRssMb: peakRssMb() };
 }
 
-/** One hash-checked model session for the length of `use`. */
-async function withSession<T>(ml: string, spec: ModelSpec, use: (ort: Ort, session: Awaited<ReturnType<Ort["InferenceSession"]["create"]>>) => Promise<T>): Promise<T> {
+/** One hash-checked model session for the length of `use`: a shipped model (`ModelSpec`) or a pinned outside file. */
+async function withSession<T>(ml: string, model: ModelSpec | { path: string; pin: ExternalModel }, use: (ort: Ort, session: Awaited<ReturnType<Ort["InferenceSession"]["create"]>>) => Promise<T>): Promise<T> {
   const { ort } = loadRuntime(ml);
-  const { bytes } = readModel(ml, spec);
+  const { bytes } = "pin" in model ? readExternalModel(model.path, model.pin) : readModel(ml, model);
+  const name = "pin" in model ? model.pin.file : model.file;
   let session;
   try {
     session = await ort.InferenceSession.create(bytes, { intraOpNumThreads: THREADS, interOpNumThreads: 1 });
   } catch (e) {
-    throw new RunnerError("model_bad", `${spec.file} failed to load: ${(e as Error).message}`);
+    throw new RunnerError("model_bad", `${name} failed to load: ${(e as Error).message}`);
   }
   try {
     return await use(ort, session);
@@ -153,10 +166,11 @@ export async function runTrack(argv: string[], ml = mlDir()) {
 /** Colour over matte for one range (`matte.ts`); arguments (and the engine) are checked before any model loads. */
 export async function runMatte(argv: string[], ml = mlDir()) {
   const args = parseMatteArgs(argv);
-  return withSession(ml, MODELS[1]!, (ort, session) => matte(args, { ort, session }));
+  const model = args.engine === "local-fine" ? { path: args.model!, pin: MODNET } : MODELS[1]!;
+  return withSession(ml, model, (ort, session) => matte(args, { ort, session }));
 }
 
-const USAGE = "usage: runner.mjs --selftest | track --in <file> --from <s> --to <s> | matte --engine local-fast --in <file> --from <s> --to <s> --out <file.mp4>\n";
+const USAGE = "usage: runner.mjs --selftest | track --in <file> --from <s> --to <s> | matte --engine local-fast|local-fine [--model <file.onnx>] --in <file> --from <s> --to <s> --out <file.mp4>\n";
 
 export async function main(argv: string[]): Promise<number> {
   const mode = argv[0];

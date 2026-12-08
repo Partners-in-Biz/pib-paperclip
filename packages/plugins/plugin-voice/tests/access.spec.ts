@@ -43,6 +43,7 @@ describe("Voice access guard", () => {
     expect(ACCESS_TABLE.transcribe).toEqual({ resource: "voice.use", action: "create" });
     expect(ACCESS_TABLE["live-session"]).toEqual({ resource: "voice.use", action: "create" });
     expect(ACCESS_TABLE.speak).toEqual({ resource: "voice.use", action: "create" });
+    expect(ACCESS_TABLE["list-live-voices"]).toEqual({ resource: "voice.settings", action: "view" });
     for (const preset of Object.values(PRESETS)) {
       if (preset.id === "fullAccess") continue;
       expect(preset.permissions.filter((p) => p.startsWith("voice.")), preset.id).toEqual([]);
@@ -79,7 +80,7 @@ describe("Voice access guard", () => {
       // The manager preset (every area but Voice): the mic stays shut.
       await harness.ctx.state.set(accessGrantScope(COMPANY, OPERATOR), { preset: "manager", allow: [] });
       await harness.ctx.state.set(accessGrantScope(COMPANY, SETTINGS_ONLY), { allow: ["voice.settings:view", "voice.settings:edit"] });
-      await harness.ctx.state.set(accessGrantScope(COMPANY, GRANTED), { allow: ["voice.use:create", "voice.use:view"] });
+      await harness.ctx.state.set(accessGrantScope(COMPANY, GRANTED), { allow: ["voice.use:create", "voice.use:view"], scopeOverrides: { voice: "all" } });
       const as = (userId: string) => ({ companyId: COMPANY, actor: { type: "user" as const, userId } });
       return { harness, as };
     }

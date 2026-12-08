@@ -172,6 +172,10 @@ export function approvalWorld(opts: WorldOptions = {}) {
         if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("status = 'pending' AND content_hash = $3")) {
           return [{ n: String(links.filter((l) => l.post_id === params[0] && l.status === "pending" && l.content_hash === params[2] && Date.parse(String(l.expires_at)) > Date.now()).length) }];
         }
+        // M6: the partner decision reads one link by id.
+        if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("WHERE id = $1 AND company_id = $2 LIMIT 1")) {
+          return links.filter((l) => l.id === params[0]).map((l) => ({ id: l.id, status: l.status, content_hash: l.content_hash }));
+        }
         if (sql.includes(`SELECT DISTINCT company_id FROM ${T("client_approvals")}`)) return links.length ? [{ company_id: "co" }] : [];
         if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("WHERE post_id = $1 AND company_id = $2 ORDER BY created_at DESC")) {
           return links.filter((l) => l.post_id === params[0]).map((l) => ({ ...l })).reverse();
@@ -290,6 +294,16 @@ export function approvalWorld(opts: WorldOptions = {}) {
           let n = 0;
           for (const l of links) if (l.post_id === params[0] && l.status === "pending") (l.status = "superseded", (n += 1));
           return n;
+        }
+        // M6: the one write a partner decision makes: only a still-pending, unanswered link takes it.
+        if (sql.includes(`UPDATE ${T("client_approvals")} SET status = $3, answered_by_name = $4`)) {
+          const l = links.find((x) => x.id === params[0] && x.status === "pending" && !x.answered_at && Date.parse(String(x.expires_at)) > Date.now());
+          if (!l) return 0;
+          l.status = params[2];
+          l.answered_by_name = params[3];
+          l.answer_note = params[4];
+          l.answered_at = new Date().toISOString();
+          return 1;
         }
         if (sql.includes(`UPDATE ${T("client_approvals")} SET notified_at = now()`)) {
           const l = links.find((x) => x.id === params[0] && !x.notified_at);

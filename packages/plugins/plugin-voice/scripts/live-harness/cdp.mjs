@@ -53,7 +53,11 @@ export function openSession(wsUrl) {
     socket.addEventListener("open", () => resolve());
     socket.addEventListener("error", () => reject(new Error(`CDP socket failed: ${wsUrl}`)));
   });
-  return ready.then(() => ({ send, evaluate, click, close: () => socket.close() }));
+  /** Runs `source` before the page's own scripts on every new document. */
+  const inject = (source) => send("Page.addScriptToEvaluateOnNewDocument", { source });
+  const navigate = (url) => send("Page.navigate", { url });
+  const prepare = async () => { await send("Page.enable"); await send("Runtime.enable"); };
+  return ready.then(() => ({ send, evaluate, click, inject, navigate, prepare, close: () => socket.close() }));
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

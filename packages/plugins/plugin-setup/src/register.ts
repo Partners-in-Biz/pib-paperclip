@@ -15,7 +15,7 @@ import { effectiveModules, ForbiddenError, SetupError } from "./modules.js";
 import { NAMESPACE, PLUGIN_ID } from "./namespace.js";
 import { approveStarterPack, bootstrapCompany, isOwnerCompany, loadNewCompany, recordStep, rememberNewCompany, startTemplateHire, starterPackForImport, templateDraft, templatesForOps } from "./new-company.js";
 import { registerTemplateTools } from "./template-tools.js";
-import { backfillEntitlements, loadSetup, message, moduleView, setEntitlements, onDriveBind, onDriveBindingEvent, onStatusEvent, reemitModules, refreshFinishIssue, rememberInstalled, reportMemory, reportStatuses, saveModules, weeklyFinishSetup } from "./service.js";
+import { backfillEntitlements, listCompanyEntitlements, loadSetup, message, moduleView, setEntitlements, onDriveBind, onDriveBindingEvent, onStatusEvent, reemitModules, refreshFinishIssue, rememberInstalled, reportMemory, reportStatuses, saveModules, weeklyFinishSetup } from "./service.js";
 
 /**
  * Registers everything; exported for tests. Actions, tools and API routes go through the access guard
@@ -86,6 +86,14 @@ export function registerSetup(ctx: PluginContext): AccessGuard {
       return { ok: true, ...(await saveModules(ctx, { companyId, modules: params.modules, userId: context.actor.userId })) };
     }),
   );
+  g.action("setup.list-entitlements", (params, context) =>
+    refusable(async () => {
+      if (context.actor.type !== "user" || !context.actor.userId) throw new ForbiddenError("Only a board user can view entitlements");
+      if (!(await isOperatorAdmin(ctx, context.actor.userId))) throw new ForbiddenError("Only an owner or admin of the operator company can view entitlements, and only from that company's own page");
+      const companyIds = Array.isArray(params.companyIds) ? params.companyIds.filter((id): id is string => typeof id === "string") : undefined;
+      return { ok: true, ...(await listCompanyEntitlements(ctx, { companyIds })) };
+    }),
+  );
   // What a company bought. Only an owner or admin of the operator company (ours) may write it, from that company's
   // own page: the host does not pass an instance-admin flag to plugin actions, so a client's own owner is refused.
   // The host overwrites `params.companyId` with the page's company, so the company to change is `params.targetCompanyId`.
@@ -108,7 +116,7 @@ export function registerSetup(ctx: PluginContext): AccessGuard {
   g.action("setup.refresh-issue", async (params, context) => {
     const companyId = requiredCompany(context);
     if (params.installed) await rememberInstalled(ctx, params.installed);
-    return refreshFinishIssue(ctx, companyId, { allowCreate: true });
+    return refreshFinishIssue(ctx, companyId, { allowCreate: true, wakeActor: context.actor.userId ? { actorUserId: context.actor.userId } : undefined });
   });
   // The Setup page reports what it read from LLM Wiki (Company wiki).
   g.action("setup.report-memory", async (params, context) => {

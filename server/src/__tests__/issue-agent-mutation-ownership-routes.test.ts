@@ -389,6 +389,8 @@ function createRunContextDb(
     // generic issue fixture here would invent an unrelated replay row.
     if (settledRecoveryQuery) return [];
     const keys = Object.keys(selection);
+    // The company's member-restriction mode (PAR-15261); this fixture company has none.
+    if (keys.length === 1 && keys[0] === "mode") return [{ mode: "off" }];
     if (keys.includes("entityId")) return [];
     if (keys.includes("contextSnapshot")) return runRows;
     if (keys.includes("agentCompanyId")) return runRows;
@@ -3459,6 +3461,8 @@ describe("agent issue mutation checkout ownership", () => {
       }];
       const rowsForSelection = (selection: Record<string, unknown>) => {
         const keys = Object.keys(selection);
+        // The company's member-restriction mode (PAR-15261); this fixture company has none.
+        if (keys.length === 1 && keys[0] === "mode") return [{ mode: "off" }];
         if (keys.includes("entityId")) return [];
         if (keys.includes("contextSnapshot")) return runRows;
         if (keys.includes("watchdogAgentId")) return watchdogRows;

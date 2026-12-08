@@ -85,7 +85,7 @@ export function fakeCtx(options: {
   coreIssues?: Row[];
   runs?: Row[];
   /** What `ctx.access.members.list` answers; omit and the capability is missing (the call throws). */
-  members?: Array<{ principalType: string; status: string; membershipRole: string | null }>;
+  members?: Array<{ principalType: string; principalId?: string; status: string; membershipRole: string | null }>;
   /** Company secrets by id, for `ctx.secrets.resolve`. */
   secrets?: Record<string, string>;
   /** `ctx.goals`: present when true (the capability granted). */
@@ -160,12 +160,15 @@ export function fakeCtx(options: {
   const emitted: Array<{ name: string; companyId: string; payload: unknown }> = [];
   const handlers = new Map<string, Array<(event: PluginEvent) => Promise<void>>>();
   const actions = new Map<string, (params: Record<string, unknown>, context: unknown) => Promise<unknown>>();
+  const dataHandlers = new Map<string, (params: Record<string, unknown>, context: unknown) => Promise<unknown>>();
   const jobs = new Map<string, () => Promise<void>>();
   const tools = new Map<string, (params: unknown, run: unknown) => Promise<unknown>>();
   const issues = new Map<string, FakeIssue>();
   const comments: Array<{ id: string; issueId: string; body: string; companyId: string; authorAgentId?: string; authorUserId?: string | null; createdAt: string; deletedAt?: string | null }> = [];
   const wakeups: string[] = [];
   const wakeReasons: Array<{ issueId: string; reason?: string }> = [];
+  /** Every requestWakeup with its full options, so a test can read the actor it names (PAR-17088). */
+  const wakeOptions: Array<{ issueId: string; companyId: string; options: Record<string, unknown> }> = [];
   const updates: Array<{ issueId: string; patch: Partial<FakeIssue> }> = [];
   const state = new Map<string, unknown>();
   const configs = options.savedConfigs ?? {};
@@ -200,6 +203,7 @@ export function fakeCtx(options: {
       },
     },
     actions: { register: (key: string, fn: (params: Record<string, unknown>, context: unknown) => Promise<unknown>) => actions.set(key, fn) },
+    data: { register: (key: string, fn: (params: Record<string, unknown>, context: unknown) => Promise<unknown>) => dataHandlers.set(key, fn) },
     jobs: { register: (key: string, fn: () => Promise<void>) => jobs.set(key, fn) },
     tools: { register: (name: string, _decl: unknown, fn: (params: unknown, run: unknown) => Promise<unknown>) => tools.set(name, fn) },
     config: { get: async (companyId: string) => configs[companyId] ?? {} },
@@ -372,9 +376,10 @@ export function fakeCtx(options: {
       relations: {
         get: async () => ({ blockedBy: [] }),
       },
-      requestWakeup: async (issueId: string, _companyId: string, options?: { reason?: string }) => {
+      requestWakeup: async (issueId: string, companyId: string, options?: { reason?: string } & Record<string, unknown>) => {
         wakeups.push(issueId);
         wakeReasons.push({ issueId, reason: options?.reason });
+        wakeOptions.push({ issueId, companyId, options: options ?? {} });
         return { queued: true };
       },
     },
@@ -392,7 +397,7 @@ export function fakeCtx(options: {
     return id;
   }
 
-  return { ctx, store, db, emitted, handlers, actions, jobs, tools, issues, comments, wakeups, wakeReasons, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
+  return { ctx, store, db, emitted, handlers, actions, dataHandlers, jobs, tools, issues, comments, wakeups, wakeReasons, wakeOptions, updates, state, configs, agents, paused, invokes, resumes, routines, grants, skillCalls, documents, hostGoals, runStatusMap, fire, userComment };
 }
 
 export function fixedClock(iso: string) {

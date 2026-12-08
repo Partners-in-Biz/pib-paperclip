@@ -137,6 +137,49 @@ export type PlanningCanvasMemberAccess = (typeof PLANNING_CANVAS_MEMBER_ACCESS)[
 export const PLANNING_CANVAS_ACCESS_LEVELS = ["none", "view", "comment", "edit", "admin"] as const;
 export type PlanningCanvasAccessLevel = (typeof PLANNING_CANVAS_ACCESS_LEVELS)[number];
 
+/** Level a linked partner company gets on a board shared with it directly (M5, PAR-16414). */
+export const PLANNING_CANVAS_PARTNER_ACCESS = ["view", "comment", "edit"] as const;
+export type PlanningCanvasPartnerAccess = (typeof PLANNING_CANVAS_PARTNER_ACCESS)[number];
+
+/** `planning_canvases.partner_project_access`: what the partners of the board's Shared Project get. */
+export const PLANNING_CANVAS_PARTNER_PROJECT_ACCESS = ["none", "view", "comment", "edit"] as const;
+export type PlanningCanvasPartnerProjectAccess = (typeof PLANNING_CANVAS_PARTNER_PROJECT_ACCESS)[number];
+
+export const PLANNING_CANVAS_PARTNER_SHARE_STATUSES = ["active", "revoked"] as const;
+export type PlanningCanvasPartnerShareStatus = (typeof PLANNING_CANVAS_PARTNER_SHARE_STATUSES)[number];
+
+/** One direct share of a board with a linked partner company, as the host's admins see it. */
+export interface PlanningCanvasPartnerShare {
+  id: string;
+  boardId: string;
+  partnerCompanyId: string;
+  partnerCompanyName: string | null;
+  access: PlanningCanvasPartnerAccess;
+  status: PlanningCanvasPartnerShareStatus;
+  /** False when the partner link is no longer active: the share then grants nothing. */
+  linkActive: boolean;
+  sharedByUserId: string | null;
+  createdAt: string;
+}
+
+/** `GET .../:boardId/partner-shares`: the shares, and the linked partners the board could be shared with. */
+export interface PlanningCanvasPartnerSharesRead {
+  shares: PlanningCanvasPartnerShare[];
+  candidates: Array<{ companyId: string; name: string }>;
+}
+
+/** One board another company shared with the caller's company (`GET .../planning-canvases/shared-with-us`). */
+export interface PlanningCanvasSharedWithUs {
+  id: string;
+  companyId: string;
+  companyName: string;
+  title: string;
+  description: string;
+  access: PlanningCanvasPartnerAccess;
+  updatedAt: string;
+  sharedAt: string;
+}
+
 /** Limits. Board caps count live items only; tombstones do not count. */
 export const PLANNING_CANVAS_LIMITS = {
   itemKeyMaxLength: 100,
@@ -266,11 +309,12 @@ export interface PlanningCanvasEmbedData {
   props: Record<string, PlanningCanvasEmbedProp>;
 }
 
-/** Preview text of a web link, fetched by the server on a click (D3). Any editor may write it: never trusted. */
+/** Preview metadata of a web link, fetched by the server on a click (D3). Any editor may write it: never trusted. */
 export interface PlanningCanvasWebLinkPreview {
   title: string;
   description: string;
   siteName: string;
+  image?: string;
   fetchedAt: string;
 }
 

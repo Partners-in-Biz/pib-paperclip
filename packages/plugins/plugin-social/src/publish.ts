@@ -56,11 +56,13 @@ import {
 } from "./db.js";
 import { assertDestination, needsRefreshBeforePublish, nextDestinationState, rollupPostStatus, SocialError } from "./domain.js";
 import { openManualPostIssue, openPublishFailureIssue } from "./issues.js";
+import { parseRedditUrl, parseTweetUrl } from "./post-target.js";
 import { graphemeLength } from "./oauth/providers/bluesky.js";
 import { xWeightedLength } from "./oauth/providers/x.js";
 import { ProviderHttpError } from "./oauth/http.js";
 import { providerFor } from "./oauth/registry.js";
 import type { PublishOutcome, PublishRequest } from "./oauth/types.js";
+import { tiktokOptionsOf, tiktokRequestProblems } from "./oauth/providers/tiktok-post.js";
 import { moduleGate } from "./modules.js";
 import { isSocialPlatform, PLATFORM_LABELS, PLATFORM_LIMITS, type SocialPlatform } from "./platforms.js";
 
@@ -73,6 +75,7 @@ export function buildPublishRequest(post: Pick<PostRow, "body" | "media" | "over
     title: pick(override.title),
     link: pick(override.link),
     privacy: pick(override.privacy),
+    tiktok: platform === "tiktok" ? tiktokOptionsOf(override) : undefined,
     subreddit: pick(override.subreddit),
     boardId: pick(override.boardId),
     firstComment: pick(post.first_comment),
@@ -82,9 +85,19 @@ export function buildPublishRequest(post: Pick<PostRow, "body" | "media" | "over
   };
 }
 
-/** Only X publishes a reply or quote target. Elsewhere the post would go out as a plain post, so it is refused (at validation and again at publish). */
+/** X supports X replies and quotes; Reddit supports Reddit thread/comment replies. Any other platform or mismatched URL is refused. */
 export function unsupportedTargetProblem(platform: SocialPlatform, request: Pick<PublishRequest, "replyToUrl" | "quoteUrl">): string | null {
-  if (platform === "x" || !(request.replyToUrl || request.quoteUrl)) return null;
+  if (!(request.replyToUrl || request.quoteUrl)) return null;
+  if (platform === "x") {
+    if (request.replyToUrl && !parseTweetUrl(request.replyToUrl)) return "X can only reply to an x.com link; remove this destination or change replyToUrl";
+    if (request.quoteUrl && !parseTweetUrl(request.quoteUrl)) return "X can only quote an x.com link; remove this destination or change quoteUrl";
+    return null;
+  }
+  if (platform === "reddit") {
+    if (request.quoteUrl) return "Reddit cannot quote a post; remove this destination or quoteUrl";
+    if (request.replyToUrl && parseRedditUrl(request.replyToUrl)) return null;
+    return "Reddit can only reply to a reddit.com thread or comment link; remove this destination or change replyToUrl";
+  }
   return `${PLATFORM_LABELS[platform]} cannot reply to or quote an X post yet; remove this destination or the ${request.replyToUrl ? "replyToUrl" : "quoteUrl"}`;
 }
 
@@ -108,12 +121,15 @@ export function validateDestination(platform: SocialPlatform, request: PublishRe
   const length = platform === "x" ? xWeightedLength(request.link && !request.text.includes(request.link) ? `${request.text}\n\n${request.link}` : request.text)
     : platform === "bluesky" ? graphemeLength(request.text)
     : Array.from(request.text).length;
-  const maxText = platform === "x" && accountMeta.longPosts ? 25_000 : limits.maxText;
+  const redditReply = platform === "reddit" && Boolean(request.replyToUrl && parseRedditUrl(request.replyToUrl));
+  const maxText = platform === "x" && accountMeta.longPosts ? 25_000 : redditReply ? 10_000 : limits.maxText;
   if (length > maxText) problems.push(`${label} text is ${length} characters; the limit is ${maxText}. Add a ${label} override.`);
-  if (platform === "reddit" && !request.subreddit && !accountMeta.defaultSubreddit) problems.push("Reddit needs a subreddit (post override or account default)");
+  if (platform === "reddit" && !redditReply && !request.subreddit && !accountMeta.defaultSubreddit) problems.push("Reddit needs a subreddit (post override or account default)");
   if (platform === "pinterest" && !request.boardId && !accountMeta.boardId) problems.push("Pinterest needs a board");
-  if (platform === "reddit" && !(request.title ?? request.text.split("\n")[0] ?? "").trim()) problems.push("Reddit needs a title");
+  if (platform === "reddit" && !redditReply && !(request.title ?? request.text.split("\n")[0] ?? "").trim()) problems.push("Reddit needs a title");
+  if (redditReply && !request.text.trim()) problems.push("Reddit reply needs text");
   if (!request.text && request.media.length === 0 && !request.link) problems.push(`${label} needs text or media`);
+  if (platform === "tiktok") problems.push(...tiktokRequestProblems(request, accountMeta.manual === true));
   return problems;
 }
 

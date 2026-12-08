@@ -8,12 +8,15 @@ import { asParams, SeoError, type Actor, type Env, type Params } from "./service
 import * as data from "./service/data.js";
 import * as gsc from "./service/gsc.js";
 import * as indexing from "./service/indexing.js";
+import * as launch from "./service/launch.js";
 import * as needsYou from "./service/needs-you.js";
 import * as pageApply from "./service/page-apply.js";
 import * as pageTools from "./service/page-tools.js";
 import * as setup from "./service/setup.js";
 import * as site from "./service/site.js";
 import * as optimize from "./service/optimize.js";
+import * as outreach from "./service/outreach.js";
+import * as scout from "./service/scout.js";
 import * as facts from "./service/facts.js";
 import * as geo from "./service/geo.js";
 import * as redesign from "./service/redesign.js";
@@ -23,6 +26,8 @@ import * as clientSignoff from "./service/client-signoff.js";
 import * as report from "./service/report.js";
 import * as cancel from "./service/cancel.js";
 import * as rehearsalPreview from "./service/rehearsal-preview.js";
+import * as cityPage from "./service/city-page.js";
+import * as gbp from "./service/gbp.js";
 import * as preview from "./service/preview.js";
 import * as previewDecisions from "./service/preview-decisions.js";
 import * as playbook from "./service/playbook.js";
@@ -32,6 +37,7 @@ import * as sprints from "./service/sprints.js";
 import * as switches from "./service/switches.js";
 import * as tasks from "./service/tasks.js";
 import * as thread from "./service/thread.js";
+import * as topicalMap from "./service/topical-map.js";
 
 type Handler = (env: Env, companyId: string, actor: Actor, params: Params) => Promise<unknown>;
 
@@ -50,6 +56,9 @@ export const HANDLERS: Record<string, Handler> = {
   "resume-sprint": (env, c, a, p) => sprints.setSprintStatus(env, c, a, p, "resume"),
   "archive-sprint": (env, c, a, p) => sprints.setSprintStatus(env, c, a, p, "archived"),
   "post-digest": (env, c, a, p) => sprints.postDigest(env, c, a, p),
+  // The site-live gate (PAR-15787): check now (person or agent), mark live (a person only).
+  "check-site-live": (env, c, a, p) => launch.checkSiteLiveTool(env, c, a, p),
+  "mark-site-live": (env, c, a, p) => launch.markSiteLive(env, c, a, p),
   // Tasks
   "list-tasks": (env, c, _a, p) => tasks.listTasksTool(env, c, p),
   "start-task": (env, c, a, p) => tasks.startTask(env, c, a, p),
@@ -59,7 +68,7 @@ export const HANDLERS: Record<string, Handler> = {
   "attach-task-issue": (env, c, a, p) => tasks.attachTaskIssue(env, c, a, p),
   "add-task": (env, c, a, p) => tasks.addTask(env, c, a, p),
   "start-tasks-now": (env, c, a, p) => tasks.startTasksNow(env, c, a, p),
-  "compact-task-thread": (env, c, _a, p) => thread.compactTaskThreadTool(env, c, p),
+  "compact-task-thread": (env, c, a, p) => thread.compactTaskThreadTool(env, c, p, a),
   "split-task": (env, c, a, p) => chunks.splitTaskTool(env, c, a, p),
   // Client previews
   "cancel-previews": (env, c, a, p) => cancel.cancelPreviews(env, c, a, p),
@@ -72,6 +81,7 @@ export const HANDLERS: Record<string, Handler> = {
   "review-preview": (env, c, a, p) => preview.reviewPreview(env, c, a, p),
   "set-rehearsal-preview": (env, c, a, p) => rehearsalPreview.setRehearsalPreview(env, c, a, p),
   "list-previews": (env, c, _a, p) => preview.listPreviews(env, c, p),
+  "city-page-check": (env, c, _a, p) => cityPage.cityPageCheckTool(env, c, p),
   // pr_only page apply grants (PAR-9493): a person or a sign-off delegate opens or closes a task's pages; the handlers check the actor.
   "approve-page-apply": (env, c, a, p) => pageApply.approvePageApply(env, c, a, p),
   "revoke-page-apply": (env, c, a, p) => pageApply.revokePageApply(env, c, a, p),
@@ -123,6 +133,8 @@ export const HANDLERS: Record<string, Handler> = {
   "bing-add-site": (env, c, _a, p) => indexing.bingAddSiteTool(env, c, p),
   "bing-verify-site": (env, c, _a, p) => indexing.bingVerifySiteTool(env, c, p),
   "bing-submit": (env, c, _a, p) => indexing.bingSubmitTool(env, c, p),
+  "bing-report": (env, c, _a, p) => indexing.bingReportTool(env, c, p),
+  "record-bing-ai-report": (env, c, a, p) => indexing.recordBingAiReportTool(env, c, a, p),
   // Site repo
   "list-site-projects": (env, c, _a, p) => site.listSiteProjectsTool(env, c, p),
   "link-site": (env, c, a, p) => site.linkSiteTool(env, c, a, p),
@@ -138,8 +150,12 @@ export const HANDLERS: Record<string, Handler> = {
   "record-finding": (env, c, a, p) => data.recordFinding(env, c, a, p),
   "resolve-finding": (env, c, _a, p) => data.resolveFindingTool(env, c, p),
   "audit-summary": (env, c, _a, p) => snapshots.auditSummaryTool(env, c, p),
+  // Google Business Profile (PAR-16197 T5a)
+  "record-gbp-snapshot": (env, c, a, p) => gbp.recordGbpSnapshotTool(env, c, a, p),
+  "gbp-check": (env, c, _a, p) => gbp.gbpCheckTool(env, c, p),
   // AI search (GEO) and Google Analytics
   "geo-audit": (env, c, a, p) => geo.geoAuditTool(env, c, a, p),
+  "probe-ai-visibility": (env, c, a, p) => geo.probeAiVisibilityTool(env, c, a, p),
   "record-ai-mentions": (env, c, a, p) => geo.recordAiMentionsTool(env, c, a, p),
   "list-ai-mentions": (env, c, _a, p) => geo.listAiMentionsTool(env, c, p),
   "connect-ga4": (env, c, a, p) => analytics.connectGa4Tool(env, c, a, p),
@@ -153,6 +169,20 @@ export const HANDLERS: Record<string, Handler> = {
   "get-playbook": (env, c, a, p) => playbook.getPlaybookTool(env, c, a, p),
   "propose-playbook-change": (env, c, a, p) => playbook.proposePlaybookChangeTool(env, c, a, p),
   "decide-playbook-change": (env, c, a, p) => playbook.decidePlaybookChangeTool(env, c, a, p),
+  // Citation / listicle outreach ledger (0.56.0)
+  "add-outreach-target": (env, c, a, p) => outreach.addOutreachTargetTool(env, c, a, p),
+  "list-outreach-targets": (env, c, _a, p) => outreach.listOutreachTargetsTool(env, c, p),
+  "update-outreach-target": (env, c, a, p) => outreach.updateOutreachTargetTool(env, c, a, p),
+  "verify-outreach-live": (env, c, a, p) => outreach.verifyOutreachLiveTool(env, c, a, p),
+  // Growth Scout: trend pages, free tools & competitor watch (0.56.0)
+  "record-scout-ideas": (env, c, a, p) => scout.recordScoutIdeasTool(env, c, a, p),
+  "list-scout-ideas": (env, c, _a, p) => scout.listScoutIdeasTool(env, c, p),
+  "update-scout-idea": (env, c, a, p) => scout.updateScoutIdeaTool(env, c, a, p),
+  "set-competitors": (env, c, a, p) => scout.setCompetitorsTool(env, c, a, p),
+  // Semantic SEO Topical Map (0.57.0)
+  "get-topical-map": (env, c, _a, p) => topicalMap.getTopicalMapTool(env, c, p),
+  "set-topical-map": (env, c, a, p) => topicalMap.setTopicalMapTool(env, c, a, p),
+  "audit-topical-map": (env, c, _a, p) => topicalMap.auditTopicalMapTool(env, c, p),
 };
 
 /** Page-only actions (people press a button; no agent tool): reached through the UI's `seo.call*` action of their permission. */
@@ -170,6 +200,8 @@ export const UI_ONLY_HANDLERS: Record<string, Handler> = {
   "set-release-through": (env, c, a, p) => sprints.setReleaseThrough(env, c, a, p),
   // A signed-in person gives Needs you items the SEO agent can do back to it (the handler checks the actor itself).
   "needs-you-give": (env, c, a, p) => needsYou.giveNeedsYouToAgent(env, c, a, p),
+  // A signed-in person opens the host's New Task popup prefilled from any open Needs you item.
+  "needs-you-give-prepare": (env, c, a, p) => needsYou.prepareNeedsYouGive(env, c, a, p),
   // A signed-in person decides previews, undoes an unapplied decision, or confirms a client's email approval (PAR-9131 T1c).
   // The handlers take the actor only from the authenticated context and refuse anyone else with "Do not retry".
   "decide-preview": (env, c, a, p) => previewDecisions.decidePreview(env, c, a, p),

@@ -54,6 +54,11 @@ export function nextSprintStatus(current: SprintStatus, clock: SprintClock): Spr
   return clock.runningStatus;
 }
 
+/** A paused or archived sprint is frozen: no new task issue is opened for it, no sweep hands its work to anybody (PAR-15785). */
+export function isFrozenSprint(sprint: { status: string }): boolean {
+  return sprint.status === "paused" || sprint.status === "archived";
+}
+
 export function isRunning(status: SprintStatus): boolean {
   return status === "pre_launch" || status === "active" || status === "compounding";
 }

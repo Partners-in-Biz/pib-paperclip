@@ -45,7 +45,7 @@ describe("schema v3: FEATURE_VERSION decides the version stamp", () => {
   it("reads 1, 2 and 3 (and 4) and refuses 6 with unsupported_version", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(3);
     for (const v of [1, 2, 3]) expect(normalizeEdit(video({}, v)).schemaVersion).toBe(1);
-    expect(refused(video({}, 6))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
+    expect(refused(video({}, 7))).toMatchObject({ reason: "unsupported_version", path: "schemaVersion", code: "bad_edit" });
   });
 
   it("every leaf a full doc emits has a row, and every v1-v3 row is emitted (no stale rows)", () => {

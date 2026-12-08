@@ -201,10 +201,19 @@ export interface Sprint {
   changePolicy: ChangePolicy;
   /** Google / Bing / IndexNow verification and indexing follow-up state. */
   verification: Record<string, unknown>;
-  /** The 0.23.0 extras, each off until a person switches it on for this sprint (engine/switches.ts). */
+  /** The 0.23.0 + 0.56.0 extras, each off until a person switches it on for this sprint (engine/switches.ts). */
   geoEnabled: boolean;
   ga4Enabled: boolean;
   chunksEnabled: boolean;
+  geoWeeklyEnabled: boolean;
+  growthScoutEnabled: boolean;
+  videoRepurposeEnabled: boolean;
+  /** Competitor sites watched when Growth Scout is on. */
+  competitorUrls: Array<{ name: string; url: string; blogUrl?: string | null; changelogUrl?: string | null; rssUrl?: string | null }>;
+  /** Max USD auto-approved for outreach placements (0 = always ask owner via Cockpit Decide). */
+  outreachMaxAutoUsd: number;
+  /** Semantic SEO Topical Map (Central Entity, Source Context, Core Section vs Outer Section + Query Fan-Out). */
+  topicalMap: Record<string, unknown>;
   /** auto: template tasks open by the calendar. manual: they open only when a person starts their week (engine/sprint.ts). */
   pacing: Pacing;
   /** auto: the plugin waits for the client, drafts the approval email and applies what the client approved (service/client-signoff.ts). */
@@ -219,7 +228,7 @@ const SPRINT_SELECT = `id, company_id, name, site_url, site_name, client_kind, c
   template_id, template_version, autopilot_mode, owner_user_id, project_id, root_issue_id, root_issue_identifier, agent_id, notes,
   paused_reason, health, scoreboard, today, current_day, current_week, current_phase, last_daily_on::text AS last_daily_on,
   last_weekly_on::text AS last_weekly_on, audit_days_done, seeded_at, site_project_id, client_project_id, site_access, site_id, repo_url, default_branch, framework,
-  hosting, change_policy, verification, geo_enabled, ga4_enabled, chunks_enabled, pacing, client_signoff, release_through, created_at, updated_at`;
+  hosting, change_policy, verification, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled, competitor_urls, outreach_max_auto_usd, topical_map, pacing, client_signoff, release_through, created_at, updated_at`;
 
 function sprintFrom(row: Row): Sprint {
   return {
@@ -265,6 +274,12 @@ function sprintFrom(row: Row): Sprint {
     geoEnabled: flag(row.geo_enabled),
     ga4Enabled: flag(row.ga4_enabled),
     chunksEnabled: flag(row.chunks_enabled),
+    geoWeeklyEnabled: flag(row.geo_weekly_enabled),
+    growthScoutEnabled: flag(row.growth_scout_enabled),
+    videoRepurposeEnabled: flag(row.video_repurpose_enabled),
+    competitorUrls: json<Sprint["competitorUrls"]>(row.competitor_urls, []),
+    outreachMaxAutoUsd: n(row.outreach_max_auto_usd) ?? 0,
+    topicalMap: json<Record<string, unknown>>(row.topical_map, {}),
     pacing: String(row.pacing) === "manual" ? "manual" : "auto",
     clientSignoff: String(row.client_signoff) === "auto" ? "auto" : "manual",
     releaseThrough: n(row.release_through),
@@ -325,6 +340,12 @@ const SPRINT_COLUMNS: Record<string, ColumnKind> = {
   geo_enabled: "bool",
   ga4_enabled: "bool",
   chunks_enabled: "bool",
+  geo_weekly_enabled: "bool",
+  growth_scout_enabled: "bool",
+  video_repurpose_enabled: "bool",
+  competitor_urls: "jsonb",
+  outreach_max_auto_usd: "int",
+  topical_map: "jsonb",
   updated_at: "ts",
 };
 
@@ -357,10 +378,26 @@ export async function getSprint(db: SeoDb, companyId: string, id: string): Promi
  * The three extras' switches as they are right now (one small read), or null when the sprint is gone. The daily run uses it
  * to follow a switch a person flipped while the sprint waited in the queue.
  */
-export async function getSprintSwitches(db: SeoDb, companyId: string, id: string): Promise<{ geo: boolean; ga4: boolean; chunks: boolean } | null> {
-  const rows = await db.query(`SELECT geo_enabled, ga4_enabled, chunks_enabled FROM ${t("sprints")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+export async function getSprintSwitches(
+  db: SeoDb,
+  companyId: string,
+  id: string,
+): Promise<{ geo: boolean; ga4: boolean; chunks: boolean; geoWeekly: boolean; growthScout: boolean; videoRepurpose: boolean } | null> {
+  const rows = await db.query(
+    `SELECT geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled FROM ${t("sprints")} WHERE id = $1 AND company_id = $2 LIMIT 1`,
+    [id, companyId],
+  );
   const row = rows[0];
-  return row ? { geo: flag(row.geo_enabled), ga4: flag(row.ga4_enabled), chunks: flag(row.chunks_enabled) } : null;
+  return row
+    ? {
+        geo: flag(row.geo_enabled),
+        ga4: flag(row.ga4_enabled),
+        chunks: flag(row.chunks_enabled),
+        geoWeekly: flag(row.geo_weekly_enabled),
+        growthScout: flag(row.growth_scout_enabled),
+        videoRepurpose: flag(row.video_repurpose_enabled),
+      }
+    : null;
 }
 
 /** Sprints the jobs work on, across companies (company ids come from our rows). */
@@ -395,12 +432,14 @@ export async function insertSprint(db: SeoDb, sprint: {
   ownerUserId: string | null;
   notes: string | null;
   /** The extras the sprint starts with; all off unless a person chose otherwise (service/switches.ts). */
-  switches?: { geo: boolean; ga4: boolean; chunks: boolean };
+  switches?: { geo: boolean; ga4: boolean; chunks: boolean; geoWeekly?: boolean; growthScout?: boolean; videoRepurpose?: boolean };
 }): Promise<void> {
   await db.execute(
     `INSERT INTO ${t("sprints")} (id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date,
-       template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12::int, $13, $14, $15, $16::boolean, $17::boolean, $18::boolean)`,
+       template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled,
+       geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::date, $11, $12::int, $13, $14, $15, $16::boolean, $17::boolean, $18::boolean,
+       $19::boolean, $20::boolean, $21::boolean)`,
     [
       sprint.id,
       sprint.companyId,
@@ -420,12 +459,78 @@ export async function insertSprint(db: SeoDb, sprint: {
       sprint.switches?.geo === true,
       sprint.switches?.ga4 === true,
       sprint.switches?.chunks === true,
+      sprint.switches?.geoWeekly === true,
+      sprint.switches?.growthScout === true,
+      sprint.switches?.videoRepurpose === true,
     ],
   );
 }
 
 export async function updateSprint(db: SeoDb, companyId: string, id: string, patch: Record<string, unknown>): Promise<number> {
+  if ("verification" in patch) throw new Error("updateSprint cannot write verification: use setVerificationKey (one key, merged in SQL)");
   return patchRow(db, "sprints", SPRINT_COLUMNS, { companyId, id }, patch);
+}
+
+/**
+ * Merge ONE key into the sprint's `verification` object in SQL, so a writer working from a stale read cannot drop
+ * another writer's key. With `onlyIfUnset`, the write is skipped once that key's `liveAt` is set. Returns the row count.
+ */
+export async function setVerificationKey(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  key: string,
+  value: unknown,
+  opts: { onlyIfUnset?: "liveAt" } = {},
+): Promise<number> {
+  const guard = opts.onlyIfUnset ? " AND (verification->$1->>'liveAt') IS NULL" : "";
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object($1::text, $2::jsonb), updated_at = now() WHERE id = $3 AND company_id = $4${guard}`,
+    [key, JSON.stringify(value), sprintId, companyId],
+  );
+  return result.rowCount;
+}
+
+/**
+ * Merge fields into `verification.launch` in SQL (the site-live gate, service/launch.ts): the fields not in `patch` stay as they
+ * are, so a person's "the site is live" and the gate's own flags never drop each other. Unconditional. Returns the row count.
+ */
+export async function mergeLaunchFields(db: SeoDb, companyId: string, sprintId: string, patch: Record<string, unknown>): Promise<number> {
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object('launch', COALESCE(verification->'launch', '{}'::jsonb) || $1::jsonb), updated_at = now() WHERE id = $2 AND company_id = $3`,
+    [JSON.stringify(patch), sprintId, companyId],
+  );
+  return result.rowCount;
+}
+
+/**
+ * Hold a sprint as "Waiting for launch" in one statement: status paused, the reason, and the gate's `launch` record. Only while the
+ * sprint still has the status the caller read and nobody marked it live meanwhile (compare-and-set). Returns the row count: 0 = it
+ * changed under us (a person paused, archived or marked it live), so nothing is held.
+ */
+export async function holdSprintForLaunch(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  expectedStatus: string,
+  pausedReason: string,
+  launch: Record<string, unknown>,
+): Promise<number> {
+  const result = await db.execute(
+    `UPDATE ${t("sprints")} SET verification = COALESCE(verification, '{}'::jsonb) || jsonb_build_object('launch', $1::jsonb), status = 'paused', paused_reason = $2, updated_at = now() WHERE id = $3 AND company_id = $4 AND status = $5 AND (verification->'launch'->>'liveAt') IS NULL`,
+    [JSON.stringify(launch), pausedReason, sprintId, companyId, expectedStatus],
+  );
+  return result.rowCount;
+}
+
+/** Sprints the site-live gate holds (paused with `launch.pausedByGate`), across companies: the daily re-check works through them. */
+export async function listGateHeldSprints(db: SeoDb): Promise<Sprint[]> {
+  const rows = await db.query(
+    `SELECT ${SPRINT_SELECT} FROM ${t("sprints")}
+      WHERE status = 'paused' AND seeded_at IS NOT NULL AND (verification->'launch'->>'pausedByGate') = 'true'
+      ORDER BY company_id, created_at`,
+  );
+  return rows.map(sprintFrom);
 }
 
 export async function setAgentForCompany(db: SeoDb, companyId: string, agentId: string): Promise<void> {
@@ -658,6 +763,33 @@ export async function releaseOpenWeeks(db: SeoDb, companyId: string, sprintId: s
 export async function getTask(db: SeoDb, companyId: string, id: string): Promise<SprintTask | null> {
   const rows = await db.query(`SELECT ${TASK_SELECT} FROM ${t("sprint_tasks")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
   return rows[0] ? taskFrom(rows[0]) : null;
+}
+
+/** A stored preview another page of the sprint was made with, for the city-page check. */
+export interface SiblingPreview {
+  id: string;
+  pageUrl: string;
+  changes: Record<string, unknown>;
+}
+
+/**
+ * The city-page check's siblings (PAR-16197 T3): the latest preview of every other page of this sprint, kept when its status is
+ * pending or approved and it is a city page (it carries a stored cityCheck, or its task is an area-pages task). A page whose
+ * latest preview is declined, cancelled or sent back is out. Never reads another company's or sprint's previews.
+ */
+export async function listSiblingPreviews(db: SeoDb, companyId: string, sprintId: string, pageUrl: string): Promise<SiblingPreview[]> {
+  const rows = await db.query(
+    `SELECT id, page_url, changes FROM (
+       SELECT DISTINCT ON (p.page_url) p.id, p.page_url, p.changes, p.status, t.task_type
+         FROM ${t("previews")} p LEFT JOIN ${t("sprint_tasks")} t ON t.id = p.task_id AND t.company_id = p.company_id
+        WHERE p.company_id = $1 AND p.sprint_id = $2 AND p.page_url <> $3
+        ORDER BY p.page_url, p.created_at DESC, p.id DESC
+     ) latest
+      WHERE status IN ('pending', 'approved') AND (changes -> 'cityCheck' IS NOT NULL OR task_type = 'area-pages')
+      ORDER BY page_url`,
+    [companyId, sprintId, pageUrl],
+  );
+  return rows.map((r) => ({ id: String(r.id), pageUrl: String(r.page_url), changes: (typeof r.changes === "string" ? JSON.parse(r.changes) : r.changes ?? {}) as Record<string, unknown> }));
 }
 
 export async function getTaskByIssue(db: SeoDb, companyId: string, issueId: string): Promise<SprintTask | null> {
@@ -1032,6 +1164,15 @@ export async function insertBacklinks(db: SeoDb, links: NewBacklink[]): Promise<
     params,
   );
   return result.rowCount;
+}
+
+/** Live citation and directory backlinks of a sprint: the citation count of the T5b target (engine/citations.ts). */
+export async function countLiveCitations(db: SeoDb, companyId: string, sprintId: string): Promise<number> {
+  const rows = await db.query(
+    `SELECT count(*)::int AS n FROM ${t("backlinks")} WHERE company_id = $1 AND sprint_id = $2 AND type IN ('directory', 'citation') AND status = 'live'`,
+    [companyId, sprintId],
+  );
+  return Number(rows[0]?.n ?? 0);
 }
 
 export async function listBacklinks(db: SeoDb, companyId: string, sprintId: string, filter: { status?: string; type?: string } = {}): Promise<Backlink[]> {
@@ -1472,6 +1613,37 @@ export async function listFindings(db: SeoDb, companyId: string, sprintId: strin
   return rows.map(findingFrom);
 }
 
+/** One finding's source (the resolve-finding tool refuses some sources); null when the company has no such finding. */
+export async function findingSource(db: SeoDb, companyId: string, id: string): Promise<{ source: string | null } | null> {
+  const rows = await db.query(`SELECT source FROM ${t("audits")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+  return rows[0] ? { source: s(rows[0].source) } : null;
+}
+
+/**
+ * Open crawl-gate findings (PAR-16197 T2a) the daily live probe refreshed within `maxAgeHours`, newest first, per sprint.
+ * Only source `crawl-gate` counts: nothing but the daily probe writes it. With `sprintId` one sprint, else every sprint of the company.
+ */
+export async function openCrawlGateFindings(
+  db: SeoDb,
+  companyId: string,
+  input: { sprintId?: string; source: string; category: string; maxAgeHours: number },
+): Promise<Array<{ sprintId: string; finding: string; updatedAt: string | null }>> {
+  const params: unknown[] = [companyId, input.source, input.category, input.maxAgeHours];
+  let sprintSql = "";
+  if (input.sprintId) {
+    params.push(input.sprintId);
+    sprintSql = `AND sprint_id = $${params.length}`;
+  }
+  const rows = await db.query(
+    `SELECT sprint_id, finding, updated_at FROM ${t("audits")}
+      WHERE company_id = $1 AND source = $2 AND category = $3 AND status = 'open' ${sprintSql}
+        AND updated_at > now() - ($4::int * interval '1 hour')
+      ORDER BY updated_at DESC, finding LIMIT 50`,
+    params,
+  );
+  return rows.map((row) => ({ sprintId: String(row.sprint_id), finding: String(row.finding ?? ""), updatedAt: iso(row.updated_at) }));
+}
+
 export async function resolveFinding(db: SeoDb, companyId: string, id: string): Promise<number> {
   const result = await db.execute(
     `UPDATE ${t("audits")} SET status = 'resolved', resolved_at = now(), updated_at = now() WHERE id = $1 AND company_id = $2`,
@@ -1507,6 +1679,7 @@ export interface Optimization {
   rejectedReason: string | null;
   generatedTaskIds: string[];
   baseline: Record<string, unknown> | null;
+  deployedAt: string | null;
   measureOn: string | null;
   measuredAt: string | null;
   outcome: Record<string, unknown> | null;
@@ -1516,7 +1689,7 @@ export interface Optimization {
 
 const OPT_SELECT = `id, company_id, sprint_id, signal_type, severity, subject, evidence, hypothesis, hypothesis_type, proposed_action,
   proposed_tasks, target_keyword_ids, target_url, status, approval_issue_id, detected_on::text AS detected_on, approved_at, approved_by,
-  rejected_at, rejected_reason, generated_task_ids, baseline, measure_on::text AS measure_on, measured_at, outcome, result, created_at`;
+  rejected_at, rejected_reason, generated_task_ids, baseline, deployed_at, measure_on::text AS measure_on, measured_at, outcome, result, created_at`;
 
 function optimizationFrom(row: Row): Optimization {
   return {
@@ -1542,6 +1715,7 @@ function optimizationFrom(row: Row): Optimization {
     rejectedReason: s(row.rejected_reason),
     generatedTaskIds: strList(row.generated_task_ids),
     baseline: json<Record<string, unknown> | null>(row.baseline, null),
+    deployedAt: iso(row.deployed_at),
     measureOn: s(row.measure_on)?.slice(0, 10) ?? null,
     measuredAt: iso(row.measured_at),
     outcome: json<Record<string, unknown> | null>(row.outcome, null),
@@ -1559,6 +1733,7 @@ const OPT_COLUMNS: Record<string, ColumnKind> = {
   rejected_reason: "text",
   generated_task_ids: "jsonb",
   baseline: "jsonb",
+  deployed_at: "ts",
   measure_on: "date",
   measured_at: "ts",
   outcome: "jsonb",
@@ -2925,6 +3100,7 @@ export async function tasksWithIdleChunks(db: SeoDb, companyId: string): Promise
     `SELECT DISTINCT q.task_id FROM ${t("task_chunks")} q
       WHERE q.company_id = $1 AND q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM ${t("task_chunks")} o WHERE o.task_id = q.task_id AND o.parent_issue_id = q.parent_issue_id AND o.status = 'open')
+        AND NOT EXISTS (SELECT 1 FROM ${t("sprints")} fz WHERE fz.id = q.sprint_id AND fz.status IN ('paused', 'archived'))
       LIMIT 50`,
     [companyId],
   );
@@ -2955,33 +3131,77 @@ export async function releaseChunk(db: SeoDb, companyId: string, id: string): Pr
 // Switches for the 0.23.0 extras (engine/switches.ts): what a company's new sprints start with, and the trail of changes
 // ---------------------------------------------------------------------------
 
-export type SwitchFeatureKey = "geo" | "ga4" | "chunks";
+export type SwitchFeatureKey = "geo" | "ga4" | "chunks" | "geoWeekly" | "growthScout" | "videoRepurpose";
 
 export interface CompanySwitches {
   geo: boolean;
   ga4: boolean;
   chunks: boolean;
+  geoWeekly: boolean;
+  growthScout: boolean;
+  videoRepurpose: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
+  /** True when a person has recorded a company-wide GEO choice (a `switch_log` row); false while GEO is on only because nobody chose. */
+  geoChoiceRecorded: boolean;
+  /** Set when the GEO default could not be read: `geo` is then false (fail closed) and this says so. */
+  warning: string | null;
 }
 
-/** What a company's NEW sprints start with. No row: everything off. */
+export const GEO_DEFAULT_UNREADABLE = "The GEO default could not be read; this sprint starts with GEO off. Switch it on in the sprint's Extras.";
+
+/**
+ * The company's own GEO choice: the latest company-scope, no-sprint `switch_log` row for `geo`, or null when nobody has chosen.
+ * Sprint-scope rows and other companies' rows never count.
+ */
+export async function latestCompanyGeoChoice(db: SeoDb, companyId: string): Promise<boolean | null> {
+  const rows = await db.query(
+    `SELECT enabled FROM ${t("switch_log")} WHERE company_id = $1 AND scope = 'company' AND sprint_id IS NULL AND feature = 'geo' ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [companyId],
+  );
+  return rows[0] ? flag(rows[0].enabled) : null;
+}
+
+/** What a company's NEW sprints start with. GEO is on unless a person switched it off (no choice recorded: on); the other extras are off without a row. */
 export async function getCompanySwitches(db: SeoDb, companyId: string): Promise<CompanySwitches> {
   const rows = await db.query(
-    `SELECT geo_default, ga4_default, chunks_default, updated_by, updated_at FROM ${t("company_switches")} WHERE company_id = $1 LIMIT 1`,
+    `SELECT geo_default, ga4_default, chunks_default, geo_weekly_default, growth_scout_default, video_repurpose_default, updated_by, updated_at FROM ${t("company_switches")} WHERE company_id = $1 LIMIT 1`,
     [companyId],
   );
   const row = rows[0];
+  // Fail closed: if the GEO choice cannot be read, GEO is off for the sprint and the caller shows the warning.
+  let geo = false;
+  let geoChoiceRecorded = false;
+  let warning: string | null = null;
+  try {
+    const choice = await latestCompanyGeoChoice(db, companyId);
+    geo = choice ?? true;
+    geoChoiceRecorded = choice !== null;
+  } catch {
+    warning = GEO_DEFAULT_UNREADABLE;
+  }
   return {
-    geo: flag(row?.geo_default),
+    geo,
+    geoChoiceRecorded,
+    warning,
     ga4: flag(row?.ga4_default),
     chunks: flag(row?.chunks_default),
+    geoWeekly: flag(row?.geo_weekly_default),
+    growthScout: flag(row?.growth_scout_default),
+    videoRepurpose: flag(row?.video_repurpose_default),
     updatedBy: s(row?.updated_by),
     updatedAt: iso(row?.updated_at),
   };
 }
 
-const DEFAULT_COLUMN: Record<SwitchFeatureKey, string> = { geo: "geo_default", ga4: "ga4_default", chunks: "chunks_default" };
+const DEFAULT_COLUMN: Record<SwitchFeatureKey, string> = {
+  geo: "geo_default",
+  ga4: "ga4_default",
+  chunks: "chunks_default",
+  geoWeekly: "geo_weekly_default",
+  growthScout: "growth_scout_default",
+  videoRepurpose: "video_repurpose_default",
+};
 
 export async function setCompanySwitch(db: SeoDb, companyId: string, feature: SwitchFeatureKey, enabled: boolean, by: string): Promise<void> {
   const column = DEFAULT_COLUMN[feature];
@@ -3034,4 +3254,715 @@ export async function latestSwitchChanges(db: SeoDb, companyId: string, sprintId
     sprintId ? [companyId, sprintId] : [companyId],
   );
   return rows.map(switchLogFrom);
+}
+
+
+// ---------------------------------------------------------------------------
+// Ongoing listicle / citation outreach ledger (0.56.0)
+// ---------------------------------------------------------------------------
+
+export const OUTREACH_OFFER_TYPES = ["editorial", "swap", "sponsored"] as const;
+export type OutreachOfferType = (typeof OUTREACH_OFFER_TYPES)[number];
+
+export const OUTREACH_STATUSES = [
+  "found",
+  "drafted",
+  "pitched",
+  "negotiating",
+  "agreed_pending_live",
+  "live_verified",
+  "paid",
+  "declined",
+  "skipped",
+] as const;
+export type OutreachStatus = (typeof OUTREACH_STATUSES)[number];
+
+export interface OutreachTarget {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  clientKind: ClientKind | null;
+  clientRef: string | null;
+  targetUrl: string;
+  hostDomain: string;
+  querySource: string | null;
+  currentPosition: number | null;
+  targetPosition: number;
+  domainRating: number | null;
+  contactEmail: string | null;
+  contactName: string | null;
+  offerType: OutreachOfferType;
+  status: OutreachStatus;
+  quotedAmountMinor: number | null;
+  quotedCurrency: string | null;
+  campaignId: string | null;
+  mailboxThreadId: string | null;
+  decideAskId: string | null;
+  verifiedLiveAt: string | null;
+  verifiedAnchorUrl: string | null;
+  notes: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+const OUTREACH_SELECT = `id, company_id, sprint_id, client_kind, client_ref, target_url, host_domain, query_source,
+  current_position, target_position, domain_rating, contact_email, contact_name, offer_type, status,
+  quoted_amount_minor, quoted_currency, campaign_id, mailbox_thread_id, decide_ask_id,
+  verified_live_at, verified_anchor_url, notes, created_at, updated_at`;
+
+const OUTREACH_COLUMNS: Record<string, ColumnKind> = {
+  query_source: "text",
+  current_position: "int",
+  target_position: "int",
+  domain_rating: "int",
+  contact_email: "text",
+  contact_name: "text",
+  offer_type: "text",
+  status: "text",
+  quoted_amount_minor: "int",
+  quoted_currency: "text",
+  campaign_id: "text",
+  mailbox_thread_id: "text",
+  decide_ask_id: "text",
+  verified_live_at: "ts",
+  verified_anchor_url: "text",
+  notes: "text",
+  updated_at: "ts",
+};
+
+function outreachFrom(row: Row): OutreachTarget {
+  const offer = String(row.offer_type ?? "editorial");
+  const status = String(row.status ?? "found");
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    clientKind: isClientKind(row.client_kind) ? row.client_kind : null,
+    clientRef: s(row.client_ref),
+    targetUrl: String(row.target_url ?? ""),
+    hostDomain: String(row.host_domain ?? ""),
+    querySource: s(row.query_source),
+    currentPosition: n(row.current_position),
+    targetPosition: n(row.target_position) ?? 1,
+    domainRating: n(row.domain_rating),
+    contactEmail: s(row.contact_email),
+    contactName: s(row.contact_name),
+    offerType: (OUTREACH_OFFER_TYPES as readonly string[]).includes(offer) ? (offer as OutreachOfferType) : "editorial",
+    status: (OUTREACH_STATUSES as readonly string[]).includes(status) ? (status as OutreachStatus) : "found",
+    quotedAmountMinor: n(row.quoted_amount_minor),
+    quotedCurrency: s(row.quoted_currency),
+    campaignId: s(row.campaign_id),
+    mailboxThreadId: s(row.mailbox_thread_id),
+    decideAskId: s(row.decide_ask_id),
+    verifiedLiveAt: iso(row.verified_live_at),
+    verifiedAnchorUrl: s(row.verified_anchor_url),
+    notes: s(row.notes),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export async function insertOutreachTarget(
+  db: SeoDb,
+  row: {
+    id: string;
+    companyId: string;
+    sprintId: string;
+    clientKind: ClientKind | null;
+    clientRef: string | null;
+    targetUrl: string;
+    hostDomain: string;
+    querySource: string | null;
+    currentPosition: number | null;
+    targetPosition: number;
+    domainRating: number | null;
+    contactEmail: string | null;
+    contactName: string | null;
+    offerType: OutreachOfferType;
+    notes: string | null;
+  },
+): Promise<boolean> {
+  const res = await db.execute(
+    `INSERT INTO ${t("outreach_targets")}
+      (id, company_id, sprint_id, client_kind, client_ref, target_url, host_domain, query_source,
+       current_position, target_position, domain_rating, contact_email, contact_name, offer_type, notes)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::int, $10::int, $11::int, $12, $13, $14, $15)
+     ON CONFLICT (company_id, sprint_id, target_url) DO NOTHING`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.clientRef ? row.clientKind ?? "company" : null,
+      row.clientRef,
+      row.targetUrl,
+      row.hostDomain,
+      row.querySource,
+      row.currentPosition,
+      row.targetPosition,
+      row.domainRating,
+      row.contactEmail,
+      row.contactName,
+      row.offerType,
+      row.notes,
+    ],
+  );
+  return res.rowCount > 0;
+}
+
+export async function getOutreachTarget(db: SeoDb, companyId: string, id: string): Promise<OutreachTarget | null> {
+  const rows = await db.query(`SELECT ${OUTREACH_SELECT} FROM ${t("outreach_targets")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+  return rows[0] ? outreachFrom(rows[0]) : null;
+}
+
+export async function getOutreachTargetByUrl(db: SeoDb, companyId: string, sprintId: string, targetUrl: string): Promise<OutreachTarget | null> {
+  const rows = await db.query(
+    `SELECT ${OUTREACH_SELECT} FROM ${t("outreach_targets")} WHERE company_id = $1 AND sprint_id = $2 AND target_url = $3 LIMIT 1`,
+    [companyId, sprintId, targetUrl],
+  );
+  return rows[0] ? outreachFrom(rows[0]) : null;
+}
+
+export async function listOutreachTargets(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  filter: { status?: OutreachStatus; offerType?: OutreachOfferType } = {},
+): Promise<OutreachTarget[]> {
+  const where = ["company_id = $1", "sprint_id = $2"];
+  const params: unknown[] = [companyId, sprintId];
+  if (filter.status) {
+    params.push(filter.status);
+    where.push(`status = $${params.length}`);
+  }
+  if (filter.offerType) {
+    params.push(filter.offerType);
+    where.push(`offer_type = $${params.length}`);
+  }
+  const rows = await db.query(
+    `SELECT ${OUTREACH_SELECT} FROM ${t("outreach_targets")} WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT 200`,
+    params,
+  );
+  return rows.map(outreachFrom);
+}
+
+export async function updateOutreachTarget(db: SeoDb, companyId: string, id: string, patch: Record<string, unknown>): Promise<number> {
+  return patchRow(db, "outreach_targets", OUTREACH_COLUMNS, { companyId, id }, patch);
+}
+
+// ---------------------------------------------------------------------------
+// Daily trend / free-tool / competitor scout ideas (0.56.0)
+// ---------------------------------------------------------------------------
+
+export const SCOUT_IDEA_KINDS = ["trend_page", "comparison", "data_page", "free_tool", "competitor_response"] as const;
+export type ScoutIdeaKind = (typeof SCOUT_IDEA_KINDS)[number];
+
+export const SCOUT_IDEA_STATUSES = ["proposed", "approved", "rejected", "building", "live"] as const;
+export type ScoutIdeaStatus = (typeof SCOUT_IDEA_STATUSES)[number];
+
+export interface ScoutIdea {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  clientKind: ClientKind | null;
+  clientRef: string | null;
+  batchDate: string;
+  kind: ScoutIdeaKind;
+  title: string;
+  targetKeyword: string | null;
+  rationale: string;
+  sourceUrls: string[];
+  status: ScoutIdeaStatus;
+  decideAskId: string | null;
+  buildIssueId: string | null;
+  liveUrl: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+const SCOUT_SELECT = `id, company_id, sprint_id, client_kind, client_ref, batch_date::text AS batch_date, kind, title,
+  target_keyword, rationale, source_urls, status, decide_ask_id, build_issue_id, live_url, created_at, updated_at`;
+
+const SCOUT_COLUMNS: Record<string, ColumnKind> = {
+  status: "text",
+  decide_ask_id: "text",
+  build_issue_id: "text",
+  live_url: "text",
+  updated_at: "ts",
+};
+
+function scoutFrom(row: Row): ScoutIdea {
+  const kind = String(row.kind ?? "trend_page");
+  const status = String(row.status ?? "proposed");
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    clientKind: isClientKind(row.client_kind) ? row.client_kind : null,
+    clientRef: s(row.client_ref),
+    batchDate: String(row.batch_date ?? "").slice(0, 10),
+    kind: (SCOUT_IDEA_KINDS as readonly string[]).includes(kind) ? (kind as ScoutIdeaKind) : "trend_page",
+    title: String(row.title ?? ""),
+    targetKeyword: s(row.target_keyword),
+    rationale: String(row.rationale ?? ""),
+    sourceUrls: strList(row.source_urls),
+    status: (SCOUT_IDEA_STATUSES as readonly string[]).includes(status) ? (status as ScoutIdeaStatus) : "proposed",
+    decideAskId: s(row.decide_ask_id),
+    buildIssueId: s(row.build_issue_id),
+    liveUrl: s(row.live_url),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export async function insertScoutIdea(
+  db: SeoDb,
+  row: {
+    id: string;
+    companyId: string;
+    sprintId: string;
+    clientKind: ClientKind | null;
+    clientRef: string | null;
+    batchDate: string;
+    kind: ScoutIdeaKind;
+    title: string;
+    targetKeyword: string | null;
+    rationale: string;
+    sourceUrls: string[];
+    decideAskId: string | null;
+  },
+): Promise<void> {
+  await db.execute(
+    `INSERT INTO ${t("scout_ideas")}
+      (id, company_id, sprint_id, client_kind, client_ref, batch_date, kind, title, target_keyword, rationale, source_urls, decide_ask_id)
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9, $10, $11::jsonb, $12)`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.clientRef ? row.clientKind ?? "company" : null,
+      row.clientRef,
+      row.batchDate,
+      row.kind,
+      row.title,
+      row.targetKeyword,
+      row.rationale,
+      jsonParam(row.sourceUrls),
+      row.decideAskId,
+    ],
+  );
+}
+
+export async function getScoutIdea(db: SeoDb, companyId: string, id: string): Promise<ScoutIdea | null> {
+  const rows = await db.query(`SELECT ${SCOUT_SELECT} FROM ${t("scout_ideas")} WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+  return rows[0] ? scoutFrom(rows[0]) : null;
+}
+
+export async function listScoutIdeas(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  filter: { status?: ScoutIdeaStatus; kind?: ScoutIdeaKind; limit?: number } = {},
+): Promise<ScoutIdea[]> {
+  const where = ["company_id = $1", "sprint_id = $2"];
+  const params: unknown[] = [companyId, sprintId];
+  if (filter.status) {
+    params.push(filter.status);
+    where.push(`status = $${params.length}`);
+  }
+  if (filter.kind) {
+    params.push(filter.kind);
+    where.push(`kind = $${params.length}`);
+  }
+  const lim = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+  params.push(lim);
+  const rows = await db.query(
+    `SELECT ${SCOUT_SELECT} FROM ${t("scout_ideas")} WHERE ${where.join(" AND ")} ORDER BY batch_date DESC, created_at DESC LIMIT $${params.length}::int`,
+    params,
+  );
+  return rows.map(scoutFrom);
+}
+
+export async function updateScoutIdea(db: SeoDb, companyId: string, id: string, patch: Record<string, unknown>): Promise<number> {
+  return patchRow(db, "scout_ideas", SCOUT_COLUMNS, { companyId, id }, patch);
+}
+
+// ---------------------------------------------------------------------------
+// Bing Webmaster Tools AI Performance Reports (0.57.0)
+// ---------------------------------------------------------------------------
+
+export interface BingAiReport {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  clientKind: ClientKind | null;
+  clientRef: string | null;
+  reportedOn: string;
+  periodStart: string | null;
+  periodEnd: string | null;
+  totalCitations: number;
+  avgCitedPages: number | null;
+  groundingQueries: Array<{ query: string; citations?: number | null }>;
+  citedPages: Array<{ url: string; citations?: number | null }>;
+  notes: string | null;
+  recordedBy: string | null;
+  createdAt: string | null;
+}
+
+const BING_AI_SELECT = `id, company_id, sprint_id, client_kind, client_ref, reported_on::text AS reported_on,
+  period_start::text AS period_start, period_end::text AS period_end, total_citations, avg_cited_pages,
+  grounding_queries, cited_pages, notes, recorded_by, created_at`;
+
+function bingAiReportFrom(row: Row): BingAiReport {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    clientKind: isClientKind(row.client_kind) ? row.client_kind : null,
+    clientRef: s(row.client_ref),
+    reportedOn: String(row.reported_on ?? "").slice(0, 10),
+    periodStart: s(row.period_start)?.slice(0, 10) ?? null,
+    periodEnd: s(row.period_end)?.slice(0, 10) ?? null,
+    totalCitations: n(row.total_citations) ?? 0,
+    avgCitedPages: n(row.avg_cited_pages),
+    groundingQueries: json<BingAiReport["groundingQueries"]>(row.grounding_queries, []),
+    citedPages: json<BingAiReport["citedPages"]>(row.cited_pages, []),
+    notes: s(row.notes),
+    recordedBy: s(row.recorded_by),
+    createdAt: iso(row.created_at),
+  };
+}
+
+export async function insertBingAiReport(
+  db: SeoDb,
+  row: {
+    id: string;
+    companyId: string;
+    sprintId: string;
+    clientKind: ClientKind | null;
+    clientRef: string | null;
+    reportedOn: string;
+    periodStart: string | null;
+    periodEnd: string | null;
+    totalCitations: number;
+    avgCitedPages: number | null;
+    groundingQueries: BingAiReport["groundingQueries"];
+    citedPages: BingAiReport["citedPages"];
+    notes: string | null;
+    recordedBy: string | null;
+  },
+): Promise<void> {
+  await db.execute(
+    `INSERT INTO ${t("bing_ai_reports")}
+      (id, company_id, sprint_id, client_kind, client_ref, reported_on, period_start, period_end, total_citations, avg_cited_pages, grounding_queries, cited_pages, notes, recorded_by)
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8::date, $9, $10, $11::jsonb, $12::jsonb, $13, $14)`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.clientRef ? row.clientKind ?? "company" : null,
+      row.clientRef,
+      row.reportedOn,
+      row.periodStart,
+      row.periodEnd,
+      row.totalCitations,
+      row.avgCitedPages,
+      jsonParam(row.groundingQueries),
+      jsonParam(row.citedPages),
+      row.notes,
+      row.recordedBy,
+    ],
+  );
+}
+
+export async function listBingAiReports(db: SeoDb, companyId: string, sprintId: string, limit = 12): Promise<BingAiReport[]> {
+  const lim = Math.min(Math.max(limit, 1), 50);
+  const rows = await db.query(
+    `SELECT ${BING_AI_SELECT} FROM ${t("bing_ai_reports")} WHERE company_id = $1 AND sprint_id = $2 ORDER BY reported_on DESC, created_at DESC LIMIT $3::int`,
+    [companyId, sprintId, lim],
+  );
+  return rows.map(bingAiReportFrom);
+}
+
+// ---------------------------------------------------------------------------
+// Key-page link crawls and Google Business snapshots (PAR-16197 T1, migration 034)
+// ---------------------------------------------------------------------------
+
+/** One paged internal-link crawl. `complete` is null while it runs, then `!hadSkip` once the last slice is in. */
+export interface LinkCrawl {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  crawlList: string[];
+  keyPages: string[];
+  hadSkip: boolean;
+  startedAt: string | null;
+  completedAt: string | null;
+  complete: boolean | null;
+}
+
+const LINK_CRAWL_SELECT = "id, company_id, sprint_id, crawl_list, key_pages, had_skip, started_at, completed_at, complete";
+
+function linkCrawlFrom(row: Row): LinkCrawl {
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    crawlList: strList(row.crawl_list),
+    keyPages: strList(row.key_pages),
+    hadSkip: flag(row.had_skip),
+    startedAt: iso(row.started_at),
+    completedAt: iso(row.completed_at),
+    complete: row.complete == null ? null : flag(row.complete),
+  };
+}
+
+/** Pins the crawl list and key pages of a new crawl (the first slice). */
+export async function insertLinkCrawl(db: SeoDb, row: { id: string; companyId: string; sprintId: string; crawlList: string[]; keyPages: string[] }): Promise<void> {
+  await db.execute(
+    `INSERT INTO ${t("link_crawls")} (id, company_id, sprint_id, crawl_list, key_pages) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)`,
+    [row.id, row.companyId, row.sprintId, jsonParam(row.crawlList), jsonParam(row.keyPages)],
+  );
+}
+
+export async function getLinkCrawl(db: SeoDb, companyId: string, crawlId: string): Promise<LinkCrawl | null> {
+  const rows = await db.query(`SELECT ${LINK_CRAWL_SELECT} FROM ${t("link_crawls")} WHERE company_id = $1 AND id = $2`, [companyId, crawlId]);
+  return rows[0] ? linkCrawlFrom(rows[0] as Row) : null;
+}
+
+/**
+ * Stores the links of one slice whose target is a key page. Self-links are dropped; a replayed slice adds nothing twice
+ * (`ON CONFLICT DO NOTHING` on the edge key). Returns the number of new edges.
+ */
+export async function addLinkKeyEdges(db: SeoDb, companyId: string, crawlId: string, edges: Array<{ targetUrl: string; sourceUrl: string }>): Promise<number> {
+  const seen = new Set<string>();
+  const rows: Array<{ target_url: string; source_url: string }> = [];
+  for (const e of edges) {
+    if (!e.targetUrl || !e.sourceUrl || e.targetUrl === e.sourceUrl) continue;
+    const key = `${e.targetUrl}\n${e.sourceUrl}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({ target_url: e.targetUrl, source_url: e.sourceUrl });
+  }
+  if (rows.length === 0) return 0;
+  const result = await db.execute(
+    `INSERT INTO ${t("link_key_edges")} (crawl_id, company_id, target_url, source_url)
+     SELECT c.id, c.company_id, v.target_url, v.source_url
+       FROM ${t("link_crawls")} c, jsonb_to_recordset($3::jsonb) AS v(target_url text, source_url text)
+      WHERE c.company_id = $1 AND c.id = $2
+     ON CONFLICT (crawl_id, target_url, source_url) DO NOTHING`,
+    [companyId, crawlId, JSON.stringify(rows)],
+  );
+  return result.rowCount;
+}
+
+/** A slice skipped pages: the crawl can no longer finish as complete. */
+export async function markLinkCrawlSkipped(db: SeoDb, companyId: string, crawlId: string): Promise<void> {
+  await db.execute(`UPDATE ${t("link_crawls")} SET had_skip = true WHERE company_id = $1 AND id = $2`, [companyId, crawlId]);
+}
+
+/** The last slice is in: stamps `completed_at` and sets `complete = NOT had_skip` (once). Returns the row, or null if not found. */
+export async function finishLinkCrawl(db: SeoDb, companyId: string, crawlId: string): Promise<LinkCrawl | null> {
+  await db.execute(
+    `UPDATE ${t("link_crawls")} SET completed_at = now(), complete = NOT had_skip WHERE company_id = $1 AND id = $2 AND completed_at IS NULL`,
+    [companyId, crawlId],
+  );
+  return getLinkCrawl(db, companyId, crawlId);
+}
+
+/** Distinct source pages per key page of one crawl (a key page with no edge is absent: count it as 0). */
+export async function countKeyEdges(db: SeoDb, companyId: string, crawlId: string): Promise<Map<string, number>> {
+  const rows = await db.query(
+    `SELECT target_url, count(*)::int AS inbound FROM ${t("link_key_edges")} WHERE company_id = $1 AND crawl_id = $2 GROUP BY target_url`,
+    [companyId, crawlId],
+  );
+  return new Map(rows.map((r) => [String(r.target_url), Number(r.inbound)]));
+}
+
+/**
+ * Retention after a crawl finishes. The newest complete crawl of the sprint is never deleted. Every crawl that started
+ * before it goes, and so does an unfinished crawl older than `abandonDays`. Returns the number of crawls deleted.
+ */
+export async function pruneLinkCrawls(db: SeoDb, companyId: string, sprintId: string, abandonDays: number): Promise<number> {
+  const result = await db.execute(
+    `WITH keep AS (
+       SELECT id, started_at FROM ${t("link_crawls")}
+        WHERE company_id = $1 AND sprint_id = $2 AND complete = true
+        ORDER BY started_at DESC, id DESC LIMIT 1
+     )
+     DELETE FROM ${t("link_crawls")} c
+      WHERE c.company_id = $1 AND c.sprint_id = $2
+        AND EXISTS (SELECT 1 FROM keep)
+        AND c.id <> (SELECT id FROM keep)
+        AND (c.started_at < (SELECT started_at FROM keep)
+             OR (c.completed_at IS NULL AND c.started_at < now() - ($3::int * interval '1 day')))`,
+    [companyId, sprintId, abandonDays],
+  );
+  return result.rowCount;
+}
+
+/** True when a complete crawl of the sprint started after `since` (any complete crawl when `since` is null). */
+export async function hasCompleteLinkCrawlSince(db: SeoDb, companyId: string, sprintId: string, since: string | null): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 FROM ${t("link_crawls")} WHERE company_id = $1 AND sprint_id = $2 AND complete = true AND ($3::timestamptz IS NULL OR started_at > $3::timestamptz) LIMIT 1`,
+    [companyId, sprintId, since],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * The key pages of a sprint: the page of every approved preview whose task type is in `taskTypes` (latest preview per page).
+ * `decidedAt` is the latest approval time of that page.
+ */
+export async function listKeyPagePreviews(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  taskTypes: string[],
+  taskId?: string,
+): Promise<Array<{ pageUrl: string; decidedAt: string | null }>> {
+  const rows = await db.query(
+    `SELECT p.page_url, max(p.decided_at) AS decided_at
+       FROM ${t("previews")} p JOIN ${t("sprint_tasks")} k ON k.id = p.task_id AND k.company_id = p.company_id
+      WHERE p.company_id = $1 AND p.sprint_id = $2 AND p.status = 'approved' AND k.task_type IN ${jsonTextList(3)}
+        AND ($4::text IS NULL OR p.task_id = $4)
+      GROUP BY p.page_url ORDER BY p.page_url LIMIT 500`,
+    [companyId, sprintId, jsonParam(taskTypes), taskId ?? null],
+  );
+  return rows.map((r) => ({ pageUrl: String(r.page_url), decidedAt: iso(r.decided_at) }));
+}
+
+/** Open `links-key` findings of a sprint on the given (normalised) pages. */
+export async function openKeyLinkFindingUrls(db: SeoDb, companyId: string, sprintId: string, category: string, urls: string[]): Promise<string[]> {
+  if (urls.length === 0) return [];
+  const rows = await db.query(
+    `SELECT DISTINCT url FROM ${t("audits")} WHERE company_id = $1 AND sprint_id = $2 AND category = $3 AND status = 'open' AND url IN ${jsonTextList(4)}`,
+    [companyId, sprintId, category, jsonParam(urls)],
+  );
+  return rows.map((r) => String(r.url));
+}
+
+export const GBP_SNAPSHOT_SOURCES = ["client", "person", "agent"] as const;
+export type GbpSnapshotSource = (typeof GBP_SNAPSHOT_SOURCES)[number];
+
+/** Google Business numbers for one location on one day. Business facts only: no reviewer names or review texts. */
+export interface GbpSnapshot {
+  id: string;
+  companyId: string;
+  sprintId: string;
+  location: string;
+  recordedOn: string;
+  primaryCategory: string | null;
+  websiteUrl: string | null;
+  rating: number | null;
+  reviewsTotal: number | null;
+  unrepliedOver48h: number | null;
+  source: GbpSnapshotSource;
+  recordedBy: string | null;
+  createdAt: string | null;
+}
+
+const GBP_SNAPSHOT_SELECT = `id, company_id, sprint_id, location, recorded_on::text AS recorded_on, primary_category, website_url, rating,
+  reviews_total, unreplied_over_48h, source, recorded_by, created_at`;
+
+function gbpSnapshotFrom(row: Row): GbpSnapshot {
+  const source = String(row.source ?? "");
+  return {
+    id: String(row.id),
+    companyId: String(row.company_id),
+    sprintId: String(row.sprint_id),
+    location: String(row.location ?? ""),
+    recordedOn: String(row.recorded_on ?? "").slice(0, 10),
+    primaryCategory: s(row.primary_category),
+    websiteUrl: s(row.website_url),
+    rating: n(row.rating),
+    reviewsTotal: n(row.reviews_total),
+    unrepliedOver48h: n(row.unreplied_over_48h),
+    source: (GBP_SNAPSHOT_SOURCES as readonly string[]).includes(source) ? (source as GbpSnapshotSource) : "agent",
+    recordedBy: s(row.recorded_by),
+    createdAt: iso(row.created_at),
+  };
+}
+
+/** One snapshot per sprint, location and day: a second record on the same day replaces the numbers. Returns rows written. */
+export async function upsertGbpSnapshot(
+  db: SeoDb,
+  row: Omit<GbpSnapshot, "createdAt">,
+): Promise<number> {
+  const result = await db.execute(
+    `INSERT INTO ${t("gbp_snapshots")} AS g
+      (id, company_id, sprint_id, location, recorded_on, primary_category, website_url, rating, reviews_total, unreplied_over_48h, source, recorded_by)
+     VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8::real, $9::int, $10::int, $11, $12)
+     ON CONFLICT (sprint_id, location, recorded_on) DO UPDATE SET primary_category = EXCLUDED.primary_category,
+       website_url = EXCLUDED.website_url, rating = EXCLUDED.rating, reviews_total = EXCLUDED.reviews_total,
+       unreplied_over_48h = EXCLUDED.unreplied_over_48h, source = EXCLUDED.source, recorded_by = EXCLUDED.recorded_by, created_at = now()
+     WHERE g.company_id = EXCLUDED.company_id`,
+    [
+      row.id,
+      row.companyId,
+      row.sprintId,
+      row.location,
+      row.recordedOn,
+      row.primaryCategory,
+      row.websiteUrl,
+      row.rating,
+      row.reviewsTotal,
+      row.unrepliedOver48h,
+      row.source,
+      row.recordedBy,
+    ],
+  );
+  return result.rowCount;
+}
+
+/** Snapshots of one sprint, newest day first (optionally one location). */
+export async function listGbpSnapshots(db: SeoDb, companyId: string, sprintId: string, opts: { location?: string; limit?: number } = {}): Promise<GbpSnapshot[]> {
+  const lim = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+  const rows = await db.query(
+    `SELECT ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
+      WHERE company_id = $1 AND sprint_id = $2 AND ($3::text IS NULL OR location = $3::text)
+      ORDER BY recorded_on DESC, location LIMIT $4::int`,
+    [companyId, sprintId, opts.location ?? null, lim],
+  );
+  return rows.map(gbpSnapshotFrom);
+}
+
+/**
+ * The newest snapshot of each location of one sprint (PAR-16197 T5a), by location. Its day and review count are the newest
+ * row's; each judged fact (category, website link, rating, unreplied reviews) is the latest one somebody recorded for that
+ * location, because a newer row that left a fact out did not record it (null is "not recorded", never "fixed").
+ */
+export async function latestGbpSnapshots(db: SeoDb, companyId: string, sprintId: string): Promise<GbpSnapshot[]> {
+  const g = t("gbp_snapshots");
+  const lastOf = (column: string) =>
+    `(SELECT p.${column} FROM ${g} p WHERE p.company_id = l.company_id AND p.sprint_id = l.sprint_id AND p.location = l.location
+        AND p.${column} IS NOT NULL ORDER BY p.recorded_on DESC LIMIT 1) AS ${column}`;
+  const rows = await db.query(
+    `SELECT l.id, l.company_id, l.sprint_id, l.location, l.recorded_on::text AS recorded_on, l.reviews_total, l.source, l.recorded_by, l.created_at,
+            ${["primary_category", "website_url", "rating", "unreplied_over_48h"].map(lastOf).join(", ")}
+       FROM (SELECT DISTINCT ON (location) * FROM ${g} WHERE company_id = $1 AND sprint_id = $2 ORDER BY location, recorded_on DESC) l
+      ORDER BY l.location LIMIT 200`,
+    [companyId, sprintId],
+  );
+  return rows.map(gbpSnapshotFrom);
+}
+
+/**
+ * The snapshot of one location with a review count recorded nearest `days` before `onDate` (strictly before it; a tie takes
+ * the older day). The base of the review velocity (engine/gbp.ts `velocity`). Null when there is none.
+ */
+export async function nearestGbpSnapshotBefore(
+  db: SeoDb,
+  companyId: string,
+  sprintId: string,
+  location: string,
+  onDate: string,
+  days: number,
+): Promise<GbpSnapshot | null> {
+  const rows = await db.query(
+    `SELECT ${GBP_SNAPSHOT_SELECT} FROM ${t("gbp_snapshots")}
+      WHERE company_id = $1 AND sprint_id = $2 AND location = $3 AND recorded_on < $4::date AND reviews_total IS NOT NULL
+      ORDER BY abs(recorded_on - ($4::date - $5::int)), recorded_on LIMIT 1`,
+    [companyId, sprintId, location, onDate, days],
+  );
+  return rows[0] ? gbpSnapshotFrom(rows[0]) : null;
 }

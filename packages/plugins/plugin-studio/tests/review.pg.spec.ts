@@ -100,6 +100,21 @@ describe.skipIf(!available)("review through the host's db binding", () => {
       expect(out).toMatchObject({ exported: true });
     });
 
+    it("matte rows (PAR-10126 D5b): a queued one changes nothing; the cut-out of a succeeded one is the agent's own, like any generation", async () => {
+      const matte = (id: string, status: string, assetId: string | null) =>
+        pg.client.query(
+          `INSERT INTO ${T("generations")} (id, group_id, company_id, agent_id, provider, model, prompt, status, period, estimated_credits, asset_id) VALUES ($1, $1, $2, 'agentA', 'local', 'local-fast', 'Background removal of Hero', $3, '2026-11', 0, $4)`,
+          [id, CO, status, assetId],
+        );
+      await matte("m1", "matte_queued", null);
+      await expect(reviewAsset(ctx(), CO, { assetId: "a1", decision: "rejected" }, { agentId: "agentA" }, deps)).resolves.toMatchObject({ changed: true });
+      await pg.client.query(`UPDATE ${T("assets")} SET status = 'draft' WHERE id = 'a1'`);
+      await matte("m2", "succeeded", "a1");
+      await expect(reviewAsset(ctx(), CO, { assetId: "a1", decision: "approved" }, { agentId: "agentA" }, deps)).rejects.toMatchObject({ code: "self_approval" });
+      expect(await status()).toBe("draft");
+      await expect(reviewAsset(ctx(), CO, { assetId: "a1", decision: "approved" }, { agentId: "agentB" }, deps)).resolves.toMatchObject({ exported: true });
+    });
+
     it("an asset with no recorded agent behaves as before", async () => {
       const out = await reviewAsset(ctx(), CO, { assetId: "a1", decision: "approved" }, { agentId: "agentA" }, deps);
       expect(out).toMatchObject({ exported: true });

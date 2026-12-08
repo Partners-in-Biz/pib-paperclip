@@ -3,7 +3,9 @@ import { and, eq } from "drizzle-orm";
 import { projects, type Db } from "@paperclipai/db";
 import {
   PLANNING_CANVAS_AGENT_GRANT_ERROR_CODES,
+  putPlanningCanvasPartnerShareSchema,
   updatePlanningCanvasSharingSchema,
+  type PlanningCanvasPartnerShare,
   type UpdatePlanningCanvasSharing,
 } from "@paperclipai/shared";
 import { HttpError, badRequest, forbidden, notFound, unprocessable } from "../errors.js";
@@ -17,6 +19,13 @@ import {
   revokePlanningCanvasAgentGrant,
 } from "../services/planning-canvas-access.js";
 import { publishPlanningCanvasEvent } from "../services/planning-canvas-events.js";
+import {
+  PlanningCanvasPartnerLinkMissing,
+  listPlanningCanvasPartnerShares,
+  planningCanvasPartnerShareOf,
+  putPlanningCanvasPartnerShare,
+  revokePlanningCanvasPartnerShare,
+} from "../services/planning-canvas-partner-access.js";
 import { planningCanvasService } from "../services/planning-canvases.js";
 import { logPlanningCanvasActivity, planningCanvasForRequest } from "./planning-canvases.js";
 
@@ -30,6 +39,10 @@ import { logPlanningCanvasActivity, planningCanvasForRequest } from "./planning-
  *   and restore: owner or company admin (the resolver's `admin`).
  * - Leaving `personal` needs an explicit `memberAccess` (validator, Q15).
  * - Grants: list and revoke for the board's admins. No route writes a grant.
+ * - Partner shares (M5, PAR-16414): list and revoke for the board's admins.
+ *   Sharing with a linked partner company, or raising its level, is a
+ *   widening: the owner's alone (admins of an ownerless board), always a
+ *   signed-in person, never an agent; it needs an active partner link.
  *   "Allow again" (A3, PAR-15441, Q12) clears `revoked_at` of an existing
  *   grant, for the owner in a session only (the grant writer's predicate).
  */
@@ -112,6 +125,54 @@ export function planningCanvasSharingRoutes(db: Db) {
     });
     publishPlanningCanvasEvent({ type: "access.changed", companyId: board.companyId, boardId: board.id, reason: "sharing" });
     res.json(after);
+  });
+
+  router.get("/companies/:companyId/planning-canvases/:boardId/partner-shares", async (req, res) => {
+    const { board } = await planningCanvasForRequest(db, req, "admin");
+    res.json(await listPlanningCanvasPartnerShares(db, board));
+  });
+
+  router.put("/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId", async (req, res) => {
+    const { board, access } = await planningCanvasForRequest(db, req, "admin");
+    const partnerCompanyId = req.params.partnerCompanyId as string;
+    if (!UUID.test(partnerCompanyId)) throw notFound("Partner company not found");
+    const parsed = putPlanningCanvasPartnerShareSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Validation error", parsed.error.issues);
+    const callerUserId = req.actor.type === "board" && req.actor.source !== "local_implicit" ? req.actor.userId ?? null : null;
+    if (!callerUserId) throw forbidden("Only a signed-in person can share a board with a partner", { code: "PLANNING_CANVAS_OWNER_ONLY" });
+    const before = await planningCanvasPartnerShareOf(db, board, partnerCompanyId);
+    const widens =
+      !before || before.status !== "active" || planningCanvasMemberAccessRank(parsed.data.access) > planningCanvasMemberAccessRank(before.access);
+    if (widens && board.userId !== callerUserId && !(board.userId === null && access === "admin")) {
+      throw forbidden("Only the board owner can widen sharing", { code: "PLANNING_CANVAS_OWNER_ONLY" });
+    }
+    let share: PlanningCanvasPartnerShare;
+    try {
+      share = await putPlanningCanvasPartnerShare(db, board, { partnerCompanyId, access: parsed.data.access, userId: callerUserId });
+    } catch (err) {
+      if (err instanceof PlanningCanvasPartnerLinkMissing) {
+        throw unprocessable("No active partner link with this company", { field: "partnerCompanyId" });
+      }
+      throw err;
+    }
+    await logPlanningCanvasActivity(db, req, board, "planning_canvas.partner_share_updated", {
+      partnerCompanyId,
+      before: before ? { access: before.access, status: before.status } : null,
+      after: { access: share.access, status: share.status },
+      widened: widens,
+    });
+    publishPlanningCanvasEvent({ type: "access.changed", companyId: board.companyId, boardId: board.id, reason: "partner_share" });
+    res.json(share);
+  });
+
+  router.delete("/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId", async (req, res) => {
+    const { board } = await planningCanvasForRequest(db, req, "admin");
+    const partnerCompanyId = req.params.partnerCompanyId as string;
+    const row = UUID.test(partnerCompanyId) ? await revokePlanningCanvasPartnerShare(db, board, partnerCompanyId) : null;
+    if (!row) throw notFound("Planning canvas partner share not found");
+    await logPlanningCanvasActivity(db, req, board, "planning_canvas.partner_share_revoked", { partnerCompanyId, access: row.access });
+    publishPlanningCanvasEvent({ type: "access.changed", companyId: board.companyId, boardId: board.id, reason: "partner_share" });
+    res.json({ id: row.id, partnerCompanyId, status: row.status });
   });
 
   router.get("/companies/:companyId/planning-canvases/:boardId/agent-grants", async (req, res) => {

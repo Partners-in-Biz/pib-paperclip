@@ -21,6 +21,7 @@ import { canManageIssuePrivacy } from "../lib/issuePrivacy";
 import { TextAttachmentContext } from "../context/TextAttachmentContext";
 import { useTaskPluginPanels, taskPluginPanelActivationKey } from "@/hooks/useTaskPluginPanels";
 import { useTaskBrowsers, useBrowserArrivals } from "@/hooks/useTaskBrowsers";
+import { useTaskSidePanelOpenRequest } from "@/hooks/useTaskSidePanelOpenRequest";
 import { isPreviousServerStopCause, WorkspaceExportRecovery } from "../components/WorkspaceExportRecovery";
 import { DispositionRecoveryProvider } from "../components/DispositionRecoveryNotice";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -371,6 +372,9 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { IssuePrivacyActions } from "@/components/IssuePrivacyActions";
+import { IssuePartnerSharing } from "@/components/IssuePartnerSharing";
+import { PartnerCommentList } from "@/components/PartnerCommentList";
+import { usePartnerMarking } from "@/hooks/usePartnerMarking";
 import type { ShareSheetImplicitPrincipal } from "@/components/IssueShareSheet";
 import {
   deriveOriginatingActor,
@@ -1287,6 +1291,7 @@ type IssueDetailChatTabProps = {
   composerPause?: TaskComposerPause | null;
   composerDisabledReason: string | null;
   composerHint: string | null;
+  canSharePartnerComment?: boolean;
   queuedCommentReason: "hold" | "active_run" | "other";
   /** Absent for a restricted member under `enforce`: feedback votes are closed to him. */
   onVote?: (
@@ -1433,6 +1438,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   composerPause,
   composerDisabledReason,
   composerHint,
+  canSharePartnerComment,
   queuedCommentReason,
   onVote,
   onAdd,
@@ -2592,6 +2598,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
       {/* Chat-style: the button rides inside the thread's scroll viewport with
           the header so nothing sits above the thread in the page flow. */}
       {classicTaskInterfaceEnabled ? loadOlderButton : null}
+      <PartnerCommentList companyId={companyId} issueId={issueId} />
       {classicTaskInterfaceEnabled &&
       commentsInitialLoading &&
       commentsWithRunMeta.length === 0 &&
@@ -2732,6 +2739,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
             composerPause={composerPause}
             composerDisabledReason={composerDisabledReason}
             composerHint={composerHint}
+            canSharePartnerComment={canSharePartnerComment}
             onVote={onVote}
             onAdd={onAdd}
             imageUploadHandler={onImageUpload}
@@ -3682,6 +3690,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // Company live runs, feedback votes, the skill panel and the privacy menu are
   // closed to a restricted member under `enforce` (PAR-12608 4.6, AC-G10).
   const memberGate = useMemberRestrictionGate(resolvedCompanyId);
+  const partnerMarking = usePartnerMarking(resolvedCompanyId, issue?.projectId);
   const sharedCompanyLiveRuns = useSharedPollingQuery<LiveRunForIssue[]>({
     companyId: resolvedCompanyId,
     resourceKey: "live-runs",
@@ -4116,6 +4125,19 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     openTaskSidePanel();
     if (isMobile) setMobilePropsOpen(true);
   }, [openBrowserId, openTaskSidePanel, isMobile]);
+  const openPluginTabPanel = useCallback(() => {
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [openTaskSidePanel, isMobile]);
+  const { request: pluginTabRequest, acknowledge: handlePluginTabOpened } = useTaskSidePanelOpenRequest({
+    issue,
+    chatShell: taskChatShellEnabled,
+    ready: taskInterfaceSettingsLoaded,
+    location,
+    navigate,
+    onOpen: openPluginTabPanel,
+  });
+  const openPluginTabId = pluginTabRequest?.tabId ?? null;
   const handleOpenSkill = useCallback((skillId: string, name: string) => {
     const next = openSkillPanelState(
       { panelBeforePlanOverrideIssueId },
@@ -5033,8 +5055,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   });
 
   const addComment = useAccountBoundMutation({
-    mutationFn: async ({ body, reopen, interrupt, attachmentIds, clientRequestId, runSettings }: {
-      body: string; reopen?: boolean; interrupt?: boolean; attachmentIds?: string[]; clientRequestId?: string; runSettings?: ComposerRunSettings;
+    mutationFn: async ({ body, reopen, interrupt, attachmentIds, clientRequestId, runSettings, visibility }: {
+      body: string; reopen?: boolean; interrupt?: boolean; attachmentIds?: string[]; clientRequestId?: string; runSettings?: ComposerRunSettings; visibility?: "shared";
     }, { assertCurrentAccount }) => {
       if (issue?.conversationAgentId) clearLegacyChatMessageRequests(`${issue.companyId}:${currentUserId}:${issue.conversationAgentId}`);
       const writableIssueId = await resolveWritableIssueId();
@@ -5056,7 +5078,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         assertCurrentAccount();
         queryClient.setQueryData(queryKeys.issues.detail(writableIssueId), updated);
       }
-      return issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, clientRequestId ?? crypto.randomUUID());
+      const requestId = clientRequestId ?? crypto.randomUUID();
+      return visibility
+        ? issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, requestId, visibility)
+        : issuesApi.addComment(writableIssueId, body, reopen, interrupt, attachmentIds, requestId);
     },
     onMutate: async ({ body, reopen, interrupt }) => {
       // Start cache cancellation immediately but do not put it in front of the
@@ -6302,6 +6327,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
             openBrowserId={openBrowserId}
             onBrowserOpened={handleBrowserOpened}
+            openPluginTabId={openPluginTabId}
+            onPluginTabOpened={handlePluginTabOpened}
             key={panelIssue.id}
             {...sharedProps}
             accountScope={taskPanelAccountScope}
@@ -6330,6 +6357,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     taskPanelAccountScope,
     openBrowserId,
     handleBrowserOpened,
+    openPluginTabId,
+    handlePluginTabOpened,
     closePanel,
     openIssueGallery,
     handleIssuePropertiesUpdate,
@@ -6899,6 +6928,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       attachmentIds?: string[],
       clientRequestId?: string,
       runSettings?: ComposerRunSettings,
+      visibility?: "shared",
     ) => {
       if (!issue?.conversationAgentId && (reassignment || runSettings)) {
         await addCommentAndReassign.mutateAsync({
@@ -6911,7 +6941,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         });
         return;
       }
-      await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings });
+      await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings, visibility });
     },
     [addComment, addCommentAndReassign, issue?.conversationAgentId],
   );
@@ -7697,6 +7727,13 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             Live
           </Badge>
         )}
+
+        <IssuePartnerSharing issue={issue} />
+        {issue.externalAuthor ? (
+          <Badge variant="outline" className="max-w-full truncate" data-testid="issue-proposed-by">
+            Proposed by {issue.externalAuthor.companyName ?? "a partner company"}
+          </Badge>
+        ) : null}
 
         {issue.originKind === "routine_execution" && issue.originId && (
           <Link
@@ -8681,6 +8718,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   suggestedAssigneeValue={suggestedAssigneeValue}
                   mentions={mentionOptions}
                   conversationMode={!!issue.conversationAgentId}
+                  canSharePartnerComment={!issue.conversationAgentId && partnerMarking.canMark && partnerMarking.projectShared}
                   composerPause={activePauseHold ? {
                     scope: activePauseHold.isRoot && childIssues.length === 0 ? "leaf" : "subtree",
                     pending: executeTreeControl.isPending && executeTreeControl.variables?.mode === "resume",
@@ -8942,6 +8980,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
                     openBrowserId={openBrowserId}
                     onBrowserOpened={handleBrowserOpened}
+                    openPluginTabId={openPluginTabId}
+                    onPluginTabOpened={handlePluginTabOpened}
                     key={`${issue.id}:mobile`}
                     issue={issue}
                     accountScope={taskPanelAccountScope}

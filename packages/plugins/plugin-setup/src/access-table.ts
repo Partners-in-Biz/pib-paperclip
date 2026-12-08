@@ -30,7 +30,8 @@ export const SETUP_ACCESS_TABLE: AccessTable = Object.freeze({
   "setup.load": ANY_MEMBER("The Cockpit page and every Setup surface read the module switches and the setup count; no secret in it"),
   // The handler also checks owner or admin (of this company or of ours).
   "setup.save-modules": settings("edit"),
-  // Only an owner or admin of the operator company may set a plan; the handler checks that too.
+  // Only an owner or admin of the operator company may view or set plans; the handlers check that too.
+  "setup.list-entitlements": ADMIN_ONLY,
   "setup.set-entitlements": ADMIN_ONLY,
   // Opens or updates the Finish setup issue.
   "setup.refresh-issue": settings("edit"),

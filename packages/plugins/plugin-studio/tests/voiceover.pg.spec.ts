@@ -44,6 +44,12 @@ function makeCtx(): PluginContext {
   } as unknown as PluginContext;
 }
 
+/** xAI and ElevenLabs never answer `synthesizing` (only Gemini can, PAR-16132). */
+const placed = <T,>(out: T): Exclude<T, { status: "synthesizing" }> => {
+  if ((out as { status?: unknown }).status === "synthesizing") throw new Error("unexpected synthesizing");
+  return out as Exclude<T, { status: "synthesizing" }>;
+};
+
 const sound = (durationSec: number): ProbeResult => ({ durationSec, width: null, height: null, fps: null, videoCodec: null, audioCodec: "mp3", hasVideo: false, hasAudio: true, formatName: "mp3", sizeBytes: 18 }) as unknown as ProbeResult;
 
 describe.skipIf(!available)("Voiceover against real Postgres", () => {
@@ -73,7 +79,7 @@ describe.skipIf(!available)("Voiceover against real Postgres", () => {
   it("speaks the script, stores a kind audio asset and puts it on the audio track at `at`, with one reserve row", async () => {
     const edit = await newEdit();
     const d = deps();
-    const out = await voiceoverAction(ctx, CO, { editId: edit.id, baseRevision: edit.revision, script: SCRIPT, voice: "Ara", at: 2 }, USER, d);
+    const out = placed(await voiceoverAction(ctx, CO, { editId: edit.id, baseRevision: edit.revision, script: SCRIPT, voice: "Ara", at: 2 }, USER, d));
     expect(d.tts.calls).toEqual([{ text: SCRIPT, voice: "ara", language: "en" }]);
     expect(out).toMatchObject({ revision: edit.revision + 1, start: 2, creditsCharged: C });
     const track = out.doc.tracks.find((t) => t.kind === "audio")!;
@@ -149,5 +155,22 @@ describe.skipIf(!available)("Voiceover against real Postgres", () => {
     expect(byId.fresh).toMatchObject({ status: "synthesizing" });
     expect(byId.stale).toMatchObject({ status: "failed", error_code: "lost_submission" });
     expect(await ledger()).toEqual([{ kind: "reserve", credits: 0.5 }]); // no refund
+  });
+
+  it("the synthesizing sweep leaves stale matte rows (PAR-10126 D5b) alone", async () => {
+    for (const status of ["matte_queued", "matte_running"]) {
+      await pg.db.execute(
+        `INSERT INTO ${T("generations")} (id, group_id, company_id, provider, model, prompt, params, status, period, estimated_credits, updated_at)
+         VALUES ($1, $1, $2, 'local', 'local-fast', 'Background removal of x', '{"job":"matte"}', $3, '2026-11', 0, now() - interval '1 hour')`,
+        [status, CO, status],
+      );
+    }
+    const provider = fakeProvider();
+    const totals = await processQueue(ctx, { provider: async () => provider, download: async () => new Uint8Array(), now: () => Date.now() });
+    expect(totals).toMatchObject({ submitted: 0, failed: 0 });
+    expect(await rows(`SELECT id, status, error_code FROM ${T("generations")} ORDER BY id`)).toEqual([
+      { id: "matte_queued", status: "matte_queued", error_code: null },
+      { id: "matte_running", status: "matte_running", error_code: null },
+    ]);
   });
 });

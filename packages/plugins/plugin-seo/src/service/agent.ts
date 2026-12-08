@@ -12,7 +12,7 @@
  * agent and `grants.set` replaces the whole set, so the existing tools grant
  * is widened (never a second one added) and every other grant is kept.
  */
-import { isFrozenSprint } from "./tasks.js";
+import { isFrozenSprint, isParkedTask } from "./tasks.js";
 import {
   COMPANY_OS_HIRE_SKILL,
   hireStatus,
@@ -32,7 +32,7 @@ import { AGENT_KEY, PROJECT_KEY, ROUTINE_KEYS, ROUTINE_TITLES, SKILL_KEY, SKILL_
 import * as db from "../db.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import type { AgentAvailability } from "../engine/sprint.js";
-import { assignableUser, errorMessage, SeoError, type Actor, type Env } from "./common.js";
+import { assignableUser, errorMessage, SeoError, type Actor, type Env, type WakeCause } from "./common.js";
 import { SEO_MATCH_ROLE, SEO_ROLE } from "./hire.js";
 import { getIssue, patchIssue } from "./issues.js";
 import { activateShippedRoutines } from "./routines.js";
@@ -268,7 +268,7 @@ export async function wireAgent(env: Env, companyId: string, agentId: string, us
   }
 
   await db.setAgentForCompany(env.ctx.db, companyId, agentId);
-  const adopted = await adoptUnassignedAgentTasks(env, companyId, { id: agentId, status });
+  const adopted = await adoptUnassignedAgentTasks(env, companyId, { id: agentId, status }, userId ? { actorUserId: userId } : {});
   steps.push(
     adopted > 0
       ? `Pointed every SEO sprint at ${name} and handed it ${adopted} waiting SEO task${adopted === 1 ? "" : "s"}.`
@@ -371,7 +371,7 @@ export function defaultHireAssignee(agents: HireAgentSummary[]): string | null {
 }
 
 /** Hand agent-owned issues that were created before the agent existed to the agent. */
-export async function adoptUnassignedAgentTasks(env: Env, companyId: string, agent: { id: string; status: string }): Promise<number> {
+export async function adoptUnassignedAgentTasks(env: Env, companyId: string, agent: { id: string; status: string }, wake: WakeCause = {}): Promise<number> {
   const sprints = await db.listSprints(env.ctx.db, companyId);
   let adopted = 0;
   for (const sprint of sprints) {
@@ -379,14 +379,15 @@ export async function adoptUnassignedAgentTasks(env: Env, companyId: string, age
     if (sprint.autopilotMode === "off" || isFrozenSprint(sprint) || isRehearsalSprint(sprint)) continue;
     const tasks = await db.listTasks(env.ctx.db, companyId, sprint.id, { status: ["not_started", "in_progress"], owner: "agent" });
     for (const task of tasks) {
-      if (!task.issueId || task.assigneeKind !== "unassigned") continue;
+      // A parked row is restore's (restoreParkedTasks), which hands it back within the sprint's in-flight cap.
+      if (!task.issueId || task.assigneeKind !== "unassigned" || isParkedTask(task)) continue;
       const issue = await getIssue(env, companyId, task.issueId);
       if (!issue || issue.assigneeAgentId || issue.assigneeUserId || !["todo", "backlog"].includes(String(issue.status))) continue;
       const updated = await patchIssue(env, companyId, task.issueId, { assigneeAgentId: agent.id, status: "todo" });
       if (!updated) continue;
       await db.updateTask(env.ctx.db, companyId, task.id, { assignee_kind: "agent" });
       if (!["paused", "pending_approval", "terminated"].includes(agent.status)) {
-        await wakeIssue(env.ctx, task.issueId, companyId, "SEO task assigned to the SEO Specialist");
+        await wakeIssue(env.ctx, task.issueId, companyId, "SEO task assigned to the SEO Specialist", wake);
       }
       adopted += 1;
     }

@@ -72,6 +72,32 @@ describe("persisted read cache", () => {
     expect(recordWrites()).toBeGreaterThan(afterChange);
   });
 
+  it("saves a task opened after an earlier save promptly, while poll updates to saved reads stay throttled", async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const handle = startPersistedQueryCache(client, { storage, buildId: "build-one", eventTarget: null });
+    handles.push(() => { handle.dispose(); client.clear(); });
+    const rootRecord = `${QUERY_CACHE_PREFIX}alice:root`;
+    const companyRecord = `${QUERY_CACHE_PREFIX}alice:company-one`;
+    client.setQueryData(queryKeys.auth.session, session());
+    client.setQueryData(queryKeys.companies.list("alice"), { companies: [{ id: "company-one", name: "Example" }], unauthorized: false });
+    client.setQueryData(queryKeys.health, { status: "ok", tick: 0 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(storage.getItem(rootRecord)).toContain("\"tick\":0");
+
+    // A poll update to a read already saved waits for the save interval.
+    client.setQueryData(queryKeys.health, { status: "ok", tick: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(storage.getItem(rootRecord)).toContain("\"tick\":0");
+
+    // A task this tab has not saved yet is written on the normal debounce, not after the interval.
+    client.setQueryData([...queryKeys.issues.detail("task-two"), "core"], { id: "task-two", companyId: "company-one", title: "Opened after the first save" });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(storage.getItem(companyRecord)).toContain("Opened after the first save");
+    expect(storage.getItem(rootRecord)).toContain("\"tick\":1");
+  });
+
   it.each([null, "", "   "])("skips hydration and persistence without a build stamp (%s)", (buildId) => {
     const first = setup(); seed(first.client); first.handle.flush();
     const saved = new Map(first.storage.values);

@@ -75,12 +75,19 @@ function daysText(sinceIso: string | null, now: Date): string | null {
   return days >= 1 ? `for ${plural(days, "day")}` : null;
 }
 
-/** "Email 1 still says NOT-ISSUED-YET" from the unfilled placeholders of each step. */
+/**
+ * "Email 1 still says NOT-ISSUED-YET" from the unfilled placeholders of each step. A `{{token}}` nobody declared is worded as
+ * not a merge field, and "{{offer_code}} missing for 3 enrolled contacts" (a campaign's own field) is said as it is.
+ */
 export function placeholderText(placeholders: CampaignFacts["placeholders"]): string | null {
   const first = placeholders.find((entry) => entry.items.length > 0);
   if (!first) return null;
   const more = placeholders.filter((entry) => entry.items.length > 0).length - 1;
-  return `Email ${first.number} still says ${first.items.slice(0, 2).join(" and ")}${more > 0 ? ` (and ${plural(more, "other email")} too)` : ""}`;
+  const others = more > 0 ? ` (and ${plural(more, "other email")} too)` : "";
+  const item = first.items[0]!;
+  if (/ missing for /.test(item)) return `Email ${first.number}: ${item}; add the values with set-campaign-merge-values${others}`;
+  if (/^\{\{[^}]*\}\}$/.test(item)) return `Email ${first.number}: ${item} is not a merge field: fix the step text in a new draft, or load values with set-campaign-merge-values${others}`;
+  return `Email ${first.number} still says ${first.items.slice(0, 2).join(" and ")}${others}`;
 }
 
 export function campaignState(facts: CampaignFacts, now: Date = new Date()): CampaignState {

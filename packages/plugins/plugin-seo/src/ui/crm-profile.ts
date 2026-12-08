@@ -52,3 +52,101 @@ export async function readCrmProfile(companyId: string, client: ClientRef): Prom
     return null;
   }
 }
+
+/** Extract an existing non-archived SEO project id from a `crm.client-workspace` payload. Pure. */
+export function parseCrmSeoProjectId(body: unknown): string | null {
+  const root = record(body);
+  const data = record(root?.data) ?? root;
+  if (!data || data.found === false || isRefusal(data) || isRefusal(root)) return null;
+  const projects = record(data.projects);
+  const linked = Array.isArray(projects?.linked) ? projects.linked : [];
+  let byName: string | null = null;
+  for (const item of linked) {
+    const row = record(item);
+    if (!row || row.archived === true) continue;
+    const projectId = text(row.projectId);
+    if (!projectId) continue;
+    if (text(row.kind)?.toLowerCase() === "seo") return projectId;
+    const name = text(row.name);
+    if (!byName && name && /(?:·|-)\s*seo$/i.test(name)) byName = projectId;
+  }
+  return byName;
+}
+
+/**
+ * Ensures a CRM client has a dedicated `<ClientName> · SEO` project before a
+ * sprint is created, so sprint issues never fall back to the company-wide SEO
+ * project (which restricted client managers cannot access). Best-effort: returns
+ * null on failure so sprint creation still proceeds.
+ */
+export async function ensureClientSeoProject(
+  companyId: string,
+  client: ClientRef,
+  clientName: string,
+): Promise<string | null> {
+  const trimmedName = clientName.trim();
+  if (!trimmedName) return null;
+  const targetName = `${trimmedName} · SEO`;
+  const targetLower = targetName.toLowerCase();
+  try {
+    // 1. Check if CRM already has a linked SEO project for this client.
+    const wsRes = await fetch("/api/plugins/partnersinbiz.crm/actions/crm.client-workspace", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ companyId, params: { kind: client.kind, id: client.id } }),
+    }).catch(() => null);
+    if (wsRes?.ok) {
+      const existingLinked = parseCrmSeoProjectId(await wsRes.json().catch(() => null));
+      if (existingLinked) return existingLinked;
+    }
+
+    // 2. Check if `<ClientName> · SEO` already exists in Paperclip projects.
+    let projectId: string | null = null;
+    const listRes = await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects`, {
+      credentials: "include",
+      headers: { accept: "application/json" },
+    }).catch(() => null);
+    if (listRes?.ok) {
+      const body = await listRes.json().catch(() => null);
+      const rows = Array.isArray(body) ? body : Array.isArray(record(body)?.data) ? (record(body)!.data as unknown[]) : [];
+      for (const item of rows) {
+        const row = record(item);
+        if (!row || row.archivedAt) continue;
+        if (text(row.name)?.toLowerCase() === targetLower && text(row.id)) {
+          projectId = text(row.id);
+          break;
+        }
+      }
+    }
+
+    // 3. Create `<ClientName> · SEO` (restricted members automatically get project_access_members).
+    if (!projectId) {
+      const createRes = await fetch(`/api/companies/${encodeURIComponent(companyId)}/projects`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ name: targetName, status: "backlog" }),
+      });
+      if (!createRes.ok) return null;
+      const created = record(await createRes.json().catch(() => null));
+      projectId = text(created?.id) ?? text(record(created?.data)?.id);
+      if (!projectId) return null;
+    }
+
+    // 4. Link it in CRM (`kind: "seo"`) so future sprints and other plugins see it.
+    await fetch("/api/plugins/partnersinbiz.crm/actions/crm.link-client-project", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        companyId,
+        params: { client: `${client.kind}:${client.id}`, projectId, kind: "seo" },
+      }),
+    }).catch(() => null);
+
+    return projectId;
+  } catch {
+    return null;
+  }
+}

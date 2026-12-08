@@ -47,6 +47,7 @@ import {
   type AccessGuard,
   type ClientRef,
   type ModulesPayload,
+  onPartnerApprovalDecided,
 } from "@partnersinbiz/pib-plugin-kit";
 import { CRM_DEAL_ACCEPTED_EVENT, CRM_QUOTE_ACCEPTED_EVENT, onSignedDocument } from "./accepted.js";
 import { registerBillingCanvasCards } from "./canvas-cards.js";
@@ -161,11 +162,13 @@ import {
   updateLine,
   updateQuote,
   updateQuoteLine,
+  announceAccepted,
 } from "./invoices.js";
 import { registerCanaryCleanup } from "./canary-cleanup.js";
 import { deleteDraftInvoice, deleteDraftQuote } from "./draft-delete.js";
 import { deliveriesFor, failStaleDeliveries } from "./mail.js";
 import { followUpsFor, logFollowUp } from "./notes.js";
+import { applyPartnerQuoteDecision } from "./partner-approval.js";
 import manifest from "./manifest.js";
 import { clientNumbering, numberingSettings, sequenceNumbering, setClientNumbering, setSequenceNumbering } from "./numbering.js";
 import { emitOpenItems } from "./openitems.js";
@@ -198,6 +201,7 @@ import { ACCESS_TABLE, AUTO_SEND_ACTIONS, AUTO_SEND_PERMISSION } from "./access-
 import { customerRefusal, customerScopeOf, OUTSIDE_SCOPE, SCOPE_UNVERIFIED, seesCustomer, visibleInvoiceIds, type CustomerScope } from "./customer-scope.js";
 import { openWorkIssues, refreshWorkIssueOrigins } from "./workissues.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+import { onPartnerBindingUpdated, PARTNER_BINDING_EVENT, partnerDeliveries } from "./partner-bills.js";
 import {
   actorLabel,
   errorMessage,
@@ -212,8 +216,7 @@ import {
   requiredCompany,
   requiredString,
   requirePerson,
-  toolContext,
-} from "./util.js";
+  toolContext, wakeCauseOf } from "./util.js";
 
 let pluginCtx: PluginContext | null = null;
 let access: AccessGuard | null = null;
@@ -296,13 +299,13 @@ const ACTIONS: Record<string, Handler> = {
     const createdBy = requirePerson(context, "applying credit");
     const sourceKind = requiredString(params, "sourceKind");
     if (sourceKind !== "credit_note" && sourceKind !== "payment") throw new BillingError("sourceKind is credit_note or payment");
-    return applyCustomerCredit(ctx, { companyId: requiredCompany(context), invoiceId: requiredString(params, "invoiceId"), sourceKind, sourceId: requiredString(params, "sourceId"), amountMinor: optionalInteger(params, "amountMinor") ?? null, createdBy });
+    return applyCustomerCredit(ctx, { companyId: requiredCompany(context), invoiceId: requiredString(params, "invoiceId"), sourceKind, sourceId: requiredString(params, "sourceId"), amountMinor: optionalInteger(params, "amountMinor") ?? null, createdBy, cause: wakeCauseOf(context) });
   },
   "billing.write-off": async (ctx, context, params) => {
     const createdBy = requirePerson(context, "writing off an invoice");
     const companyId = requiredCompany(context);
     await requireOwnInvoice(ctx, companyId, requiredString(params, "invoiceId"));
-    return writeOff(ctx, { companyId, invoiceId: requiredString(params, "invoiceId"), reason: optionalString(params, "reason") ?? null, createdBy }, await billingSettings(ctx, companyId));
+    return writeOff(ctx, { companyId, invoiceId: requiredString(params, "invoiceId"), reason: optionalString(params, "reason") ?? null, createdBy, cause: wakeCauseOf(context) }, await billingSettings(ctx, companyId));
   },
   "billing.pops": async (ctx, context, params, limit) => {
     const companyId = requiredCompany(context);
@@ -322,6 +325,7 @@ const ACTIONS: Record<string, Handler> = {
       paidAt: optionalDate(params, "paidAt") ?? null,
       reference: optionalString(params, "reference") ?? null,
       createdBy,
+      cause: wakeCauseOf(context),
     }, await billingSettings(ctx, companyId));
     await closePopIssues(ctx, companyId, [requiredString(params, "popId")]);
     return result;
@@ -330,14 +334,14 @@ const ACTIONS: Record<string, Handler> = {
     const reviewedBy = requirePerson(context, "linking a proof of payment");
     const companyId = requiredCompany(context);
     const popId = requiredString(params, "popId");
-    const result = await linkPopToPayment(ctx, { companyId, popId, invoiceId: requiredString(params, "invoiceId"), reviewedBy });
+    const result = await linkPopToPayment(ctx, { companyId, popId, invoiceId: requiredString(params, "invoiceId"), reviewedBy, cause: wakeCauseOf(context) });
     await closePopIssues(ctx, companyId, [popId]);
     return result;
   },
   "billing.reject-pop": async (ctx, context, params) => {
     const reviewedBy = requirePerson(context, "rejecting a proof of payment");
     const companyId = requiredCompany(context);
-    const result = await rejectPop(ctx, { companyId, popId: requiredString(params, "popId"), reason: optionalString(params, "reason") ?? null, reviewedBy });
+    const result = await rejectPop(ctx, { companyId, popId: requiredString(params, "popId"), reason: optionalString(params, "reason") ?? null, reviewedBy, cause: wakeCauseOf(context) });
     await closePopIssues(ctx, companyId, [requiredString(params, "popId")], "cancelled");
     return result;
   },
@@ -503,6 +507,10 @@ const plugin = definePlugin({
       await checkDoneOnUpdate(ctx, BILLING_DONE_CHECKS, event);
     }));
     ctx.events.on("plugin.partnersinbiz.partners.grant.revoked", (event) => onPartnerGrantRevoked(ctx, event.companyId, event.payload));
+    // Which CRM company is a linked partner workspace (sent invoices become bills there): Billing's copy of the Partners plugin's bindings.
+    ctx.events.on(PARTNER_BINDING_EVENT, logged("partner binding", (event) => onPartnerBindingUpdated(ctx, event)));
+    // M6: a partner org accepted (or asked changes to) a quote inside Paperclip. Applied through the quote's own accept path, once.
+    onPartnerApprovalDecided(ctx, ["quote"], (decided, companyId) => applyPartnerQuoteDecision(ctx, companyId, decided, announceAccepted));
     ctx.events.on(MAIL_RESULT_EVENT, logged("mail result", (event) => onMailResult(ctx, event)));
     ctx.events.on(MAIL_RECEIVED_EVENT, logged("inbound mail", (event) => onMailReceived(ctx, event)));
     ctx.events.on(LEDGER_RESULT_EVENT, logged("ledger result", (event) => onLedgerPostResult(ctx, event)));
@@ -744,6 +752,7 @@ async function load(ctx: PluginContext, context: PluginPerformActionContext, par
     .map((b) => ({ invoiceId: b.invoice.id, number: b.invoice.number, customerName: customerNameOf(b.invoice.customer_snapshot ?? b.invoice.customer) ?? b.invoice.customer_ref, amountMinor: b.futurePaidMinor, currency: b.invoice.currency, paidAt: b.nextFuturePaidAt, count: b.futurePayments }));
   return {
     asOf: asAtDate(),
+    scopedToOwnClients: limit !== null,
     futurePayments,
     settingsSaved: await hasSavedSettings(ctx, companyId),
     defaults: {
@@ -864,6 +873,8 @@ async function invoiceDetail(ctx: PluginContext, context: PluginPerformActionCon
     recipients,
     customerCredit: await customerCredit(ctx, invoice.company_id, invoice.customer_kind, invoice.customer_ref),
     followUps: invoice.company_id === companyId ? await followUpsFor(ctx, companyId, "invoice", invoice.id) : [],
+    // Delivered as a bill to linked partner workspaces (the sender only; never the partner's approval or payment state).
+    partnerDeliveries: invoice.company_id === companyId ? await partnerDeliveries(ctx, companyId, invoice.id) : [],
     ledgerKey: `billing:invoice:${invoice.id}:issue`,
     // Online payment (empty while every provider is off): the links, and money paid back through a provider.
     paymentLinks: (await linksForInvoice(ctx, invoice.id)).map(publicLink),
@@ -921,6 +932,7 @@ async function recordPayment(ctx: PluginContext, context: PluginPerformActionCon
     reference: optionalString(params, "reference") ?? null,
     paidAt: optionalString(params, "paidAt") ?? null,
     createdBy: actorLabel(context),
+    cause: wakeCauseOf(context),
   }, await billingSettings(ctx, companyId));
   await closePopIssues(ctx, companyId, result.confirmedPopIds);
   return {
@@ -973,6 +985,7 @@ async function registerPop(ctx: PluginContext, context: PluginPerformActionConte
     fileMime: optionalString(params, "mime") ?? null,
     subject: `Uploaded proof of payment for ${invoice.number}`,
     createdBy: actorLabel(context),
+    cause: wakeCauseOf(context),
   }, settings);
   return recorded;
 }
@@ -1018,7 +1031,9 @@ async function quoteHtml(ctx: PluginContext, context: PluginPerformActionContext
  * at all (`requirePerson`), and with the switch off or in `report` nothing changes.
  */
 async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, check: AccessCheck, key = ""): Promise<string | null> {
-  if (check.mode !== "enforce" || check.caller.type !== "user" || !check.caller.userId) return null;
+  // The person the call works for: the host's acting person when it sent one (an agent asked by a restricted member), else the signed-in user.
+  const personId = check.caller.onBehalfOf?.userId ?? (check.caller.type === "user" ? check.caller.userId : null);
+  if (check.mode !== "enforce" || !personId) return null;
   const turnsOn = params.autoSend === true || params.autoSend === "true";
   const turnsOff = params.autoSend === false || params.autoSend === "false";
   // Repointing a schedule that already sends by itself puts another invoice out unapproved (the job copies the template and sends it).
@@ -1028,7 +1043,7 @@ async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionC
     repoints = Boolean(row && row.company_id === requiredCompany(context) && row.auto_send && row.template_invoice_id !== params.templateInvoiceId);
   }
   if (!turnsOn && !repoints) return null;
-  const verdict = judgeAccess(await cachedAccessFor(ctx, requiredCompany(context), check.caller.userId), AUTO_SEND_PERMISSION);
+  const verdict = judgeAccess(await cachedAccessFor(ctx, requiredCompany(context), personId), AUTO_SEND_PERMISSION);
   return verdict.ok ? null : `${repoints ? "Changing the invoice an automatic schedule sends" : "Turning on automatic sending"} needs billing.invoices approve: ${verdict.reason}`;
 }
 

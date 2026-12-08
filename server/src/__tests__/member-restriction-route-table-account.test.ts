@@ -109,6 +109,13 @@ const CASES: Case[] = [
     mine: (res, ctx) => { noO(res, ctx); expect(res.body.userId).toBe(ctx.R); } },
   { row: "GET /api/companies", send: (c) => c.get("/api/companies"),
     mine: (res, ctx) => { ok(res); reducedY(res.body.find((row: { id: string }) => row.id === ctx.Y)); } },
+  // R has no company_creator grant here; the route enforces instance_admin or
+  // company_creator itself and refuses without leaking O's data.
+  { row: "POST /api/companies", send: (c) => c.post("/api/companies").send({ name: "R Attempt Org" }),
+    mine: (res, ctx) => {
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(JSON.stringify(res.body)).not.toContain(ctx.O);
+    } },
   { row: "GET /api/companies/:companyId", send: (c, ctx) => c.get(`/api/companies/${ctx.Y}`), mine: (res) => { ok(res); reducedY(res.body); } },
   { row: "GET /api/companies/:companyId/artifacts", send: (c, ctx) => c.get(`/api/companies/${ctx.Y}/artifacts`),
     mine: (res, ctx) => { ok(res); expect(JSON.stringify(res.body)).not.toContain(ctx.oDocId); } },

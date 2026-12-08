@@ -89,6 +89,7 @@ import { dialerHref, TELEPHONY_PLUGIN_KEY } from "../phone-link.js";
 import { DriveFolderLink } from "./DriveFolderLink.js";
 import { ManagedByCard } from "./managed-by.js";
 import type { ManagersData } from "./managed-by-view.js";
+import { managerUserIdsOf, projectSyncNote, syncManagersToProjects } from "./project-access-sync.js";
 import { CrmGiveButton, LogOutcomeModal, ReachButtons, SalesDesk, SalesSnapshot, deskBadge, type DeskView, type OutcomeTarget, type QueueItem } from "./desk.js";
 import { Sun } from "@partnersinbiz/pib-plugin-ui";
 
@@ -1520,7 +1521,38 @@ function ClientWorkspace({ companyId, client, companyPrefix }: { companyId: stri
               companyId={companyId}
               companyRecordId={company.id}
               managers={data.managers}
-              onSave={(params) => run(() => setManagers(params), "Managers saved")}
+              linkedProjectCount={(data.projects ?? []).length}
+              onSave={async (params) => {
+                setMessage("");
+                const before = managerUserIdsOf(data.managers);
+                const after = managerUserIdsOf(params);
+                const linkedIds = (data.projects ?? []).map((project) => project.projectId);
+                try {
+                  await setManagers(params);
+                  let note: string | null = null;
+                  if (companyId && linkedIds.length > 0) {
+                    note = projectSyncNote(await syncManagersToProjects({ companyId, projectIds: linkedIds, beforeUserIds: before, afterUserIds: after }));
+                  }
+                  await refresh();
+                  setMessage(note ? `Managers saved. ${note}` : "Managers saved");
+                  return true;
+                } catch (error) {
+                  setMessage(errorText(error));
+                  return false;
+                }
+              }}
+              onSyncProjects={async () => {
+                const linkedIds = (data.projects ?? []).map((project) => project.projectId);
+                if (!companyId || linkedIds.length === 0) return;
+                setMessage("");
+                const summary = await syncManagersToProjects({
+                  companyId,
+                  projectIds: linkedIds,
+                  beforeUserIds: [],
+                  afterUserIds: managerUserIdsOf(data.managers),
+                });
+                setMessage(projectSyncNote(summary) ?? "Linked projects are up to date.");
+              }}
             />
           ) : null}
           {contact ? <ContactDetails contact={contact} onSave={saveDetails} locking={locking} onLock={(keys, lock, label) => void toggleLock(keys, lock, label)} companyPrefix={companyPrefix} /> : null}
@@ -1607,7 +1639,23 @@ function ClientWorkspace({ companyId, client, companyPrefix }: { companyId: stri
               projects={data.projects ?? []}
               options={data.projectOptions ?? []}
               projectLinkProps={(path) => navigation.linkProps(path)}
-              onLink={(projectId) => run(() => linkProject({ client: `${client.kind}:${client.id}`, projectId }), "Project linked")}
+              onLink={async (projectId) => {
+                setMessage("");
+                try {
+                  await linkProject({ client: `${client.kind}:${client.id}`, projectId });
+                  let note: string | null = null;
+                  const managerIds = managerUserIdsOf(data.managers);
+                  if (companyId && data.managers?.canChange && managerIds.length > 0) {
+                    note = projectSyncNote(await syncManagersToProjects({ companyId, projectIds: [projectId], beforeUserIds: [], afterUserIds: managerIds }));
+                  }
+                  await refresh();
+                  setMessage(note ? `Project linked. ${note}` : "Project linked");
+                  return true;
+                } catch (error) {
+                  setMessage(errorText(error));
+                  return false;
+                }
+              }}
               onUnlink={(projectId) => run(() => unlinkProject({ client: `${client.kind}:${client.id}`, projectId }), "Project unlinked")}
             />
           ) : null}

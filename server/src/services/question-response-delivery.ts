@@ -1205,7 +1205,7 @@ export function questionResponseDeliveryService(
                 },
                 idempotencyKey: wakeIdempotencyKey,
                 allowRunCoalescing: !externalChatBoundary,
-                causingActor: wakeCausingActorFromActorRef(actor),
+                causingActor: wakeCausingActorFromActorRef(actor, "interaction_resolved"),
                 requestedByActorType: actor.actorType,
                 requestedByActorId: actor.actorId,
                 contextSnapshot: {

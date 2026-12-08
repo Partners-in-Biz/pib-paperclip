@@ -776,12 +776,12 @@ export function cockpitConflict(input: { kind: CockpitRoleKind; agentId: string 
 // Address: `?section=team#team-<role>`
 // ---------------------------------------------------------------------------
 
-export type SetupSection = "team" | "modules" | "checklist" | "new-company";
+export type SetupSection = "team" | "people" | "plans" | "modules" | "checklist" | "new-company";
 
 /** Which section the address asks for, and the element to scroll to. */
 export function setupFocus(search: string | null | undefined, hash: string | null | undefined): { section: SetupSection | null; anchor: string | null } {
   const value = new URLSearchParams(search ?? "").get("section");
-  const section = value === "team" || value === "modules" || value === "checklist" || value === "new-company" ? value : null;
+  const section = value === "team" || value === "people" || value === "plans" || value === "modules" || value === "checklist" || value === "new-company" ? value : null;
   const raw = (hash ?? "").replace(/^#/, "");
   let anchor: string | null = null;
   try {

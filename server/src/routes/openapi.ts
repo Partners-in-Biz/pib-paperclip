@@ -9,7 +9,7 @@ import {
   experimentalApiQueries,
 } from "./experimental-api-paths.js";
 import { Router } from "express";
-import { subscriptionPriceSchema, mergeSubscriptionsSchema } from "@paperclipai/shared";
+import { subscriptionPriceSchema, mergeSubscriptionsSchema, createProjectPartnerShareSchema, updateProjectPartnerShareSchema, setIssueExternalVisibilitySchema, setIssueCommentVisibilitySchema, acceptProjectPartnerTaskRequestSchema, createIssuePartnerCommentSchema, createProjectPartnerTaskRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -100,6 +100,7 @@ import {
   updateProjectWorkspaceSchema,
   // Company
   createCompanySchema,
+  updateCompanyHostAiLoginSchema,
   updateCompanySchema,
   updateCompanyBrandingSchema,
   companyArtifactsQuerySchema,
@@ -243,6 +244,7 @@ import {
   archiveCompanyMemberSchema,
   updateMemberPermissionsSchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   // Instance settings
   patchInstanceGeneralSettingsSchema,
   patchInstanceExperimentalSettingsSchema,
@@ -1343,6 +1345,53 @@ function registerCurrentRoute(input: {
 
 for (const route of PLANNING_CANVAS_OPENAPI_ROUTES) registerCurrentRoute(route);
 
+// M4 stage 1 (PAR-16428): share lifecycle with linked partner companies. Signed-in owners and admins only
+// (members may list on the partner side); every refusal is `404 {"error":"Shared project not found"}`.
+const PARTNER_SHARES = "/api/companies/{companyId}/projects/{projectId}/partner-shares";
+const SHARED_PROJECTS = "/api/companies/{companyId}/shared-projects";
+for (const [method, path, summary, body] of [
+  ["get", PARTNER_SHARES, "List a project's partner shares, invitable partners and what is marked shared", undefined],
+  ["post", PARTNER_SHARES, "Invite a linked partner company to a project (pending until it accepts)", createProjectPartnerShareSchema],
+  ["patch", `${PARTNER_SHARES}/{shareId}`, "Change the role of a project partner share", updateProjectPartnerShareSchema],
+  ["delete", `${PARTNER_SHARES}/{shareId}`, "Revoke a project partner share", undefined],
+  ["get", SHARED_PROJECTS, "List projects linked partner companies share with this company", undefined],
+  ["post", `${SHARED_PROJECTS}/{shareId}/accept`, "Accept a pending project share", undefined],
+  ["post", `${SHARED_PROJECTS}/{shareId}/decline`, "Decline a pending project share", undefined],
+  ["delete", `${SHARED_PROJECTS}/{shareId}`, "Leave an active project share", undefined],
+  // M4 stage 3 (PAR-16431): the partner read surface, people only.
+  ["get", `${SHARED_PROJECTS}/{shareId}`, "Read a project another company shares with this company", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues`, "List the tasks shared in a shared project (status, q, cursor)", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}`, "Read one shared task (its shared copy)", undefined],
+  ["get", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "List the shared comments of a shared task and this company's own partner comments", undefined],
+  // M4 stage 4 (PAR-16433): partner writes, plain text only (422), per-share limits (429). No wake, no activity entry.
+  ["post", `${SHARED_PROJECTS}/{shareId}/issues/{issueId}/comments`, "Comment on a shared task as the partner (viewer or collaborator)", createIssuePartnerCommentSchema],
+  ["post", `${SHARED_PROJECTS}/{shareId}/issues`, "Propose a task to the host (collaborator); a host person accepts or declines it", createProjectPartnerTaskRequestSchema],
+  ["get", `${SHARED_PROJECTS}/{shareId}/task-requests`, "List this company's own task proposals on a shared project", undefined],
+] as const) {
+  registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
+}
+
+// M4 stage 2 (PAR-16429): a signed-in, unrestricted, non-viewer member marks a task or comment shared with
+// the project's partners. Agents get 403; a private, chat or project-less task answers 422.
+for (const [path, summary, body] of [
+  ["/api/issues/{id}/external-visibility", "Share a task with the project's partners, update its shared copy, or make it internal", setIssueExternalVisibilitySchema],
+  ["/api/issues/{id}/comments/{commentId}/visibility", "Share a comment with the project's partners or make it internal", setIssueCommentVisibilitySchema],
+] as const) {
+  registerCurrentRoute({ method: "put", path, tags: ["issues"], summary, body });
+}
+
+// M4 stage 4 (PAR-16432): host people read and remove partner comments and decide partner task proposals.
+// Every agent credential gets 403; accept creates an unassigned, shared task and wakes no agent.
+for (const [method, path, summary, body] of [
+  ["get", "/api/issues/{id}/partner-comments", "List the comments partner companies wrote on a shared task (people only)", undefined],
+  ["delete", "/api/issues/{id}/partner-comments/{commentId}", "Remove a partner comment (owner or admin)", undefined],
+  ["get", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests", "List partner task proposals for a project", undefined],
+  ["post", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests/{requestId}/accept", "Accept a partner task proposal as a shared, unassigned task", acceptProjectPartnerTaskRequestSchema],
+  ["post", "/api/companies/{companyId}/projects/{projectId}/partner-task-requests/{requestId}/decline", "Decline a partner task proposal", undefined],
+] as const) {
+  registerCurrentRoute({ method, path, tags: ["partner-shared-projects"], summary, ...(body ? { body } : {}) });
+}
+
 // Routes that landed without an OpenAPI entry (the route scan in
 // __tests__/openapi-routes.test.ts failed on development without these).
 const PERSONAL_NOTES = "/api/companies/{companyId}/personal-notes";
@@ -1607,9 +1656,11 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
   "POST /api/companies",
   "POST /api/plugins/install",
   "POST /api/instance/database-backups",
+  "PUT /api/admin/companies/{companyId}/host-ai-login",
   "POST /api/admin/users/{userId}/promote-instance-admin",
   "POST /api/admin/users/{userId}/demote-instance-admin",
   "PUT /api/admin/users/{userId}/company-access",
+  "PUT /api/admin/users/{userId}/company-creation",
 ]);
 
 const CREATED_OPERATIONS = new Set([
@@ -10450,6 +10501,24 @@ registry.registerPath({
 // ─── Admin ────────────────────────────────────────────────────────────────────
 
 registry.registerPath({
+  method: "put",
+  path: "/api/admin/companies/{companyId}/host-ai-login",
+  tags: ["admin"],
+  summary: "Allow or disallow host AI sign-ins and host commands for a company (admin)",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(updateCompanyHostAiLoginSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/admin/users/{userId}/company-access",
   tags: ["admin"],
@@ -10472,6 +10541,24 @@ registry.registerPath({
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,
+  },
+});
+
+registry.registerPath({
+  method: "put",
+  path: "/api/admin/users/{userId}/company-creation",
+  tags: ["admin"],
+  summary: "Grant or revoke per-member organization creation permission (admin)",
+  request: {
+    params: z.object({ userId: z.string() }),
+    body: jsonBody(updateUserCompanyCreationSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
   },
 });
 

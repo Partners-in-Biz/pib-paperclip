@@ -43,10 +43,12 @@ import { agentResearch } from "./agent-research.js";
 import { credentialsCheck } from "./credentials.js";
 import { registerCockpitEffects, resolveOpenCockpitAsks } from "./effects.js";
 import { activateGoals, businessReviews } from "./goals.js";
+import { verificationMonthReports } from "./verification-month.js";
 import { ACTIVATE_GOALS_EFFECT } from "./goals-model.js";
 import { recheckImprovements } from "./improvements.js";
 import { GROWTH_VERDICT_EVENT, GROWTH_VERDICT_SOURCES, onGrowthVerdictEvent } from "./growth-ledger.js";
 import { growthReviews } from "./growth-review-run.js";
+import { browserLoginPush } from "./push/triggers-browser-login.js";
 import { GROWTH_TOOL_SET, runGrowthTool } from "./growth-tools.js";
 import { OWN_METRICS_EVENT, onOwnMetricsEvent } from "./growth-own-metrics.js";
 import { OPS_TOOL_SET, runOpsTool } from "./ops-tools.js";
@@ -86,6 +88,7 @@ import { runPushDigest } from "./push/digest.js";
 import { reviewRoundsCheck } from "./register-w1c-rounds.js";
 import { registerW1cEdge } from "./register-w1c-edge.js";
 import { registerBrowserStatus } from "./browser-status.js";
+import { MEMBER_ECONOMICS_KEY, memberEconomicsData } from "./member-economics.js";
 import { BROWSER_LIVE_ROUTE_KEY, handleBrowserLiveRoute, registerBrowserLive } from "./browser-live.js";
 import { registerBrowserTakeover } from "./browser-takeover.js";
 import { jobHandler } from "./run-trigger.js";
@@ -213,7 +216,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   for (const { routeKey } of manifest.apiRoutes ?? []) guard.apiRoute(routeKey, (input) => handleApiRoute(env, input));
   registerModuleWatch(ctx);
   // Every CRM client (name, domain) for company memory, asks and onboarding.
-  registerCrmProjection(ctx, NAMESPACE);
+  registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, companyManagers: true });
   // Which Paperclip projects the CRM linked to each client, for effort against revenue (Q1b-14).
   registerClientProjectWatch(ctx);
   // The effects the Cockpit handles itself, and the results other plugins send back for answered asks (RC5).
@@ -246,6 +249,12 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   registerBrowserStatus(env, guard);
   // Watch live (PAR-14514 S3): the ticket and the daemon status; the websocket route is in handleApiRoute.
   registerBrowserLive(env, guard);
+  // Owner-only Member Economics read: the owner check runs first, before any db read (PAR-16299).
+  // Anyone else gets `{ allowed: false }`, not an error the host would turn into a 502 (PAR-16398).
+  ctx.data.register(MEMBER_ECONOMICS_KEY, async (params, context) => {
+    const companyId = typeof params.companyId === "string" ? params.companyId : "";
+    return memberEconomicsData(ctx, companyId, context?.actor, env.now());
+  });
   registerBrowserTakeover(env, guard);
 
   for (const pluginKey of REPORTING_PLUGINS) {
@@ -310,10 +319,30 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     }
   });
 
-  guard.action("cockpit.load", async (params, context) => {
+  guard.action("cockpit.load", async (params, context, check) => {
     const companyId = requiredCompany(context);
     if (params.installed) await rememberInstalled(ctx, params.installed);
     if (params.uiBase) await rememberPluginUiBase(ctx, params.uiBase);
+    // Scoped (limited) member: return only their personal Cockpit shell, no company-wide snapshots, asks, health, or team.
+    if (check.decision.scope === "linked") {
+      const installed = await readInstalled(ctx);
+      return {
+        scoped: true,
+        roles: null,
+        rolesSavedAt: null,
+        settingsSaved: true,
+        snapshots: {},
+        setupStatuses: {},
+        own: null,
+        team: null,
+        healthIssueId: null,
+        installed,
+        asks: [],
+        unassigned: { count: 0, items: [] },
+        warningSince: {},
+        ownerFilter: { activeAgentIds: [], hiddenIssueIds: [], setupRouted: false },
+      };
+    }
     // The page never waits long for the skill sync (kit `soon`).
     await env.skills.soon(companyId);
     // The unassigned count leaves out the hidden issues; a failed read leaves none hidden.
@@ -355,7 +384,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     const result = await saveTeam(env, companyId, parseTeamInput(params), userId);
     let health: string | null = null;
     try {
-      health = (await refreshHealthIssue(env, companyId)).action;
+      health = (await refreshHealthIssue(env, companyId, undefined, { actingUserId: userId })).action;
     } catch (error) {
       ctx.logger.info("Health refresh after team save failed", { error: message(error) });
     }
@@ -420,10 +449,10 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   // A person asks for an acceptance check now (all journeys, or the named ones).
   guard.action("acceptance.request", async (params, context) => {
     const companyId = requiredCompany(context);
-    requireUser(context);
+    const userId = requireUser(context);
     const keys = Array.isArray(params.journeys) ? params.journeys.filter((k): k is string => typeof k === "string") : null;
     try {
-      return await requestAcceptanceNow(env, companyId, keys);
+      return await requestAcceptanceNow(env, companyId, keys, { actingUserId: userId });
     } catch (error) {
       if (error instanceof AcceptanceError) throw new CockpitError(error.message);
       throw error;
@@ -445,7 +474,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     return { agents: await listCompanyAgents(ctx, companyId) };
   });
 
-  guard.action("cockpit.refresh-health", async (_params, context) => refreshHealthIssue(env, requiredCompany(context)));
+  guard.action("cockpit.refresh-health", async (_params, context) =>
+    refreshHealthIssue(env, requiredCompany(context), undefined, { actingUserId: context.actor.type === "user" ? (context.actor.userId ?? null) : null }),
+  );
 
   // The company profile (Cockpit → Profile).
   guard.action("profile.load", async (_params, context) => readProfile(ctx, requiredCompany(context)));
@@ -600,6 +631,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   registerJob(JOBS.businessReview, async () => {
     ctx.logger.info("Weekly business review", await trackJob(ctx, JOBS.businessReview, () => businessReviews(env)));
   });
+  registerJob(JOBS.verificationMonth, async () => {
+    ctx.logger.info("Monthly verification report", await trackJob(ctx, JOBS.verificationMonth, () => verificationMonthReports(env)));
+  });
   registerJob(JOBS.hostedUsageRollup, async () => {
     ctx.logger.info("Hosted usage roll-up", await trackJob(ctx, JOBS.hostedUsageRollup, () => hostedUsageRollup(env)));
   });
@@ -608,6 +642,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
   registerJob(JOBS.governor, async () => {
     ctx.logger.info("Agent governor", await trackJob(ctx, JOBS.governor, () => governorTick(env)));
+  });
+  registerJob(JOBS.browserLoginPush, async () => {
+    ctx.logger.info("Browser login push", await trackJob(ctx, JOBS.browserLoginPush, () => browserLoginPush(env)));
   });
   registerJob(JOBS.pushDigest, async () => {
     ctx.logger.info("Push digest", await trackJob(ctx, JOBS.pushDigest, () => runPushDigest(ctx)));

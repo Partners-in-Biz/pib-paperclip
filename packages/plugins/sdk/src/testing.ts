@@ -45,6 +45,8 @@ import type {
   PrincipalPermissionGrant,
   PermissionKey,
   PrincipalType,
+  PluginFinanceEventInput,
+  PluginCostsByUserReport,
 } from "./types.js";
 import { NOOP_PLUGIN_TRACER } from "./types.js";
 import type {
@@ -141,6 +143,8 @@ export interface TestHarness {
     executionWorkspaces?: PluginExecutionWorkspaceMetadata[];
     accessMembers?: PluginAccessMember[];
     principalGrants?: PrincipalPermissionGrant[];
+    /** What `ctx.costs.byUser` answers per company; an unseeded company gets an empty report. */
+    costsByUser?: Array<{ companyId: string; report: PluginCostsByUserReport }>;
   }): void;
   setConfig(config: Record<string, unknown>): void;
   /**
@@ -170,6 +174,8 @@ export interface TestHarness {
   activity: Array<{ message: string; entityType?: string; entityId?: string; metadata?: Record<string, unknown> }>;
   metrics: Array<{ name: string; value: number; tags?: Record<string, string> }>;
   telemetry: Array<{ eventName: string; dimensions?: Record<string, string | number | boolean> }>;
+  /** Rows written by `ctx.finance.recordEvent`, one per distinct company and key. */
+  financeEvents: Array<PluginFinanceEventInput & { id: string }>;
   dbQueries: Array<{ sql: string; params?: unknown[] }>;
   dbExecutes: Array<{ sql: string; params?: unknown[] }>;
 }
@@ -491,6 +497,17 @@ function requireCapability(manifest: PaperclipPluginManifestV1, allowed: Set<Plu
   throw new Error(`Plugin '${manifest.id}' is missing required capability '${capability}' in test harness`);
 }
 
+function stableJson(value: unknown): string {
+  const canonical = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(canonical);
+    if (item && typeof item === "object") {
+      return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)).map(([key, inner]) => [key, canonical(inner)]));
+    }
+    return item;
+  };
+  return JSON.stringify(canonical(value));
+}
+
 function requireCompanyId(companyId?: string): string {
   if (!companyId) throw new Error("companyId is required for this operation");
   return companyId;
@@ -518,6 +535,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const activity: TestHarness["activity"] = [];
   const metrics: TestHarness["metrics"] = [];
   const telemetry: TestHarness["telemetry"] = [];
+  const financeEvents: TestHarness["financeEvents"] = [];
+  const costsByUserReports = new Map<string, PluginCostsByUserReport>();
   const dbQueries: TestHarness["dbQueries"] = [];
   const dbExecutes: TestHarness["dbExecutes"] = [];
 
@@ -632,6 +651,13 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   }
 
+  /** The caller class (PAR-16697), passed on as the host does: only a known kind. */
+  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+    const kind = raw.onBehalfOfKind;
+    if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
+  }
+
   function actorTypeOrSystem(value: unknown): PluginPerformActionActorContext["type"] {
     return value === "user" || value === "agent" || value === "system" ? value : "system";
   }
@@ -649,7 +675,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       runId: stringOrNull(actorInput?.runId),
       companyId,
       ...(actorInput && "onBehalfOfUserId" in actorInput
-        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true }
+        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true,
+            ...harnessCallerClass(actorInput) }
         : {}),
     });
     return Object.freeze({ actor, companyId });
@@ -2607,6 +2634,40 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         metrics.push({ name, value, tags });
       },
     },
+    finance: {
+      async recordEvent(input) {
+        requireCapability(manifest, capabilitySet, "finance.events.create");
+        const companyId = requireCompanyId(input.companyId);
+        const fail = (httpStatus: number, message: string) => Object.assign(new Error(message), { data: { httpStatus } });
+        if (!input.idempotencyKey?.trim()) throw fail(422, "idempotencyKey is required");
+        if (input.metadataJson?.source === "provider_cost_report") throw fail(422, "metadataJson.source \"provider_cost_report\" is reserved");
+        const key = input.idempotencyKey.trim();
+        const existing = financeEvents.find((row) => row.companyId === companyId && row.idempotencyKey === key);
+        if (existing) {
+          const { id, ...stored } = existing;
+          if (stableJson(stored) !== stableJson({ ...input, idempotencyKey: key })) {
+            throw fail(409, "Idempotency key already used for a different finance receipt");
+          }
+          return { id, created: false };
+        }
+        const id = randomUUID();
+        financeEvents.push({ ...input, idempotencyKey: key, id });
+        return { id, created: true };
+      },
+    },
+    costs: {
+      async byUser(params) {
+        requireCapability(manifest, capabilitySet, "costs.by-user.read");
+        const companyId = requireCompanyId(params?.companyId);
+        const seeded = costsByUserReports.get(companyId);
+        if (seeded) return structuredClone(seeded);
+        return {
+          activeUserCount: 0,
+          rows: [],
+          team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 },
+        };
+      },
+    },
     telemetry: {
       async track(eventName, dimensions) {
         requireCapability(manifest, capabilitySet, "telemetry.track");
@@ -2635,6 +2696,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     seed(input) {
       for (const row of input.lifecycleEvents ?? []) lifecycleEvents.set(row.id, row);
       for (const row of input.companies ?? []) companies.set(row.id, row);
+      for (const row of input.costsByUser ?? []) costsByUserReports.set(row.companyId, structuredClone(row.report));
       for (const row of input.projects ?? []) projects.set(row.id, row);
       for (const row of input.projectInstanceSecrets ?? []) projectInstanceSecrets.set(JSON.stringify([row.companyId, row.projectId]), structuredClone(row.values));
       for (const row of input.issues ?? []) {
@@ -2720,7 +2782,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       if (!handler) throw new Error(`No data handler registered for '${key}'`);
       const actorInput = options?.actor ?? null;
       const actor = Object.freeze(actorInput && "onBehalfOfUserId" in actorInput
-        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true }
+        ? { onBehalfOfUserId: stringOrNull(actorInput.onBehalfOfUserId), onBehalfOfRestricted: actorInput.onBehalfOfRestricted === true,
+            ...harnessCallerClass(actorInput) }
         : {});
       return await handler(params, Object.freeze({ actor })) as T;
     },
@@ -2743,7 +2806,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         companyId: runCtx.companyId ?? "company-test",
         projectId: runCtx.projectId ?? "project-test",
         ...("onBehalfOfUserId" in runCtx
-          ? { onBehalfOfUserId: runCtx.onBehalfOfUserId ?? null, onBehalfOfRestricted: runCtx.onBehalfOfRestricted === true }
+          ? { onBehalfOfUserId: runCtx.onBehalfOfUserId ?? null, onBehalfOfRestricted: runCtx.onBehalfOfRestricted === true,
+              ...harnessCallerClass(runCtx) }
           : {}),
       };
       return await handler(params, ctxToPass) as T;
@@ -2760,6 +2824,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     activity,
     metrics,
     telemetry,
+    financeEvents,
     dbQueries,
     dbExecutes,
   };

@@ -39,8 +39,12 @@ export function MemberRestrictionGate() {
     enabled: mayBePluginPage,
   });
 
+  // An open page renders for everyone, so it never waits for the session: a
+  // slow or failing session lookup must not hold a task page on a loading
+  // screen (the shell already renders unverified work while it retries).
+  if (open) return <Outlet />;
   if (loading) return <PaperclipLoading />;
-  if (!enforced || open) return <Outlet />;
+  if (!enforced) return <Outlet />;
 
   // He lands on the inbox: the company root, and the dashboard when an app
   // link sends him there (a company switch). Typing the dashboard address is a

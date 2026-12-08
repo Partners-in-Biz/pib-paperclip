@@ -2,6 +2,7 @@
  * Runs the Cockpit's measurement, review, improvement, goal, credential and
  * evidence tools (declarations in `ops-tool-declarations.ts`).
  */
+import { runWakeActor } from "./wake-actor.js";
 import type { ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { toolFail, toolOk } from "@partnersinbiz/pib-plugin-kit";
 import { getRun } from "./acceptance.js";
@@ -23,6 +24,7 @@ import { listImprovements, proposeImprovement, resolveImprovement } from "./impr
 import { measureReport } from "./measure.js";
 import { formatUsd } from "./measure-model.js";
 import { metricCatalog } from "./metrics.js";
+import { verificationMonthTool } from "./verification-month.js";
 import { OPS_TOOL_NAMES } from "./ops-tool-declarations.js";
 
 export { OPS_TOOL_SET } from "./ops-tool-declarations.js";
@@ -51,10 +53,16 @@ export async function runOpsTool(env: Env, name: string, raw: unknown, run: Tool
         { ...report, ...(clients ? { clients: effortBrief(clients.rows, clients.settings.usdRate), clientNotes: `Notional spend over 30 days against what each client paid in 30 days (Billing publishes no retainer amounts). Rate used: ${clients.settings.usdRate} ZAR per USD.` } : {}) },
       );
     }
+    if (name === OPS_TOOL_NAMES.verificationMonth) {
+      const repos = Array.isArray(p.repos) ? p.repos.filter((x): x is string => typeof x === "string") : undefined;
+      const roles = await getRoles(env.ctx, companyId);
+      const out = await verificationMonthTool(env, companyId, { month: String(p.month ?? ""), repos }, roles?.reviewerAgentId ?? null);
+      return ok(`Verification figures for ${out.month}: ${out.rows.length} repo rows. Spend is notional USD; unknown means not readable, not zero.`, out);
+    }
     if (name === OPS_TOOL_NAMES.closeout) {
       const projectId = typeof p.projectId === "string" && p.projectId.trim() ? p.projectId.trim() : undefined;
       const issueId = typeof p.issueId === "string" && p.issueId.trim() ? p.issueId.trim() : undefined;
-      const result = await openCloseoutNow(env, companyId, { projectId, issueId });
+      const result = await openCloseoutNow(env, companyId, { projectId, issueId, wakeActor: runWakeActor(run) });
       if (result.action === "opened") return ok(`Opened the close-out review (${result.issueId}). It is assigned to the Operator with the numbers and a checklist.`, result);
       if (result.action === "exists") return ok(`A review for this work was already opened today. ${result.reason}`, result);
       return fail(result.action === "failed" ? `The review could not be opened: ${result.reason}` : result.reason);

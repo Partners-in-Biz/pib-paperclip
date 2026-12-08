@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, accessGrantScope, noteAccessReceived } from "@partnersinbiz/pib-plugin-kit";
 import { mailCard, mailHref } from "../src/canvas-cards.js";
 import type { MessageRow } from "../src/gmail/types.js";
 import manifest from "../src/manifest.js";
@@ -35,7 +35,14 @@ async function boot() {
   queries.length = 0;
   const act = (key: string, params: Record<string, unknown>, actor: Record<string, unknown>) => harness.performAction<Record<string, unknown>>(key, params, { companyId: CO, actor } as never);
   const mailQueries = () => queries.filter((sql) => sql.includes(`${NAMESPACE}.messages`) || sql.includes(`${NAMESPACE}.crm_`));
-  const storeAccessRow = () => harness.ctx.state.set(accessCompanyScope(CO), { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() });
+  const storeAccessRow = async () => {
+    const at = new Date().toISOString();
+    await harness.ctx.state.set(accessCompanyScope(CO), { mode: "off", rev: 1, userIds: [], receivedAt: at });
+    // PAR-15255 3.4: core restricted means his grant decides even with Setup off, so the restricted member holds one (the card helper is under test).
+    harness.seed({ accessMembers: [{ id: "m-u2", companyId: CO, principalType: "user", principalId: "u2", status: "active", membershipRole: "member", grants: [], createdAt: at, updatedAt: at }] as never });
+    await harness.ctx.state.set(accessGrantScope(CO, "u2"), { preset: "fullAccess", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
+    noteAccessReceived(harness.ctx, CO);
+  };
   return { act, mailQueries, storeAccessRow };
 }
 

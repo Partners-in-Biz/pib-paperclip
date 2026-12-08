@@ -25,6 +25,29 @@ export function encodeWav(samples: Int16Array, sampleRate = TTS_SAMPLE_RATE): Ar
   return buffer;
 }
 
+/**
+ * PCM16 mono from one rate to a lower (or equal) one: a [1, 2, 1] / 4 smoothing pass against aliasing, then
+ * linear interpolation. Speech needs nothing above 8 kHz, so 24 kHz to 16 kHz keeps what STT reads.
+ */
+export function resamplePcm16(samples: Int16Array, fromRate: number, toRate: number): Int16Array {
+  if (fromRate === toRate || samples.length === 0) return samples;
+  const n = samples.length;
+  const at = (i: number) => samples[Math.min(n - 1, Math.max(0, i))]!;
+  const smooth = toRate < fromRate;
+  const value = (i: number) => (smooth ? (at(i - 1) + 2 * at(i) + at(i + 1)) / 4 : at(i));
+  const outLength = Math.max(1, Math.floor((n * toRate) / fromRate));
+  const out = new Int16Array(outLength);
+  const step = fromRate / toRate;
+  for (let j = 0; j < outLength; j += 1) {
+    const pos = j * step;
+    const i = Math.floor(pos);
+    const frac = pos - i;
+    const v = value(i) * (1 - frac) + value(i + 1) * frac;
+    out[j] = Math.max(-32768, Math.min(32767, Math.round(v)));
+  }
+  return out;
+}
+
 /** Join PCM16 frames (as the mic capture delivers them) into one sample array. */
 export function concatPcm16(frames: ArrayBuffer[]): Int16Array {
   const total = frames.reduce((sum, frame) => sum + frame.byteLength / 2, 0);

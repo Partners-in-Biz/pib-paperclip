@@ -15,6 +15,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -159,7 +160,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
 
     const heartbeat = heartbeatService(db);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -249,7 +250,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
     const heartbeat = heartbeatService(db);
 
     await expect(heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       requestedByActorType: "user",
@@ -272,7 +273,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
     const heartbeat = heartbeatService(db);
 
     await expect(heartbeat.wakeup(childId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       requestedByActorType: "user",

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as db from "../src/db.js";
 import { companyInfo } from "../src/service/common.js";
-import { addNeedsYou, onNeedsYouIssueUpdated } from "../src/service/needs-you.js";
+import { gbpRecordItem, gbpReviewsItem } from "../src/engine/items.js";
+import { addNeedsYou, checkNeedsYouItem, onNeedsYouIssueUpdated } from "../src/service/needs-you.js";
 import { seoHost, SPRINT, type Route, type Row } from "./helpers/seo-host.js";
 
 // One Needs you issue per week for the whole company (PAR-7031): every sprint's items grouped by client.
@@ -192,3 +193,37 @@ describe("one weekly Needs you issue", () => {
     });
   });
 });
+
+// PAR-16197 T5b: the monthly Google Business lines.
+describe("the monthly Google Business lines", () => {
+  const weakest = { location: "sandton", basis: "velocity" as const, why: '"sandton" gained 1 new review in the last 30 days.' };
+  const open = (h: ReturnType<typeof world>, key: string) => ({ ...item(key, key, "gbp_month"), key });
+
+  it("the record line is a manual-looking ask that names the month and tool, closes itself, and sends nothing", () => {
+    const line = gbpRecordItem({ month: "2026-12", sprintId: "sp-1", lastOn: null });
+    expect(line).toMatchObject({ key: "gbp-record:2026-12", check: "gbp_month", kind: "task", title: "Record this month's Google Business numbers (2026-12)" });
+    expect(line.steps.join(" ")).toContain("record-gbp-snapshot");
+    expect(gbpRecordItem({ month: "2026-12", sprintId: "sp-1", lastOn: "2026-10-20" }).why).toContain("2026-10-20");
+  });
+
+  it("the review line names the weakest location and asks the customer nothing by itself", () => {
+    const line = gbpReviewsItem({ month: "2026-12", weakest, numbersFrom: "2026-12-01" });
+    expect(line).toMatchObject({ key: "gbp-reviews:2026-12", check: "gbp_month", title: "Ask for Google reviews this month: sandton" });
+    expect(line.copy ?? null).toBeNull();
+    expect(line.why).toContain("gained 1 new review");
+    expect(line.after).toContain("Nothing is sent to customers");
+  });
+
+  it("a line of a past month is over; the record line of this month closes only once a snapshot under 30 days old exists", async () => {
+    const h = world([digest("sp-1", [], null)]);
+    const info = await companyInfo(h.env, "co-1");
+    const sprint = (await db.getSprint(h.env.ctx.db, "co-1", "sp-1"))!;
+    const thisMonth = info.today.slice(0, 7);
+    expect(await checkNeedsYouItem(h.env, info, sprint, open(h, "gbp-record:2020-01") as never)).toBe(true);
+    expect(await checkNeedsYouItem(h.env, info, sprint, open(h, "gbp-reviews:2020-01") as never)).toBe(true);
+    // This month, nothing recorded: the record line stays open, the review line has no way to close (a person says).
+    expect(await checkNeedsYouItem(h.env, info, sprint, open(h, `gbp-record:${thisMonth}`) as never)).toBe(false);
+    expect(await checkNeedsYouItem(h.env, info, sprint, open(h, `gbp-reviews:${thisMonth}`) as never)).toBeNull();
+  });
+});
+

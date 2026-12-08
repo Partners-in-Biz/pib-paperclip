@@ -3,7 +3,7 @@
  * do not wake on their own). Client work opens in the client's own project (Q1a-12), PiB's own in the managed Ads project.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { createWorkIssue, linkedAgentId, ownerUserFor, resolveClientProjectId, routeWork } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, linkedAgentId, ownerUserFor, resolveClientProjectId, routeWork, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { scopeOfKey } from "./domain.js";
 import { ADS_HIRE_ROLE } from "./hire.js";
 import { ADS_ORIGINS, ADS_PROJECT_KEY, PLUGIN_ID, type ScopeKey } from "./platforms.js";
@@ -92,7 +92,7 @@ export async function projectForScope(ctx: PluginContext, companyId: string, sco
  */
 export async function openIssueOnce(
   ctx: PluginContext,
-  input: { companyId: string; originId: string; title: string; description: string; assignee: AdsAssignee; wakeReason: string; projectId?: string | null; priority?: "low" | "medium" | "high" | "critical" },
+  input: { companyId: string; originId: string; title: string; description: string; assignee: AdsAssignee; wakeReason: string; wakeActor?: WakeActor | null; projectId?: string | null; priority?: "low" | "medium" | "high" | "critical" },
 ): Promise<{ id: string; created: boolean }> {
   try {
     const existing = await ctx.issues.list({ companyId: input.companyId, originKind: ORIGIN_KIND, originId: input.originId, limit: 1 });
@@ -112,6 +112,7 @@ export async function openIssueOnce(
       ...(input.priority ? { priority: input.priority } : {}),
       ...assignee,
       wakeReason: input.wakeReason,
+      wakeActor: input.wakeActor ?? null,
     });
   try {
     return { id: (await create(input.projectId)).id, created: true };

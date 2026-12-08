@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ActorCompanyMembership } from "@paperclipai/shared";
 import express, { type Router } from "express";
 import { isNotNull } from "drizzle-orm";
 import {
@@ -72,7 +73,7 @@ export type BoardActor = {
   source: string;
   userId: string;
   companyIds: string[];
-  memberships: { companyId: string; membershipRole: string; status: string }[];
+  memberships: ActorCompanyMembership[];
   isInstanceAdmin: boolean;
 };
 
@@ -110,7 +111,7 @@ export async function seedCompanyWithBoardAccess(db: Db, name: string): Promise<
       source: "session",
       userId,
       companyIds: [companyId],
-      memberships: [{ companyId, membershipRole: "owner", status: "active", restricted: false, restrictionMode: "off" as const }],
+      memberships: [{ companyId, membershipRole: "owner", status: "active", restricted: false, restrictionMode: "off" }],
       isInstanceAdmin: false,
     },
   };

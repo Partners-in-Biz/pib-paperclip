@@ -25,11 +25,12 @@ import type { PreviewChanges } from "../engine/preview.js";
 import { whyOf } from "../engine/why.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { companyDisplayName } from "../preferences.js";
-import { SIGNOFF_MODES, type SignoffMode } from "../engine/sprint.js";
-import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { isFrozenSprint, SIGNOFF_MODES, type SignoffMode } from "../engine/sprint.js";
+import { actorLabel, companyInfo, errorMessage, oneOf, reqStr, SeoError, type Actor, type Env, type Params, type WakeCause } from "./common.js";
+import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { commentOn, patchIssue } from "./issues.js";
 import { closeNeedsYouItems, addNeedsYou } from "./needs-you.js";
+import { offerPreviewsToPartner } from "./partner-approval.js";
 import { previewLink } from "./preview-links.js";
 import { syncApplyWindow } from "./signoff.js";
 
@@ -261,6 +262,10 @@ export async function draftApprovalRequests(env: Env): Promise<number> {
       try {
         await env.ctx.events.emit(MAIL_EVENTS.draftRequested, sprint.companyId, request as unknown as Record<string, unknown>);
         requested += 1;
+        // M6: a client that is a bound partner organization can also approve each page inside its own Paperclip. Never blocks the email.
+        await offerPreviewsToPartner(env, sprint, batch.map((p) => ({ id: p.id, title: p.title, pageUrl: p.pageUrl, link: previewLink(p.pageUrl, p.id), why: p.why }))).catch((error) =>
+          env.ctx.logger.info("SEO partner approval not offered", { sprintId: sprint.id, error: errorMessage(error) }),
+        );
       } catch (error) {
         // Not sent: free the new previews so the next run asks again; carried ones keep only the draft they are still in.
         await releaseBatch(env, sprint.companyId, key, carriedJson(carried));
@@ -378,12 +383,14 @@ export const quoted = (s: unknown, max: number): string => `\`${oneLine(s == nul
  * to the agent: lifts the lock for the approved ones, takes the task back and wakes the agent once. Runs after a client answer,
  * after previews were cancelled, and from the sweep. Always true: a failure after the claim is finished by `retryHandovers`.
  */
-export async function recheckTaskAnswers(env: Env, sprint: db.Sprint, taskId: string): Promise<boolean> {
-  await handOverTask(env, sprint, taskId);
+export async function recheckTaskAnswers(env: Env, sprint: db.Sprint, taskId: string, wake: WakeCause = {}): Promise<boolean> {
+  await handOverTask(env, sprint, taskId, wake);
   return true;
 }
 
-async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promise<HandoverOutcome> {
+async function handOverTask(env: Env, sprint: db.Sprint, taskId: string, wake: WakeCause = {}): Promise<HandoverOutcome> {
+  // A paused sprint hands nothing back: nothing is claimed, and the hand-over sweep picks it up after resume (PAR-15785).
+  if (isFrozenSprint(sprint)) return "waiting";
   const task = await db.getTask(env.ctx.db, sprint.companyId, taskId);
   if (!task || !task.issueId) return "nothing";
   const auto = isAutoSignoff(sprint);
@@ -400,7 +407,7 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
     if (!(await patchIssue(env, sprint.companyId, task.issueId, { status: "todo" }))) return "nothing";
     await db.updateTask(env.ctx.db, sprint.companyId, task.id, { status: "in_progress", issue_status: "todo", assignee_kind: "agent", blocker_reason: null });
     if (await commentOn(env, sprint.companyId, task.issueId, "Every preview of this task was cancelled; make a new one or complete the task.")) {
-      await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Every preview of the task was cancelled");
+      await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Every preview of the task was cancelled", wake);
     }
     return "handed";
   }
@@ -418,7 +425,7 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
   );
   if (!claimed.rowCount) return "nothing";
   try {
-    await finishHandover(env, sprint, task, stamp);
+    await finishHandover(env, sprint, task, stamp, wake);
   } catch (error) {
     env.ctx.logger.info("SEO hand-over not finished; the sweep retries it", { taskId: task.id, error: errorMessage(error) });
   }
@@ -429,8 +436,10 @@ async function handOverTask(env: Env, sprint: db.Sprint, taskId: string): Promis
  * The effects of one claim: unpark the task, open the lock, comment, wake, then mark the rows done. The comment is built only from
  * the stored rows, so a retry posts the same text (commentOn drops the repeat). Throws when an effect fails, leaving the rows to the sweep.
  */
-async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, stamp: string): Promise<boolean> {
+async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, stamp: string, wake: WakeCause = {}): Promise<boolean> {
   if (!task.issueId) throw new Error("the task has no issue");
+  // A claim on a paused sprint stays open (no handover_done_at) and the sweep finishes it after resume (PAR-15785).
+  if (isFrozenSprint(sprint)) return false;
   const rows = await env.ctx.db.query(
     `SELECT id, page_url, title, status, decision_note, apply_until, changes FROM ${t("previews")}
       WHERE company_id = $1 AND task_id = $2 AND handed_at = $3::timestamptz AND handover_done_at IS NULL ORDER BY page_url, id`,
@@ -476,7 +485,7 @@ async function finishHandover(env: Env, sprint: db.Sprint, task: db.SprintTask, 
   // The whole page set of the site, sent after the claim (handed_at set), so these pages are in it. No site id: no lock to open.
   if (open) await syncApplyWindow(env, sprint, `client-approval:${task.id}`);
   if (!(await commentOn(env, sprint.companyId, task.issueId, lines.join("\n")))) throw new Error("the hand-over comment was not posted");
-  if (!(await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Previews decided"))) throw new Error("the agent was not woken");
+  if (!(await wakeIssue(env.ctx, task.issueId, sprint.companyId, "Previews decided", wake))) throw new Error("the agent was not woken");
   await env.ctx.db.execute(
     `UPDATE ${t("previews")} SET handover_done_at = now() WHERE company_id = $1 AND task_id = $2 AND handed_at = $3::timestamptz AND handover_done_at IS NULL`,
     [sprint.companyId, task.id, stamp],
@@ -508,6 +517,7 @@ export async function retryHandovers(env: Env): Promise<number> {
   const rows = await env.ctx.db.query(
     `SELECT p.id, p.company_id, p.sprint_id, p.task_id, p.page_url, p.handed_at::text AS claim FROM ${t("previews")} p
       WHERE p.task_id IS NOT NULL AND p.handover_done_at IS NULL AND p.handover_attempts < $1 AND p.status IN ('approved', 'declined', 'changes_requested')
+        AND ${notFrozenSql("p.sprint_id")}
         AND ((p.handed_at IS NOT NULL AND p.handed_at < now() - make_interval(mins => $2::int))
           OR (p.handed_at IS NULL AND p.decided_at < now() - make_interval(mins => $2::int) AND (p.decision_source IN ('cockpit', 'api') OR p.confirmed_at IS NOT NULL OR EXISTS (${AUTO_SPRINT_SQL}))
             AND ${PREVIEW_LIVE_SQL}
@@ -530,9 +540,11 @@ export async function retryHandovers(env: Env): Promise<number> {
   for (const g of groups.values()) {
     const ids = JSON.stringify(g.ids);
     try {
+      const sprint = await db.getSprint(env.ctx.db, g.companyId, g.sprintId);
+      // A paused sprint's hand-over waits, unchanged (no attempt counted), and is finished after resume (PAR-15785).
+      if (sprint && isFrozenSprint(sprint)) continue;
       // Counted before the try, so a try that crashes the worker still counts.
       await env.ctx.db.execute(`UPDATE ${t("previews")} SET handover_attempts = handover_attempts + 1 WHERE company_id = $1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb))`, [g.companyId, ids]);
-      const sprint = await db.getSprint(env.ctx.db, g.companyId, g.sprintId);
       if (!sprint) throw new Error("the sprint is gone");
       if (g.claim) {
         const task = await db.getTask(env.ctx.db, g.companyId, g.taskId);

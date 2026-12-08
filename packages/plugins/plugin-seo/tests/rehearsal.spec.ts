@@ -127,13 +127,13 @@ describe("create-sprint", () => {
 
   it("for a real client still opens the root issue and the due tasks exactly as before (a snapshot of 0.23.1's issues)", async () => {
     const w = world();
-    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://agristudies.co.za", client: `company:${REAL_ID}`, businessType: "local" })) as Record<string, unknown>;
+    const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://agristudies.co.za", client: `company:${REAL_ID}`, businessType: "local", switches: { geo: false } })) as Record<string, unknown>; // GEO is on by default since 0.57.0; the snapshot is of the plan alone
     expect(result).not.toHaveProperty("rehearsal");
     expect(result).not.toHaveProperty("note");
     expect(result.warnings).toEqual([]);
     expect(result.rootIssueId).toBe("issue-101");
     expect(result.issuesOpened).toBe(2);
-    expect(result.seededTasks).toBe(46);
+    expect(result.seededTasks).toBe(47);
     // Every issue 0.23.1 opens for a new local client sprint on day 0, with the agent linked: the root issue for the owner, the
     // week-0 tasks that are agent work as issues (woken), and the weekly Needs you issue for what a person must do. Taken from a
     // run of the 0.23.1 source on this same fixture (the two outputs, the issues' full text included, were compared byte for byte).

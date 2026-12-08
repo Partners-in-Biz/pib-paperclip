@@ -41,6 +41,7 @@ import {
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -230,7 +231,7 @@ async function seedRunTarget(db: Db, repoRoot: string) {
 
 async function wakeIssue(heartbeat: Heartbeat, agentId: string, issueId: string) {
   return heartbeat.wakeup(agentId, {
-    causingActor: "system",
+    causingActor: systemCausingActor("unattributed"),
     source: "automation",
     triggerDetail: "system",
     reason: "issue_commented",

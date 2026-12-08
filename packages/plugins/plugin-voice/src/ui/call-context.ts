@@ -9,7 +9,7 @@
  * The context is resolved once, when the panel opens, and frozen for the call.
  */
 
-import { ACTIVE_AGENT_STATUSES, agentForCall, agentRefFromPath, clip, defaultAgent, type AgentRow, type ApiClient } from "./agent-chat.js";
+import { ACTIVE_AGENT_STATUSES, agentDetailRefFromPath, agentForCall, agentRefFromPath, clip, defaultAgent, type AgentRow, type ApiClient } from "./agent-chat.js";
 import { issueRefFromPath } from "./composers.js";
 import { RECAP_MARKER } from "./transcript-report.js";
 
@@ -161,18 +161,31 @@ export async function resolveCallContext(
   companyId: string,
   pathname: string,
   agents: AgentRow[],
-  { timeoutMs = CALL_CONTEXT_TIMEOUT_MS }: { timeoutMs?: number } = {},
+  {
+    timeoutMs = CALL_CONTEXT_TIMEOUT_MS,
+    agentIdOverride = null,
+    issueRefOverride = null,
+  }: { timeoutMs?: number; agentIdOverride?: string | null; issueRefOverride?: string | null } = {},
 ): Promise<CallContext> {
-  // 1. An agent's chat page.
-  const chatRef = agentRefFromPath(pathname);
+  // 1. An agent's chat page or agent detail page (`/PAR/chats/<ref>`, `/PAR/agents/<ref>`).
+  const chatRef = agentRefFromPath(pathname) ?? agentDetailRefFromPath(pathname);
   if (chatRef) {
     const agent = agentForCall(agents, chatRef);
     return { kind: "chat", agentId: agent?.id ?? null, agentRef: chatRef, blockSent: false, notes: [] };
   }
-  // 2. Not a task page.
-  const issueRef = issueRefFromPath(pathname);
+  // 2. Not a task page (or explicit composer override from e.g. canvas board chat).
+  const issueRef = issueRefOverride?.trim() || issueRefFromPath(pathname);
   const fallback = defaultAgent(agents);
-  if (!issueRef) return { kind: "chat", agentId: fallback?.id ?? null, agentRef: null, blockSent: false, notes: [] };
+  if (!issueRef) {
+    const explicitAgent = agentIdOverride?.trim() ? agentForCall(agents, agentIdOverride.trim()) : null;
+    if (explicitAgent) {
+      return { kind: "chat", agentId: explicitAgent.id, agentRef: explicitAgent.id, blockSent: false, notes: [] };
+    }
+    if (agentIdOverride?.trim()) {
+      return { kind: "chat", agentId: agentIdOverride.trim(), agentRef: agentIdOverride.trim(), blockSent: false, notes: [] };
+    }
+    return { kind: "chat", agentId: fallback?.id ?? null, agentRef: null, blockSent: false, notes: [] };
+  }
 
   const deadlineAt = Date.now() + timeoutMs;
   const read = await raceDeadline(api.get<IssueRow>(`/issues/${encodeURIComponent(issueRef)}`), deadlineAt);

@@ -12,6 +12,8 @@ import { num, table } from "../db.js";
 import { StudioError } from "../errors.js";
 import { assertOpenToPerson, scopeForWork, scopeInput } from "../scope.js";
 import { objectUrl } from "../storage.js";
+import { resolveProvider } from "../providers/registry.js";
+import { backgroundRef, cancelMatte, getMatteJob, recomposeMatte, requestMatte, resolveBackground, type MatteActor } from "./matte-jobs.js";
 import { applyOps } from "./ops.js";
 import { probeMedia, type ProbeResult } from "./probe.js";
 import { cancelRender, enqueueRender, getRender, type RenderJob } from "./render-queue.js";
@@ -237,6 +239,60 @@ export async function listVersionsAction(ctx: PluginContext, companyId: string, 
 /** `video-edit-version-save`: keeps the timeline as saved now under a name. */
 export async function saveVersionAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: EditActor) {
   return saveEditVersion(ctx, companyId, params, actor);
+}
+
+/**
+ * Background removal (PAR-10126 D5b T13). `reach` is the caller's scope rule, run on the job's client before anything
+ * else: an agent's run project (`assertReachable`), or a person's member restriction (`assertOpenToPerson`). The edit is
+ * a second scope: a cut-out is used only in an edit of its own client.
+ */
+export type MatteReach = (scope: ClientScope) => void | Promise<void>;
+
+const editScope = (edit: { client: { kind: unknown; id: string } | null }): ClientScope => scopeOfRow({ client_kind: edit.client ? String(edit.client.kind) : null, client_ref: edit.client?.id ?? null });
+
+/** `video-edit-remove-background`: queues the cut-out of one video clip; the caller polls `studio-generation-status`. */
+export async function removeBackgroundAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: MatteActor, reach?: MatteReach) {
+  if (typeof params.provider === "string" && params.provider.trim()) resolveProvider("matting", params.provider);
+  const edit = await getVideoEdit(ctx, companyId, id(params.editId));
+  await reach?.(editScope(edit));
+  const out = await requestMatte(ctx, companyId, { ...params, editId: edit.id }, actor);
+  ctx.logger.info("Studio background removal queued", { companyId, editId: edit.id, generationId: out.generationId, by: actor.agentId ?? actor.userId ?? null });
+  return { ...out, next: "Poll studio-generation-status with this generationId; when it says succeeded, its assetId is the cut-out." };
+}
+
+/** `video-edit-use-cut-out`: one `setProps` puts the job's cut-out on clip `clipId` at `baseRevision`. */
+export async function useCutOutAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: EditActor, reach?: MatteReach) {
+  const base = baseRevision(params.baseRevision);
+  const clipId = id(params.clipId);
+  if (!clipId) bad("clipId is required: the clip to put the cut-out on.");
+  const job = await getMatteJob(ctx, companyId, params.generationId);
+  await reach?.(job.scope);
+  const edit = await getVideoEdit(ctx, companyId, id(params.editId));
+  if (!sameClient(job.scope, editScope(edit))) bad("This cut-out belongs to another client than this video edit.", "wrong_client");
+  if (!job.assetId) bad("This background removal has no cut-out yet. Wait until studio-generation-status says succeeded.", "not_ready");
+  const [asset] = await ctx.db.query<{ current_version: unknown }>(`SELECT current_version FROM ${table(ctx, "assets")} WHERE id = $1 AND company_id = $2`, [job.assetId, companyId]);
+  if (!asset) bad(`The cut-out ${job.assetId} is no longer in the library.`, "unknown_asset");
+  const out = Math.round((job.params.out - job.params.in) * 1000) / 1000;
+  const props = { assetId: job.assetId, version: num(asset!.current_version), in: 0, out };
+  // applyOpsAction refuses a stale revision (edit_conflict); the save checks the cut-out's client against the edit's again.
+  return applyOpsAction(ctx, companyId, { editId: edit.id, baseRevision: base, ops: [{ op: "setProps", clipId, props }] }, actor);
+}
+
+/** `video-edit-change-background`: composes the stored matte over another colour or picture; the runner does not run again. */
+export async function changeBackgroundAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: MatteActor, reach?: MatteReach) {
+  const job = await getMatteJob(ctx, companyId, params.generationId);
+  await reach?.(job.scope);
+  if (params.background === undefined) bad("background is required: a colour like #1A2B3C or a picture's asset id.", "bad_request");
+  const background = backgroundRef(await resolveBackground(ctx, companyId, job.scope, params.background));
+  return recomposeMatte(ctx, companyId, job.id, background, actor);
+}
+
+/** `video-edit-cancel-matte`: a queued job stops at once, a running one within one heartbeat (15 s). */
+export async function cancelMatteAction(ctx: PluginContext, companyId: string, params: Record<string, unknown>, reach?: MatteReach) {
+  const job = await getMatteJob(ctx, companyId, params.generationId);
+  await reach?.(job.scope);
+  const out = await cancelMatte(ctx, companyId, job.id);
+  return { generationId: job.id, ...out };
 }
 
 /** `video-edit-restore`: saves an earlier version as a new revision (optimistic `edit_conflict` check) and returns the edit. */

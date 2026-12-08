@@ -30,7 +30,7 @@ import { captureSnapshot } from "../src/service/snapshots.js";
 import { sprintToday } from "../src/service/sprints.js";
 import { seoSetupStatus } from "../src/service/setup-status.js";
 import { addGeoTasks, GEO_OFF_NOTE, setSwitchTool, signedInPerson } from "../src/service/switches.js";
-import { GEO_TASK_KEYS } from "../src/templates/geo.js";
+import { GEO_TASK_KEYS, GEO_TASKS } from "../src/templates/geo.js";
 import { PLANS } from "../src/templates/plans.js";
 import { SEO_TOOL_DECLARATIONS, SEO_TOOLS } from "../src/tools.js";
 import { reply, site } from "./helpers/geo-site.js";
@@ -41,8 +41,10 @@ const user: Actor = { kind: "user", userId: "user-peet" };
 const agent: Actor = { kind: "agent", agentId: "agent-1", runId: "run-1", responsibleUserId: "user-peet" };
 const SEO_AGENT = { id: "agent-1", status: "idle" };
 
-// A live sprint: on plan version 4 (all five running sprints are), every extra off.
-const sprintRow = (id: string, extra: Row = {}): Row => ({ ...SPRINT_OFF, id, name: id, site_name: id, root_issue_id: `root-${id}`, template_version: 4, ...extra });
+// A live sprint: on plan version 4 (all five running sprints are), every extra off. Its site was seen live, so the site-live
+// check (service/launch.ts) is over for it and the daily pass fetches nothing for it.
+const LIVE_LAUNCH = { launch: { verdict: "live", kind: "ok", liveAt: "2026-09-01T06:00:00.000Z", grandfathered: true } };
+const sprintRow = (id: string, extra: Row = {}): Row => ({ ...SPRINT_OFF, id, name: id, site_name: id, root_issue_id: `root-${id}`, template_version: 4, verification: LIVE_LAUNCH, ...extra });
 
 /**
  * A company's sprints with a small in-memory sprint_tasks table, a site that records every fetch and Google calls that are
@@ -96,8 +98,8 @@ function world(input: {
     if (/^INSERT INTO plugin_seo_8099f8879a\.integrations /.test(sql) && params.includes("ga4")) ga4Row = true;
     // A sprint the plugin creates can be read back.
     if (/^INSERT INTO plugin_seo_8099f8879a\.sprints /.test(sql)) {
-      const [id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled] = params;
-      sprints.push({ ...SPRINT_OFF, id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, seeded_at: null, root_issue_id: null, root_issue_identifier: null });
+      const [id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled, growth_scout_enabled, video_repurpose_enabled] = params;
+      sprints.push({ ...SPRINT_OFF, id, company_id, name, site_url, site_name, client_kind, client_ref, client_name, status, start_date, template_id, template_version, autopilot_mode, owner_user_id, notes, geo_enabled, ga4_enabled, chunks_enabled, geo_weekly_enabled: Boolean(geo_weekly_enabled), growth_scout_enabled: Boolean(growth_scout_enabled), video_repurpose_enabled: Boolean(video_repurpose_enabled), seeded_at: null, root_issue_id: null, root_issue_identifier: null });
     }
     const m = /^UPDATE plugin_seo_8099f8879a\.sprints SET (.+?) WHERE id = \$(\d+) AND company_id = \$(\d+)/s.exec(sql);
     if (m) {
@@ -265,8 +267,8 @@ describe("turning AI search on for one sprint", () => {
     expect(sprintUpdate[0]!.sql).toMatch(/SET geo_enabled = \$1::boolean/);
     expect(sprintUpdate[0]!.sql).not.toMatch(/ga4_enabled|chunks_enabled/);
     expect(executed(w, /company_switches/)).toEqual([]);
-    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: true, ga4: false, chunks: false });
-    expect(switchesOf(await w.getSprint("sp-2"))).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
+    expect(switchesOf(await w.getSprint("sp-2"))).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
   });
 
   it("makes the next daily pass of that sprint audit it, while the sprint beside it still does nothing new", async () => {
@@ -288,10 +290,10 @@ describe("turning AI search on for one sprint", () => {
   it("records who did it and what it did in the audit trail, and says in plain words what was added", async () => {
     const w = world({ sprints: [sprintRow("sp-1")], tasks: liveTasks("sp-1") });
     const answer = (await setSwitchTool(w.env, "co-1", user, { sprintId: "sp-1", feature: "geo", enabled: true })) as { note: string };
-    expect(answer.note).toMatch(/AI search is on: 11 tasks added to this sprint/);
+    expect(answer.note).toMatch(/AI search is on: 13 tasks added to this sprint/);
     const [log] = executed(w, /INSERT INTO plugin_seo_8099f8879a\.switch_log/);
     expect(log!.params.slice(1, 7)).toEqual(["co-1", "sp-1", "geo", "sprint", true, "user-peet"]);
-    expect(JSON.parse(String(log!.params[7]))).toEqual({ tasksAdded: 11, tasksRevived: 0 });
+    expect(JSON.parse(String(log!.params[7]))).toEqual({ tasksAdded: 13, tasksRevived: 0 });
     // The sprint's root issue says so too (one short line).
     expect(w.comments.find((c) => c.id === "root-sp-1")!.body).toContain("AI search (GEO) was switched on for this sprint by user user-peet");
   });
@@ -314,7 +316,7 @@ describe("turning AI search off again", () => {
     const geoTasks = GEO_TASK_KEYS.map((key, i) => taskRow({ id: `g-${i}`, sprint_id: "sp-1", template_key: key, task_type: key.startsWith("w2") ? "geo-mention-check" : "geo-crawler-access", status: i === 0 ? "in_progress" : i === 1 ? "done" : "not_started", issue_id: i === 0 ? "issue-9" : null, issue_status: i === 0 ? "todo" : null }));
     const w = world({ sprints: [sprintRow("sp-1", { geo_enabled: true })], tasks: [...liveTasks("sp-1"), ...geoTasks] });
     const answer = (await setSwitchTool(w.env, "co-1", user, { sprintId: "sp-1", feature: "geo", enabled: false })) as unknown as { effect: { tasksClosed: number; issuesCancelled: number }; note: string };
-    expect(answer.effect).toMatchObject({ tasksClosed: 10, issuesCancelled: 1 });
+    expect(answer.effect).toMatchObject({ tasksClosed: 12, issuesCancelled: 1 });
     // A pull request a cancelled task already opened is the person's to close: the answer and the confirmation both say so.
     expect(answer.note).toMatch(/A pull request one of those tasks already opened is not closed for you/);
     expect(FEATURES.geo.off).toMatch(/pull request .* is not closed for you/);
@@ -377,7 +379,7 @@ describe("only a person can flip a switch", () => {
     expect(() => signedInPerson({ ...agent, userId: "user-peet" } as Actor)).toThrow(/Only a signed-in person/);
     expect(signedInPerson(user)).toBe("user-peet");
     expect(w.executes).toEqual([]);
-    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
   });
 
   it("is not an agent tool at all: no declared tool or tool handler changes a switch; the only one is a page action", () => {
@@ -419,15 +421,16 @@ describe("only a person can flip a switch", () => {
   it("creating a sprint with every extra left off needs no signed-in person; turning one on does", async () => {
     const w = world({ sprints: [], tasks: [] });
     const result = (await createSprint(w.env, "co-1", { kind: "user", userId: null }, { siteUrl: "https://acme.co.za", switches: { geo: false, ga4: false, chunks: false } })) as { switches: Record<string, boolean> };
-    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     await expect(createSprint(w.env, "co-1", { kind: "user", userId: null }, { siteUrl: "https://acme.co.za", switches: { geo: true } })).rejects.toThrow(/Only a signed-in person/);
   });
 
   it("reads the state for an agent without writing anything", async () => {
     const w = world({ sprints: [sprintRow("sp-1", { geo_enabled: true }), sprintRow("sp-2")] });
     const one = (await dispatch(w.env, "co-1", agent, "get-switches", { sprintId: "sp-1" })) as { switches: Record<string, boolean>; newSprintsStartWith: Record<string, boolean>; note: string };
-    expect(one.switches).toEqual({ geo: true, ga4: false, chunks: false });
-    expect(one.newSprintsStartWith).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(one.switches).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
+    // GEO is on for new sprints until a person switches the company default off (PAR-16197 T6).
+    expect(one.newSprintsStartWith).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(one.note).toMatch(/You can read this but never change it/);
     expect(w.executes).toEqual([]);
   });
@@ -575,7 +578,7 @@ describe("numbers stored while an extra was on are not shown while it is off", (
     const off = stored({});
     const info = await companyInfo(off.env, "co-1");
     const offToday = await sprintToday(off.env, info, await off.getSprint("sp-1"));
-    expect(offToday.switches).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(offToday.switches).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(offToday.next.join(" ")).not.toMatch(/AI-search|Google Analytics|Organic traffic/);
     const on = stored({ geo_enabled: true });
     const onToday = await sprintToday(on.env, info, await on.getSprint("sp-1"));
@@ -646,23 +649,23 @@ describe("Google Analytics stays disabled until it is configured", () => {
   });
 });
 
-describe("new sprints start off", () => {
-  it("a person's sprint with no choice made starts with all three off, seeds only the plan and no Analytics row", async () => {
+describe("new sprints start with AI search on and the other extras off", () => {
+  it("a person's sprint with no choice made starts with GEO on, seeds the plan plus the GEO tasks and no Analytics row", async () => {
     const w = world({ sprints: [], tasks: [] });
     const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://acme.co.za", businessType: "local" })) as { seededTasks: number; switches: Record<string, boolean> };
-    expect(result.seededTasks).toBe(PLANS.local.tasks.length);
-    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(result.seededTasks).toBe(PLANS.local.tasks.length + GEO_TASKS.length);
+    expect(result.switches).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     const insert = executed(w, /INSERT INTO plugin_seo_8099f8879a\.sprints /)[0]!;
-    expect(insert.params.slice(-3)).toEqual([false, false, false]);
+    expect(insert.params.slice(-6)).toEqual([true, false, false, false, false, false]);
     expect(executed(w, /INSERT INTO plugin_seo_8099f8879a\.integrations/).some((e) => e.params.includes("ga4"))).toBe(false);
-    expect(w.created.every((c) => !/AI search|GEO/i.test(String(c.input.title)))).toBe(true);
-    expect(executed(w, /switch_log/)).toEqual([]);
+    // The trail says the company default started GEO, and nothing else.
+    expect(executed(w, /switch_log/).map((e) => [e.params[3], e.params[4], e.params[5]])).toEqual([["geo", "sprint", true]]);
   });
 
   it("a person can switch them on at creation: AI search seeds its tasks, Analytics gets its row, and the trail says who", async () => {
     const w = world({ sprints: [], tasks: [] });
     const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://acme.co.za", businessType: "local", switches: { geo: true, ga4: true, chunks: false } })) as { switches: Record<string, boolean>; seededTasks: number };
-    expect(result.switches).toEqual({ geo: true, ga4: true, chunks: false });
+    expect(result.switches).toEqual({ geo: true, ga4: true, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(result.seededTasks).toBe(PLANS.local.tasks.length + GEO_TASK_KEYS.length);
     expect(executed(w, /INSERT INTO plugin_seo_8099f8879a\.integrations/).some((e) => e.params.includes("ga4"))).toBe(true);
     const log = executed(w, /INSERT INTO plugin_seo_8099f8879a\.switch_log/).map((e) => [e.params[3], e.params[4], e.params[5], e.params[6]]);
@@ -680,7 +683,7 @@ describe("new sprints start off", () => {
     expect(upsert!.sql).toContain("chunks_default");
     expect(upsert!.sql).not.toMatch(/geo_default|ga4_default/);
     expect(upsert!.params).toEqual(["co-1", true, "user-peet"]);
-    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     const [log] = executed(w, /INSERT INTO plugin_seo_8099f8879a\.switch_log/);
     expect(log!.params.slice(1, 7)).toEqual(["co-1", null, "chunks", "company", true, "user-peet"]);
   });
@@ -727,7 +730,7 @@ describe("through the real worker: the page action and the agent tools", () => {
     expect(result).toMatchObject({ changed: true, feature: "geo" });
     expect(w.executes.some((e) => /UPDATE plugin_seo_8099f8879a\.sprints SET geo_enabled = \$1::boolean/.test(e.sql) && e.params[0] === true && e.params[1] === "sp-1")).toBe(true);
     const read = await w.harness.executeTool<{ data?: { switches: Record<string, boolean> } }>("get-switches", { sprintId: "sp-1" }, { companyId: "co-1" });
-    expect(read.data?.switches).toEqual({ geo: true, ga4: false, chunks: false });
+    expect(read.data?.switches).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
   });
 
   it("the same page action is refused for an agent, whatever it passes, and nothing is written", async () => {
@@ -772,7 +775,7 @@ describe("the Cockpit and the weekly numbers", () => {
 
 describe("the extras in plain words", () => {
   it("each says what turning it on adds, and the AI-search one names the number of tasks", () => {
-    expect(FEATURES.geo.adds).toMatch(/^Adds up to 11 AI-search \(GEO\) tasks to this sprint/);
+    expect(FEATURES.geo.adds).toMatch(/^Adds up to 13 AI-search \(GEO\) tasks to this sprint/);
     expect(FEATURES.ga4.needs).toMatch(/Two one-time Google steps first \(not done yet\)/);
     expect(FEATURES.ga4.adds).toMatch(/read only/);
     expect(FEATURES.chunks.adds).toMatch(/Splits big site-wide tasks/);
@@ -898,26 +901,26 @@ describe("the SEO page's sprint bundle shows nothing of an extra that is off", (
 
   it("with every extra off: no Analytics section, no AI-search numbers, no Analytics integration, empty snapshot parts, all three switches off", async () => {
     const bundle = await open({});
-    expect(bundle.sprint.switches).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(bundle.sprint.switches).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(bundle).not.toHaveProperty("analytics");
     expect(bundle.geo).toBeNull();
     expect(bundle.integrations.map((i) => i.provider)).toEqual(["gsc"]);
     expect(bundle.snapshots).toHaveLength(1);
     expect(bundle.snapshots[0]!.geo).toEqual({});
     expect(bundle.snapshots[0]!.analytics).toEqual({});
-    expect(bundle.extras.map((e) => [e.key, e.enabled])).toEqual([["geo", false], ["ga4", false], ["chunks", false]]);
+    expect(bundle.extras.map((e) => [e.key, e.enabled])).toEqual([["geo", false], ["ga4", false], ["chunks", false], ["geoWeekly", false], ["growthScout", false], ["videoRepurpose", false]]);
   });
 
   it("is a real test: the same stored numbers do show once the extras are on (the control)", async () => {
     const bundle = await open({ geo_enabled: true, ga4_enabled: true });
-    expect(bundle.sprint.switches).toEqual({ geo: true, ga4: true, chunks: false });
+    expect(bundle.sprint.switches).toEqual({ geo: true, ga4: true, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(bundle.analytics).toBeTruthy();
     expect(bundle.analytics!.summary).not.toBeNull();
     expect(bundle.geo).toMatchObject({ score: 71 });
     expect(bundle.integrations.map((i) => i.provider)).toEqual(["gsc", "ga4"]);
     expect(bundle.snapshots[0]!.geo).toEqual({ score: 71, band: "good" });
     expect(bundle.snapshots[0]!.analytics).toEqual({ organicSessions: 200 });
-    expect(bundle.extras.map((e) => [e.key, e.enabled])).toEqual([["geo", true], ["ga4", true], ["chunks", false]]);
+    expect(bundle.extras.map((e) => [e.key, e.enabled])).toEqual([["geo", true], ["ga4", true], ["chunks", false], ["geoWeekly", false], ["growthScout", false], ["videoRepurpose", false]]);
   });
 
   it("each extra is hidden on its own: AI search on shows only AI search, Analytics on shows only Analytics", async () => {
@@ -977,23 +980,23 @@ describe("the company default is read back when a sprint is created", () => {
     const w = world({ sprints: [], tasks: [], companyDefaults: DEFAULTS });
     // Even an agent creating the sprint gets the person's default: it chooses nothing, the company's setting applies.
     const result = (await createSprint(w.env, "co-1", agent, { siteUrl: "https://acme.co.za", businessType: "local" })) as { switches: Record<string, boolean>; seededTasks: number };
-    expect(result.switches).toEqual({ geo: true, ga4: false, chunks: true });
+    expect(result.switches).toEqual({ geo: true, ga4: false, chunks: true, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(result.seededTasks).toBe(PLANS.local.tasks.length + GEO_TASK_KEYS.length);
     const insert = executed(w, /INSERT INTO plugin_seo_8099f8879a\.sprints /)[0]!;
-    expect(insert.params.slice(-3)).toEqual([true, false, true]);
+    expect(insert.params.slice(-6)).toEqual([true, false, true, false, false, false]);
     const log = executed(w, /INSERT INTO plugin_seo_8099f8879a\.switch_log/).map((e) => [e.params[3], e.params[4], e.params[5], e.params[6]]);
     expect(log).toEqual([["geo", "sprint", true, "the company default (set by user-boss)"], ["chunks", "sprint", true, "the company default (set by user-boss)"]]);
     // Analytics default is off: no Analytics row.
     expect(executed(w, /INSERT INTO plugin_seo_8099f8879a\.integrations/).some((e) => e.params.includes("ga4"))).toBe(false);
   });
 
-  it("another company, with no default of its own, starts its new sprint with everything off", async () => {
+  it("another company, with no default of its own, starts its new sprint with GEO on and the rest off", async () => {
     const w = world({ sprints: [], tasks: [], companyDefaults: DEFAULTS });
     const result = (await createSprint(w.env, "co-2", agent, { siteUrl: "https://other.co.za", businessType: "local" })) as { switches: Record<string, boolean>; seededTasks: number };
-    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false });
-    expect(result.seededTasks).toBe(PLANS.local.tasks.length);
+    expect(result.switches).toEqual({ geo: true, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
+    expect(result.seededTasks).toBe(PLANS.local.tasks.length + GEO_TASKS.length);
     expect(executed(w, /INSERT INTO plugin_seo_8099f8879a\.sprints /)[0]!.params.slice(-3)).toEqual([false, false, false]);
-    expect(executed(w, /switch_log/)).toEqual([]);
+    expect(executed(w, /switch_log/).map((e) => [e.params[1], e.params[3]])).toEqual([["co-2", "geo"]]);
     // The company_switches read asked for co-2's row, not co-1's.
     expect(w.queries.filter((q) => /FROM plugin_seo_8099f8879a\.company_switches/.test(q.sql)).every((q) => q.params[0] === "co-2")).toBe(true);
   });
@@ -1001,17 +1004,17 @@ describe("the company default is read back when a sprint is created", () => {
   it("a person's own choice at creation wins over the default, in both directions", async () => {
     const w = world({ sprints: [], tasks: [], companyDefaults: DEFAULTS });
     const result = (await createSprint(w.env, "co-1", user, { siteUrl: "https://acme.co.za", businessType: "local", switches: { geo: false, ga4: false, chunks: false } })) as { switches: Record<string, boolean>; seededTasks: number };
-    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(result.switches).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     expect(result.seededTasks).toBe(PLANS.local.tasks.length);
     expect(executed(w, /switch_log/)).toEqual([]);
   });
 
   it("running sprints do not follow it: a sprint that exists keeps its own switches whatever the default says", async () => {
     const w = world({ sprints: [sprintRow("sp-1")], tasks: liveTasks("sp-1"), companyDefaults: DEFAULTS });
-    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false });
+    expect(switchesOf(await w.getSprint("sp-1"))).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
     const view = (await dispatch(w.env, "co-1", agent, "get-switches", { sprintId: "sp-1" })) as { switches: Record<string, boolean>; newSprintsStartWith: Record<string, boolean> };
-    expect(view.switches).toEqual({ geo: false, ga4: false, chunks: false });
-    expect(view.newSprintsStartWith).toEqual({ geo: true, ga4: false, chunks: true });
+    expect(view.switches).toEqual({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
+    expect(view.newSprintsStartWith).toEqual({ geo: true, ga4: false, chunks: true, geoWeekly: false, growthScout: false, videoRepurpose: false });
   });
 });
 
@@ -1031,9 +1034,12 @@ describe("every new query is scoped to its company", () => {
   it("getCompanySwitches reads one company's row: WHERE company_id = $1 with the company id first", async () => {
     const r = recorder();
     await db.getCompanySwitches(r.database, "co-1");
-    expect(r.calls).toHaveLength(1);
+    expect(r.calls).toHaveLength(2);
     expect(r.calls[0]!.sql).toMatch(/FROM plugin_seo_8099f8879a\.company_switches WHERE company_id = \$1\b/);
     expect(r.calls[0]!.params).toEqual(["co-1"]);
+    // The GEO default: the company's own latest switch_log row, nothing from a sprint (PAR-16197 T6).
+    expect(r.calls[1]!.sql).toMatch(/FROM plugin_seo_8099f8879a\.switch_log WHERE company_id = \$1 AND scope = 'company' AND sprint_id IS NULL AND feature = 'geo'/);
+    expect(r.calls[1]!.params).toEqual(["co-1"]);
   });
 
   it("latestSwitchChanges reads one sprint's trail (company and sprint) or one company's defaults (company, scope company)", async () => {
@@ -1079,9 +1085,9 @@ describe("every new query is scoped to its company", () => {
     const r = recorder();
     await db.insertSprint(r.database, base);
     await db.insertSprint(r.database, { ...base, switches: { geo: true, ga4: false, chunks: true } });
-    expect(r.calls[0]!.sql).toMatch(/geo_enabled, ga4_enabled, chunks_enabled\)/);
-    expect(r.calls[0]!.params.slice(-3)).toEqual([false, false, false]);
-    expect(r.calls[1]!.params.slice(-3)).toEqual([true, false, true]);
+    expect(r.calls[0]!.sql).toMatch(/geo_enabled, ga4_enabled, chunks_enabled/);
+    expect(r.calls[0]!.params.slice(-6)).toEqual([false, false, false, false, false, false]);
+    expect(r.calls[1]!.params.slice(-6)).toEqual([true, false, true, false, false, false]);
   });
 });
 
@@ -1122,7 +1128,7 @@ describe("the daily run follows a switch a person flipped while the sprint waite
 
   it("reads the switches of the sprint's own company and id only", async () => {
     const { w } = await run({}, {});
-    const reads = w.queries.filter((q) => /SELECT geo_enabled, ga4_enabled, chunks_enabled FROM/.test(q.sql));
+    const reads = w.queries.filter((q) => /SELECT geo_enabled, ga4_enabled, chunks_enabled/.test(q.sql));
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) expect(read.params).toEqual(["sp-1", "co-1"]);
   });

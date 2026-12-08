@@ -82,6 +82,7 @@ function createFakeVoiceHost(credentialFile: string) {
       return { kind: "warm", process };
     },
     stopWhere: async () => 0,
+    stopChat: async () => ({ stopped: 0, confirmed: true }),
     stopStaleConfig: async () => 0,
     stopAll: async () => 0,
     sweep: async () => ({ killed: 0, removed: 0 }),
@@ -573,6 +574,23 @@ describe("voice call start database support", () => {
       expect((await callStart(board(OWNER))).status).toBe(200);
       await settle(() => fake.acquires.length > 0);
       await new Promise((r) => setTimeout(r, 50));
+      expect(fake.acquires).toHaveLength(1);
+      expect(fake.ops()).toEqual([]);
+      await db.delete(heartbeatRuns).where(eq(heartbeatRuns.issueId, chat));
+    });
+
+    it("a run that starts on the chat during the process start: the second read keeps the process, the session is not opened (PAR-15806)", async () => {
+      await setVoice({ flag: true, setting: "profile_and_warm" });
+      const chat = await openChat();
+      const acquire = fake.host.acquire;
+      fake.host.acquire = async (input) => {
+        await db.insert(heartbeatRuns).values({ companyId, agentId: leo, status: "running", invocationSource: "on_demand",
+          scopeKind: "issue", issueId: chat, contextSnapshot: { issueId: chat } });
+        return acquire(input);
+      };
+      expect((await callStart(board(OWNER))).status).toBe(200);
+      await settle(() => fake.acquires.length > 0);
+      await new Promise((r) => setTimeout(r, 100));
       expect(fake.acquires).toHaveLength(1);
       expect(fake.ops()).toEqual([]);
       await db.delete(heartbeatRuns).where(eq(heartbeatRuns.issueId, chat));

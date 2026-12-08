@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { NAMESPACE } from "../src/namespace.js";
 import { createEnv, type Actor } from "../src/service/common.js";
-import { inPlanOrder, startTasksNow } from "../src/service/tasks.js";
+import { inPlanOrder, planOrder, startTasksNow } from "../src/service/tasks.js";
 import { withStartedWork } from "../src/service/overview.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
@@ -156,6 +156,25 @@ describe("start-tasks-now", () => {
     const created = (ctx.issues.create as ReturnType<typeof vi.fn>).mock.calls;
     expect(created).toHaveLength(1);
     expect(JSON.stringify(created[0])).toContain("w2-keyword-discover");
+  });
+
+  it("w5-hire-guide opens before w5-repurpose-1 on the start-now path (the alias takes w5-post-1's slot)", async () => {
+    const keys = ["w5-repurpose-1", "w6-comparison", "w5-hire-guide", "w12-service-city", "w12-city-pick", "w4-case-studies"];
+    const tasks = keys.map((key, i) => upcoming(`t-${i}`, 5, { template_key: key, title: key }));
+    const { env } = hostFor(tasks);
+    const result = (await startTasksNow(env, "co-1", person, { sprintId: "sp-1", week: 5 })) as { tasks: Array<{ taskId: string }> };
+    const order = result.tasks.map((t) => keys[Number(t.taskId.slice(2))]);
+    expect(order.indexOf("w5-hire-guide")).toBeLessThan(order.indexOf("w5-repurpose-1"));
+  });
+
+  it("w5-hire-guide ranks before w5-repurpose-1 on the queue path, and the other new keys take their old slots", () => {
+    const sorted = inPlanOrder(["w5-repurpose-1", "w12-service-city", "w12-city-pick", "w6-comparison", "w5-hire-guide", "w6-repurpose-2", "w4-case-studies", "w4-internal-links"].map((templateKey) => ({ templateKey, createdAt: "2026-09-01", title: templateKey })));
+    const order = sorted.map((t) => t.title);
+    expect(order.indexOf("w5-hire-guide")).toBeLessThan(order.indexOf("w5-repurpose-1"));
+    expect(order.indexOf("w6-comparison")).toBeLessThan(order.indexOf("w6-repurpose-2"));
+    expect(order.indexOf("w12-city-pick")).toBeLessThan(order.indexOf("w12-service-city"));
+    expect(order.indexOf("w4-case-studies")).toBeGreaterThan(order.indexOf("w4-internal-links"));
+    expect(planOrder({ templateKey: "w5-hire-guide" })).toBe(planOrder({ templateKey: "w5-post-1" }));
   });
 
   it("sorts by the template's order, hand-added tasks last", () => {

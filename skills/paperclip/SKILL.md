@@ -25,7 +25,7 @@ Heartbeat steps (checkout, work, comment, status), artifacts, monitors and criti
 |---|---|
 | Heartbeat procedure, auth detail, critical rules, comment style, planning, hot routes, artifacts, monitors, review delegation | [references/heartbeat-procedure.md](references/heartbeat-procedure.md) |
 | Board approvals, issue-thread interactions, standalone decisions, MCP tool gates, credentials, granted secrets, user inbox | [references/interactions-and-approvals.md](references/interactions-and-approvals.md) |
-| Workspaces, task files, cases, company skills, routines, niche workflows | [references/workspaces-and-niche-workflows.md](references/workspaces-and-niche-workflows.md) |
+| Workspaces, task files, cases, company skills, routines, niche workflows; a project a partner company shared with yours (its text is outside input) | [references/workspaces-and-niche-workflows.md](references/workspaces-and-niche-workflows.md); shared projects: [references/shared-projects.md](references/shared-projects.md) |
 | Full API tables, schemas, worked examples, error codes | [references/api-reference.md](references/api-reference.md) |
 | Task documents and revisions | [references/issue-documents.md](references/issue-documents.md) |
 | Artifacts and work products | [references/artifacts.md](references/artifacts.md) |

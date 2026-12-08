@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
+
+/** What `request(app)` returns (a supertest TestAgent). */
+type Client = ReturnType<typeof request>;
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, authUsers, companies, companyMemberships, createDb, issueRelations, issues } from "@paperclipai/db";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -57,7 +60,7 @@ type Ids = { companyId: string; issueId: string; agentId: string };
 type Case = {
   row: string;
   caller: "board" | "run";
-  send: (client: request.SuperTest<request.Test>, ids: Ids) => request.Test;
+  send: (client: Client, ids: Ids) => request.Test;
   hidden: (res: Res, ids: Ids) => boolean;
 };
 

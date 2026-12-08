@@ -1,3 +1,4 @@
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 /**
  * The client's approval of a post (Q1a-2), following the SEO preview-service pattern.
  *
@@ -23,6 +24,7 @@ import { getCrmContact, jobCompanyIds, listCrmContactsAtCompany, routeWork, type
 import { afterSignoff, recordSignoff, sendBackForChanges, signoffState, withSignoff } from "./approval-flow.js";
 import { scopeOfRow } from "./clients.js";
 import { DEFAULT_APPROVAL_BASE, loadSocialConfig, type SocialConfig } from "./config.js";
+import { offerPostToPartner } from "./partner-approval.js";
 import { postFingerprint, sha256Hex } from "./content-hash.js";
 import { getAccountsByIds, getPost, iso, postMedia, table, type PostRow } from "./db.js";
 import { clip, SocialError } from "./domain.js";
@@ -226,6 +228,8 @@ export interface RequestInput {
   draft?: "me" | "account-manager";
   /** True for an agent: the answer comes back to its review issue and it is told how to send the link. */
   byAgent: boolean;
+  /** The person or agent run that asked (PAR-17088): the drafting task's wake names it. */
+  cause?: WakeActor;
 }
 
 export interface RequestedApproval {
@@ -256,6 +260,7 @@ async function openDraftTask(
   post: PostRow,
   route: WorkRoute,
   info: { url: string; expiresAt: string; recipients: Recipient[]; email: EmailDraft },
+  cause?: WakeActor,
 ): Promise<string | null> {
   const parent = await reviewIssueOf(ctx, companyId, post.id);
   const issue = await createIssueSafely(ctx, {
@@ -281,6 +286,7 @@ async function openDraftTask(
     originId: `${SOCIAL_ORIGINS.clientLinkEmail}${post.id}`,
     ...(route.assigneeAgentId ? { assigneeAgentId: route.assigneeAgentId } : { assigneeUserId: route.assigneeUserId! }),
     wakeReason: "Draft the client's approval email",
+    wakeActor: cause,
   });
   return issue.id;
 }
@@ -335,7 +341,9 @@ export async function requestClientApproval(ctx: PluginContext, companyId: strin
   const recipients = await clientRecipients(ctx, companyId, post);
   const email = approvalEmailDraft({ poster, clientName: post.client_name, recipientName: recipients[0]?.name ?? null, url, expiresAt, snippet: clip(post.body.replace(/\s+/g, " ").trim(), 140), timezone: config.timezone });
   let draftIssueId: string | null = null;
-  if (draftBy) draftIssueId = await openDraftTask(ctx, companyId, post, draftBy, { url, expiresAt, recipients, email });
+  if (draftBy) draftIssueId = await openDraftTask(ctx, companyId, post, draftBy, { url, expiresAt, recipients, email }, input.cause);
+  // M6: a client that is a bound partner organization can also decide in its own Paperclip. Never blocks the link.
+  await offerPostToPartner(ctx, companyId, post, { id, contentHash: state.hash, url });
   return {
     approvalId: id,
     postId: post.id,

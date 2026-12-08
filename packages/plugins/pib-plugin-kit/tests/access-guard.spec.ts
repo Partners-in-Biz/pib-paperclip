@@ -302,9 +302,14 @@ describe("acting person from the host (H3)", () => {
     expect(f.n).toEqual({ members: 0, runs: 0 });
   });
 
-  it("restricted mark with a row: the row decides, as for everyone (off passes)", async () => {
+  it("restricted mark with a row: the row decides, as for everyone (Setup off no longer passes a flagged person)", async () => {
     const off = fake("off");
-    expect(await off.act("view", { ...user("r"), ...host("r", true) })).toEqual({ done: "view" });
+    // PAR-15255 3.4: core restricted means the grant decides, even with Setup `off`.
+    expect(refused(await off.act("view", { ...user("r"), ...host("r", true) }))).toBe(true);
+    expect(await off.act("view", { ...user("r"), ...host("r", false) })).toEqual({ done: "view" });
+    const granted = fake("off");
+    granted.member("r", "operator", ALLOW_VIEW);
+    expect(await granted.act("view", { ...user("r"), ...host("r", true) })).toEqual({ done: "view" });
     const enf = fake("enforce");
     enf.member("r", "operator", ALLOW_VIEW);
     expect(await enf.act("view", { ...user("r"), ...host("r", true) })).toEqual({ done: "view" });

@@ -6,6 +6,8 @@ import {
   NavCount,
   SidebarRowGroup,
   SidebarRowLink,
+  clearPluginAccessCache,
+  fetchPluginAccess,
   fetchUiContributions,
   groupedNavPresent,
   isActivePath,
@@ -34,6 +36,7 @@ const page = (pluginKey: string, routePath: string): UiContribution => ({ plugin
 describe("grouped sidebar", () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__pibUiContributions;
+    clearPluginAccessCache();
   });
 
   it("puts every PiB page with its own sidebar row into exactly one group", () => {
@@ -69,12 +72,49 @@ describe("grouped sidebar", () => {
     expect(groupedNavPresent([COCKPIT_WITH_GROUPS], "partnersinbiz.cockpit")).toBe(false);
   });
 
-  it("groups list installed pages whose module is on", () => {
+  it("groups list installed pages whose module is on and not closed by access.me", () => {
     const contributions = [COCKPIT_WITH_GROUPS, page("partnersinbiz.billing", "billing"), page("partnersinbiz.accounting", "accounting")];
     const finance = NAV_GROUPS.finance;
     expect(visibleMembers(finance, contributions, null).map((m) => m.label)).toEqual(["Billing", "Accounting"]); // Payroll not installed
     expect(visibleMembers(finance, contributions, { accounting: false }).map((m) => m.label)).toEqual(["Billing"]);
     expect(visibleMembers(finance, null, { payroll: false }).map((m) => m.label)).toEqual(["Billing", "Accounting"]); // unknown installs: trust the modules
+    expect(
+      visibleMembers(finance, contributions, null, { "partnersinbiz.billing": "open", "partnersinbiz.accounting": "closed" }).map((m) => m.label),
+    ).toEqual(["Billing"]);
+    expect(
+      visibleMembers(finance, contributions, null, { "partnersinbiz.billing": "closed", "partnersinbiz.accounting": "closed" }),
+    ).toEqual([]);
+  });
+
+  it("fetchPluginAccess checks access.me, treats 403 and open:false as closed, fails open on 500, and caches", async () => {
+    let calls = 0;
+    const closedFetch = (async (url: string, init?: RequestInit) => {
+      calls += 1;
+      expect(url).toBe("/api/plugins/partnersinbiz.accounting/actions/access.me");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ companyId: "co-1", params: {} });
+      return new Response(JSON.stringify({ data: { mode: "enforce", open: false, permissions: [] } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const [a, b] = await Promise.all([
+      fetchPluginAccess("co-1", "partnersinbiz.accounting", closedFetch),
+      fetchPluginAccess("co-1", "partnersinbiz.accounting", closedFetch),
+    ]);
+    expect(a).toBe("closed");
+    expect(b).toBe("closed");
+    expect(calls).toBe(1);
+
+    const forbidden = await fetchPluginAccess("co-1", "partnersinbiz.payroll", (async () => new Response("no", { status: 403 })) as unknown as typeof fetch);
+    expect(forbidden).toBe("closed");
+
+    const open = await fetchPluginAccess(
+      "co-1",
+      "partnersinbiz.billing",
+      (async () => new Response(JSON.stringify({ data: { mode: "enforce", open: true, permissions: ["billing.invoices:view"] } }), { status: 200 })) as unknown as typeof fetch,
+    );
+    expect(open).toBe("open");
+
+    const serverErr = await fetchPluginAccess("co-1", "partnersinbiz.crm", (async () => new Response("err", { status: 500 })) as unknown as typeof fetch);
+    expect(serverErr).toBe("open");
   });
 
   it("lists Studio under Marketing and /studio-canvas also highlights it", () => {

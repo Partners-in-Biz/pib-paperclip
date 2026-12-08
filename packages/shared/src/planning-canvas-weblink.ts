@@ -4,9 +4,9 @@ import { PLANNING_CANVAS_LIMITS } from "./types/planning-canvas.js";
  * Web link node rules (plan PAR-14389 C.5).
  *
  * The stored `url` rule is enforced by the shared validator for every writer
- * (people, agents, the ops route). `parseYouTubeUrl` is the only provider
- * check: a renderer rebuilds the frame URL from its id on every render, so no
- * frame URL is ever stored.
+ * (people, agents, the ops route). Provider parsers validate known embed
+ * providers and return bare ids so renderers rebuild embed frame URLs on every
+ * render rather than storing frame URLs.
  */
 
 // Whitespace and control characters: `new URL` would silently drop or trim them.
@@ -97,4 +97,120 @@ export function formatYouTubeStart(seconds: number): string {
   const s = seconds % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+const X_HOSTS = new Set(["x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com"]);
+const X_STATUS_PATH_FORM = /^\/(?:i\/web|i|[A-Za-z0-9_]{1,15})\/status(?:es)?\/(\d{1,20})(?:\/(?:video|photo)\/\d{1,2})?\/?$/i;
+
+/** Numeric X/Twitter status id of `url`, or null. */
+export function parseXStatusUrl(url: string): string | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!X_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return X_STATUS_PATH_FORM.exec(parsed.pathname)?.[1] ?? null;
+}
+
+const VIMEO_HOSTS = new Set(["vimeo.com", "www.vimeo.com", "player.vimeo.com"]);
+const VIMEO_PATH_FORM = /^\/(?:video\/|channels\/[^/]+\/|groups\/[^/]+\/videos\/)?(\d{1,15})\/?$/i;
+
+/** Numeric Vimeo video id of `url`, or null. */
+export function parseVimeoUrl(url: string): string | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!VIMEO_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return VIMEO_PATH_FORM.exec(parsed.pathname)?.[1] ?? null;
+}
+
+const LOOM_HOSTS = new Set(["loom.com", "www.loom.com"]);
+const LOOM_PATH_FORM = /^\/(?:share|embed)\/([A-Za-z0-9]{16,40})\/?$/i;
+
+/** Loom share/embed video id of `url`, or null. */
+export function parseLoomUrl(url: string): string | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!LOOM_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return LOOM_PATH_FORM.exec(parsed.pathname)?.[1] ?? null;
+}
+
+const TIKTOK_HOSTS = new Set(["tiktok.com", "www.tiktok.com", "m.tiktok.com"]);
+const TIKTOK_PATH_FORM = /^\/(?:@[^/]+\/video|v|embed\/v2)\/(\d{1,25})\/?$/i;
+
+/** Numeric TikTok video id of `url`, or null. */
+export function parseTikTokUrl(url: string): string | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!TIKTOK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  return TIKTOK_PATH_FORM.exec(parsed.pathname)?.[1] ?? null;
+}
+
+const INSTAGRAM_HOSTS = new Set(["instagram.com", "www.instagram.com"]);
+const INSTAGRAM_PATH_FORM = /^\/(p|reel|tv)\/([A-Za-z0-9_-]{5,40})\/?$/i;
+
+/** Instagram post/reel/tv kind and shortcode of `url`, or null. */
+export function parseInstagramUrl(url: string): { kind: "p" | "reel" | "tv"; code: string } | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!INSTAGRAM_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const m = INSTAGRAM_PATH_FORM.exec(parsed.pathname);
+  if (!m) return null;
+  return { kind: m[1]!.toLowerCase() as "p" | "reel" | "tv", code: m[2]! };
+}
+
+const SPOTIFY_HOSTS = new Set(["open.spotify.com"]);
+const SPOTIFY_PATH_FORM = /^\/(?:intl-[a-z]{2}\/)?(track|album|playlist|episode|show)\/([A-Za-z0-9]{10,40})\/?$/i;
+
+/** Spotify content kind and id of `url`, or null. */
+export function parseSpotifyUrl(url: string): { kind: "track" | "album" | "playlist" | "episode" | "show"; id: string } | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!SPOTIFY_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const m = SPOTIFY_PATH_FORM.exec(parsed.pathname);
+  if (!m) return null;
+  return { kind: m[1]!.toLowerCase() as "track" | "album" | "playlist" | "episode" | "show", id: m[2]! };
+}
+
+const FIGMA_HOSTS = new Set(["figma.com", "www.figma.com"]);
+const FIGMA_PATH_FORM = /^\/(?:file|design|proto|board|deck|slides)\/[A-Za-z0-9_-]+(?:\/.*)?$/i;
+
+/** Validated Figma design/proto/board URL, or null. */
+export function parseFigmaUrl(url: string): string | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (parsed.port !== "") return null;
+  if (!FIGMA_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  if (!FIGMA_PATH_FORM.test(parsed.pathname)) return null;
+  return parsed.toString();
+}
+
+const DIRECT_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|avif)$/i;
+const DIRECT_VIDEO_EXT = /\.(?:mp4|webm|mov|m4v|ogv)$/i;
+
+/** Direct image or video URL detected from pathname extension, or null. */
+export function parseDirectMediaUrl(url: string): { kind: "image" | "video"; url: string } | null {
+  if (!isPlanningCanvasWebLinkUrl(url)) return null;
+  const parsed = new URL(url);
+  if (DIRECT_IMAGE_EXT.test(parsed.pathname)) return { kind: "image", url: parsed.toString() };
+  if (DIRECT_VIDEO_EXT.test(parsed.pathname)) return { kind: "video", url: parsed.toString() };
+  return null;
+}
+
+/** True when `url` matches a known rich embed provider or direct media asset. */
+export function isRichEmbedWebLinkUrl(url: string): boolean {
+  return (
+    parseYouTubeUrl(url) !== null ||
+    parseXStatusUrl(url) !== null ||
+    parseVimeoUrl(url) !== null ||
+    parseLoomUrl(url) !== null ||
+    parseTikTokUrl(url) !== null ||
+    parseInstagramUrl(url) !== null ||
+    parseSpotifyUrl(url) !== null ||
+    parseFigmaUrl(url) !== null ||
+    parseDirectMediaUrl(url) !== null
+  );
 }

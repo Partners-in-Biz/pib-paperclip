@@ -1,5 +1,5 @@
 import { notifyScheduledRetryDispatch } from "../run-dispatch-notifications.js";
-import { SYSTEM_CAUSING_ACTOR, type WakeCausingActor } from "../heartbeat/causing-actor.js";
+import { systemCausingActor, type WakeCausingActor } from "../heartbeat/causing-actor.js";
 import { promoteDeferredWorkIntents } from "../work-intent-outbox.js";
 import { isContextCompactionRun } from "../context-compaction.js";
 import { notifyNativeEnvironmentSettlement } from "../native-environment-settlement-notifications.js";
@@ -2220,7 +2220,7 @@ export function recoveryService(
         return null;
     }
     const queued = await deps.enqueueWakeup(input.agentId, {
-      causingActor: SYSTEM_CAUSING_ACTOR,
+      causingActor: systemCausingActor("recovery_liveness"),
       source: "automation",
       triggerDetail: "system",
       reason: input.reason,
@@ -2279,7 +2279,7 @@ export function recoveryService(
     agentId: string,
   ) {
     return deps.enqueueWakeup(agentId, {
-      causingActor: SYSTEM_CAUSING_ACTOR,
+      causingActor: systemCausingActor("recovery_liveness"),
       source: "assignment",
       triggerDetail: "system",
       reason: "issue_assigned",
@@ -2433,7 +2433,7 @@ export function recoveryService(
       });
 
       const queued = await deps.enqueueWakeup(creatorAgent.id, {
-        causingActor: SYSTEM_CAUSING_ACTOR,
+        causingActor: systemCausingActor("recovery_liveness"),
         source: "automation",
         triggerDetail: "system",
         reason: "issue_assigned",
@@ -3456,7 +3456,7 @@ export function recoveryService(
       try {
         if (timing.delayMs === 0) {
           const enqueuedRun = await deps.enqueueWakeup(agentId, {
-            causingActor: SYSTEM_CAUSING_ACTOR,
+            causingActor: systemCausingActor("recovery_liveness"),
             source: "automation",
             triggerDetail: "system",
             reason: ISSUE_DISPOSITION_REPAIR_RETRY_REASON,
@@ -6293,7 +6293,7 @@ export function recoveryService(
 
         try {
           const wake = await deps.enqueueWakeup(agentId, {
-            causingActor: SYSTEM_CAUSING_ACTOR,
+            causingActor: systemCausingActor("blocked_issue_sweeper"),
             source: "automation",
             triggerDetail: "system",
             reason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,

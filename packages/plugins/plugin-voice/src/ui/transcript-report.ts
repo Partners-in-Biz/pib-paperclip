@@ -1,4 +1,5 @@
 import { clip, type ApiClient } from "./agent-chat.js";
+import { errorMessage, errorText } from "./error-text.js";
 import { STEP_NAMES, TURN_OUTCOMES, turnStats, type StepName, type TurnRow } from "./turn-timing.js";
 import { newUuid } from "./uuid.js";
 
@@ -7,6 +8,15 @@ export interface LogEntry {
   who: "you" | "voice" | "note";
   text: string;
   at: number;
+}
+
+/** Live mode: one spoken turn and how long the voice took to start talking after the person stopped. */
+export interface LiveTurnRow {
+  n: number;
+  /** When the person's speech ended (browser ms). */
+  endAt: number;
+  /** End of speech to first audio chunk; null when no audio followed (talked over, no reply). */
+  firstAudioMs: number | null;
 }
 
 export interface ReportApi extends ApiClient {
@@ -22,6 +32,14 @@ export interface CallRecord {
   /** Direct mode only: per-turn timing rows and the stamp (plugin version and constants) they were taken under. */
   turns?: TurnRow[];
   timingStamp?: string;
+  /** Live mode only: per-turn time to first audio. */
+  liveTurns?: LiveTurnRow[];
+  /** Live mode only: the engines that spoke, in order, e.g. "Gemini Live (models/gemini-4-live)" (PAR-16828). */
+  liveEngine?: string;
+  /** Live mode only: requests Gemini handed to the agent with `post_to_agent`. */
+  handOffs?: number;
+  /** Live mode only: what each hand-off asked the agent, in order (for the recap). */
+  handOffTexts?: string[];
 }
 
 export interface SaveTarget {
@@ -67,6 +85,9 @@ const STEP_LABELS: Record<StepName, string> = {
   sttProvider: "stt.provider (xAI speech-to-text call)",
   sttRest: "stt.rest (stt minus stt.provider: encode, upload, bridge)",
   post: "post (text to comment posted)",
+  postRoute: "post.route (task re-read and route)",
+  postResolve: "post.resolve (chat resolve)",
+  postComment: "post.comment (the comment POST)",
   agent: "agent (first reply, server clock)",
   agentFinal: "agentFinal (last reply, server clock)",
   detect: "detect (reply posted to reply seen)",
@@ -96,7 +117,7 @@ function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
   const out = ["", "## Turn timing", ""];
   if (stamp) out.push(`Stamp: ${stamp}`, "");
   out.push(
-    `${stats.turns} turns, ${stats.answered} answered. Voiced by Gemini: ${stats.gemini}, by Grok: ${stats.grok}. Split turns: ${stats.splits}. Clock skew: ${stats.skewMs} ms.`,
+    `${stats.turns} turns, ${stats.answered} answered. Voiced by Gemini: ${stats.gemini}, by Grok: ${stats.grok}. Split turns: ${stats.splits}. Posts retried: ${stats.retriedPosts}. Clock skew: ${stats.skewMs} ms.`,
     "",
     ...outcomeLine(turns),
     "| Step | n | p50 (s) | p95 (s) |",
@@ -104,6 +125,27 @@ function timingSection(turns: TurnRow[], stamp: string | undefined): string[] {
   );
   for (const s of STEP_NAMES) out.push(`| ${STEP_LABELS[s]} | ${stats.steps[s].n} | ${seconds(stats.steps[s].p50)} | ${seconds(stats.steps[s].p95)} |`);
   out.push("", "```json", JSON.stringify(turns.slice(-MAX_TIMING_ROWS)), "```");
+  return out;
+}
+
+/** Turns answered aloud within this long count as conversational (PAR-16828 acceptance). */
+export const LIVE_TURN_TARGET_MS = 2_000;
+
+/** One line: turns, answered within 2 s, p50 and max time to first audio, hand-offs. */
+export function liveTurnStats(turns: LiveTurnRow[], handOffs = 0): string {
+  const answered = turns.map((t) => t.firstAudioMs).filter((ms): ms is number => ms !== null).sort((a, b) => a - b);
+  const fast = answered.filter((ms) => ms <= LIVE_TURN_TARGET_MS).length;
+  const p50 = answered.length > 0 ? answered[Math.floor((answered.length - 1) / 2)] : null;
+  const max = answered.length > 0 ? answered[answered.length - 1] : null;
+  return `${turns.length} turns, ${answered.length} answered aloud, ${fast} within ${LIVE_TURN_TARGET_MS / 1000} s. First audio p50 ${seconds(p50)} s, max ${seconds(max)} s. Hand-offs to the agent: ${handOffs}.`;
+}
+
+/** The "## Turn timing" table of a live call: one row per turn with its time to first audio. */
+function liveTimingSection(turns: LiveTurnRow[], engine: string | undefined, handOffs: number | undefined): string[] {
+  const out = ["", "## Turn timing", ""];
+  if (engine) out.push(`Stamp: engine ${engine}`, "");
+  out.push(liveTurnStats(turns, handOffs ?? 0), "", "| Turn | Speech ended | First audio (s) |", "|---|---|---|");
+  for (const t of turns.slice(-MAX_TIMING_ROWS)) out.push(`| ${t.n} | ${clock(t.endAt)} | ${seconds(t.firstAudioMs)} |`);
   return out;
 }
 
@@ -123,6 +165,11 @@ export function buildTranscriptDocument(call: CallRecord): string {
     "",
     ...lines,
     ...(call.turns && call.turns.length > 0 ? timingSection(call.turns, call.timingStamp) : []),
+    ...(call.liveTurns && call.liveTurns.length > 0
+      ? liveTimingSection(call.liveTurns, call.liveEngine, call.handOffs)
+      : call.liveEngine
+        ? ["", `Stamp: engine ${call.liveEngine}`]
+        : []),
     "",
   ].join("\n");
 }
@@ -145,9 +192,16 @@ export function buildRecap(call: CallRecord, key: string): string {
     for (const e of youTurns.slice(0, MAX_TOPICS)) out.push(`- ${clip(e.text.trim(), 160)}`);
     if (youTurns.length > MAX_TOPICS) out.push(`- and ${youTurns.length - MAX_TOPICS} more in the transcript`);
   }
+  const handOffs = (call.handOffTexts ?? []).filter((t) => t.trim());
+  const handOffCount = Math.max(call.handOffs ?? 0, handOffs.length);
   out.push("", "**Done during the call**");
-  if (actions.length === 0) out.push("- No messages posted and no tasks created.");
+  if (actions.length === 0 && handOffCount === 0) out.push("- No messages posted and no tasks created.");
   for (const e of actions) out.push(`- ${e.text.trim()}`);
+  if (handOffCount > 0) {
+    out.push(`- ${handOffCount} ${handOffCount === 1 ? "hand-off" : "hand-offs"} passed to the agent:`);
+    for (const t of handOffs.slice(0, MAX_TOPICS)) out.push(`  - ${clip(t.trim(), 160)}`);
+    if (handOffs.length > MAX_TOPICS) out.push(`  - and ${handOffs.length - MAX_TOPICS} more in the transcript`);
+  }
   out.push(
     "",
     `Full two-sided transcript: the document \`${key}\` on this task. No action needed from agents; this is a record of the call.`,
@@ -169,7 +223,7 @@ async function latestRevisionId(api: ReportApi, path: string): Promise<string | 
     return doc.latestRevisionId ?? null;
   } catch (err) {
     // Only "not found" means a first save; a 401, 500 or dropped network must reach the person.
-    if (err instanceof Error && /\b404\b/.test(err.message)) return null;
+    if ((err as { status?: unknown } | null)?.status === 404 || /\b404\b/.test(errorMessage(err) ?? "")) return null;
     throw err;
   }
 }
@@ -220,7 +274,7 @@ export async function saveLiveTranscript(
       }
       result.saved.push(target.ref);
     } catch (err) {
-      result.failed.push({ ref: target.ref, error: err instanceof Error ? clip(err.message, 160) : "unknown error" });
+      result.failed.push({ ref: target.ref, error: errorText(err) });
     }
   }
   return result;

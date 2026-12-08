@@ -4,7 +4,7 @@
 import { COCKPIT_PLUGIN } from "@partnersinbiz/pib-plugin-kit/cockpit";
 
 export const PLUGIN_KEY = COCKPIT_PLUGIN;
-export const VERSION = "0.33.3";
+export const VERSION = "0.38.4";
 
 export const JOBS = {
   reemitRoles: "reemit-roles",
@@ -19,6 +19,8 @@ export const JOBS = {
   credentialsCheck: "credentials-check",
   /** Mondays, before the Weekly retro: one business review issue comparing the goals' actuals to their targets. */
   businessReview: "business-review",
+  /** 1st of the month: one report issue per company with the previous month's revert rate, first-pass rate and build vs verify spend per repo (PAR-16633). */
+  verificationMonth: "verification-month-report",
   /** Nightly: one acceptance request for the Acceptance agent (the canary journeys), for companies that staffed one. */
   acceptanceNightly: "acceptance-nightly",
   /** Every 15 minutes: pauses agents when quota failures breach thresholds, resumes when safe. */
@@ -31,6 +33,8 @@ export const JOBS = {
   hostedUsageRollup: "hosted-usage-rollup",
   /** Mondays 06:30 SAST: one growth review issue per scope owner and one hand-off per channel agent. */
   growthReview: "growth-review",
+  /** Every minute: one critical push per identity per episode when a task waits on a browser login (owner company, saved settings). */
+  browserLoginPush: "browser-login-push",
 } as const;
 
 export const ROUTINES = {
@@ -46,8 +50,8 @@ export const ROUTINE_TITLES: Record<(typeof ROUTINES)[keyof typeof ROUTINES], st
 export const ROLE_KEYS = { operator: "operator", reviewer: "reviewer" } as const;
 export type RoleKind = keyof typeof ROLE_KEYS;
 
-export const SKILL_KEYS = { operator: "operator", reviewer: "reviewer", companyOs: "company-os", acceptance: "acceptance" } as const;
-export const SKILL_SLUGS = { operator: "pib-operator", reviewer: "pib-reviewer", companyOs: "pib-company-os", acceptance: "pib-acceptance" } as const;
+export const SKILL_KEYS = { operator: "operator", reviewer: "reviewer", companyOs: "company-os", acceptance: "acceptance", decisions: "decisions" } as const;
+export const SKILL_SLUGS = { operator: "pib-operator", reviewer: "pib-reviewer", companyOs: "pib-company-os", acceptance: "pib-acceptance", decisions: "pib-decisions" } as const;
 
 /** The upstream Paperclip operating skill (issues, comments, statuses, hand-offs); core skills are only added to CEO hires by default. */
 export const PAPERCLIP_SKILL = { key: "paperclipai/paperclip/paperclip", slug: "paperclip" } as const;
@@ -64,6 +68,7 @@ export const ORIGIN = {
   onboarding: `plugin:${COCKPIT_PLUGIN}:onboarding`,
   closeout: `plugin:${COCKPIT_PLUGIN}:closeout`,
   businessReview: `plugin:${COCKPIT_PLUGIN}:business-review`,
+  verificationMonth: `plugin:${COCKPIT_PLUGIN}:verification-month`,
   ask: `plugin:${COCKPIT_PLUGIN}:ask`,
   setup: `plugin:${COCKPIT_PLUGIN}:setup`,
   /** Acceptance requests (the run's trigger issue) and the failures a run opens for the owning role. */
@@ -93,6 +98,8 @@ export const ORIGIN_ID = {
   closeout: "cockpit:closeout:",
   /** `cockpit:business-review:<companyId>:<week>` */
   businessReview: "cockpit:business-review:",
+  /** `cockpit:verification-month:<companyId>:<YYYY-MM>` */
+  verificationMonth: "cockpit:verification-month:",
   /** `cockpit:ask:<kind>:<companyId>`: a question the Cockpit itself puts to the owner (a grant, a goal). */
   ask: "cockpit:ask:",
   /** `cockpit:acceptance:<request key>` (a request) and `cockpit:acceptance:fail:<run id>:<step id>` (a failed step). */

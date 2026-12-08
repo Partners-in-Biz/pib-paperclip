@@ -175,9 +175,20 @@ export function captionAss(doc: EditDoc, clips: CaptionClip[]): string {
   });
   const events: string[] = [];
   for (const clip of [...clips].sort((a, b) => a.start - b.start)) {
+    const fmt = clip.captionFormat;
+    const prefixTags: string[] = [];
+    if (fmt?.font) prefixTags.push(`\\fn${FONTS[fmt.font].family}`);
+    if (clip.style === "karaoke") {
+      if (fmt?.highlightColor) prefixTags.push(`\\1c${assColor(fmt.highlightColor)}`);
+      if (fmt?.color) prefixTags.push(`\\2c${assColor(fmt.color)}`);
+    } else if (fmt?.color) {
+      prefixTags.push(`\\1c${assColor(fmt.color)}`);
+    }
+    const marginV = fmt?.yPercent !== undefined ? Math.max(0, Math.round(height * (1 - fmt.yPercent / 100))) : 0;
+    const prefix = prefixTags.length ? `{${prefixTags.join("")}}` : "";
     for (const line of captionLines(clip.words, all[clip.style].maxChars)) {
       const text = clip.style === "karaoke" ? karaokeText(line) : line.map((w) => assText(w.text)).join(" ");
-      events.push(`Dialogue: 0,${assTime(clip.start + line[0].start)},${assTime(clip.start + line[line.length - 1].end)},${clip.style},,0,0,0,,${text}`);
+      events.push(`Dialogue: 0,${assTime(clip.start + line[0].start)},${assTime(clip.start + line[line.length - 1].end)},${clip.style},,0,0,${marginV},,${prefix}${text}`);
     }
   }
   return [
@@ -213,6 +224,9 @@ export const ASS_FACE: Record<LayoutFont, { upem: number; winAscent: number; win
   sans: { upem: 2048, winAscent: 1984, winDescent: 494, capHeight: 1490 },
   serif: { upem: 1000, winAscent: 1206, winDescent: 294, capHeight: 700 },
   rounded: { upem: 1000, winAscent: 1077, winDescent: 300, capHeight: 705 },
+  display: { upem: 1000, winAscent: 1248, winDescent: 566, capHeight: 700 },
+  grotesk: { upem: 1000, winAscent: 1150, winDescent: 292, capHeight: 700 },
+  mono: { upem: 1000, winAscent: 1165, winDescent: 400, capHeight: 730 },
 };
 
 const hexAlpha = (opacity: number) => `&H${Math.round(255 * (1 - Math.min(1, Math.max(0, opacity)))).toString(16).toUpperCase().padStart(2, "0")}&`;

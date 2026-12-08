@@ -30,6 +30,9 @@ export const instanceConfigSchema: JsonSchema = {
         ANTHROPIC_API_KEY: secret("Anthropic API key", "Summarises transcripts. Only with recording on."),
       },
     } as unknown as JsonSchema,
+    callCentsPerMinute: { type: "number", title: "Call cost estimate (US cents per minute)", description: "Finance estimate for each ended call. Default 2.", minimum: 0, maximum: 1000 },
+    transcribeCentsPerMinute: { type: "number", title: "Transcription cost estimate (US cents per minute)", description: "Finance estimate per minute of a transcribed recording. Default 1.", minimum: 0, maximum: 1000 },
+    summaryCentsPerMinute: { type: "number", title: "Summary cost estimate (US cents per minute)", description: "Finance estimate per minute of a summarised recording. Default 0.2.", minimum: 0, maximum: 1000 },
     r2: {
       type: "object",
       title: "Recording storage (Cloudflare R2)",
@@ -59,6 +62,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "agent.tools.register",
     "companies.read",
     "events.emit",
+    // PAR-16296: report calls and transcription to the company finance ledger. A new capability: a stop-first deploy.
+    "finance.events.create",
     "events.subscribe",
     "http.outbound",
     "issues.create",
@@ -107,6 +112,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Retention and hard delete",
       description: "Nightly purge of expired recordings, erasure tombstones and old transcript text",
       schedule: "0 2 * * *",
+    },
+    {
+      jobKey: "sync-finance",
+      displayName: "Report spend to Finance",
+      description: "Sends ended calls and transcribed or summarised recordings to the company's finance ledger as estimates, oldest first, 50 at a time",
+      schedule: "* * * * *",
     },
   ],
   webhooks: [

@@ -79,6 +79,10 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/handoff
  *   /api/companies/:companyId/planning-canvases/:boardId/unfurl
  *   /api/companies/:companyId/planning-canvases/from-blueprint
+ *   /api/companies/:companyId/planning-canvases/shared-with-us
+ *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
+ *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId
+ * The partner side of the M5 routes (PAR-16414) is in planning-canvas-partner-access.test.ts.
  */
 
 const resolverFails = vi.hoisted(() => ({ on: false }));
@@ -133,7 +137,7 @@ describe("planning canvas sweep (plan D)", () => {
 });
 
 type Ctx = { companyId: string; boardId: string; grantId: string };
-type DenialRoute = { method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; url: (ctx: Ctx) => string; body?: unknown };
+type DenialRoute = { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: string; url: (ctx: Ctx) => string; body?: unknown };
 const base = (ctx: Ctx) => `/api/companies/${ctx.companyId}/planning-canvases`;
 const board = (ctx: Ctx) => `${base(ctx)}/${ctx.boardId}`;
 const P = "/api/companies/:companyId/planning-canvases";
@@ -173,6 +177,11 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "POST", path: `${P}/:boardId/handoff`, url: (ctx) => `${board(ctx)}/handoff`, body: { keys: ["n1"], mode: "single", idempotencyKey: "k" } },
   // C14 (PAR-13941).
   { method: "POST", path: `${P}/from-blueprint`, url: (ctx) => `${base(ctx)}/from-blueprint`, body: { blueprintId: "retro", idempotencyKey: "k" } },
+  // M5 partner Canvases (PAR-16414). `grantId` doubles as the partner company id.
+  { method: "GET", path: `${P}/shared-with-us`, url: (ctx) => `${base(ctx)}/shared-with-us` },
+  { method: "GET", path: `${P}/:boardId/partner-shares`, url: (ctx) => `${board(ctx)}/partner-shares` },
+  { method: "PUT", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}`, body: { access: "view" } },
+  { method: "DELETE", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}` },
 ];
 
 (support.supported ? describe : describe.skip)("planning canvas access through the real middleware (plan PAR-13925 D)", () => {

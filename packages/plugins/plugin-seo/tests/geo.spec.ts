@@ -242,11 +242,11 @@ describe("brand consistency", () => {
 describe("score", () => {
   const section = (earned: number, possible: number, evaluated = true): SectionScore => ({ earned, possible, evaluated });
   it("normalises over the sections that could be checked", () => {
-    const all = geoScore({ crawlers: section(30, 30), entity: section(25, 25), answers: section(10, 20), brand: section(0, 15), llms: section(0, 5), snippets: section(5, 5) });
+    const all = geoScore({ crawlers: section(30, 30), entity: section(25, 25), answers: section(10, 20), brand: section(0, 15), extractability: section(0, 5), llms: section(0, 0), snippets: section(5, 5) });
     expect(all).toMatchObject({ score: 70, band: "good", complete: true });
-    const partial = geoScore({ crawlers: section(30, 30), entity: section(0, 25, false), answers: section(0, 20, false), brand: section(0, 15, false), llms: section(0, 5, false), snippets: section(5, 5) });
+    const partial = geoScore({ crawlers: section(30, 30), entity: section(0, 25, false), answers: section(0, 20, false), brand: section(0, 15, false), extractability: section(0, 5, false), llms: section(0, 0, false), snippets: section(5, 5) });
     expect(partial).toMatchObject({ score: 100, complete: false });
-    expect(geoScore({ crawlers: section(0, 30, false), entity: section(0, 25, false), answers: section(0, 20, false), brand: section(0, 15, false), llms: section(0, 5, false), snippets: section(0, 5, false) }).score).toBe(0);
+    expect(geoScore({ crawlers: section(0, 30, false), entity: section(0, 25, false), answers: section(0, 20, false), brand: section(0, 15, false), extractability: section(0, 5, false), llms: section(0, 0, false), snippets: section(0, 5, false) }).score).toBe(0);
   });
   it("bands", () => {
     expect([90, 70, 50, 10].map(geoBand)).toEqual(["strong", "good", "fair", "weak"]);
@@ -258,9 +258,9 @@ describe("score", () => {
     const access = aiBotAccess(robots);
     expect(crawlersSection(access, [])).toMatchObject({ earned: 30, possible: 30 });
     const probes = [{ token: "PerplexityBot", kind: "search" as const, status: 403, blocked: true, detail: "HTTP 403" }];
-    expect(crawlersSection(access, probes).earned).toBeCloseTo(26, 5);
     const search = AI_BOTS.filter((b) => b.kind === "search").length;
-    expect(search).toBe(6);
+    expect(search).toBe(7);
+    expect(crawlersSection(access, probes).earned).toBeCloseTo(Math.round((24 * ((search - 1) / search) + 6) * 10) / 10, 5);
   });
 });
 
@@ -283,7 +283,7 @@ describe("runGeoAudit", () => {
     const result = await runGeoAudit(fetcher, input);
     expect(result.complete).toBe(true);
     expect(result.crawlers.filter((c) => c.kind === "search").every((c) => c.state === "allowed")).toBe(true);
-    expect(result.serverProbes).toHaveLength(5);
+    expect(result.serverProbes).toHaveLength(6);
     expect(result.serverProbes.every((p) => !p.blocked)).toBe(true);
     expect(result.llms).toMatchObject({ quality: "good" });
     expect(result.entity).toMatchObject({ found: true, score: 100 });
@@ -466,7 +466,7 @@ describe("what an audit has checked (so a re-run only closes what it could judge
     expect(calls.filter((c) => /\[(OAI-SearchBot|Claude-SearchBot|PerplexityBot|GPTBot|ClaudeBot)\]/.test(c))).toEqual([]);
     expect(result.serverProbes).toEqual([]);
     const probed = await runGeoAudit(site().fetcher, input);
-    expect(probed.serverProbes).toHaveLength(5);
+    expect(probed.serverProbes).toHaveLength(6);
   });
 });
 
@@ -518,7 +518,7 @@ describe("confirming a refusal before it is believed", () => {
   it("does not count refusals while an ordinary request is refused too (rate limiting), and keeps earlier findings about those bots open", async () => {
     const { fetcher } = site(refusing(["PerplexityBot", "OAI-SearchBot"], { plain: (n) => (n >= 2 ? reply(429, "Too many requests") : undefined) }));
     const result = await runGeoAudit(fetcher, input);
-    expect(result.serverProbes.map((p) => p.token).sort()).toEqual(["Claude-SearchBot", "ClaudeBot", "GPTBot"]);
+    expect(result.serverProbes.map((p) => p.token).sort()).toEqual(["ChatGPT-User", "Claude-SearchBot", "ClaudeBot", "GPTBot"]);
     expect(result.findings.some((f) => /The server refuses/.test(f.finding))).toBe(false);
     expect(result.notes.join(" ")).toMatch(/OAI-SearchBot, PerplexityBot got refused, but an ordinary request a moment later answered HTTP 429 too: that looks like rate limiting/);
     // The home page is covered, but not what it said about the two bots this run could not judge.

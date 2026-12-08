@@ -77,6 +77,18 @@ describe.skipIf(!pgAvailable)("ledger approvals on real Postgres", () => {
     expect(h.issues.get(byAgent.approvalIssueId!)!.actor).toBeNull();
   });
 
+  it("names the drafting run on the approval-open wake, and the person whose click opened it (PAR-17088)", async () => {
+    h.setRoles(CO, ROLES);
+    const byAgent = await pendingDraft("Agent: wake cause");
+    const agentWakes = h.wakeCalls.filter((w) => w.issueId === byAgent.approvalIssueId);
+    expect(agentWakes.length).toBeGreaterThan(0);
+    expect(agentWakes[0]!.options).toMatchObject({ actorRunId: "run-b", actorAgentId: "agent-books" });
+    const byPerson = await pendingDraft("Click: wake cause", user);
+    const personWakes = h.wakeCalls.filter((w) => w.issueId === byPerson.approvalIssueId);
+    expect(personWakes.length).toBeGreaterThan(0);
+    expect(personWakes[0]!.options).toMatchObject({ actorUserId: "user-owner" });
+  });
+
   it("opens a manual journal with the Reviewer, records the review and waits for the owner", async () => {
     h.setRoles(CO, ROLES);
     const draft = await pendingDraft("Accrue audit fee");
@@ -125,6 +137,8 @@ describe.skipIf(!pgAvailable)("ledger approvals on real Postgres", () => {
     expect(issue.status).toBe("todo");
     expect(h.comments.some((c) => c.issueId === issue.id && c.body.includes("changes needed") && c.body.includes("create-manual-journal"))).toBe(true);
     expect(h.wakeups.filter((w) => w === issue.id).length).toBeGreaterThanOrEqual(1);
+    // PAR-17088: the changes-needed wake (the last one; the first is the approval-open wake) is the Reviewer's run's doing, so it names that run (not the standing service).
+    expect(h.wakeCalls.filter((w) => w.issueId === issue.id).at(-1)?.options).toMatchObject({ actorRunId: "run-r", actorAgentId: "agent-rev" });
     // Nothing is left to review, and a pass cannot revive it.
     await expect(recordReview(h.ctx, CO, reviewer, { kind: "journal", id: draft.id, verdict: "pass" })).rejects.toThrow(/cancelled, so there is nothing to review/);
   });

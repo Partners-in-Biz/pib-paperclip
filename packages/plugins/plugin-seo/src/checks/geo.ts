@@ -14,6 +14,7 @@ import {
   jsonLdNodes,
   parseRobots,
   parseSitemap,
+  robotsCrawlDelay,
   ruleMatches,
   type CheckFinding,
   type FindingSeverity,
@@ -50,10 +51,13 @@ export const AI_BOTS: AiBot[] = [
   { token: "Googlebot", vendor: "Google", product: "Google Search, AI Overviews and AI Mode", kind: "search", purpose: "Google's search crawler; AI Overviews and AI Mode draw on the same index" },
   { token: "bingbot", vendor: "Microsoft", product: "Bing and Copilot", kind: "search", purpose: "Bing's crawler; Copilot answers draw on the same index" },
   { token: "Applebot", vendor: "Apple", product: "Siri and Apple search", kind: "search", purpose: "Apple's search crawler" },
+  { token: "Amazonbot", vendor: "Amazon", product: "Alexa and Amazon search answers", kind: "search", purpose: "Amazon's crawler for search and Alexa answers" },
   { token: "ChatGPT-User", vendor: "OpenAI", product: "ChatGPT (a person asks about the page)", kind: "user", purpose: "opens a page when a ChatGPT user asks about it" },
   { token: "Claude-User", vendor: "Anthropic", product: "Claude (a person asks about the page)", kind: "user", purpose: "opens a page when a Claude user asks about it" },
   { token: "Perplexity-User", vendor: "Perplexity", product: "Perplexity (a person asks about the page)", kind: "user", purpose: "opens a page when a Perplexity user asks about it" },
   { token: "DuckAssistBot", vendor: "DuckDuckGo", product: "DuckDuckGo AI answers", kind: "user", purpose: "fetches pages to answer a DuckDuckGo AI question" },
+  { token: "meta-externalfetcher", vendor: "Meta", product: "Meta AI (a person asks about the page)", kind: "user", purpose: "fetches a page live when a Meta AI user asks about it" },
+  { token: "MistralAI-User", vendor: "Mistral", product: "Le Chat (a person asks about the page)", kind: "user", purpose: "fetches a page live when a Mistral Le Chat user asks about it" },
   { token: "GPTBot", vendor: "OpenAI", product: "OpenAI model training", kind: "training", purpose: "collects pages to train OpenAI models" },
   { token: "ClaudeBot", vendor: "Anthropic", product: "Anthropic model training", kind: "training", purpose: "collects pages to train Anthropic models" },
   { token: "Google-Extended", vendor: "Google", product: "Gemini training and grounding", kind: "training", purpose: "a control token (not a crawler): blocking it opts the site out of Gemini training and grounding, and does not touch Search or AI Overviews" },
@@ -114,7 +118,7 @@ export function aiBotAccess(robots: ParsedRobots | null, paths: string[] = ["/"]
   });
 }
 
-export function aiRobotsFindings(access: BotAccess[], robotsUrl: string): CheckFinding[] {
+export function aiRobotsFindings(access: BotAccess[], robotsUrl: string, robots: ParsedRobots | null = null): CheckFinding[] {
   const out: CheckFinding[] = [];
   const add = (severity: FindingSeverity, finding: string) => out.push({ category: "geo", severity, url: robotsUrl, finding });
   const wildcard = access.filter((a) => a.state === "blocked" && a.via === "wildcard" && a.kind !== "training");
@@ -131,6 +135,14 @@ export function aiRobotsFindings(access: BotAccess[], robotsUrl: string): CheckF
     else if (a.kind === "user") add("low", `robots.txt blocks ${a.token} (${a.product})${where}: that assistant cannot open the page when a person asks about it`);
     else add("info", `robots.txt blocks ${a.token} (${a.product})${where}: a choice about training use, not a defect (the client decides)`);
   }
+  if (robots) {
+    for (const token of ["Claude-SearchBot", "bingbot"]) {
+      const delay = robotsCrawlDelay(robots, token);
+      if (delay != null && delay > 10) {
+        add("medium", `robots.txt sets Crawl-delay: ${delay}s for ${token}, which heavily throttles AI search indexing`);
+      }
+    }
+  }
   return out;
 }
 
@@ -139,7 +151,7 @@ export function aiRobotsFindings(access: BotAccess[], robotsUrl: string): CheckF
 // ---------------------------------------------------------------------------
 
 /** The bots probed with their own user agent (the host cannot fetch from their IP ranges, so this sees user-agent rules only). */
-export const PROBED_BOTS = ["OAI-SearchBot", "Claude-SearchBot", "PerplexityBot", "GPTBot", "ClaudeBot"] as const;
+export const PROBED_BOTS = ["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "PerplexityBot", "GPTBot", "ClaudeBot"] as const;
 
 export function botUserAgent(token: string): string {
   return `Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ${token}/1.0; +https://www.${token.toLowerCase().replace(/[^a-z]/g, "")}.com/bot)`;
@@ -316,7 +328,7 @@ function imageUrl(value: unknown): string {
   return "";
 }
 
-export type ProfileKind = "linkedin" | "facebook" | "instagram" | "x" | "youtube" | "tiktok" | "pinterest" | "github" | "wikipedia" | "wikidata" | "crunchbase" | "google_maps" | "trustpilot" | "hellopeter" | "other";
+export type ProfileKind = "linkedin" | "facebook" | "instagram" | "x" | "youtube" | "tiktok" | "pinterest" | "github" | "wikipedia" | "wikidata" | "crunchbase" | "google_maps" | "trustpilot" | "hellopeter" | "yelp" | "other";
 
 const PROFILE_HOSTS: Array<[RegExp, ProfileKind]> = [
   [/(^|\.)linkedin\.com$/, "linkedin"],
@@ -333,6 +345,7 @@ const PROFILE_HOSTS: Array<[RegExp, ProfileKind]> = [
   [/(^|\.)maps\.google\.[a-z.]+$|^goo\.gl$|^g\.page$/, "google_maps"],
   [/(^|\.)trustpilot\.com$/, "trustpilot"],
   [/(^|\.)hellopeter\.com$/, "hellopeter"],
+  [/(^|\.)yelp\.[a-z.]+$/, "yelp"],
 ];
 
 export function profileKind(url: string): ProfileKind {
@@ -406,7 +419,13 @@ export function entityFromJsonLd(html: string, input: { siteUrl: string; needsAd
   return { found: true, types: typesOf(primary), id: text(primary["@id"]) || null, name: text(primary.name) || null, sameAs, phone, score: Math.round((100 * earned) / possible), checks };
 }
 
-export function entityFindings(entity: EntityResult, url: string): CheckFinding[] {
+/** Review platforms an AI answer engine reads for what customers say about a business. */
+const REVIEW_PROFILE_KINDS: ReadonlySet<ProfileKind> = new Set<ProfileKind>(["trustpilot", "hellopeter", "yelp"]);
+
+/** Sprints seeded from template version 5 are held to the review-profile finding; older ones keep the findings they had. */
+export const REVIEW_PROFILE_FINDING_FROM_VERSION = 5;
+
+export function entityFindings(entity: EntityResult, url: string, templateVersion?: number): CheckFinding[] {
   const add = (severity: FindingSeverity, finding: string): CheckFinding => ({ category: "geo", severity, url, finding });
   if (!entity.found) return [add("medium", "No Organization or LocalBusiness data on the home page: AI systems have no machine-readable statement of who the business is (add it as JSON-LD)")];
   const out: CheckFinding[] = [];
@@ -414,6 +433,9 @@ export function entityFindings(entity: EntityResult, url: string): CheckFinding[
     if (c.earned >= 1) continue;
     const sev: FindingSeverity = c.key === "sameAs" ? (entity.sameAs.length === 0 ? "medium" : "low") : c.key === "name" || c.key === "url" || c.key === "contact" ? "medium" : "low";
     out.push(add(sev, `Organization data: ${c.label[0]!.toLowerCase()}${c.label.slice(1)} ${c.earned === 0 ? "is missing" : "is incomplete"}${c.detail ? ` (${c.detail})` : ""}`));
+  }
+  if ((templateVersion ?? 0) >= REVIEW_PROFILE_FINDING_FROM_VERSION && !entity.sameAs.some((u) => REVIEW_PROFILE_KINDS.has(profileKind(u)))) {
+    out.push(add("low", "No review-platform profile in sameAs: AI answers lean on review sites, so claim the business's Trustpilot, Hello Peter or Yelp profile and add it to the organisation data"));
   }
   return out;
 }
@@ -428,6 +450,8 @@ export interface AnswerPage {
   questionHeadings: number;
   /** Question headings followed by a short paragraph (12 to 90 words) that answers it. */
   directAnswers: number;
+  /** Structured extractable elements (tables, lists, concise H2/H3 lead summaries) — Microsoft & Google HTML clarity. */
+  structuredBlocks?: number;
   faqSchemaQuestions: number;
   /** Whether the FAQ markup's questions are on the page (null without FAQ markup). Markup for text the page does not show breaks Google's rules. */
   faqMatchesPage: boolean | null;
@@ -449,16 +473,22 @@ export function analyseAnswerBlocks(html: string, url: string): AnswerPage {
   const headings = [...body.matchAll(/<(h[2-4])\b[^>]*>([\s\S]*?)<\/\1>/gi)];
   let questionHeadings = 0;
   let directAnswers = 0;
+  let structuredSections = 0;
   headings.forEach((match, index) => {
     const label = plain(match[2]!);
-    if (label.length < 8 || label.length > 160 || !(label.endsWith("?") || QUESTION_START.test(label))) return;
-    questionHeadings += 1;
     const start = match.index! + match[0].length;
     const end = headings[index + 1]?.index ?? Math.min(body.length, start + 3000);
-    const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(body.slice(start, Math.min(end, start + 3000)));
+    const slice = body.slice(start, Math.min(end, start + 3000));
+    const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(slice);
     const words = paragraph ? wordCount(plain(paragraph[1]!)) : 0;
+    const hasListOrTable = /<(ul|ol|table|dl)\b/i.test(slice);
+    if (words >= 12 && words <= 90 && hasListOrTable) structuredSections += 1;
+    if (label.length < 8 || label.length > 160 || !(label.endsWith("?") || QUESTION_START.test(label))) return;
+    questionHeadings += 1;
     if (words >= 12 && words <= 90) directAnswers += 1;
   });
+  const tableCount = (body.match(/<table\b/gi) ?? []).length;
+  const structuredBlocks = structuredSections + Math.min(tableCount, 2);
   const faq = jsonLdNodes(html).filter((n) => typesOf(n).includes("FAQPage"));
   const questions = faq.flatMap((n) => (Array.isArray(n.mainEntity) ? n.mainEntity : n.mainEntity ? [n.mainEntity] : []))
     .map((q) => text((q as Record<string, unknown> | null)?.name))
@@ -468,15 +498,88 @@ export function analyseAnswerBlocks(html: string, url: string): AnswerPage {
   const shown = sample.filter((q) => pageText.includes(q.toLowerCase().replace(/\s+/g, " ")));
   const faqMatchesPage = questions.length === 0 ? null : shown.length / sample.length >= 0.6;
   const faqUsable = questions.length >= 3 && faqMatchesPage !== false;
+  const words = wordCount(bodyText(html));
+  const structuredReady = words >= 250 && structuredBlocks >= 2;
   return {
     url,
-    words: wordCount(bodyText(html)),
+    words,
     questionHeadings,
     directAnswers,
+    structuredBlocks,
     faqSchemaQuestions: questions.length,
     faqMatchesPage,
-    answerReady: directAnswers >= 2 || faqUsable,
+    answerReady: directAnswers >= 2 || faqUsable || structuredReady,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Extractability (HTML-first SSR content, freshness & provenance)
+// ---------------------------------------------------------------------------
+
+export interface ExtractabilityPage {
+  url: string;
+  /** Raw server-delivered HTML word count (AI crawlers rarely execute heavy client JS). */
+  rawWords: number;
+  ssrExtractable: boolean;
+  /** True when the page looks like an article/blog post. */
+  isArticle: boolean;
+  hasDate: boolean;
+  hasAuthor: boolean;
+  /** Stale past-year in title or H1 (e.g. "2023" / "2024" when current year is 2026). */
+  staleYear: number | null;
+  ready: boolean;
+}
+
+export function analyseExtractability(html: string, url: string, currentYear = new Date().getUTCFullYear()): ExtractabilityPage {
+  const visible = bodyText(html);
+  const rawWords = wordCount(visible);
+  // Fewer than 50 words in raw HTML strongly indicates a JS-only app shell that AI crawlers cannot read.
+  const ssrExtractable = rawWords >= 50;
+  const meta = extractMeta(html);
+  const nodes = jsonLdNodes(html);
+  const isArticle =
+    /^article$/i.test(meta.ogType ?? "") ||
+    /\/(blog|articles?|guides?|news|insights?)\/[^/]+/i.test(url) ||
+    /<article\b/i.test(html) ||
+    nodes.some((n) => typesOf(n).some((t) => /^(Article|BlogPosting|NewsArticle)$/.test(t)));
+
+  const hasJsonDate = nodes.some((n) => Boolean(text(n.dateModified) || text(n.datePublished)));
+  const hasVisibleDate = /<time\b/i.test(html) || /\b20\d{2}-\d{2}-\d{2}\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2},? 20\d{2}/i.test(visible);
+  const hasDate = hasJsonDate || hasVisibleDate;
+
+  const hasJsonAuthor = nodes.some((n) => Boolean(n.author));
+  const hasVisibleAuthor = /\b[Bb]y\s+[A-Z]/.test(visible) || /written by|author:/i.test(visible) || /rel\s*=\s*["']author|itemprop\s*=\s*["']author|class\s*=\s*["'][^"']*(?:author|byline)/i.test(html);
+  const hasAuthor = hasJsonAuthor || hasVisibleAuthor;
+
+  const titleAndH1 = `${meta.title ?? ""} ${meta.h1.join(" ")}`;
+  const years = [...titleAndH1.matchAll(/\b(20\d{2})\b/g)].map((m) => Number(m[1]));
+  const maxYear = years.length > 0 ? Math.max(...years) : null;
+  const staleYear = maxYear != null && maxYear <= currentYear - 2 ? maxYear : null;
+
+  const ready = ssrExtractable && staleYear == null && (!isArticle || (hasDate && hasAuthor));
+  return { url, rawWords, ssrExtractable, isArticle, hasDate, hasAuthor, staleYear, ready };
+}
+
+export function extractabilityFindings(pages: ExtractabilityPage[]): CheckFinding[] {
+  const out: CheckFinding[] = [];
+  for (const p of pages) {
+    const add = (severity: FindingSeverity, finding: string) => out.push({ category: "geo", severity, url: p.url, finding });
+    if (!p.ssrExtractable) {
+      add("high", `Only ${p.rawWords} words in server-rendered HTML: AI crawlers (OpenAI, Anthropic, Perplexity) rarely execute heavy JavaScript and may see a blank page`);
+    } else if (p.rawWords < 150 && p.isArticle) {
+      add("low", `Article has only ${p.rawWords} words in server-rendered HTML: expand with concrete facts and structured sections`);
+    }
+    if (p.staleYear != null) {
+      add("medium", `Title or H1 still references ${p.staleYear}: Google and Microsoft AI grounding filters out stale claims—refresh facts and year`);
+    }
+    if (p.isArticle && !p.hasDate) {
+      add("low", "Article page has no visible or JSON-LD publication/update date (dateModified/datePublished): freshness signals matter for AI grounding");
+    }
+    if (p.isArticle && !p.hasAuthor) {
+      add("low", "Article page has no visible author byline or JSON-LD author: clear E-E-A-T provenance helps AI search trust and cite the page");
+    }
+  }
+  return out;
 }
 
 export function answerFindings(pages: AnswerPage[]): CheckFinding[] {
@@ -589,10 +692,14 @@ export function directoryFindings(checks: DirectoryCheck[]): CheckFinding[] {
 // Score
 // ---------------------------------------------------------------------------
 
-export const GEO_SECTIONS = ["crawlers", "entity", "answers", "brand", "llms", "snippets"] as const;
+export const GEO_SECTIONS = ["crawlers", "entity", "answers", "brand", "extractability", "snippets", "llms"] as const;
 export type GeoSection = (typeof GEO_SECTIONS)[number];
 
-export const GEO_WEIGHTS: Record<GeoSection, number> = { crawlers: 30, entity: 25, answers: 20, brand: 15, llms: 5, snippets: 5 };
+/**
+ * Aligned with Google's official AI Optimization Guide & Microsoft's AI Search Guide:
+ * llms.txt carries 0 weight (advisory only); the 5 points go to HTML-first SSR extractability & freshness.
+ */
+export const GEO_WEIGHTS: Record<GeoSection, number> = { crawlers: 30, entity: 25, answers: 20, brand: 15, extractability: 5, snippets: 5, llms: 0 };
 
 export interface SectionScore {
   earned: number;
@@ -607,12 +714,15 @@ export function geoBand(score: number): GeoBand {
   return score >= 85 ? "strong" : score >= 65 ? "good" : score >= 40 ? "fair" : "weak";
 }
 
-export function geoScore(sections: Record<GeoSection, SectionScore>): { score: number; band: GeoBand; complete: boolean; breakdown: Record<GeoSection, SectionScore> } {
-  const parts = GEO_SECTIONS.map((s) => sections[s]).filter((s) => s.evaluated && s.possible > 0);
+export function geoScore(sections: Partial<Record<GeoSection, SectionScore>>): { score: number; band: GeoBand; complete: boolean; breakdown: Record<GeoSection, SectionScore> } {
+  const full = {} as Record<GeoSection, SectionScore>;
+  for (const s of GEO_SECTIONS) full[s] = sections[s] ?? skipped(s);
+  const scoredSections = GEO_SECTIONS.filter((s) => GEO_WEIGHTS[s] > 0);
+  const parts = scoredSections.map((s) => full[s]).filter((s) => s.evaluated && s.possible > 0);
   const possible = parts.reduce((sum, s) => sum + s.possible, 0);
   const earned = parts.reduce((sum, s) => sum + s.earned, 0);
   const score = possible > 0 ? Math.round((100 * earned) / possible) : 0;
-  return { score, band: geoBand(score), complete: GEO_SECTIONS.every((s) => sections[s].evaluated), breakdown: sections };
+  return { score, band: geoBand(score), complete: scoredSections.every((s) => full[s].evaluated), breakdown: full };
 }
 
 /** A section that could not be checked: left out of the score, never counted as a failure. */
@@ -658,10 +768,15 @@ export function brandSection(sameAs: SameAsCheck[], directories: DirectoryCheck[
   return { earned: Math.round(earned * 10) / 10, possible: possible || GEO_WEIGHTS.brand, evaluated: possible > 0 };
 }
 
+export function extractabilitySection(pages: ExtractabilityPage[]): SectionScore {
+  if (pages.length === 0) return skipped("extractability");
+  const ready = pages.filter((p) => p.ready).length;
+  return { earned: Math.round(((GEO_WEIGHTS.extractability * ready) / pages.length) * 10) / 10, possible: GEO_WEIGHTS.extractability, evaluated: true };
+}
+
 export function llmsSection(result: LlmsTxtResult | null): SectionScore {
   if (!result) return skipped("llms");
-  const earned = result.quality === "good" ? 5 : result.quality === "basic" ? 3 : result.quality === "invalid" ? 1 : 0;
-  return { earned, possible: GEO_WEIGHTS.llms, evaluated: true };
+  return { earned: 0, possible: GEO_WEIGHTS.llms, evaluated: true };
 }
 
 export function snippetsSection(limited: "none" | "noai" | "nosnippet" | null): SectionScore {
@@ -687,6 +802,8 @@ export interface GeoAuditInput {
   directories?: Array<{ url: string; source: string }>;
   /** The phone number the site shows, for the listing check. */
   phone?: string | null;
+  /** The sprint's template version: the review-profile finding applies from version 5 on. */
+  templateVersion?: number;
   deadlineMs?: number;
   /**
    * Send each AI search bot's user agent to the site to see whether a firewall refuses it (default true). The probes
@@ -715,6 +832,7 @@ export interface GeoAuditResult {
   llms: LlmsTxtResult | null;
   entity: EntityResult | null;
   answers: AnswerPage[];
+  extractability: ExtractabilityPage[];
   sameAs: SameAsCheck[];
   directories: DirectoryCheck[];
   snippets: "none" | "noai" | "nosnippet" | null;
@@ -802,7 +920,7 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
   const pageUrls = input.pages?.length ? [...new Set([home, ...input.pages])].slice(0, 8) : pickSamplePages(home, sitemapUrls, 6, input.preferredPages);
   const samplePaths = [...new Set(pageUrls.map((u) => { try { return new URL(u).pathname || "/"; } catch { return "/"; } }))].slice(0, 6);
   const crawlers = robotsOk ? aiBotAccess(robots, samplePaths) : [];
-  if (robotsOk) findings.push(...aiRobotsFindings(crawlers, `${origin}/robots.txt`));
+  if (robotsOk) findings.push(...aiRobotsFindings(crawlers, `${origin}/robots.txt`, robots));
 
   // 3. Page fetches, server probes with each bot's user agent, llms.txt links, profile and listing checks: in parallel groups, bounded.
   const pageFetch = mapLimit(pageUrls.filter((u) => u !== home), 4, deadlineAt, (url) => fetcher(url, { headers: { Accept: "text/html,application/xhtml+xml" }, maxChars: 800_000 }));
@@ -821,12 +939,32 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
   if (pagesDone.timedOut || probesDone.timedOut || sameAsDone.timedOut || dirsDone.timedOut) notes.push("Time ran out before every page, profile or listing was fetched: the rest are not counted");
 
   const answers: AnswerPage[] = [];
-  if (homeOk) answers.push(analyseAnswerBlocks(homeRes!.text, home));
+  const extractability: ExtractabilityPage[] = [];
+  let snippets: "none" | "noai" | "nosnippet" | null = null;
+  const checkPageSnippet = (pageUrl: string, html: string, headers: Record<string, string>) => {
+    const meta = extractMeta(html);
+    const directives = [meta.robots, meta.googlebot, headers["x-robots-tag"]].filter(Boolean).join(", ");
+    const result = snippetFindings(pageUrl, directives || null);
+    findings.push(...result.findings);
+    if (result.limited === "nosnippet") snippets = "nosnippet";
+    else if (result.limited === "noai" && snippets !== "nosnippet") snippets = "noai";
+    else if (snippets === null) snippets = "none";
+  };
+  if (homeOk) {
+    answers.push(analyseAnswerBlocks(homeRes!.text, home));
+    extractability.push(analyseExtractability(homeRes!.text, home));
+    checkPageSnippet(home, homeRes!.text, homeRes!.headers);
+  }
   pageUrls.filter((u) => u !== home).forEach((url, i) => {
     const res = pagesDone.results[i];
-    if (res && res.status < 400) answers.push(analyseAnswerBlocks(res.text, url));
+    if (res && res.status < 400) {
+      answers.push(analyseAnswerBlocks(res.text, url));
+      extractability.push(analyseExtractability(res.text, url));
+      checkPageSnippet(url, res.text, res.headers);
+    }
   });
   findings.push(...answerFindings(answers));
+  findings.push(...extractabilityFindings(extractability));
   for (const a of answers) if (a.url !== home) cover(a.url);
 
   const serverProbes: BotProbe[] = [];
@@ -862,15 +1000,7 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
     });
   }
 
-  let snippets: "none" | "noai" | "nosnippet" | null = null;
-  if (homeOk) {
-    const meta = extractMeta(homeRes!.text);
-    const directives = [meta.robots, meta.googlebot, homeRes!.headers["x-robots-tag"]].filter(Boolean).join(", ");
-    const result = snippetFindings(home, directives || null);
-    snippets = result.limited;
-    findings.push(...result.findings);
-  }
-  if (entityPage) findings.push(...entityFindings(entityPage, home));
+  if (entityPage) findings.push(...entityFindings(entityPage, home, input.templateVersion));
 
   const sameAs = sameAsUrls.map((url, i) => judgeSameAs(url, sameAsDone.results[i] ? { status: sameAsDone.results[i]!.status, text: sameAsDone.results[i]!.text } : null, brandNames));
   findings.push(...sameAsFindings(sameAs));
@@ -892,6 +1022,7 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
     entity: entitySection(entityPage),
     answers: answersSection(answers),
     brand: brandSection(sameAs, directoryChecks),
+    extractability: extractabilitySection(extractability),
     llms: llmsSection(llms),
     snippets: snippetsSection(snippets),
   });
@@ -906,6 +1037,7 @@ export async function runGeoAudit(fetcher: SiteFetcher, input: GeoAuditInput): P
     llms,
     entity: entityPage,
     answers,
+    extractability,
     sameAs,
     directories: directoryChecks,
     snippets,

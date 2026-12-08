@@ -1,4 +1,5 @@
 import { notifyRetentionWork, writeJoinRequestChange } from "../services/retention-work-notifications.js";
+import { stopVoiceWarm } from "../services/heartbeat/voice-warm.js";
 import { createAgentLifecycle } from "../services/agent-lifecycle.js";
 import {
   createHash,
@@ -25,6 +26,7 @@ import {
   companies,
   companyLogos,
   companyMemberships,
+  heartbeatRuns,
   instanceUserRoles,
   invites,
   joinRequests,
@@ -44,10 +46,12 @@ import {
   resolveCliAuthChallengeSchema,
   searchAdminUsersQuerySchema,
   updateCompanyMemberWithPermissionsSchema,
+  updateCompanyHostAiLoginSchema,
   updateCompanyMemberSchema,
   archiveCompanyMemberSchema,
   updateMemberPermissionsSchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   updateMemberRestrictionSchema,
   updateMemberRestrictionModeSchema,
   PERMISSION_KEYS,
@@ -104,7 +108,7 @@ import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
 } from "../lib/join-request-dedupe.js";
-import { assertAuthenticated, assertCompanyAccess } from "./authz.js";
+import { assertAuthenticated, assertCompanyAccess, getActorInfo } from "./authz.js";
 import {
   MEMBER_RESTRICTION_CHANGED_ACTION,
   MEMBER_RESTRICTION_MODE_CHANGED_ACTION,
@@ -2952,6 +2956,7 @@ export function accessRoutes(
       user: accessSnapshot.user,
       userId: req.actor.userId,
       isInstanceAdmin: accessSnapshot.isInstanceAdmin,
+      canCreateCompanies: accessSnapshot.canCreateCompanies,
       companyIds: accessSnapshot.companyIds,
       memberships: accessSnapshot.memberships,
       source: req.actor.source ?? "none",
@@ -4894,18 +4899,31 @@ export function accessRoutes(
         (membershipCountByUserId.get(membership.principalId) ?? 0) + 1,
       );
     }
-    const adminIds = new Set(
-      await Promise.all(
+    const [adminIds, companyCreatorIds] = await Promise.all([
+      Promise.all(
         userIds.map(async (userId) =>
           (await access.isInstanceAdmin(userId)) ? userId : null,
         ),
-      ).then((values) => values.filter((value): value is string => Boolean(value))),
-    );
+      ).then((values) => new Set(values.filter((value): value is string => Boolean(value)))),
+      userIds.length
+        ? db
+            .select({ userId: instanceUserRoles.userId })
+            .from(instanceUserRoles)
+            .where(
+              and(
+                inArray(instanceUserRoles.userId, userIds),
+                eq(instanceUserRoles.role, "company_creator"),
+              ),
+            )
+            .then((rows) => new Set(rows.map((row) => row.userId)))
+        : Promise.resolve(new Set<string>()),
+    ]);
 
     res.json(
       filteredUsers.slice(0, 50).map((user) => ({
         ...toUserProfile(user),
         isInstanceAdmin: adminIds.has(user.id),
+        canCreateCompanies: adminIds.has(user.id) || companyCreatorIds.has(user.id),
         activeCompanyMembershipCount:
           membershipCountByUserId.get(user.id) ?? 0,
       })),
@@ -4945,6 +4963,88 @@ export function accessRoutes(
       );
       res.json(await loadUserCompanyAccessResponse(db, access, userId));
     }
+  );
+
+  router.put(
+    "/admin/users/:userId/company-creation",
+    validate(updateUserCompanyCreationSchema),
+    async (req, res) => {
+      await assertInstanceAdmin(req);
+      assertAccessAdminVisible();
+      const userId = req.params.userId as string;
+      const result = await access.setCompanyCreator(
+        userId,
+        req.body.enabled === true,
+        req.actor.userId ?? null,
+      );
+      const isAdmin = await access.isInstanceAdmin(userId);
+      res.json({
+        userId: result.userId,
+        isInstanceAdmin: isAdmin,
+        canCreateCompanies: isAdmin || result.enabled,
+      });
+    },
+  );
+
+  router.put(
+    "/admin/companies/:companyId/host-ai-login",
+    validate(updateCompanyHostAiLoginSchema),
+    async (req, res) => {
+      // An authenticated agent (key or run token) is refused, not unauthenticated (PAR-16389).
+      if (req.actor.type === "agent") throw forbidden("Instance admin required");
+      await assertInstanceAdmin(req);
+      const companyId = req.params.companyId as string;
+      const existing = await db
+        .select({
+          id: companies.id,
+          hostAiLoginAllowed: companies.hostAiLoginAllowed,
+        })
+        .from(companies)
+        .where(eq(companies.id, companyId))
+        .then((rows) => rows[0] ?? null);
+      if (!existing) throw notFound("Company not found");
+      const allowed = req.body.allowed === true;
+      await db
+        .update(companies)
+        .set({
+          hostAiLoginAllowed: allowed,
+          updatedAt: new Date(),
+        })
+        .where(eq(companies.id, companyId));
+      if (!allowed) {
+        await stopVoiceWarm({ companyId }, "switched_off");
+      }
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        agentApiKeyId: actor.agentApiKeyId,
+        action: "company.host_ai_login_changed",
+        entityType: "company",
+        entityId: companyId,
+        details: {
+          previousAllowed: existing.hostAiLoginAllowed,
+          allowed,
+        },
+      });
+      const activeRuns = await db
+        .select({ id: heartbeatRuns.id })
+        .from(heartbeatRuns)
+        .where(
+          and(
+            eq(heartbeatRuns.companyId, companyId),
+            inArray(heartbeatRuns.status, ["queued", "running"]),
+          ),
+        );
+      res.json({
+        companyId,
+        hostAiLoginAllowed: allowed,
+        activeRunCount: activeRuns.length,
+      });
+    },
   );
 
   return router;

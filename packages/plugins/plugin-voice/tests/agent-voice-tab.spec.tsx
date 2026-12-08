@@ -14,13 +14,15 @@ const state = vi.hoisted(() => ({
   speakAnswer: { audio: "AAAA", sampleRate: 24000 } as Record<string, unknown>,
   played: [] as number[],
   version: 0,
+  liveVoices: ["Aoede", "Charon", "Kore", "Puck", "Zephyr"] as string[],
 }));
 
 vi.mock("@paperclipai/plugin-sdk/ui", () => ({
   usePluginData: () => ({
     data: {
       profile: state.profile,
-      company: { grokVoice: "eve", geminiVoice: "Kore" },
+      company: { grokVoice: "eve", geminiVoice: "Kore", thinkingLevel: "LOW" },
+      thinkingLevels: ["MINIMAL", "LOW", "MEDIUM", "HIGH"],
       geminiConfigured: state.geminiConfigured,
       voices: { grok: GROK, gemini: GEMINI },
     },
@@ -33,8 +35,9 @@ vi.mock("../src/ui/actions.js", () => ({
   useVoiceAction: (key: string) => async (params: Record<string, unknown>) => {
     state.calls.push({ key, params });
     if (key === "speak") return state.speakAnswer;
+    if (key === "list-live-voices") return { voices: state.liveVoices, source: "cache" };
     // The worker's own rules: a missing field is unchanged, an empty one is cleared.
-    for (const field of ["grokVoice", "geminiVoice", "geminiStyle"]) {
+    for (const field of ["grokVoice", "geminiVoice", "geminiStyle", "liveVoice", "thinkingLevel"]) {
       if (!(field in params)) continue;
       if (params[field]) state.profile = { ...state.profile, [field]: params[field] as string };
       else delete state.profile[field];
@@ -97,6 +100,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("AgentVoiceTabBody: Live voice and thinking level", () => {
+  const rows = () => [...container.querySelectorAll<HTMLInputElement>('[data-pib-voice="live-voice-list"] input[type="radio"]')];
+
+  it("lists Google's voices, filters them by search, and has no sample button for them", async () => {
+    mount();
+    await settle();
+    expect(rows().map((r) => r.parentElement!.textContent)).toEqual(expect.arrayContaining(["Aoede", "Kore", "Zephyr"]));
+    expect(state.calls.some((c) => c.key === "list-live-voices")).toBe(true);
+    await choose(byId<HTMLInputElement>("agent-voice-live-search")!, "ko");
+    expect(rows().map((r) => r.parentElement!.textContent).filter((t) => !t!.startsWith("Gemini voice"))).toEqual(["Kore"]);
+    await choose(byId<HTMLInputElement>("agent-voice-live-search")!, "zzz");
+    expect(container.textContent).toContain('No voice matches "zzz"');
+    // Still only the two existing per-provider samples.
+    expect([...container.querySelectorAll("button")].filter((b) => b.textContent === "Play sample")).toHaveLength(2);
+  });
+
+  it("saves the chosen Live voice and thinking level", async () => {
+    mount();
+    await settle();
+    await choose(byId<HTMLSelectElement>("agent-voice-thinking")!, "HIGH");
+    await act(async () => rows().find((r) => r.parentElement!.textContent === "Zephyr")!.click());
+    await act(async () => button("Save").click());
+    await settle();
+    const save = state.calls.find((c) => c.key === "set-agent-voice-profile")!;
+    expect(save.params).toMatchObject({ liveVoice: "Zephyr", thinkingLevel: "HIGH" });
+    expect(state.profile).toMatchObject({ liveVoice: "Zephyr", thinkingLevel: "HIGH" });
+  });
+
+  it("does not ask Google for voices when Gemini is not set up", async () => {
+    state.geminiConfigured = false;
+    mount();
+    await settle();
+    expect(state.calls.some((c) => c.key === "list-live-voices")).toBe(false);
+    expect(byId("agent-voice-thinking")).toBeNull();
+  });
+});
+
 describe("AgentVoiceTabBody", () => {
   it("saves a profile and shows it again after a reload", async () => {
     mount();
@@ -106,7 +146,7 @@ describe("AgentVoiceTabBody", () => {
     await choose(byId<HTMLInputElement>("agent-voice-style")!, "calm and warm");
     await act(async () => button("Save").click());
     await settle();
-    expect(state.calls).toEqual([{ key: "set-agent-voice-profile", params: { agentId: AGENT, grokVoice: "rex", geminiVoice: "Puck", geminiStyle: "calm and warm" } }]);
+    expect(state.calls.filter((c) => c.key !== "list-live-voices")).toEqual([{ key: "set-agent-voice-profile", params: { agentId: AGENT, grokVoice: "rex", geminiVoice: "Puck", geminiStyle: "calm and warm", liveVoice: null, thinkingLevel: null } }]);
     expect(state.profile).toEqual({ grokVoice: "rex", geminiVoice: "Puck", geminiStyle: "calm and warm" });
 
     // A fresh mount reads the saved profile back.
@@ -130,7 +170,7 @@ describe("AgentVoiceTabBody", () => {
     await settle();
     await act(async () => plays[1]!.click());
     await settle();
-    expect(state.calls).toEqual([
+    expect(state.calls.filter((c) => c.key !== "list-live-voices")).toEqual([
       { key: "speak", params: { agentId: AGENT, provider: "grok", text: `Hi, I'm ${LONG_NAME}.` } },
       { key: "speak", params: { agentId: AGENT, provider: "gemini", text: `Hi, I'm ${LONG_NAME}.` } },
     ]);

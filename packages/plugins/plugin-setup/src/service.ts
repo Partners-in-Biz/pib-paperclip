@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { PIB_PLUGINS, actionableCompanyIds, configSaved, createWorkIssue, readConfig } from "@partnersinbiz/pib-plugin-kit";
+import { PIB_PLUGINS, actionableCompanyIds, configSaved, createWorkIssue, readConfig, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { DRIVE_BINDING_EVENT, DRIVE_BINDING_SET_EVENT, parseDriveBindingEvent, type DriveBinding } from "./drive-checklist.js";
 import { listAllCompanies } from "./access.js";
 import { ENTITLEMENT_STATES, entitledModules, isPlan, planModules, type EntitlementRow, type EntitlementState } from "./entitlements.js";
@@ -131,7 +131,7 @@ export async function saveModules(
   }
   let issue: RefreshResult | null = null;
   try {
-    issue = await refreshFinishIssue(ctx, input.companyId, { allowCreate: true }, clock);
+    issue = await refreshFinishIssue(ctx, input.companyId, { allowCreate: true, wakeActor: input.userId ? { actorUserId: input.userId } : undefined }, clock);
   } catch (error) {
     ctx.logger.info("Finish setup refresh failed", { companyId: input.companyId, error: message(error) });
   }
@@ -337,7 +337,7 @@ async function weeklyIssueOn(ctx: PluginContext, companyId: string): Promise<boo
 export async function refreshFinishIssue(
   ctx: PluginContext,
   companyId: string,
-  options: { allowCreate: boolean },
+  options: { allowCreate: boolean; wakeActor?: WakeActor },
   clock: Clock = systemClock,
 ): Promise<RefreshResult> {
   const { choice, modules } = await moduleView(ctx, companyId, clock);
@@ -352,7 +352,7 @@ async function refreshIssue(
   ctx: PluginContext,
   companyId: string,
   choice: { modules: Partial<Record<string, boolean>>; updatedBy: string | null },
-  options: { allowCreate: boolean },
+  options: { allowCreate: boolean; wakeActor?: WakeActor },
   clock: Clock,
 ): Promise<RefreshResult> {
   const statuses = Object.fromEntries((await listStatuses(ctx, companyId)).map((row) => [row.pluginKey, row.status]));
@@ -408,6 +408,7 @@ async function refreshIssue(
     originKind: `plugin:${PLUGIN_ID}`,
     originId: `finish-setup:${companyId}`,
     ...(choice.updatedBy ? { assigneeUserId: choice.updatedBy } : {}),
+    wakeActor: options.wakeActor,
   });
   await saveFinishIssue(ctx, { companyId, issueId: created.id, fingerprint: print, missingCount: content.missing.length }, now);
   return { action: "created", issueId: created.id, missing: content.missing.length, summary };
@@ -448,9 +449,17 @@ export async function weeklyFinishSetup(ctx: PluginContext, clock: Clock = syste
 // Page data
 // ---------------------------------------------------------------------------
 
+async function ownerCompanyFlag(ctx: PluginContext, companyId: string): Promise<boolean> {
+  try {
+    return (await readConfig(ctx, companyId)).ownerCompany === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadSetup(ctx: PluginContext, companyId: string, params: Record<string, unknown> = {}) {
   if (params.installed) await rememberInstalled(ctx, params.installed);
-  const [view, statuses, issue, saved, installed, run, drive] = await Promise.all([
+  const [view, statuses, issue, saved, installed, run, drive, ownerCompany] = await Promise.all([
     moduleView(ctx, companyId),
     listStatuses(ctx, companyId),
     getFinishIssue(ctx, companyId),
@@ -458,6 +467,7 @@ export async function loadSetup(ctx: PluginContext, companyId: string, params: R
     readInstalled(ctx),
     getRun(ctx, companyId).catch(() => null),
     readDriveBinding(ctx, companyId),
+    ownerCompanyFlag(ctx, companyId),
   ]);
   const choice = view.choice;
   return {
@@ -465,6 +475,7 @@ export async function loadSetup(ctx: PluginContext, companyId: string, params: R
     // What the company may use (the page shows the rest locked) and its plan label.
     entitled: view.entitled,
     plan: view.plan,
+    ownerCompany,
     updatedAt: choice?.updatedAt ?? null,
     updatedBy: choice?.updatedBy ?? null,
     statuses: Object.fromEntries(statuses.map((row) => [row.pluginKey, { status: row.status, receivedAt: row.receivedAt }])),
@@ -614,4 +625,58 @@ export async function setEntitlements(
   // `entitled` is what the stored rows grant; `modules` is what is switched on now (nothing is locked before the backfill has run).
   const note = emitted ? null : "Saved. The other plugins pick the new plan up with the hourly re-send (the host did not accept the switch event for this company now).";
   return { plan, entitled: entitledModules(await getEntitlements(ctx, input.companyId), clock.now()), modules: view.modules, updatedAt, emitted, note };
+}
+
+export interface CompanyEntitlementSummary {
+  companyId: string;
+  isOwnerCompany: boolean;
+  plan: string | null;
+  entitled: Record<ModuleKey, boolean>;
+  states: Record<ModuleKey, { state: EntitlementState; until: string | null }>;
+  updatedAt: string | null;
+}
+
+/**
+ * Operator view of every company's entitlements. Merges any `companyIds` the page passed
+ * (from the board's accessible companies) with the worker's own company list and stored rows.
+ */
+export async function listCompanyEntitlements(
+  ctx: PluginContext,
+  input: { companyIds?: readonly string[] } = {},
+  clock: Clock = systemClock,
+): Promise<{ ready: boolean; companies: CompanyEntitlementSummary[] }> {
+  const [ready, known, withRows] = await Promise.all([
+    entitlementsReady(ctx),
+    listAllCompanies(ctx).catch(() => []),
+    companiesWithEntitlements(ctx).catch(() => new Set<string>()),
+  ]);
+  const ids = new Set<string>();
+  for (const id of input.companyIds ?? []) if (typeof id === "string" && id.trim()) ids.add(id.trim());
+  for (const company of known) if (company.id) ids.add(company.id);
+  for (const id of withRows) ids.add(id);
+
+  const now = clock.now();
+  const companies: CompanyEntitlementSummary[] = [];
+  for (const companyId of ids) {
+    const [rows, isOwner] = await Promise.all([getEntitlements(ctx, companyId), ownerCompanyFlag(ctx, companyId)]);
+    const rowByModule = new Map(rows.map((row) => [row.module, row]));
+    const states = Object.fromEntries(
+      MODULE_KEYS.map((key) => {
+        const row = rowByModule.get(key);
+        if (row) return [key, { state: row.state, until: row.until }];
+        const defaultOn = key === "cockpit" || key === "memory";
+        return [key, { state: (defaultOn ? "entitled" : "off") as EntitlementState, until: null }];
+      }),
+    ) as Record<ModuleKey, { state: EntitlementState; until: string | null }>;
+    const stamps = rows.map((row) => row.updatedAt).filter(Boolean).sort();
+    companies.push({
+      companyId,
+      isOwnerCompany: isOwner,
+      plan: rows.find((row) => row.plan)?.plan ?? null,
+      entitled: entitledModules(rows, now),
+      states,
+      updatedAt: stamps.length ? stamps[stamps.length - 1]! : null,
+    });
+  }
+  return { ready, companies };
 }

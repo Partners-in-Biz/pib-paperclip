@@ -458,6 +458,17 @@ describe("AgentMail durable email pipeline", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  // PAR-17088 (census 1a #24): the inbox's sponsor is the cause of the mail
+  // wake, so the run is that member's, never agent service.
+  it("wakes the inbox agent with the sponsor as the causing person", async () => {
+    const f = await fixture();
+    await f.receive(f.message());
+    await vi.waitFor(() => expect(f.wakeup).toHaveBeenCalled(), { timeout: 5000 });
+    expect(f.wakeup.mock.calls[0]![1]).toMatchObject({
+      reason: "email_received", causingActor: { type: "user", userId: "email-board" },
+    });
+  });
+
   it("restores a retry deadline without polling replies blocked behind that send", async () => {
     const f = await fixture();
     const message = f.message("received", "outbound-thread");

@@ -83,6 +83,9 @@ export type AccountPatch = Partial<{
   connected_at: string | null;
   alert_issue_id: string | null;
   is_default: boolean;
+  visibility: AccountRow["visibility"];
+  shared_with_user_ids: string[];
+  auto_tasks_mode: AccountRow["auto_tasks_mode"];
 }>;
 
 /** What can change on a provider domain after it exists. */
@@ -156,7 +159,17 @@ export interface GmailStore {
   getAccount(companyId: string, id: string): Promise<AccountRow | null>;
   findAccountByAddress(companyId: string, address: string): Promise<AccountRow | null>;
   defaultAccount(companyId: string): Promise<AccountRow | null>;
-  insertAccount(row: { id: string; companyId: string; provider: string; address: string; ownerUserId: string | null; isDefault: boolean }): Promise<void>;
+  insertAccount(row: {
+    id: string;
+    companyId: string;
+    provider: string;
+    address: string;
+    ownerUserId: string | null;
+    isDefault: boolean;
+    visibility?: AccountRow["visibility"];
+    sharedWithUserIds?: string[];
+    autoTasksMode?: AccountRow["auto_tasks_mode"];
+  }): Promise<void>;
   updateAccount(companyId: string, id: string, patch: AccountPatch): Promise<void>;
   /** Moves the account to needs_reconnect; true only for the call that changed it. */
   markNeedsReconnect(companyId: string, id: string, error: string): Promise<boolean>;
@@ -206,7 +219,7 @@ export interface GmailStore {
   markRetrying(input: SendRecordInput, error: string): Promise<void>;
   markSendSent(key: string, fields: SentFields & { skipped?: SkippedRecipient[] }): Promise<void>;
   getSend(companyId: string, key: string): Promise<SendRow | null>;
-  listSends(companyId: string, options: { status?: SendStatus | null; limit: number }): Promise<SendRow[]>;
+  listSends(companyId: string, options: { status?: SendStatus | null; limit: number; accountIds?: readonly string[] }): Promise<SendRow[]>;
   sendByThread(companyId: string, threadId: string): Promise<SendRow | null>;
   sendsByRfcIds(companyId: string, ids: string[]): Promise<SendRow[]>;
   /** Newest sent request to this address in the last 30 days (bounce matching). */
@@ -341,7 +354,7 @@ export interface GmailStore {
 }
 
 const ACCOUNT_COLUMNS =
-  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, client_kind, client_ref, from_name, reply_to, created_at";
+  "id, company_id, provider, address, status, token_sealed, token_expires_at, scopes, history_id, last_sync_at, last_error, sync_stats, connected_by_user_id, connected_at, alert_issue_id, is_default, label_ids, owner_user_id, visibility, shared_with_user_ids, auto_tasks_mode, client_kind, client_ref, from_name, reply_to, created_at";
 
 const MESSAGE_COLUMNS =
   "id, company_id, account_id, subject, body, direction, status, created_at, read_at, gmail_message_id, gmail_thread_id, rfc_message_id, in_reply_to, refs, from_addr, to_addrs, cc_addrs, bcc_addrs, snippet, labels, attachments, bulk, received_at, triage, triaged_at, category, urgency, needs_reply, phishing, client_kind, client_ref, reply_to, sent_context, send_key, draft, send_error, bounce, reply_to_addr, map_state, map_id";
@@ -375,6 +388,9 @@ const ACCOUNT_PATCH_CASTS: Record<keyof AccountPatch, string> = {
   connected_at: "::timestamptz",
   alert_issue_id: "",
   is_default: "::boolean",
+  visibility: "",
+  shared_with_user_ids: "::jsonb",
+  auto_tasks_mode: "",
 };
 
 const textArray = (n: number) => `ARRAY(SELECT jsonb_array_elements_text($${n}::jsonb))`;
@@ -392,7 +408,14 @@ function iso(value: unknown): string | null {
   return String(value);
 }
 
+function normaliseSharedUsers(value: unknown): string[] {
+  const list = typeof value === "string" ? (() => { try { return JSON.parse(value); } catch { return []; } })() : value;
+  return Array.isArray(list) ? [...new Set(list.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))] : [];
+}
+
 function normaliseAccount(row: AccountRow): AccountRow {
+  const visibility = row.visibility === "shared" ? "shared" : "private";
+  const autoTasksMode = row.auto_tasks_mode === "off" || row.auto_tasks_mode === "owner" ? row.auto_tasks_mode : "company_default";
   return {
     ...row,
     token_expires_at: iso(row.token_expires_at),
@@ -401,6 +424,9 @@ function normaliseAccount(row: AccountRow): AccountRow {
     created_at: iso(row.created_at) ?? "",
     label_ids: row.label_ids ?? {},
     sync_stats: row.sync_stats ?? {},
+    visibility,
+    shared_with_user_ids: normaliseSharedUsers(row.shared_with_user_ids),
+    auto_tasks_mode: autoTasksMode,
     client_kind: row.client_kind ?? null,
     client_ref: row.client_ref ?? null,
     from_name: row.from_name ?? null,
@@ -562,10 +588,31 @@ export class SqlStore implements GmailStore {
     return rows[0] ? normaliseAccount(rows[0]) : null;
   }
 
-  async insertAccount(row: { id: string; companyId: string; provider: string; address: string; ownerUserId: string | null; isDefault: boolean }): Promise<void> {
+  async insertAccount(row: {
+    id: string;
+    companyId: string;
+    provider: string;
+    address: string;
+    ownerUserId: string | null;
+    isDefault: boolean;
+    visibility?: AccountRow["visibility"];
+    sharedWithUserIds?: string[];
+    autoTasksMode?: AccountRow["auto_tasks_mode"];
+  }): Promise<void> {
     await this.db.execute(
-      `INSERT INTO ${this.t("accounts")} (id, company_id, provider, address, owner_user_id, is_default) VALUES ($1, $2, $3, $4, $5, $6)`,
-      [row.id, row.companyId, row.provider, row.address, row.ownerUserId, row.isDefault],
+      `INSERT INTO ${this.t("accounts")} (id, company_id, provider, address, owner_user_id, is_default, visibility, shared_with_user_ids, auto_tasks_mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
+      [
+        row.id,
+        row.companyId,
+        row.provider,
+        row.address,
+        row.ownerUserId,
+        row.isDefault,
+        row.visibility ?? "private",
+        json(row.sharedWithUserIds ?? []),
+        row.autoTasksMode ?? "company_default",
+      ],
     );
   }
 
@@ -850,11 +897,16 @@ export class SqlStore implements GmailStore {
   }
 
   async listInbox(companyId: string, filter: InboxFilter): Promise<MessageRow[]> {
+    if (filter.accountIds && filter.accountIds.length === 0) return [];
     const where = ["company_id = $1", "direction = 'inbound'", `NOT (labels @> '["TRASH"]'::jsonb)`];
     const params: unknown[] = [companyId];
     if (filter.accountId) {
+      if (filter.accountIds && !filter.accountIds.includes(filter.accountId)) return [];
       params.push(filter.accountId);
       where.push(`account_id = $${params.length}`);
+    } else if (filter.accountIds) {
+      params.push(json([...filter.accountIds]));
+      where.push(`account_id = ANY(${textArray(params.length)})`);
     }
     if (filter.category) {
       params.push(filter.category);
@@ -994,9 +1046,14 @@ export class SqlStore implements GmailStore {
     return rows[0] ? normaliseSend(rows[0]) : null;
   }
 
-  async listSends(companyId: string, options: { status?: SendStatus | null; limit: number }): Promise<SendRow[]> {
+  async listSends(companyId: string, options: { status?: SendStatus | null; limit: number; accountIds?: readonly string[] }): Promise<SendRow[]> {
+    if (options.accountIds && options.accountIds.length === 0) return [];
     const params: unknown[] = [companyId];
     let where = "company_id = $1";
+    if (options.accountIds) {
+      params.push(json([...options.accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
     if (options.status) {
       params.push(options.status);
       where += ` AND status = $${params.length}`;
@@ -1824,15 +1881,23 @@ export class SqlStore implements GmailStore {
   }
 
   /** Drafts and other unsent mail for the page, with what the draft preview shows (body capped at 20,000 characters). */
-  async recentMessages(companyId: string, limit: number) {
+  async recentMessages(companyId: string, limit: number, accountIds?: readonly string[]) {
+    if (accountIds && accountIds.length === 0) return [];
+    const params: unknown[] = [companyId];
+    let where = "company_id = $1 AND ((direction = 'outbound' AND status <> 'sent') OR gmail_message_id IS NULL)";
+    if (accountIds) {
+      params.push(json([...accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
+    params.push(limit);
     return this.db.query<RecentMessageRow>(
       // The files a person added stay out of the list (they can be megabytes): only their names and sizes go to the page.
       `SELECT id, account_id, subject, left(body, 20000) AS body, status, direction, read_at IS NOT NULL AS is_read, to_addrs, cc_addrs, bcc_addrs,
               CASE WHEN draft IS NULL THEN NULL ELSE (draft - 'files') || jsonb_build_object('fileList', coalesce((SELECT jsonb_agg(jsonb_build_object('id', f ->> 'id', 'name', f ->> 'name', 'mime', f ->> 'mime', 'bytes', f -> 'bytes')) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(draft -> 'files') = 'array' THEN draft -> 'files' ELSE '[]'::jsonb END) AS f), '[]'::jsonb)) END AS draft,
               send_error, created_at
-         FROM ${this.t("messages")} WHERE company_id = $1 AND ((direction = 'outbound' AND status <> 'sent') OR gmail_message_id IS NULL)
-        ORDER BY created_at DESC LIMIT $2`,
-      [companyId, limit],
+         FROM ${this.t("messages")} WHERE ${where}
+        ORDER BY created_at DESC LIMIT $${params.length}`,
+      params,
     );
   }
 
@@ -1903,10 +1968,17 @@ export class SqlStore implements GmailStore {
     return hits.slice(0, limit);
   }
 
-  async unreadCount(companyId: string): Promise<number> {
+  async unreadCount(companyId: string, accountIds?: readonly string[]): Promise<number> {
+    if (accountIds && accountIds.length === 0) return 0;
+    const params: unknown[] = [companyId];
+    let where = "company_id = $1 AND direction = 'inbound' AND read_at IS NULL";
+    if (accountIds) {
+      params.push(json([...accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
     const rows = await this.db.query<{ count: string | number }>(
-      `SELECT count(*) AS count FROM ${this.t("messages")} WHERE company_id = $1 AND direction = 'inbound' AND read_at IS NULL`,
-      [companyId],
+      `SELECT count(*) AS count FROM ${this.t("messages")} WHERE ${where}`,
+      params,
     );
     return Number(rows[0]?.count ?? 0);
   }
@@ -1918,11 +1990,22 @@ export class SqlStore implements GmailStore {
     );
   }
 
-  async threadRows(companyId: string, accountId: string | null, limit: number) {
-    const params: unknown[] = accountId ? [companyId, accountId, limit] : [companyId, limit];
+  async threadRows(companyId: string, accountId: string | null, limit: number, accountIds?: readonly string[]) {
+    if (accountIds && accountIds.length === 0) return [];
+    const params: unknown[] = [companyId];
+    let where = "company_id = $1";
+    if (accountId) {
+      if (accountIds && !accountIds.includes(accountId)) return [];
+      params.push(accountId);
+      where += ` AND account_id = $${params.length}`;
+    } else if (accountIds) {
+      params.push(json([...accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
+    params.push(limit);
     return this.db.query<Record<string, unknown>>(
       `SELECT id, account_id, subject, status, direction, read_at IS NOT NULL AS is_read, created_at, gmail_thread_id, from_addr, snippet, received_at, category
-         FROM ${this.t("messages")} WHERE company_id = $1${accountId ? " AND account_id = $2" : ""}
+         FROM ${this.t("messages")} WHERE ${where}
         ORDER BY COALESCE(received_at, created_at) DESC LIMIT $${params.length}`,
       params,
     );
@@ -1942,10 +2025,17 @@ export class SqlStore implements GmailStore {
     );
   }
 
-  async sendCounts(companyId: string) {
+  async sendCounts(companyId: string, accountIds?: readonly string[]) {
+    if (accountIds && accountIds.length === 0) return [];
+    const params: unknown[] = [companyId];
+    let where = "company_id = $1 AND created_at >= now() - interval '30 days'";
+    if (accountIds) {
+      params.push(json([...accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
     return this.db.query<{ status: string; n: string | number }>(
-      `SELECT status, count(*) AS n FROM ${this.t("send_requests")} WHERE company_id = $1 AND created_at >= now() - interval '30 days' GROUP BY status`,
-      [companyId],
+      `SELECT status, count(*) AS n FROM ${this.t("send_requests")} WHERE ${where} GROUP BY status`,
+      params,
     );
   }
 
@@ -1953,29 +2043,43 @@ export class SqlStore implements GmailStore {
    * Chart series for the page (read only): inbound mail per UTC day and
    * category, and send requests per UTC day and status, for the last `days` days.
    */
-  async dailyCounts(companyId: string, days = 14) {
+  async dailyCounts(companyId: string, days = 14, accountIds?: readonly string[]) {
+    if (accountIds && accountIds.length === 0) return [];
+    const params: unknown[] = [companyId, days];
+    let acctFilter = "";
+    if (accountIds) {
+      params.push(json([...accountIds]));
+      acctFilter = ` AND account_id = ANY(${textArray(params.length)})`;
+    }
     return this.db.query<{ kind: string; day: string; key: string | null; n: string | number }>(
       `SELECT 'received' AS kind, to_char(COALESCE(received_at, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, category AS key, count(*)::int AS n
          FROM ${this.t("messages")}
-        WHERE company_id = $1 AND direction = 'inbound'
+        WHERE company_id = $1 AND direction = 'inbound'${acctFilter}
           AND COALESCE(received_at, created_at) >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - make_interval(days => $2::int - 1)
         GROUP BY 2, 3
        UNION ALL
        SELECT 'send', to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), status, count(*)::int
          FROM ${this.t("send_requests")}
-        WHERE company_id = $1
+        WHERE company_id = $1${acctFilter}
           AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - make_interval(days => $2::int - 1)
         GROUP BY 2, 3`,
-      [companyId, days],
+      params,
     );
   }
 
-  async categoryCounts(companyId: string) {
+  async categoryCounts(companyId: string, accountIds?: readonly string[]) {
+    if (accountIds && accountIds.length === 0) return [];
+    const params: unknown[] = [companyId];
+    let where = "company_id = $1 AND direction = 'inbound' AND COALESCE(received_at, created_at) >= now() - interval '30 days'";
+    if (accountIds) {
+      params.push(json([...accountIds]));
+      where += ` AND account_id = ANY(${textArray(params.length)})`;
+    }
     return this.db.query<{ category: string | null; n: string | number }>(
       `SELECT category, count(*) AS n FROM ${this.t("messages")}
-        WHERE company_id = $1 AND direction = 'inbound' AND COALESCE(received_at, created_at) >= now() - interval '30 days'
+        WHERE ${where}
         GROUP BY category`,
-      [companyId],
+      params,
     );
   }
 }

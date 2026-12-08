@@ -27,6 +27,8 @@ export interface Harness {
   issues: Map<string, { id: string; companyId: string; title: string; description?: string; status: string; assigneeUserId?: string | null; assigneeAgentId?: string | null; originId?: string | null; projectId?: string | null; identifier?: string; createdAt?: string; actor?: { actorUserId?: string | null; actorAgentId?: string | null } | null }>;
   comments: Array<{ issueId: string; body: string }>;
   wakeups: string[];
+  /** Each requestWakeup with its options: the cause a wake names (PAR-17088). */
+  wakeOptions: Array<{ issueId: string; options: unknown }>;
   handlers: Map<string, Array<(event: PluginEvent) => Promise<void>>>;
   config: Map<string, Record<string, unknown>>;
   statements: string[];
@@ -62,6 +64,7 @@ const TABLES_IN_ORDER = [
   "time_entries", "subscriptions", "retainer_plans", "bill_payments", "bill_lines", "bills", "quote_lines", "quotes", "invoices",
   "expenses", "numbering_counters", "number_claims", "client_prefixes", "outbox", "inbox", "decisions", "deliveries",
   "decision_issues", "fx_rates", "dunning_optouts", "crm_companies", "crm_contacts", "work_issues", "handoffs", "follow_ups",
+  "partner_crm_bindings",
 ];
 
 export async function startHarness(): Promise<Harness> {
@@ -87,6 +90,7 @@ export async function startHarness(): Promise<Harness> {
   const documents: Harness["documents"] = new Map();
   const comments: Harness["comments"] = [];
   const wakeups: Harness["wakeups"] = [];
+  const wakeOptions: Harness["wakeOptions"] = [];
   const handlers: Harness["handlers"] = new Map();
   const config: Harness["config"] = new Map();
   const statements: string[] = [];
@@ -162,8 +166,9 @@ export async function startHarness(): Promise<Harness> {
         comments.push({ issueId, body });
         return { id: `comment-${comments.length}`, issueId, body };
       },
-      requestWakeup: async (issueId: string) => {
+      requestWakeup: async (issueId: string, _companyId?: string, options?: unknown) => {
         wakeups.push(issueId);
+        wakeOptions.push({ issueId, options });
         return { queued: true };
       },
     },
@@ -196,6 +201,7 @@ export async function startHarness(): Promise<Harness> {
     documents,
     comments,
     wakeups,
+    wakeOptions,
     handlers,
     config,
     statements,
@@ -221,6 +227,7 @@ export async function startHarness(): Promise<Harness> {
       documents.clear();
       comments.length = 0;
       wakeups.length = 0;
+      wakeOptions.length = 0;
       config.clear();
     },
     async stop() {

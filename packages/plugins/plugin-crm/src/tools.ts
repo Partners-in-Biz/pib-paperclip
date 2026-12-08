@@ -648,6 +648,8 @@ export const CRM_TOOLS: PluginToolDeclaration[] = [
       nextActionKind: P.nextActionKind,
       nextActionDueAt: P.nextActionDueAt,
       custom: P.custom,
+      companyRecordId: text("Only for a person who works on their own companies: the CRM company this person works at (id or company:<id>). Everyone else links with link-contact."),
+      companyRecordIds: textList("Only for a person who works on their own companies: several CRM companies, when more than one. Name at least one; every one must be theirs."),
     }),
   },
   {
@@ -806,7 +808,7 @@ export const CRM_TOOLS: PluginToolDeclaration[] = [
     displayName: "Import contacts",
     description: "Create contacts from CSV text. Only import people who agreed to hear from us or are existing clients (POPIA). Search first to avoid duplicates.",
     parametersSchema: schema(["csv"], {
-      csv: text("CSV with a header row: name, emails, phones, lifecycle, tags (only name is required). Separate several values with ;."),
+      csv: text("CSV with a header row: name, emails, phones, lifecycle, tags (only name is required). Separate several values with ;. A person working only on their own companies also needs a companies column on every row (company:<id>, separate several with ;); one bad row refuses the whole import."),
     }),
   },
   {

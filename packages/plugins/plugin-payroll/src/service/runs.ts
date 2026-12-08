@@ -428,6 +428,7 @@ export async function requestApproval(env: Env, companyId: string, actor: Actor,
     ...(assignableUser(approver) ? { assigneeUserId: assignableUser(approver) } : {}),
     originKind: APPROVAL_ORIGIN as Parameters<typeof createWorkIssue>[1]["originKind"],
     originId: run.id,
+    wakeActor: actor.kind === "user" ? { actorUserId: actor.userId } : undefined,
     wake: false,
   });
   const changed = await db.updateRun(env.ctx, companyId, run.id, {

@@ -28,6 +28,7 @@ import { clientContacts, clientInfo, clientProjectOf, customerClients, hasActive
 import {
   approvalsOfSubject,
   getHealth,
+  getApproval,
   getReport,
   getReportById,
   listActions,
@@ -43,6 +44,7 @@ import {
   type ReportRecord,
   type ReportStatus,
 } from "./care-store.js";
+import { openReportCards } from "./report-batch.js";
 import { MODULE_TITLES, MODULE_TOOLS, REPORT_MODULES, signalFor } from "./client-signals.js";
 import { table } from "./db.js";
 import { CrmError, type Viewer } from "./domain.js";
@@ -470,7 +472,12 @@ export async function sendClientReportTool(ctx: PluginContext, viewer: Viewer, p
   if (narrative.summary.trim().length < MIN_SEND_SUMMARY) throw new CrmError("The summary is not written. Write 3 to 5 plain sentences with set-report-narrative first.");
   const approvals = await approvalsOfSubject(ctx, viewer.companyId, "client_report", built.record.id);
   const open = approvals.find((a) => a.status === "open" || a.status === "approved");
-  if (open) return { reportId: built.record.id, status: built.record.status, approvalIssueId: open.issueId, approvalLink: await approvalLink(ctx, viewer.companyId, open.issueId), note: "This report is already waiting for approval." };
+  if (open) {
+    if (!open.issueId && open.status === "open") await openReportCards(ctx, viewer.companyId, period);
+    const cardId = (await getApproval(ctx, viewer.companyId, open.id))?.issueId ?? open.issueId;
+    if (!cardId) throw new CrmError("This report is waiting for approval but has no approval card. Ask a person to check it; it needs a card before it can be approved.");
+    return { reportId: built.record.id, status: built.record.status, approvalIssueId: cardId, approvalLink: await approvalLink(ctx, viewer.companyId, cardId), note: "This report is already waiting for approval." };
+  }
   const { contact, email } = await pickRecipient(ctx, viewer.companyId, client, {
     contactId: typeof params.contactId === "string" ? params.contactId : null,
     toEmail: typeof params.toEmail === "string" ? params.toEmail : null,
@@ -505,14 +512,19 @@ export async function sendClientReportTool(ctx: PluginContext, viewer: Viewer, p
     wakeReason: "A client report needs checking before it is sent",
   });
   await setReportStatus(ctx, viewer.companyId, built.record.id, { status: "awaiting_approval", approvalId: opened.approvalId });
+  // Put it on the month's open card now (or a new one), so the caller always gets a card and never a null.
+  await openReportCards(ctx, viewer.companyId, period);
+  const carded = await getApproval(ctx, viewer.companyId, opened.approvalId);
+  const cardIssueId = carded?.issueId ?? opened.issueId;
+  if (!cardIssueId) throw new CrmError("The report is waiting for approval but its card could not be opened yet. Run send-client-report again in a few minutes.");
   return {
     reportId: built.record.id,
     client: refOf(client.kind, client.id),
     period,
     status: "awaiting_approval" as const,
     to: `${contact.name} <${email}>`,
-    approvalIssueId: opened.issueId,
-    approvalLink: await approvalLink(ctx, viewer.companyId, opened.issueId),
+    approvalIssueId: cardIssueId,
+    approvalLink: await approvalLink(ctx, viewer.companyId, cardIssueId),
     next: "The report joins this month's one approval card ('Approve client reports'); a person ticks it there and the Mailbox then sends it. Leave your report issue open until it is sent: closing it earlier is reopened.",
   };
 }
@@ -559,10 +571,16 @@ export async function reportViews(ctx: PluginContext, companyId: string, client:
 // After the approval
 // ---------------------------------------------------------------------------
 
-async function tellReportAgent(ctx: PluginContext, record: ReportRecord, text: string): Promise<void> {
+/** The person behind a `user:<id>` decision (an approval's decidedBy, or the refuser), as a wake cause; nobody for a system or agent decision. */
+function decidedByCause(decidedBy: string | null | undefined): { actorUserId: string } | undefined {
+  const match = /^user:(.+)$/.exec(decidedBy ?? "");
+  return match && match[1] ? { actorUserId: match[1] } : undefined;
+}
+
+async function tellReportAgent(ctx: PluginContext, record: ReportRecord, text: string, cause?: { actorUserId: string }): Promise<void> {
   if (!record.issueId) return;
   await ctx.issues.createComment(record.issueId, text, record.companyId).catch(() => undefined);
-  await wakeIssue(ctx, record.issueId, record.companyId, "The client report email was decided");
+  await wakeIssue(ctx, record.issueId, record.companyId, "The client report email was decided", cause);
 }
 
 /** Why an approved report email must not go out after all, or null: the report moved on (skipped, or already sent) while the approval waited. */
@@ -582,7 +600,7 @@ export const reportHooks: MailApprovalHooks = {
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: info.dryRun ? "dry_run" : "sent", sentNow: true });
     await logOnClient(ctx, approval.companyId, record.client, "email_sent", `Monthly report for ${periodLabel(record.period)} sent to the client.${info.dryRun ? " (canary dry run: not really sent)" : ""}`, `care:report:${record.id}:sent`, record.issueId);
-    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report was approved and sent${info.dryRun ? " (canary dry run)" : ""}. Mark this issue done.`);
+    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report was approved and sent${info.dryRun ? " (canary dry run)" : ""}. Mark this issue done.`, decidedByCause(approval.decidedBy));
     // A real send files the report and saves its Drive copy. A dry run on the canary client saves a "DRY RUN" Drive copy
     // only (so the canary proves the Drive path); a dry run on a real client saves and files nothing.
     const dryRun = info.dryRun === true;
@@ -606,13 +624,13 @@ export const reportHooks: MailApprovalHooks = {
     const record = await getReportById(ctx, approval.companyId, approval.subjectId);
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: "built" });
-    await tellReportAgent(ctx, record, `A person (${by}) refused to send the ${periodLabel(record.period)} report. Read why on the approval issue (${approval.issueId ?? "no issue"}), fix what they flagged with set-report-narrative or record-client-signal, build again and send-client-report once more. Or skip it with skip-client-report if there is nothing to send.`);
+    await tellReportAgent(ctx, record, `A person (${by}) refused to send the ${periodLabel(record.period)} report. Read why on the approval issue (${approval.issueId ?? "no issue"}), fix what they flagged with set-report-narrative or record-client-signal, build again and send-client-report once more. Or skip it with skip-client-report if there is nothing to send.`, decidedByCause(by));
   },
   async onFailed(ctx, approval, error) {
     const record = await getReportById(ctx, approval.companyId, approval.subjectId);
     if (!record) return;
     await setReportStatus(ctx, approval.companyId, record.id, { status: "built" });
-    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report email could not be sent: ${error}. Fix the cause (a wrong address on the contact, for instance) and send-client-report again.`);
+    await tellReportAgent(ctx, record, `The ${periodLabel(record.period)} report email could not be sent: ${error}. Fix the cause (a wrong address on the contact, for instance) and send-client-report again.`, decidedByCause(approval.decidedBy));
   },
 };
 

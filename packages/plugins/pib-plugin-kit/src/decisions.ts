@@ -1,33 +1,44 @@
 /**
- * Typed decisions with Jev (TypeSafe's System One model).
+ * Typed decisions with the Google Gemini Decisions API (`gemini-decision-1`).
  *
- * Jev reads a `state` (text or JSON) and answers typed questions: `noul`
- * (probability yes), `choice` (one of your options, with a distribution) and
- * `score` (a level on your rubric). It never writes text. Everything goes in
- * one call per item; the state is sent once.
+ * Evaluates a shared `input` (string or serialized JSON) against structured
+ * questions: `noul` (probability yes), `choice` (one of your options, with a
+ * distribution) and `score` (a level on your rubric). Zero output tokens.
+ * Everything goes in one call per item; the input is sent once.
  *
- * Rules we keep (see wiki `jev-laya-decision-models`):
+ * Rules we keep:
  * - Send only the fields a decision needs, never whole documents.
- * - Deterministic code keeps authority: Jev labels, routes and ranks; money
- *   moves and destructive actions still need a person or an approval.
+ * - Deterministic code keeps authority: decisions label, route and rank;
+ *   money moves and destructive actions still need a person or an approval.
  * - Act only above a threshold that rises with the stakes (`shouldAct`).
- * - Log every decision so people can correct it; corrections become labelled
- *   data (for a future self-hosted Laya).
+ * - Log every decision so people can correct it; corrections become labelled data.
  * - With no API key configured, `decide` returns null and callers fall back.
  *
- * API: POST https://api.typesafe.ai/v1/systemone (docs.typesafe.ai/api).
+ * API: POST https://generativelanguage.googleapis.com/v1beta/decisions
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { secretField, SecretResolver } from "./config.js";
 
-export const JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
-/** Pinned so thresholds tuned on one version do not drift when the alias moves. */
-export const JEV_MODEL_DEFAULT = "jev-1.13.0";
+export const GEMINI_DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions";
+export const GEMINI_DECISION_MODEL_DEFAULT = "gemini-decision-1";
+/** @deprecated Use GEMINI_DECISIONS_ENDPOINT. Kept for backward compatibility. */
+export const JEV_ENDPOINT = GEMINI_DECISIONS_ENDPOINT;
+/** @deprecated Use GEMINI_DECISION_MODEL_DEFAULT. Kept for backward compatibility. */
+export const JEV_MODEL_DEFAULT = GEMINI_DECISION_MODEL_DEFAULT;
 
 type Rubric = string | Record<string, unknown> | unknown[];
 
+export type DecisionMediaResolution = "low" | "medium" | "high";
+
+export type DecisionInputPart =
+  | { type: "text"; text: string }
+  | { type: "image"; mime_type: string; data?: string; uri?: string; resolution?: DecisionMediaResolution }
+  | { type: "video"; mime_type: string; data?: string; uri?: string; resolution?: DecisionMediaResolution }
+  | { type: "audio"; mime_type: string; data?: string; uri?: string }
+  | { type: "document"; mime_type: string; data?: string; uri?: string };
+
 export type JevQuestion =
-  | { type: "noul"; instructions: Rubric; criteria?: { true?: Rubric; false?: Rubric } }
+  | { type: "noul"; instructions: Rubric; criteria?: { true?: Rubric; false?: Rubric; true_description?: Rubric; false_description?: Rubric } }
   | { type: "choice"; instructions: Rubric; criteria: Record<string, Rubric | null> }
   | { type: "score"; instructions: Rubric; criteria: Rubric[] };
 
@@ -60,7 +71,91 @@ export class JevError extends Error {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** One Jev call with retries on 429/529/5xx and network errors (exponential backoff, honours retry-after). */
+function resolveDecisionModel(model?: string | null): string {
+  const trimmed = typeof model === "string" ? model.trim() : "";
+  if (!trimmed || /^jev-/i.test(trimmed)) return GEMINI_DECISION_MODEL_DEFAULT;
+  return trimmed;
+}
+
+const DECISION_PART_TYPES = new Set(["text", "image", "video", "audio", "document"]);
+
+/** Build a Gemini Decisions API multimodal content block from a MIME type + base64 data or HTTPS/Files URI. */
+export function decisionMediaPart(input: {
+  mimeType: string;
+  data?: string;
+  uri?: string;
+  resolution?: DecisionMediaResolution;
+}): DecisionInputPart {
+  let mime = input.mimeType.trim().toLowerCase().split(";")[0]?.trim() ?? "";
+  if (mime === "video/quicktime") mime = "video/mov";
+  if (!input.data && !input.uri) throw new Error("Media part needs base64 data or a uri");
+  const payload = input.data ? { data: input.data } : { uri: input.uri! };
+  if (mime.startsWith("image/")) {
+    return { type: "image", mime_type: mime, ...payload, ...(input.resolution ? { resolution: input.resolution } : {}) };
+  }
+  if (mime.startsWith("video/")) {
+    return { type: "video", mime_type: mime, ...payload, ...(input.resolution ? { resolution: input.resolution } : {}) };
+  }
+  if (mime.startsWith("audio/")) {
+    return { type: "audio", mime_type: mime, ...payload };
+  }
+  if (mime === "application/pdf") {
+    return { type: "document", mime_type: mime, ...payload };
+  }
+  throw new Error(`Unsupported Decisions API media MIME type: ${mime || "(empty)"}`);
+}
+
+function isDecisionInputPart(value: unknown): value is DecisionInputPart {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.type !== "string" || !DECISION_PART_TYPES.has(obj.type)) return false;
+  if (obj.type === "text") return typeof obj.text === "string";
+  return typeof obj.mime_type === "string" && (typeof obj.data === "string" || typeof obj.uri === "string");
+}
+
+function serializeDecisionInput(state: unknown): string | DecisionInputPart | DecisionInputPart[] {
+  if (typeof state === "string") return state;
+  if (isDecisionInputPart(state)) return state;
+  if (Array.isArray(state) && state.length > 0 && state.every(isDecisionInputPart)) return state;
+  return JSON.stringify(state ?? null);
+}
+
+function normalizeRubric(rubric: Rubric): string {
+  return typeof rubric === "string" ? rubric : JSON.stringify(rubric);
+}
+
+function normalizeQuestions(questions: JevQuestions): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [key, q] of Object.entries(questions)) {
+    if (q.type === "noul") {
+      const normalized: Record<string, unknown> = { type: "noul", instructions: normalizeRubric(q.instructions) };
+      if (q.criteria) {
+        const criteria: Record<string, string> = {};
+        const trueDesc = q.criteria.true_description ?? q.criteria.true;
+        const falseDesc = q.criteria.false_description ?? q.criteria.false;
+        if (trueDesc !== undefined) criteria.true_description = normalizeRubric(trueDesc);
+        if (falseDesc !== undefined) criteria.false_description = normalizeRubric(falseDesc);
+        if (Object.keys(criteria).length > 0) normalized.criteria = criteria;
+      }
+      out[key] = normalized;
+    } else if (q.type === "choice") {
+      const criteria: Record<string, string> = {};
+      for (const [opt, desc] of Object.entries(q.criteria)) {
+        criteria[opt] = desc == null ? "" : normalizeRubric(desc);
+      }
+      out[key] = { type: "choice", instructions: normalizeRubric(q.instructions), criteria };
+    } else {
+      out[key] = {
+        type: "score",
+        instructions: normalizeRubric(q.instructions),
+        criteria: q.criteria.map((level) => normalizeRubric(level)),
+      };
+    }
+  }
+  return out;
+}
+
+/** One Gemini Decisions API call with retries on 429/529/5xx and network errors (exponential backoff, honours retry-after). */
 export async function jevEvaluate(
   config: DecisionClientConfig,
   state: unknown,
@@ -70,22 +165,46 @@ export async function jevEvaluate(
   if (Object.keys(questions).length === 0) throw new JevError("No questions to ask", null, false);
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxRetries = options.maxRetries ?? 3;
-  const body = JSON.stringify({ state, model: config.model || JEV_MODEL_DEFAULT, questions });
+  const model = resolveDecisionModel(config.model);
+  const body = JSON.stringify({
+    model,
+    input: serializeDecisionInput(state),
+    questions: normalizeQuestions(questions),
+  });
   let lastError: JevError | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs ?? 30_000);
     try {
-      const res = await fetchImpl(config.endpoint || JEV_ENDPOINT, {
+      const res = await fetchImpl(config.endpoint || GEMINI_DECISIONS_ENDPOINT, {
         method: "POST",
-        headers: { authorization: `Bearer ${config.apiKey}`, "content-type": "application/json" },
+        headers: { "x-goog-api-key": config.apiKey, "content-type": "application/json" },
         body,
         signal: controller.signal,
       });
-      if (res.ok) return (await res.json()) as JevResponse;
+      if (res.ok) {
+        const raw = (await res.json()) as {
+          model?: string;
+          answers?: Record<string, JevAnswer>;
+          prompt_feedback?: { block_reason?: string };
+          usage?: { input_tokens?: number; total_input_tokens?: number; output_tokens?: number };
+        };
+        const answers = raw.answers ?? {};
+        if (raw.prompt_feedback?.block_reason && Object.keys(answers).length === 0) {
+          throw new JevError(`Gemini Decisions blocked input: ${raw.prompt_feedback.block_reason}`, res.status, false);
+        }
+        return {
+          model: raw.model || model,
+          answers,
+          usage: {
+            input_tokens: raw.usage?.total_input_tokens ?? raw.usage?.input_tokens ?? 0,
+            output_tokens: raw.usage?.output_tokens ?? 0,
+          },
+        };
+      }
       const text = await res.text().catch(() => "");
       const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
-      lastError = new JevError(`Jev returned ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, retryable);
+      lastError = new JevError(`Gemini Decisions returned ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, retryable);
       if (!retryable) throw lastError;
       const retryAfter = Number(res.headers.get("retry-after"));
       await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 20_000) : 500 * 2 ** attempt);
@@ -97,8 +216,10 @@ export async function jevEvaluate(
       clearTimeout(timer);
     }
   }
-  throw lastError ?? new JevError("Jev call failed", null, true);
+  throw lastError ?? new JevError("Gemini Decisions call failed", null, true);
 }
+
+export const decisionEvaluate = jevEvaluate;
 
 // ---------------------------------------------------------------------------
 // Reading answers
@@ -146,24 +267,24 @@ export function isYes(answer: JevAnswer | undefined | null, risk: DecisionRisk =
 export function jevConfigSchema() {
   return {
     type: "object",
-    title: "Smart sorting (Jev by TypeSafe)",
+    title: "Smart sorting (Gemini Decisions)",
     description:
-      "Optional smarter sorting and routing (triage, categories, lead scoring) with TypeSafe's Jev. Pick the same Paperclip secret in every PiB plugin. Leave it empty and the built-in rules are used.",
+      "Optional smarter sorting, spam filtering, and routing (triage, categories, lead scoring) powered by Google Gemini Decisions API (gemini-decision-1). Pick the same GEMINI_API_KEY Paperclip secret in every PiB plugin. Leave it empty and the built-in rules are used.",
     properties: {
-      apiKey: secretField("TypeSafe API key", "From typesafe.ai → API keys. Stored as a Paperclip secret."),
-      model: { type: "string", title: "Model", default: JEV_MODEL_DEFAULT, description: "Pinned version, e.g. jev-1.13.0. Change it on purpose; thresholds are tuned per version." },
+      apiKey: secretField("Gemini API key", "From Google AI Studio (aistudio.google.com → API keys). Stored as a Paperclip secret (GEMINI_API_KEY)."),
+      model: { type: "string", title: "Model", default: GEMINI_DECISION_MODEL_DEFAULT, description: "Gemini Decisions model, e.g. gemini-decision-1." },
       enabled: { type: "boolean", title: "Use smart sorting", default: true },
     },
   } as const;
 }
 
-/** Resolves the Jev settings for a company, or null when no key is set or it is switched off. */
+/** Resolves the Gemini Decisions settings for a company, or null when no key is set or it is switched off. */
 export async function decisionConfig(resolver: SecretResolver, config: Record<string, unknown> | null | undefined): Promise<DecisionClientConfig | null> {
   const jev = (config?.jev ?? null) as { enabled?: boolean; model?: string } | null;
   if (jev?.enabled === false) return null;
-  const apiKey = await resolver.get("jev.apiKey");
+  const apiKey = (await resolver.get("jev.apiKey")) ?? (await resolver.get("gemini.apiKey"));
   if (!apiKey) return null;
-  return { apiKey, model: typeof jev?.model === "string" && jev.model.trim() ? jev.model.trim() : JEV_MODEL_DEFAULT };
+  return { apiKey, model: resolveDecisionModel(jev?.model) };
 }
 
 export function decisionsMigration(ns: string): string {
@@ -268,7 +389,7 @@ export async function decide(ctx: PluginContext, companyId: string, input: Decid
   try {
     response = await jevEvaluate(input.config, input.state, input.questions, { fetchImpl: input.fetchImpl });
   } catch (error) {
-    ctx.logger.warn("Jev decision failed; falling back", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
+    ctx.logger.warn("Gemini decision failed; falling back", { purpose: input.purpose, error: error instanceof Error ? error.message : String(error) });
     return null;
   }
   const ids = await logAnswers(ctx, companyId, { ...input, config: input.config }, response.answers ?? {}, response.model);
@@ -351,7 +472,7 @@ export async function decideBatch<T>(ctx: PluginContext, companyId: string, inpu
     try {
       response = await jevEvaluate(config, state, questions, { fetchImpl: input.fetchImpl });
     } catch (error) {
-      ctx.logger.warn("Jev batch failed; asking one item at a time", { purpose: input.purpose, items: chunk.length, error: error instanceof Error ? error.message : String(error) });
+      ctx.logger.warn("Gemini decision batch failed; asking one item at a time", { purpose: input.purpose, items: chunk.length, error: error instanceof Error ? error.message : String(error) });
     }
     if (!response) {
       // One bad item or a long request can fail a whole chunk: retry singly so nothing is lost.
@@ -450,4 +571,358 @@ export function amountBucket(minor: number): string {
   if (rands < 50_000) return "R10k–R50k";
   if (rands < 250_000) return "R50k–R250k";
   return "over R250k";
+}
+
+// ---------------------------------------------------------------------------
+// Calibrated QA rubric presets (multimodal video / image / ad / screenshot / POP)
+// ---------------------------------------------------------------------------
+
+export const DECISION_PRESET_NAMES = ["video-qa", "image-qa", "ad-compliance", "screenshot-qa", "pop-verify"] as const;
+export type DecisionPresetName = (typeof DECISION_PRESET_NAMES)[number];
+
+export interface DecisionPreset {
+  name: DecisionPresetName;
+  description: string;
+  /** Question keys where `true` indicates a defect / failure. */
+  defectKeys: readonly string[];
+  /** Question keys where `true` is required / desired. */
+  positiveKeys: readonly string[];
+  /** Primary score question key (if any). */
+  scoreKey?: string;
+  questions: JevQuestions;
+}
+
+export const DECISION_PRESETS: Record<DecisionPresetName, DecisionPreset> = {
+  "video-qa": {
+    name: "video-qa",
+    description: "Grade a rendered video for AI visual artifacts, garbled text, flicker, lip-sync drift, audio issues, watermarks, brief adherence, and client readiness.",
+    defectKeys: ["visual_artifacts", "garbled_text", "flicker_or_glitch", "lip_sync_off", "audio_defect", "watermark_or_border"],
+    positiveKeys: ["matches_brief"],
+    scoreKey: "client_ready",
+    questions: {
+      visual_artifacts: {
+        type: "noul",
+        instructions: "Does the video have noticeable AI visual artifacts, warped faces/eyes/hands, extra fingers, morphing limbs, or unnatural geometry?",
+        criteria: {
+          true_description: "Visible anatomical distortion, melting/warping objects, extra limbs/fingers, or unnatural AI glitches.",
+          false_description: "Clean, anatomically coherent, natural-looking visuals throughout.",
+        },
+      },
+      garbled_text: {
+        type: "noul",
+        instructions: "Does the video contain misspelled, gibberish, warped, or unreadable on-screen text or logos?",
+        criteria: {
+          true_description: "Garbled letters, misspelled brand/headline words, distorted logos, or unreadable captions.",
+          false_description: "All on-screen text and logos are crisp and spelled cleanly, or there is no text.",
+        },
+      },
+      flicker_or_glitch: {
+        type: "noul",
+        instructions: "Does the video suffer from severe flickering, abrupt frame jumps, frozen frames, black flashes, or broken transitions?",
+        criteria: {
+          true_description: "Noticeable temporal flicker, stuck frames, jump-glitching, or broken cuts.",
+          false_description: "Smooth, stable playback and intentional transitions.",
+        },
+      },
+      lip_sync_off: {
+        type: "noul",
+        instructions: "If a person speaks on camera, is their lip-sync visibly out of sync with the spoken audio?",
+        criteria: {
+          true_description: "Mouth movement clearly lags, leads, or mismatches the speech, or stays frozen while talking.",
+          false_description: "Lip-sync looks natural, or there is no on-camera speaker talking.",
+        },
+      },
+      audio_defect: {
+        type: "noul",
+        instructions: "Does the video's audio have technical defects such as clipping, heavy static, robotic distortion, or speech abruptly cut off mid-word?",
+        criteria: {
+          true_description: "Broken, clipped, heavily distorted, or abruptly cut-off audio.",
+          false_description: "Clean audio, or a silent clip with no audio issues.",
+        },
+      },
+      watermark_or_border: {
+        type: "noul",
+        instructions: "Does the video show unwanted stock/AI watermarks, accidental black borders, or awkward cropping that cuts off faces or text?",
+        criteria: {
+          true_description: "Visible unwanted watermark, accidental letterboxing, or cut-off subject/text.",
+          false_description: "Clean framing with no unwanted watermarks or accidental borders.",
+        },
+      },
+      matches_brief: {
+        type: "noul",
+        instructions: "Does the video accurately match the requested prompt/brief (or look coherent and purposeful if no brief text was supplied)?",
+        criteria: {
+          true_description: "Clearly delivers the requested subject, style, and message.",
+          false_description: "Wrong subject, ignored key instructions, or off-brief.",
+        },
+      },
+      client_ready: {
+        type: "score",
+        instructions: "Overall, how ready is this video to show a paying agency client?",
+        criteria: [
+          "Unusable: obvious defects, broken visuals/audio, or wrong subject.",
+          "Needs rework: noticeable flaws a client will catch and reject.",
+          "Usable with minor blemishes: mostly clean, small imperfections.",
+          "Client-ready: clean visuals, smooth motion, sharp copy, and polished feel.",
+        ],
+      },
+    },
+  },
+  "image-qa": {
+    name: "image-qa",
+    description: "Grade a generated or edited image for anatomical/visual artifacts, garbled text, watermarks/cropping, brief adherence, and client readiness.",
+    defectKeys: ["visual_artifacts", "garbled_text", "watermark_or_crop"],
+    positiveKeys: ["matches_brief"],
+    scoreKey: "client_ready",
+    questions: {
+      visual_artifacts: {
+        type: "noul",
+        instructions: "Does the image have noticeable AI artifacts, warped hands/faces/eyes, melted objects, or impossible geometry?",
+        criteria: {
+          true_description: "Visible anatomical flaws, warped faces/hands, doubled limbs, or obvious AI glitches.",
+          false_description: "Clean, coherent, natural-looking image.",
+        },
+      },
+      garbled_text: {
+        type: "noul",
+        instructions: "Does the image contain misspelled, gibberish, warped, or unreadable text or logos?",
+        criteria: {
+          true_description: "Garbled letters, typos, distorted logos, or illegible typography.",
+          false_description: "Text and logos are crisp and accurate, or there is no text.",
+        },
+      },
+      watermark_or_crop: {
+        type: "noul",
+        instructions: "Does the image have unwanted watermarks, severe blur/low resolution, or bad cropping that cuts off a face, product, or headline?",
+        criteria: {
+          true_description: "Unwanted watermark, blurry/pixelated quality, or clipped subject/headline.",
+          false_description: "Sharp, well-framed image with no unwanted watermarks.",
+        },
+      },
+      matches_brief: {
+        type: "noul",
+        instructions: "Does the image accurately match the requested prompt/brief (or look polished and intentional if no brief was supplied)?",
+        criteria: {
+          true_description: "Matches the requested subject, setting, and style.",
+          false_description: "Misses the subject, key product details, or brief.",
+        },
+      },
+      client_ready: {
+        type: "score",
+        instructions: "Overall, how ready is this image to deliver to a paying client?",
+        criteria: [
+          "Unusable: obvious defects or wrong subject.",
+          "Needs rework: visible flaws a client will spot.",
+          "Usable with minor imperfections.",
+          "Client-ready: crisp, on-brief, and polished.",
+        ],
+      },
+    },
+  },
+  "ad-compliance": {
+    name: "ad-compliance",
+    description: "Check an ad creative (image/video + copy) for Meta/Google ad policy risk, cluttered text overlay, legibility, CTA clarity, and ad quality.",
+    defectKeys: ["policy_violation", "excessive_text", "unreadable_copy"],
+    positiveKeys: ["clear_cta"],
+    scoreKey: "ad_quality",
+    questions: {
+      policy_violation: {
+        type: "noul",
+        instructions: "Does this ad creative or copy risk rejection under Meta or Google Ads policies (misleading guarantees, before/after body claims, personal-attribute callouts, prohibited health/financial claims, or deceptive UI buttons)?",
+        criteria: {
+          true_description: "Likely policy violation or misleading/prohibited claim.",
+          false_description: "Compliant commercial advertising.",
+        },
+      },
+      excessive_text: {
+        type: "noul",
+        instructions: "Is the visual overcrowded with too much text overlay that hurts readability or feed performance?",
+        criteria: {
+          true_description: "Wall of text or cluttered overlays covering much of the image/frame.",
+          false_description: "Clean, balanced visual with concise text (or none).",
+        },
+      },
+      unreadable_copy: {
+        type: "noul",
+        instructions: "Is any headline, logo, or CTA text cut off, misspelled, too small, or low-contrast against its background?",
+        criteria: {
+          true_description: "Poor contrast, tiny/cropped text, or spelling mistakes.",
+          false_description: "All text is easy to read on a phone screen.",
+        },
+      },
+      clear_cta: {
+        type: "noul",
+        instructions: "Does the ad clearly communicate an offer or next step (CTA)?",
+        criteria: {
+          true_description: "Clear value proposition and obvious next action.",
+          false_description: "Unclear what is being offered or what to do next.",
+        },
+      },
+      ad_quality: {
+        type: "score",
+        instructions: "Rate the overall readiness and thumb-stopping quality of this ad creative.",
+        criteria: [
+          "Reject: policy risk or visibly broken creative.",
+          "Weak: cluttered, unclear message, or amateur layout.",
+          "Solid: clean, compliant, and clear.",
+          "Strong: scroll-stopping visual, clear CTA, fully compliant.",
+        ],
+      },
+    },
+  },
+  "screenshot-qa": {
+    name: "screenshot-qa",
+    description: "Inspect a webpage or app screenshot for broken layout, missing media, contrast/blocking overlays, leftover placeholder copy, and visual polish.",
+    defectKeys: ["layout_broken", "broken_media", "unreadable_contrast", "placeholder_left"],
+    positiveKeys: [],
+    scoreKey: "visual_polish",
+    questions: {
+      layout_broken: {
+        type: "noul",
+        instructions: "Does the screenshot show broken layout issues such as overlapping text/elements, clipped headings, horizontal overflow, collapsed columns, or unstyled HTML?",
+        criteria: {
+          true_description: "Visible overlap, clipping, misalignment, or broken CSS layout.",
+          false_description: "Clean, well-aligned layout.",
+        },
+      },
+      broken_media: {
+        type: "noul",
+        instructions: "Are there broken images, missing icons, empty loading skeletons, raw error banners, or stack traces visible?",
+        criteria: {
+          true_description: "Broken image icon, missing media box, error toast, or crash screen.",
+          false_description: "All media and UI components rendered cleanly.",
+        },
+      },
+      unreadable_contrast: {
+        type: "noul",
+        instructions: "Is key text illegible due to low contrast, or is a cookie banner/modal obstructing the main content or CTA?",
+        criteria: {
+          true_description: "Text blends into background or overlay blocks primary content.",
+          false_description: "Clear contrast and unobstructed content.",
+        },
+      },
+      placeholder_left: {
+        type: "noul",
+        instructions: "Is placeholder or debug text visible (e.g. Lorem ipsum, TODO, undefined, NaN, or template dummy copy)?",
+        criteria: {
+          true_description: "Placeholder text, raw template variables, or NaN/undefined visible.",
+          false_description: "Real, finished copy throughout.",
+        },
+      },
+      visual_polish: {
+        type: "score",
+        instructions: "Rate the overall visual quality and ship-readiness of this screen.",
+        criteria: [
+          "Broken: visibly broken or unusable.",
+          "Rough: noticeable spacing, alignment, or copy issues.",
+          "Clean: functional with minor polish opportunities.",
+          "Ship-ready: crisp hierarchy, spacing, and visual polish.",
+        ],
+      },
+    },
+  },
+  "pop-verify": {
+    name: "pop-verify",
+    description: "Verify a financial PDF or image attachment (Proof of Payment vs tax invoice vs quote, VAT number presence, tampering/phishing check).",
+    defectKeys: ["suspicious_or_tampered"],
+    positiveKeys: [],
+    questions: {
+      document_type: {
+        type: "choice",
+        instructions: "What kind of financial document is this?",
+        criteria: {
+          proof_of_payment: "Bank EFT confirmation, payment advice, or remittance confirming money was paid.",
+          tax_invoice: "A supplier tax invoice requesting payment.",
+          quote_or_proforma: "A quote, estimate, or pro-forma invoice (not a final tax invoice or payment).",
+          bank_statement: "A periodic bank account statement.",
+          receipt: "A till slip or point-of-sale receipt.",
+          other: "Anything else.",
+        },
+      },
+      is_proof_of_payment: {
+        type: "noul",
+        instructions: "Is this a genuine bank Proof of Payment / EFT confirmation?",
+        criteria: {
+          true_description: "Official bank payment confirmation showing payer, beneficiary, amount, and reference.",
+          false_description: "Invoice, quote, statement, or non-payment document.",
+        },
+      },
+      has_vat_number: {
+        type: "noul",
+        instructions: "Does the document display a VAT registration number?",
+        criteria: {
+          true_description: "A VAT number is clearly printed on the document.",
+          false_description: "No VAT number is shown.",
+        },
+      },
+      suspicious_or_tampered: {
+        type: "noul",
+        instructions: "Does the document show signs of tampering, edited fonts/alignment around amounts or bank details, phishing links, or fraud?",
+        criteria: {
+          true_description: "Visual tampering, mismatched typography on totals/account numbers, or phishing cues.",
+          false_description: "Consistent, legitimate-looking document.",
+        },
+      },
+    },
+  },
+};
+
+export function isDecisionPresetName(value: unknown): value is DecisionPresetName {
+  return typeof value === "string" && (DECISION_PRESET_NAMES as readonly string[]).includes(value);
+}
+
+export interface QaCheckFinding {
+  key: string;
+  kind: "defect" | "missing_requirement";
+  probability: number;
+}
+
+export interface QaSummary {
+  preset: DecisionPresetName;
+  verdict: "pass" | "warn" | "fail";
+  failedChecks: QaCheckFinding[];
+  warnings: QaCheckFinding[];
+  score?: { key: string; value: number; max: number; topLabel?: string };
+}
+
+/** Turn raw preset answers into a crisp pass / warn / fail verdict with exact failing checks. */
+export function summarizeQaAnswers(presetName: DecisionPresetName, answers: Record<string, JevAnswer>): QaSummary {
+  const preset = DECISION_PRESETS[presetName];
+  const failedChecks: QaCheckFinding[] = [];
+  const warnings: QaCheckFinding[] = [];
+
+  for (const key of preset.defectKeys) {
+    const ans = answers[key];
+    if (ans?.type === "noul") {
+      if (ans.noul >= 0.7) failedChecks.push({ key, kind: "defect", probability: ans.noul });
+      else if (ans.noul >= 0.45) warnings.push({ key, kind: "defect", probability: ans.noul });
+    }
+  }
+  for (const key of preset.positiveKeys) {
+    const ans = answers[key];
+    if (ans?.type === "noul") {
+      if (ans.noul < 0.45) failedChecks.push({ key, kind: "missing_requirement", probability: ans.noul });
+      else if (ans.noul < 0.7) warnings.push({ key, kind: "missing_requirement", probability: ans.noul });
+    }
+  }
+
+  let score: QaSummary["score"];
+  if (preset.scoreKey) {
+    const ans = answers[preset.scoreKey];
+    const q = preset.questions[preset.scoreKey];
+    if (ans?.type === "score" && q?.type === "score") {
+      const max = Math.max(1, q.criteria.length - 1);
+      const topIdx = Object.entries(ans.probabilities ?? {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+      const topLabel = topIdx != null ? ans.legend?.[topIdx] ?? String(q.criteria[Number(topIdx)] ?? "") : undefined;
+      score = { key: preset.scoreKey, value: Math.round(ans.score * 100) / 100, max, ...(topLabel ? { topLabel } : {}) };
+      if (ans.score < 1.25 && failedChecks.length === 0) {
+        failedChecks.push({ key: preset.scoreKey, kind: "missing_requirement", probability: Math.round((ans.score / max) * 100) / 100 });
+      } else if (ans.score < 2.0 && failedChecks.length === 0 && warnings.length === 0) {
+        warnings.push({ key: preset.scoreKey, kind: "missing_requirement", probability: Math.round((ans.score / max) * 100) / 100 });
+      }
+    }
+  }
+
+  const verdict: QaSummary["verdict"] = failedChecks.length > 0 ? "fail" : warnings.length > 0 ? "warn" : "pass";
+  return { preset: presetName, verdict, failedChecks, warnings, ...(score ? { score } : {}) };
 }

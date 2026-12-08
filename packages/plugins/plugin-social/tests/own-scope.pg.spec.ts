@@ -127,8 +127,8 @@ type Out = { data?: Record<string, unknown>; error?: string; content?: string };
 /** A tool's list answer (the kit wraps an array as `{ items }`). */
 const items = <T = { id: string }>(out: Out) => (out.data?.items ?? []) as T[];
 /** An agent's run for MEMBER, as core sends it (the host names the person the run works for). */
-const tool = (w: World, name: string, params: Record<string, unknown> = {}, forMember = true) =>
-  w.harness.executeTool<Out>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", ...(forMember ? { onBehalfOfUserId: MEMBER, onBehalfOfRestricted: true } : {}) } as never);
+const tool = (w: World, name: string, params: Record<string, unknown> = {}, forMember = true, restricted = true) =>
+  w.harness.executeTool<Out>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", ...(forMember ? { onBehalfOfUserId: MEMBER, onBehalfOfRestricted: restricted } : {}) } as never);
 const act = <T = Record<string, unknown>>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 const refusedWith = (result: unknown) => (isRefusal(result) && result.code === PERMISSION_DENIED ? result.message : `not refused: ${JSON.stringify(result)?.slice(0, 200)}`);
@@ -265,9 +265,14 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     expect(out.data?.items).toBeUndefined();
     expect(out.error).toMatch(/read failed/);
     w.ctx.db.query = query;
-    for (const key of ["social.list-templates", "social.approval-policy", "social.oauth-start", "social.media-presign", "my-social.posts", "social.growth-load"]) {
+    for (const key of ["social.list-templates", "social.approval-policy", "social.media-presign", "my-social.posts", "social.growth-load"]) {
       expect(isRefusal(await act(w, key, { client: "company:acme" })), key).toBe(true);
     }
+    // OAuth connect is open for his own company, refused for own-brand or another company.
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook" }))).toBe(true);
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook", client: "company:other" }))).toBe(true);
+    expect(isRefusal(await act(w, "social.oauth-start", { platform: "facebook", client: "company:acme", space: "me" }))).toBe(true);
+    await expect(act(w, "social.oauth-start", { platform: "facebook", client: "company:acme" })).rejects.toThrow(/not configured|callback address/i);
     for (const name of ["list-templates", "list-rss-feeds", "connect-account", "create-personal-draft"]) expect((await tool(w, name, { client: "company:acme" })).error, name).toMatch(/^Access refused/);
     const owner = await act<{ limitedTo?: unknown; posts: Array<{ id: string }>; templates: unknown[] }>(w, "social.load", {}, OWNER);
     expect(owner.limitedTo).toBeUndefined();
@@ -287,7 +292,9 @@ describe.skipIf(!available)("the same person with the switch off", () => {
     const load = await act<{ limitedTo?: unknown; posts: Array<{ id: string }> }>(w, "social.load", {});
     expect(load.limitedTo).toBeUndefined();
     expect(load.posts.map((p) => p.id)).toEqual(["own-post"]);
-    expect((await tool(w, "get-post", { postId: "other-post" })).error).toBeUndefined();
-    expect(items(await tool(w, "list-posts", { client: "company:other" })).map((p) => p.id)).toEqual(["other-post"]);
+    // Core marks him unrestricted here (core off, report or the kill switch); flagged, his grant decides whatever Setup says (PAR-15255 3.4).
+    expect((await tool(w, "get-post", { postId: "other-post" }, true, false)).error).toBeUndefined();
+    expect(items(await tool(w, "list-posts", { client: "company:other" }, true, false)).map((p) => p.id)).toEqual(["other-post"]);
+    expect((await tool(w, "get-post", { postId: "other-post" })).error).toBeDefined();
   });
 });

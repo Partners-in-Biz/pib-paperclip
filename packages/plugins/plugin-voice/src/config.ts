@@ -1,6 +1,7 @@
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
 import { readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
 import { DIRECT_DEFAULT_ENGINE } from "./limits.js";
+import { LIVE_THINKING_LEVELS, validThinkingLevel, type LiveThinkingLevel } from "./live-price.js";
 
 export const instanceConfigSchema: JsonSchema = {
   type: "object",
@@ -59,6 +60,28 @@ export const instanceConfigSchema: JsonSchema = {
       default: true,
       description: "Show the waveform button for live two-way talk.",
     },
+    liveProvider: {
+      type: "string",
+      title: "Live voice engine",
+      enum: ["grok", "gemini"],
+      default: "grok",
+      description:
+        "The engine the waveform call runs on. Gemini needs the Gemini key and has a shared budget (USD 5 a day, USD 25 a month); past it, or on any Gemini error, the call runs on Grok.",
+    },
+    liveThinkingLevel: {
+      type: "string",
+      title: "Gemini live thinking level",
+      enum: [...LIVE_THINKING_LEVELS],
+      default: "LOW",
+      description: "How much Gemini thinks before it answers in a live call. Higher is slower and costs a little more.",
+    },
+    liveScreenShareEnabled: {
+      type: "boolean",
+      title: "Allow screen share in live voice",
+      default: false,
+      description:
+        "Gemini Live only. Shows a Share screen button in the call; it is off at the start of every call. While it is on, at most one picture of the shared screen a second goes to Google, so the voice can comment on it. Nothing is stored. Each slice counts USD 0.02 more against the budget.",
+    },
   },
 };
 
@@ -92,6 +115,12 @@ export function validGeminiVoice(raw: unknown): string | null {
   return GEMINI_VOICES.find((v) => v.toLowerCase() === id) ?? null;
 }
 
+/** A Live voice id as Google lists it (e.g. `Kore`): letters, digits, `_` and `-`, up to 64. Otherwise null. */
+export function validLiveVoiceId(raw: unknown): string | null {
+  const id = typeof raw === "string" ? raw.trim() : "";
+  return /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) ? id : null;
+}
+
 export interface VoiceSettings {
   voice: string;
   geminiVoice: string;
@@ -100,6 +129,11 @@ export interface VoiceSettings {
   keyterms: string[];
   voiceNoteAutoSend: boolean;
   liveEnabled: boolean;
+  /** The Live (waveform) call engine; `gemini` falls back to Grok on any trouble (plan PAR-16196). */
+  liveProvider: VoiceProvider;
+  liveThinkingLevel: LiveThinkingLevel;
+  /** Gemini Live screen share (plan PAR-16196 T5, Q3): the toggle, `proactiveVideo` and the screen add-on. */
+  liveScreenShareEnabled: boolean;
 }
 
 export function splitKeyterms(raw: unknown): string[] {
@@ -127,6 +161,11 @@ export function settingsFrom(config: Record<string, unknown>): VoiceSettings {
     keyterms: splitKeyterms(config.keyterms ?? "PiB, Paperclip, SEO, Partners in Biz"),
     voiceNoteAutoSend: config.voiceNoteAutoSend === true,
     liveEnabled: config.liveEnabled !== false,
+    // Anything but an explicit "gemini" (a 0.2.11 config has none) is Grok.
+    liveProvider: config.liveProvider === "gemini" ? "gemini" : "grok",
+    liveThinkingLevel: validThinkingLevel(config.liveThinkingLevel) ?? "LOW",
+    // Only an explicit true turns it on (a 0.2.11 config has none).
+    liveScreenShareEnabled: config.liveScreenShareEnabled === true,
   };
 }
 

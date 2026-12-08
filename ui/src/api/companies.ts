@@ -174,4 +174,9 @@ export const companiesApi = {
       `/companies${companyImportTransferApplyPath(transferId)}?async=1`,
       meta,
     ),
+  setHostAiLoginAllowed: (companyId: string, allowed: boolean) =>
+    api.put<{ companyId: string; hostAiLoginAllowed: boolean; activeRunCount: number }>(
+      `/admin/companies/${encodeURIComponent(companyId)}/host-ai-login`,
+      { allowed },
+    ),
 };

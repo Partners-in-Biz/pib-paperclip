@@ -19,7 +19,7 @@
  *    the agent finding out by trial. It changes nothing; it only reads.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { checkEffectParams, clientWhere, formatClientParam, wakeIssue, type AskEffectHandler, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { checkEffectParams, clientWhere, formatClientParam, wakeIssue, type AskEffectHandler, type ClientScope, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { randomUUID } from "node:crypto";
 import { accountUsable, listAccounts, table } from "./db.js";
 import { isSocialPlatform, PLATFORM_LABELS, ALL_PLATFORMS } from "./platforms.js";
@@ -115,7 +115,7 @@ export function connectedComment(account: Pick<ConnectedAccount, "platform" | "d
  * Closes the open requests this connection answers and the account's reconnect issue.
  * Safe to call on every connect: with nothing waiting it does nothing. Never throws.
  */
-export async function resolveConnectRequests(ctx: PluginContext, companyId: string, account: ConnectedAccount, clientName: string | null = null): Promise<{ resolved: number; reconnectClosed: boolean }> {
+export async function resolveConnectRequests(ctx: PluginContext, companyId: string, account: ConnectedAccount, clientName: string | null = null, cause?: WakeActor): Promise<{ resolved: number; reconnectClosed: boolean }> {
   const result = { resolved: 0, reconnectClosed: false };
   const requests = table(ctx, "connect_requests");
   try {
@@ -133,7 +133,7 @@ export async function resolveConnectRequests(ctx: PluginContext, companyId: stri
       );
       if ((claim.rowCount ?? 0) !== 1) continue;
       result.resolved += 1;
-      if (request.issue_id) await tellAskingIssue(ctx, companyId, request, connectedComment(account, clientName));
+      if (request.issue_id) await tellAskingIssue(ctx, companyId, request, connectedComment(account, clientName), cause);
     }
   } catch (error) {
     ctx.logger.info("Social connect requests not resolved", { companyId, accountId: account.accountId, error: errorMessage(error) });
@@ -143,7 +143,7 @@ export async function resolveConnectRequests(ctx: PluginContext, companyId: stri
 }
 
 /** Comment, hand the issue back to the asking agent when it sits with a person, and wake it. */
-async function tellAskingIssue(ctx: PluginContext, companyId: string, request: OpenRequest, body: string): Promise<void> {
+async function tellAskingIssue(ctx: PluginContext, companyId: string, request: OpenRequest, body: string, cause?: WakeActor): Promise<void> {
   const issueId = request.issue_id!;
   try {
     const issue = (await ctx.issues.get(issueId, companyId)) as { status?: string; assigneeAgentId?: string | null; assigneeUserId?: string | null } | null;
@@ -155,7 +155,7 @@ async function tellAskingIssue(ctx: PluginContext, companyId: string, request: O
     if ((withPerson || blocked) && request.agent_id) {
       await ctx.issues.update(issueId, { status: "todo", assigneeAgentId: request.agent_id, assigneeUserId: null }, companyId);
     }
-    await wakeIssue(ctx, issueId, companyId, "The account you asked for is connected");
+    await wakeIssue(ctx, issueId, companyId, "The account you asked for is connected", cause);
   } catch (error) {
     ctx.logger.info("Social connect: asking issue not updated", { issueId, error: errorMessage(error) });
   }

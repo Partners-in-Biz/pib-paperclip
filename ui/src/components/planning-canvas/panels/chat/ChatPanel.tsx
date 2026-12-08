@@ -1,8 +1,13 @@
-import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
+import { MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, MessageSquareText, X } from "lucide-react";
+import { assetsApi } from "@/api/assets";
+import { issuesApi } from "@/api/issues";
 import { MarkdownBody } from "@/components/MarkdownBody";
+import type { MentionOption } from "@/components/MarkdownEditor";
 import { AgentPicker } from "@/components/AgentPicker";
+import { TaskChatComposer, type CommentReassignment } from "@/components/task-chat/TaskChatComposer";
+import { mergeComposerRunSettings, type ComposerRunSettings } from "@/components/task-chat/composer-run-settings";
 import { Button } from "@/components/ui/button";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { ConnectorPicker } from "@/components/planning-canvas/panels/chat/ConnectorPicker";
@@ -20,7 +25,6 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   const { selectedCompanyId, activeBoard, agents } = c;
   const [open, setOpen] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
   // Context chips (PAR-14278): keys of the nodes or the frame the ask is about.
   const [itemKeys, setItemKeys] = useState<string[]>([]);
   const [frameKey, setFrameKey] = useState<string | null>(null);
@@ -45,7 +49,13 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   }, [lastId, running, open]);
 
   const choices = useMemo(() => agents.filter((a) => a.status !== "terminated"), [agents]);
+  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const agentName = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
+  const mentions = useMemo<MentionOption[]>(
+    () => choices.map((a) => ({ id: `agent:${a.id}`, name: a.name, kind: "agent", agentId: a.id, agentIcon: a.icon })),
+    [choices],
+  );
+  const selectedAgent = agentId ? agentMap.get(agentId) : undefined;
 
   if (!activeBoard) return null;
   if (!open) {
@@ -66,15 +76,38 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   }
 
   const writable = canEditBoard(activeBoard);
-  const submit = async () => {
-    if (!draft.trim()) return;
-    const context = liveFrameKey ? { itemKeys: [], frameKey: liveFrameKey } : liveItemKeys.length > 0 ? { itemKeys: liveItemKeys } : undefined;
-    if (await chat.send(draft, context)) {
-      setDraft("");
-      setItemKeys([]);
-      setFrameKey(null);
-    }
+  const handleSend = async (
+    body: string,
+    _reopen?: boolean,
+    _reassignment?: CommentReassignment,
+    _attachmentIds?: string[],
+    _clientRequestId?: string,
+    runSettings?: ComposerRunSettings,
+  ) => {
+    const context = liveFrameKey
+      ? { itemKeys: [], frameKey: liveFrameKey }
+      : liveItemKeys.length > 0
+        ? { itemKeys: liveItemKeys }
+        : undefined;
+    const overrides = runSettings
+      ? mergeComposerRunSettings(chat.thread?.assigneeAdapterOverrides, selectedAgent?.adapterType, runSettings)
+      : undefined;
+    const ok = await chat.send(body, context, overrides);
+    if (!ok) throw new Error("Board chat send failed");
+    setItemKeys([]);
+    setFrameKey(null);
   };
+
+  const chipsHeader = liveItemKeys.length > 0 || liveFrameKey ? (
+    <ul aria-label="Context" data-testid="canvas-chat-chips" className="mb-1 flex min-w-0 flex-wrap gap-1 px-1">
+      {liveFrameKey ? (
+        <Chip label={`Frame: ${chipLabel(nodeById.get(liveFrameKey))}`} onRemove={() => setFrameKey(null)} />
+      ) : null}
+      {liveItemKeys.map((k) => (
+        <Chip key={k} label={chipLabel(nodeById.get(k))} onRemove={() => setItemKeys((p) => p.filter((x) => x !== k))} />
+      ))}
+    </ul>
+  ) : null;
 
   return (
     <aside
@@ -82,7 +115,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       data-testid="canvas-chat-panel"
       className={cn(
         "pointer-events-auto z-30 flex flex-col border-border bg-background shadow-xl",
-        "absolute inset-x-0 bottom-0 max-h-1/2 border-t md:static md:max-h-none md:w-80 md:shrink-0 md:border-l md:border-t-0",
+        "absolute inset-x-0 bottom-0 max-h-1/2 border-t md:static md:max-h-none md:w-96 md:shrink-0 md:border-l md:border-t-0",
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
@@ -148,47 +181,43 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       </div>
 
       {writable ? (
-        <form
+        <div
           className="flex flex-col gap-2 border-t border-border p-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
+          data-pib-voice-agent-id={agentId ?? undefined}
+          data-pib-voice-issue-id={chat.threadId ?? undefined}
         >
-          {liveItemKeys.length > 0 || liveFrameKey ? (
-            <ul aria-label="Context" data-testid="canvas-chat-chips" className="flex min-w-0 flex-wrap gap-1">
-              {liveFrameKey ? (
-                <Chip label={`Frame: ${chipLabel(nodeById.get(liveFrameKey))}`} onRemove={() => setFrameKey(null)} />
-              ) : null}
-              {liveItemKeys.map((k) => (
-                <Chip key={k} label={chipLabel(nodeById.get(k))} onRemove={() => setItemKeys((p) => p.filter((x) => x !== k))} />
-              ))}
-            </ul>
-          ) : null}
-          <textarea
-            aria-label="Message"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            disabled={chat.off}
-            placeholder={agentId ? "Message the agent" : "Pick an agent first"}
-            rows={2}
-            className="w-full resize-none rounded-md border border-border bg-background p-2 text-sm outline-none focus:border-ring disabled:opacity-60"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-          />
           {chat.notice && !chat.off ? (
-            <p role="alert" data-testid="canvas-chat-notice" className="text-xs text-muted-foreground">{chat.notice.message}</p>
+            <p role="alert" data-testid="canvas-chat-notice" className="px-1 text-xs text-muted-foreground">{chat.notice.message}</p>
           ) : null}
-          <div className="flex justify-end">
-            <Button type="submit" size="sm" className={MOBILE_TAP_H} disabled={chat.off || !agentId || chat.sending || draft.trim().length === 0}>
-              Send
-            </Button>
-          </div>
-        </form>
+          <TaskChatComposer
+            onAdd={handleSend}
+            onStop={chat.liveRun ? chat.stop : undefined}
+            workMode="standard"
+            conversationMode
+            allowModelOverride
+            disabled={chat.off || !agentId}
+            disabledReason={chat.off ? "Board chat is switched off" : "Pick an agent first"}
+            placeholder={selectedAgent ? `Message ${selectedAgent.name}…` : "Message the agent"}
+            onAttachImage={
+              selectedCompanyId && chat.threadId
+                ? (file) => issuesApi.uploadAttachment(selectedCompanyId, chat.threadId!, file)
+                : undefined
+            }
+            onImageUpload={
+              selectedCompanyId && !chat.threadId
+                ? async (file) => (await assetsApi.uploadImage(selectedCompanyId, file, "planning-canvas-chat")).contentPath
+                : undefined
+            }
+            mentions={mentions}
+            agentMap={agentMap}
+            modelAgents={agentMap}
+            companyId={selectedCompanyId}
+            currentAssigneeValue={agentId ? `agent:${agentId}` : ""}
+            assigneeAdapterOverrides={chat.thread?.assigneeAdapterOverrides ?? null}
+            draftKey={agentId ? `planning-canvas-chat:${activeBoard.id}:${agentId}` : undefined}
+            header={chipsHeader}
+          />
+        </div>
       ) : (
         <p data-testid="canvas-chat-readonly" className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
           You can read this chat. Sending needs edit access to the board.

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_ACK_TIMEOUT_MS } from "@partnersinbiz/pib-plugin-kit";
+import { DRIVE_ACK_TIMEOUT_MS, actingCallerNow } from "@partnersinbiz/pib-plugin-kit";
+import { runAsGuardedAction } from "@partnersinbiz/pib-plugin-kit/access-testing";
 import { NAMESPACE } from "../src/namespace.js";
 import { createEnv, type Actor } from "../src/service/common.js";
 import { createPreview } from "../src/service/preview.js";
@@ -58,6 +59,16 @@ describe("createPreview saves HTML preview to Drive", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fakeDriveSave.mockResolvedValue({ status: "saved" as const, requestId: "req-1", driveFileId: "file-1", url: "https://drive.google.com/file/d/file-1" });
+  });
+
+  it("a preview made in a guarded call saves to Drive as that call's person (PAR-16004, G12)", async () => {
+    const seen: unknown[] = [];
+    fakeDriveSave.mockImplementation(async () => (seen.push(actingCallerNow()), { status: "saved" as const, requestId: "req-1", driveFileId: "file-1", url: "https://drive.google.com/file/d/file-1" }));
+    const env = hostEnv();
+    const person = { type: "agent" as const, agentId: "seo-1", runId: "r", onBehalfOfUserId: "user-r", onBehalfOfRestricted: true };
+    await runAsGuardedAction("co-1", person, () => createPreview(env, "co-1", actor, { sprintId: "sp-1", pageUrl: "/", title: "Acting person", h1: "H", bodyHtml: "<p>x</p>" }));
+    await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 15_000 });
+    expect(seen[0]).toMatchObject({ type: "agent", agentId: "seo-1", runId: "r", onBehalfOf: { userId: "user-r", restricted: true } });
   });
 
   it("saves preview HTML with correct subfolder, name pattern, mimeType", async () => {

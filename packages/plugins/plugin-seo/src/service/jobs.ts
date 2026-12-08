@@ -17,17 +17,19 @@
 import { comparableUrl } from "../checks/parse.js";
 import * as db from "../db.js";
 import { isRehearsalSprint, REHEARSAL_NOTE } from "../engine/rehearsal.js";
+import { gateApplies } from "../engine/crawl-gate.js";
 import { dailyStaggerHours, isRunning, issueRoom, nextSprintStatus, type AgentAvailability } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
-import { fetchBingLinkCounts } from "../integrations/bing.js";
+import { fetchBingLinkCounts, fetchBingPageStats, fetchBingQueryStats } from "../integrations/bing.js";
 import { runPagespeed } from "../integrations/pagespeed.js";
 import { actionableCompanyIds, configSaved } from "@partnersinbiz/pib-plugin-kit";
 import { ensureProject, linkPendingHire, resolveAgent } from "./agent.js";
 import { ga4Daily } from "./analytics.js";
 import { healChunks } from "./chunks.js";
-import { ensureMonthlyGeoTask, scheduledGeo } from "./geo.js";
+import { ensureMonthlyGeoTask, ensureWeeklyGeoTask, scheduledGeo } from "./geo.js";
 import { addGeoTasks, withCurrentSwitches } from "./switches.js";
-import { savePageHealth } from "./checks.js";
+import { runCitationsCheck, runCrawlGateProbe, savePageHealth } from "./checks.js";
+import { runMonthlyGbp } from "./gbp.js";
 import { companyInfo, errorMessage, type CompanyInfo, type Env } from "./common.js";
 import { clockFor } from "./context.js";
 import { gscCheckAccess, gscPull, GscUnavailable, settingsPath } from "./gsc.js";
@@ -44,7 +46,8 @@ import { ensureRootIssue, sprintToday } from "./sprints.js";
 import { publishSetupStatuses, seoCompanies, seoOn } from "./setup-status.js";
 import { publishCockpitSnapshots } from "../cockpit.js";
 import { scheduledSnapshots } from "./snapshots.js";
-import { healTasks, materialiseDueTasks, relocateCodeTasks } from "./tasks.js";
+import { healTasks, materialiseDueTasks, relocateCodeTasks, restoreParkedTasks } from "./tasks.js";
+import { checkLaunch, checkWaitingLaunches, launchOf, WAITING_FOR_LAUNCH } from "./launch.js";
 import { guardTaskThreads } from "./thread.js";
 import { sprintWordPressSite, wpConnectorItemFor } from "./wordpress.js";
 
@@ -132,11 +135,31 @@ async function dailyBing(env: Env, info: CompanyInfo, sprint: db.Sprint): Promis
     return "Bing: API key missing";
   }
   try {
-    const counts = await fetchBingLinkCounts(env.fetch, { apiKey, siteUrl: integration.propertyUrl ?? sprint.siteUrl });
+    const siteUrl = integration.propertyUrl ?? sprint.siteUrl;
+    const [linksRes, queriesRes, pagesRes] = await Promise.allSettled([
+      fetchBingLinkCounts(env.fetch, { apiKey, siteUrl }),
+      fetchBingQueryStats(env.fetch, { apiKey, siteUrl }),
+      fetchBingPageStats(env.fetch, { apiKey, siteUrl }),
+    ]);
+    if (linksRes.status === "rejected" && queriesRes.status === "rejected" && pagesRes.status === "rejected") {
+      throw linksRes.reason;
+    }
+    const counts = linksRes.status === "fulfilled" ? linksRes.value : null;
+    const queries = queriesRes.status === "fulfilled" ? queriesRes.value : [];
+    const pages = pagesRes.status === "fulfilled" ? pagesRes.value : [];
+    const bingImpressions = queries.reduce((s, q) => s + q.impressions, 0);
+    const bingClicks = queries.reduce((s, q) => s + q.clicks, 0);
     await db.updateIntegration(env.ctx.db, sprint.companyId, integration.id, {
       last_pull_at: new Date().toISOString(),
       last_error: null,
-      stats: { totalInboundLinks: counts.totalInboundLinks, topPages: counts.pages.slice(0, 10), totalPages: counts.totalPages, pulledOn: info.today },
+      stats: {
+        ...(counts ? { totalInboundLinks: counts.totalInboundLinks, topPages: counts.pages.slice(0, 10), totalPages: counts.totalPages } : {}),
+        bingImpressions,
+        bingClicks,
+        topQueries: queries.slice(0, 30),
+        topOrganicPages: pages.slice(0, 20),
+        pulledOn: info.today,
+      },
     });
     return null;
   } catch (error) {
@@ -227,6 +250,25 @@ export async function runDailyForSprint(
     warnings.push(`Root issue: ${errorMessage(error)}`);
   }
 
+  // The site-live gate, until the site is first seen live (PAR-15787): under enforce a site that is not live holds the sprint as
+  // Waiting for launch before anything else runs (no Google, PageSpeed or Bing call, no task issue).
+  if (!launchOf(sprint)?.liveAt) {
+    try {
+      const gate = await checkLaunch(env, info, sprint);
+      if (gate.warning) warnings.push(gate.warning);
+      if (gate.held) {
+        await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, {
+          today: { asOf: new Date().toISOString(), day: clock.day, week: clock.week, phase: clock.phase, due: 0, inProgress: 0, blocked: 0, proposals: 0, next: [`${WAITING_FOR_LAUNCH}: ${gate.reason}. Nothing runs until the site is live; it is checked daily.`], warnings: warnings.slice(0, 10) },
+          last_daily_on: info.today,
+        });
+        return { sprintId: sprint.id, status: "paused", day: clock.day, issuesOpened: 0, planUpgraded: false, needsYouResolved: 0, snapshotDay: null, measured: 0, healed: 0, warnings };
+      }
+      if (gate.checked || gate.raced) sprint = { ...sprint, verification: { ...sprint.verification, launch: gate.launch ?? undefined } };
+    } catch (error) {
+      warnings.push(`Site-live check: ${errorMessage(error)}`);
+    }
+  }
+
   // Just linked to the client's project: open tasks that were created in the shared SEO project move over.
   if (!input.clientProjectId && sprint.clientProjectId && sprint.rootIssueId && sprint.seededAt) {
     try {
@@ -287,6 +329,7 @@ export async function runDailyForSprint(
       // The switch adds the tasks itself; this puts back any it could not (idempotent on the task key).
       if (sprint.seededAt) await addGeoTasks(env, sprint);
       geoAudited = (await scheduledGeo(env, info, sprint, clock.day)).audited;
+      await ensureWeeklyGeoTask(env, info, sprint);
       await ensureMonthlyGeoTask(env, info, sprint);
     } catch (error) {
       warnings.push(`AI search: ${errorMessage(error)}`);
@@ -295,6 +338,24 @@ export async function runDailyForSprint(
   if (sprint.ga4Enabled && clock.day >= 1) {
     const ga4Warning = await ga4Daily(env, info, sprint);
     if (ga4Warning) warnings.push(ga4Warning);
+  }
+
+  // PAR-16197 T2a: a live probe of the site (robots.txt, home page) before anything new opens; while it fails, ranking tasks wait.
+  if (gateApplies(sprint) && isRunning(sprint.status)) {
+    try {
+      const gate = await runCrawlGateProbe(env, sprint);
+      if (gate.failing) env.ctx.logger.info("SEO daily run: crawl gate holds ranking work", { sprintId: sprint.id, reasons: gate.reasons });
+    } catch (error) {
+      warnings.push(`Crawl gate: ${errorMessage(error)}`);
+    }
+  }
+
+  // Task issues a pause parked come back before anything new opens; what does not fit waits for the next run (PAR-15785, PAR-9922).
+  try {
+    const back = await restoreParkedTasks(env, sprint, { agent: deps.agent });
+    if (back.remaining > 0) env.ctx.logger.info("SEO daily run: parked tasks wait for room", { sprintId: sprint.id, restored: back.restored, remaining: back.remaining });
+  } catch (error) {
+    warnings.push(`Parked tasks: ${errorMessage(error)}`);
   }
 
   let issuesOpened = 0;
@@ -319,6 +380,20 @@ export async function runDailyForSprint(
   } catch (error) {
     warnings.push(`Needs you: ${errorMessage(error)}`);
   }
+  // PAR-16197 T5b (v5 sprints only): the citation count against the target from week 9, and the monthly Google Business lines.
+  if (isRunning(sprint.status)) {
+    try {
+      await runCitationsCheck(env, sprint, clock.week);
+    } catch (error) {
+      warnings.push(`Citations: ${errorMessage(error)}`);
+    }
+    try {
+      await runMonthlyGbp(env, info, sprint);
+    } catch (error) {
+      warnings.push(`Google Business monthly: ${errorMessage(error)}`);
+    }
+  }
+
   try {
     await indexingFollowUp(env, info, sprint);
   } catch (error) {
@@ -407,10 +482,20 @@ export async function runDailyJob(env: Env, opts: { force?: boolean } = {}): Pro
     env.ctx.logger.info("SEO hire check failed", { error: errorMessage(error) });
     return 0;
   });
+  const errors: string[] = [];
+  // Sprints held as Waiting for launch are paused, so the loop below does not select them: re-check them first (once a day each,
+  // after the company's daily hour), so one that went live runs its first daily run in this same tick.
+  const launches = await checkWaitingLaunches(env, async (companyId) => {
+    const info = await companyReady(env, companyId);
+    return info && (opts.force || info.hour >= info.loaded.config.dailyHourLocal) ? info : null;
+  }).catch((error: unknown) => {
+    env.ctx.logger.info("SEO site-live re-check failed", { error: errorMessage(error) });
+    return { checked: 0, released: 0, errors: [] as string[] };
+  });
+  errors.push(...launches.errors);
   const sprints = await db.listRunnableSprints(env.ctx.db);
   let processed = 0;
   let skipped = 0;
-  const errors: string[] = [];
   for (const [companyId, list] of groupByCompany(sprints)) {
     const info = await companyReady(env, companyId);
     if (!info) {

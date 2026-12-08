@@ -103,6 +103,20 @@ describe.skipIf(!available)("the People tab view on a real database", () => {
     expect(saveGrantParams({ ...params, linkedCompanyIds: ["client-2"] })).not.toHaveProperty("linkedCompanyIds");
   });
 
+  it("save-grant refuses a linked grant with a non-scopable item (422, keys listed, nothing stored); the People view marks a stored one (PAR-15255 3.4)", async () => {
+    const { ctx } = world();
+    const refused = await saveAccessGrant(ctx, { companyId: CO, actor: OWNER }, { userId: "u1", preset: "clientManager", allow: ["accounting.ledger:view"] });
+    expect(refused).toMatchObject({ ok: false, status: 422, code: "access_scope_not_scopable", keys: ["accounting.ledger:view"] });
+    const none = await accessPeople(ctx, CO, OWNER);
+    if (!none.ok) throw new Error(none.error);
+    expect(none.people.find((row) => row.userId === "u1")!.grant).toBeNull();
+    // A grant stored before this change (written straight to state) is marked, not rewritten.
+    await ctx.state.set({ scopeKind: "company", scopeId: CO, namespace: "access", stateKey: "u:u1" }, { preset: "clientManager", allow: ["accounting.ledger:view"], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
+    const view = await accessPeople(ctx, CO, OWNER);
+    if (!view.ok) throw new Error(view.error);
+    expect(view.people.find((row) => row.userId === "u1")!.notScopable).toEqual(["accounting.ledger:view"]);
+  });
+
   it("names the CRM companies each limited person manages, from the CRM's company events (migration 007, B-D9)", async () => {
     const { ctx } = world();
     const handlers = new Map<string, (event: unknown) => Promise<void>>();

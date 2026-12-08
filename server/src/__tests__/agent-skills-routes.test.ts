@@ -186,6 +186,8 @@ function createDb(requireBoardApprovalForNewAgents = false) {
           {
             id: "company-1",
             requireBoardApprovalForNewAgents,
+            // Read by the per-company host AI login policy (PAR-16382), which fails closed without it.
+            hostAiLoginAllowed: true,
           },
         ]),
       })),

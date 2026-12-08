@@ -181,6 +181,34 @@ describe.skipIf(!available)("Render runner against real Postgres (fake ffmpeg)",
     expect(calls).toBe(1);
   });
 
+  it("PAR-10126 T17: a refused claim still recovers the stale render; it is claimed once claims are allowed", async () => {
+    const job = await enqueue();
+    await createRenderRunner(ctx, { executor: async () => new Promise(() => undefined) }).tick();
+    const dir = join(scratch, `r-${job.id}-old`);
+    const ffmpeg = fakeFfmpeg(dir);
+    await markStale(job.id, { pid: ffmpeg.pid!, workdir: dir });
+
+    let allowed = false;
+    let asked = 0;
+    const after = createRenderRunner(ctx, {
+      executor: async () => ({ assetId: "asset-1" }),
+      claimAllowed: async () => {
+        asked += 1;
+        return allowed;
+      },
+    });
+    expect(await after.tick()).toEqual({ recovered: 1, claimed: null, running: null });
+    expect(await exited(ffmpeg)).toBe(true);
+    expect(await getRender(ctx, CO, job.id)).toMatchObject({ status: "queued" });
+    const throwing = createRenderRunner(ctx, { executor: async () => ({ assetId: "x" }), claimAllowed: () => { throw new Error("db down"); } });
+    expect(await throwing.tick()).toMatchObject({ claimed: null });
+    allowed = true;
+    expect((await after.tick()).claimed).toBe(job.id);
+    expect(asked).toBe(2);
+    await after.settled();
+    expect(await getRender(ctx, CO, job.id)).toMatchObject({ status: "succeeded" });
+  });
+
   it("PAR-11217: recovery also kills a pass that ran beside the recorded one (any group leader naming the work folder)", async () => {
     const job = await enqueue();
     await createRenderRunner(ctx, { executor: async () => new Promise(() => undefined) }).tick();

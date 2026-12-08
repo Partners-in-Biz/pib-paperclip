@@ -32,6 +32,7 @@ export interface Company {
   feedbackDataSharingConsentAt: Date | null;
   feedbackDataSharingConsentByUserId: string | null;
   feedbackDataSharingTermsVersion: string | null;
+  hostAiLoginAllowed?: boolean;
   logoAssetId: string | null;
   logoUrl: string | null;
   createdAt: Date;

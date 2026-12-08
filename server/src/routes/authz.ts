@@ -127,6 +127,34 @@ export function assertInstanceAdmin(req: Request) {
   throw forbidden("Instance admin access required");
 }
 
+/**
+ * Owner-only reads (PAR-16278: spend per member). Only a board actor passes:
+ * the local implicit board, an instance admin (MCP grants never carry the
+ * flag), or a person with an `active` `owner` membership of this company.
+ * A person restricted in this company under `enforce` is refused even as
+ * owner. Agent keys, other roles, suspended owners and owners of another
+ * company get 403; no actor gets 401. Replaces `assertCompanyAccess` on the
+ * route, so an instance admin who is not a member still passes.
+ */
+export function assertCompanyOwner(req: Request, companyId: string) {
+  assertAuthenticated(req);
+  assertBoard(req);
+  if (req.actor.source === "local_implicit") return;
+  if (req.actor.isInstanceAdmin && req.actor.source !== "mcp_oauth") return;
+  const membership = req.actor.memberships?.find((item) => item.companyId === companyId);
+  const restricted = req.actor.memberRestrictedCompanyIds?.includes(companyId)
+    || (membership?.restricted === true && membership.restrictionMode === "enforce");
+  if (
+    !restricted
+    && (req.actor.companyIds ?? []).includes(companyId)
+    && membership?.status === "active"
+    && membership.membershipRole === "owner"
+  ) {
+    return;
+  }
+  throw forbidden("Company owner access required");
+}
+
 export function assertCompanyAccess(req: Request, companyId: string) {
   assertAuthenticated(req);
   if (req.actor.type === "agent" && req.actor.companyId !== companyId) {

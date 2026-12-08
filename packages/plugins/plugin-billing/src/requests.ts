@@ -12,7 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { formatMoneyMinor, reviewerBrief } from "@partnersinbiz/pib-plugin-kit";
+import { formatMoneyMinor, reviewerBrief, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { datedAfterToday, invoiceBalance, iso } from "./balances.js";
 import { dunningStages, emailEnabled, loadBilling, privateR2 } from "./config.js";
 import { checkCreditNote, issueCreditNote } from "./credits.js";
@@ -27,7 +27,7 @@ import { closePopIssues, getPop, listPops, recordDecisionIssue, recordPop } from
 import { clientScope, openBillingApproval } from "./approvals.js";
 import { billingPath, companyPrefix, issuePath } from "./routing.js";
 import { creditedOnInvoice, paymentBySourceKey, settle } from "./settle.js";
-import { actorLabel, integer, optionalDate, optionalInteger, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
+import { actorLabel, integer, optionalDate, optionalInteger, optionalString, requiredCompany, requiredString, requirePerson, wakeCauseOf } from "./util.js";
 
 const CLOSED = new Set(["done", "cancelled"]);
 
@@ -448,6 +448,7 @@ export async function requestPaymentCheck(ctx: PluginContext, context: PluginPer
     companyId,
     invoiceId: invoice.id,
     source: "agent",
+    cause: wakeCauseOf(context),
     basis: "agent",
     amountMinor: amountMinor ?? null,
     reference,
@@ -543,7 +544,7 @@ export const REQUEST_KINDS = ["payment", "credit_note", "reminder"] as const;
  * cancelled it). Returns a line for the issue, or throws when it could not be
  * applied (the caller reopens the issue with the reason).
  */
-export async function applyDecision(ctx: PluginContext, decision: DecisionRow, done: boolean, actor: string, issue: { id: string; identifier?: string | null }): Promise<string | null> {
+export async function applyDecision(ctx: PluginContext, decision: DecisionRow, done: boolean, actor: string, issue: { id: string; identifier?: string | null }, cause: WakeActor | null = null): Promise<string | null> {
   if (!done) return null;
   const payload = asObject(decision.payload);
   const companyId = decision.company_id;
@@ -582,6 +583,7 @@ export async function applyDecision(ctx: PluginContext, decision: DecisionRow, d
       reference: typeof payload.reference === "string" && payload.reference ? payload.reference : `Approved on issue ${issue.identifier ?? issue.id}`,
       paidAt: typeof payload.paidAt === "string" ? payload.paidAt : null,
       createdBy: actor,
+      cause,
     }, settings);
     await closePopIssues(ctx, companyId, settled.confirmedPopIds);
     return `Recorded ${formatMoneyMinor(settled.amountMinor, String(payload.currency ?? "ZAR"))} on ${settled.invoiceNumber}: the invoice is now ${settled.status.replace(/_/g, " ")}${settled.outstandingMinor > 0 ? ` with ${formatMoneyMinor(settled.outstandingMinor, String(payload.currency ?? "ZAR"))} still owed` : ""}.`;
@@ -595,7 +597,7 @@ export async function applyDecision(ctx: PluginContext, decision: DecisionRow, d
       await dismissDecision(ctx, decision.issue_id);
       return `Not issued: a credit note was issued on ${String(payload.number ?? "")} since this was asked. If this one is still needed, issue it on the Billing page.`;
     }
-    const note = await issueCreditNote(ctx, { id, companyId, invoiceId, amountMinor: Number(payload.amountMinor), reason: typeof payload.reason === "string" ? payload.reason : null, createdBy: actor });
+    const note = await issueCreditNote(ctx, { id, companyId, invoiceId, amountMinor: Number(payload.amountMinor), reason: typeof payload.reason === "string" ? payload.reason : null, createdBy: actor, cause });
     return `Issued credit note ${note.number} (${formatMoneyMinor(note.amountMinor, String(payload.currency ?? "ZAR"))}); invoice ${String(payload.number ?? "")} is now ${String(note.invoiceStatus).replace(/_/g, " ")}. Email it from the Billing page if the customer should get it.`;
   }
   if (decision.kind === "reminder") {

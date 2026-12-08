@@ -8,11 +8,21 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const COMPANY = "11111111-1111-4111-8111-111111111111";
-const h = vi.hoisted(() => ({ started: [] as Array<Record<string, unknown>>, stopped: 0 }));
+const h = vi.hoisted(() => ({ started: [] as Array<Record<string, unknown>>, stopped: 0, liveProvider: "grok", mode: null as Record<string, unknown> | null }));
 
 vi.mock("../src/ui/actions.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ui/actions.js")>();
-  const answers: Record<string, unknown> = { "get-my-voice-mode": { mode: "direct", provider: "grok", geminiConfigured: false }, "set-my-voice-mode": {} };
+  const answers: Record<string, unknown> = {
+    get "get-my-voice-mode"() {
+      return h.mode ?? { mode: "direct", provider: "grok", geminiConfigured: false, liveProvider: h.liveProvider };
+    },
+    "set-my-voice-mode": {},
+    get "live-session"() {
+      return h.liveProvider === "gemini"
+        ? { provider: "gemini", token: "t", url: "wss://gemini.test", voice: "Puck", voiceStyle: "calm and warm", language: "en", keyterms: [], model: "models/gemini-4-live" }
+        : { provider: "grok", token: "t", url: "wss://xai.test", voice: "eve", language: "en", keyterms: [] };
+    },
+  };
   const cache = new Map<string, (p?: unknown) => Promise<unknown>>();
   const useVoiceAction = (key: string) => {
     if (!cache.has(key)) cache.set(key, async () => answers[key] ?? {});
@@ -67,6 +77,8 @@ beforeEach(() => {
   Element.prototype.scrollTo = () => {};
   h.started.length = 0;
   h.stopped = 0;
+  h.liveProvider = "grok";
+  h.mode = null;
   fetched.length = 0;
   issueAnswer = "ok";
   window.history.pushState({}, "", "/PAR/issues/PAR-9");
@@ -76,6 +88,8 @@ beforeEach(() => {
       const path = String(url).replace(/^\/api/, "");
       fetched.push(path);
       if (path === `/companies/${COMPANY}/agents`) return Promise.resolve(json(AGENTS));
+      if (path === "/auth/get-session") return Promise.resolve(json({ user: { name: "Peet" } }));
+      if (path.startsWith(`/companies/${COMPANY}/issues?`)) return Promise.resolve(json([{ identifier: "PAR-77", title: "Ship the voice call", priority: "critical", status: "todo" }]));
       if (path.startsWith("/issues/i9/comments")) return Promise.resolve(json([]));
       if (path === "/issues/chat-7") return Promise.resolve(json({ id: "c7", identifier: "PAR-7" }));
       if (path === "/issues/PAR-9") return issueAnswer === "never" ? new Promise(() => {}) : Promise.resolve(json(ISSUE));
@@ -100,10 +114,65 @@ const flush = () =>
     for (let i = 0; i < 20; i++) await Promise.resolve();
   });
 const audioContext = { state: "running", close: vi.fn(async () => undefined), resume: vi.fn(async () => undefined) } as unknown as AudioContext;
-const mount = () =>
-  act(() => root.render(<LivePanel companyId={COMPANY} userId="u1" audioContext={audioContext} wakeLock={null} wakeNotice={null} onClose={() => {}} onSwitch={() => {}} />));
+const mount = (composerRoot?: HTMLElement | null) =>
+  act(() =>
+    root.render(
+      <LivePanel
+        companyId={COMPANY}
+        userId="u1"
+        audioContext={audioContext}
+        wakeLock={null}
+        wakeNotice={null}
+        composerRoot={composerRoot}
+        onClose={() => {}}
+        onSwitch={() => {}}
+      />,
+    ),
+  );
 
 describe("LivePanel call context", () => {
+  it("names the live mode after the company's liveProvider (PAR-16215)", async () => {
+    const label = () => document.querySelector<HTMLOptionElement>('select[data-pib-voice="mode"] option[value="classic"]')?.textContent;
+    await mount();
+    await flush();
+    expect(label()).toBe("Conversation (Grok live)");
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.liveProvider = "gemini";
+    await mount();
+    await flush();
+    expect(label()).toBe("Conversation (Gemini Live)");
+    // PAR-16828: the conversation is the first option.
+    expect(document.querySelector<HTMLOptionElement>('select[data-pib-voice="mode"] option')?.value).toBe("classic");
+  });
+
+  it("Gemini Live hands the call its briefing as conversation instructions; Grok live gets none (PAR-16828)", async () => {
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    await mount();
+    await flush();
+    const gemini = h.started.at(-1) as { conversation?: { instructions: string }; instructions: string };
+    expect(gemini.conversation).toBeDefined();
+    const text = gemini.conversation!.instructions;
+    expect(text).toContain("post_to_agent");
+    expect(text).toContain("You speak for PiB, ceo");
+    expect(text).toContain("You are talking with Peet.");
+    expect(text).toContain("PAR-77 (critical, todo): Ship the voice call");
+    // The relay prompt stays for a move to Grok mid-call.
+    expect(gemini.instructions).not.toContain("post_to_agent");
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.started.length = 0;
+    h.liveProvider = "grok";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "grok" };
+    await mount();
+    await flush();
+    expect(h.started.at(-1)).not.toHaveProperty("conversation");
+    expect(fetched.filter((p) => p === "/auth/get-session")).toHaveLength(1);
+  });
+
   it("a chat-page call saves to the chat issue the session resolved, and shows the wait for chunk 0 (PAR-15051)", async () => {
     window.history.pushState({}, "", "/PAR/chats/pib");
     await mount();
@@ -133,6 +202,27 @@ describe("LivePanel call context", () => {
       opts.onVoicing!(null);
     });
     expect(document.body.textContent).not.toContain("Voicing the reply");
+  });
+
+  it("after the post the panel says the agent is thinking and counts the seconds; it clears for the reply (PAR-15051 M1)", async () => {
+    await mount();
+    await flush();
+    const opts = h.started[0]! as Record<string, (...args: unknown[]) => unknown>;
+    await act(async () => {
+      opts.onState!("sending");
+    });
+    expect(document.body.textContent).toContain("Sending…");
+    await act(async () => {
+      opts.onState!("working");
+      opts.onWaiting!(Date.now() - 5_200);
+    });
+    expect(document.body.textContent).toContain("Sam is thinking… 5 s");
+    expect(document.body.textContent).not.toContain("Sending…");
+    await act(async () => {
+      opts.onWaiting!(null);
+      opts.onState!("speaking");
+    });
+    expect(document.body.textContent).not.toContain("is thinking");
   });
 
   it("a task-target call says the words post on the task, and its hang-up save is the document only (PAR-15051 T1b)", async () => {
@@ -203,5 +293,110 @@ describe("LivePanel call context", () => {
     expect(ctxOf(0)).toMatchObject({ kind: "chat", agentId: "a-dev" });
     expect(ctxOf(0).saveRef).toBeUndefined();
     expect(document.body.textContent).not.toContain("About PAR");
+  });
+
+  it("wires conversation.instructions with briefing for Gemini Live and omits it for Grok live (PAR-16828)", async () => {
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    await mount();
+    await flush();
+    const geminiOpts = h.started.at(-1)! as { conversation?: { instructions: string } };
+    expect(geminiOpts.conversation?.instructions).toContain("PiB");
+    expect(geminiOpts.conversation?.instructions).toContain("post_to_agent");
+    expect(geminiOpts.conversation?.instructions).toContain("Voice style and tone: calm and warm");
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.started.length = 0;
+    h.liveProvider = "grok";
+    h.mode = { mode: "classic", geminiConfigured: false, liveProvider: "grok" };
+    await mount();
+    await flush();
+    const grokOpts = h.started.at(-1)! as { conversation?: { instructions: string } };
+    expect(grokOpts.conversation).toBeUndefined();
+  });
+
+  it("mounts inline inside the composer box with audio waveform, keeps page unobstructed, and docks when navigating away", async () => {
+    window.history.pushState({}, "", "/PAR/chats/pib");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    const composerBox = document.createElement("div");
+    composerBox.className = "paperclip-task-chat-composer";
+    const actions = document.createElement("div");
+    actions.dataset.testid = "task-chat-composer-actions";
+    composerBox.appendChild(actions);
+    document.body.appendChild(composerBox);
+
+    await mount(actions);
+    await flush();
+    const bar = composerBox.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.dataset.pibVoiceLayout).toBe("inline");
+    expect(bar?.getAttribute("aria-modal")).toBeNull();
+    expect(bar?.querySelector('[data-pib-voice="waveform"]')).not.toBeNull();
+
+    // Live agent lookup activity shows directly in the inline waveform bar.
+    const opts = h.started.at(-1)! as Record<string, (...args: unknown[]) => unknown>;
+    await act(async () => {
+      opts.onState!("listening");
+      opts.onActivity!("Checking calendar…");
+    });
+    expect(bar?.textContent).toContain("Checking calendar…");
+    expect(bar?.querySelector('[data-pib-voice="waveform"]')?.getAttribute("data-pib-voice-wave-mode")).toBe("working");
+
+    // Navigating away removes the composer box -> bar gracefully docks as a compact non-modal pill.
+    await act(async () => {
+      composerBox.remove();
+      await Promise.resolve();
+    });
+    await flush();
+    const docked = document.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(docked).not.toBeNull();
+    expect(docked?.dataset.pibVoiceLayout).toBe("docked");
+    expect(docked?.getAttribute("aria-modal")).toBeNull();
+  });
+
+  it("includes task description and recent task comments in Gemini Live briefing when started on a task page (0.5.3)", async () => {
+    window.history.pushState({}, "", "/PAR/issues/PAR-9");
+    h.liveProvider = "gemini";
+    h.mode = { mode: "classic", geminiConfigured: true, liveProvider: "gemini" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = String(url).replace(/^\/api/, "");
+        if (path === `/companies/${COMPANY}/agents`) return Promise.resolve(json(AGENTS));
+        if (path === "/auth/get-session") return Promise.resolve(json({ user: { name: "Peet" } }));
+        if (path.startsWith(`/companies/${COMPANY}/issues?`)) return Promise.resolve(json([]));
+        if (path.startsWith(`/companies/${COMPANY}/approvals`)) return Promise.resolve(json([]));
+        if (path === "/issues/PAR-9" || path === "/issues/i9") {
+          return Promise.resolve(json({ ...ISSUE, description: "Login breaks on iOS Safari.", priority: "high" }));
+        }
+        if (path.startsWith("/issues/i9/comments")) {
+          return Promise.resolve(
+            json([
+              { body: "Confirmed reproducible on iPhone 15.", authorAgentId: "a-dev", createdAt: "2026-12-07T06:20:00Z" },
+              { body: "Please check login on mobile.", authorUserId: "u1", createdAt: "2026-12-07T06:05:00Z" },
+            ]),
+          );
+        }
+        if (path === `/companies/${COMPANY}/chats/a-dev`) return Promise.resolve(json({ id: "chat-7", identifier: "PAR-7", assigneeAgentId: "a-dev" }));
+        if (path.startsWith("/issues/chat-7/comments")) return Promise.resolve(json([]));
+        return Promise.resolve(json({}));
+      }),
+    );
+
+    await mount(null);
+    await flush();
+    const gemini = h.started.at(-1) as { conversation?: { instructions: string } };
+    const instructions = gemini.conversation?.instructions ?? "";
+    expect(instructions).toContain('Current task PAR-9: "Fix login" (high, todo, assigned to Sam).');
+    expect(instructions).toContain("Task description: Login breaks on iOS Safari.");
+    expect(instructions).toContain("Last 8 comments on PAR-9, oldest first:");
+    expect(instructions).toContain("Peet (06:05 UTC): Please check login on mobile.");
+    expect(instructions).toContain("Sam (06:20 UTC): Confirmed reproducible on iPhone 15.");
+    // Opened with composerRoot=null (floating button) -> bar mounts docked cleanly.
+    const bar = document.querySelector<HTMLElement>('[data-pib-voice="inline-bar"]');
+    expect(bar?.dataset.pibVoiceLayout).toBe("docked");
   });
 });

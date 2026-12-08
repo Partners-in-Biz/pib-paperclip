@@ -138,9 +138,34 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       reason: text("Why the plan changes, posted on the sprint root issue (max 1000 chars)"),
     }),
   },
-  { group: "Sprints", name: "pause-sprint", displayName: "Pause SEO sprint", description: "Stop the daily run and new task issues for a sprint.", parametersSchema: schema(["sprintId"], { sprintId, reason: text("Why it is paused, posted on the sprint root issue (max 1000 chars)") }) },
+  {
+    group: "Sprints",
+    name: "pause-sprint",
+    displayName: "Pause SEO sprint",
+    description: "Stop everything for a sprint: the daily run, new task issues and every sweep. Its agent task issues go to backlog with no assignee; resume hands them back. On a sprint that is already paused, parkIssues flags issues a person parked by hand so the next resume hands them back too (nothing else changes).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      reason: text("Why it is paused, posted on the sprint root issue (max 1000 chars)"),
+      parkIssues: list("Already paused sprint only: identifiers (e.g. PAR-123, max 50) of this sprint's task issues a person parked by hand"),
+      dryRun: flag("With parkIssues: true = only list which issues would be flagged and which are skipped, write nothing"),
+    }),
+  },
   { group: "Sprints", name: "resume-sprint", displayName: "Resume SEO sprint", description: "Resume a paused or archived sprint; its status follows the calendar again.", parametersSchema: schema(["sprintId"], { sprintId }) },
   { group: "Sprints", name: "archive-sprint", displayName: "Archive SEO sprint", description: "End a sprint. Nothing runs for it afterwards. On a rehearsal sprint it also cancels any issue the sprint still has.", parametersSchema: schema(["sprintId"], { sprintId, reason: text("Why it ends, posted on the sprint root issue (max 1000 chars)") }) },
+  {
+    group: "Sprints",
+    name: "check-site-live",
+    displayName: "Check the sprint's site is live",
+    description: "Fetch the sprint's home page now and say whether the site is live (live, waiting or unknown, with the reason). A sprint held as Waiting for launch starts at once when its site is live (that day is Day 0); under the enforce gate a running sprint whose new site is not live is held. Once the site was seen live, it only reports.",
+    parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Sprints",
+    name: "mark-site-live",
+    displayName: "Mark the sprint's site live",
+    description: "A person only (it starts the paid SEO work): records that the site is live (who and when) and starts a sprint held as Waiting for launch; the plan starts today (Day 0). The site-live check stops for the sprint.",
+    parametersSchema: schema(["sprintId"], { sprintId, note: text("Why, e.g. the launch date (max 500 chars)") }),
+  },
   { group: "Sprints", name: "post-digest", displayName: "Post SEO digest", description: "Once a day: post a short digest (under 1,000 characters) on the sprint root issue: your summary plus today's completed and waiting tasks. Full task reports belong on the task issue.", parametersSchema: schema(["sprintId", "summary"], { sprintId, summary: text("What you did, what moved, what is next — real numbers only") }) },
 
   // Tasks
@@ -317,6 +342,15 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
         items: { type: "object", required: ["text", "href"], properties: { text: text("The phrase, exactly once on the page as plain text (3 to 200 characters)."), href: text("A path such as /buy-a-gun/ or a full http(s) URL on the sprint's own site.") }, additionalProperties: false },
       },
       allowReplace: flag("With bodyMode replace only: you really are rewriting the whole page (say why in the summary)"),
+      service: text("Money-page tasks only (hire guide, comparison, service × city): the service the page is about, so the review brief can check it is in the title and H1."),
+      city: text("Money-page tasks only: the city the page is about (same use as service)."),
+      pageKind: choice(["city"], "Say city to run the city-page check on a page that is not an area-pages task (area-pages tasks always run it on a v5 sprint)."),
+      localProof: {
+        type: "object",
+        description: "City pages: the proof that is specific to this place. Each string must appear in bodyHtml and on no sibling city page; at least 3 of the 5 kinds must count. A stat needs a number.",
+        properties: { roads: list("Real road or street names in the copy"), landmarks: list("Real landmarks or neighbourhoods in the copy"), stats: list("Local facts with a number, exactly as written in the copy"), address: text("The address as written in the copy"), directions: text("The directions sentence as written in the copy") },
+        additionalProperties: false,
+      },
       why: text("One sentence for the client, under this page in their approval email: why we changed it and how it should help search. Say should or helps; never promise a result."),
       label: text("Short name for the proposal, shown on the Needs you item."),
       client: {
@@ -394,6 +428,24 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     description:
       "After proposing client facts from the site's own pages, run this to verify all wordings still appear as visitor-visible text and lock the sheet so copy can use them. Fetches all source pages in parallel with a 20-second budget, checks each wording is present with correct word boundaries, and returns a compare-and-set result. On mismatches (wording not found, fetch failure, off-site URL, non-HTML, oversized page), returns the list and leaves the sheet draft for you to review. If the sheet changed between the check and the write, retries are safe.",
     parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Site",
+    name: "city-page-check",
+    displayName: "Check a city page",
+    description:
+      "Read-only: runs the check create-preview runs on a city page (area-pages task, or pageKind city) on a v5 sprint, so you can try your copy first. Compares the bodyHtml text with the sprint's other city pages (5-word shingles, place names ignored: refused from 60% the same, warning from 45%), requires the city in the title or H1, and counts the local proof (3 of 5 kinds). Nothing is saved or fetched.",
+    parametersSchema: schema(["sprintId", "pageUrl", "city", "bodyHtml"], {
+      sprintId,
+      pageUrl: text("The page the copy is for: a full URL or a path like /plumber-sandton on the sprint's site."),
+      taskId: text("The task this is for (from list-tasks)."),
+      title: text("Proposed <title>."),
+      h1: text("Proposed H1."),
+      bodyHtml: text("The page copy, as you would send it to create-preview."),
+      city: text("The city the page is about."),
+      pageKind: choice(["city"], "Say city for a page that is not an area-pages task."),
+      localProof: { type: "object", description: "Same as create-preview.", properties: { roads: list("Road names"), landmarks: list("Landmarks"), stats: list("Local facts with a number"), address: text("Address as written"), directions: text("Directions as written") }, additionalProperties: false },
+    }),
   },
   {
     group: "Site",
@@ -629,7 +681,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   },
   { group: "Site checks", name: "check-canonical", displayName: "Check canonical", description: "Canonical link/header vs the served URL.", parametersSchema: schema([], { ...urlOrSprint }) },
   { group: "Site checks", name: "validate-schema", displayName: "Validate structured data", description: "Extract and parse JSON-LD; report types, missing required properties and FAQ problems.", parametersSchema: schema([], { ...urlOrSprint }) },
-  { group: "Site checks", name: "internal-link-audit", displayName: "Internal link audit", description: "Crawl up to 40 sitemap pages in one call (7.5 s budget, under the 10 s tool gateway limit): inbound internal links per page, orphans, linked pages missing from the sitemap. A slow site returns partial: true with nextStartAt: call again with startAt = nextStartAt to crawl the next pages (the sitemap and pages still loading are kept for the next call, so later calls are faster and never repeat a page). Orphans are only returned by a complete crawl from startAt 0.", parametersSchema: schema([], { ...urlOrSprint, sitemapUrl: text(`Sitemap to crawl, URL or path (${FOUND_SITEMAP})`), maxPages: int("Pages to crawl, 1–40 (default 25)"), startAt: int("Offset into the crawl list (home page, then the de-duplicated sitemap URLs) to start from; pass nextStartAt from a partial result (default 0)") }) },
+  { group: "Site checks", name: "internal-link-audit", displayName: "Internal link audit", description: "Crawl up to 40 sitemap pages in one call (7.5 s budget, under the 10 s tool gateway limit): inbound internal links per page, orphans, linked pages missing from the sitemap. A slow site returns partial: true with nextStartAt: call again with startAt = nextStartAt to crawl the next pages (the sitemap and pages still loading are kept for the next call, so later calls are faster and never repeat a page). Orphans are only returned by a complete crawl from startAt 0.", parametersSchema: schema([], { ...urlOrSprint, sitemapUrl: text(`Sitemap to crawl, URL or path (${FOUND_SITEMAP})`), maxPages: int("Pages to crawl, 1–40 (default 25)"), startAt: int("Offset into the crawl list (home page, then the de-duplicated sitemap URLs) to start from; pass nextStartAt from a partial result (default 0)"), crawlId: text("v5 sprint: the crawlId from the startAt 0 result; pass it on every later slice. The crawl list and key pages stay fixed. Key pages with under 2 inbound links get a links-key finding at the end.") }) },
   { group: "Site checks", name: "crawler-sim", displayName: "Crawler view", description: "Fetch as Googlebot: status, redirects, robots.txt block, noindex (meta and X-Robots-Tag), canonical, h1, text size, images without alt, indexable yes/no.", parametersSchema: schema([], { ...urlOrSprint }) },
   { group: "Site checks", name: "check-soft404", displayName: "Check soft-404", description: "Request a random nonexistent path on the site origin; flag if HTTP 200 is returned (app shell issue).", parametersSchema: schema([], { ...urlOrSprint }) },
   { group: "Site checks", name: "check-thin-content", displayName: "Check thin content", description: "Measure server-rendered text size and flag pages below threshold (default 200 chars, configurable).", parametersSchema: schema([], { ...urlOrSprint, minChars: int("Text length threshold in characters (50–1000, default 200)") }) },
@@ -680,10 +732,11 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
     group: "Google Search Console",
     name: "gsc-query",
     displayName: "Query GSC",
-    description: "Page+query rows for the last N days, optionally filtered by position band, page or query text (e.g. positionMin 8, positionMax 20 for stuck pages).",
+    description: "Query Search Console rows for the last N days, optionally filtered by position band, page or query text, or grouped by dimensions (e.g. ['searchAppearance'] for AI Overviews / AI Mode / rich results, or ['device']).",
     parametersSchema: schema(["sprintId"], {
       sprintId,
       days: int("Days back, ending yesterday, 1–90 (default 28)"),
+      dimensions: list("Optional dimensions: page, query, searchAppearance, device, country, date (default ['page','query'])"),
       positionMin: number("Only rows at this position or worse (0–200), e.g. 8"),
       positionMax: number("Only rows at this position or better (0–200), e.g. 20"),
       page: text("Only this page: URL or a path like /pricing"),
@@ -712,6 +765,39 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   { group: "Indexing and Bing", name: "bing-add-site", displayName: "Add site to Bing", description: "Bing Webmaster API AddSite; returns BingSiteAuth.xml and the msvalidate.01 meta tag to add through the repo, or on a WordPress site with a Connector 1.2+ through the CRM's wp-verify (metaTags [{ name: \"msvalidate.01\", content }] or files [{ path: \"/BingSiteAuth.xml\", content }]; the result carries the call). Without an API key it puts the key on Needs you.", parametersSchema: schema(["sprintId"], { sprintId, siteUrl: text("Site URL to add in Bing (default <site origin>/)"), taskId: bingTaskId }) },
   { group: "Indexing and Bing", name: "bing-verify-site", displayName: "Verify site in Bing", description: "Bing VerifySite once BingSiteAuth.xml or the msvalidate.01 tag is live (repo deploy, or wp-verify set on a WordPress site; fetch it on the live site first); enables Bing on the sprint and submits the sitemap.", parametersSchema: schema(["sprintId"], { sprintId, submitSitemap: flag("Also submit <site origin>/sitemap.xml to Bing (default true)"), taskId: bingTaskId }), timeoutMs: BING_VERIFY_SITE_TOOL_TIMEOUT_MS },
   { group: "Indexing and Bing", name: "bing-submit", displayName: "Submit to Bing", description: "SubmitFeed (sitemap) and/or SubmitUrlBatch (up to 500 URLs).", parametersSchema: schema(["sprintId"], { sprintId, urls: list("URLs or paths to submit (max 500)"), sitemapUrl: text("Sitemap URL or path to submit; without urls, default <site origin>/sitemap.xml"), taskId: bingTaskId }) },
+  {
+    group: "Indexing and Bing",
+    name: "bing-report",
+    displayName: "Bing organic & AI performance report",
+    description: "Read Bing organic performance (GetQueryStats, GetPageStats, GetLinkCounts), recorded Bing AI Performance Report snapshots, and the direct Bing Webmaster Tools AI Performance URL. Pass refresh: true to fetch fresh Bing query/page stats now.",
+    parametersSchema: schema(["sprintId"], { sprintId, refresh: flag("Fetch fresh GetQueryStats and GetPageStats from Bing API now (default false)") }),
+  },
+  {
+    group: "Indexing and Bing",
+    name: "record-bing-ai-report",
+    displayName: "Record Bing AI Performance Report",
+    description: "Record a first-party snapshot exported from Bing Webmaster Tools → AI Performance (totalCitations, avgCitedPages, groundingQueries, citedPages). Pass addToKeywords: true to add top grounding queries to the sprint's tracked keywords.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      reportedOn: text("YYYY-MM-DD report date (default today)"),
+      periodStart: text("YYYY-MM-DD start of reporting period"),
+      periodEnd: text("YYYY-MM-DD end of reporting period"),
+      totalCitations: int("Total AI citations shown in Bing AI Performance Report"),
+      avgCitedPages: number("Average cited pages per day/period"),
+      groundingQueries: {
+        type: "array",
+        description: "Grounding queries from Bing AI Performance Report (strings or { query, citations })",
+        items: { type: "object", properties: { query: text("Grounding query"), citations: int("Citation count") } },
+      },
+      citedPages: {
+        type: "array",
+        description: "Cited page URLs from Bing AI Performance Report (strings or { url, citations })",
+        items: { type: "object", properties: { url: text("Cited URL"), citations: int("Citation count") } },
+      },
+      addToKeywords: flag("Add top grounding queries to this sprint's tracked keywords (default false)"),
+      notes: text("Notes on trends or opportunities"),
+    }),
+  },
 
   // Site repo
   { group: "Site repo", name: "list-site-projects", displayName: "List site projects", description: "Paperclip projects that could hold the site repo (repo URL from their workspace), best match first, plus how to create one. With sprintId also the client's WordPress sites from the CRM (wordpressSites: siteId, url, summary, Connector status) for wordpress mode.", parametersSchema: schema([], { sprintId }) },
@@ -824,8 +910,40 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       url: text("Page it is on: absolute URL or a path like /pricing"),
     }),
   },
-  { group: "Audits", name: "resolve-finding", displayName: "Resolve finding", description: "Mark a finding fixed (checks also resolve their own findings when a re-run no longer reports them).", parametersSchema: schema(["findingId"], { findingId: text("Finding id (from audit-summary)") }) },
+  { group: "Audits", name: "resolve-finding", displayName: "Resolve finding", description: "Mark a finding fixed (checks also resolve their own findings when a re-run no longer reports them). A crawl-gate finding is refused: it clears itself when the daily live check passes.", parametersSchema: schema(["findingId"], { findingId: text("Finding id (from audit-summary)") }) },
   { group: "Audits", name: "audit-summary", displayName: "Audit summary", description: "Snapshots over time, change from first to last, and open findings by severity and category.", parametersSchema: schema(["sprintId"], { sprintId }) },
+
+  // Google Business Profile (PAR-16197 T5a)
+  {
+    group: "Google Business Profile",
+    name: "record-gbp-snapshot",
+    displayName: "Record Google Business numbers",
+    description:
+      "Store one location's Google Business Profile numbers for one day (there is no API: read them from the profile, or take them from the client or a person). Business facts only: never reviewer names or review texts. A second record for the same location and day replaces the first. A fact you leave out keeps its last recorded value (it is not cleared). Record at least monthly; gbp-check and the review velocity read these.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      location: text("The profile's location name, e.g. the town (default main, for a business with one profile; stored in lower case)"),
+      recordedOn: text("Day the numbers were read, YYYY-MM-DD (default today; not in the future)"),
+      reviewsTotal: int("Total Google reviews shown on the profile"),
+      rating: number("Average star rating, 0–5"),
+      unrepliedOver48h: int("Reviews older than 48 hours that have no owner reply"),
+      primaryCategory: text("The primary category exactly as on the profile"),
+      websiteUrl: text("The website link on the profile"),
+      source: choice(["client", "person", "agent"], "Who read the numbers (default agent for an agent, person for a person)"),
+    }),
+  },
+  {
+    group: "Google Business Profile",
+    name: "gbp-check",
+    displayName: "Check the Google Business Profile",
+    description:
+      "Judges the newest recorded snapshot of every location: a generic primary category (e.g. Lawyer, Store), a website link that is not the sprint's site or is the home page when there are several locations or city pages, and reviews waiting over 48 hours for a reply. Stores the findings (category gbp; fixed ones resolve on the next run) and returns the 30- and 90-day review velocity per location (or not enough history).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      services: list("The client's main services (from partnersinbiz.crm:get-client-profile), used to suggest a specific category"),
+      multiLocation: flag("Override: the client has several locations or city pages (default: more than one location recorded, or approved city pages)"),
+    }),
+  },
 
   // AI search (GEO)
   {
@@ -875,6 +993,19 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   },
   {
     group: "AI search (GEO)",
+    name: "probe-ai-visibility",
+    displayName: "Probe live AI search visibility",
+    description:
+      "Only on a sprint with AI search (GEO) switched on. Runs search-grounded API probes across configured providers (gemini, openai, perplexity) for 1-10 buyer queries, records verified answers into ai_mentions, and returns uncitedSources (third-party listicles/reviews cited instead of this business). Unconfigured engines return status 'unconfigured' and are never faked.",
+    parametersSchema: schema(["sprintId", "queries"], {
+      sprintId,
+      queries: list("1 to 10 buyer questions to probe"),
+      engines: list("Optional subset of providers: gemini, openai, perplexity (default all configured)"),
+    }),
+    timeoutMs: 60_000,
+  },
+  {
+    group: "AI search (GEO)",
     name: "list-ai-mentions",
     displayName: "List sampled AI answers",
     description:
@@ -906,7 +1037,7 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
   // Optimization
   { group: "Optimization", name: "detect-signals", displayName: "Detect SEO signals", description: "Run the detectors now and update sprint health. propose: true also records capped proposals and puts them on the owner's approval issue.", parametersSchema: schema(["sprintId"], { sprintId, propose: flag("Also record capped proposals on the owner's approval issue (default false)") }) },
   { group: "Optimization", name: "list-optimizations", displayName: "List optimizations", description: "Proposals and experiments with baseline, measure date, result, and the sprint scoreboard.", parametersSchema: schema(["sprintId"], { sprintId, status: choice(["proposed", "approved", "rejected", "measured"], "Only optimizations with this status") }) },
-  { group: "Optimization", name: "approve-optimization", displayName: "Approve optimization", description: "People only (agents only when autopilot is full): creates the tasks for the current week, takes the baseline, schedules measurement in 14 days.", parametersSchema: schema(["optimizationId"], { optimizationId, note: text("Approver note added to the created tasks (max 2000 chars)") }) },
+  { group: "Optimization", name: "approve-optimization", displayName: "Approve optimization", description: "People only (agents only when autopilot is full): creates the tasks for the current week, takes the baseline, schedules measurement 28 days after deployment.", parametersSchema: schema(["optimizationId"], { optimizationId, note: text("Approver note added to the created tasks (max 2000 chars)") }) },
   { group: "Optimization", name: "reject-optimization", displayName: "Reject optimization", description: "Reject a proposal with a reason.", parametersSchema: schema(["optimizationId", "reason"], { optimizationId, reason: text("Why it is rejected (max 2000 chars)") }) },
 
   // Learned playbook
@@ -947,6 +1078,214 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       changeId: text("Pending change id (from get-playbook pendingChanges)"),
       decision: choice(["keep", "discard"], "keep writes a new playbook version; discard drops the change"),
       note: text("Decision note (max 1000 chars)"),
+    }),
+  },
+
+  // Citation / listicle outreach ledger (0.56.0)
+  {
+    group: "Outreach & Growth Scout",
+    name: "add-outreach-target",
+    displayName: "Add listicle outreach target",
+    description:
+      "Add a third-party listicle, comparison or review URL to this sprint's ongoing citation outreach ledger (deduped by URL per sprint). Use for uncited AI-visibility sources and w3-geo-queries ranking pages.",
+    parametersSchema: schema(["sprintId", "targetUrl"], {
+      sprintId,
+      targetUrl: text("Third-party listicle/review http(s) URL (cannot be the sprint's own domain)"),
+      querySource: text("Buyer query or AI-visibility question that surfaced this page"),
+      currentPosition: int("Current position of this business on the list, if already listed"),
+      targetPosition: int("Target spot (default 1; aim for #1 or #2)"),
+      domainRating: int("Observed domain rating if known (never invent)"),
+      contactEmail: text("Verified editor/author email found on the site"),
+      contactName: text("Editor or author name"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Outreach angle: editorial, swap or sponsored (default editorial)"),
+      notes: text("Short context or personal first-line notes"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "list-outreach-targets",
+    displayName: "List outreach targets",
+    description: "List citation/listicle outreach targets for this sprint, with status, live verification state, and outreachMaxAutoUsd.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      status: choice(["found", "drafted", "pitched", "negotiating", "agreed_pending_live", "live_verified", "paid", "declined", "skipped"], "Filter by status"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Filter by offer type"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "update-outreach-target",
+    displayName: "Update outreach target",
+    description:
+      "Update an outreach target's status, contact, quote, campaign/mailbox link or Decide ask id. Refuses moving a paid placement to 'paid' before verify-outreach-live confirms a live link.",
+    parametersSchema: schema(["sprintId", "targetId"], {
+      sprintId,
+      targetId: text("Outreach target id from add-outreach-target or list-outreach-targets"),
+      status: choice(["found", "drafted", "pitched", "negotiating", "agreed_pending_live", "live_verified", "paid", "declined", "skipped"], "New status"),
+      offerType: choice(["editorial", "swap", "sponsored"], "Offer type"),
+      contactEmail: text("Editor/author email"),
+      contactName: text("Editor/author name"),
+      querySource: text("Query source"),
+      currentPosition: int("Current list position"),
+      targetPosition: int("Target spot"),
+      domainRating: int("Domain rating"),
+      quotedAmountMinor: int("Quoted price in minor units (e.g. cents)"),
+      quotedCurrency: text("ISO currency code (e.g. USD, ZAR)"),
+      campaignId: text("Linked plugin-campaigns campaign id"),
+      mailboxThreadId: text("Linked plugin-mailbox thread id"),
+      decideAskId: text("Linked cockpit:ask-owner id for price or payment approval"),
+      notes: text("Notes"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "verify-outreach-live",
+    displayName: "Verify outreach link is live",
+    description:
+      "Fetch the outreach target URL and confirm it contains a live <a href> link to this sprint's domain. Moves agreed_pending_live targets to live_verified when found; required before paying any placement.",
+    parametersSchema: schema(["sprintId", "targetId"], {
+      sprintId,
+      targetId: text("Outreach target id"),
+    }),
+  },
+
+  // Growth Scout (0.56.0)
+  {
+    group: "Outreach & Growth Scout",
+    name: "record-scout-ideas",
+    displayName: "Record trend & free-tool scout ideas",
+    description:
+      "Requires the sprint's growthScout switch to be ON. Records up to 5 timely trend-page, comparison, data-page, free-tool or competitor-response ideas backed by real evidence and returns ready-to-use options for partnersinbiz.cockpit:ask-owner.",
+    parametersSchema: schema(["sprintId", "ideas"], {
+      sprintId,
+      batchDate: text("YYYY-MM-DD batch date (defaults to today)"),
+      decideAskId: text("Optional cockpit:ask-owner id if already created"),
+      ideas: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            kind: choice(["trend_page", "comparison", "data_page", "free_tool", "competitor_response"], "Idea kind"),
+            title: text("Short concrete page or free-tool title (max 140 chars)"),
+            targetKeyword: text("Primary search query"),
+            rationale: text("Real trend, search-volume or competitor evidence (max 600 chars)"),
+            sourceUrls: list("Evidence URLs (news, trends, competitor pages)"),
+          },
+          required: ["title", "rationale"],
+        },
+        description: "1 to 5 ideas (pick the best 3 for the morning Cockpit Decide card)",
+      },
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "list-scout-ideas",
+    displayName: "List scout ideas",
+    description: "Requires growthScout ON. Lists recorded trend-page, free-tool and competitor-response ideas for this sprint.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      status: choice(["proposed", "approved", "rejected", "building", "live"], "Filter by status"),
+      kind: choice(["trend_page", "comparison", "data_page", "free_tool", "competitor_response"], "Filter by kind"),
+      limit: int("Max rows (default 50, max 200)"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "update-scout-idea",
+    displayName: "Update scout idea",
+    description: "Requires growthScout ON. Updates a scout idea's status (approved, rejected, building, live), Decide ask id, build issue id or live URL.",
+    parametersSchema: schema(["sprintId", "ideaId"], {
+      sprintId,
+      ideaId: text("Scout idea id"),
+      status: choice(["proposed", "approved", "rejected", "building", "live"], "New status"),
+      decideAskId: text("Cockpit Decide ask id"),
+      buildIssueId: text("Build issue id"),
+      liveUrl: text("Live http(s) URL once published"),
+    }),
+  },
+  {
+    group: "Outreach & Growth Scout",
+    name: "set-competitors",
+    displayName: "Set sprint competitors to watch",
+    description: "Store up to 20 competitor sites (name, url, optional blogUrl, changelogUrl, rssUrl) on this sprint for the weekly Competitor Watch routine.",
+    parametersSchema: schema(["sprintId", "competitors"], {
+      sprintId,
+      competitors: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: text("Competitor name"),
+            url: text("Competitor home http(s) URL"),
+            blogUrl: text("Optional blog URL"),
+            changelogUrl: text("Optional changelog URL"),
+            rssUrl: text("Optional RSS feed URL"),
+          },
+          required: ["name", "url"],
+        },
+        description: "Competitors to watch for this sprint",
+      },
+    }),
+  },
+
+  // Semantic SEO Topical Map (0.57.0)
+  {
+    group: "Semantic SEO",
+    name: "get-topical-map",
+    displayName: "Get Semantic SEO topical map",
+    description: "Read this sprint's Semantic SEO topical map: Central Entity, Source Context, Central Search Intent, Core Section (money pages + Query Fan-Out sub-questions), and Outer Section (supporting authority pages).",
+    parametersSchema: schema(["sprintId"], { sprintId }),
+  },
+  {
+    group: "Semantic SEO",
+    name: "set-topical-map",
+    displayName: "Set Semantic SEO topical map",
+    description: "Save or update this sprint's Semantic SEO topical map (Central Entity, Source Context, Central Search Intent, Core pages with attributes & Query Fan-Out sub-questions, and Outer supporting pages mapped to their parent Core URL).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      centralEntity: text("The core entity/topic the entire site revolves around"),
+      sourceContext: text("The business identity, angle, and monetization model"),
+      centralSearchIntent: text("The primary user utility the site satisfies"),
+      corePages: {
+        type: "array",
+        description: "Commercial/conversion Core pages receiving internal link equity",
+        items: {
+          type: "object",
+          properties: {
+            url: text("Page URL or path"),
+            title: text("Page title"),
+            targetKeyword: text("Primary commercial keyword"),
+            attributes: list("Key entity attributes covered"),
+            fanOutQuestions: list("Query Fan-Out sub-questions AI assistants spawn for this topic"),
+          },
+          required: ["url", "title"],
+        },
+      },
+      outerPages: {
+        type: "array",
+        description: "Supporting informational/comparison Outer pages that funnel authority to a Core page",
+        items: {
+          type: "object",
+          properties: {
+            url: text("Outer page URL or path"),
+            title: text("Page title"),
+            targetKeyword: text("Primary supporting keyword"),
+            parentCoreUrl: text("The Core page URL this Outer page must link to"),
+            role: text("Optional role: guide, comparison, faq, case_study, glossary"),
+          },
+          required: ["url", "title", "parentCoreUrl"],
+        },
+      },
+    }),
+  },
+  {
+    group: "Semantic SEO",
+    name: "audit-topical-map",
+    displayName: "Audit topical map & Outer-to-Core links",
+    description: "Score topical completeness (0-100): verifies live Core/Outer coverage, Query Fan-Out question depth, and actual HTML Outer → Core internal links with anchor text.",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      checkLinks: flag("Fetch live Outer pages to verify real <a href> links into their parent Core page (default true)"),
     }),
   },
 ];

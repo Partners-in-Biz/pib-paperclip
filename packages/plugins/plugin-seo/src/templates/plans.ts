@@ -69,11 +69,18 @@ const EXTRA_TASKS: SeoTaskTemplate[] = [
   extra({ templateKey: "w3-team-page", week: 3, focus: "Core Pages", title: "Show real expertise: team bios with qualifications and registrations", taskType: "page-write", autopilotEligible: true }),
   extra({ templateKey: "w3-category-pages", week: 3, focus: "Core Pages", title: "Write the top 5 category pages (unique intro, FAQ, links)", taskType: "page-write", autopilotEligible: true }),
   extra({ templateKey: "w3-product-pages", week: 3, focus: "Core Pages", title: "Rewrite the top 10 product pages (unique descriptions, specs, photos)", taskType: "page-write", autopilotEligible: true }),
+  extra({ templateKey: "w5-hire-guide", week: 5, focus: "Content", title: "Publish a 'how to choose a <service> in <city>' page", taskType: "post-publish", autopilotEligible: false }),
+  extra({ templateKey: "w6-comparison", week: 6, focus: "Content", title: "Publish a comparison page: options, costs, when to hire a pro", taskType: "post-publish", autopilotEligible: false }),
+  extra({ templateKey: "w12-city-pick", week: 12, focus: "Local pages", title: "Pick the service × city pairs with search demand", taskType: "cluster-pick", autopilotEligible: true }),
+  extra({ templateKey: "w12-service-city", week: 12, focus: "Local pages", title: "Publish 3–5 service × city pages with local proof", taskType: "area-pages", autopilotEligible: false }),
   extra({ templateKey: "w4-gbp-complete", week: 4, focus: "Local presence", title: "Complete the Google Business Profile: services, hours, photos, booking link", taskType: "gbp-complete", autopilotEligible: true }),
   extra({ templateKey: "w4-case-studies", week: 4, focus: "Core Pages", title: "Publish 2 case studies or client stories (with permission)", taskType: "page-write", autopilotEligible: false }),
   extra({ templateKey: "w4-product-reviews", week: 4, focus: "Core Pages", title: "Show product reviews on product pages (and in the schema)", taskType: "reviews-display", autopilotEligible: true }),
+  // PAR-16197 T5a: the Map Pack starts in week 1 on local and professional plans (they replace w4-gbp-complete and w6-reviews there).
+  extra({ templateKey: "w1-gbp-complete", week: 1, focus: "Local presence", title: "Complete the Google Business Profile: specific category, services, hours, photos, location link", taskType: "gbp-complete", autopilotEligible: true }),
+  extra({ templateKey: "w1-review-engine", week: 1, focus: "Reviews", title: "Start the review engine: ask every happy customer, reply within 48 hours, record the count monthly", taskType: "review-requests", autopilotEligible: false }),
   extra({ templateKey: "w6-reviews", week: 6, focus: "Reviews", title: "Start asking happy customers for Google reviews", taskType: "review-requests", autopilotEligible: false }),
-  extra({ templateKey: "w8-area-pages", week: 8, focus: "Local pages", title: "Launch a page for each main town or area served (unique content)", taskType: "area-pages", autopilotEligible: false }),
+  extra({ templateKey: "w8-area-pages", week: 8, focus: "Local pages", title: "Launch a page for each main town or area served (unique content)", taskType: "area-pages", autopilotEligible: false, playbook: "w8-area-pages-v5" }),
   extra({ templateKey: "w8-industry-listings", week: 8, focus: "Backlinks", title: "Get listed with the industry's own bodies and booking sites", taskType: "industry-listing", autopilotEligible: true }),
   extra({ templateKey: "w8-collection-pages", week: 8, focus: "Shop pages", title: "Launch collection pages for real searches (by use, brand, price)", taskType: "collection-pages", autopilotEligible: false }),
   extra({ templateKey: "w9-partner-links", week: 9, focus: "Backlinks", title: "Ask 3 partners for a link", taskType: "link-trade-dm", autopilotEligible: false }),
@@ -136,6 +143,40 @@ const SNUPIT: DirectorySeed = { source: "Snupit", domain: "snupit.co.za", dr: nu
 const YELL: DirectorySeed = { source: "Yell South Africa", domain: "yell.co.za", dr: null };
 const SHOWME: DirectorySeed = { source: "Showme", domain: "showme.co.za", dr: null };
 
+/**
+ * PAR-16197 T5b: free South African directories and listing sites, each answering HTTP 200 on its home page when checked live
+ * to a plain GET with no custom User-Agent (the check output is in the PR). They feed the 80-citation target; a site that later stops answering is dropped here.
+ * Brabys, Cylex, Yell and Yellosa are real but answer a script with 403 (a bot wall), so they stay in the plans as before and
+ * are not counted in this list.
+ */
+export const SA_DIRECTORY_SEEDS: DirectorySeed[] = [
+  { source: "SA Business Listings", domain: "sabusinesslistings.co.za", dr: null },
+  { source: "Seek A Biz", domain: "seekabiz.co.za", dr: null },
+  { source: "EasyInfo", domain: "easyinfo.co.za", dr: null },
+  { source: "Callupcontact", domain: "callupcontact.com", dr: null },
+  { source: "The Business Directory (SA)", domain: "thebusinessdirectory.co.za", dr: null },
+  { source: "SA Directory", domain: "sa-directory.co.za", dr: null },
+  { source: "ZA Listings", domain: "zalistings.co.za", dr: null },
+  { source: "Best Directory", domain: "bestdirectory.co.za", dr: null },
+  { source: "Easy Directory SA", domain: "easydirectorysa.co.za", dr: null },
+  { source: "BizShare", domain: "bizshare.co.za", dr: null },
+  { source: "FNB Directory", domain: "fnbdirectory.co.za", dr: null },
+  { source: "Business Pages", domain: "businesspages.co.za", dr: null },
+  { source: "SurfMzansi", domain: "surfmzansi.co.za", dr: null },
+  { source: "Allsorts Directory", domain: "allsortsdirectory.co.za", dr: null },
+  { source: "AD5 town directories", domain: "ad5.co.za", dr: null },
+  { source: "The Whereabouts", domain: "whereabouts.co.za", dr: null },
+  { source: "BizBoost", domain: "bizboostza.co.za", dr: null },
+  { source: "Capelink", domain: "capelink.co.za", dr: null },
+  { source: "SA Biz Directory", domain: "sabizdirectory.co.za", dr: null },
+  { source: "Bizcommunity", domain: "bizcommunity.com", dr: null },
+  { source: "Tuugo South Africa", domain: "tuugo.co.za", dr: null },
+  { source: "Find Us Here", domain: "find-us-here.com", dr: null },
+  { source: "Business Directory (SA)", domain: "business-directory.co.za", dr: null },
+  { source: "Tupalo", domain: "tupalo.com", dr: null },
+  { source: "Express Business Directory", domain: "expressbusinessdirectory.com", dr: null },
+];
+
 /** Local service business: Google Business Profile, maps, SA directories and a review site. */
 export const LOCAL_SOURCES: DirectorySeed[] = [
   GBP,
@@ -153,6 +194,7 @@ export const LOCAL_SOURCES: DirectorySeed[] = [
   HOTFROG,
   SHOWME,
   { source: "YelloSA", domain: "yellosa.co.za", dr: null },
+  ...SA_DIRECTORY_SEEDS,
 ];
 
 /** Professional services: the local basics plus LinkedIn, B2B and professional directories. */
@@ -172,6 +214,7 @@ export const PROFESSIONAL_SOURCES: DirectorySeed[] = [
   SNUPIT,
   { source: "Kompass South Africa (B2B)", domain: "za.kompass.com", dr: null },
   { source: "Clutch (agencies and consultancies)", domain: "clutch.co", dr: null },
+  ...SA_DIRECTORY_SEEDS,
 ];
 
 /** Online shop: Google Shopping, a price comparison site, review sites and the main directories. */
@@ -211,6 +254,8 @@ const LOCAL_PLAN: PlanVariant = {
     ...foundation("Add LocalBusiness + FAQ schema (structured data)", "Keep thank-you, admin and duplicate pages out of Google (noindex)"),
     "w0-gbp-claim",
     "w0-nap",
+    "w1-gbp-complete",
+    "w1-review-engine",
     ["w2-keyword-discover", "Pick 20–30 local keywords (service + town, 'near me')"],
     ...KEYWORD_TAIL,
     ["w3-homepage", "Write the home page around the main service and town"],
@@ -218,12 +263,11 @@ const LOCAL_PLAN: PlanVariant = {
     "w3-contact-page",
     ["w4-faq-schema", "Add FAQ schema to the core pages"],
     "w4-internal-links",
-    "w4-gbp-complete",
-    ["w5-post-1", "Publish post 1: a local guide or FAQ customers search for"],
+    "w4-case-studies",
+    "w5-hire-guide",
     "w5-repurpose-1",
-    ["w6-post-2", "Publish post 2: answer a common customer question"],
+    "w6-comparison",
     "w6-repurpose-2",
-    "w6-reviews",
     ["w7-pillar", "Publish the complete guide to the main service"],
     ["w7-pillar-links", "Link every post to the guide"],
     "w8-area-pages",
@@ -233,8 +277,8 @@ const LOCAL_PLAN: PlanVariant = {
     "w10-local-press",
     ["w10-community", "Share a helpful post in local community groups"],
     ...AUTHORITY,
-    ["w12-cluster-pick", "Pick one local topic for a small cluster of posts"],
-    ["w12-cluster-publish", "Publish 3–5 supporting posts around the guide, all linked"],
+    "w12-city-pick",
+    "w12-service-city",
     ...DAY_90,
   ])),
 };
@@ -251,6 +295,8 @@ const PROFESSIONAL_PLAN: PlanVariant = {
     ...foundation("Add ProfessionalService + FAQ schema (structured data)", "Keep thank-you, admin and duplicate pages out of Google (noindex)"),
     "w0-gbp-claim",
     "w0-nap",
+    "w1-gbp-complete",
+    ["w1-review-engine", "Start the review engine: ask every happy client, reply within 48 hours, record the count monthly"],
     ["w2-keyword-discover", "Pick 20–30 keywords clients search before they hire (service + city, questions)"],
     ...KEYWORD_TAIL,
     ["w3-homepage", "Write the home page around the main service and city"],
@@ -259,11 +305,10 @@ const PROFESSIONAL_PLAN: PlanVariant = {
     ["w4-faq-schema", "Add FAQ schema to the core pages"],
     "w4-internal-links",
     "w4-case-studies",
-    ["w5-post-1", "Publish post 1: answer a question clients ask before they hire"],
+    "w5-hire-guide",
     "w5-repurpose-1",
-    ["w6-post-2", "Publish post 2: a plain-language guide to a common problem"],
+    "w6-comparison",
     "w6-repurpose-2",
-    ["w6-reviews", "Start asking happy clients for Google reviews"],
     ["w7-pillar", "Publish the complete guide to the main practice area"],
     ["w7-pillar-links", "Link every post to the guide"],
     ["w8-area-pages", "Launch a page for each city or region served (unique content)"],
@@ -273,8 +318,8 @@ const PROFESSIONAL_PLAN: PlanVariant = {
     ["w10-guest-post", "Pitch a guest article to an industry publication"],
     ["w10-community", "Answer questions where clients ask them (LinkedIn, forums)"],
     ...AUTHORITY,
-    "w12-cluster-pick",
-    ["w12-cluster-publish", "Publish 3–5 supporting posts around the guide, all linked"],
+    "w12-city-pick",
+    "w12-service-city",
     ...DAY_90,
   ])),
 };

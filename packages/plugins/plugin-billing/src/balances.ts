@@ -7,6 +7,7 @@
  * Every write is one statement. Credit is applied with a guarded
  * INSERT … SELECT … WHERE so it never exceeds what is owed or available.
  */
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { AS_AT_CUTOFF_SQL, INVOICE_COLUMNS, table, type CreditNoteRow, type InvoiceRow } from "./db.js";
@@ -18,6 +19,7 @@ import { openInvoiceFilingIssue } from "./filing.js";
 import { emitInvoicePaid } from "./handoff.js";
 import { retireInvoiceLinks, retireLinksForOtherAmount } from "./pay/links.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+import { syncPartnerPaymentStatus } from "./partner-bills.js";
 
 export interface InvoiceBalanceRow extends InvoiceRow {
   paid_minor: number | string | null;
@@ -145,7 +147,7 @@ export async function invoiceBalances(
  * Re-derive the invoice status from its sums and store it (one UPDATE).
  * Returns the status and whether it changed.
  */
-export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string, now = new Date()): Promise<{ status: InvoiceStatusValue; changed: boolean; balance: InvoiceBalance } | null> {
+export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string, now = new Date(), cause: WakeActor | null = null): Promise<{ status: InvoiceStatusValue; changed: boolean; balance: InvoiceBalance } | null> {
   const balance = await invoiceBalance(ctx, invoiceId);
   if (!balance) return null;
   const next = deriveInvoiceStatus(balance.state, now);
@@ -165,6 +167,12 @@ export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string
     [invoiceId, next],
   );
   balance.invoice.status = next;
+  // A linked partner's mirrored bill shows what this invoice says now (paid, part paid, written off).
+  if ((res.rowCount ?? 0) > 0) {
+    await syncPartnerPaymentStatus(ctx, balance.invoice.company_id, invoiceId, next).catch((error) =>
+      ctx.logger.info("Partner bill payment status not synced", { invoiceId, error: error instanceof Error ? error.message : String(error) }),
+    );
+  }
   // An invoice that no longer owes anything takes no more online payments (SQL only; the hourly job switches the provider's link off).
   if ((next === "paid" || next === "written_off") && (res.rowCount ?? 0) > 0) await retireInvoiceLinks(ctx, invoiceId).catch(() => 0);
   else if (balanceOutstanding({ ...balance.state, status: next }) > 0) await retireLinksForOtherAmount(ctx, invoiceId, balanceOutstanding({ ...balance.state, status: next })).catch(() => 0);
@@ -178,7 +186,7 @@ export async function refreshInvoiceStatus(ctx: PluginContext, invoiceId: string
     } catch (error) {
       ctx.logger.info("invoice.paid hand-off not sent", { invoiceId, error: error instanceof Error ? error.message : String(error) });
     }
-    await openInvoiceFilingIssue(ctx, balance.invoice, paidAt).catch((error) =>
+    await openInvoiceFilingIssue(ctx, balance.invoice, paidAt, cause).catch((error) =>
       ctx.logger.info("Invoice filing issue not opened", { invoiceId, error: error instanceof Error ? error.message : String(error) }),
     );
     // Payment and reminder decisions still open for it are not needed any more.

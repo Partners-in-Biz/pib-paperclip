@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { PLANNING_CANVAS_MEMBER_ACCESS, type PlanningCanvasMemberAccess, type PlanningCanvasScope } from "@paperclipai/shared";
 import { planningCanvasesApi, type PlanningCanvasListItem } from "@/api/planningCanvases";
+import { PartnerSharesSection } from "@/components/planning-canvas/panels/sharing/PartnerSharesSection";
 import { AgentGrantsList } from "@/components/planning-canvas/panels/sharing/AgentGrantsList";
 import {
   boardPermissions,
@@ -183,6 +184,10 @@ export function ShareDialogBody({ open, onOpenChange, companyId, board, userId, 
 
           {perms.canNarrow && board.scope === "personal" ? (
             <AgentGrantsList companyId={companyId} boardId={board.id} agentNames={agentNames} owner={perms.owner} onError={(m) => onToast(m, "error")} />
+          ) : null}
+
+          {perms.canNarrow && !archived ? (
+            <PartnerSharesSection companyId={companyId} boardId={board.id} onError={(m) => onToast(m, "error")} />
           ) : null}
         </div>
 

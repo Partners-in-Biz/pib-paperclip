@@ -14,6 +14,7 @@ import {
   isActivePath,
   memberIcon,
   readGroupOpen,
+  useNavMemberAccess,
   useUiContributions,
   visibleMembers,
   tone,
@@ -99,7 +100,13 @@ function NavGroupSidebar({ groupKey, companyId }: { groupKey: NavGroupKey; compa
   const modules = useModules(companyId);
   const group = NAV_GROUPS[groupKey];
   const loading = contributions === undefined || modules === undefined;
-  const members = loading ? [] : visibleMembers(group, contributions ?? null, modules ?? null);
+  const candidateMembers = loading ? [] : visibleMembers(group, contributions ?? null, modules ?? null);
+  const memberAccess = useNavMemberAccess(
+    loading ? null : companyId,
+    candidateMembers.map((m) => m.pluginKey),
+  );
+  const accessLoading = !loading && candidateMembers.length > 0 && memberAccess === null;
+  const members = loading || accessLoading ? [] : visibleMembers(group, contributions ?? null, modules ?? null, memberAccess);
   const active = members.map((m) => [m.route, ...(m.alsoRoutes ?? [])].some((r) => isActivePath(navigation.resolveHref(r), location.pathname)));
   const anyActive = active.some(Boolean);
   const view = useSidebarView(companyId, location.pathname);
@@ -115,7 +122,7 @@ function NavGroupSidebar({ groupKey, companyId }: { groupKey: NavGroupKey; compa
     setOpen((current) => nextOpenState({ stored, current, activeNow: anyActive, activeBefore }));
   }, [anyActive, groupKey]);
 
-  if (loading || members.length === 0) return null;
+  if (loading || accessLoading || members.length === 0) return null;
   const countFor = (pluginKey: string) => {
     const entry = attention.byPlugin[pluginKey];
     return entry ? <NavCount count={entry.count} urgent={entry.urgent} /> : null;

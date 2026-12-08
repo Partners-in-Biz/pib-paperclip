@@ -114,7 +114,7 @@ describe.skipIf(!available)("Video edit store against real Postgres", () => {
     expect(await editDoc(animated.id)).toMatchObject({ schemaVersion: 1 });
     await saveVideoEdit(ctx, CO, { editId: plain.id, baseRevision: 1, doc: v2("asset-own") }, USER);
     expect(await editDoc(plain.id)).toMatchObject({ schemaVersion: 2 });
-    await expect(saveVideoEdit(ctx, CO, { editId: plain.id, baseRevision: 2, doc: { ...v2("asset-own"), schemaVersion: 6 } }, USER)).rejects.toMatchObject({ reason: "unsupported_version" });
+    await expect(saveVideoEdit(ctx, CO, { editId: plain.id, baseRevision: 2, doc: { ...v2("asset-own"), schemaVersion: 7 } }, USER)).rejects.toMatchObject({ reason: "unsupported_version" });
   });
 
   it("v3 writer: create, save, version snapshot and restore keep adjust + look as v3; neutral adjust saves v1", async () => {

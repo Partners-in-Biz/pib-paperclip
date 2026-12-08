@@ -85,6 +85,16 @@ describe("syncSignoffDelegateIssue", () => {
     expect(h.wakeups).toEqual(["issue-200"]);
   });
 
+  // PAR-17088: a person's Needs you decision raises a new sign-off: the delegate's wake names that person.
+  it("PAR-17088: the new sign-off wake names the person whose decision raised it", async () => {
+    const first = setup([item(1)]);
+    await syncSignoffDelegateIssue(first.h.env, "co-1", "sp-1");
+    const { h } = setup([item(1), item(2)], first.issues);
+    await syncSignoffDelegateIssue(h.env, "co-1", "sp-1", { actorUserId: "user-1" });
+    const wake = (h.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === "issue-200");
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-1" });
+  });
+
   it("a shrinking set updates the description with no comment and no wake", async () => {
     const first = setup([item(1), item(2)]);
     await sync(first.h);
@@ -110,6 +120,29 @@ describe("syncSignoffDelegateIssue", () => {
     await sync(h);
     expect(h.updates).toContainEqual({ id: "new", patch: { status: "cancelled" } });
     expect(h.updates.some((u) => u.id === "old" && u.patch.status === "cancelled")).toBe(false);
+  });
+
+  it("PAR-16446: a key already on a cancelled card is not raised again; a new key still is", async () => {
+    const old = { id: "old", status: "cancelled", createdAt: "2026-10-02T08:00:00Z", description: "- `Approve page 1`\n  Task: `t1`\n  Needs you key: `pr:t1`" };
+    const { h } = setup([item(1), item(2)], [old]);
+    await sync(h);
+    expect(h.created).toHaveLength(1);
+    const body = String(h.created[0]!.input.description);
+    expect(body).toContain("pr:t2");
+    expect(body).not.toContain("pr:t1");
+  });
+
+  it("PAR-16446: only keys already told: no card", async () => {
+    const old = { id: "old", status: "cancelled", createdAt: "2026-10-02T08:00:00Z", description: "  Needs you key: `pr:t1`" };
+    const { h } = setup([item(1)], [old]);
+    await sync(h);
+    expect(h.created).toHaveLength(0);
+  });
+
+  it("PAR-16446: outreach task types are never the delegate's", async () => {
+    const { OUTREACH_TASK_TYPES } = await import("../src/cockpit.js");
+    for (const t of ["review-requests", "link-trade-dm", "guest-post-pitch", "community-post", "geo-citation-outreach", "audit-announce"]) expect(OUTREACH_TASK_TYPES.has(t)).toBe(true);
+    expect(OUTREACH_TASK_TYPES.has("page-write")).toBe(false);
   });
 
   it("6. no delegate: no issue", async () => {

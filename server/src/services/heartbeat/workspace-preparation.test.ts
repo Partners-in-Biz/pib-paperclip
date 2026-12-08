@@ -46,6 +46,7 @@ import { projectService } from "../projects.js";
 import { WORKSPACE_BUSY_HOLDER_STALE_AFTER_MS, WorkspaceBusyDeferral } from "./retries.js";
 import { withWorkspaceSourceLocks } from "../workspace-source-lock.js";
 import { resolveManagedProjectWorkspaceDir } from "../../home-paths.js";
+import { systemCausingActor } from "./causing-actor.js";
 
 const execFile = promisify(execFileCallback);
 const externalDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_WORKSPACE_PREPARATION_TEST_DATABASE_URL");
@@ -1289,7 +1290,7 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
       createdAt: new Date(Date.now() - 2 * 60 * 60_000), updatedAt: new Date(Date.now() - 2 * 60 * 60_000), finishedAt: new Date(Date.now() - 2 * 60 * 60_000) });
     const heartbeat = heartbeatService(db);
     try {
-      const next = await heartbeat.wakeup(input.agent.id, { causingActor: "system", source: "on_demand", triggerDetail: "manual", reason: "manual",
+      const next = await heartbeat.wakeup(input.agent.id, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", reason: "manual",
         requestedByActorType: "user", requestedByActorId: userId, payload: { issueId: issue.id }, contextSnapshot: { issueId: issue.id } });
       await heartbeat.drainActiveRunExecutions();
       let finalRunId = next?.id;

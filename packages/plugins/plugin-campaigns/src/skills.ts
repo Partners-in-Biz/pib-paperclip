@@ -39,7 +39,8 @@ For a client's campaign, read \`partnersinbiz.crm:get-client-profile\` first (br
 - say why they get it (they are a client, asked about something, signed up);
 - make no claims we cannot back up, and use honest subjects.
 The plugin adds a footer to every email: who sent it, the person's own unsubscribe link and "reply STOP". With \`email\` or \`auto\` delivery it adds it when it sends (and the unsubscribe header too); with \`issue\` delivery the step issue you get already ends with it, so send the text as written and never cut it. Do not write your own opt-out line in the step text.
-Merge tokens: \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}\`, \`{{email}}\`, \`{{unsubscribe_url}}\`. Add a fallback for a missing value: \`{{first_name|there}}\` gives "there". Use the fallback in greetings. A misspelt token is sent as typed.
+Merge tokens: \`{{first_name}}\`, \`{{last_name}}\`, \`{{name}}\`, \`{{company}}\`, \`{{email}}\`, \`{{unsubscribe_url}}\`. Add a fallback for a missing value: \`{{first_name|there}}\` gives "there". Use the fallback in greetings. A misspelt or unknown token is a preflight error, and a running campaign holds the message rather than send it.
+A campaign's own field (one value per person, such as an offer code): write its name in double braces in the step, as with first_name (field \`offer_code\`; a link may carry it, as in an App Store redeem link ending \`&code=\` and the token), then load the values by script with \`set-campaign-merge-values\` (\`field\`, \`rows\` of \`{ email, value }\`, \`replace\` for the whole set), and check the load with \`list-campaign-merge-values\`: diff its rows (or \`rowsHash\`) against the source. No fallback on such a field. Preflight names everyone without a value (\`merge-missing\`), a value a link cannot carry and shared values; launch refuses until every person has one (or launch with \`contactIds\` of those who do). After someone was sent the field their value is fixed: pause, \`stop-enrollment\`, set it, \`enroll-contact\` again.
 
 ## SMS and WhatsApp
 - Opt-in only: a person is texted only with an opt-in on record for that sender and channel. Record what you saw with \`record-channel-consent\` (evidence required; never record an opt-in you did not see). Without opt-ins the approval says nobody can receive it.
@@ -87,6 +88,7 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 
 ## Results
 - \`seed-canary-results-fixture\` (canary client only, no send: a campaign with replies, a bounce, a complaint, an opt-out and an A/B step, to check the Results numbers against).
+- \`get-campaign-steps\` (read only): every step of a campaign with its subject, text body and html, one entry per version (A and B). Read it before you edit a step.
 - \`campaign-stats\`, \`campaign-funnel\`, \`campaign-step-analytics\`, \`campaign-results\` (per step; campaign-results also splits A and B and takes a from and to date; per step: sent, delivered, replies, hard and soft bounces, complaints, unsubscribes, opens, clicks). \`record-step-event\` only for an open or click from a real report; never estimate. Replies, bounces, unsubscribes and SMS delivery are captured; for email through the email provider so are delivered, soft bounces, complaints and, only when tracking is on for the sending domain at the provider, opens and clicks (nothing here switches tracking on).
 - A/B: \`suggest-ab-winner\` (20 sends per variant, else inconclusive). A person picks the winner: ask with the suggestion, then \`declare-ab-winner\`.
 

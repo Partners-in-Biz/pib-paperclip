@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { canvasCardSummarySchema, canvasCardsRelatedResultSchema, canvasCardsResolveResultSchema, canvasCardsSearchResultSchema } from "@paperclipai/shared/canvas-cards";
-import { createAccessGuard } from "../src/access/guard.js";
+import { ANY_MEMBER, createAccessGuard } from "../src/access/guard.js";
 import { isRefusal } from "../src/access/refusal.js";
 import {
   CANVAS_CARDS_INVALID_PARAMS,
@@ -55,11 +55,13 @@ function viaGuard(kinds: readonly CanvasCardKind[]) {
   const state = new Map<string, unknown>([["company", { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() }]]);
   const ctx = {
     state: { get: async (s: { stateKey: string }) => state.get(s.stateKey) ?? null },
+    // PAR-15255 3.4: a restricted person is decided by his grant even with the switch off, so he is a member here.
+    access: { members: { list: async () => [{ principalType: "user", principalId: ANN, status: "active", membershipRole: "operator" }] } },
     events: { on: () => undefined, emit: async () => undefined },
     actions: { register: (k: string, h: Handler) => void actions.set(k, h) },
     logger: { info: () => undefined },
   } as unknown as PluginContext;
-  const guard = createAccessGuard(ctx, { pluginKey: "partnersinbiz.fixture", table: {} });
+  const guard = createAccessGuard(ctx, { pluginKey: "partnersinbiz.fixture", table: Object.fromEntries(KEYS.map((k) => [k, ANY_MEMBER("every member sees his own cards")])) });
   registerCanvasCards({ register: guard.action, kinds });
   return actions;
 }

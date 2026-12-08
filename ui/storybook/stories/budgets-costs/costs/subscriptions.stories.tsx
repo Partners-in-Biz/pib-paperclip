@@ -5,6 +5,7 @@ import { expect, userEvent, within } from "storybook/test";
 import { monthlySubscriptionCents, type SubscriptionCostReport, type CostDataQualityReport } from "@paperclipai/shared";
 import { Costs } from "@/pages/Costs";
 import { ToastViewport } from "@/components/ToastViewport";
+import { queryKeys } from "@/lib/queryKeys";
 
 function fixture(): SubscriptionCostReport {
   const zero = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costCents: "0", eventCount: 0, estimatedEventCount: 0, unpricedEventCount: 0 };
@@ -27,7 +28,7 @@ function fixture(): SubscriptionCostReport {
 }
 
 /** Production Costs page; only API responses are fixtures. Edits persist in the story. */
-function SubscriptionCostsStory({ unknownPrice = false, stale = false, costGaps = false }: { unknownPrice?: boolean; stale?: boolean; costGaps?: boolean }) {
+function SubscriptionCostsStory({ unknownPrice = false, stale = false, costGaps = false, membershipRole = "owner" }: { unknownPrice?: boolean; stale?: boolean; costGaps?: boolean; membershipRole?: "owner" | "admin" }) {
   const [ready, setReady] = useState(false);
   const client = useQueryClient();
   useLayoutEffect(() => {
@@ -55,6 +56,9 @@ function SubscriptionCostsStory({ unknownPrice = false, stale = false, costGaps 
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, window.location.origin);
       const base = "/api/companies/company-storybook/";
       const path = url.pathname.startsWith(base) ? url.pathname.slice(base.length) : "";
+      // The By user card is owner-only (PAR-16278); the role decides whether it renders.
+      if (url.pathname === "/api/cli-auth/me") return Response.json({ user: null, userId: "sample-user", source: "session", keyId: null, isInstanceAdmin: false,
+        companyIds: ["company-storybook"], memberships: [{ companyId: "company-storybook", membershipRole, status: "active" }] });
       if (path === "costs/subscriptions/refresh") return Response.json({ status: "accepted" }, { status: 202 });
       if (path === "costs/subscriptions") return Response.json(report);
       if (path === "costs/data-quality") return Response.json(details);
@@ -94,9 +98,9 @@ function SubscriptionCostsStory({ unknownPrice = false, stale = false, costGaps 
       if (path.startsWith("costs/")) return Response.json([]);
       return original(input, init);
     };
-    client.removeQueries({ queryKey: ["cost-subscriptions"] }); client.removeQueries({ queryKey: ["costs"] }); setReady(true);
-    return () => { window.fetch = original; client.removeQueries({ queryKey: ["cost-subscriptions"] }); client.removeQueries({ queryKey: ["costs"] }); };
-  }, [client, unknownPrice, stale, costGaps]);
+    client.removeQueries({ queryKey: ["cost-subscriptions"] }); client.removeQueries({ queryKey: ["costs"] }); client.removeQueries({ queryKey: queryKeys.access.currentBoardAccess }); setReady(true);
+    return () => { window.fetch = original; client.removeQueries({ queryKey: ["cost-subscriptions"] }); client.removeQueries({ queryKey: ["costs"] }); client.removeQueries({ queryKey: queryKeys.access.currentBoardAccess }); };
+  }, [client, unknownPrice, stale, costGaps, membershipRole]);
   return ready ? <><Costs embedded hideBudgetsTab /><ToastViewport /></> : null;
 }
 
@@ -119,6 +123,7 @@ export const Overview: Story = { play: async ({ canvasElement }) => {
   const canvas = within(canvasElement);
   await expect(await canvas.findByText("API spend")).toBeVisible();
   await expect(await canvas.findByText("$120.00")).toBeVisible();
+  await expect(await canvas.findByText("By user")).toBeVisible();
   await expect(canvas.queryByRole("button", { name: "12 estimated charges" })).not.toBeInTheDocument();
   await expect(canvas.queryByText(/Includes 12 estimated charges/)).not.toBeInTheDocument();
 } };
@@ -132,6 +137,13 @@ export const AccountDetails: Story = { play: async ({ canvasElement }) => {
 export const UnknownPrice: Story = { args: { unknownPrice: true } };
 export const ProviderUnavailable: Story = { args: { stale: true } };
 export const Mobile: Story = { globals: { viewport: { value: "mobile1", isRotated: false } } };
+/** A company admin is not an owner: no By user card, no request, no banner (PAR-16278). */
+export const MobileNonOwner: Story = { args: { membershipRole: "admin" }, globals: { viewport: { value: "mobile1", isRotated: false } }, play: async ({ canvasElement }) => {
+  const canvas = within(canvasElement);
+  await expect(await canvas.findByText("API spend")).toBeVisible();
+  await expect(canvas.queryByText("By user")).not.toBeInTheDocument();
+  await expect(canvas.queryByText(/User costs could not/)).not.toBeInTheDocument();
+} };
 export const CostDataQuality: Story = { args: { costGaps: true }, play: async ({ canvasElement }) => {
   const canvas = within(canvasElement);
   await expect(await canvas.findByRole("button", { name: "5 run costs unavailable" })).toHaveAttribute("aria-expanded", "false");

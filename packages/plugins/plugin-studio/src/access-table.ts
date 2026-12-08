@@ -26,26 +26,28 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   // The caller's own role, which the page reads first to lay itself out; it names no record.
   me: ANY_MEMBER("returns only the caller's own role, which every Studio page reads to lay itself out"),
 
-  // Credit caps, the Higgsfield balance and agent limits. The handlers still allow only an owner (or an admin for an agent limit).
-  ...rows(SETTINGS_EDIT, ["set-cap", "set-balance", "set-agent-limit"]),
+  // Credit caps, the Higgsfield balance, agent limits and spend by member. The handlers still allow only an owner (or an admin for an agent limit).
+  ...rows(SETTINGS_EDIT, ["set-cap", "set-balance", "set-agent-limit", "member-usage"]),
 
   // Page actions.
   ...rows(VIEW, [
     "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "board-client", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
     "prompt-templates", "canvas-templates", "canvas-text-drafts",
     "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats", "video-edit-brand-kit-get",
-    "video-edit-template-list",
+    "video-edit-template-list", "video-edit-transcript", "studio-search-stock", "studio-qa-asset", "studio-chat-get",
   ]),
   ...rows(CREATE, [
     "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
     "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
+    "gemini-write", "video-edit-motion-card", "studio-import-stock", "studio-chat-send", "studio-chat-reset",
   ]),
   ...rows(EDIT, [
-    "review", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
+    "review", "request-partner-signoff", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
     "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
-    "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-voiceover",
-    "video-edit-music", "video-edit-cancel-render", "video-edit-version-save", "video-edit-restore", "video-edit-brand-kit-save",
-    "video-edit-apply-brand-kit",
+    "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-remove-background", "video-edit-use-cut-out",
+    "video-edit-change-background", "video-edit-cancel-matte", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-cut-ranges",
+    "video-edit-voiceover", "video-edit-music", "video-edit-add-sfx", "video-edit-cancel-render", "video-edit-version-save",
+    "video-edit-restore", "video-edit-brand-kit-save", "video-edit-apply-brand-kit",
   ]),
   ...rows(DELETE, ["delete-prompt-template", "delete-canvas-template", "canvas-archive", "video-edit-delete"]),
   // Saving to Drive and read-only share links take work out of Studio; the share list carries the secret link paths.
@@ -53,19 +55,24 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
 
   // Agent tools: the person the run works for needs the same permission as the matching page action.
   ...rows(VIEW, [
-    "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset",
-    "tool:studio-drive-transfer", "tool:studio-brand-kit",
+    "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset", "tool:studio-qa-asset",
+    "tool:studio-drive-transfer", "tool:studio-brand-kit", "tool:studio-search-stock",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
-    "tool:video-edit-template-list",
+    "tool:video-edit-template-list", "tool:video-edit-versions-list", "tool:video-edit-transcript",
   ]),
   ...rows(CREATE, [
-    "tool:studio-estimate", "tool:studio-generate", "tool:studio-lipsync", "tool:studio-import-from-attachment", "tool:canvas-create-from-brief",
+    "tool:studio-estimate", "tool:studio-generate", "tool:studio-lipsync", "tool:studio-import-from-attachment", "tool:studio-import-stock",
+    "tool:canvas-create-from-brief",
     "tool:video-edit-create", "tool:video-edit-render", "tool:video-edit-template-save", "tool:video-edit-from-template",
+    "tool:video-edit-motion-card", "tool:studio-write",
   ]),
   ...rows(EDIT, [
-    "tool:studio-review-asset", "tool:studio-link-asset", "tool:canvas-write-text",
-    "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-voiceover", "tool:video-edit-music",
-    "tool:video-edit-cut-to-beat", "tool:video-edit-cut-silences", "tool:video-edit-cancel-render",
+    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text",
+    "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-remove-background",
+    "tool:video-edit-use-cut-out", "tool:video-edit-change-background", "tool:video-edit-cancel-matte",
+    "tool:video-edit-voiceover", "tool:video-edit-music", "tool:video-edit-add-sfx",
+    "tool:video-edit-cut-to-beat", "tool:video-edit-cut-silences", "tool:video-edit-cut-ranges", "tool:video-edit-cancel-render",
+    "tool:video-edit-version-save", "tool:video-edit-restore",
     // get and save in one tool: the row asks for edit, the stricter of the two.
     "tool:video-edit-brand-kit",
     "tool:video-edit-apply-brand-kit",

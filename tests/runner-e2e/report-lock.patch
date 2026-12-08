@@ -1,9 +1,9 @@
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 97cbf7b..851e65a 100644
+index de52e98..6afa650 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -43,7 +43,7 @@ patchedDependencies:
-     hash: 6st5fzvttegjv64llnfegwwpca
+     hash: v2cep2q7yypkjhi5dkmsjowvfe
      path: patches/acpx@0.12.0.patch
    acpx@0.13.1:
 -    hash: ujlgpkxl4mvt34bejc3uxyvthq
@@ -20,7 +20,7 @@ index 97cbf7b..851e65a 100644
        ajv:
          specifier: ^8.20.0
          version: 8.20.0
-@@ -1021,7 +1021,7 @@ importers:
+@@ -1598,7 +1598,7 @@ importers:
          version: 8.18.0
        acpx:
          specifier: 0.13.1
@@ -29,7 +29,7 @@ index 97cbf7b..851e65a 100644
        ai:
          specifier: 7.0.130
          version: 7.0.130(zod@4.6.7)
-@@ -13916,7 +13916,7 @@ snapshots:
+@@ -14789,7 +14789,7 @@ snapshots:
        - bare-buffer
        - react-native-b4a
  

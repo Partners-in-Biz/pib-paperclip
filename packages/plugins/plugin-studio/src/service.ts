@@ -7,8 +7,10 @@ import { capCheck, capHistory, currentPeriod, isAgentLimitKey, listCaps, usage }
 import { StudioConfig } from "./config.js";
 import { providerOptions, providerStatus } from "./providers/registry.js";
 import { musicCapCredits, musicUsage, STABLE_AUDIO_MONTHLY_USD_CAP } from "./music/stable-audio-price.js";
+import { GEMINI_MONTHLY_USD_CAP, geminiCapCredits, geminiUsage } from "./gemini/price.js";
 import { USD_PER_CREDIT } from "./seedance-price.js";
-import { PAGE_MODELS, UNAVAILABLE_MODELS } from "./page.js";
+import { pageModelsFor } from "./page.js";
+import { fakeProviderOn } from "./provider.js";
 import { assertListOpen } from "./scope.js";
 
 /** A cap key of one client (`company:<id>`, `contact:<id>`), not the company's or an agent's. */
@@ -69,6 +71,23 @@ async function musicUsageView(ctx: PluginContext, period: string) {
   }
 }
 
+/** Gemini's shared USD 30 monthly cap (PAR-16129). Same rules as music: a failed read is "unknown" and hides nothing else. */
+async function geminiUsageView(ctx: PluginContext, period: string) {
+  try {
+    const used = await geminiUsage(ctx, period);
+    const cents = (credits: number) => Math.round(credits * USD_PER_CREDIT * 100) / 100;
+    return { status: "ok" as const, provider: "gemini" as const, period, usedUsd: cents(used), capUsd: GEMINI_MONTHLY_USD_CAP, remainingUsd: Math.max(0, cents(geminiCapCredits() - used)) };
+  } catch {
+    return { status: "unknown" as const };
+  }
+}
+
+/** Whether Gemini models may be offered: the company's Gemini key resolves, or fake mode is on. Never throws. */
+export async function geminiReady(config: Pick<StudioConfig, "hasSecret">): Promise<boolean> {
+  if (fakeProviderOn()) return true;
+  return config.hasSecret("gemini.apiKey").catch(() => false);
+}
+
 /**
  * The Studio page's data. The host checks the caller's company access (see worker.ts); the owner check is on the write
  * action. A restricted member gets no client: no client list, cap, usage or file. With core's answer missing it is
@@ -92,7 +111,14 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
   const history = restricted ? allHistory.filter((h) => !isClientKey(h.scopeKey)) : allHistory;
   assertListOpen(clients.length > 0 || assets.some((a) => a.client) || caps.some((c) => isClientKey(c.scopeKey)) || history.some((h) => isClientKey(h.scopeKey)), restriction);
   // Every option per capability (stt, tts, lipsync) with its price, quality note and default flag (PAR-8436).
-  const providerChoices = await providerOptions(new StudioConfig(ctx, companyId));
+  const cfg = new StudioConfig(ctx, companyId);
+  const providerChoices = await providerOptions(cfg);
+  const [gemini, pexelsKey, pixabayKey] = await Promise.all([
+    geminiReady(cfg),
+    cfg.stockKey("pexels"),
+    cfg.stockKey("pixabay"),
+  ]);
+  const stockProviders = { pexels: Boolean(pexelsKey), pixabay: Boolean(pixabayKey) };
   const clientUsage = await Promise.all(
     caps
       .filter((c) => isClientKey(c.scopeKey))
@@ -108,6 +134,7 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
     providers,
     providerOptions: providerChoices,
     musicUsage: await musicUsageView(ctx, period),
+    geminiUsage: await geminiUsageView(ctx, period),
     caps,
     clientUsage,
     history,
@@ -118,7 +145,9 @@ export async function overview(ctx: PluginContext, companyId: string, restrictio
       .filter((a) => a.status !== "terminated")
       .map((a) => ({ id: String(a.id), name: String(a.name ?? a.id), title: a.title ?? null }))
       .sort((a, b) => a.name.localeCompare(b.name)),
-    models: PAGE_MODELS,
-    unavailableModels: UNAVAILABLE_MODELS,
+    ...pageModelsFor(gemini),
+    // "Write with Gemini" and "Write script" show only when this is true (PAR-16134).
+    geminiWrite: gemini,
+    stockProviders,
   };
 }

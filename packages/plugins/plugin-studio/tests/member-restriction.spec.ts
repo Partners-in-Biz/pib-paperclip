@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope, actingRestriction, MEMBER_RESTRICTED, MEMBER_RESTRICTION_UNAVAILABLE } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, accessGrantScope, actingRestriction, MEMBER_RESTRICTED, MEMBER_RESTRICTION_UNAVAILABLE } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
 import { PAGE_MODELS } from "../src/page.js";
 import plugin from "../src/worker.js";
@@ -29,6 +29,9 @@ const OWN_EDIT = "a1600000-0000-4000-8000-0000000000e1";
 const CLIENT_EDIT = "a1600000-0000-4000-8000-0000000000e2";
 const OWN_RENDER = "a1600000-0000-4000-8000-0000000000d1";
 const CLIENT_RENDER = "a1600000-0000-4000-8000-0000000000d2";
+/** Background removal jobs (PAR-10277): one of own work, one filed under the client. */
+const OWN_MATTE = "a1600000-0000-4000-8000-0000000000a1";
+const CLIENT_MATTE = "a1600000-0000-4000-8000-0000000000a2";
 const MODEL = PAGE_MODELS.find((m) => m.kind === "image" && m.minRefs === 0)!.id;
 
 type Mode = "off" | "report" | "enforce";
@@ -66,6 +69,11 @@ const renderRow = (id: string, client: boolean) => ({
   asset_id: null, preview_r2_key: null, error: null, stderr_tail: null, started_at: null, finished_at: null, created_at: new Date().toISOString(),
 });
 
+const matteRow = (id: string, client: boolean) => ({
+  id, status: "succeeded", asset_id: id, client_kind: client ? "company" : null, client_ref: client ? CLIENT : null,
+  params: { job: "matte", engine: "local-fast", editId: client ? CLIENT_EDIT : OWN_EDIT, clipId: "c1", assetId: "v", version: 1, in: 0, out: 2, background: "#00FF00", matteAssetId: "m" },
+});
+
 const genRow = (id: string, client: boolean) => ({
   id, group_id: id, status: "queued", model: "m", name: id, asset_id: null, estimated_credits: 1, error_message: null, created_at: new Date().toISOString(),
   client_kind: client ? "company" : null, client_ref: client ? CLIENT : null,
@@ -99,6 +107,7 @@ async function studio(only?: ClientSource) {
     if (/ORDER BY a\.created_at/.test(sql)) return inScope(sql, [assetRow(OWN_ASSET, false), ...(has("assets") ? [assetRow(CLIENT_ASSET, true)] : [])]);
     if (/GROUP BY a\.status/.test(sql)) return [{ status: "draft", n: inScope(sql, [assetRow(OWN_ASSET, false), assetRow(CLIENT_ASSET, true)]).length }];
     if (/a\.client_ref IS NOT NULL LIMIT 1/.test(sql)) return [{ one: 1 }];
+    if (/FROM \S+\.generations WHERE company_id = \$1 AND id = \$2 AND provider = 'local'/.test(sql)) return params[1] === OWN_MATTE ? [matteRow(OWN_MATTE, false)] : params[1] === CLIENT_MATTE ? [matteRow(CLIENT_MATTE, true)] : [];
     if (/FROM \S+\.generations WHERE company_id = \$1 AND group_id IN/.test(sql)) {
       const asked = JSON.parse(String(params[1])) as string[];
       return inScope(sql, [genRow("own-group", false), genRow("client-group", true)]).filter((row) => asked.includes(row.group_id));
@@ -124,6 +133,8 @@ async function studio(only?: ClientSource) {
   await plugin.definition.setup(harness.ctx);
   // Setup's access row is stored (off): with none, the guard refuses a restricted member before Studio's own rules (H3a).
   await harness.ctx.state.set(accessCompanyScope(CO), { mode: "off", rev: 1, userIds: [], receivedAt: new Date().toISOString() });
+  // PAR-15255 3.4: core restricted means the grant decides even with Setup off, so he holds one (Studio's own rules are under test here).
+  await harness.ctx.state.set(accessGrantScope(CO, RESTRICTED), { preset: "fullAccess", allow: [], deny: [], linkedCompanyIds: [], scopeOverrides: {} });
   configReads.mockClear();
   // Drive, brand kit and Social all go out over the event bus: a refused call must emit nothing.
   const emit = vi.spyOn(harness.ctx.events, "emit");
@@ -422,6 +433,12 @@ const BOARD_AND_EDIT_WORK: Array<[string, Record<string, unknown>]> = [
   ["video-edit-apply-ops", { editId: CLIENT_EDIT, baseRevision: 1, ops: [] }],
   ["video-edit-caption", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-reframe", { editId: CLIENT_EDIT, clipId: "c1" }],
+  ["video-edit-remove-background", { editId: CLIENT_EDIT, clipId: "c1" }],
+  ["video-edit-use-cut-out", { editId: CLIENT_EDIT, clipId: "c1", generationId: "g1", baseRevision: 1 }],
+  // The job's own gate (worker.ts reach): an edit the member may open, a client's job.
+  ["video-edit-use-cut-out", { editId: OWN_EDIT, clipId: "c1", generationId: CLIENT_MATTE, baseRevision: 1 }],
+  ["video-edit-change-background", { generationId: CLIENT_MATTE, background: "#112233" }],
+  ["video-edit-cancel-matte", { generationId: CLIENT_MATTE }],
   ["video-edit-detect-beats", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-to-beat", { editId: CLIENT_EDIT, clipId: "c1" }],
   ["video-edit-cut-silences", { editId: CLIENT_EDIT, clipId: "c1" }],
@@ -476,6 +493,18 @@ describe("Studio person path: client boards and video edits are closed to restri
     // Own work's video brand kit (PAR-10185): a restricted member reads and saves it.
     expect(await harness.performAction("video-edit-brand-kit-save", { kit: { handle: "@us" } }, as)).toMatchObject({ scope: "own", stored: { handle: "@us" } });
     expect(await harness.performAction("video-edit-brand-kit-get", {}, as)).toMatchObject({ scope: "own", crm: "none", stored: { handle: "@us" } });
+  });
+
+  it("background removal jobs: own work stays open to a restricted member; others reach a client's job past the person gate", async () => {
+    const { harness } = await studio();
+    const as = { companyId: CO, actor: restricted };
+    expect(await harness.performAction("video-edit-cancel-matte", { generationId: OWN_MATTE }, as)).toEqual({ generationId: OWN_MATTE, cancelled: true, wasRunning: false });
+    expect(await harness.performAction("video-edit-change-background", { generationId: OWN_MATTE, background: "#112233" }, as)).toEqual({ generationId: OWN_MATTE, status: "matte_queued" });
+    const member = { companyId: CO, actor: actorFor("member", "enforce") };
+    expect(await harness.performAction("video-edit-cancel-matte", { generationId: CLIENT_MATTE }, member)).toEqual({ generationId: CLIENT_MATTE, cancelled: true, wasRunning: false });
+    expect(await harness.performAction("video-edit-change-background", { generationId: CLIENT_MATTE, background: "#112233" }, member)).toEqual({ generationId: CLIENT_MATTE, status: "matte_queued" });
+    // Past the person gate, the edit's own client rule still refuses a client's cut-out in an own edit.
+    expect(await harness.performAction("video-edit-use-cut-out", { editId: OWN_EDIT, clipId: "c1", generationId: CLIENT_MATTE, baseRevision: 1 }, member)).toEqual(refused("wrong_client"));
   });
 
   it("core's answer missing: the video edit list is refused when a client's edit is in it, own work still lists", async () => {

@@ -27,7 +27,7 @@ import { isCanaryId } from "./canary-flag.js";
 import { approvalsOfSubject, type ApprovalRecord, type ClientKey } from "./care-store.js";
 import { clientContacts, clientInfo, clientProjectOf, firstName, logOnClient, pickRecipient } from "./care-clients.js";
 import { dealPipelineId, getDeal, insertActivityOnce, listStages, saveDeal, stageKind } from "./db.js";
-import { CrmError, type Viewer } from "./domain.js";
+import { CrmError, wakeCauseOf, type Viewer } from "./domain.js";
 import { appendEvent, loadTrail } from "./esign-audit.js";
 import { generatePageId, pagesWritable } from "./esign-pages.js";
 import {
@@ -418,7 +418,7 @@ async function requireDoc(ctx: PluginContext, viewer: Viewer, params: Record<str
 }
 
 /** The issue that holds the document: opened once (origin `crm:esign:<id>`), in the client's own project. */
-async function ensureWorkIssue(ctx: PluginContext, doc: SignDocument, clientName: string): Promise<string> {
+async function ensureWorkIssue(ctx: PluginContext, doc: SignDocument, clientName: string, cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null): Promise<string> {
   if (doc.issueId) return doc.issueId;
   const client = { kind: doc.clientKind, id: doc.clientRef };
   const prefix = await companyPrefix(ctx, doc.companyId);
@@ -440,6 +440,7 @@ async function ensureWorkIssue(ctx: PluginContext, doc: SignDocument, clientName
     ].join("\n"),
     assignee: await teamAssignee(ctx, doc.companyId, "deal-desk"),
     wakeReason: "A document needs signing",
+    cause,
     projectId: await clientProjectOf(ctx, doc.companyId, client),
   });
   await patchDoc(ctx, doc.companyId, doc.id, { issueId });
@@ -473,7 +474,7 @@ export async function sendForSignatureTool(ctx: PluginContext, viewer: Viewer, p
   const won = await moveDoc(ctx, doc.companyId, doc.id, ["draft", "expired"], { status: "awaiting_approval", expiresAt: null, recipientContactId: contact.id, recipientName: contact.name, recipientEmail: email });
   if (!won) throw new CrmError("The document changed while you were sending it. Look at it again with get-sign-document.");
   const fresh = (await getDoc(ctx, doc.companyId, doc.id)) ?? doc;
-  const issueId = await ensureWorkIssue(ctx, fresh, name);
+  const issueId = await ensureWorkIssue(ctx, fresh, name, wakeCauseOf(viewer));
   const saved = await writeIssueDocument(ctx, fresh, issueId, AGREEMENT_DOC_KEY, `${fresh.title} (the text to be signed)`, fresh.content);
   const mail = esignEmail({ kind: "request", title: fresh.title, recipientName: contact.name, brand: await brandName(ctx, doc.companyId) });
   const earlier = await approvalsOfSubject(ctx, doc.companyId, "esign_request", doc.id);

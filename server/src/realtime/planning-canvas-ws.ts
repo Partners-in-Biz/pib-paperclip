@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import type { Duplex } from "node:stream";
+import { clearInterval as clearNodeInterval, setInterval as setNodeInterval } from "node:timers";
 import { and, eq, isNull } from "drizzle-orm";
 import { agentApiKeys, agents, authUsers, planningCanvases, type Db } from "@paperclipai/db";
 import type { LiveEvent, PlanningCanvasAccessLevel } from "@paperclipai/shared";
@@ -11,6 +12,7 @@ import type { AuthorizationActor } from "../services/authorization.js";
 import { subscribeAllCompanyLiveEvents } from "../services/live-events.js";
 import { loadActorMemberships } from "../services/member-restriction/actor-memberships.js";
 import { planningCanvasAccessAtLeast, planningCanvasAccessResolver } from "../services/planning-canvas-access.js";
+import { planningCanvasPartnerLevel, redactPlanningCanvasItemForPartner } from "../services/planning-canvas-partner-access.js";
 import {
   subscribeAllPlanningCanvasEvents,
   subscribePlanningCanvasBoard,
@@ -46,12 +48,22 @@ import {
  * by a timer once its last check is older than `recheckAfterMs`. A socket
  * whose last good check is older than `staleAfterMs` gets no fan-out until a
  * re-check passes; then it gets `resync`. Below `view`: `access.revoked`, close.
+ *
+ * Partners (M5b, PAR-16424): a person of a linked partner company with a
+ * direct share is admitted through `planningCanvasPartnerLevel`, the same
+ * resolver as REST, and re-resolved the same way (an `access.changed`
+ * `partner_share` event revokes at once; member changes of the partner
+ * company count too). A partner socket gets every item redacted with
+ * `redactPlanningCanvasItemForPartner` and no host user or agent ids: other
+ * sockets' presence and an op's actor carry an opaque id unless it is the reader.
  */
 
 export const PLANNING_CANVAS_WS_MAX_PAYLOAD = 16 * 1024;
 export const PLANNING_CANVAS_WS_OPS_INLINE_MAX = 32 * 1024;
 export const PLANNING_CANVAS_WS_MAX_MESSAGES_PER_SECOND = 30;
 export const PLANNING_CANVAS_WS_CLOSE_REVOKED = 4403;
+/** The actor id a partner socket gets for anyone but itself (M5b, PAR-16424). */
+export const PLANNING_CANVAS_WS_HIDDEN_ACTOR_ID = "hidden";
 /** The raw answer to every refused canvas upgrade: the REST unknown-id body as a 404. */
 export const PLANNING_CANVAS_WS_DENIED =
   "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nPlanning canvas board not found";
@@ -129,6 +141,8 @@ interface Client {
   /** True for an agent on a personal board: it holds the board through a grant row. */
   viaGrant: boolean;
   level: PlanningCanvasAccessLevel;
+  /** The partner company the socket holds the board through, or null for the host's own members and agents. */
+  partnerCompanyId: string | null;
   checkedAt: number;
   checking: Promise<void> | null;
   recheckQueued: boolean;
@@ -259,12 +273,15 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     return !row.holds?.includes("setup") && row.status !== "terminated" && row.status !== "pending_approval";
   }
 
-  /** The caller's level on the board; `none` for every kind of refusal. */
+  /** The caller's level on the board; `none` for every kind of refusal. A member's own level wins over a partner share. */
   async function resolveLevel(actor: AuthorizationActor, apiKeyId: string | null, target: PlanningCanvasWsTarget) {
     const board = await loadBoard(target.companyId, target.boardId);
-    if (!board || !(await agentKeyUsable(actor, apiKeyId))) return { board, level: "none" as const };
+    if (!board || !(await agentKeyUsable(actor, apiKeyId))) return { board, level: "none" as const, partnerCompanyId: null };
     const full = await withMemberships(db, actor, board.companyId);
-    return { board, level: await planningCanvasAccessResolver(db, full)(board) };
+    const level = await planningCanvasAccessResolver(db, full)(board);
+    if (level !== "none") return { board, level, partnerCompanyId: null };
+    const partner = await planningCanvasPartnerLevel(db, full, board);
+    return { board, level: partner?.level ?? ("none" as const), partnerCompanyId: partner?.partnerCompanyId ?? null };
   }
 
   function revoke(client: Client) {
@@ -288,13 +305,14 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     }
     const startedAt = now();
     client.checking = resolveLevel(client.baseActor, client.apiKeyId, client)
-      .then(({ board, level }) => {
+      .then(({ board, level, partnerCompanyId }) => {
         if (client.closed) return;
         if (!board || !planningCanvasAccessAtLeast(level, "view")) {
           revoke(client);
           return;
         }
         client.level = level;
+        client.partnerCompanyId = partnerCompanyId;
         client.checkedAt = startedAt;
         if (client.missedRevision !== null) {
           client.missedRevision = null;
@@ -314,25 +332,40 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     return client.checking;
   }
 
-  function presenceOf(client: Client) {
-    return { clientId: client.id, actor: client.who, ...client.presence };
+  /**
+   * `actor` as `viewer` may see it: as is for the host's own sockets; for a
+   * partner only its own id, any other id becomes the opaque `masked` (a
+   * string, so clients keep parsing the message).
+   */
+  function actorFor(viewer: Client, actor: PlanningCanvasEventActor, masked = PLANNING_CANVAS_WS_HIDDEN_ACTOR_ID): PlanningCanvasEventActor {
+    if (viewer.partnerCompanyId === null) return actor;
+    return actor.type === viewer.who.type && actor.id === viewer.who.id ? actor : { type: actor.type, id: masked };
   }
 
-  function opsMessage(event: Extract<PlanningCanvasEvent, { type: "ops.applied" }>) {
+  /** A masked peer keeps a per-socket id (random, per connection), so a partner still tells peers apart. */
+  function presenceOf(client: Client, viewer: Client) {
+    return { clientId: client.id, actor: actorFor(viewer, client.who, `peer-${client.id}`), ...client.presence };
+  }
+
+  function opsMessage(
+    event: Extract<PlanningCanvasEvent, { type: "ops.applied" }>,
+    actor: PlanningCanvasEventActor = event.actor,
+    items = event.items,
+  ) {
     const full = JSON.stringify({
       type: "ops.applied",
       revision: event.revision,
-      actor: event.actor,
+      actor,
       purgedThroughRevision: event.purgedThroughRevision,
-      items: event.items,
+      items,
     });
     if (Buffer.byteLength(full) <= PLANNING_CANVAS_WS_OPS_INLINE_MAX) return full;
     return JSON.stringify({
       type: "ops.applied",
       revision: event.revision,
-      actor: event.actor,
+      actor,
       purgedThroughRevision: event.purgedThroughRevision,
-      keys: event.items.map((item) => item.key),
+      keys: items.map((item) => item.key),
       truncated: true,
     });
   }
@@ -345,10 +378,16 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       return;
     }
     const message = opsMessage(event);
+    let redacted: typeof event.items | null = null;
     for (const client of entry.clients) {
       if (client.closed) continue;
       if (fresh(client)) {
-        send(client, message);
+        if (client.partnerCompanyId === null) {
+          send(client, message);
+        } else {
+          redacted ??= event.items.map(redactPlanningCanvasItemForPartner);
+          send(client, opsMessage(event, actorFor(client, event.actor), redacted));
+        }
       } else {
         client.missedRevision = Math.max(client.missedRevision ?? 0, event.revision);
         void recheck(client);
@@ -405,8 +444,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       return;
     }
     client.presence = { cursor: parsed.cursor, selection: parsed.selection, viewport: parsed.viewport };
-    const update = JSON.stringify({ type: "presence.update", ...presenceOf(client) });
-    for (const peer of readers(client.boardId, client)) send(peer, update);
+    for (const peer of readers(client.boardId, client)) send(peer, { type: "presence.update", ...presenceOf(client, peer) });
   }
 
   function connect(ws: WsSocket, client: Omit<Client, "ws">) {
@@ -420,9 +458,8 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     ws.on("close", () => detach(full));
     ws.on("error", (err) => logger.warn({ err, boardId: full.boardId }, "planning canvas websocket client error"));
     const peers = readers(full.boardId, full);
-    send(full, { type: "presence.snapshot", clientId: full.id, level: full.level, peers: peers.map(presenceOf) });
-    const joined = JSON.stringify({ type: "presence.update", ...presenceOf(full) });
-    for (const peer of peers) send(peer, joined);
+    send(full, { type: "presence.snapshot", clientId: full.id, level: full.level, peers: peers.map((peer) => presenceOf(peer, full)) });
+    for (const peer of peers) send(peer, { type: "presence.update", ...presenceOf(full, peer) });
     return full;
   }
 
@@ -435,12 +472,12 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     const apiKeyId = context.apiKeyId ?? null;
     let startedAt = now();
     let epochAtStart = accessEpoch;
-    let { board, level } = await resolveLevel(context.actor, apiKeyId, target);
+    let { board, level, partnerCompanyId } = await resolveLevel(context.actor, apiKeyId, target);
     // An access event during the read may have come after it: read again (bounded).
     for (let retry = 0; retry < 3 && accessEpoch !== epochAtStart; retry += 1) {
       startedAt = now();
       epochAtStart = accessEpoch;
-      ({ board, level } = await resolveLevel(context.actor, apiKeyId, target));
+      ({ board, level, partnerCompanyId } = await resolveLevel(context.actor, apiKeyId, target));
     }
     if (!board || !planningCanvasAccessAtLeast(level, "view")) {
       writeDenied(socket);
@@ -464,6 +501,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
         who,
         viaGrant: who.type === "agent" && boardScope === "personal",
         level,
+        partnerCompanyId,
         checkedAt: startedAt,
         checking: null,
         recheckQueued: false,
@@ -493,7 +531,8 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     if (!memberChange && !grantIssueClosed) return;
     accessEpoch += 1;
     for (const client of [...allClients()]) {
-      if (client.companyId !== event.companyId) continue;
+      // A partner socket also answers to member changes of its own (partner) company.
+      if (client.companyId !== event.companyId && client.partnerCompanyId !== event.companyId) continue;
       if (memberChange || client.viaGrant) void recheck(client);
     }
   });
@@ -518,14 +557,15 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     }
     return Promise.all(checks).then(() => undefined);
   }
-  const timer = setInterval(() => void tick(), opts.tickMs ?? 15_000);
+  // node:timers binding: keeps this hub poll out of startup tests that spy on globalThis.setInterval.
+  const timer = setNodeInterval(() => void tick(), opts.tickMs ?? 15_000);
   timer.unref?.();
 
   let closed = false;
   function close() {
     if (closed) return;
     closed = true;
-    clearInterval(timer);
+    clearNodeInterval(timer);
     unsubscribeActivity();
     unsubscribeCanvas();
     for (const client of [...allClients()]) {

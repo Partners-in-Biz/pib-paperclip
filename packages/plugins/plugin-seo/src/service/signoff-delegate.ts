@@ -12,7 +12,8 @@ import * as db from "../db.js";
 import { sprintLabel } from "../engine/copy.js";
 import { openItems } from "../engine/needs-you.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
-import { companyInfo, errorMessage, type Env } from "./common.js";
+import { isFrozenSprint } from "../engine/sprint.js";
+import { companyInfo, errorMessage, type Env, type WakeCause } from "./common.js";
 import { commentOn, getIssue, OPEN_ISSUE_STATUSES, openIssue, patchIssue } from "./issues.js";
 import { currentDigest } from "./needs-you.js";
 import { delegateAgentIds } from "./signoff.js";
@@ -65,12 +66,13 @@ async function grantable(env: Env, sprint: db.Sprint, delegate: string): Promise
 
 type IssueRow = { id: string; status?: unknown; description?: string | null; createdAt?: unknown };
 
-export async function syncSignoffDelegateIssue(env: Env, companyId: string, sprintId: string): Promise<void> {
+export async function syncSignoffDelegateIssue(env: Env, companyId: string, sprintId: string, wake: WakeCause = {}): Promise<void> {
   const sprint = await db.getSprint(env.ctx.db, companyId, sprintId);
-  if (!sprint || isRehearsalSprint(sprint)) return;
+  // A paused sprint opens or changes no delegate issue (PAR-15785); the next sync after resume does.
+  if (!sprint || isRehearsalSprint(sprint) || isFrozenSprint(sprint)) return;
   const delegate = (await delegateAgentIds(env, companyId))[0] ?? null;
-  const items = delegate ? await grantable(env, sprint, delegate) : [];
-  const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 20 })) as IssueRow[];
+  let items = delegate ? await grantable(env, sprint, delegate) : [];
+  const found = (await env.ctx.issues.list({ companyId, originKind: ORIGIN.signoffDelegate, originId: originId(sprintId), limit: 200 })) as IssueRow[];
   const open = found
     .filter((i) => OPEN_ISSUE_STATUSES.has(String(i.status)))
     .sort((a, b) => (Date.parse(String(a.createdAt)) || 0) - (Date.parse(String(b.createdAt)) || 0) || a.id.localeCompare(b.id));
@@ -85,6 +87,10 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
     return;
   }
   if (!current) {
+    // PAR-16446: a key already put on an earlier card (cancelled, done) is not raised again; the daily run made the same card every day.
+    const told = new Set(found.filter((i) => !OPEN_ISSUE_STATUSES.has(String(i.status))).flatMap((i) => [...String(i.description ?? "").matchAll(KEY_LINE)].map((m) => m[1]!)));
+    items = items.filter((i) => !told.has(i.key));
+    if (items.length === 0) return;
     await openIssue(env, {
       companyId,
       sprint,
@@ -97,6 +103,7 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
       priority: "medium",
       wake: true,
       wakeReason: "Sign-offs are waiting for you (sign-off delegate)",
+      wakeActor: wake,
     });
     return;
   }
@@ -108,13 +115,13 @@ export async function syncSignoffDelegateIssue(env: Env, companyId: string, spri
   await patchIssue(env, companyId, current.id, { description, title: issueTitle(sprint, items.length) });
   if (added.length === 0) return;
   await commentOn(env, companyId, current.id, `New sign-off${added.length === 1 ? "" : "s"} for you: ${added.map((i) => `${safe(i.title)} (key ${safe(i.key, 200)})`).join("; ")}.`);
-  await wakeIssue(env.ctx, current.id, companyId, "A new sign-off is waiting for you (sign-off delegate)");
+  await wakeIssue(env.ctx, current.id, companyId, "A new sign-off is waiting for you (sign-off delegate)", wake);
 }
 
 /** After a Needs you change or the daily job: a failure here never breaks the caller. */
-export async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string): Promise<void> {
+export async function tellSignoffDelegate(env: Env, companyId: string, sprintId: string, wake: WakeCause = {}): Promise<void> {
   try {
-    await syncSignoffDelegateIssue(env, companyId, sprintId);
+    await syncSignoffDelegateIssue(env, companyId, sprintId, wake);
   } catch (error) {
     env.ctx.logger.info("SEO sign-off delegate issue not synced", { sprintId, error: errorMessage(error) });
   }

@@ -245,6 +245,13 @@ vi.mock("../services/issue-code-review-gate-context.js", () => ({
   pickAutoReviewStageReviewer: vi.fn(async () => null),
 }));
 
+// The task person of a restricted member (PAR-15255 3.2) has its own tests;
+// this file's select mock answers every query with a run row.
+vi.mock("../services/heartbeat/task-person.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/heartbeat/task-person.js")>()),
+  taskRunAnswerFields: vi.fn(async () => ({})),
+}));
+
 vi.mock("../services/cross-issue-influence-limit.js", () => ({
   observeCrossIssueInfluence: mockObserveCrossIssueInfluence,
   crossIssueInfluenceLimitError: mockCrossIssueInfluenceLimitError,
@@ -313,7 +320,7 @@ function makeIssue(
 }
 
 function makeIssueUpdateReceipt(
-  existing: ReturnType<typeof makeIssue>,
+  existing: Omit<ReturnType<typeof makeIssue>, "assigneeAgentId"> & { assigneeAgentId: string | null },
   patch: Record<string, unknown>,
 ) {
   const fields = Object.fromEntries(

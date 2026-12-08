@@ -46,6 +46,20 @@ describe("resolveCallContext: where the call was opened", () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it("an agent detail page: that agent directly, no task, no read (0.5.3)", async () => {
+    const { api: a, get } = api(OPEN);
+    expect(await run(a, "/PAR/agents/sam")).toMatchObject({ kind: "chat", agentId: "a-dev", agentRef: "sam" });
+    expect(await run(a, "/PAR/agents/a-dev/voice")).toMatchObject({ kind: "chat", agentId: "a-dev", agentRef: "a-dev" });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("agent list tabs (/agents/all, /agents/new): fall back to default agent", async () => {
+    const { api: a, get } = api(OPEN);
+    expect(await run(a, "/PAR/agents/all")).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
+    expect(await run(a, "/PAR/agents/new")).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it("a page that is neither: the default agent, no task", async () => {
     const ctx = await run(api(OPEN).api, "/PAR/dashboard");
     expect(ctx).toMatchObject({ kind: "chat", agentId: "a-ceo", agentRef: null });
@@ -185,5 +199,22 @@ describe("required context and blockSent", () => {
 
   it("chatBody leaves a chat footer unchanged", () => {
     expect(chatBody("hi", { about: null, direct: true, block: null })).toBe("hi\n\n_Sent by voice: reply in short spoken sentences._");
+  });
+});
+
+describe("composer target overrides (canvas board chat)", () => {
+  it("uses agentIdOverride on a non-task page when no thread issue exists yet", async () => {
+    const ctx = await resolveCallContext(api(null).api, "c1", "/PAR/canvases/b1", AGENTS, {
+      agentIdOverride: "a-dev",
+    });
+    expect(ctx).toEqual({ kind: "chat", agentId: "a-dev", agentRef: "a-dev", blockSent: false, notes: [] });
+  });
+
+  it("uses issueRefOverride on a non-task page when a board chat thread exists", async () => {
+    const ctx = await resolveCallContext(api(OPEN, []).api, "c1", "/PAR/canvases/b1", AGENTS, {
+      agentIdOverride: "a-dev",
+      issueRefOverride: "i1",
+    });
+    expect(ctx).toMatchObject({ kind: "task", agentId: "a-dev", issueId: "i1", saveRef: "i1" });
   });
 });

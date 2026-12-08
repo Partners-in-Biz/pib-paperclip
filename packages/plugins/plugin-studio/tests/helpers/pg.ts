@@ -10,6 +10,9 @@ import { NAMESPACE } from "../../src/namespace.js";
 import { freePort } from "./free-port.js";
 import { bindLikeHost, validateExecute, validateMigration, validateQuery } from "./sql-guard.js";
 
+/** The core tables the manifest lets Studio read; the harness enforces the same list. */
+const CORE_READ_TABLES = ["heartbeat_runs"];
+
 const here = fileURLToPath(new URL(".", import.meta.url));
 export const PLUGIN_ROOT = join(here, "../..");
 const EMBEDDED = join(PLUGIN_ROOT, "../../db/node_modules/embedded-postgres/dist/index.js");
@@ -74,6 +77,10 @@ export async function startPg(opts?: { upTo?: string }): Promise<Pg> {
   await client.connect();
   await client.query("SET TIME ZONE 'UTC'");
   await client.query(`CREATE SCHEMA ${NAMESPACE}`);
+  // Core's table a plugin may read (manifest `coreReadTables`), with the columns Studio reads, so SQL naming it runs for real (PAR-16280).
+  await client.query(
+    "CREATE TABLE public.heartbeat_runs (id uuid PRIMARY KEY, company_id uuid NOT NULL, agent_id uuid NOT NULL, responsible_user_id text, context_snapshot jsonb NOT NULL DEFAULT '{}')",
+  );
   const migrations = join(PLUGIN_ROOT, "migrations");
   for (const file of readdirSync(migrations).sort()) {
     if (opts?.upTo && file.slice(0, 3) > opts.upTo) continue;
@@ -94,7 +101,7 @@ export async function startPg(opts?: { upTo?: string }): Promise<Pg> {
     namespace: NAMESPACE,
     // Rows cross the host's JSON RPC: dates arrive as ISO strings.
     query: async (sql, params = []) => {
-      validateQuery(sql, NAMESPACE, []);
+      validateQuery(sql, NAMESPACE, CORE_READ_TABLES);
       return JSON.parse(JSON.stringify((await run(sql, params)).rows));
     },
     execute: async (sql, params = []) => {

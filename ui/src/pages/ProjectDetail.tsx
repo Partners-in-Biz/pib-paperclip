@@ -11,6 +11,10 @@ import { issuesApi } from "../api/issues";
 import { agentsApi } from "../api/agents";
 import { heartbeatsApi } from "../api/heartbeats";
 import { assetsApi } from "../api/assets";
+import { accessApi } from "../api/access";
+import { partnerSharesApi } from "../api/partnerShares";
+import { PartnerProposalsList, usePartnerProposals } from "../components/PartnerProposalsList";
+import { PartnerShareDialog, canShowPartnerShare } from "../components/PartnerShareDialog";
 import { usePanel } from "../context/PanelContext";
 import { useCompany } from "../context/CompanyContext";
 import { useToastActions } from "../context/ToastContext";
@@ -386,6 +390,24 @@ export function ProjectDetail() {
   const resolvedCompanyId = project?.companyId ?? selectedCompanyId;
   // Execution workspaces, budgets and the membership controls are closed for a restricted member under `enforce` (AC-G10).
   const memberGate = useMemberRestrictionGate(resolvedCompanyId);
+  const [partnerShareOpen, setPartnerShareOpen] = useState(false);
+  const boardAccessQuery = useQuery({
+    queryKey: queryKeys.access.currentBoardAccess,
+    queryFn: () => accessApi.getCurrentBoardAccess(),
+    enabled: !!resolvedCompanyId && !memberGate.closed,
+  });
+  const hostRole = boardAccessQuery.data?.memberships?.find((m) => m.companyId === resolvedCompanyId && m.status === "active")?.membershipRole;
+  const canShareWithPartner = hostRole === "owner" || hostRole === "admin";
+  // The server answers its one 404 when the switch is off, the caller is not an unrestricted owner or admin, or
+  // the project is not shareable: no overview, no button.
+  const partnerSharesQuery = useQuery({
+    queryKey: queryKeys.projects.partnerShares(resolvedCompanyId ?? "", project?.id ?? ""),
+    queryFn: () => partnerSharesApi.overview(resolvedCompanyId!, project!.id),
+    // The default retry already stops on that 404 and retries only transient failures.
+    enabled: !!resolvedCompanyId && !!project?.id && canShareWithPartner && !memberGate.closed,
+  });
+  const partnerProposalsQuery = usePartnerProposals(resolvedCompanyId, project?.id);
+  const pendingProposals = partnerProposalsQuery.data?.length ?? 0;
   const membershipsQuery = useResourceMemberships(resolvedCompanyId);
   const membershipMutation = useResourceMembershipMutation(resolvedCompanyId);
   const projectMembershipState = project?.id
@@ -822,6 +844,22 @@ export function ProjectDetail() {
           ) : null}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {canShowPartnerShare(partnerSharesQuery.data) && resolvedCompanyId ? (
+            <>
+              <Button type="button" size="sm" variant="outline" onClick={() => setPartnerShareOpen(true)}>
+                Share with partner{partnerSharesQuery.data!.shares.some((x) => x.status !== "revoked") ? ` (${partnerSharesQuery.data!.shares.filter((x) => x.status !== "revoked").length})` : ""}
+                {pendingProposals > 0 ? ` · ${pendingProposals} proposed` : ""}
+              </Button>
+              <PartnerShareDialog
+                open={partnerShareOpen}
+                onOpenChange={setPartnerShareOpen}
+                companyId={resolvedCompanyId}
+                projectId={project.id}
+                projectName={project.name}
+                onToast={(title, tone) => pushToast({ title, tone })}
+              />
+            </>
+          ) : null}
           {memberGate.closed ? null : <StarToggle
             size="button"
             starred={projectStarred}
@@ -836,6 +874,8 @@ export function ProjectDetail() {
           />}
         </div>
       </div>
+
+      {resolvedCompanyId ? <PartnerProposalsList companyId={resolvedCompanyId} projectId={project.id} /> : null}
 
       <SummarySlotCard
         companyId={resolvedCompanyId}

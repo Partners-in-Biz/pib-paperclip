@@ -40,8 +40,10 @@ import { emitQuoteAccepted } from "./handoff.js";
 import { emitInvoiceItem } from "./openitems.js";
 import { postInvoiceIssue, postInvoiceVoid } from "./posting.js";
 import { isCanaryEmail } from "./canary.js";
+import { mirrorInvoiceToPartner, withdrawPartnerBills } from "./partner-bills.js";
 import { activePaymentLinks, ensurePaymentLinks, retireInvoiceLinks } from "./pay/links.js";
 import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
+import { offerQuoteToPartner } from "./partner-approval.js";
 import { actorLabel, currencyCode, errorMessage, integer, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
 
 // ── Parties ────────────────────────────────────────────────────────────────
@@ -556,11 +558,12 @@ export async function setQuoteStatus(ctx: PluginContext, context: PluginPerformA
   if (becameAccepted) quote.accepted_at = new Date().toISOString();
   await saveQuoteStatus(ctx, quote);
   if (becameAccepted) await announceAccepted(ctx, quote);
+  if (status === "sent") await offerQuoteToPartner(ctx, quote);
   return publicQuote(quote);
 }
 
 /** Tell the CRM (and anyone listening) that the customer accepted: `quote.accepted`, with the deal. Never blocks the change. */
-async function announceAccepted(ctx: PluginContext, quote: QuoteRow): Promise<void> {
+export async function announceAccepted(ctx: PluginContext, quote: QuoteRow): Promise<void> {
   try {
     await emitQuoteAccepted(ctx, quote, String(iso(quote.accepted_at) ?? new Date().toISOString()));
   } catch (error) {
@@ -829,6 +832,10 @@ export async function markInvoiceSent(ctx: PluginContext, invoiceId: string, sen
     await postInvoiceIssue(ctx, fresh, settings);
     await refreshInvoiceStatus(ctx, fresh.id);
     await emitInvoiceItem(ctx, fresh.id);
+    // A customer that is a linked partner workspace gets it as a draft bill there (once); never fails the send.
+    await mirrorInvoiceToPartner(ctx, fresh, settings).catch((error: unknown) =>
+      ctx.logger.info("Invoice not mirrored to the partner workspace", { invoiceId: fresh.id, reason: errorMessage(error) }),
+    );
   }
   return getInvoice(ctx, invoice.id);
 }
@@ -984,6 +991,7 @@ export async function startQuoteSend(ctx: PluginContext, quoteId: string, create
     quote.sent_at = sentAt;
     quote.pending_action = null;
     await saveQuoteStatus(ctx, quote);
+    await offerQuoteToPartner(ctx, quote);
     return { mode: "manual", attached: false, note: "Marked sent without email." };
   }
   const view = await quoteView(ctx, { ...quote, status: "sent" }, settings);
@@ -1094,6 +1102,10 @@ export async function cancelInvoice(ctx: PluginContext, context: PluginPerformAc
     const { settings } = await loadBilling(ctx, companyId);
     await postInvoiceVoid(ctx, invoice, settings);
     await emitInvoiceItem(ctx, invoice.id);
+    // The bill it became in a linked partner workspace is cancelled while nothing is paid on it.
+    await withdrawPartnerBills(ctx, invoice, reason).catch((error: unknown) =>
+      ctx.logger.info("Partner bill not withdrawn", { invoiceId: invoice.id, reason: errorMessage(error) }),
+    );
   }
   return publicInvoice((await getInvoice(ctx, invoice.id))!);
 }

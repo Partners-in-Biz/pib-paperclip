@@ -289,7 +289,7 @@ describe("planning canvas sources database support", () => {
       expect((await ops(session(EDITOR), b.id, [table("t0", { tool: tool.read, params: {} })])).body.results[0].reason).toBe("source_not_allowed");
       await seedSource(b.id, "t1", tool.read);
       const stored = (await item(b.id, "t1"))!;
-      const node = stored.data as { data: { columns: unknown[]; rows: unknown[]; source: Record<string, unknown> } };
+      const node = stored.data as unknown as { data: { columns: unknown[]; rows: unknown[]; source: Record<string, unknown> } };
       // Keys in another order, a changed cell: the same source passes.
       const reordered = Object.fromEntries(Object.entries(node.data.source).reverse());
       const roundTrip = await ops(session(EDITOR), b.id, [{ op: "update", key: "t1", baseVersion: stored.version,

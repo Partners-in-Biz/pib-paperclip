@@ -511,9 +511,34 @@ export interface AcpTargetDescriptor {
   };
 }
 
+/**
+ * Why a run makes the adapter give up a warm session it holds for the run's task (Voice M4g):
+ * another run on that task (typed, cold voice, retry, recovery), or a reset of the task's session.
+ */
+export type AdapterWarmSessionReleaseReason = "other_run" | "session_reset";
+
+export interface AdapterWarmSessionReleaseInput {
+  companyId: string;
+  agentId: string;
+  /** The task whose session the run resumes (for a chat, the chat issue id). */
+  taskKey: string;
+  reason: AdapterWarmSessionReleaseReason;
+}
+
+/**
+ * `none`: nothing warm held the session. `released`: the warm process that held it is gone.
+ * `unconfirmed`: a stop was sent but its exit was not confirmed (reported, never treated as released).
+ */
+export type AdapterWarmSessionReleaseResult = { outcome: "none" | "released" | "unconfirmed" };
+
 export interface ServerAdapterModule {
   type: string;
   execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult>;
+  /**
+   * One session owner at a time (Voice M4g): before a run resumes a task's session, the adapter stops
+   * any long-lived process that has that session loaded. Called by session preparation; never throws.
+   */
+  releaseWarmSession?: (input: AdapterWarmSessionReleaseInput) => Promise<AdapterWarmSessionReleaseResult>;
   testEnvironment(ctx: AdapterEnvironmentTestContext): Promise<AdapterEnvironmentTestResult>;
   acp?: AcpTargetDescriptor;
   listSkills?: (ctx: AdapterSkillContext) => Promise<AdapterSkillSnapshot>;

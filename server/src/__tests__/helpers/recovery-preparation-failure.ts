@@ -7,6 +7,7 @@ import { agents, environments, heartbeatRuns, plugins, type Db } from "@papercli
 import { expect, vi } from "vitest";
 import { environmentRuntimeService } from "../../services/environment-runtime.js";
 import type { PluginWorkerManager } from "../../services/plugin-worker-manager.js";
+import { systemCausingActor } from "../../services/heartbeat/causing-actor.js";
 
 function barrier() {
   let resolve!: () => void;
@@ -60,7 +61,7 @@ export async function drivePreparationFailure(input: {
 }) {
   const { db, heartbeat, control, entered, persisted, companyId, agentId, issueId, run, owner } = input;
     let wakeError: unknown;
-    const waking = heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", reason: "manual", requestedByActorType: "system",
+    const waking = heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", reason: "manual", requestedByActorType: "system",
       contextSnapshot: { issueId: issueId, taskId: issueId } });
     void waking.catch(error => { wakeError = error; });
     await vi.waitFor(() => { if (wakeError) throw wakeError; expect(control.phases.preparing).toBe(true); }, { timeout: 15_000 });

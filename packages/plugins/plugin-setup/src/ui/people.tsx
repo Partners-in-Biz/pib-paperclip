@@ -23,17 +23,17 @@ const ACRONYMS: Record<string, string> = { crm: "CRM", seo: "SEO" };
 const label = (s: string) => ACRONYMS[s] ?? s[0]!.toUpperCase() + s.slice(1);
 
 /** An area is allowed or denied when all its keys are; some of them is `mixed`, none is the preset's. */
-export function areaState(draft: Draft, keys: string[]): AreaState {
-  const count = (list: string[]) => keys.filter((key) => list.includes(key)).length;
-  const allow = count(draft.allow), deny = count(draft.deny);
-  if (allow === keys.length) return "allow";
-  if (deny === keys.length) return "deny";
-  return allow || deny ? "mixed" : "preset";
+export function areaState(draft: Draft, keys: string[], allowKeys: string[] = keys): AreaState {
+  const count = (list: string[], target: string[]) => target.filter((key) => list.includes(key)).length;
+  const allow = count(draft.allow, allowKeys), deny = count(draft.deny, keys);
+  if (allowKeys.length > 0 && allow === allowKeys.length && deny === 0) return "allow";
+  if (keys.length > 0 && deny === keys.length) return "deny";
+  return count(draft.allow, keys) || deny ? "mixed" : "preset";
 }
 
-export function setArea(draft: Draft, keys: string[], state: Exclude<AreaState, "mixed">): Draft {
+export function setArea(draft: Draft, keys: string[], state: Exclude<AreaState, "mixed">, allowKeys: string[] = keys): Draft {
   const rest = (list: string[]) => list.filter((key) => !keys.includes(key));
-  return { ...draft, allow: [...rest(draft.allow), ...(state === "allow" ? keys : [])], deny: [...rest(draft.deny), ...(state === "deny" ? keys : [])] };
+  return { ...draft, allow: [...rest(draft.allow), ...(state === "allow" ? allowKeys : [])], deny: [...rest(draft.deny), ...(state === "deny" ? keys : [])] };
 }
 
 const draftOf = (grant: Grant | null): Draft => ({ preset: grant?.preset ?? null, allow: grant?.allow ?? [], deny: grant?.deny ?? [] });
@@ -79,6 +79,7 @@ export function PeopleSection(props: PeopleSectionProps) {
   const { view, members, busy } = props;
   const names = new Map(members.map((m) => [m.userId, m.name || m.email || m.userId]));
   const grants = new Map(view.people.map((row) => [row.userId, row.grant]));
+  const notScopable = new Map(view.people.map((row) => [row.userId, row.notScopable ?? []]));
   const behind = view.plugins.filter((p) => !p.confirmed).length;
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
@@ -111,7 +112,7 @@ export function PeopleSection(props: PeopleSectionProps) {
       <SectionCard title="People" icon={Users} subtitle="Owners and admins always have full access." actions={<a {...props.linkFor("/company/settings/invites")} style={{ fontSize: 13, color: tokens.primary }}>Invite people</a>}>
         {members.length ? (
           <div style={{ display: "grid", gap: 8 }}>
-            {members.map((m) => <PersonRow key={m.userId} member={m} name={names.get(m.userId)!} grant={grants.get(m.userId) ?? null} view={view} linkFor={props.linkFor} busy={busy} onSave={props.onSave} onClear={props.onClear} />)}
+            {members.map((m) => <PersonRow key={m.userId} member={m} name={names.get(m.userId)!} grant={grants.get(m.userId) ?? null} notScopable={notScopable.get(m.userId) ?? []} view={view} linkFor={props.linkFor} busy={busy} onSave={props.onSave} onClear={props.onClear} />)}
           </div>
         ) : <EmptyState compact title="No members yet" description="Invite people first." />}
       </SectionCard>
@@ -145,7 +146,7 @@ export function PeopleSection(props: PeopleSectionProps) {
   );
 }
 
-function PersonRow({ member, name, grant, view, linkFor, busy, onSave, onClear }: { member: PeopleMember; name: string; grant: Grant | null; view: AccessPeopleView; linkFor: LinkPropsFor; busy: string | null; onSave: PeopleSectionProps["onSave"]; onClear: PeopleSectionProps["onClear"] }) {
+function PersonRow({ member, name, grant, notScopable, view, linkFor, busy, onSave, onClear }: { member: PeopleMember; name: string; grant: Grant | null; notScopable: string[]; view: AccessPeopleView; linkFor: LinkPropsFor; busy: string | null; onSave: PeopleSectionProps["onSave"]; onClear: PeopleSectionProps["onClear"] }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const admin = isAccessAdminRole(member.role);
   const preset = view.presets.find((p) => p.id === grant?.preset)?.label;
@@ -161,6 +162,11 @@ function PersonRow({ member, name, grant, view, linkFor, busy, onSave, onClear }
         <Pill size="sm" tone={admin || grant ? "ok" : "neutral"}>{admin ? "Full access" : preset ?? (grant ? "Custom" : "No access")}</Pill>
         {admin || draft ? null : <Button type="button" variant="secondary" disabled={busy !== null} onClick={() => setDraft(draftOf(grant))}>Change</Button>}
       </div>
+      {admin || !notScopable.length ? null : (
+        <p role="alert" style={{ margin: 0, fontSize: 12, color: tokens.tones.bad.fg, ...breakAnywhere }}>
+          Refused: company-wide items held under own companies ({notScopable.join(", ")}). Remove them or change the scope to all.
+        </p>
+      )}
       {admin ? null : (
         <p style={{ margin: 0, fontSize: 12, color: tokens.muted, ...breakAnywhere }}>
           Manages:{" "}
@@ -180,10 +186,13 @@ function PersonRow({ member, name, grant, view, linkFor, busy, onSave, onClear }
           </label>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 140px), 1fr))", gap: 8 }}>
             {view.areas.map((a) => {
-              const state = areaState(draft, a.keys);
+              const selectedPreset = view.presets.find((p) => p.id === draft.preset);
+              const isLinked = (selectedPreset?.scope ?? "linked") === "linked";
+              const allowKeys = isLinked && a.scopableKeys && a.scopableKeys.length > 0 ? a.scopableKeys : a.keys;
+              const state = areaState(draft, a.keys, allowKeys);
               return (
                 <label key={a.area} style={{ display: "grid", gap: 4, fontSize: 12, color: tokens.muted }}>{label(a.area)}
-                  <Select value={state} onChange={(e) => setDraft(setArea(draft, a.keys, e.target.value as Exclude<AreaState, "mixed">))}>
+                  <Select value={state} onChange={(e) => setDraft(setArea(draft, a.keys, e.target.value as Exclude<AreaState, "mixed">, allowKeys))}>
                     <option value="preset">From preset</option>
                     <option value="allow">Allow</option>
                     <option value="deny">Deny</option>

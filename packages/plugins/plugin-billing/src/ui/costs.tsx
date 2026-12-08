@@ -1,11 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { DataTable } from "@paperclipai/plugin-sdk/ui";
-import { Button, EmptyState, Field, Input, Modal, ResponsiveGrid, Select, TextArea, Toolbar, errorText, fluidColumns, tokens } from "@partnersinbiz/pib-plugin-ui";
+import { Button, EmptyState, Field, Input, Modal, Pill, ResponsiveGrid, Select, TextArea, Toolbar, errorText, fluidColumns, tokens } from "@partnersinbiz/pib-plugin-ui";
 import { parseClientParam } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { Card, ClientSelect, Drawer, FilePicker, Muted, Row, SmallButton, Status, TaxCodeSelect, Totals, dayInput, fmtDate, minorToInput, money, openUrl, taxShort, toMinor, today, uploadFile, useBilling, words } from "./parts.js";
 import type { Bill, Expense } from "./types.js";
 
 // ── Bills ──────────────────────────────────────────────────────────────────
+
+const PARTNER_SYNC: Record<string, { label: string; tone: "info" | "ok" | "warn" | "bad" | "neutral" }> = {
+  unpaid: { label: "sender: unpaid", tone: "info" },
+  partially_paid: { label: "sender: part paid", tone: "warn" },
+  paid: { label: "sender: paid", tone: "ok" },
+  written_off: { label: "sender: written off", tone: "neutral" },
+  voided: { label: "sender voided it", tone: "bad" },
+};
+
+/** A bill drafted from a linked partner's sent invoice: who sent it and what their invoice says now. */
+export function PartnerBillBadge({ bill }: { bill: Pick<Bill, "partner" | "supplierName"> }) {
+  if (!bill.partner) return null;
+  const sync = PARTNER_SYNC[bill.partner.paymentStatus] ?? PARTNER_SYNC.unpaid!;
+  return (
+    <span style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
+      <Pill tone="primary" size="sm" title={`Sent by ${bill.supplierName} through your Partner Link`}>Partner invoice</Pill>
+      <Pill tone={sync.tone} size="sm" variant="outline">{sync.label}</Pill>
+    </span>
+  );
+}
 
 export function BillsTab() {
   const { snapshot, call, run } = useBilling();
@@ -32,7 +52,7 @@ export function BillsTab() {
       ) : (
         <DataTable
           columns={[
-            { key: "supplierName", header: "Supplier" },
+            { key: "supplierName", header: "Supplier", render: (value, row) => <div style={{ display: "grid", gap: 2, justifyItems: "start" }}><span>{String(value)}</span><PartnerBillBadge bill={row as unknown as Bill} /></div> },
             { key: "ref", header: "Their ref" },
             { key: "status", header: "Status", render: (value) => <Status status={String(value)} /> },
             { key: "total", header: "Total" },
@@ -110,7 +130,7 @@ function BillDrawer({ billId, onClose }: { billId: string; onClose: () => void }
     <Drawer
       open
       title={`Bill from ${bill.supplierName}`}
-      subtitle={<><Status status={bill.status} />{bill.supplierReference ? <span>Ref {bill.supplierReference}</span> : null}<span>· Due {fmtDate(bill.dueDate)}</span>{bill.source === "email" ? <span>· from email</span> : null}{bill.pendingAction ? <span>· waiting on the approval issue</span> : null}</>}
+      subtitle={<><Status status={bill.status} />{bill.supplierReference ? <span>Ref {bill.supplierReference}</span> : null}<span>· Due {fmtDate(bill.dueDate)}</span>{bill.source === "email" ? <span>· from email</span> : null}<PartnerBillBadge bill={bill} />{bill.pendingAction ? <span>· waiting on the approval issue</span> : null}</>}
       onClose={onClose}
       actions={<>
         {draft ? <SmallButton variant="primary" disabled={bill.totalMinor <= 0} onClick={() => void act(() => call("billing.approve-bill", { billId: bill.id }), "Bill approved and posted")}>Approve</SmallButton> : null}

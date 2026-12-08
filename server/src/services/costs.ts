@@ -1,15 +1,17 @@
 import { receiptFingerprint } from "./receipt-fingerprint.js";
 import { agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, type MoneyInput, type CostByUserReport } from "@paperclipai/shared";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
-import { activityLog, agents, authUsers, companies, companyMemberships, costEvents, heartbeatRuns, issues, projects, goals, aiSubscriptions } from "@paperclipai/db";
+import { activityLog, agents, authUsers, companies, companyMemberships, costEvents, financeEvents, heartbeatRuns, issues, projects, goals, aiSubscriptions } from "@paperclipai/db";
 import { notFound, unprocessable, conflict } from "../errors.js";
 import type { BudgetServiceHooks } from "./budgets.js";
 import { logActivity, type LogActivityInput, type ActivityPublication } from "./activity-log.js";
 import { withAccountingReadSnapshot, withOperationAccountingTransaction } from "./accounting-transaction.js";
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
+import { normalizedNumericCents } from "./budget-exposure.js";
+import { assembleCostByUserReport } from "./cost-by-user-report.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
 export type { CostDateRange } from "./cost-date-range.js";
@@ -137,6 +139,63 @@ export async function createCostEventInTransaction(db: Db, companyId: string, da
     details: { costCents: event.costCents, costCentsExact: values.costCents, model: event.model, costStatus: event.costStatus },
   }, publications);
   return { ...event, costCentsExact: values.costCents };
+}
+
+// --- costs.byUser (PAR-16289) -------------------------------------------------
+
+interface ByUserWindow { from?: Date; to?: Date; toExclusive?: boolean }
+
+function windowConditions(column: typeof costEvents.occurredAt | typeof financeEvents.occurredAt, window: ByUserWindow) {
+  const conditions: SQL[] = [];
+  if (window.from) conditions.push(gte(column, window.from));
+  if (window.to) conditions.push(window.toExclusive ? lt(column, window.to) : lte(column, window.to));
+  return conditions;
+}
+
+/** Never resolve a person through a foreign-company run. */
+const costEventRunJoin = and(
+  eq(heartbeatRuns.id, costEvents.heartbeatRunId),
+  eq(heartbeatRuns.companyId, costEvents.companyId),
+  eq(heartbeatRuns.agentId, costEvents.agentId),
+);
+const financeEventRunJoin = and(
+  eq(heartbeatRuns.id, financeEvents.heartbeatRunId),
+  eq(heartbeatRuns.companyId, financeEvents.companyId),
+);
+const costEventPerson = sql`case when ${costEvents.usageKind} in ('decision', 'fast_response', 'prompt_injection') then ${costEvents.responsibleUserId} else ${heartbeatRuns.responsibleUserId} end`;
+/** D2.1: the stored person wins; a plugin event without one falls to its run's person. */
+const financeEventPerson = sql`coalesce(${financeEvents.responsibleUserId}, ${heartbeatRuns.responsibleUserId})`;
+
+/** Former members keep their historical spend. Non-members, the synthetic
+ * Board principal and missing people fold into Unattributed (null), so the
+ * report still reconciles with the company totals. */
+function memberJoin(companyId: string, person: SQL | typeof heartbeatRuns.responsibleUserId) {
+  return and(
+    eq(companyMemberships.companyId, companyId),
+    eq(companyMemberships.principalType, "user"),
+    ne(companyMemberships.principalId, "local-board"),
+    eq(companyMemberships.principalId, person),
+  );
+}
+
+/** D1 per-run list price in cents: the first readable of the three price
+ * fields; null for a malformed value or a session-cumulative counter. */
+const runListPriceCents = sql`case when coalesce(${heartbeatRuns.usageJson}->>'usageSource', 'per_run') <> 'session_cumulative'
+  and coalesce(${heartbeatRuns.usageJson}->>'usageBasis', 'per_run') <> 'session_cumulative' then
+  coalesce(${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'cacheAdjustedCostUsd'`, true)},
+  ${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'costUsdExact'`, true)},
+  ${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'costUsd'`, true)}) else null end`;
+
+/** Same net as `finance.summary`: USD only, provider cost reports excluded. */
+const signedFinanceAmount = sql`case when ${financeEvents.direction} = 'debit' then ${financeEvents.amountCents}
+  when ${financeEvents.direction} = 'credit' then -${financeEvents.amountCents} else 0 end`;
+function externalConditions(companyId: string, window: ByUserWindow) {
+  return and(
+    eq(financeEvents.companyId, companyId),
+    eq(financeEvents.currency, "USD"),
+    sql`${financeEvents.metadataJson}->>'source' is distinct from 'provider_cost_report'`,
+    ...windowConditions(financeEvents.occurredAt, window),
+  );
 }
 
 export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
@@ -344,7 +403,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
     },
 
     byUser: (companyId: string, range?: CostDateRange): Promise<CostByUserReport> => withAccountingReadSnapshot(db, companyId, async tx => {
-      // Keep membership, identity and spend in one non-blocking read snapshot.
+      // Keep membership, identity and every bucket in one non-blocking read snapshot.
       const members = await tx.select({
         userId: companyMemberships.principalId,
         status: companyMemberships.status,
@@ -357,61 +416,78 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           eq(companyMemberships.principalType, "user"),
           ne(companyMemberships.principalId, "local-board"),
         ));
-      const activeMembers = members.filter(member => member.status === "active");
-      const activeUserCount = activeMembers.length;
 
       const bounds = resolveCostDateRange(range);
-      const conditions = [eq(costEvents.companyId, companyId)];
-      if (bounds.from) conditions.push(gte(costEvents.occurredAt, bounds.from));
-      if (bounds.to) conditions.push(lte(costEvents.occurredAt, bounds.to));
-      const totals = await tx.select({
+      const window: ByUserWindow = { from: bounds.from, to: bounds.to };
+      // A bounded range compares with the equal-length window just before it.
+      // The prior window ends before `from`, so no event counts in both.
+      const prior: ByUserWindow | null = bounds.from && bounds.to && !bounds.allTime
+        ? { from: new Date(2 * bounds.from.getTime() - bounds.to.getTime()), to: bounds.from, toExclusive: true }
+        : null;
+
+      const llm = await tx.select({
         userId: companyMemberships.principalId,
         eventCount: sql<number>`count(*)::int`,
         estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
         unpricedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int`,
-        costCents: sumAsNumber(costEvents.costCents),
         costCentsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
         inputTokens: sumAsNumber(ordinaryInputTokens),
         cachedInputTokens: sumAsNumber(costEvents.cachedInputTokens),
         outputTokens: sumAsNumber(costEvents.outputTokens),
         runCount: sql<number>`count(distinct ${heartbeatRuns.id})::int`,
       }).from(costEvents)
-        .leftJoin(heartbeatRuns, and(
-          eq(heartbeatRuns.id, costEvents.heartbeatRunId),
-          eq(heartbeatRuns.companyId, costEvents.companyId),
-          eq(heartbeatRuns.agentId, costEvents.agentId),
+        .leftJoin(heartbeatRuns, costEventRunJoin)
+        .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
+        .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, window)))
+        .groupBy(companyMemberships.principalId);
+
+      // D1: each run with a flat-plan event in the window counts once, at its
+      // own per-run list price. Session-cumulative counters are never summed.
+      const subscriptionRuns = tx.selectDistinct({ runId: sql<string>`${heartbeatRuns.id}`.as("run_id") }).from(costEvents)
+        .innerJoin(heartbeatRuns, costEventRunJoin)
+        .where(and(
+          eq(costEvents.companyId, companyId),
+          inArray(costEvents.billingType, [...SUBSCRIPTION_BILLING_TYPES]),
+          ...windowConditions(costEvents.occurredAt, window),
         ))
-        // Never resolve names through a foreign-company run or membership. Retain
-        // former members' historical spend; missing attribution remains in the total.
-        // The synthetic Board principal is not a person. Any historical charges
-        // attached to it remain in Unattributed so the report still reconciles.
-        .leftJoin(companyMemberships, and(
-          eq(companyMemberships.companyId, companyId),
-          eq(companyMemberships.principalType, "user"),
-          ne(companyMemberships.principalId, "local-board"),
-          eq(companyMemberships.principalId, sql`case when ${costEvents.usageKind} in ('decision', 'fast_response', 'prompt_injection') then ${costEvents.responsibleUserId} else ${heartbeatRuns.responsibleUserId} end`),
-        ))
-        .where(and(...conditions))
-        .groupBy(companyMemberships.principalId)
-        .orderBy(desc(sql`sum(${costEvents.costCents})`), companyMemberships.principalId);
-      const directory = new Map(members.map(member => [member.userId, member]));
-      const rows: CostByUserReport["rows"] = totals.map(row => ({
-        ...row,
-        userName: row.userId ? directory.get(row.userId)?.userName ?? "Former user" : null,
-        userImage: row.userId ? directory.get(row.userId)?.userImage ?? null : null,
-        costCentsExact: normalizeCents(row.costCentsExact),
-      }));
-      const represented = new Set(rows.map(row => row.userId));
-      for (const member of activeMembers.sort((a, b) => (a.userName ?? a.userId).localeCompare(b.userName ?? b.userId))) {
-        if (represented.has(member.userId)) continue;
-        rows.push({
-          userId: member.userId, userName: member.userName ?? "Unknown user", userImage: member.userImage,
-          eventCount: 0, estimatedEventCount: 0, unpricedEventCount: 0,
-          costCents: 0, costCentsExact: "0.0000000",
-          inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, runCount: 0,
-        });
-      }
-      return { activeUserCount, rows };
+        .as("subscription_runs");
+      const notional = await tx.select({
+        userId: companyMemberships.principalId,
+        notionalCentsExact: sql<string>`coalesce(sum(${runListPriceCents}), 0)::text`,
+        unpricedRunCount: sql<number>`count(*) filter (where ${runListPriceCents} is null)::int`,
+      }).from(subscriptionRuns)
+        .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, subscriptionRuns.runId))
+        .leftJoin(companyMemberships, memberJoin(companyId, heartbeatRuns.responsibleUserId))
+        .groupBy(companyMemberships.principalId);
+
+      const external = await tx.select({
+        userId: companyMemberships.principalId,
+        biller: financeEvents.biller,
+        netCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text`,
+        estimatedNetCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}) filter (where ${financeEvents.estimated}), 0)::text`,
+        estimated: sql<boolean>`coalesce(bool_or(${financeEvents.estimated}), false)`,
+      }).from(financeEvents)
+        .leftJoin(heartbeatRuns, financeEventRunJoin)
+        .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
+        .where(externalConditions(companyId, window))
+        .groupBy(companyMemberships.principalId, financeEvents.biller);
+
+      const priorRows = prior ? {
+        llm: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text` })
+          .from(costEvents)
+          .leftJoin(heartbeatRuns, costEventRunJoin)
+          .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
+          .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, prior)))
+          .groupBy(companyMemberships.principalId),
+        external: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text` })
+          .from(financeEvents)
+          .leftJoin(heartbeatRuns, financeEventRunJoin)
+          .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
+          .where(externalConditions(companyId, prior))
+          .groupBy(companyMemberships.principalId),
+      } : null;
+
+      return assembleCostByUserReport({ members, llm, notional, external, prior: priorRows });
     }),
 
     byAgent: async (companyId: string, range?: CostDateRange) => {

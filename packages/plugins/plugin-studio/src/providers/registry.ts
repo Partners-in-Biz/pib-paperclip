@@ -4,8 +4,9 @@
  * override. Order: override, then company default, then the first entry. xAI is first, so it stays the default.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { externalModelDir, modelDirProblem, MODNET } from "../ml/external-models.js";
 import type { Track } from "../ml/track.js";
 import type { ProviderSetting, StudioConfig } from "../config.js";
 import { StudioError } from "../errors.js";
@@ -15,12 +16,16 @@ import { isTablePriced, localCredits } from "../seedance-price.js";
 import { PIB_BASIC_IDS } from "../video-edit/looks.js";
 import { STICKER_PACKS, stickerIds } from "../video-edit/sticker-packs.js";
 import { elevenLabsSpeechToText, ELEVENLABS_STT_MODEL, fakeSpeechToText, xaiSpeechToText, XAI_STT_MODEL, type SpeechToText } from "../video-edit/stt.js";
-import { elevenLabsTextToSpeech, ELEVENLABS_VOICES, fakeTextToSpeech, xaiTextToSpeech, XAI_VOICES, type TextToSpeech } from "../video-edit/tts.js";
-import { ttsCredits } from "../video-edit/tts-price.js";
+import { elevenLabsTextToSpeech, ELEVENLABS_VOICES, fakeTextToSpeech, geminiTextToSpeech, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, xaiTextToSpeech, XAI_VOICES, type TextToSpeech } from "../video-edit/tts.js";
+import { fakeGeminiClient } from "../gemini/fake.js";
+import { GEMINI_MODELS, lyriaUsd } from "../gemini/price.js";
+import { geminiTtsCredits, ttsCredits } from "../video-edit/tts-price.js";
+import { TTS_PRICE_SWITCH } from "../gemini/price.js";
 import { MUSIC_MAX_SECONDS, STABLE_AUDIO_USD_PER_GENERATION, musicCredits } from "../music/stable-audio-price.js";
+import { geminiMusic, geminiMusicPlan } from "../music/gemini-music.js";
 import { fakeMusic, stabilityMusic, type MusicGenerator } from "../music/stable-audio.js";
 
-export type Capability = "stt" | "tts" | "music" | "reframe";
+export type Capability = "stt" | "tts" | "music" | "reframe" | "matting";
 
 export interface ProviderEntry {
   key: string;
@@ -33,28 +38,62 @@ const XAI: ProviderEntry = { key: "xai", label: "xAI (Grok)", secret: "xai.apiKe
 const ELEVENLABS: ProviderEntry = { key: "elevenlabs", label: "ElevenLabs", secret: "elevenlabs.apiKey" };
 
 const STABILITY: ProviderEntry = { key: "stability", label: "Stability AI (Stable Audio)", secret: "stability.apiKey" };
+/**
+ * Google Gemini API (PAR-16129, plan PAR-16114 T1). Music (T2) and voiceover (T4, an option; xAI stays the default)
+ * list it; the generation models (T3, T5) add it, each behind the USD 30 Gemini cap in `gemini/price.ts`.
+ */
+export const GEMINI: ProviderEntry = { key: "gemini", label: "Google Gemini", secret: "gemini.apiKey" };
 
 const LOCAL_FACE: ProviderEntry = { key: "local-face", label: "Follow the face (on our server)" };
 const CENTRE: ProviderEntry = { key: "centre", label: "Centre crop" };
+/** Background removal (PAR-10126 D5b): `local-fast` stays first (the default); `local-fine` is MODNet (PAR-15819). */
+const LOCAL_FAST: ProviderEntry = { key: "local-fast", label: "Fast cut-out" };
+const LOCAL_FINE: ProviderEntry = { key: "local-fine", label: "Fine cut-out (slower)" };
 
-export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS], music: [STABILITY], reframe: [LOCAL_FACE, CENTRE] };
+export const PROVIDERS: Record<Capability, readonly ProviderEntry[]> = { stt: [XAI, ELEVENLABS], tts: [XAI, ELEVENLABS, GEMINI], music: [GEMINI, STABILITY], reframe: [LOCAL_FACE, CENTRE], matting: [LOCAL_FAST, LOCAL_FINE] };
 
 /** SHA-256 of the shipped YuNet model (ml-models/SHA256SUMS); `local-face` is configured only when dist/ml/models holds exactly this file. */
 export const YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
+/** SHA-256 of the shipped selfie segmentation model; `local-fast` is configured only when dist/ml/models holds exactly this file. */
+export const SELFIE_SEGMENTATION_SHA256 = "3241ac4ad8aa35bdaf33946776db29f7c283a413aa0b0dacb9483594b4531aad";
 
 /** `dist/ml/models` next to the bundled worker. */
 export function reframeModelDir(): string {
   return fileURLToPath(new URL("./ml/models/", import.meta.url));
 }
 
-export function yunetReady(dir: string = reframeModelDir()): boolean {
-  const file = `${dir.replace(/\/+$/, "")}/yunet.onnx`;
+function modelReady(dir: string, name: string, sha256: string): boolean {
+  const file = `${dir.replace(/\/+$/, "")}/${name}`;
   try {
-    return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === YUNET_SHA256;
+    return existsSync(file) && createHash("sha256").update(readFileSync(file)).digest("hex") === sha256;
   } catch {
     return false;
   }
 }
+
+export const yunetReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "yunet.onnx", YUNET_SHA256);
+export const matteModelReady = (dir: string = reframeModelDir()): boolean => modelReady(dir, "selfie-segmentation.onnx", SELFIE_SEGMENTATION_SHA256);
+
+/** Last MODNet check per file: hashing 26 MB on every settings read is waste, so a file with the same size and mtime is not re-read. */
+const fineChecked = new Map<string, { size: number; mtimeMs: number; ok: boolean }>();
+/** `local-fine` is configured when MODNet sits in the models folder (outside `localRoot`) with the pinned SHA-256. */
+export function fineModelReady(dir: string = externalModelDir()): boolean {
+  if (modelDirProblem(dir)) return false;
+  const file = `${dir.replace(/\/+$/, "")}/${MODNET.file}`;
+  try {
+    const st = statSync(file);
+    const seen = fineChecked.get(file);
+    if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen.ok;
+    const ok = st.size === MODNET.bytes && modelReady(dir, MODNET.file, MODNET.sha256);
+    fineChecked.set(file, { size: st.size, mtimeMs: st.mtimeMs, ok });
+    return ok;
+  } catch {
+    return false;
+  }
+}
+/** Engines that run on our server are configured when their model file is in place. */
+const localReady = (key: string): boolean | undefined =>
+  key === "local-face" ? yunetReady() : key === "local-fast" ? matteModelReady() : key === "local-fine" ? fineModelReady() : undefined;
 
 const clean = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -77,11 +116,11 @@ export interface ProviderStatus {
 /** The provider each capability uses by default, and whether its key is set. Never returns the key. */
 export async function providerStatus(config: StudioConfig): Promise<ProviderStatus[]> {
   const out: ProviderStatus[] = [];
-  for (const capability of ["stt", "tts", "music", "reframe"] as const) {
-    // Music has one provider and no company default setting.
+  for (const capability of ["stt", "tts", "music", "reframe", "matting"] as const) {
+    // Music has no company default setting: the first provider with a key (Gemini first).
     const configured = capability === "music" ? undefined : await config.providerDefault(capability).catch(() => undefined);
-    const entry = resolveProvider(capability, undefined, configured);
-    const ready = entry.secret ? await config.hasSecret(entry.secret) : entry.key === "local-face" ? yunetReady() : true;
+    const entry = capability === "music" ? await musicEntry(config) : resolveProvider(capability, undefined, configured);
+    const ready = entry.secret ? await config.hasSecret(entry.secret) : (localReady(entry.key) ?? true);
     out.push({ capability, provider: entry.key, label: entry.label, configured: ready });
   }
   return out;
@@ -184,10 +223,18 @@ const VOICE_NOTES: Record<Capability, Record<string, { price: string; qualityNot
     "local-face": { price: "free, runs on our server", qualityNote: "Follows the main face and keeps it in frame; needs a clear, front-facing face." },
     centre: { price: "free, runs on our server", qualityNote: "Always crops the middle of the picture; steady, but ignores where people are." },
   },
+  matting: {
+    "local-fast": { price: "free, runs on our server", qualityNote: "People on a plain background; best for a close-up of hands. About 20-30 s per video minute." },
+    "local-fine": { price: "free, runs on our server", qualityNote: "MODNet: keeps the whole subject on a busy background, softer hair edges. About 60-70 s per video minute." },
+  },
   tts: { xai: { price: `${ttsCredits(1000)} credits per 1,000 characters`, qualityNote: `Grok voice, ${XAI_VOICES.length} voices.` },
     elevenlabs: { price: `${ttsCredits(1000, "elevenlabs")} credits per 1,000 characters`, qualityNote: `ElevenLabs Multilingual v2, ${ELEVENLABS_VOICES.length} premade voices.` },
+    gemini: { price: `About ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH - 1))} credits per 1,000 characters until 2026-12-31, ${geminiTtsCredits(1000, new Date(TTS_PRICE_SWITCH))} from 2027-01-01; counts against the USD 30 Gemini limit`, qualityNote: `Gemini 3.8 Flash TTS, ${GEMINI_TTS_VOICES.length} voices (default ${GEMINI_DEFAULT_VOICE}); may take over 12 s, then it lands in the Library.` },
   },
-  music: { stability: { price: `USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} (${musicCredits()} credits) per track, up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Stable Audio 2.5, instrumental music and sound beds" } },
+  music: {
+    gemini: { price: `USD ${lyriaUsd(GEMINI_MODELS.musicClip).toFixed(2)} per track up to 30 s (Lyria 3 Clip), USD ${lyriaUsd(GEMINI_MODELS.musicFull).toFixed(2)} longer (Lyria 3.5), up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Google Lyria, instrumental music; every track carries a SynthID watermark" },
+    stability: { price: `USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} (${musicCredits()} credits) per track, up to ${MUSIC_MAX_SECONDS} s`, qualityNote: "Stable Audio 2.5, instrumental music and sound beds" },
+  },
 };
 
 /** Every option per capability with its price, quality note and whether it is the company's default. Never a key. */
@@ -202,8 +249,9 @@ export async function providerOptions(config: Pick<StudioConfig, "providerDefaul
   };
   const voice = async (cap: Capability) => {
     const configured = cap === "music" ? undefined : await def(cap);
-    const chosen = safe(() => resolveProvider(cap, undefined, configured).key, () => PROVIDERS[cap][0].key);
-    return Promise.all(PROVIDERS[cap].map(async (p) => ({ key: p.key, label: p.label, ...VOICE_NOTES[cap][p.key]!, isDefault: p.key === chosen, configured: p.key === "local-face" ? yunetReady() : config.hasSecret && p.secret ? await config.hasSecret(p.secret) : undefined })));
+    const musicKey = cap === "music" && config.hasSecret ? (await musicEntry({ hasSecret: config.hasSecret })).key : undefined;
+    const chosen = musicKey ?? safe(() => resolveProvider(cap, undefined, configured).key, () => PROVIDERS[cap][0].key);
+    return Promise.all(PROVIDERS[cap].map(async (p) => ({ key: p.key, label: p.label, ...VOICE_NOTES[cap][p.key]!, isDefault: p.key === chosen, configured: localReady(p.key) ?? (config.hasSecret && p.secret ? await config.hasSecret(p.secret) : undefined) })));
   };
   const lookDefault = await def("looks");
   const defaults = { audio: await def("lipsync"), line: await def("lipsyncLine") };
@@ -217,7 +265,7 @@ export async function providerOptions(config: Pick<StudioConfig, "providerDefaul
   });
   const lookChosen = safe(() => resolveLookPack(undefined, lookDefault).key, () => LOOK_PACKS[0]!.key);
   const looks = LOOK_PACKS.map((p) => ({ key: p.key, label: p.label, ids: p.ids, isDefault: p.key === lookChosen }));
-  return { stt: await voice("stt"), tts: await voice("tts"), music: await voice("music"), reframe: await voice("reframe"), lipsync, looks, stickers: STICKER_PACK_ENTRIES };
+  return { stt: await voice("stt"), tts: await voice("tts"), music: await voice("music"), reframe: await voice("reframe"), matting: await voice("matting"), lipsync, looks, stickers: STICKER_PACK_ENTRIES };
 }
 
 /** Speech to text for `override` (or the company default). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
@@ -237,12 +285,14 @@ export async function sttFor(override: unknown, config: StudioConfig): Promise<S
 /** Text to speech for `override` (or the company default). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
 export async function ttsFor(override: unknown, config: StudioConfig): Promise<TextToSpeech> {
   const entry = resolveProvider("tts", override, await config.providerDefault("tts"));
-  if (fakeProviderOn()) return fakeTextToSpeech();
+  if (fakeProviderOn()) return entry.key === "gemini" ? geminiTextToSpeech("", undefined, { client: fakeGeminiClient() }) : fakeTextToSpeech();
   switch (entry.key) {
     case "xai":
       return xaiTextToSpeech(await config.xaiKey());
     case "elevenlabs":
       return elevenLabsTextToSpeech(await config.elevenLabsKey());
+    case "gemini":
+      return geminiTextToSpeech(await config.geminiKey());
     default:
       throw new StudioError(`Unknown provider "${entry.key}".`, "bad_request");
   }
@@ -250,9 +300,19 @@ export async function ttsFor(override: unknown, config: StudioConfig): Promise<T
 
 /** Music generator (Stable Audio). Fake when PIB_STUDIO_FAKE_PROVIDER=1. */
 export async function musicFor(config: StudioConfig, override?: unknown): Promise<MusicGenerator> {
-  resolveProvider("music", override);
-  if (fakeProviderOn()) return fakeMusic();
-  return stabilityMusic(await config.stabilityKey());
+  const entry = await musicEntry(config, override);
+  if (fakeProviderOn()) return entry.key === "gemini" ? fakeMusic(undefined, "gemini", geminiMusicPlan) : fakeMusic();
+  return entry.key === "gemini" ? geminiMusic(await config.geminiKey()) : stabilityMusic(await config.stabilityKey());
+}
+
+/**
+ * The music provider: `override` when given; otherwise Gemini (the default) if its key is set, else Stability if only
+ * its key is set, else Gemini (so the missing-key message names the default). Music has no company default setting.
+ */
+export async function musicEntry(config: Pick<StudioConfig, "hasSecret">, override?: unknown): Promise<ProviderEntry> {
+  if (clean(override) !== undefined) return resolveProvider("music", override);
+  for (const entry of PROVIDERS.music) if (entry.secret && (await config.hasSecret(entry.secret).catch(() => false))) return entry;
+  return PROVIDERS.music[0]!;
 }
 
 /** What a reframe job gets: face boxes per sample (`centre` has none, so the crop stays in the middle). */

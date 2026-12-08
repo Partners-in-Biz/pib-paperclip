@@ -73,6 +73,7 @@ const mockIssuesApi = vi.hoisted(() => ({
   finalizeCreation: vi.fn(),
   upsertDocument: vi.fn(),
   uploadAttachment: vi.fn(),
+  setExternalVisibility: vi.fn(),
 }));
 
 const mockExecutionWorkspacesApi = vi.hoisted(() => ({
@@ -87,6 +88,13 @@ const mockProjectsApi = vi.hoisted(() => ({
 const mockAgentsApi = vi.hoisted(() => ({
   list: vi.fn(),
   adapterModels: vi.fn(),
+}));
+
+const mockAccessApi = vi.hoisted(() => ({
+  getCurrentBoardAccess: vi.fn(),
+}));
+const mockPartnerSharesApi = vi.hoisted(() => ({
+  overview: vi.fn(),
 }));
 
 const mockAuthApi = vi.hoisted(() => ({
@@ -170,7 +178,11 @@ vi.mock("../hooks/useProjectOrder", () => ({
 }));
 
 vi.mock("../api/access", () => ({
-  accessApi: { listUserDirectory: async () => ({ users: [] }) },
+  accessApi: { listUserDirectory: async () => ({ users: [] }), getCurrentBoardAccess: mockAccessApi.getCurrentBoardAccess },
+}));
+
+vi.mock("../api/partnerShares", () => ({
+  partnerSharesApi: mockPartnerSharesApi,
 }));
 
 vi.mock("../lib/assignees", () => ({
@@ -240,6 +252,9 @@ vi.mock("./AgentIconPicker", () => ({
 
 vi.mock("@/components/ui/dialog", () => ({
   DialogTitle: ({ children, ...props }: ComponentProps<"h2">) => <h2 {...props}>{children}</h2>,
+  DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children }: { children: ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Dialog: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div>{children}</div> : null),
   DialogContent: ({
     children,
@@ -413,6 +428,9 @@ describe("NewIssueDialog", () => {
     mockAgentsApi.list.mockResolvedValue([]);
     mockAgentsApi.adapterModels.mockResolvedValue([]);
     mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" } });
+    mockAccessApi.getCurrentBoardAccess.mockReset().mockResolvedValue({ memberships: [{ companyId: "company-1", status: "active", membershipRole: "owner" }] });
+    mockPartnerSharesApi.overview.mockReset().mockResolvedValue({ shares: [{ id: "s1", status: "active" }], candidates: [], markedShared: { tasks: 0, comments: 0 } });
+    mockIssuesApi.setExternalVisibility.mockReset().mockResolvedValue({});
     mockAssetsApi.uploadImage.mockResolvedValue({ contentPath: "/uploads/asset.png" });
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableIsolatedWorkspaces: false });
     mockMissingUserSecretsBannerRender.mockReset();
@@ -2650,6 +2668,87 @@ describe("NewIssueDialog", () => {
       assigneeAdapterOverrides: { adapterConfig: { model: "gpt-6-astra", modelReasoningEffort: "ultra", fastMode: true } },
     })));
     act(() => root.unmount());
+  });
+
+  describe("sharing with partners (M4 U2)", () => {
+    const partnerSwitch = () => container.querySelector<HTMLButtonElement>('[aria-label="Share this task with partners"]');
+    const createButton = () => Array.from(container.querySelectorAll("button")).find((button) => button.getAttribute("aria-label") === "Create task")!;
+    const confirmText = () => Array.from(document.querySelectorAll('[data-testid="shared-copy-raw"]')).map((node) => node.textContent);
+    const confirmButton = () => Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "Share with partners")!;
+    async function open(project: Record<string, unknown> = {}) {
+      mockProjectsApi.list.mockResolvedValue([{ id: "project-1", name: "Alpha", description: null, archivedAt: null, color: "#445566", ...project }]);
+      dialogState.newIssueDefaults = { projectId: "project-1", title: "# Raw **title**" };
+      const view = renderDialog(container);
+      await flush();
+      await typeTextareaValue(container.querySelector('textarea[aria-label="Describe a task…"]')!, "_raw_ description");
+      return view;
+    }
+
+    it("offers the switch to an unrestricted member when the project has an active share", async () => {
+      const { root } = await open();
+      await waitForAssertion(() => expect(partnerSwitch()).not.toBeNull());
+      await act(async () => root.unmount());
+    });
+
+    it.each([
+      ["a viewer", () => mockAccessApi.getCurrentBoardAccess.mockResolvedValue({ memberships: [{ companyId: "company-1", status: "active", membershipRole: "viewer" }] }), {}],
+      ["a restricted member", () => mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" }, memberRestrictions: [{ companyId: "company-1", restricted: true, mode: "report" }] }), {}],
+      ["a project with no pending or active share", () => mockPartnerSharesApi.overview.mockResolvedValue({ shares: [{ id: "s1", status: "revoked" }], candidates: [], markedShared: { tasks: 0, comments: 0 } }), {}],
+      ["a private project", () => undefined, { visibility: "private" }],
+    ])("hides the switch for %s", async (_name, arrange, project) => {
+      arrange();
+      const { root } = await open(project);
+      await flush();
+      await flush();
+      expect(partnerSwitch()).toBeNull();
+      await act(async () => root.unmount());
+    });
+
+    it("confirms the raw title and description once, then creates and marks with the same PUT", async () => {
+      const { root } = await open();
+      await waitForAssertion(() => expect(partnerSwitch()).not.toBeNull());
+      act(() => partnerSwitch()!.click());
+      await act(async () => { createButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await flush();
+      expect(confirmText()).toEqual(["# Raw **title**", "_raw_ description"]);
+      expect(mockIssuesApi.create).not.toHaveBeenCalled();
+      await act(async () => { confirmButton().click(); });
+      await waitForAssertion(() => expect(mockIssuesApi.setExternalVisibility).toHaveBeenCalledWith("issue-2", "shared"));
+      expect(mockIssuesApi.create).toHaveBeenCalledTimes(1);
+      await act(async () => root.unmount());
+    });
+
+    it("sends nothing on Cancel and asks again on the next submit", async () => {
+      const { root } = await open();
+      await waitForAssertion(() => expect(partnerSwitch()).not.toBeNull());
+      act(() => partnerSwitch()!.click());
+      await act(async () => { createButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await flush();
+      await act(async () => { Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "Cancel")!.click(); });
+      expect(mockIssuesApi.create).not.toHaveBeenCalled();
+      expect(confirmText()).toEqual([]);
+      await act(async () => { createButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await flush();
+      expect(confirmText()).toEqual(["# Raw **title**", "_raw_ description"]);
+      expect(mockIssuesApi.create).not.toHaveBeenCalled();
+      await act(async () => root.unmount());
+    });
+
+    it("keeps the task internal and says so when the marking PUT is refused", async () => {
+      mockIssuesApi.setExternalVisibility.mockRejectedValue(new Error("Private tasks cannot be shared"));
+      const { root } = await open();
+      await waitForAssertion(() => expect(partnerSwitch()).not.toBeNull());
+      act(() => partnerSwitch()!.click());
+      await act(async () => { createButton().dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await flush();
+      await act(async () => { confirmButton().click(); });
+      await waitForAssertion(() => expect(toastState.pushToast).toHaveBeenCalledWith(expect.objectContaining({
+        title: "PAP-2 was created but not shared with partners",
+        body: "Private tasks cannot be shared",
+        tone: "warn",
+      })));
+      await act(async () => root.unmount());
+    });
   });
 
   describe("work-mode labels", () => {

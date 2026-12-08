@@ -254,7 +254,8 @@ async function run(argv, env, deps = {}) {
     // Define check function that calls open/close via daemon
     const check = async (identity) => {
       try {
-        const openReq = { cmd: 'open', token, issue, identity, args: {} };
+        // `probe: true` marks intent: the daemon never starts an automatic login for a probe (PAR-16250).
+        const openReq = { cmd: 'open', token, issue, identity, args: { probe: true } };
         const openResp = await sendFn(openReq, { socketPath: env.PIB_BROWSER_SOCKET || '/run/pib-browser/sock', maxResponseBytes });
 
         // Close the session

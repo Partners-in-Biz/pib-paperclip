@@ -45,13 +45,30 @@ export function accessStateOf(answer: unknown): AccessState {
   return "open";
 }
 
-/** One check, never rejects: the answer's state, `closed` on a 403, `open` on any other error or after the timeout. */
-export function checkAccess(load: AccessLoader, companyId: string | null | undefined, timeoutMs: number = ACCESS_TIMEOUT_MS): Promise<AccessState> {
-  return new Promise<AccessState>((resolve) => {
-    const timer = setTimeout(() => resolve("open"), timeoutMs);
-    const settle = (state: AccessState) => {
+export interface AccessDetails {
+  state: AccessState;
+  /** Allowed permission keys reported by `access.me`, or `null` when unavailable (e.g. fail-open error/timeout). */
+  permissions: ReadonlySet<string> | null;
+}
+
+/** Reads an `access.me` answer with its permission keys, or `permissions: null` when none were returned. */
+export function accessDetailsOf(answer: unknown): AccessDetails {
+  const state = accessStateOf(answer);
+  if (state === "closed") return { state: "closed", permissions: new Set() };
+  if (answer && typeof answer === "object" && Array.isArray((answer as { permissions?: unknown }).permissions)) {
+    const keys = ((answer as { permissions: unknown[] }).permissions).filter((k): k is string => typeof k === "string");
+    return { state: "open", permissions: new Set(keys) };
+  }
+  return { state: "open", permissions: null };
+}
+
+/** One check, never rejects: returns state + permission keys, `closed` on a 403, fail-open on errors/timeout. */
+export function checkAccessDetails(load: AccessLoader, companyId: string | null | undefined, timeoutMs: number = ACCESS_TIMEOUT_MS): Promise<AccessDetails> {
+  return new Promise<AccessDetails>((resolve) => {
+    const timer = setTimeout(() => resolve({ state: "open", permissions: null }), timeoutMs);
+    const settle = (value: AccessDetails) => {
       clearTimeout(timer);
-      resolve(state);
+      resolve(value);
     };
     let call: Promise<unknown>;
     try {
@@ -60,10 +77,34 @@ export function checkAccess(load: AccessLoader, companyId: string | null | undef
       call = Promise.reject(error);
     }
     call.then(
-      (answer) => settle(accessStateOf(answer)),
-      (error: unknown) => settle(isAccessForbidden(error) ? "closed" : "open"),
+      (answer) => settle(accessDetailsOf(answer)),
+      (error: unknown) => settle(isAccessForbidden(error) ? { state: "closed", permissions: new Set() } : { state: "open", permissions: null }),
     );
   });
+}
+
+/** One check, never rejects: the answer's state, `closed` on a 403, `open` on any other error or after the timeout. */
+export function checkAccess(load: AccessLoader, companyId: string | null | undefined, timeoutMs: number = ACCESS_TIMEOUT_MS): Promise<AccessState> {
+  return checkAccessDetails(load, companyId, timeoutMs).then((d) => d.state);
+}
+
+/**
+ * Null while loading, then `{ state, permissions }`. Pass a stable loader (`usePluginAction` already is one).
+ */
+export function useAccessDetails(load: AccessLoader, companyId: string | null | undefined, options: { timeoutMs?: number } = {}): AccessDetails | null {
+  const timeoutMs = options.timeoutMs ?? ACCESS_TIMEOUT_MS;
+  const [details, setDetails] = useState<AccessDetails | null>(null);
+  useEffect(() => {
+    let live = true;
+    setDetails(null);
+    void checkAccessDetails(load, companyId, timeoutMs).then((value) => {
+      if (live) setDetails(value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [load, companyId, timeoutMs]);
+  return details;
 }
 
 /**
@@ -71,19 +112,7 @@ export function checkAccess(load: AccessLoader, companyId: string | null | undef
  * a new function on every render starts a new check every render.
  */
 export function useAccess(load: AccessLoader, companyId: string | null | undefined, options: { timeoutMs?: number } = {}): AccessState | null {
-  const timeoutMs = options.timeoutMs ?? ACCESS_TIMEOUT_MS;
-  const [state, setState] = useState<AccessState | null>(null);
-  useEffect(() => {
-    let live = true;
-    setState(null);
-    void checkAccess(load, companyId, timeoutMs).then((value) => {
-      if (live) setState(value);
-    });
-    return () => {
-      live = false;
-    };
-  }, [load, companyId, timeoutMs]);
-  return state;
+  return useAccessDetails(load, companyId, options)?.state ?? null;
 }
 
 /** What the "no access" page says. Exported so tests and docs read the same words. */

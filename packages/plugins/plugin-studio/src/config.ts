@@ -12,7 +12,7 @@ import type { PrivateBucket } from "./storage.js";
 export const DEFAULT_BOARD_DAILY_LIMIT = 20;
 
 /** Keys under `providers` in the plugin settings: one default per capability, two for lip-sync (audio, typed line). */
-export type ProviderSetting = "stt" | "tts" | "lipsync" | "lipsyncLine" | "looks" | "reframe";
+export type ProviderSetting = "stt" | "tts" | "lipsync" | "lipsyncLine" | "looks" | "reframe" | "matting";
 
 export function instanceConfigSchema(): JsonSchema {
   return {
@@ -48,6 +48,30 @@ export function instanceConfigSchema(): JsonSchema {
         title: "ElevenLabs voice",
         properties: { apiKey: secretField("API key", "elevenlabs.io API key (optional: pick ElevenLabs for voiceover or auto-captions).") },
       },
+      gemini: {
+        type: "object",
+        title: "Google Gemini",
+        properties: {
+          apiKey: secretField(
+            "API key",
+            "Gemini API key (Paperclip Secret GEMINI_API_KEY) for Lyria music, Nano Banana images, Gemini voice, Omni video and Gemini 4 writing. Studio stops all Gemini use at USD 30 a month, across every company.",
+          ),
+        },
+      },
+      stock: {
+        type: "object",
+        title: "Stock media (Pexels / Pixabay)",
+        properties: {
+          pexelsApiKey: secretField("Pexels API key", "Optional free Pexels API key (pexels.com/api) for commercial-safe B-roll video & photo search."),
+          pixabayApiKey: secretField("Pixabay API key", "Optional free Pixabay API key (pixabay.com/api/docs) for commercial-safe B-roll video & photo search."),
+        },
+      },
+      financeEmit: {
+        type: "boolean",
+        title: "Report spend to Finance",
+        description: "On: each credit ledger row is sent once to the company's finance ledger, so spend shows per member. Off: nothing is sent.",
+        default: true,
+      },
       boards: {
         type: "object",
         title: "Planning Canvas boards",
@@ -69,7 +93,7 @@ export function instanceConfigSchema(): JsonSchema {
         description: "Which provider each voice job uses unless the job names one.",
         properties: {
           stt: { type: "string", title: "Speech to text", enum: ["xai", "elevenlabs"], default: "xai" },
-          tts: { type: "string", title: "Text to speech", enum: ["xai", "elevenlabs"], default: "xai" },
+          tts: { type: "string", title: "Text to speech", enum: ["xai", "elevenlabs", "gemini"], default: "xai" },
           // Lip-sync keys: src/providers/registry.ts LIPSYNC (kept as literals so this file loads no registry code).
           lipsync: { type: "string", title: "Lip-sync to your audio", enum: ["wan-3.0-prime", "wan-2.7", "seedance-2.5-reference", "grok-video-1.5"], default: "wan-3.0-prime" },
           lipsyncLine: { type: "string", title: "Lip-sync a typed line", enum: ["seedance-2.5-dialogue"], default: "seedance-2.5-dialogue" },
@@ -77,6 +101,8 @@ export function instanceConfigSchema(): JsonSchema {
           looks: { type: "string", title: "Look pack for video clips", enum: ["pib-basic"], default: "pib-basic" },
           // Reframe keys: src/providers/registry.ts PROVIDERS.reframe (literal, same reason).
           reframe: { type: "string", title: "Reframe for other shapes", enum: ["local-face", "centre"], default: "local-face" },
+          // Matting keys: src/providers/registry.ts PROVIDERS.matting (literal, same reason).
+          matting: { type: "string", title: "Background removal", enum: ["local-fast", "local-fine"], default: "local-fast" },
         },
       },
     },
@@ -128,10 +154,24 @@ export class StudioConfig {
     return key;
   }
 
+  /** Read per call and never kept in a module variable (plan PAR-16114, Risks: the key). */
+  async geminiKey(): Promise<string> {
+    const key = await (await this.secrets).get("gemini.apiKey");
+    if (!key) throw new StudioError("Gemini needs a key: set it under \"Google Gemini\" in Studio's plugin settings.", "not_configured");
+    return key;
+  }
+
   async elevenLabsKey(): Promise<string> {
     const key = await (await this.secrets).get("elevenlabs.apiKey");
     if (!key) throw new StudioError("Voiceover with ElevenLabs needs a key: set it under \"ElevenLabs voice\" in Studio's plugin settings.", "not_configured");
     return key;
+  }
+
+  /** Optional free stock-media API key (`pexels` or `pixabay`); returns null when not configured. */
+  async stockKey(provider: "pexels" | "pixabay"): Promise<string | null> {
+    const path = provider === "pexels" ? "stock.pexelsApiKey" : "stock.pixabayApiKey";
+    const key = await (await this.secrets).get(path).catch(() => null);
+    return key && key.trim() ? key.trim() : null;
   }
 
   /** The company default provider key for a capability, as set in the plugin settings (undefined when unset). */
@@ -146,6 +186,15 @@ export class StudioConfig {
     try {
       const boards = ((await this.raw).boards ?? {}) as Record<string, unknown>;
       return boards.cards !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Report Studio spend to the finance ledger (PAR-16292): on unless set to false; off when the settings read fails. */
+  async financeEmitOn(): Promise<boolean> {
+    try {
+      return (await this.raw).financeEmit !== false;
     } catch {
       return false;
     }

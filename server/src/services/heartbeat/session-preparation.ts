@@ -1,7 +1,9 @@
 import { and, desc, eq } from "drizzle-orm";
 import { agentConfigRevisions, type Db, type agents, type agentTaskSessions, type heartbeatRuns, type issues, type projects } from "@paperclipai/db";
 import type { AiConnectionBinding, AiRuntimeConnectionBinding } from "@paperclipai/shared";
+import type { AdapterWarmSessionReleaseResult } from "@paperclipai/adapter-utils";
 import { getServerAdapter } from "../../adapters/index.js";
+import { logger } from "../../middleware/logger.js";
 import type { prepareManagedAiRuntime } from "../ai-connection-runtime.js";
 import { aiConnectionSessionCompatibilityInputs, managedAiSessionIdentityCompatible } from "../ai-connection-session.js";
 import { createNativeSessionHandoffLoader, currentRequestHistoryCommentIds } from "../native-runtime/native-session-handoff.js";
@@ -20,6 +22,7 @@ import {
 } from "./workspaces.js";
 import type { HeartbeatWorkspacePreparationInput, prepareHeartbeatWorkspace } from "./workspace-preparation.js";
 import type { prepareHeartbeatTaskContext } from "./task-context.js";
+import { isVoiceWarmRun } from "./voice-run-profile.js";
 
 type RunState = ReturnType<typeof createHeartbeatRunState>;
 type WorkspaceInput = HeartbeatWorkspacePreparationInput;
@@ -31,7 +34,7 @@ type TaskSession = typeof agentTaskSessions.$inferSelect | null;
 type SessionCodec = ReturnType<typeof getAdapterSessionCodec>;
 
 export interface HeartbeatSessionPreparationInput {
-  run: Pick<typeof heartbeatRuns.$inferSelect, "createdAt">;
+  run: Pick<typeof heartbeatRuns.$inferSelect, "createdAt"> & { id?: string };
   agent: typeof agents.$inferSelect;
   task: {
     context: Record<string, unknown>;
@@ -157,6 +160,37 @@ export function shouldClearTaskSessionAfterRun(input: {
 }) {
   if (input.clearSession) return true;
   return !input.hasNextSession && !input.hasEarlyCheckpoint;
+}
+
+/**
+ * Voice M4g, one session owner at a time (plan PAR-15073 5.4 "Session ownership"): before a run resumes
+ * a task's session, a warm process that holds that session gives it up. Every run on the task does this
+ * (typed, cold voice, retry, recovery) except a claimed warm voice turn, whose adapter owns the warm path;
+ * a session reset always does. Never throws: the run then goes on the normal way. An exit the adapter
+ * could not confirm is logged and returned, never reported as released.
+ */
+export async function releaseWarmSessionForRun(input: {
+  runId: string | null;
+  agent: Pick<typeof agents.$inferSelect, "id" | "companyId" | "adapterType">;
+  taskKey: string | null;
+  warmVoiceTurn: boolean;
+  sessionReset: boolean;
+}): Promise<AdapterWarmSessionReleaseResult | null> {
+  if (!input.taskKey || (input.warmVoiceTurn && !input.sessionReset)) return null;
+  const release = getServerAdapter(input.agent.adapterType).releaseWarmSession;
+  if (!release) return null;
+  const reason = input.sessionReset ? "session_reset" : "other_run";
+  let result: AdapterWarmSessionReleaseResult;
+  try {
+    result = await release({ companyId: input.agent.companyId, agentId: input.agent.id, taskKey: input.taskKey, reason });
+  } catch (err) {
+    result = { outcome: "unconfirmed" };
+    logger.warn({ err, runId: input.runId, agentId: input.agent.id, taskKey: input.taskKey }, "warm session release failed");
+  }
+  if (result.outcome === "unconfirmed") {
+    logger.warn({ runId: input.runId, agentId: input.agent.id, taskKey: input.taskKey, reason }, "warm session release: process exit not confirmed");
+  }
+  return result;
 }
 
 /** Selects a resumable session before workspace preparation; acquires no runtime resources. */
@@ -327,6 +361,11 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
     const handoff = await getFreshSessionHandoff();
     if (handoff) context.paperclipFreshSessionHandoffMarkdown = handoff;
   }
+  // M4g: the warm host gives the session up before this run resumes it (or starts it over).
+  await releaseWarmSessionForRun({
+    runId: run.id ?? null, agent, taskKey: issueRef?.id ?? null,
+    warmVoiceTurn: isVoiceWarmRun(context), sessionReset: resetTaskSession,
+  });
   return { sessionConfigMetadata, configuredModel, sessionConfigFreshness, resetTaskSession, sessionResetReason, taskSessionForRun, getFreshSessionHandoff, previousSessionParams, keepTaskSessionCheckpoint };
 }
 

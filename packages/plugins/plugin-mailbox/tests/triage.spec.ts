@@ -63,7 +63,7 @@ describe("triage with Jev", () => {
     expect(request.state.fromDomain).toBe("newbiz.co.za");
     expect(String(request.state.snippet).length).toBeLessThanOrEqual(500);
     expect(JSON.stringify(request.state)).not.toContain("jo@newbiz.co.za");
-    expect(request.model).toBe("jev-1.13.0");
+    expect(request.model).toBe("gemini-decision-1");
     expect(Object.keys(request.questions).sort()).toEqual(["category", "needs_reply", "phishing", "urgency"]);
     expect(Object.keys(request.questions.category!.criteria as object).sort()).toEqual([...MAIL_CATEGORIES].sort());
     expect((request.questions.urgency!.criteria as unknown[]).length).toBe(4);

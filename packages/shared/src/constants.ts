@@ -989,6 +989,10 @@ export const MEMBER_RESTRICTION_KILL_SWITCH_ENV = "PAPERCLIP_MEMBER_RESTRICTION"
 /** Error code (HTTP 422) for a human invite without a restriction choice while the company's mode is not `off`. */
 export const MEMBER_RESTRICTION_REQUIRED_CODE = "MEMBER_RESTRICTION_REQUIRED";
 
+export const HOST_AI_LOGIN_NOT_ALLOWED_CODE = "host_ai_login_not_allowed";
+export const HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE = "host_ai_login_policy_unavailable";
+export const HOST_COMMANDS_NOT_ALLOWED_CODE = "host_commands_not_allowed";
+
 export const COMPANY_MEMBERSHIP_ROLES = [
   "owner",
   "admin",
@@ -1013,7 +1017,7 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<HumanCompanyMembership
   viewer: "Viewer",
 };
 
-export const INSTANCE_USER_ROLES = ["instance_admin"] as const;
+export const INSTANCE_USER_ROLES = ["instance_admin", "company_creator"] as const;
 export type InstanceUserRole = (typeof INSTANCE_USER_ROLES)[number];
 
 export const INVITE_TYPES = ["company_join", "bootstrap_ceo"] as const;
@@ -1383,6 +1387,12 @@ export const PLUGIN_CAPABILITIES = [
   "goals.update",
   "activity.read",
   "costs.read",
+  // Read the per-member cost report (CostByUserReport) for the invocation's
+  // company through ctx.costs.byUser. Money data per person: the host refuses
+  // every plugin key outside COSTS_BY_USER_PLUGIN_KEYS in
+  // server/src/services/plugin-host-services.ts (Cockpit only), even when it
+  // declares this. Not granted by costs.read.
+  "costs.by-user.read",
   "issues.orchestration.read",
   "access.members.read",
   "access.invites.read",
@@ -1427,6 +1437,9 @@ export const PLUGIN_CAPABILITIES = [
   "agent.sessions.close",
   "activity.log.write",
   "metrics.write",
+  // Write one row to the company's finance ledger (finance_events). The host
+  // namespaces the idempotency key per plugin and never sets the member.
+  "finance.events.create",
   "telemetry.track",
   "database.namespace.migrate",
   "database.namespace.write",

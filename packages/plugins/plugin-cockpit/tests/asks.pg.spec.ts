@@ -216,7 +216,7 @@ d("ask defaults (Postgres)", () => {
     expect(await answerAskByPolicy(w.env, A, "missing", "hire", "Yes")).toBeNull();
   });
 
-  it("owner-reply: answer, no policy metadata", async () => {
+  it("owner-reply: non-owner comment is ignored; addressed owner reply closes and attributes correctly", async () => {
     const w = await make();
     const iss = await issue(w);
     const r = (await w.tools.get("ask-owner")!({
@@ -226,8 +226,14 @@ d("ask defaults (Postgres)", () => {
       kind: "decision",
       links: [{ label: "L", href: "/PAR/issues/PAR-1" }],
     }, RUN)) as { data: { askId: string } };
+    const nonOwnerCid = w.userComment(iss.id, "Approve", "user-stean");
+    expect(await onAskComment(w.env, { companyId: A, entityId: iss.id, entityType: "issue", actorType: "user", actorId: "user-stean", payload: { commentId: nonOwnerCid } } as never)).toBe("ignored");
+    const stillOpen = await getAsk(w.env, A, r.data.askId);
+    expect(stillOpen?.status).toBe("open");
+    expect(stillOpen?.answeredByUserId).toBeNull();
+
     const cid = w.userComment(iss.id, "Yes", "user-owner");
-    await onAskComment(w.env, { companyId: A, entityId: iss.id, entityType: "issue", actorType: "user", actorId: "user-owner", payload: { commentId: cid } } as never);
+    expect(await onAskComment(w.env, { companyId: A, entityId: iss.id, entityType: "issue", actorType: "user", actorId: "user-owner", payload: { commentId: cid } } as never)).toBe("answered");
     const u = await getAsk(w.env, A, r.data.askId);
     expect(u?.answer).toBe("Yes");
     expect(u?.answeredByUserId).toBe("user-owner");

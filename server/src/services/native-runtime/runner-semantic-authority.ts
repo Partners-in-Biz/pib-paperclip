@@ -1,5 +1,6 @@
 import { fastResponseHistoryBody } from "@paperclipai/shared";
 import { readTaskQuestionContext } from "../issue-question-context.js";
+import { commentAuthorFields, resolveCommentAuthors } from "../comment-authors.js";
 import { isConversation } from "../agent-conversations.js";
 import {
   isLowTrustQuarantined,
@@ -182,11 +183,20 @@ export class PaperclipRunnerSemanticAuthority {
               issue: context.issue,
               actor: { actorType: "agent", actorId: context.agent.id, agentId: context.agent.id, runId: context.run.id },
             });
-            const comments = rows.reverse().map(row => {
+            const orderedRows = rows.reverse();
+            const resolvedAuthors = await resolveCommentAuthors(this.#db, this.#binding.companyId, {
+              userIds: orderedRows.map((row) => row.authorUserId),
+              agentIds: orderedRows.map((row) => row.authorAgentId),
+            });
+            const comments = orderedRows.map(row => {
               const comment = isLowTrustQuarantined(readerSourceTrust)
                 ? row
                 : sanitizeQuarantinedCommentForHigherTrust(row);
-              return { ...comment, body: fastResponseHistoryBody(comment) };
+              return {
+                ...comment,
+                ...commentAuthorFields(resolvedAuthors, row),
+                body: fastResponseHistoryBody(comment),
+              };
             });
             return {
               value: jsonValue({ comments }),

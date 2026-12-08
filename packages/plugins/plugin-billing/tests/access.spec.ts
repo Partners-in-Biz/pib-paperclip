@@ -129,6 +129,22 @@ describe("Billing actions that reach a client with no further approval need bill
     const off = await boot("off");
     expect(await reached(off.performAction("billing.create-subscription", { autoSend: true }, operator))).toMatchObject({ threw: expect.stringMatching(/client is required/) });
   });
+  it("autoSend: a person core restricts is decided by his grant with Setup off (PAR-15255 T4), as himself and through an agent", async () => {
+    const mark = { onBehalfOfUserId: OPERATOR, onBehalfOfRestricted: true };
+    const asHimself = { companyId: CO, actor: { type: "user" as const, userId: OPERATOR, ...mark } };
+    const asAgent = { companyId: CO, actor: { type: "agent" as const, agentId: "a1500000-0000-4000-8000-0000000000c1", runId: null, ...mark } };
+    const plansOnly = await boot("off", ["billing.plans:create"]);
+    const refused = await plansOnly.performAction("billing.create-subscription", { autoSend: true }, asHimself);
+    expect(isRefusal(refused) && refused.message).toMatch(/automatic sending needs billing\.invoices approve/);
+    // The same person, not flagged: Setup off passes, as today.
+    expect(await reached(plansOnly.performAction("billing.create-subscription", { autoSend: true }, operator))).toMatchObject({ threw: expect.stringMatching(/client is required/) });
+    // Through an agent he asked: the acting person's grant is the input of the auto-send check, not the agent's missing userId.
+    const rowOf = { id: "r1", company_id: CO, template_invoice_id: "inv-old", auto_send: true };
+    const repointing = await boot("off", ["billing.plans:edit"]);
+    Object.assign(repointing.ctx.db, { namespace: "plugin_billing_test", query: async () => [rowOf] });
+    const viaAgent = await repointing.performAction("billing.update-recurring", { recurringId: "r1", templateInvoiceId: "inv-new" }, asAgent);
+    expect(isRefusal(viaAgent) && viaAgent.message).toMatch(/needs billing\.invoices approve/);
+  });
   it("update-recurring: repointing an auto-send schedule needs invoices approve; a manual schedule or approver is fine", async () => {
     const rowOf = (autoSend: boolean) => ({ id: "r1", company_id: CO, template_invoice_id: "inv-old", auto_send: autoSend });
     const attempt = async (allows: string[], autoSend: boolean) => {

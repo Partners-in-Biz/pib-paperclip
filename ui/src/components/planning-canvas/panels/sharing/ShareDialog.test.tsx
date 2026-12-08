@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { planningCanvasesApi } from "@/api/planningCanvases";
 import type { PlanningCanvasListItem } from "@/api/planningCanvases";
 import { Dialog } from "@/components/ui/dialog";
 import { ShareDialogBody } from "@/components/planning-canvas/panels/sharing/ShareDialog";
@@ -33,5 +34,25 @@ describe("ShareDialog", () => {
 
   it("offers Restore on an archived board", () => {
     expect(render({ ...base, archivedAt: "2026-11-23" } as PlanningCanvasListItem, "me")).toContain("Restore");
+  });
+
+  describe("partner section", () => {
+    const spy = vi.spyOn(planningCanvasesApi, "partnerShares");
+    const heading = "Share directly with a partner org";
+
+    it("shows to the owner of a live board", () => {
+      expect(render(base, "me")).toContain(heading);
+    });
+
+    it("is absent when the caller cannot narrow sharing, and asks for no partner shares", () => {
+      const html = render({ ...base, userId: "someone", access: "edit" } as PlanningCanvasListItem, "other");
+      expect(html).not.toContain(heading);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("is absent on an archived board, and asks for no partner shares", () => {
+      expect(render({ ...base, archivedAt: "2026-11-23" } as PlanningCanvasListItem, "me")).not.toContain(heading);
+      expect(spy).not.toHaveBeenCalled();
+    });
   });
 });

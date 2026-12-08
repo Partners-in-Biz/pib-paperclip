@@ -46,6 +46,30 @@ export const BARGE_IN_MS = 300;
 /** Audio kept from before speech was detected, so the first syllable is not cut off. */
 export const ENDPOINT_PREROLL_MS = 300;
 
+/**
+ * PAR-15051 M1 noise filter. A turn starts at a level of max(ENDPOINT_SPEECH_LEVEL, NOISE_FLOOR_FACTOR x noise
+ * floor), where the noise floor is the NOISE_FLOOR_PERCENTILE-th percentile of the levels heard outside speech in
+ * the last NOISE_WINDOW_MS. ENDPOINT_MAX_START_LEVEL caps it, so a person who talks from the first moment (their
+ * own voice fills the window) is still heard. Revert alone by setting NOISE_FLOOR_FACTOR to 0.
+ */
+export const NOISE_FLOOR_FACTOR = 3;
+export const NOISE_FLOOR_PERCENTILE = 20;
+export const NOISE_WINDOW_MS = 3_000;
+export const ENDPOINT_MAX_START_LEVEL = 0.12;
+/**
+ * PAR-15051 M1: an utterance with less speech than this (end minus start, minus the quiet tail) is a noise burst:
+ * no transcribe call, no turn row and no note, only a count in the timing stamp. Revert alone by setting 0.
+ */
+export const MIN_SPEECH_MS = 400;
+/**
+ * PAR-15051 M1 item 8: speech-to-text "phantom" phrases that noise turns into. A transcript that is only one of these
+ * (case and punctuation ignored; "" stands for punctuation only, such as ".") is dropped: no post and no turn row,
+ * only a count in the timing stamp. Revert alone with an empty list.
+ */
+export const PHANTOM_TRANSCRIPTS: readonly string[] = ["thank you", "thanks for watching", "subscribe", "you", "bye", ""];
+/** PAR-15051 M1: Direct turns are sent to speech-to-text as 16 kHz mono WAV (a third smaller than 24 kHz). */
+export const STT_SAMPLE_RATE = 16_000;
+
 /** Direct session (T4): the always-on reply poll, the re-reads after a live event, and retries. */
 export const DIRECT_REPLY_POLL_MS = 10_000;
 /** After a live event finds nothing yet (the row can land after the event): read again at +1 s and +3 s. */
@@ -66,12 +90,19 @@ export const DIRECT_AWAIT_POLL_MS = 2_000;
 export const DIRECT_AWAIT_FAST_MS = 90_000;
 
 /** PAR-15051 T1a: the local "One moment" line plays for a turn with no reply audio this long after its end of speech. */
-export const FILLER_AFTER_MS = 4_000;
+export const FILLER_AFTER_MS = 300;
 
 /**
  * PAR-15051 T1b (Q6): the Direct engine for a person and company that picked none. The rule: the engine with the
- * lower `tts` p50 in the T3a table, or Gemini when the two are within 1 s. T3a (PAR-15051, 29 Nov) has Gemini
- * tts p50 4.29 s (n=1) and no Grok run, so Grok is not shown faster and Gemini stays. Gemini still needs its key;
- * without one the call starts on Grok. Revert alone by setting "grok".
+ * lower `tts` p50, or Gemini when the two are within 1 s. The T3b after-run on live 0.2.9 (PAR-15103, n=16 per
+ * engine) has Gemini `tts` p50 4.50 s and Grok 1.01 s. The gap is 3.49 s, over 1 s, so Grok is the default.
+ * Gemini is still used when a person or company saves it (and needs its key). Revert alone by setting "gemini".
  */
-export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "gemini";
+export const DIRECT_DEFAULT_ENGINE: "gemini" | "grok" = "grok";
+
+/**
+ * PAR-16196 T1: a Gemini Live token must open its first socket within this many seconds of the mint
+ * (`newSessionExpireTime`); a resume on the same token still works until the slice ends (T0 check 6).
+ * The slice length and money are in live-price.ts.
+ */
+export const GEMINI_LIVE_NEW_SESSION_SECONDS = 60;

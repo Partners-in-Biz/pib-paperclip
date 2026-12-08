@@ -42,6 +42,7 @@ import {
   trackJob,
   registerCrmProjection,
   registerHireWatch,
+  onPartnerApprovalDecided,
   registerDoneChecks,
   registerModuleWatch,
   rememberPluginUiBase,
@@ -51,13 +52,13 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { hireOptions, onSocialAgentLinked, resumeHint, resyncAgent, tryLinkSocialHire } from "./agent.js";
 import { clientAnswersJob } from "./client-approval.js";
-import { scopeFromParams } from "./clients.js";
+import { scopeFromParams, sessionScope } from "./clients.js";
 import { addManualAccountRecord, markDestinationPostedRecord, skipDestinationRecord } from "./manual.js";
 import { createCompanyBootstrap, type CompanyBootstrap } from "./company.js";
 import { CONNECT_EFFECT_KEY, connectEffect } from "./connect-requests.js";
 import { eraseSubject } from "./erasure.js";
 import { loadSocialConfig } from "./config.js";
-import { deleteExpiredOauthSessions } from "./db.js";
+import { deleteExpiredOauthSessions, getOauthSession, sessionExtra } from "./db.js";
 import { SocialError } from "./domain.js";
 import { cockpitSnapshot, publishCockpitSnapshots } from "./cockpit.js";
 import { registerHandoffs } from "./handoff.js";
@@ -87,6 +88,7 @@ import {
 } from "./growth/service.js";
 import { spaceOf } from "./space.js";
 import { registerStudioImport } from "./studio-import.js";
+import { applyPartnerPostDecision } from "./partner-approval.js";
 import { registerSocialBrandKit } from "./brand-kit.js";
 import { registerMonthlyFocusProvider } from "./focus.js";
 import { storeRenderedAsset } from "./asset-path.js";
@@ -101,6 +103,15 @@ import { PLAN_ROUTINE_KEY, PLUGIN_ID } from "./platforms.js";
 import { saveRoutineReport } from "./routine-state.js";
 import { ownClientsFor, ownsScope } from "./own-clients.js";
 import { limitToOwnClients } from "./own-scope.js";
+import {
+  dismissRedditOpportunityRecord,
+  getRedditWatchRecord,
+  linkRedditReplyRecord,
+  listRedditOpportunitiesRecord,
+  saveRedditWatchRecord,
+  scanRedditJob,
+  upsertRedditOpportunityRecord,
+} from "./reddit-watch.js";
 import { pollRssJob } from "./rss.js";
 import {
   accountAnalyticsRecord,
@@ -141,6 +152,7 @@ import {
   requestChangesRecord,
   changeNotesRecord,
   refreshAccountRecord,
+  tiktokCreatorRecord,
   replyInboxRecord,
   requestClientApprovalRecord,
   requiredString,
@@ -343,6 +355,17 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return hookBoardRecord(growthEnv(ctx), viewer, p);
     case "get-cadence":
       return getCadenceRecord(ctx, viewer, p);
+    // Reddit Watch & Opportunity Queue (0.21.0)
+    case "get-reddit-watch":
+      return getRedditWatchRecord(ctx, viewer, p);
+    case "list-reddit-opportunities":
+      return listRedditOpportunitiesRecord(ctx, viewer, p);
+    case "upsert-reddit-opportunity":
+      return upsertRedditOpportunityRecord(ctx, viewer, p);
+    case "dismiss-reddit-opportunity":
+      return dismissRedditOpportunityRecord(ctx, viewer, p);
+    case "link-reddit-reply":
+      return linkRedditReplyRecord(ctx, viewer, p);
     default:
       throw new SocialError(`Unknown social tool ${name}`);
   }
@@ -497,6 +520,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.delete-account": (ctx, v, p) => deleteAccountRecord(ctx, v, requiredString(p, "accountId")),
   "social.update-account": (ctx, v, p) => updateAccountRecord(ctx, v, p),
   "social.refresh-account": (ctx, v, p) => refreshAccountRecord(ctx, v, requiredString(p, "accountId")),
+  "social.tiktok-creator": (ctx, v, p) => tiktokCreatorRecord(ctx, v, requiredString(p, "accountId")),
   "social.media-presign": (ctx, v, p) =>
     presignUpload(ctx, v.companyId, { fileName: requiredString(p, "fileName"), mime: requiredString(p, "mime"), bytes: Number(p.bytes) }),
   "social.create-media-asset": (ctx, v, p) => registerAsset(ctx, v.companyId, p, undefined, personalOwner(v, p)),
@@ -517,6 +541,10 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.hook-give-prepare": growthAction((ctx, v, p) => hookGivePrepareRecord(growthEnv(ctx), v, p)),
   "social.get-cadence": (ctx, v, p) => getCadenceRecord(ctx, v, p),
   "social.set-cadence": (ctx, v, p) => setCadenceRecord(ctx, v, p),
+  "social.reddit-watch-load": (ctx, v, p) => getRedditWatchRecord(ctx, v, p),
+  "social.reddit-watch-save": (ctx, v, p) => saveRedditWatchRecord(ctx, v, p),
+  "social.reddit-opportunities-list": (ctx, v, p) => listRedditOpportunitiesRecord(ctx, v, p),
+  "social.reddit-opportunity-dismiss": (ctx, v, p) => dismissRedditOpportunityRecord(ctx, v, p),
   "social.growth-save-playbook": growthAction((ctx, v, p) => savePlaybookRecord(growthEnv(ctx), v, p)),
   "social.growth-set-focus": growthAction((ctx, v, p) => {
     requireUser(v, "set the monthly focus");
@@ -637,6 +665,12 @@ async function handleApiRoute(ctx: PluginContext, input: PluginApiRequestInput, 
       if (typeof value === "string" && key.length <= 64) params[key] = value.slice(0, 4096);
     }
     await bootstrap?.ensure(companyId);
+    const own = await ownClientsFor(ctx, companyId, ownCompaniesOf(check));
+    if (own) {
+      const session = await getOauthSession(ctx, state);
+      const target = session && session.company_id === companyId ? sessionScope(sessionExtra(session)) : null;
+      if (!target || !ownsScope(own, target.scope)) return routeRefusal(NOT_AMONG_YOUR_COMPANIES);
+    }
     const result = await completeOAuth(ctx, { companyId, userId: input.actor.userId ?? input.actor.actorId, state, params });
     return { status: 200, body: { ok: true, ...result } };
   } catch (error) {
@@ -771,6 +805,7 @@ const plugin = definePlugin({
     registerJob(ctx, "collect-metrics", () => collectMetricsJob(ctx, ensure));
     registerJob(ctx, "poll-inbox", () => pollInboxJob(ctx, ensure));
     registerJob(ctx, "poll-rss", () => pollRssJob(ctx));
+    registerJob(ctx, "scan-reddit", () => scanRedditJob(ctx));
     registerJob(ctx, "score-posts", () => scorePostsJob(ctx, ensure));
     registerJob(ctx, "measure-experiments", () => measureExperimentsJob(ctx, ensure));
     // Leads the CRM has not answered yet are re-sent with backoff (kit outbox).
@@ -796,6 +831,8 @@ const plugin = definePlugin({
     registerClientProjectWatch(ctx);
     // Studio's hand-off: an approved Studio asset is imported into the client's media library.
     registerStudioImport(ctx);
+    // M6: a partner org approved (or asked changes to) a post inside Paperclip: it is applied as a client answer, once.
+    onPartnerApprovalDecided(ctx, ["social_post"], (decided, companyId) => applyPartnerPostDecision(ctx, companyId, decided));
     // Client brand kit replies from the CRM over the event bus (for get-playbook and review banned-word checks).
     registerSocialBrandKit(ctx);
     // Shared monthly focus provider for Ads, Campaigns and SEO over the event bus (PAR-15466).

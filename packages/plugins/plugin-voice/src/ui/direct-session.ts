@@ -10,10 +10,12 @@
  * comment is a reply only when the run that wrote it was woken by one of this call's turns.
  */
 import { base64ToArrayBuffer, floatToPcm16, MicCapture, Player } from "./audio.js";
+import type { UnheardReply } from "./pending-reply.js";
 import { ONE_MOMENT_MP3_BASE64 } from "./assets/one-moment.js";
-import { AgentChat, clip, type ApiClient, type ChatTarget } from "./agent-chat.js";
+import { AgentChat, type ApiClient, type ChatTarget } from "./agent-chat.js";
 import type { CallContext } from "./call-context.js";
 import { BargeInDetector, Endpointer } from "./endpointing.js";
+import { errorText } from "./error-text.js";
 import { ReplyFeed } from "./reply-feed.js";
 import { chunk, REST_IN_CHAT, toSpeech } from "./speech-text.js";
 import { pruneBuffers, writeBuffer } from "./transcript-buffer.js";
@@ -22,7 +24,7 @@ import { RECAP_MARKER, type CallRecord, type LogEntry, type SaveTarget } from ".
 import { parseServerTime, TurnClock, timingStamp, type ReplyVia, type TurnOutcome, type TurnRow } from "./turn-timing.js";
 import { newUuid } from "./uuid.js";
 import type { WakeGuard } from "./wake-lock.js";
-import { concatPcm16, encodeWav } from "./wav.js";
+import { concatPcm16, encodeWav, resamplePcm16 } from "./wav.js";
 import { PLUGIN_VERSION } from "../namespace.js";
 import {
   DIRECT_REFETCH_MS,
@@ -34,7 +36,10 @@ import {
   ENDPOINT_END_QUIET_MS,
   ENDPOINT_PREROLL_MS,
   FILLER_AFTER_MS,
+  MIN_SPEECH_MS,
+  PHANTOM_TRANSCRIPTS,
   SPEECH_FIRST_CHUNK_CHARS,
+  STT_SAMPLE_RATE,
   TTS_SAMPLE_RATE,
   XAI_SPEAK_ATTEMPTS,
 } from "../limits.js";
@@ -77,6 +82,7 @@ const TIMING_CONSTANTS = {
   awaitPollMs: DIRECT_AWAIT_POLL_MS,
   fastWindowMs: DIRECT_AWAIT_FAST_MS,
   geminiPrefetch: GEMINI_PREFETCH,
+  minSpeechMs: MIN_SPEECH_MS,
 };
 
 interface ReplyItem {
@@ -142,7 +148,11 @@ export interface DirectSessionOptions {
   onTarget?: (target: ChatTarget) => void;
   /** When the speaker began waiting for a reply's first chunk, or null once it has it (or gave up). */
   onVoicing?: (since: number | null) => void;
+  /** When the latest turn was posted and the agent's reply began to be awaited, or null once a reply is read. */
+  onWaiting?: (since: number | null) => void;
   onEnd?: (call: CallRecord, targets: SaveTarget[]) => void;
+  /** The call ended while an agent reply was still awaited; the panel keeps it to offer as audio on the next open. */
+  onUnheard?: (items: UnheardReply[]) => void;
   onAutosave?: (call: CallRecord) => void | Promise<void>;
   autosaveMs?: number;
   wakeLock?: WakeGuard;
@@ -157,14 +167,26 @@ const AUTOSAVE_MS = 30_000;
 const PAGE = 100;
 const MAX_PAGES = 10;
 
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+const PHANTOMS = new Set(PHANTOM_TRANSCRIPTS);
+
+/** The whole transcript, case and punctuation ignored, is one of the STT phantom phrases (PAR-15051 M1 item 8). */
+export function isPhantom(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return PHANTOMS.has(words);
+}
+
 function bytesToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
 }
-
-const errorText = (err: unknown) => (err instanceof Error && err.message ? clip(err.message, 160) : "unknown error");
 
 export class DirectSession {
   private mic: MicCapture | null = null;
@@ -185,6 +207,14 @@ export class DirectSession {
   private prerollMs = 0;
   private utterance: ArrayBuffer[] | null = null;
   private pendingSends = 0;
+  /** Utterances dropped as noise (under MIN_SPEECH_MS of speech): no row, counted in the stamp only. */
+  private noiseDropped = 0;
+  /** Transcripts dropped as speech-to-text phantom phrases ("Thank you."): no post, no row, counted in the stamp. */
+  private phantomDropped = 0;
+  /** The transcribe calls run one at a time, in the order the turns ended (PAR-15051 M1). */
+  private sttLine: Promise<unknown> = Promise.resolve();
+  /** Turns whose filler time came; each gets the filler at most once, when nothing blocks it. */
+  private readonly fillerDue = new Set<TurnRow>();
 
   /** Where the latest turn went. */
   private target: ChatTarget | null = null;
@@ -349,12 +379,37 @@ export class DirectSession {
     if ((event === "end" || event === "cap") && this.utterance) {
       const frames = this.utterance;
       this.utterance = null;
+      const stats = this.endpointer.lastUtterance;
+      if (stats && stats.speechMs < MIN_SPEECH_MS) {
+        // A noise burst (a cough, a click, room noise): no transcribe call, no row, no note; the stamp counts it.
+        this.noiseDropped += 1;
+        if (this.clock.size > 0) this.changed();
+        this.refresh();
+        this.tryFiller();
+        return;
+      }
       // The row exists from the end of speech, so the filler timer and a not-heard outcome have a turn to belong to.
-      const turn = this.clock.addTurn({ startAt: this.utteranceStartAt, endAt: Date.now(), endKind: event });
+      const turn = this.clock.addTurn({
+        startAt: this.utteranceStartAt,
+        endAt: Date.now(),
+        endKind: event,
+        ...(stats ? { speechMs: Math.round(stats.speechMs), peakLevel: round3(stats.peakLevel), startLevel: round3(stats.startLevel) } : {}),
+      });
       this.changed();
       this.scheduleFiller(turn);
       void this.sendUtterance(frames, turn);
+      this.tryFiller();
     }
+  }
+
+  /** Runs one transcribe call after every earlier one has settled; a call ended meanwhile makes none. */
+  private inSttLine<T>(call: () => Promise<T>): Promise<T> {
+    const run = this.sttLine.then(() => {
+      if (this.closed) throw new Error("the call ended");
+      return call();
+    });
+    this.sttLine = run.catch(() => undefined);
+    return run;
   }
 
   private async sendUtterance(frames: ArrayBuffer[], turn: TurnRow): Promise<void> {
@@ -364,7 +419,9 @@ export class DirectSession {
       let text = "";
       let failure: string | null = null;
       try {
-        const out = (await this.opts.transcribe({ audio: bytesToBase64(encodeWav(concatPcm16(frames))), mimeType: "audio/wav" })) as { text?: unknown; providerMs?: unknown };
+        // 16 kHz mono, a third smaller than the 24 kHz capture; the wait for an earlier turn's call counts in stt.rest.
+        const audio = bytesToBase64(encodeWav(resamplePcm16(concatPcm16(frames), TTS_SAMPLE_RATE, STT_SAMPLE_RATE), STT_SAMPLE_RATE));
+        const out = (await this.inSttLine(() => this.opts.transcribe({ audio, mimeType: "audio/wav" }))) as { text?: unknown; providerMs?: unknown };
         text = typeof out?.text === "string" ? out.text.trim() : "";
         if (typeof out?.providerMs === "number") turn.sttProviderMs = out.providerMs;
       } catch (err) {
@@ -373,6 +430,13 @@ export class DirectSession {
       if (this.closed) return;
       if (!text) {
         this.miss(turn, "not_heard", failure ? `not heard (${failure}).` : "not heard, nothing was transcribed.");
+        return;
+      }
+      if (isPhantom(text)) {
+        this.phantomDropped += 1;
+        this.fillerDue.delete(turn);
+        this.clock.drop(turn);
+        this.changed();
         return;
       }
       turn.textAt = Date.now();
@@ -394,6 +458,10 @@ export class DirectSession {
         const posted = await this.chat.post(text, requestId);
         turn.postStartAt = postStartAt;
         turn.postedAt = Date.now();
+        turn.postAttempts = attempt + 1;
+        if (posted.timing?.routeMs !== undefined) turn.postRouteMs = posted.timing.routeMs;
+        if (posted.timing?.resolveMs !== undefined) turn.postResolveMs = posted.timing.resolveMs;
+        if (posted.timing?.commentMs !== undefined) turn.postCommentMs = posted.timing.commentMs;
         turn.serverPostedAt = parseServerTime(posted.createdAt);
         if (posted.commentId) turn.commentId = posted.commentId;
         this.changed();
@@ -412,7 +480,7 @@ export class DirectSession {
           const at = posted.createdAt ? Date.parse(posted.createdAt) : NaN;
           w.anchorAt = Number.isFinite(at) ? at : Date.now();
         }
-        this.awaitingSince = Date.now();
+        this.setAwaiting(Date.now());
         this.lastTurnPostedAt = this.awaitingSince;
         this.schedulePoll();
         this.feed.watch(posted.target.issueId);
@@ -421,6 +489,7 @@ export class DirectSession {
         lastError = err;
       }
     }
+    turn.postAttempts = DIRECT_SEND_ATTEMPTS;
     const reason = errorText(lastError);
     this.miss(turn, "not_sent", `not sent (${reason}).`);
     this.opts.onNotice?.(`That did not reach the agent (${reason}). Say it again.`);
@@ -514,7 +583,7 @@ export class DirectSession {
         this.clock.noteReply({ id: row.id, runId: row.createdByRunId, createdAt: row.createdAt }, Date.now(), via, answers.turn?.n);
         if (answers.together.length > 0) this.answeredTogether(answers.together, answers.turn!);
         this.changed();
-        this.awaitingSince = null;
+        this.setAwaiting(null);
         const body = String(row.body ?? "");
         this.upsert(`agent-${row.id}`, "voice", body.trim(), true);
         const speech = toSpeech(body);
@@ -598,8 +667,11 @@ export class DirectSession {
     } finally {
       this.speakingLoop = false;
       this.endpointer.reset();
+      // Speech cut by the reply starting is not a turn; the next start would replace it anyway.
+      this.utterance = null;
       this.bumpIdle();
       this.refresh();
+      this.tryFiller();
     }
   }
 
@@ -707,21 +779,29 @@ export class DirectSession {
   private scheduleFiller(turn: TurnRow): void {
     const id = window.setTimeout(() => {
       this.timers.delete(id);
-      this.maybeFiller(turn);
+      this.fillerDue.add(turn);
+      this.tryFiller();
     }, Math.max(0, turn.endAt + FILLER_AFTER_MS - Date.now()));
     this.timers.add(id);
   }
 
   /**
-   * Plays "One moment" once for the latest turn when it has no reply audio, the person is not speaking and nothing is
-   * playing or queued. A send still in flight does not block it: that wait is what it is for.
+   * Plays "One moment" for the oldest turn whose filler time came and that still waits: no outcome (a not-heard or
+   * answered turn never blocks it) and no reply played. While the person speaks or audio plays or is queued it
+   * waits, and this runs again when that clears (end of speech, end of playback). At most once per turn. A send
+   * still in flight does not block it: that wait is what it is for.
    */
-  private maybeFiller(turn: TurnRow): void {
-    if (this.closed || !this.fillerClip || turn.fillerAt !== undefined || turn.outcome) return;
-    if (this.clock.size !== turn.n || this.utterance !== null || this.speakingLoop || this.replyQueue.length > 0) return;
-    if (this.clock.rows()[turn.n - 1]?.playAt !== undefined) return;
-    this.replyQueue.push({ kind: "filler", turn });
-    void this.runSpeaker();
+  private tryFiller(): void {
+    if (this.closed || !this.fillerClip || this.fillerDue.size === 0) return;
+    if (this.utterance !== null || this.speakingLoop || this.replyQueue.length > 0) return;
+    const rows = this.clock.rows();
+    for (const turn of [...this.fillerDue].sort((a, b) => a.n - b.n)) {
+      this.fillerDue.delete(turn);
+      if (!this.clock.has(turn) || turn.fillerAt !== undefined || turn.outcome || rows[turn.n - 1]?.playAt !== undefined) continue;
+      this.replyQueue.push({ kind: "filler", turn });
+      void this.runSpeaker();
+      return;
+    }
   }
 
   /** Inside the speaker loop, so a barge-in stops it and the mic never hears it as a turn. */
@@ -764,6 +844,13 @@ export class DirectSession {
     else if (this.pendingSends > 0) this.setState("sending");
     else if (this.awaitingSince !== null) this.setState("working");
     else this.setState("listening");
+  }
+
+  /** The reply wait, passed on so the panel can count it (`<agent> is thinking… N s`). */
+  private setAwaiting(since: number | null): void {
+    if (this.awaitingSince === since) return;
+    this.awaitingSince = since;
+    if (!this.closed) this.opts.onWaiting?.(since);
   }
 
   private setState(state: DirectState): void {
@@ -821,6 +908,22 @@ export class DirectSession {
     if (this.ended) return;
     this.ended = true;
     this.closeOutcomes();
+    if (this.awaitingSince !== null) {
+      this.addNote("Call ended before the agent's reply was spoken. It will be offered to play when you open the call again.");
+      try {
+        this.opts.onUnheard?.(
+          [...this.watched].map(([issueId, w]) => ({
+            issueId,
+            ref: w.target.ref,
+            agentId: w.target.agentId ?? null,
+            agentName: w.target.agentName,
+            since: new Date(w.anchorAt ?? this.awaitingSince ?? Date.now()).toISOString(),
+          })),
+        );
+      } catch {
+        // Keeping the reply for later must never break hanging up.
+      }
+    }
     if (this.autosaveTimer !== null) window.clearInterval(this.autosaveTimer);
     try {
       this.opts.onEnd?.({ entries: [...this.fullLog.values()], startedAt: this.startedAt, endedAt: Date.now(), ...this.timing() }, []);
@@ -872,7 +975,7 @@ export class DirectSession {
   /** The turn rows and their stamp for a saved record; nothing when the call had no turn. */
   private timing(): { turns?: TurnRow[]; timingStamp?: string } {
     if (this.clock.size === 0) return {};
-    return { turns: this.clock.rows(), timingStamp: timingStamp(PLUGIN_VERSION, TIMING_CONSTANTS) };
+    return { turns: this.clock.rows(), timingStamp: timingStamp(PLUGIN_VERSION, TIMING_CONSTANTS, { noiseDropped: this.noiseDropped, phantomDropped: this.phantomDropped }) };
   }
 
   private autosave(): void {

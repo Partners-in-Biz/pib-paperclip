@@ -51,11 +51,26 @@ export interface SprintLike {
   day: number;
   phaseName: string;
   tasks?: { due: number; overdue: number; stuck: number; waitingOnYou: number } | null;
+  /** The site-live gate's record: pausedByGate = held as Waiting for launch (service/launch.ts). */
+  launch?: { pausedByGate?: boolean } | null;
+}
+
+/** A sprint the site-live gate holds (not a person's pause). */
+export function isWaitingForLaunch(s: Pick<SprintLike, "status" | "launch">): boolean {
+  return s.status === "paused" && s.launch?.pausedByGate === true;
+}
+
+/** The line that says why a sprint is paused; null when it is not paused or the gate holds it (that banner has its own reason). */
+export function pausedReasonLine(s: { status: string; pausedReason?: string | null; launch?: { pausedByGate?: boolean } | null }): string | null {
+  if (s.status !== "paused" || s.launch?.pausedByGate === true) return null;
+  const reason = s.pausedReason?.trim();
+  return reason ? `Paused: ${reason}` : "Paused, no reason recorded";
 }
 
 /** "Day 4 of 90 · Foundation", "Starts in 3 days", "Paused", "No 90-day plan yet". */
 export function sprintStatusText(s: SprintLike): string {
   if (s.legacy) return "No 90-day plan yet";
+  if (isWaitingForLaunch(s)) return "Waiting for launch";
   if (s.status === "paused") return "Paused";
   if (s.status === "archived") return "Archived";
   if (s.day < 0) return `Starts in ${plural(-s.day, "day")}`;
@@ -66,6 +81,7 @@ export function sprintStatusText(s: SprintLike): string {
 /** One pill per sprint: what needs attention first. */
 export function sprintBadge(s: SprintLike): { label: string; tone: ToneName } {
   if (s.legacy) return { label: "No plan yet", tone: "neutral" };
+  if (isWaitingForLaunch(s)) return { label: "Waiting for launch", tone: "warn" };
   if (s.status === "paused") return { label: "Paused", tone: "neutral" };
   if (s.status === "archived") return { label: "Archived", tone: "neutral" };
   const n = s.tasks;

@@ -9,9 +9,10 @@ import { buildOriginId, ORIGIN, taskIdFromBuildOrigin } from "../constants.js";
 import * as db from "../db.js";
 import { t } from "../db.js";
 import { isRehearsalSprint, REHEARSAL_REFUSAL } from "../engine/rehearsal.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { siteCopyFor, taskProjectId } from "./tasks.js";
-import { actorLabel, errorMessage, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { actorLabel, errorMessage, oneOf, reqStr, SeoError, str, wakeActorOf, type Actor, type Env, type Params, type WakeCause } from "./common.js";
+import { assertNotFrozen, loadSprintContext } from "./context.js";
 import { commentOn, getIssue, openIssue, patchIssue } from "./issues.js";
 import { previewLink } from "./preview-links.js";
 
@@ -119,7 +120,7 @@ export async function requestBuild(env: Env, companyId: string, actor: Actor, pa
   const taskId = reqStr(params, "taskId", { max: 80 });
   const ctx = await loadSprintContext(env, companyId, sprintId);
   const { sprint } = ctx;
-  assertWritable(sprint);
+  assertNotFrozen(sprint);
   if (isRehearsalSprint(sprint)) throw new SeoError(REHEARSAL_REFUSAL);
   const task = await db.getTask(env.ctx.db, companyId, taskId);
   if (!task || task.sprintId !== sprintId) throw new SeoError("No such task on this sprint.");
@@ -182,6 +183,7 @@ export async function requestBuild(env: Env, companyId: string, actor: Actor, pa
     assigneeAgentId: builder.id,
     wake: true,
     wakeReason: `SEO build request: ${task.title}`,
+    wakeActor: wakeActorOf(actor),
   });
   const builds = [...buildsOf(task), { issueId: created.id, agentId: builder.id, at: env.now().toISOString() } satisfies BuildRef];
   await db.updateTask(env.ctx.db, companyId, task.id, { evidence: { ...(task.evidence ?? {}), builds } });
@@ -197,7 +199,7 @@ export async function requestBuild(env: Env, companyId: string, actor: Actor, pa
 }
 
 /** A build issue changed: tell the SEO task's issue once per status and wake the SEO agent. Returns true when the event was a build issue. */
-export async function onBuildIssueUpdated(env: Env, companyId: string, issueId: string): Promise<boolean> {
+export async function onBuildIssueUpdated(env: Env, companyId: string, issueId: string, wake: WakeCause = {}): Promise<boolean> {
   try {
     const issue = await getIssue(env, companyId, issueId);
     if (!issue || issue.originKind !== ORIGIN.build) return false;
@@ -215,7 +217,7 @@ export async function onBuildIssueUpdated(env: Env, companyId: string, issueId: 
       if (newer.length === 0) {
         if (await patchIssue(env, companyId, issueId, { status: "todo" })) {
           await commentOn(env, companyId, issueId, "Reopened: no corrected preview was made. Make it with create-preview (see the steps in the description), then set this issue to done.");
-          await wakeIssue(env.ctx, issueId, companyId, "Make the corrected preview");
+          await wakeIssue(env.ctx, issueId, companyId, "Make the corrected preview", wake);
         }
         return true;
       }
@@ -240,7 +242,7 @@ export async function onBuildIssueUpdated(env: Env, companyId: string, issueId: 
           ? `The build ${ref} is blocked: read its comments, answer what the developer needs (comment on ${ref} and set it back to todo), or put the question on Needs you.`
           : `The build ${ref} was cancelled. Decide: request it again, do it yourself, or skip this task.`;
     await commentOn(env, companyId, task.issueId, text);
-    await wakeIssue(env.ctx, task.issueId, companyId, `Build ${status}: ${ref}`);
+    await wakeIssue(env.ctx, task.issueId, companyId, `Build ${status}: ${ref}`, wake);
   } catch (error) {
     env.ctx.logger.info("SEO build report failed", { issueId, error: errorMessage(error) });
   }
@@ -255,6 +257,8 @@ export interface PreviewFixInput {
   level: BuildLevel;
   reviewUrl: string | null;
   changes: Record<string, unknown>;
+  /** The person or agent run whose preview check sent it back (PAR-17088); a job leaves it out. */
+  wakeActor?: WakeCause;
 }
 
 /**
@@ -268,6 +272,7 @@ export async function startPreviewFix(env: Env, companyId: string, input: Previe
   if (!task || !task.issueId) return { fallback: "the task has no open issue" };
   const { sprint } = await loadSprintContext(env, companyId, task.sprintId);
   if (isRehearsalSprint(sprint)) return { fallback: "this is a rehearsal sprint: nothing is built for it" };
+  if (isFrozenSprint(sprint)) return { fallback: "the sprint is paused: nothing is handed to a developer until it is resumed" };
   const earlier = buildsOf(task).filter((b) => b.kind === "preview-fix" && b.pageUrl === input.pageUrl).length;
   if (earlier >= MAX_PREVIEW_FIXES) return { fallback: `${earlier} developer fixes of this page did not pass the check; put the question on Needs you for the owner` };
   const { developer, senior } = await findBuilders(env, companyId);
@@ -309,6 +314,7 @@ export async function startPreviewFix(env: Env, companyId: string, input: Previe
     assigneeAgentId: builder.id,
     wake: true,
     wakeReason: `Reviewer sent a preview back: ${task.title}`,
+    wakeActor: input.wakeActor,
   });
   const builds = [...buildsOf(task), { issueId: created.id, agentId: builder.id, at: env.now().toISOString(), kind: "preview-fix" as const, level: input.level === "senior" ? ("senior" as const) : ("developer" as const), pageUrl: input.pageUrl } satisfies BuildRef];
   await db.updateTask(env.ctx.db, companyId, task.id, { evidence: { ...(task.evidence ?? {}), builds }, blocker_reason: `Waiting for ${builder.name} to fix the preview the Reviewer sent back` });

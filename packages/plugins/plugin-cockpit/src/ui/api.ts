@@ -81,19 +81,49 @@ export async function fetchApprovals(companyId: string): Promise<ApprovalLite[]>
   }
 }
 
+function mapIssueLite(row: Record<string, unknown>, projectNames?: Map<string, string>): IssueLite {
+  const projectId = typeof row.projectId === "string" && row.projectId ? row.projectId : null;
+  const embeddedProject = row.project && typeof row.project === "object" ? (row.project as Record<string, unknown>) : null;
+  const embeddedName = embeddedProject && typeof embeddedProject.name === "string" && embeddedProject.name ? embeddedProject.name : null;
+  return {
+    id: String(row.id),
+    identifier: typeof row.identifier === "string" ? row.identifier : null,
+    title: String(row.title ?? ""),
+    status: String(row.status ?? ""),
+    priority: typeof row.priority === "string" ? row.priority : null,
+    projectId,
+    projectName: embeddedName ?? (projectId ? (projectNames?.get(projectId) ?? null) : null),
+    updatedAt: iso(row.updatedAt),
+    createdAt: iso(row.createdAt),
+  };
+}
+
 /** Open issues assigned to the signed-in person. */
 export async function fetchMyIssues(companyId: string): Promise<IssueLite[]> {
   try {
     const url = `/api/companies/${enc(companyId)}/issues?assigneeUserId=me&status=${OPEN_ISSUE_STATUSES.join(",")}&limit=50`;
-    return list(await getJson(url)).map((row) => ({
-      id: String(row.id),
-      identifier: typeof row.identifier === "string" ? row.identifier : null,
-      title: String(row.title ?? ""),
-      status: String(row.status ?? ""),
-      priority: typeof row.priority === "string" ? row.priority : null,
-      updatedAt: iso(row.updatedAt),
-      createdAt: iso(row.createdAt),
-    }));
+    return list(await getJson(url)).map((row) => mapIssueLite(row));
+  } catch {
+    return [];
+  }
+}
+
+/** Open issues visible to a restricted (scoped) member across their accessible company projects. */
+export async function fetchScopedIssues(companyId: string): Promise<IssueLite[]> {
+  try {
+    const issuesUrl = `/api/companies/${enc(companyId)}/issues?status=${OPEN_ISSUE_STATUSES.join(",")}&limit=100`;
+    const projectsUrl = `/api/companies/${enc(companyId)}/projects`;
+    const [issueRows, projectRows] = await Promise.all([
+      getJson(issuesUrl).then((b) => list(b)).catch(() => []),
+      getJson(projectsUrl).then((b) => list(b)).catch(() => []),
+    ]);
+    const projectNames = new Map<string, string>();
+    for (const p of projectRows) {
+      if (typeof p.id === "string" && typeof p.name === "string" && p.name) {
+        projectNames.set(p.id, p.name);
+      }
+    }
+    return issueRows.map((row) => mapIssueLite(row, projectNames));
   } catch {
     return [];
   }

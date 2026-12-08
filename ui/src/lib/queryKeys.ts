@@ -308,6 +308,7 @@ export const queryKeys = {
     dryRun: (id: string) => ["status-cards", "detail", id, "dry-run"] as const,
   },
   issues: {
+    partnerComments: (id: string) => ["issues", id, "partner-comments"] as const,
     recoveryActions: (id: string, actionId: string | null, runId: string | null) =>
       ["issues", id, "recovery-actions", actionId, runId] as const,
     allRecoveryActions: (id: string) => ["issues", id, "recovery-actions"] as const,
@@ -514,6 +515,15 @@ export const queryKeys = {
     customImageSetupSession: (sessionId: string) =>
       ["environment-custom-image-setup-sessions", sessionId] as const,
   },
+  sharedProjects: {
+    list: (companyId: string) => ["shared-projects", companyId] as const,
+    detail: (companyId: string, shareId: string) => ["shared-projects", companyId, shareId] as const,
+    tasks: (companyId: string, shareId: string) => ["shared-projects", companyId, shareId, "issues"] as const,
+    comments: (companyId: string, shareId: string, issueId: string) =>
+      ["shared-projects", companyId, shareId, "issues", issueId, "comments"] as const,
+    taskRequests: (companyId: string, shareId: string) =>
+      ["shared-projects", companyId, shareId, "task-requests"] as const,
+  },
   projects: {
     all: (companyId: string) => ["projects", companyId] as const,
     list: (companyId: string, opts: { includeArchived?: boolean } = {}) =>
@@ -524,6 +534,10 @@ export const queryKeys = {
       ] as const,
     detail: (id: string) => ["projects", "detail", id] as const,
     accessMembers: (id: string) => ["projects", "access-members", id] as const,
+    partnerShares: (companyId: string, projectId: string) =>
+      ["projects", "partner-shares", companyId, projectId] as const,
+    partnerProposals: (companyId: string, projectId: string) =>
+      ["projects", "partner-proposals", companyId, projectId] as const,
   },
   cases: {
     handoffs: (id: string) => ["cases", "handoffs", id] as const,
@@ -621,6 +635,8 @@ export const queryKeys = {
     archived: (companyId: string) => ["planning-canvases", companyId, "archived"] as const,
     project: (companyId: string, projectId: string) => ["planning-canvases", companyId, "project", projectId] as const,
     grants: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "agent-grants"] as const,
+    partnerShares: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "partner-shares"] as const,
+    sharedWithUs: (companyId: string) => ["planning-canvases", companyId, "shared-with-us"] as const,
   },
   /** Live link summaries of a board; its own root so a status event never refetches the board itself. */
   planningCanvasRefs: {

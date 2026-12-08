@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import manifest from "../src/manifest.js";
 import type { BrowserView } from "../src/browser-status.js";
 import { tabFromSearch } from "../src/ui/index.js";
 import { BrowserBody } from "../src/ui/browser-page.js";
@@ -165,5 +166,18 @@ describe("Take over (PAR-14514 S4)", () => {
       expect(out).toContain(">Done</button>");
       expect(out).toContain("Nothing is woken until you press Done.");
     }
+  });
+});
+
+describe("manifest (PAR-16238 T3)", () => {
+  type SafeParse = { safeParse(value: unknown): { success: boolean; error?: { issues: Array<{ path: Array<string | number>; message: string }> } } };
+  it("declares the Live browser tab with its capability and passes the host validator", async () => {
+    const slot = manifest.ui?.slots?.find((s) => s.id === "cockpit-browser-live-tab");
+    expect(slot).toEqual({ type: "taskSidePanelTab", id: "cockpit-browser-live-tab", displayName: "Live browser", exportName: "BrowserLiveTab", entityTypes: ["issue"], sidePanelTab: { visibilityDataKey: "browser.live.tab-visible", contentMode: "full-bleed" } });
+    expect(manifest.capabilities).toContain("ui.detailTab.register");
+    const url = new URL("../../../shared/src/validators/plugin.ts", import.meta.url).href;
+    const schema = ((await import(/* @vite-ignore */ url)) as { pluginManifestV1Schema: SafeParse }).pluginManifestV1Schema;
+    const result = schema.safeParse(manifest);
+    expect(result.success ? [] : result.error!.issues.map((i) => `${i.path.join(".")}: ${i.message}`)).toEqual([]);
   });
 });

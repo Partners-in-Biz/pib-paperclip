@@ -428,9 +428,9 @@ describe("PaperclipRunnerToolAuthority", () => {
       ];
       const expected = [
         { id: commentIds[0], authorAgentId: null, authorUserId: "board-user", origin: "comment", body: "Check the configuration." },
-        { id: commentIds[1], authorAgentId: agentId, authorUserId: null, origin: "fast_response",
+        { id: commentIds[1], authorAgentId: agentId, authorUserId: null, authorName: "Runner agent", origin: "fast_response",
           body: "[Paperclip acknowledgement; not agent work] I will check the configuration." },
-        { id: commentIds[2], authorAgentId: agentId, authorUserId: null, origin: "comment",
+        { id: commentIds[2], authorAgentId: agentId, authorUserId: null, authorName: "Runner agent", origin: "comment",
           body: "Verified the configuration: two settings need updates." },
       ];
       for (const history of histories) {
@@ -1862,6 +1862,61 @@ describe("PaperclipRunnerToolAuthority", () => {
     } });
     const interactions = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, issueId));
     expect(interactions.find((row) => row.title === "Approve continuation")?.sourceIdentityContextId).toBe(pending!.id);
+  });
+
+  it("returns the responsible user's id, name, and email from get_identity", async () => {
+    const identityIssueId = randomUUID();
+    const identityRunId = randomUUID();
+    const personId = `identity-user-${randomUUID().slice(0, 8)}`;
+    await db.insert(issues).values({
+      id: identityIssueId,
+      companyId,
+      title: "Identity lookup",
+      status: "in_progress",
+      assigneeAgentId: agentId,
+    });
+    await db.insert(authUsers).values({
+      id: personId,
+      name: "Peet Stander",
+      email: "peet@example.test",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await db.insert(companyMemberships).values({
+      companyId,
+      principalType: "user",
+      principalId: personId,
+      status: "active",
+      membershipRole: "owner",
+    });
+    await db.insert(heartbeatRuns).values({
+      id: identityRunId,
+      companyId,
+      agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: identityIssueId,
+      responsibleUserId: personId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: identityIssueId },
+    });
+    await db.update(issues).set({ executionRunId: identityRunId }).where(eq(issues.id, identityIssueId));
+    const authority = new PaperclipRunnerToolAuthority(db, {
+      companyId,
+      agentId,
+      issueId: identityIssueId,
+      runId: identityRunId,
+    });
+    const identity = await authority.execute({
+      tool: "get_identity",
+      callId: "get-identity-email",
+      arguments: {},
+    });
+    expect(identity).toMatchObject({
+      agent: { id: agentId },
+      responsibleUser: { id: personId, name: "Peet Stander", email: "peet@example.test" },
+    });
   });
 
   it("fails closed once the run is no longer active", async () => {

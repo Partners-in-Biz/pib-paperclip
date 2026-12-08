@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox, Boxes, ChevronRight, CircleCheck, FolderOpen, History, LayoutDashboard, MessageCircle, MoreHorizontal, Network, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Plus, Repeat, Search, Settings, SquarePen, Unplug, type LucideIcon } from "lucide-react";
+import { Inbox, Boxes, ChevronRight, CircleCheck, FolderOpen, History, LayoutDashboard, MessageCircle, MoreHorizontal, Network, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Plus, Repeat, Search, Settings, SquarePen, Target, Unplug, type LucideIcon } from "lucide-react";
 import type { Agent, Project } from "@paperclipai/shared";
 import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCount";
 import { issuesApi } from "@/api/issues";
@@ -180,9 +180,12 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   });
   // PAR-12608 4.6: no "More" or pinned entry for a page closed to a restricted member.
   const { enforced: memberRestricted, isPageHidden } = useMemberRestriction();
-  const destinations = useMemo(() => (experimental?.enableCases
-    ? [...moreDestinations, { label: "Cases", to: "/cases", icon: Boxes }]
-    : [...moreDestinations]).filter((item) => !isPageHidden(item.to)), [experimental?.enableCases, isPageHidden]);
+  const destinations = useMemo(() => {
+    const items: Array<{ label: string; to: string; icon: LucideIcon }> = [...moreDestinations];
+    if (experimental?.enableCases) items.push({ label: "Cases", to: "/cases", icon: Boxes });
+    if (experimental?.enableGoalsSidebarLink) items.push({ label: "Goals", to: "/goals", icon: Target });
+    return items.filter((item) => !isPageHidden(item.to));
+  }, [experimental?.enableCases, experimental?.enableGoalsSidebarLink, isPageHidden]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreContentRef = useRef<HTMLDivElement>(null);
   const orderedPins = useMemo(() => buildPinnedNavigationItems(pinnedNavigation.pins, agents.data ?? [], destinations), [pinnedNavigation.pins, agents.data, destinations]);

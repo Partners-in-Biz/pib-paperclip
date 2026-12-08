@@ -7,17 +7,19 @@ import { randomBytes } from "node:crypto";
 import { reviewerAgentId, wakeIssue, type SafeFetchResult } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../db.js";
 import { t } from "../db.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { checkClaims } from "../engine/claims.js";
 import { checkWhy } from "../engine/why.js";
-import { rubricLines, scorePreviewCopy, type PreviewRubric } from "../engine/rubric.js";
+import { cityCheckLines, cityRefusal, evaluateCityPage, type CityCheck } from "./city-page.js";
+import { MONEY_PAGE_KEYS, moneyPageHtml, moneyPageLines, rubricLines, scoreMoneyPage, scorePreviewCopy, type MoneyPageScore, type PreviewRubric } from "../engine/rubric.js";
 import { isRehearsalSprint, isRehearsalUrl, REHEARSAL_PAGE_NOTE, rehearsalPageHtml } from "../engine/rehearsal.js";
 import { loadFacts } from "./facts.js";
 import { buildPreviewHtml, checkLinkText, countBySelector, MIN_KEPT_PCT, parseContentSelector, fingerprintChanges, liveFingerprint, previewStats, visibleWords, type LiveFingerprint, withDoctype, type BodyMode, type LinkEdit, type PreviewChanges } from "../engine/preview.js";
 import { ORIGIN } from "../constants.js";
 import { IN_FLIGHT_MAX_MS, previewRequestKey, REUSE_RECHECK_MS, REUSE_WINDOW_MINUTES } from "../engine/request-key.js";
 import { capComment, commentFingerprint } from "../engine/thread.js";
-import { actorId, assignableUser, bool, errorMessage, num, oneOf, reqStr, SeoError, str, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, loadSprintContext } from "./context.js";
+import { actorId, assignableUser, bool, errorMessage, num, oneOf, reqStr, SeoError, str, wakeActorOf, type Actor, type Env, type Params } from "./common.js";
+import { assertWritable, loadSprintContext, notFrozenSql } from "./context.js";
 import { companyInfo } from "./common.js";
 import { seniorTried, startPreviewFix } from "./build.js";
 import { addNeedsYou, closeNeedsYouItems, closeSignoffItems } from "./needs-you.js";
@@ -206,10 +208,20 @@ export async function createPreview(env: Env, companyId: string, actor: Actor, p
     );
   }
 
+  // City pages (v5 sprints): compare with the sibling pages and count the local proof before anything is built (PAR-16197 T3).
+  const city = await evaluateCityPage(env, companyId, sprint, task, { pageUrl, title: changes.title, h1: changes.h1, bodyHtml: changes.bodyHtml, city: str(params, "city", { max: 120 }), pageKind: oneOf(params, "pageKind", ["city"] as const), localProof: params.localProof });
+  if (city.applies && !city.pass) throw cityRefusal(city.refusals);
+
   const label = str(params, "label", { max: 200 });
   const rubric = scorePreviewCopy(changes);
-  const requestKey = previewRequestKey({ companyId, sprintId, pageUrl, taskId: task?.id ?? null, changes: withoutNul(changes), allowReplace, label, client, rubric });
-  const req: PreviewRequestContext = { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, requestKey, startedAt };
+  // Money pages (hire guide, comparison, service × city) also get the money-page score in the brief; advice only.
+  const moneyHtml = task?.templateKey && MONEY_PAGE_KEYS.has(task.templateKey) ? moneyPageHtml(changes) : null;
+  const moneyPage = moneyHtml ? scoreMoneyPage(moneyHtml, { service: str(params, "service", { max: 120 }), city: str(params, "city", { max: 120 }) }) : null;
+  const requestKey = previewRequestKey({ companyId, sprintId, pageUrl, taskId: task?.id ?? null, changes: withoutNul(changes), allowReplace, label, client, rubric: moneyPage ? { rubric, moneyPage } : rubric });
+  // Stored after the request key is made: the check reads other previews, so it must not change what a retry hashes to.
+  const cityCheck = city.applies ? city.check : null;
+  if (cityCheck) changes.cityCheck = cityCheck;
+  const req: PreviewRequestContext = { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, moneyPage, cityCheck, requestKey, startedAt };
   return onceInFlight(requestKey, env.now().getTime(), async () => (await reuseStoredPreview(env, req)) ?? (await freshPreview(env, actor, req)));
 }
 
@@ -243,6 +255,8 @@ interface PreviewRequestContext {
   label: string | undefined;
   client: ReturnType<typeof previewClient>;
   rubric: PreviewRubric | null;
+  moneyPage: MoneyPageScore | null;
+  cityCheck: CityCheck | null;
   requestKey: string;
   startedAt: number;
 }
@@ -349,7 +363,7 @@ async function reuseStoredPreview(env: Env, req: PreviewRequestContext): Promise
       } else if (existing === null) {
         const c = req.changes;
         const applied = [c.title && "title", c.metaDescription && "metaDescription", c.h1 && "h1", c.bodyHtml && "bodyHtml", c.linkEdits?.length && "links", c.css && "css"].filter((a): a is string => typeof a === "string");
-        reviewIssueId = await routePreviewReview(env, req.sprint, { rubric: req.rubric, id: previewId, key: String(row.review_key), pageUrl: req.pageUrl, title, stats, applied, notes: [], taskIssueId: req.task?.issueId ?? null, redesign: req.redesign, linkEdits: c.linkEdits });
+        reviewIssueId = await routePreviewReview(env, req.sprint, { rubric: req.rubric, moneyPage: req.moneyPage, cityCheck: req.cityCheck, id: previewId, key: String(row.review_key), pageUrl: req.pageUrl, title, stats, applied, notes: [], taskIssueId: req.task?.issueId ?? null, redesign: req.redesign, linkEdits: c.linkEdits });
       }
     }
     await parkTaskForReview(env, req.companyId, row.task_id ? String(row.task_id) : null, title);
@@ -375,7 +389,7 @@ const nextAfterPreview = (sprint: db.Sprint): string =>
     : "The link is HELD: the client sees a 'being checked' page until the Reviewer has compared it with the live page and passed it. End your turn after making your previews; you are woken on this task's issue with the result. Only then put the link on Needs you for the owner. If the Reviewer asks for changes, fix and make a new preview. Apply anything through the Connector only after the client approved and the owner confirmed.";
 
 async function freshPreview(env: Env, actor: Actor, req: PreviewRequestContext): Promise<CreatePreviewResult> {
-  const { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, requestKey, startedAt } = req;
+  const { companyId, sprintId, sprint, pageUrl, changes, allowReplace, task, redesign, label, client, rubric, moneyPage, cityCheck, requestKey, startedAt } = req;
   const res = await livePage(env, pageUrl);
   if (res.status >= 400 || !res.text) throw new SeoError(`The live page answered ${res.status}; check the URL (a new page that is not live yet cannot be previewed on top of a live page).`);
   const token = randomBytes(24).toString("base64url");
@@ -434,7 +448,7 @@ async function freshPreview(env: Env, actor: Actor, req: PreviewRequestContext):
   }).catch(() => {
     // Suppress errors; exportToDrive never throws but we catch any unexpected issue
   });
-  const review = await routePreviewReview(env, sprint, { rubric, id: token, key: reviewKey, pageUrl, title: changes.title ?? changes.h1 ?? pageUrl, stats, applied: built.applied, notes: built.notes, taskIssueId: task?.issueId ?? null, redesign, linkEdits: changes.linkEdits });
+  const review = await routePreviewReview(env, sprint, { rubric, moneyPage, cityCheck, id: token, key: reviewKey, pageUrl, title: changes.title ?? changes.h1 ?? pageUrl, stats, applied: built.applied, notes: built.notes, taskIssueId: task?.issueId ?? null, redesign, linkEdits: changes.linkEdits });
   await parkTaskForReview(env, companyId, task?.id ?? null, changes.title ?? changes.h1 ?? pageUrl);
   return {
     previewId: token,
@@ -549,7 +563,7 @@ export async function deliverPreviewAnswers(env: Env): Promise<number> {
   const rows = await env.ctx.db.query(
     `SELECT id, company_id, sprint_id, task_id, issue_id, page_url, title, status, decision_note, draft_key FROM ${t("previews")}
       WHERE decided_at IS NOT NULL AND notified_at IS NULL AND status IN ('approved', 'changes_requested')
-        AND (decision_source = 'email' OR decision_source IS NULL) ORDER BY decided_at LIMIT 25`,
+        AND (decision_source = 'email' OR decision_source IS NULL) AND ${notFrozenSql("sprint_id")} ORDER BY decided_at LIMIT 25`,
   );
   let sent = 0;
   for (const row of rows) {
@@ -560,6 +574,8 @@ export async function deliverPreviewAnswers(env: Env): Promise<number> {
     try {
       // A sprint on automatic sign-off: the plugin takes the answer from here (service/client-signoff.ts).
       const sprint = await db.getSprint(env.ctx.db, companyId, String(row.sprint_id));
+      // A paused sprint's answer waits, unchanged (no notified_at), and is delivered after resume (PAR-15785).
+      if (sprint && isFrozenSprint(sprint)) continue;
       if (sprint && isAutoSignoff(sprint)) {
         if (issueId) {
           const note = row.decision_note ? `\n\n> ${String(row.decision_note).replace(/\n/g, "\n> ")}` : "";
@@ -648,7 +664,7 @@ const REDESIGN_CHECKS = [
 async function routePreviewReview(
   env: Env,
   sprint: db.Sprint,
-  p: { rubric?: PreviewRubric | null; id: string; key: string; pageUrl: string; title: string; stats: StoredPreviewStats; applied: string[]; notes: string[]; taskIssueId: string | null; redesign?: boolean; linkEdits?: LinkEdit[] },
+  p: { rubric?: PreviewRubric | null; moneyPage?: MoneyPageScore | null; cityCheck?: CityCheck | null; id: string; key: string; pageUrl: string; title: string; stats: StoredPreviewStats; applied: string[]; notes: string[]; taskIssueId: string | null; redesign?: boolean; linkEdits?: LinkEdit[] },
 ): Promise<string | null> {
   if (isRehearsalSprint(sprint)) return null;
   try {
@@ -668,6 +684,8 @@ async function routePreviewReview(
       ...(p.notes.length ? ["", ...p.notes.map((n) => `Note: ${n}`)] : []),
       ...(p.linkEdits?.length ? ["", ...p.linkEdits.map((l) => `Link added: "${l.text}" -> ${l.href}`)] : []),
       ...(p.rubric ? ["", ...rubricLines(p.rubric)] : []),
+      ...(p.moneyPage ? ["", ...moneyPageLines(p.moneyPage)] : []),
+      ...(p.cityCheck ? ["", ...cityCheckLines(p.cityCheck)] : []),
       "",
       "## The client fact sheet (what the copy may claim)",
       sheet.facts.length > 0
@@ -739,7 +757,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
   let forcedSenior = false;
   const escalateToOwner = async () => {
     const rounds = await env.ctx.db.query(`SELECT count(*)::int AS n FROM ${t("previews")} WHERE company_id = $1 AND task_id = $2 AND page_url = $3 AND review_status = 'changes_needed' AND status <> 'cancelled'`, [companyId, taskId, pageUrl]);
-    const escalated = await escalateStuckPreview(env, companyId, sprintId, taskId!, pageUrl, String(row.title), notes!, Number(rounds[0]?.n), previewId);
+    const escalated = await escalateStuckPreview(env, companyId, sprintId, taskId!, pageUrl, String(row.title), notes!, Number(rounds[0]?.n), previewId, actor);
     if (!escalated) return null;
     const owning = await db.getSprint(env.ctx.db, companyId, sprintId);
     if (owning && isAutoSignoff(owning)) return { previewId, reviewStatus: "changes_needed", clientCanOpen: false, pageDropped: true, next: "Set your review issue to done. The page failed the check repeatedly and was dropped from the task; the SEO agent carries on with the task's other pages." };
@@ -780,6 +798,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
       level: fixBy,
       reviewUrl: row.review_key ? `${previewLink(pageUrl, previewId)}/review?key=${String(row.review_key)}` : null,
       changes,
+      wakeActor: wakeActorOf(actor),
     });
   }
   if (forcedSenior && fix && "fallback" in fix) {
@@ -804,7 +823,7 @@ export async function reviewPreview(env: Env, companyId: string, actor: Actor, p
           ? `The Reviewer sent the preview of ${pageUrl} (${String(row.title)}) back for a BUILD problem:\n\n${reviewNoteExcerpt(notes!, sprintId, previewId)}\n\n${(fix as { builder: string }).builder} is fixing it (issue ${(fix as { issueId: string }).issueId}) and makes the corrected preview. This task stays parked; you are woken when the corrected preview passes the Reviewer. Do not make another preview meanwhile.`
           : `The Reviewer asked for changes to the preview of ${pageUrl} (${String(row.title)}):\n\n${reviewNoteExcerpt(notes!, sprintId, previewId)}\n\n${fix && "fallback" in fix ? `(It was meant for a developer but ${fix.fallback}.) ` : ""}Fix this and make a new preview; the client has not seen the old one.`;
     const woke = !handedToDeveloper;
-    if ((await commentOn(env, companyId, issueId, text)) && woke) await wakeIssue(env.ctx, issueId, companyId, `Preview ${verdict === "pass" ? "passed" : "needs changes"}`);
+    if ((await commentOn(env, companyId, issueId, text)) && woke) await wakeIssue(env.ctx, issueId, companyId, `Preview ${verdict === "pass" ? "passed" : "needs changes"}`, wakeActorOf(actor));
   }
   return { previewId, reviewStatus: verdict === "pass" ? "passed" : "changes_needed", clientCanOpen: verdict === "pass", next: verdict === "pass" ? "Set your review issue to done." : handedToDeveloper ? "Set your review issue to done; a developer fixes the build problems and makes a new preview for you to check." : "Set your review issue to done; the SEO Specialist revises.", ...(handedToDeveloper ? { fixIssueId: (fix as { issueId: string }).issueId, fixedBy: (fix as { builder: string }).builder } : {}) };
 }
@@ -952,12 +971,12 @@ async function resumeTaskAfterReview(env: Env, companyId: string, taskId: string
 /** Rounds of Reviewer changes on one page before the owner is asked instead. */
 export const MAX_REVIEW_ROUNDS = 2;
 
-async function escalateStuckPreview(env: Env, companyId: string, sprintId: string, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string): Promise<boolean> {
+async function escalateStuckPreview(env: Env, companyId: string, sprintId: string, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string, actor?: Actor): Promise<boolean> {
   try {
     const { sprint } = await loadSprintContext(env, companyId, sprintId);
     // Automatic client sign-off: the plugin decides. A page that has failed the Senior Developer's go too is dropped from the task, and the
     // task finishes with the other pages (one quiet line for the owner to revisit), instead of stopping everything for a person.
-    if (isAutoSignoff(sprint)) return await dropFailingPage(env, sprint, taskId, pageUrl, title, notes, rounds, reviewedPreviewId);
+    if (isAutoSignoff(sprint)) return await dropFailingPage(env, sprint, taskId, pageUrl, title, notes, rounds, reviewedPreviewId, actor);
     const info = await companyInfo(env, companyId);
     await addNeedsYou(env, info, sprint, {
       key: `preview-stuck:${taskId}:${pageUrl}`.slice(0, 120),
@@ -969,7 +988,7 @@ async function escalateStuckPreview(env: Env, companyId: string, sprintId: strin
       after: "Sends the task back to the SEO Specialist.",
       check: "manual",
       taskIds: [taskId],
-    });
+    }, { actor });
     return true;
   } catch (error) {
     env.ctx.logger.info("SEO stuck preview escalation failed", { taskId, error: errorMessage(error) });
@@ -982,7 +1001,7 @@ async function escalateStuckPreview(env: Env, companyId: string, sprintId: strin
  * withdrawn (expired, so the client never sees them), the task carries on with its other pages and the agent is told not to try the page
  * again. The owner gets one quiet, optional line to revisit it later; nothing waits for a person.
  */
-export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string): Promise<boolean> {
+export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: string, pageUrl: string, title: string, notes: string, rounds: number, reviewedPreviewId?: string, actor?: Actor): Promise<boolean> {
   const companyId = sprint.companyId;
   const task = await db.getTask(env.ctx.db, companyId, taskId);
   if (!task || !task.issueId) return false;
@@ -1018,13 +1037,13 @@ export async function dropFailingPage(env: Env, sprint: db.Sprint, taskId: strin
     taskIds: [],
     optional: true,
     quiet: true,
-  }).catch(() => undefined);
+  }, { actor }).catch(() => undefined);
   await commentOn(env, companyId, task.issueId, `The page ${pageUrl} failed the Reviewer's check ${rounds} times, the Senior Developer's fix included, so it is DROPPED from this task: its previews are withdrawn and the client never sees them. Do not make another preview for it. Carry on with the task's other pages and complete the task when every other page is applied or dropped. Reason: ${notes.replace(/\s+/g, " ").slice(0, 400)}`, { dedupeKey: `dropped:${task.id}:${commentFingerprint(pageUrl)}` });
   // If everything else of the task is looked at and waiting for the client, park it there; otherwise the agent carries on.
   const outcome = await afterPreviewPassed(env, sprint, taskId, task.issueId);
   if (outcome !== "parked" && outcome !== "waiting") {
     await resumeTaskAfterReview(env, companyId, taskId);
-    await wakeIssue(env.ctx, task.issueId, companyId, "A page was dropped from the task: carry on");
+    await wakeIssue(env.ctx, task.issueId, companyId, "A page was dropped from the task: carry on", wakeActorOf(actor));
   }
   return true;
 }
@@ -1040,6 +1059,10 @@ export async function handStuckPreviewsToSenior(env: Env): Promise<number> {
   for (const c of companies) {
     const companyId = String(c.company_id);
     for (const digest of await db.openNeedsYouDigests(env.ctx.db, companyId)) {
+      if (!digest.items.some((i) => i.status === "open" && i.key.startsWith("preview-stuck:"))) continue;
+      // A paused sprint's stuck pages wait unchanged (no hand-over, no drop) and are handled after resume (PAR-15785).
+      const owner = await db.getSprint(env.ctx.db, companyId, digest.sprintId).catch(() => null);
+      if (owner && isFrozenSprint(owner)) continue;
       for (const item of digest.items) {
         if (item.status !== "open" || !item.key.startsWith("preview-stuck:")) continue;
         const taskId = (item.taskIds ?? [])[0];

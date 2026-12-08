@@ -45,6 +45,12 @@ vi.mock("../api/budgets", () => ({
 }));
 
 vi.mock("../api/costs", () => ({ costsApi: costsApiMocks }));
+const boardAccessMock = vi.hoisted(() => vi.fn());
+vi.mock("../api/access", () => ({ accessApi: { getCurrentBoardAccess: boardAccessMock } }));
+const boardAccess = (membershipRole: string, status = "active") => ({
+  user: null, userId: "user-1", isInstanceAdmin: false, companyIds: ["company-1"], source: "session", keyId: null,
+  memberships: [{ companyId: "company-1", membershipRole, status }],
+});
 vi.mock("../api/decision-models", () => ({ decisionModelsApi: { history: decisionHistoryMock } }));
 
 vi.mock("../context/CompanyContext", () => ({
@@ -76,7 +82,8 @@ describe("Shared Costs surfaces", () => {
     const usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costCents: "0", eventCount: 0, estimatedEventCount: 0, unpricedEventCount: 0 };
     subscriptionsMocks.report.mockResolvedValue({ canRefresh: false, asOf: "2026-10-08T00:00:00Z", accounts: [], monthlyTotals: [], activeCount: 0, unknownPriceCount: 0, unidentifiedAccountCount: 0, api: usage, subscription: usage, unknown: usage, unattributedSubscription: usage });
     decisionHistoryMock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
+    boardAccessMock.mockResolvedValue(boardAccess("owner"));
     container = document.createElement("div");
     document.body.appendChild(container);
     budgetOverviewMock.mockResolvedValue({
@@ -97,7 +104,7 @@ describe("Shared Costs surfaces", () => {
   it.each(["overview", "budgets"] as const)("explains unavailable Muse accounting on its scoped %s page", async (tab) => {
     scopedAgentMock.mockResolvedValue({ id: "muse-agent", name: "Researcher", adapterType: "paperclip_runner", adapterConfig: { provider: "muse" } });
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -125,14 +132,16 @@ describe("Shared Costs surfaces", () => {
     await act(async () => root.render(<CostByUserTable report={{ activeUserCount: 1, rows: [{
       userId: null, userName: null, userImage: null, runCount: 1, eventCount: 1, estimatedEventCount: 0, unpricedEventCount: 1,
       costCents, costCentsExact: `${costCents}.0000000`, inputTokens: 10, cachedInputTokens: 0, outputTokens: 2,
-    }] }} />));
-    expect(container.querySelector("tbody tr td:last-child")?.textContent).toContain(costCents > 0 ? "$1.25" : "—");
+      notionalCents: 0, notionalUnpricedRunCount: 0, externalCostCents: 0, externalEstimatedCents: 0, externalByBiller: [],
+      totalBilledCents: costCents, shareOfBilledPct: costCents > 0 ? 100 : 0, shareOfTokensPct: 100, prevPeriodBilledCents: null,
+    }], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: costCents, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } }} />));
+    expect(container.querySelector("tbody tr td[data-col=total]")?.textContent).toContain(costCents > 0 ? "$1.25" : "—");
     expect(container.textContent).toContain("1 unpriced charge");
   });
 
   it.each(surfaces)("labels other and unknown billing accurately on the %s surface", async (_name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 600, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const report = await subscriptionsMocks.report();
@@ -174,7 +183,7 @@ describe("Shared Costs surfaces", () => {
 
   it.each(surfaces)("shows unknown billing separately from complete prices only on the %s Overview", async (_name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 21, budgetCents: 0, pricingComplete: true, unknownBillingEventCount: 1, unpricedEventCount: 0, pendingRunCount: 0 });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     costsApiMocks.dataQuality.mockResolvedValue({ canRetry: true, events: [{ id: "event", runId: "run", agentId: "agent", agentName: "Codie", reason: "unknown_billing", occurredAt: "2026-10-09T12:00:00Z" }], runs: [], hasMoreEvents: false, hasMoreRuns: false });
@@ -205,7 +214,7 @@ describe("Shared Costs surfaces", () => {
 
   it("opens linked decision history with real date bounds instead of report cache labels", async () => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -281,7 +290,7 @@ describe("Shared Costs surfaces", () => {
 
   it.each(surfaces)("shows failed budget actions on the %s Overview", async (_name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 200, budgetCents: 1000, pricingComplete: false });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     budgetOverviewMock.mockResolvedValue({ policies: [], activeIncidents: [{ id: "incident", scopeType: "agent", scopeName: "Codie", status: "open", thresholdType: "hard", amountObserved: 200, amountLimit: 1000 }], pausedAgentCount: 1, pausedProjectCount: 0 });
@@ -301,7 +310,7 @@ describe("Shared Costs surfaces", () => {
 
   it("retries failed account discovery without discarding the last subscription report", async () => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const report = await subscriptionsMocks.report();
@@ -324,7 +333,7 @@ describe("Shared Costs surfaces", () => {
 
   it("keeps monthly subscription fees through date changes and failed background reloads", async () => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 200, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const report = await subscriptionsMocks.report();
@@ -351,7 +360,7 @@ describe("Shared Costs surfaces", () => {
 
   it("compares monthly budgets only with month-to-date spend", async () => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 200, budgetCents: 1000, utilizationPercent: 20, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -379,7 +388,7 @@ describe("Shared Costs surfaces", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-      costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+      costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
       costsApiMocks.summary.mockResolvedValue({ spendCents: 800, budgetCents: 1000, pricingComplete: true });
       const row = { model: "test", billingType: "metered_api", inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
         apiRunCount: 1, subscriptionRunCount: 0, subscriptionInputTokens: 0, subscriptionCachedInputTokens: 0, subscriptionOutputTokens: 0 };
@@ -402,7 +411,7 @@ describe("Shared Costs surfaces", () => {
 
   it.each(surfaces)("explains missing costs and pending runs neutrally on the %s page", async (_name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 12.4, budgetCents: 0, pricingComplete: false, unpricedEventCount: 2, pendingRunCount: 1 });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 1,
       currencies: [{ currency: "EUR", netCents: 100 }],
@@ -437,7 +446,7 @@ describe("Shared Costs surfaces", () => {
 
   it.each(surfaces)("labels each agent, project, and expanded model independently on the %s page", async (_name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 600, budgetCents: 0, pricingComplete: true, estimatedEventCount: 3 });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const base = { costCents: 200, inputTokens: 10, cachedInputTokens: 5, outputTokens: 2, apiRunCount: 2, subscriptionRunCount: 0, eventCount: 2 };
@@ -490,7 +499,7 @@ describe("Shared Costs surfaces", () => {
 
   it.each(surfaces)("preserves the %s heading, breadcrumbs and tab navigation", async (name, props) => {
     for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
-    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [] });
+    costsApiMocks.byUser.mockResolvedValue({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } });
     costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
     costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -509,6 +518,58 @@ describe("Shared Costs surfaces", () => {
     expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(
       streamlined ? ["Overview", "Providers", "Billers", "Finance", "Decisions", "Fast responses"] : ["Overview", "Budgets", "Providers", "Billers", "Finance", "Decisions", "Fast responses"],
     );
+  });
+
+  const renderOverview = async (byUser: () => Promise<unknown>) => {
+    for (const mock of Object.values(costsApiMocks)) mock.mockResolvedValue([]);
+    costsApiMocks.byUser.mockImplementation(byUser);
+    costsApiMocks.summary.mockResolvedValue({ spendCents: 0, budgetCents: 0, pricingComplete: true });
+    costsApiMocks.financeSummary.mockResolvedValue({ netCents: 0, debitCents: 0, creditCents: 0, estimatedDebitCents: 0, eventCount: 0 });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={queryClient}><Costs /></QueryClientProvider></MemoryRouter>));
+    await act(async () => vi.waitFor(() => {
+      expect(boardAccessMock).toHaveBeenCalled();
+      expect(costsApiMocks.summary).toHaveBeenCalled();
+    }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    return queryClient;
+  };
+
+  it.each([["admin", "active"], ["operator", "active"], ["member", "active"], ["viewer", "active"], ["owner", "suspended"]])(
+    "hides the By user card from an %s membership (%s) without requesting it or showing a banner",
+    async (role, status) => {
+      boardAccessMock.mockResolvedValue(boardAccess(role, status));
+      // Were the request made, the server's 403 would surface as the banner.
+      const queryClient = await renderOverview(() => Promise.reject(new Error("Company owner access required")));
+      expect(costsApiMocks.byUser).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("By user");
+      expect(container.textContent).not.toContain("User costs could not");
+      queryClient.clear();
+    },
+  );
+
+  it.each([
+    ["an owner", boardAccess("owner")],
+    ["the local board", { ...boardAccess("member"), source: "local_implicit", memberships: [] }],
+    ["an instance admin", { ...boardAccess("member"), isInstanceAdmin: true, memberships: [] }],
+  ])("shows the By user card to %s", async (_name, access) => {
+    boardAccessMock.mockResolvedValue(access);
+    const queryClient = await renderOverview(async () => ({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } }));
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("By user")));
+    expect(costsApiMocks.byUser.mock.calls[0]?.[0]).toBe("company-1");
+    queryClient.clear();
+  });
+
+  // PAR-16728: the "all" range is unbounded, so the per-member report never polls.
+  it("does not poll the By user report", async () => {
+    boardAccessMock.mockResolvedValue(boardAccess("owner"));
+    const queryClient = await renderOverview(async () => ({ activeUserCount: 1, rows: [], team: { avgBilledCents: 0, medianBilledCents: 0, avgNotionalCents: 0, companyTotalBilledCents: 0, companyTotalNotionalCents: 0, notionalUnpricedRunCount: 0 } }));
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("By user")));
+    const byUserQuery = queryClient.getQueryCache().getAll().find((query) => query.queryKey.at(-1) === "by-user");
+    expect(byUserQuery).toBeDefined();
+    expect((byUserQuery!.options as { refetchInterval?: unknown }).refetchInterval).toBeUndefined();
+    queryClient.clear();
   });
 
 });

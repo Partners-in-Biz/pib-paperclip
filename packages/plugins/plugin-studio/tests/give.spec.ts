@@ -132,6 +132,16 @@ describe("prepareGive (the popup prefill)", () => {
     expect(d).toContain("None (imported)");
   });
 
+  it("matte rows (PAR-10126 D5b): the source of a queued job gives as before; a cut-out gives as an ordinary 0-credit generation", async () => {
+    const queued = world(null); // give reads only the asset's own generation, never a queued matte row of its clip
+    state.row = asset({ kind: "video", mime: "video/mp4", generation_id: null });
+    expect((await prepareGive(queued.ctx, CO, { assetId: ASSET }, EDITOR)).description).toContain("Imported (not generated)");
+    const done = world({ model: "local-fast", prompt: "Background removal of Talking head", estimated_credits: 0, actual_credits: 0 });
+    state.row = asset({ kind: "video", mime: "video/mp4", name: "Talking head (cut-out)" });
+    const d = (await prepareGive(done.ctx, CO, { assetId: ASSET }, EDITOR)).description;
+    for (const want of ["Talking head (cut-out)", "Generated with local-fast", "0 credits", "Background removal of Talking head"]) expect(d).toContain(want);
+  });
+
   it("refuses viewers and a client's file outside its project, before any copy", async () => {
     const w = world();
     await expect(prepareGive(w.ctx, CO, { assetId: ASSET }, { userId: "v", role: "viewer" })).rejects.toThrow(/Viewers/);

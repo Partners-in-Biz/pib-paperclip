@@ -94,6 +94,15 @@ vi.mock("../adapters/index.js", () => ({
   listAdapterModels: vi.fn(),
 }));
 
+// Agent PATCH applies the per-company host AI login policy (PAR-16382). This suite's
+// fake db has no company row, so the policy would fail closed with 503.
+vi.mock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+  companyMayUseHostAiLogin: vi.fn(async () => true),
+  assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+  assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+}));
+
 function boardActor() {
   return {
     type: "board",

@@ -33,30 +33,33 @@ const rows = (entry: AccessTableEntry, keys: readonly string[]) => Object.fromEn
 /** Each dispatch handler (agent tool or page-only button) by the permission it needs. */
 const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
   ...rows(work("view"), [
-    "list-sprints", "get-sprint", "get-switches", "today", "list-tasks", "get-client-facts", "list-previews",
+    "list-sprints", "get-sprint", "get-switches", "today", "list-tasks", "get-client-facts", "list-previews", "city-page-check",
     "list-keywords", "keyword-history", "discover-keywords", "list-backlinks", "list-content",
     "check-robots", "check-sitemap", "check-meta", "page-diff", "page-for-keyword", "check-canonical", "validate-schema",
     "internal-link-audit", "crawler-sim", "check-soft404", "check-thin-content", "check-byline", "run-pagespeed",
-    "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "setup-checklist",
+    "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "needs-you-give-prepare", "setup-checklist",
     "audit-summary", "list-ai-mentions", "list-ga4-summary", "list-optimizations", "get-playbook",
+    "list-outreach-targets", "list-scout-ideas", "bing-report", "get-topical-map", "audit-topical-map",
   ]),
   ...rows(work("create"), [
     "create-sprint", "add-task", "split-task", "request-build", "create-preview", "draft-progress-report",
     "propose-client-facts", "add-keywords", "record-position", "add-backlink", "add-content", "needs-you-add",
-    "record-finding", "record-ai-mentions", "propose-playbook-change", "add-redesign",
+    "record-finding", "record-gbp-snapshot", "record-ai-mentions", "propose-playbook-change", "add-redesign",
+    "add-outreach-target", "record-scout-ideas", "record-bing-ai-report",
   ]),
   ...rows(work("edit"), [
-    "update-sprint", "change-plan", "pause-sprint", "resume-sprint", "post-digest", "start-task", "attach-task-issue", "complete-task",
+    "update-sprint", "change-plan", "pause-sprint", "resume-sprint", "post-digest", "check-site-live", "start-task", "attach-task-issue", "complete-task",
     "block-task", "compact-task-thread", "skip-task", "start-tasks-now", "review-preview", "set-rehearsal-preview", "cancel-previews",
     "update-keyword", "retire-keyword", "update-backlink", "update-content", "link-social-post", "gsc-pull",
     "gsc-submit-sitemap", "request-indexing", "bing-submit", "needs-you-resolve", "needs-you-give", "run-audit-snapshot",
-    "resolve-finding", "geo-audit", "detect-signals",
+    "resolve-finding", "gbp-check", "geo-audit", "probe-ai-visibility", "detect-signals",
+    "update-outreach-target", "verify-outreach-live", "update-scout-idea", "set-competitors", "set-topical-map",
   ]),
   "archive-sprint": work("delete"),
   ...rows(work("approve"), [
     "approve-page-apply", "revoke-page-apply", "confirm-client-facts", "set-client-facts", "approve-optimization",
     "reject-optimization", "decide-playbook-change", "approve-site-writes", "decide-preview", "undo-preview-decision",
-    "confirm-preview-approval",
+    "confirm-preview-approval", "mark-site-live",
   ]),
   ...rows(settings("view"), ["gsc-properties", "gsc-check-access", "gsc-verification-token", "indexnow-key", "list-site-projects"]),
   ...rows(settings("edit"), [
@@ -98,7 +101,7 @@ const KIT_GROWTH_TOOLS: Readonly<Record<string, AccessTableEntry>> = Object.free
 /** Handlers the page reaches but no agent tool has (`dispatch.ts` UI_ONLY_HANDLERS). */
 export const PAGE_ONLY_HANDLERS = Object.freeze([
   "approve-site-writes", "add-redesign", "set-client-facts", "set-switch", "set-pacing", "set-signoff-mode",
-  "set-release-through", "needs-you-give", "decide-preview", "undo-preview-decision", "confirm-preview-approval",
+  "set-release-through", "needs-you-give", "needs-you-give-prepare", "decide-preview", "undo-preview-decision", "confirm-preview-approval",
 ]);
 
 const TOOL_ROWS = Object.fromEntries(

@@ -15,7 +15,7 @@ function botTable(kind: "search" | "user" | "training"): string {
 
 export const GEO_DOC = `# AI search (GEO)
 
-**Off until a person switches it on for a sprint** (SEO page → the sprint → Integrations → Extras; \`get-switches\` and \`today\` show it). On a sprint where it is off there are no GEO tasks, the plugin audits nothing, and \`geo-audit\` (with a sprintId), \`record-ai-mentions\` and \`list-ai-mentions\` refuse or say it is off: do not work around that, and never try to switch it on. Switching it off marks the unfinished GEO tasks not needed.
+**On by default for new sprints** (a person can switch the company default or any sprint off; a running sprint keeps its own setting). Where it is off (SEO page → the sprint → Integrations → Extras; \`get-switches\` and \`today\` show it). On a sprint where it is off there are no GEO tasks, the plugin audits nothing, and \`geo-audit\` (with a sprintId), \`record-ai-mentions\` and \`list-ai-mentions\` refuse or say it is off: do not work around that, and never try to switch it on. The tasks include claiming the ChatGPT Business Hub profile (\`w1-geo-chatgpt-hub\`) and the review-platform profiles (\`w2-geo-review-profiles\`: Trustpilot, Hello Peter, Yelp; the "No review-platform profile in sameAs" finding applies to template version 5 sprints). Switching it off marks the unfinished GEO tasks not needed.
 
 GEO is making a site readable and quotable by AI answer engines (ChatGPT, Claude, Perplexity, Google AI Overviews and AI Mode, Copilot, Gemini). Two different things, never mixed up in a report:
 
@@ -34,12 +34,13 @@ ${GEO_TASKS.map((t) => `- \`${t.templateKey}\` (week ${t.week}${t.dueDay ? `, da
 
 | Section | Weight | What it looks at |
 |---|---|---|
-| crawlers | ${GEO_WEIGHTS.crawlers} | robots.txt for each AI search crawler (24 points) and user agent (6 points), and a server probe with each bot's user agent: a firewall or CDN can refuse a bot that robots.txt allows (HTTP 403, a bot-check page). Training crawlers are not scored. |
+| crawlers | ${GEO_WEIGHTS.crawlers} | robots.txt for each AI search crawler (24 points) and user agent (6 points), Crawl-delay throttling checks, and a server probe with each bot's user agent: a firewall or CDN can refuse a bot that robots.txt allows (HTTP 403, a bot-check page). Training crawlers are not scored. |
 | entity | ${GEO_WEIGHTS.entity} | Organization / LocalBusiness data on the home page: name, url, logo, description, sameAs links (3 or more), phone or email, address (not for software), a stable @id, a WebSite node tied to it. |
-| answers | ${GEO_WEIGHTS.answers} | Share of sampled pages (home, the sprint's own pages, the sitemap's main pages) with a short direct answer (12 to 90 words) under at least 2 question headings, or valid FAQ markup (3 or more questions, all visible on the page). |
+| answers | ${GEO_WEIGHTS.answers} | Share of sampled pages (home, the sprint's own pages, the sitemap's main pages) with clear extractable answers: short direct answers (12–90 words) under question headings, structured tables/lists under clear H2/H3 headings, or valid visible FAQPage markup. |
 | brand | ${GEO_WEIGHTS.brand} | sameAs profiles that load and show the business name (7), live directory listings that show the same name and phone (8). |
-| llms | ${GEO_WEIGHTS.llms} | llms.txt present and well formed. |
-| snippets | ${GEO_WEIGHTS.snippets} | nosnippet, a tiny max-snippet, noai / noimageai on the home page. |
+| extractability | ${GEO_WEIGHTS.extractability} | HTML-first SSR word count (≥ 200 words without heavy JS), freshness signals (datePublished/dateModified, no stale past-year titles), and author/byline provenance on articles. |
+| snippets | ${GEO_WEIGHTS.snippets} | nosnippet, a tiny max-snippet, or noai / noimageai across ALL sampled pages (not just the home page). |
+| llms | ${GEO_WEIGHTS.llms} | Advisory only (0% weight): Google's official AI Optimization Guide explicitly states llms.txt is not required. |
 
 The server probe sees user-agent rules only: a block by IP range cannot be seen from here, and it says so.
 
@@ -67,7 +68,14 @@ A **server refusal** (the probe says HTTP 403 or a bot-check page) is a firewall
 
 ## llms.txt
 
-A proposed convention, not a standard: no major search engine or AI company has said it uses llms.txt to rank or cite a page. It is cheap and carries ${GEO_WEIGHTS.llms}% of the score; never promise a result from it. Format: \`# Business name\`, a \`> one-line summary\`, \`## Section\` headings with \`- [Page title](https://absolute-url): what it covers\`, 5 to 15 key pages that exist. A single-page app that answers every path with its home page does not have one. WordPress: only through the Connector (\`wp-verify\` files, path \`/llms.txt\`); if the Connector refuses the file name, \`skip-task\` with the reason, never Needs you.
+A proposed convention, not a standard: no major search engine or AI company has said it uses llms.txt to rank or cite a page, and Google's official AI Optimization Guide explicitly states you do not need it. It carries **${GEO_WEIGHTS.llms}%** weight (advisory only); never promise a result from it or spend client sign-off budget on it. Focus instead on HTML-first SSR extractability, fresh factual content, clear schema, and Topical Authority.
+
+## First-party AI search data & ChatGPT Business Hub
+
+- **Google Search Console AI Overviews / AI Mode:** Call \`gsc-query\` with \`dimensions: ["searchAppearance"]\` (and inspect \`gsc-pull\` stats) to see real impressions and clicks from Google AI features.
+- **Bing Webmaster Tools & AI Performance Report:** \`bing-report\` shows Bing organic queries (\`GetQueryStats\`), pages (\`GetPageStats\`), inbound links, and the direct **AI Performance Report** URL (Copilot citations & grounding queries). Record exported snapshots with \`record-bing-ai-report\` (pass \`addToKeywords: true\` to turn real grounding queries into tracked keywords).
+- **ChatGPT Business Hub:** Claim and verify the client's brand profile (task \`w1-geo-chatgpt-hub\`) to lock down canonical brand facts, pricing, product feeds, and first-party ChatGPT mention/click insights.
+- **Deterministic live probing:** Use \`probe-ai-visibility\` when Gemini, OpenAI, or Perplexity probe keys are configured in SEO settings; unconfigured providers are reported honestly and never faked.
 
 ## Entity data and sameAs
 

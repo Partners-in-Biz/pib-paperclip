@@ -390,7 +390,7 @@ const eventBus = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {}
     });
 
     it("(b) a long-lived agent key of A, with and without X-Paperclip-Run-Id: R, gets null", async () => {
-      for (const headers of [{ authorization: agentKey }, { authorization: agentKey, "x-paperclip-run-id": id.R! }]) {
+      for (const headers of <Record<string, string>[]>[{ authorization: agentKey }, { authorization: agentKey, "x-paperclip-run-id": id.R! }]) {
         seen.length = 0;
         const res = await execute(headers);
         expect(res.status, JSON.stringify(res.body)).toBe(200);

@@ -39,6 +39,9 @@ describe("P6-18 / MIG-01..04 native finalization migration", () => {
       // Reconstruct the actual pre-0227 shape rather than extracting selected
       // repair statements from the migration under test.
       await rawDb.execute(sql.raw(`
+        -- plugin_core_read views (0450-0452, after 0227) select heartbeat_runs columns
+        -- the pre-0227 shape does not have; drop them with the schema before the columns.
+        DROP SCHEMA IF EXISTS plugin_core_read CASCADE;
         DROP TABLE IF EXISTS status_decision_effects, status_decisions, work_assessments,
           native_run_finalizations, native_run_results, completion_contracts CASCADE;
         DROP TRIGGER IF EXISTS paperclip_issue_status_version_trigger ON issues;

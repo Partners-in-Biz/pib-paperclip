@@ -27,8 +27,8 @@ describe("the declared routines", () => {
     }
   });
 
-  it("are still the two shipped routines (nothing else changed in them)", () => {
-    expect((manifest.routines ?? []).map((r) => r.routineKey)).toEqual(["seo-run-today", "seo-weekly-review"]);
+  it("are the four shipped routines", () => {
+    expect((manifest.routines ?? []).map((r) => r.routineKey)).toEqual(["seo-run-today", "seo-weekly-review", "seo-competitor-watch", "seo-trend-tool-scout"]);
   });
 });
 
@@ -85,8 +85,8 @@ describe("healRoutineTemplates", () => {
     // A good repair is not reported as a failure (reconcile's own answer is the pre-write state: never judged on).
     expect(h.logger.warn).not.toHaveBeenCalled();
     expect(h.logger.info).toHaveBeenCalledWith("SEO routine issue template repaired", expect.objectContaining({ key: "seo-run-today" }));
-    // Read before (the broken check), then again after the reconcile (the confirmation), per routine.
-    expect(h.managed.get).toHaveBeenCalledTimes(4);
+    // Read before (the broken check) for all 4 routines, then again after reconcile for the 2 broken ones.
+    expect(h.managed.get).toHaveBeenCalledTimes(6);
     // No overrides: the routine exists, so its assignee and status are left alone.
     expect(h.managed.reconcile).toHaveBeenCalledWith("seo-run-today", "co-1");
     expect(h.managed.update).not.toHaveBeenCalled();

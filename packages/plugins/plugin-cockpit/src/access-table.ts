@@ -16,9 +16,11 @@
  */
 import { ADMIN_ONLY, ANY_MEMBER, type AccessTable, type AccessTableEntry, type PermissionAction } from "@partnersinbiz/pib-plugin-kit";
 
-const dashboards = (action: PermissionAction): AccessTableEntry => ({ resource: "cockpit.dashboards", action });
+const dashboards = (action: PermissionAction, scoped = false): AccessTableEntry =>
+  scoped ? { resource: "cockpit.dashboards", action, scoped: true } : { resource: "cockpit.dashboards", action };
 const settings = (action: PermissionAction): AccessTableEntry => ({ resource: "cockpit.settings", action });
-const paper = (action: PermissionAction): AccessTableEntry => ({ resource: "cockpit.paper", action });
+const paper = (action: PermissionAction, scoped = false): AccessTableEntry =>
+  scoped ? { resource: "cockpit.paper", action, scoped: true } : { resource: "cockpit.paper", action };
 const VIEW = dashboards("view");
 const SETTINGS_VIEW = settings("view");
 const SETTINGS_EDIT = settings("edit");
@@ -30,8 +32,9 @@ const OWN_TASK_STEP = ANY_MEMBER("a step every agent takes inside its own task: 
 
 export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Page actions.
+  "cockpit.load": dashboards("view", true),
   ...rows(VIEW, [
-    "cockpit.load", "cockpit.agents", "cockpit.refresh-health", "hosted-usage.load", "maintenance.load", "ownerDigest.preview",
+    "cockpit.agents", "cockpit.refresh-health", "hosted-usage.load", "maintenance.load", "ownerDigest.preview",
     "memory.overview", "memory.list", "memory.brief", "memory.preview", "memory.review",
   ]),
   "memory.export": dashboards("export"),
@@ -50,17 +53,17 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(ADMIN_ONLY, ["decide.ask", "decide.approval", "decide.card"]),
   // Watch live and take over (PAR-14514 S3, S4): owner or admin of the owner company, a signed-in person only (the
   // handlers refuse agents too).
-  ...rows(ADMIN_ONLY, ["browser.live.ticket", "browser.live.status", "browser.live.sessions", "browser.takeover.done", "browser.takeover.stop", "browser.takeover.waiting"]),
+  ...rows(ADMIN_ONLY, ["browser.live.ticket", "browser.live.status", "browser.live.sessions", "browser.live.task", "browser.takeover.done", "browser.takeover.stop", "browser.takeover.waiting"]),
   ...rows(OWN_DEVICES, ["cockpit.push.publicKey", "cockpit.push.subscribe", "cockpit.push.devices", "cockpit.push.mute", "cockpit.push.unsubscribe", "cockpit.push.test"]),
-  ...rows(paper("view"), ["paper.load", "paper.month"]),
-  ...rows(paper("edit"), ["paper.save", "paper.reset"]),
-  ...rows(paper("create"), ["paper.write-now", "paper.compile-now"]),
+  ...rows(paper("view", true), ["paper.load", "paper.month"]),
+  ...rows(paper("edit", true), ["paper.save", "paper.reset"]),
+  ...rows(paper("create", true), ["paper.write-now", "paper.compile-now"]),
 
   // Agent tools.
   ...rows(VIEW, [
     "tool:company-brief", "tool:health-issues", "tool:waiting-on-owner", "tool:agent-scorecards", "tool:repairs-list",
     "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:memory-recall", "tool:memory-search",
-    "tool:memory-review", "tool:measure-report", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
+    "tool:memory-review", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
     "tool:acceptance-report", "tool:skill-eval",
   ]),
   ...rows(SETTINGS_VIEW, ["tool:company-profile", "tool:credential-list", "tool:access-check"]),
@@ -72,7 +75,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Carries out a decision on access: only for a run working for an owner or admin.
   "tool:access-grant": ADMIN_ONLY,
   ...rows(OWN_TASK_STEP, [
-    "tool:ask-owner", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
+    "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
   ]),
   "tool:post-daily-brief": paper("create"),
   "tool:paper-assignment": paper("view"),

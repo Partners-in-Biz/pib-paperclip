@@ -15,6 +15,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Briefcase, ChevronRight, Landmark, Megaphone } from "lucide-react";
+import { ACCESS_TIMEOUT_MS, accessStateOf, type AccessState } from "./access.js";
 import { MODULE_ICONS } from "./icons.js";
 import { tone, type ModuleKey } from "./tokens.js";
 
@@ -161,12 +162,106 @@ export function useGroupedNav(pluginKey: string): boolean | null {
   return groupedNavPresent(contributions, pluginKey);
 }
 
-/** Members of a group that are installed (have a page) and switched on for the company. */
-export function visibleMembers(group: NavGroup, contributions: UiContribution[] | null, modules: Partial<Record<string, boolean>> | null): NavMember[] {
+/** Members of a group that are installed (have a page), switched on for the company, and not closed by `access.me`. */
+export function visibleMembers(
+  group: NavGroup,
+  contributions: UiContribution[] | null,
+  modules: Partial<Record<string, boolean>> | null,
+  access?: Readonly<Record<string, AccessState>> | null,
+): NavMember[] {
   return group.members.filter((m) => {
     const installed = contributions === null ? true : contributions.some((c) => c.pluginKey === m.pluginKey && (c.slots ?? []).some((s) => s.type === "page"));
-    return installed && modules?.[m.module] !== false;
+    return installed && modules?.[m.module] !== false && access?.[m.pluginKey] !== "closed";
   });
+}
+
+// ---------------------------------------------------------------------------
+// Per-plugin access check for grouped sidebar entries (`access.me`)
+// ---------------------------------------------------------------------------
+
+type PluginAccessCacheEntry = { at: number; promise: Promise<AccessState> };
+
+function pluginAccessCache(): Map<string, PluginAccessCacheEntry> {
+  const g = (typeof window !== "undefined" ? window : globalThis) as unknown as Record<string, unknown>;
+  const key = "__pibPluginAccess";
+  if (!(g[key] instanceof Map)) g[key] = new Map<string, PluginAccessCacheEntry>();
+  return g[key] as Map<string, PluginAccessCacheEntry>;
+}
+
+/** Clears the cached `access.me` sidebar checks (for tests). */
+export function clearPluginAccessCache(): void {
+  pluginAccessCache().clear();
+}
+
+/**
+ * Checks a member plugin's `access.me` action for the grouped sidebar.
+ * Returns `closed` on HTTP 403, a permission refusal, or `{ open: false }`;
+ * fails open on network errors, 5xx, or timeout (the page/worker guard still enforces).
+ */
+export function fetchPluginAccess(
+  companyId: string,
+  pluginKey: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = ACCESS_TIMEOUT_MS,
+): Promise<AccessState> {
+  const cache = pluginAccessCache();
+  const cacheKey = `${companyId}:${pluginKey}`;
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.promise;
+  const promise = new Promise<AccessState>((resolve) => {
+    const timer = setTimeout(() => resolve("open"), timeoutMs);
+    const settle = (state: AccessState) => {
+      clearTimeout(timer);
+      resolve(state);
+    };
+    Promise.resolve()
+      .then(() =>
+        fetchImpl(`/api/plugins/${encodeURIComponent(pluginKey)}/actions/access.me`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ companyId, params: {} }),
+        }),
+      )
+      .then(async (res) => {
+        if (res.status === 403) return settle("closed");
+        if (!res.ok) return settle("open");
+        const body = await res.json().catch(() => null);
+        const answer = body && typeof body === "object" && "data" in (body as Record<string, unknown>) ? (body as { data: unknown }).data : body;
+        settle(accessStateOf(answer));
+      })
+      .catch(() => settle("open"));
+  });
+  cache.set(cacheKey, { at: Date.now(), promise });
+  return promise;
+}
+
+/**
+ * Checks `access.me` for every member plugin in a sidebar group.
+ * Returns `null` while checking so closed entries (e.g. Accounting) never flash.
+ */
+export function useNavMemberAccess(
+  companyId: string | null | undefined,
+  pluginKeys: readonly string[],
+): Record<string, AccessState> | null {
+  const keyList = pluginKeys.join(",");
+  const [states, setStates] = useState<Record<string, AccessState> | null>(null);
+  useEffect(() => {
+    const keys = keyList ? keyList.split(",") : [];
+    if (!companyId || keys.length === 0) {
+      setStates({});
+      return;
+    }
+    let live = true;
+    setStates(null);
+    void Promise.all(keys.map(async (key) => [key, await fetchPluginAccess(companyId, key)] as const)).then((entries) => {
+      if (live) setStates(Object.fromEntries(entries));
+    });
+    return () => {
+      live = false;
+    };
+  }, [companyId, keyList]);
+  return states;
 }
 
 // ---------------------------------------------------------------------------

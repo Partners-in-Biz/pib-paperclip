@@ -38,15 +38,14 @@ function detailsFor(rows: ApprovalRecord[]): string {
     .slice(0, 19_000);
 }
 
-/** The month's card issue: the open one, or a new one (a closed card is not reopened; a late client gets round 2, 3...). */
-async function cardIssue(ctx: PluginContext, companyId: string, period: string): Promise<{ id: string; pending: boolean } | null> {
+/** The month's card issue: the open one (a late client is added to it as one more checkbox card), or a new one once it is closed (round 2, 3...; a closed card is never reopened). */
+async function cardIssue(ctx: PluginContext, companyId: string, period: string): Promise<{ id: string } | null> {
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
     const originId = originFor.reportBatch(period, round);
     const [found] = await ctx.issues.list({ companyId, originKind: ORIGIN, originId, limit: 1 });
     if (found) {
       if (found.status === "done" || found.status === "cancelled") continue;
-      const pending = (await ctx.issues.listInteractions(found.id, companyId)).some((i) => i.status === "pending" && String(i.idempotencyKey ?? "").startsWith(KEY_PREFIX));
-      return { id: found.id, pending };
+      return { id: found.id };
     }
     const description = [
       `Every client report for ${periodLabel(period)} that is ready to go out. **Tick the clients whose report may be sent** and accept the card below: the Mailbox sends those, the rest are held and named in a comment.`,
@@ -64,20 +63,20 @@ async function cardIssue(ctx: PluginContext, companyId: string, period: string):
       reviewerBrief: (route) => approvalReviewerBrief(route, "client report emails before they are sent", checks),
       wakeReason: "Client reports need checking before they are sent",
     });
-    return { id: opened.id, pending: false };
+    return { id: opened.id };
   }
   return null;
 }
 
-/** Puts every uncarded client report approval of a month on its card. Returns how many were added. */
-export async function openReportCards(ctx: PluginContext, companyId: string): Promise<number> {
-  const waiting = (await approvalsByStatus(ctx, companyId, "open")).filter((a) => isReportBatch(a) && !a.issueId);
+/** Puts every uncarded client report approval of a month (or of one `period`) on its card. Returns how many were added. */
+export async function openReportCards(ctx: PluginContext, companyId: string, onlyPeriod?: string): Promise<number> {
+  const waiting = (await approvalsByStatus(ctx, companyId, "open")).filter((a) => isReportBatch(a) && !a.issueId && (!onlyPeriod || text(a.payload.period, "unknown") === onlyPeriod));
   const byPeriod = new Map<string, ApprovalRecord[]>();
   for (const a of waiting) byPeriod.set(text(a.payload.period, "unknown"), [...(byPeriod.get(text(a.payload.period, "unknown")) ?? []), a]);
   let added = 0;
   for (const [period, rows] of byPeriod) {
     const card = await cardIssue(ctx, companyId, period);
-    if (!card || card.pending) continue; // the open card is still being answered: the late clients get the next one
+    if (!card) continue;
     for (let i = 0; i < rows.length; i += OPTION_LIMIT) {
       const chunk = rows.slice(i, i + OPTION_LIMIT);
       const key = `${KEY_PREFIX}${period}:${createHash("sha1").update(chunk.map((a) => a.id).sort().join(",")).digest("hex").slice(0, 12)}`;

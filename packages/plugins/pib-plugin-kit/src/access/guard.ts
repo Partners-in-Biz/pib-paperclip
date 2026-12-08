@@ -29,6 +29,8 @@
  * | agent, `onBehalfOfUserId` null                    | refused (no run / no person)      |
  * | person                                            | as above (his own id)             |
  * | `onBehalfOfRestricted` and no company row          | refused, even with the switch absent |
+ * | `onBehalfOfRestricted`, any row (PAR-15255 3.4)    | decided as under `enforce`, whatever Setup's switch says |
+ * | `linked` grant, resource not scopable             | refused, code `access_scope_not_scopable` |
  *
  * Without the fields (a core older than H3) everything stays as in the first table.
  *
@@ -44,6 +46,7 @@
  * a 404). The guard also registers `access.me` (4.6, `./me.ts`) and, in every
  * plugin but Setup, the receiver of Setup's `access.updated` (4.2, `./receiver.ts`).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPerformActionContext, PluginToolDeclaration, ToolResult, ToolRunContext } from "@paperclipai/plugin-sdk";
 import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
@@ -52,7 +55,7 @@ import { CANNOT_VERIFY_ACCESS, cachedAccessFor, cachedActingPerson, noteAccessRe
 import { ACCESS_ME_ACTION, allowedKeys, areaKeys, areasOf, type AccessMe } from "./me.js";
 import { SETUP_PLUGIN } from "../setup.js";
 import { onAccessReceived, registerAccessReceiver } from "./receiver.js";
-import { permissionRefusal, type ActionRefusal } from "./refusal.js";
+import { permissionRefusal, refusalOf, type ActionRefusal } from "./refusal.js";
 import { reportAccessRefusal } from "./report.js";
 import { readAccessSwitch, type AccessMode } from "./switch.js";
 
@@ -91,7 +94,17 @@ export interface AccessCheck {
   decision: AccessAllowed;
 }
 
-type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null } | { ok: false; reason: string; userId: string | null };
+/**
+ * The check of the guarded call in progress (PAR-16004, G12). Every guarded action, tool and API route handler runs
+ * inside it, so code the handler starts (awaited or not) can tell whom the call works for: the kit `driveSave` sends
+ * that person to the CRM. Outside a guarded call (events, jobs, `runDetached` work) there is none.
+ */
+const currentCheck = new AsyncLocalStorage<AccessCheck>();
+export function currentAccessCheck(): AccessCheck | undefined {
+  return currentCheck.getStore();
+}
+
+type Verdict = { ok: true; decision: AccessAllowed; userId?: string | null } | { ok: false; reason: string; userId: string | null; code?: string };
 
 export type GuardedAction = (params: Record<string, unknown>, context: PluginPerformActionContext, check: AccessCheck) => Promise<unknown>;
 export type GuardedTool = (params: unknown, run: ToolRunContext, check: AccessCheck) => Promise<ToolResult>;
@@ -109,6 +122,11 @@ export interface AccessGuard {
    * (today's behaviour, Billing's grant route); without one such a key answers 404.
    */
   handleApiRequest(input: PluginApiRequestInput, fallback?: GuardedApiRoute): Promise<PluginApiResponse>;
+  /**
+   * The guard's decision for `caller` on `key`, as if he had made that call (PAR-16004: the CRM's producer Drive save
+   * route decides a producer's acting person as a `tool:drive_file_save` call). Refusals are reported like any other.
+   */
+  decide(companyId: string, key: string, caller: AccessCaller): Promise<{ check: AccessCheck } | { refused: string }>;
   /**
    * Keys registered through this guard (action keys, `api:<routeKey>`, `tool:<name>`),
    * for the registration check. The guard's own `access.me` is not one of them.
@@ -180,7 +198,7 @@ export function judgeAccess(access: Access, entry: AccessTableEntry | undefined)
   if (entry === undefined || entry === ADMIN_ONLY) return { ok: false, reason: entry ? "Only an owner or admin can do this" : NOT_OPEN, userId: access.userId };
   if ("anyMember" in entry) return { ok: true, decision: ALL };
   const d = decideAccess(access, entry.resource, entry.action);
-  if (!d.allowed) return { ok: false, reason: d.reason, userId: access.userId };
+  if (!d.allowed) return { ok: false, reason: d.reason, userId: access.userId, ...(d.code ? { code: d.code } : {}) };
   if (d.scope === "linked" && entry.scoped !== true) return { ok: false, reason: OWN_COMPANIES, userId: access.userId };
   return { ok: true, decision: d };
 }
@@ -217,7 +235,7 @@ export function routeCaller(actor: Partial<PluginApiRequestInput["actor"]> | nul
 }
 
 /** A refused API route: 403 with the refusal form, so a page `fetch` does not read it as data. */
-export const routeRefusal = (reason: string): PluginApiResponse => ({ status: 403, body: permissionRefusal(reason) });
+export const routeRefusal = (reason: string, code?: string): PluginApiResponse => ({ status: 403, body: code ? refusalOf({ code, message: reason }) : permissionRefusal(reason) });
 
 export const toolCaller = (run: ToolRunContext): AccessCaller =>
   withHostPerson({ type: "agent", userId: null, agentId: run?.agentId || null, runId: run?.runId || null }, run);
@@ -278,20 +296,25 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
    * The decision for one call: `refused` means answer the refusal with that reason.
    * `strictKey` (API routes): a key with no table entry is refused under `report` too.
    */
-  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string }> {
+  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string; code?: string }> {
     if (!companyId) {
       // Only an instance admin reaches an action with no company (the bridge checks it); there is no switch to read.
       const admin = caller.type === "system" || (caller.type === "user" && caller.userId !== null);
       return admin ? { check: { mode: "off", caller, decision: ALL } } : { refused: "This call names no company" };
     }
-    const { mode, source } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
-    if (mode === "off") {
-      if (!(source === "absent" && caller.onBehalfOf?.restricted)) return { check: { mode, caller, decision: ALL } };
-      // H3: core enforces this person's restriction, and this plugin has no row to decide by.
-      const userId = caller.onBehalfOf.userId;
-      await reportAccessRefusal(ctx, "enforce", { companyId, pluginKey, userId, key, permission: null, viaAgentId: caller.type === "agent" ? caller.agentId : null }, { now: options.now });
-      return { refused: NO_ROW };
+    const { mode: switchMode, source } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
+    // PAR-15255 3.4 (G6): a person core restricts (flagged, company on `enforce`) is decided by his grant whatever Setup's switch says.
+    const restricted = caller.onBehalfOf?.restricted === true;
+    if (switchMode === "off") {
+      if (!restricted) return { check: { mode: switchMode, caller, decision: ALL } };
+      if (source === "absent") {
+        // H3: core enforces this person's restriction, and this plugin has no row to decide by.
+        const userId = caller.onBehalfOf!.userId;
+        await reportAccessRefusal(ctx, "enforce", { companyId, pluginKey, userId, key, permission: null, viaAgentId: caller.type === "agent" ? caller.agentId : null }, { now: options.now });
+        return { refused: NO_ROW };
+      }
     }
+    const mode: AccessMode = restricted ? "enforce" : switchMode;
     const entry = Object.hasOwn(table, key) && !probe()?.hidden.has(key) ? table[key] : undefined;
     const viaAgentId = caller.type === "agent" ? caller.agentId : null;
     if (strictKey && entry === undefined) {
@@ -308,7 +331,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     if (verdict.ok && mode === "enforce") verdict = await withLinkedCompanies(companyId, verdict);
     if (verdict.ok) return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL } };
     await reportAccessRefusal(ctx, mode, { companyId, pluginKey, userId: verdict.userId, key, permission: permissionOf(entry), viaAgentId }, { now: options.now });
-    return mode === "enforce" ? { refused: verdict.reason } : { check: { mode, caller, decision: ALL } };
+    return mode === "enforce" ? { refused: verdict.reason, ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
   }
 
   /** `access.me` for one caller. A read that failed keeps the page open: the guard still refuses behind it. */
@@ -319,18 +342,19 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       return admin ? { mode: "off", open: true, permissions: every() } : permissionRefusal("This call names no company");
     }
     const { mode, source } = await readAccessSwitch(ctx, companyId, pluginKey, { now: options.now });
-    if (mode === "off" && source === "absent" && caller.onBehalfOf?.restricted) return { mode, open: false, permissions: [] };
-    if (mode !== "enforce") return { mode, open: true, permissions: every() };
+    const restricted = caller.onBehalfOf?.restricted === true;
+    if (mode === "off" && source === "absent" && restricted) return { mode, open: false, permissions: [] };
+    if (mode !== "enforce" && !restricted) return { mode, open: true, permissions: every() };
     let a: Awaited<ReturnType<typeof accessOf>>;
     try {
       a = await accessOf(companyId, caller);
     } catch {
       a = { reason: CANNOT_VERIFY_ACCESS, userId: null, unverified: true };
     }
-    if (!("access" in a)) return { mode, open: a.unverified, permissions: [] };
-    if (a.access.reason === CANNOT_VERIFY_ACCESS) return { mode, open: true, permissions: [] };
+    if (!("access" in a)) return { mode: "enforce", open: a.unverified, permissions: [] };
+    if (a.access.reason === CANNOT_VERIFY_ACCESS) return { mode: "enforce", open: true, permissions: [] };
     const permissions = allowedKeys(a.access, areas);
-    return { mode, open: permissions.length > 0, permissions };
+    return { mode: "enforce", open: permissions.length > 0, permissions };
   }
 
   ctx.actions.register(
@@ -347,9 +371,9 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
         guarded(async (params: Record<string, unknown>, context: PluginPerformActionContext): Promise<unknown | ActionRefusal> => {
           const companyId = context?.companyId ?? context?.actor?.companyId ?? null;
           const r = await check(companyId, key, actionCaller(context));
-          if ("refused" in r) return permissionRefusal(r.refused);
+          if ("refused" in r) return r.code ? refusalOf({ code: r.code, message: r.refused }) : permissionRefusal(r.refused);
           const p = probe();
-          return p ? p.reached(key, r.check) : handler(params, context, r.check);
+          return p ? p.reached(key, r.check) : currentCheck.run(r.check, () => handler(params, context, r.check));
         }),
       );
     },
@@ -365,7 +389,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
             return normalizeToolResult({ error: `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.` });
           }
           const p = probe();
-          return p ? (p.reached(key, r.check) as ToolResult) : handler(params, run, r.check);
+          return p ? (p.reached(key, r.check) as ToolResult) : currentCheck.run(r.check, () => handler(params, run, r.check));
         }),
       );
     },
@@ -378,12 +402,13 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
       // Core answers 400 before a route without a company reaches the plugin; this is the fail-closed backstop.
       if (!companyId) return routeRefusal("This call names no company");
       const r = await check(companyId, `api:${input.routeKey}`, routeCaller(input.actor), true);
-      if ("refused" in r) return routeRefusal(r.refused);
+      if ("refused" in r) return routeRefusal(r.refused, r.code);
       const handler = routes.get(input.routeKey) ?? fallback;
       const p = probe();
       if (p && handler) return p.reached(`api:${input.routeKey}`, r.check) as PluginApiResponse;
-      return handler ? handler(input, r.check) : { status: 404, body: { error: "Unknown route" } };
+      return handler ? currentCheck.run(r.check, () => handler(input, r.check)) : { status: 404, body: { error: "Unknown route" } };
     },
+    decide: (companyId, key, caller) => check(companyId, key, caller),
     keys: () => [...registered],
   };
 }

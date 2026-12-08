@@ -29,6 +29,9 @@ export const AUDIO_ENCODER_ARGS = ["-c:a", "aac", "-b:a", "160k", "-ar", "48000"
 export const LOUDNORM = "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000";
 const SAMPLE_RATE = 48000;
 
+/** Sidechain music ducking filter: dips ducked audio ~10-12 dB smoothly whenever speech/voiceover is active. */
+export const SIDECHAIN_DUCK = "sidechaincompress=threshold=0.04:ratio=6:attack=40:release=350:makeup=1";
+
 /** `atempo` factors whose product is `speed`, each inside 0.5..2 (the range every ffmpeg build accepts). */
 export function atempoChain(speed: number): number[] {
   const steps: number[] = [];
@@ -46,7 +49,7 @@ export function atempoChain(speed: number): number[] {
   return steps;
 }
 
-type SoundClip = (MediaClip | AudioClip) & { fromTrack: "picture" | "audio" };
+type SoundClip = (MediaClip | AudioClip) & { fromTrack: "picture" | "audio"; duck: boolean };
 
 /**
  * Whether a clip on a track of `kind` adds a sound input (its own `-i`): every audio-track clip, and a video/overlay
@@ -64,9 +67,9 @@ function soundClips(doc: EditDoc, sources: CompileInputs): SoundClip[] {
   const out: SoundClip[] = [];
   for (const track of doc.tracks) {
     if (track.kind === "audio") {
-      for (const clip of track.clips) out.push({ ...clip, fromTrack: "audio" });
+      for (const clip of track.clips) out.push({ ...clip, fromTrack: "audio", duck: clip.duckUnderSpeech === true });
     } else if (track.kind === "video" || track.kind === "overlay") {
-      for (const clip of track.clips) if ("assetId" in clip && clipHasSound(track.kind, clip, sources)) out.push({ ...clip, fromTrack: "picture" }); // a sticker has no sound
+      for (const clip of track.clips) if ("assetId" in clip && clipHasSound(track.kind, clip, sources)) out.push({ ...clip, fromTrack: "picture", duck: false }); // a sticker has no sound
     }
   }
   return out.map((c, i) => ({ c, i })).sort((a, b) => a.c.start - b.c.start || a.i - b.i).map(({ c }) => c);
@@ -82,6 +85,8 @@ export function buildAudioGraph(doc: EditDoc, sources: CompileInputs, firstInput
   const inputArgs: string[] = [];
   const filters: string[] = [];
   const labels: string[] = [];
+  const duckedLabels: string[] = [];
+  const speechLabels: string[] = [];
   for (const clip of soundClips(doc, sources)) {
     const key = inputKey(clip.assetId, clip.version);
     const source = sources[key];
@@ -117,10 +122,28 @@ export function buildAudioGraph(doc: EditDoc, sources: CompileInputs, firstInput
     const label = `aud${labels.length}`;
     filters.push(`[${index}:a]${steps.join(",")}[${label}]`);
     labels.push(label);
+    if (clip.duck) duckedLabels.push(label);
+    else speechLabels.push(label);
   }
   if (labels.length === 0) return { inputArgs, filters, outLabel: null };
 
   const duration = num(editDuration(doc));
+  // Auto-ducking (schema v6): when at least one audio clip asks to duck AND there is speech/foreground audio,
+  // sidechain-compress the ducked bed against the speech sum before final mix + loudnorm.
+  if (duckedLabels.length > 0 && speechLabels.length > 0) {
+    filters.push(`anullsrc=r=${SAMPLE_RATE}:cl=stereo:d=${duration},aformat=sample_fmts=fltp[abed_sp]`);
+    const spIn = [...speechLabels, "abed_sp"];
+    filters.push(`${spIn.map((l) => `[${l}]`).join("")}amix=inputs=${spIn.length}:duration=longest:normalize=0,asplit=2[sp_mix][sp_sc]`);
+    filters.push(`anullsrc=r=${SAMPLE_RATE}:cl=stereo:d=${duration},aformat=sample_fmts=fltp[abed_dk]`);
+    const dkIn = [...duckedLabels, "abed_dk"];
+    filters.push(`${dkIn.map((l) => `[${l}]`).join("")}amix=inputs=${dkIn.length}:duration=longest:normalize=0[dk_mix]`);
+    filters.push(`[dk_mix][sp_sc]${SIDECHAIN_DUCK}[dk_ducked]`);
+    const tail = ["amix=inputs=2:duration=longest:normalize=0", ...(options.loudnorm ? [LOUDNORM] : []), `apad=whole_dur=${duration}`, `atrim=duration=${duration}`];
+    const outLabel = "aout";
+    filters.push(`[sp_mix][dk_ducked]${tail.join(",")}[${outLabel}]`);
+    return { inputArgs, filters, outLabel };
+  }
+
   // With more than one clip, a silent bed as long as the edit joins the mix. Without it, ffmpeg 8.x (8.0.1, 8.1.3) intermittently
   // ended `amix duration=longest` at the last clip's end and `apad` did not extend it, so about 1 render in 7 came out
   // short (7.5 s of 8 s, PAR-12746). The bed is zeros, so the sum is bit-identical, and the output is the edit's length.

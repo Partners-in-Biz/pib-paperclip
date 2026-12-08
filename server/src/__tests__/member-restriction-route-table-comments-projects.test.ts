@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
+
+/** What `request(app)` returns (a supertest TestAgent). */
+type Client = ReturnType<typeof request>;
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agents, authUsers, companies, companyMemberships, createDb, issueComments, issueTreeHolds, issues,
@@ -51,7 +54,7 @@ type Ids = {
 /** One request per row. `hidden` says R did not get O's object. */
 type Case = {
   row: string;
-  send: (client: request.SuperTest<request.Test>, ids: Ids) => request.Test;
+  send: (client: Client, ids: Ids) => request.Test;
   hidden: (res: Res, ids: Ids) => boolean;
 };
 

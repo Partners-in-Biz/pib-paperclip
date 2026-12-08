@@ -93,12 +93,18 @@ interface Account {
   id: string;
   address: string;
   provider: string;
+  owner_user_id?: string | null;
   status: "manual" | "connected" | "needs_reconnect" | "disconnected";
   is_default: boolean;
   has_credential: boolean;
   last_sync_at: string | null;
   last_error: string | null;
   sync_stats: { stored?: number; triaged?: number; mode?: string } | null;
+  visibility?: "private" | "shared";
+  shared_with_user_ids?: string[];
+  auto_tasks_mode?: "company_default" | "owner" | "off";
+  can_manage?: boolean;
+  is_owner?: boolean;
   /** The client this mailbox belongs to (0.5.0): it sends only that client's mail. */
   client_kind?: string | null;
   client_ref?: string | null;
@@ -185,6 +191,7 @@ interface Draft {
   rewrite_requested?: { note: string; requested_at: string } | null;
 }
 interface Snapshot {
+  viewer?: { userId: string | null; isAdmin: boolean; scoped: boolean };
   settings: Settings;
   accounts: Account[];
   delegations: Delegation[];
@@ -255,7 +262,7 @@ interface NamedAgent { id: string; name: string; status: string }
 
 const TAB_IDS = ["overview", "inbox", "sent", "drafts", "mailboxes", "triage", "preferences"] as const;
 type TabId = (typeof TAB_IDS)[number];
-type CreateKind = "mailbox" | "delegation" | "draft" | "domain" | "client-map" | "account-client" | "esp-domain" | "esp-limits" | "esp-hold" | null;
+type CreateKind = "mailbox" | "delegation" | "draft" | "domain" | "client-map" | "account-client" | "account-sharing" | "esp-domain" | "esp-limits" | "esp-hold" | null;
 type Preview = { kind: "draft"; id: string } | { kind: "mail"; id: string } | { kind: "send"; key: string } | null;
 
 const URGENCY_NAMES = ["Can wait", "Normal", "Soon", "Urgent"];
@@ -499,6 +506,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const removeDelegation = useMailboxAction("mailbox.remove-delegation");
   const checkDomain = useMailboxAction("mailbox.check-domain");
   const setAccountClient = useMailboxAction("mailbox.set-account-client");
+  const setAccountSharing = useMailboxAction("mailbox.set-account-sharing");
   const addClientMap = useMailboxAction("mailbox.add-client-map");
   const removeClientMap = useMailboxAction("mailbox.remove-client-map");
   const loadCrmClients = useMailboxAction("mailbox.crm-clients");
@@ -548,6 +556,23 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const [fix, setFix] = useState({ category: "", urgency: "", needsReply: "", client: "" });
   const [domainInput, setDomainInput] = useState("");
   const [domainResult, setDomainResult] = useState<DomainCheckResult | null>(null);
+  const [sharingAccount, setSharingAccount] = useState<Account | null>(null);
+  const [sharingVisibility, setSharingVisibility] = useState<"private" | "shared">("private");
+  const [sharingAll, setSharingAll] = useState(true);
+  const [sharingUsers, setSharingUsers] = useState<string[]>([]);
+  const [sharingAutoTasks, setSharingAutoTasks] = useState<"company_default" | "owner" | "off">("off");
+  const isAdmin = snapshot?.viewer?.isAdmin !== false;
+
+  function openSharing(account: Account) {
+    setSharingAccount(account);
+    const vis = account.visibility === "shared" ? "shared" : "private";
+    const list = account.shared_with_user_ids ?? [];
+    setSharingVisibility(vis);
+    setSharingAll(list.length === 0);
+    setSharingUsers(list);
+    setSharingAutoTasks(account.auto_tasks_mode ?? "company_default");
+    setCreate("account-sharing");
+  }
   const [crmClients, setCrmClients] = useState<ClientOption[]>([]);
   const [mapForm, setMapForm] = useState({ matchType: "sender_domain", pattern: "", client: "", note: "" });
   const [bindTarget, setBindTarget] = useState<Account | null>(null);
@@ -826,7 +851,27 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const failedSends = (snapshot?.sendCounts.failed ?? 0) + (snapshot?.sendCounts.retrying ?? 0);
   const reconnects = accounts.filter((a) => a.status === "needs_reconnect").length;
   const hasData = Boolean(snapshot && (accounts.length || allDrafts.length || snapshot.unreadCount || Object.keys(snapshot.sendCounts).length || Object.keys(snapshot.categoryCounts).length));
-  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? "An agent that was removed";
+  const pluginDrafterLabel = (id: string): string | null => {
+    const known: Record<string, string> = {
+      "partnersinbiz.crm": "CRM",
+      "partnersinbiz.seo": "SEO",
+      "partnersinbiz.billing": "Billing",
+      "partnersinbiz.campaigns": "Campaigns",
+      "partnersinbiz.social": "Social",
+      "partnersinbiz.accounting": "Accounting",
+      "partnersinbiz.ads": "Ads",
+      "partnersinbiz.mailbox": "Mailbox",
+      "partnersinbiz.cockpit": "Cockpit",
+      "partnersinbiz.studio": "Studio",
+    };
+    if (known[id]) return known[id]!;
+    if (id.startsWith("partnersinbiz.")) {
+      const slug = id.slice("partnersinbiz.".length);
+      return slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : null;
+    }
+    return null;
+  };
+  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? pluginDrafterLabel(id) ?? "An agent that was removed";
   const drafterName = (by: Draft["drafted_by"]) => !by ? "Not recorded" : by.kind === "agent" ? agentName(by.id) : by.id === context.userId ? "You" : people.get(by.id) ?? "A person";
   const addressOf = (id: string) => accounts.find((account) => account.id === id)?.address ?? "A removed mailbox";
 
@@ -874,7 +919,16 @@ function MailboxPageBody({ context }: PluginPageProps) {
                       <strong style={{ fontSize: 14, minWidth: 0, ...breakAnywhere }}>{account.address}</strong>
                       {accountBadge(account)}
                       {account.is_default ? <Chip tone="info">Sends for all modules</Chip> : null}
-                      {account.client_ref ? <Chip tone="accent">Client mailbox: {account.from_name || account.client_ref}</Chip> : null}
+                      {account.client_ref
+                        ? <Chip tone="accent">Client mailbox: {account.from_name || account.client_ref}</Chip>
+                        : account.visibility === "shared"
+                          ? <Chip tone="info">{(account.shared_with_user_ids ?? []).length === 0 ? "Shared (everyone)" : `Shared (${account.shared_with_user_ids!.length})`}</Chip>
+                          : <Chip>Private</Chip>}
+                      {account.auto_tasks_mode === "off"
+                        ? <Chip>Auto-tasks: Off</Chip>
+                        : account.auto_tasks_mode === "owner"
+                          ? <Chip tone="accent">Auto-tasks: Owner</Chip>
+                          : <Chip tone="ok">Auto-tasks: Triage</Chip>}
                     </div>
                     <span style={{ fontSize: 12, color: tokens.muted }}>
                       Last sync {whenText(account.last_sync_at, now)}
@@ -885,20 +939,24 @@ function MailboxPageBody({ context }: PluginPageProps) {
                 </div>
                 <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                   {account.status !== "connected"
-                    ? <Button type="button" disabled={busy || !readiness.ready} title={readiness.reason ?? undefined} onClick={() => void connect(account.address)}>Reconnect</Button>
+                    ? (account.can_manage !== false ? <Button type="button" disabled={busy || !readiness.ready} title={readiness.reason ?? undefined} onClick={() => void connect(account.address)}>Reconnect</Button> : null)
                     : <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => syncNow({ accountId: account.id }), "Sync finished")}>Sync</Button>}
+                  {account.can_manage !== false || isAdmin ? (
                   <MoreMenu
                     label={`More for ${account.address}`}
                     items={[
-                      ...(account.status === "connected" && !account.is_default && !account.client_ref
+                      ...(account.can_manage !== false
+                        ? [{ label: "Sharing & auto-tasks…", onSelect: () => openSharing(account) }]
+                        : []),
+                      ...(isAdmin && account.status === "connected" && !account.is_default && !account.client_ref
                         ? [{ label: "Send all module mail from here", onSelect: () => void run(() => setDefault({ accountId: account.id }), `${account.address} now sends for all modules`) }]
                         : []),
-                      ...(account.client_ref
+                      ...(isAdmin && account.client_ref
                         ? [{ label: "Make it the company's mailbox again", onSelect: () => void run(() => setAccountClient({ accountId: account.id }), `${account.address} is the company's again`) }]
-                        : account.has_credential
+                        : isAdmin && account.has_credential
                           ? [{ label: "Give it to a client…", onSelect: () => void openBind(account) }]
                           : []),
-                      ...(account.status !== "disconnected" && account.has_credential
+                      ...(account.can_manage !== false && account.status !== "disconnected" && account.has_credential
                         ? [{
                           label: "Disconnect",
                           danger: true,
@@ -909,7 +967,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
                           },
                         }]
                         : []),
-                      ...(account.status === "disconnected" || account.status === "manual"
+                      ...(account.can_manage !== false && (account.status === "disconnected" || account.status === "manual")
                         ? [{
                           label: "Delete",
                           danger: true,
@@ -922,6 +980,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
                         : []),
                     ]}
                   />
+                  ) : null}
                 </div>
               </div>
             );
@@ -1105,8 +1164,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           { id: "sent", label: "Sent", icon: Send, count: failedSends || null, countTone: failedSends ? "bad" : undefined },
           { id: "drafts", label: "Drafts", icon: FileText, count: allDrafts.filter((row) => row.status === "draft").length || null, countTone: "warn" },
           { id: "mailboxes", label: "Mailboxes", icon: Mail, count: reconnects || null, countTone: reconnects ? "bad" : undefined },
-          { id: "triage", label: "Sorting", icon: Sparkles },
-          { id: "preferences", label: "Preferences", icon: SettingsIcon },
+          ...(isAdmin ? [{ id: "triage", label: "Sorting", icon: Sparkles }, { id: "preferences", label: "Preferences", icon: SettingsIcon }] : []),
         ]}
         active={tab}
         onChange={(id) => { setTab(id as TabId); setSearch(""); }}
@@ -1421,6 +1479,8 @@ function MailboxPageBody({ context }: PluginPageProps) {
       {tab === "mailboxes" ? (
         <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
           {gmailSection}
+          {isAdmin ? (
+          <>
           <SectionCard
             title="Agents with access"
             subtitle="Agents read and draft mail on the mailboxes you give them. Sending stays with a person unless you allow it."
@@ -1596,6 +1656,8 @@ function MailboxPageBody({ context }: PluginPageProps) {
             Using a mailbox that isn't Gmail?{" "}
             <button type="button" onClick={() => setCreate("mailbox")} style={{ appearance: "none", border: "none", background: "transparent", padding: 0, font: "inherit", color: tokens.primary, fontWeight: 600, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 2 }}>Add it here</button>
           </Muted>
+          </>
+          ) : null}
         </div>
       ) : null}
 
@@ -1834,6 +1896,84 @@ function MailboxPageBody({ context }: PluginPageProps) {
       )}>
         <Field label="Email address"><Input value={address} onChange={(event) => setAddress(event.target.value)} required placeholder="accounts@example.com" /></Field>
         <Field label="Mail service"><Input value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="e.g. outlook" /></Field>
+      </Modal>
+
+      <Modal
+        open={create === "account-sharing" && Boolean(sharingAccount)}
+        title={sharingAccount ? `Sharing & auto-tasks: ${sharingAccount.address}` : "Sharing & auto-tasks"}
+        description="Choose who can see this mailbox and whether incoming emails automatically create reply tasks."
+        onClose={() => { setCreate(null); setSharingAccount(null); }}
+        footer={(
+          <>
+            <Button type="button" variant="secondary" onClick={() => { setCreate(null); setSharingAccount(null); }}>Cancel</Button>
+            <Button
+              type="button"
+              disabled={busy || !sharingAccount}
+              onClick={() => void run(async () => {
+                if (!sharingAccount) return;
+                await setAccountSharing({
+                  accountId: sharingAccount.id,
+                  visibility: sharingVisibility,
+                  sharedWithUserIds: sharingVisibility === "shared" && !sharingAll ? sharingUsers : [],
+                  autoTasksMode: sharingAutoTasks,
+                });
+                setSharingAccount(null);
+              }, "Mailbox sharing and auto-task settings saved")}
+            >
+              Save
+            </Button>
+          </>
+        )}
+      >
+        {!sharingAccount?.client_ref ? (
+          <>
+            <Field label="Who can see this mailbox">
+              <Select value={sharingVisibility} onChange={(event) => setSharingVisibility(event.target.value === "shared" ? "shared" : "private")}>
+                <option value="private">Private (only the mailbox owner)</option>
+                <option value="shared">Shared with team</option>
+              </Select>
+            </Field>
+            {sharingVisibility === "shared" ? (
+              <div style={{ display: "grid", gap: 8 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  <input type="checkbox" checked={sharingAll} onChange={(event) => setSharingAll(event.target.checked)} />
+                  Share with everyone who has Mailbox access
+                </label>
+                {!sharingAll ? (
+                  <div style={{ display: "grid", gap: 6, padding: "8px 10px", border: `1px solid ${tokens.border}`, borderRadius: 8, maxHeight: 180, overflowY: "auto" }}>
+                    {[...people.entries()].filter(([id]) => id !== sharingAccount?.owner_user_id).length === 0 ? (
+                      <Muted>No other team members found in this organization.</Muted>
+                    ) : (
+                      [...people.entries()]
+                        .filter(([id]) => id !== sharingAccount?.owner_user_id)
+                        .map(([id, name]) => (
+                          <label key={id} style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                            <input
+                              type="checkbox"
+                              checked={sharingUsers.includes(id)}
+                              onChange={(event) =>
+                                setSharingUsers((prev) => (event.target.checked ? [...new Set([...prev, id])] : prev.filter((u) => u !== id)))
+                              }
+                            />
+                            {name}
+                          </label>
+                        ))
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <Muted>This is a client mailbox. Owners, admins, and team members who manage this client in CRM can see it.</Muted>
+        )}
+        <Field label="Auto-start tasks on incoming emails">
+          <Select value={sharingAutoTasks} onChange={(event) => setSharingAutoTasks(event.target.value as "company_default" | "owner" | "off")}>
+            <option value="off">Off — sync emails only, do not auto-create tasks</option>
+            <option value="owner">Assign to mailbox owner — create reply tasks for the owner</option>
+            {isAdmin ? <option value="company_default">Company triage agent — route reply tasks to the company triage agent</option> : null}
+          </Select>
+        </Field>
       </Modal>
 
       <Modal open={create === "delegation"} title="Give an agent access" description="The agent can read and draft on this mailbox. Sending stays with a person unless you allow it below." onClose={() => setCreate(null)} footer={(

@@ -111,7 +111,6 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
     queryKey: queryKeys.access.companyUserDirectory(companyId ?? ""),
     queryFn: () => accessApi.listUserDirectory(companyId!),
     enabled: !!companyId,
-    retry: false,
   });
   const profiles = useMemo(() => buildCompanyUserProfileMap(directory?.users), [directory?.users]);
   const agentNames = useMemo(() => new Map(ctx.agents.map((agent) => [agent.id, agent.name])), [ctx.agents]);

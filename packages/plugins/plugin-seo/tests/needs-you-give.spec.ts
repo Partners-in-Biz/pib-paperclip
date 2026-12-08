@@ -2,7 +2,7 @@
  * Give to agent on the SEO page's Needs you list: only items the SEO agent can do get the button, a press hands them back
  * (task comments or one issue), and needs-you-add refuses page changes the agent can make itself.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentInstruction, agentRouteFor, type HandoffSite } from "../src/engine/needs-you-handoff.js";
 import type { NeedsYouItem } from "../src/engine/needs-you.js";
 import { companyInfo, type Actor } from "../src/service/common.js";
@@ -143,6 +143,9 @@ describe("needs-you-give", () => {
     expect(comment).toContain("create-preview");
     expect(w.wakeups).toContain("iss-hydro");
     expect(w.store.tasks.find((t) => t.id === "t-hydro")).toMatchObject({ status: "in_progress", assignee_kind: "agent", blocker_reason: null });
+    // PAR-17088: the person who clicked Give is the cause of the wake.
+    const wake = vi.mocked(w.env.ctx.issues.requestWakeup).mock.calls.find((c) => c[0] === "iss-hydro")!;
+    expect(wake[2]).toMatchObject({ actorUserId: "user-peet" });
 
     // The two without a task: one issue for the agent, in the client's project.
     expect(w.created).toHaveLength(1);
@@ -151,6 +154,15 @@ describe("needs-you-give", () => {
     expect(String(issue.description)).toContain("A preview has waited for the Reviewer");
     expect(String(issue.description)).toContain("Approve page refresh: crop production course");
     expect(String(issue.description)).not.toContain("Open Graph");
+  });
+
+  // PAR-17088: a person gives an item back to the agent: the issue it opens wakes the agent naming that person.
+  it("PAR-17088: the issue a person's give opens names that person on the agent's wake", async () => {
+    const w = setup([item("par-7468", "Approve page refresh: crop production course (Agri Studies)")]);
+    await dispatch(w.env, "co-1", user, "needs-you-give", { sprintId: "sp-real", key: "par-7468" });
+    const newId = String(w.created[0]!.id);
+    const wake = (w.ctx.issues.requestWakeup as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((c) => c[0] === newId);
+    expect(wake?.[2]).toMatchObject({ actorUserId: "user-peet" });
   });
 
   it("one item without a task becomes one issue named after it", async () => {
@@ -180,5 +192,60 @@ describe("needs-you-add refuses page changes the agent can make", () => {
     const w = setup([]);
     await dispatch(w.env, "co-1", agentActor, "needs-you-add", { sprintId: "sp-real", kind: "task", key: "og", title: "Deactivate the duplicate Open Graph plugin", why: "two og blocks", after: "re-check" });
     expect(itemsNow(w).some((i) => i.key === "og")).toBe(true);
+  });
+});
+
+describe("needs-you-give-prepare", () => {
+  it("is a page button for people, not an agent tool", async () => {
+    expect(UI_ONLY_HANDLERS["needs-you-give-prepare"]).toBeDefined();
+    expect(HANDLERS["needs-you-give-prepare"]).toBeUndefined();
+    const w = setup([item("reviews", "Google review request (email + WhatsApp) and review link")]);
+    await expect(dispatch(w.env, "co-1", agentActor, "needs-you-give-prepare", { sprintId: "sp-real", key: "reviews" })).rejects.toThrow(/people/);
+  });
+
+  it("prepares a New Task popup prefill for any open item and leaves the item open", async () => {
+    const w = setup([
+      item("reviews", "Google review request (email + WhatsApp) and review link", {
+        why: "Needs the Business Profile review short link.",
+        steps: ["Open business.google.com", "Paste the link below"],
+        links: [{ label: "Google Maps listing", url: "https://maps.google.com/?cid=1" }],
+        copy: "Subject: Thank you\n\nPlease leave a review.",
+        after: "Add /review page on the site.",
+      }),
+    ]);
+    const out = (await dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "reviews" })) as {
+      title: string;
+      description: string;
+      projectId?: string;
+    };
+    expect(out.projectId).toBe("proj-agri");
+    expect(out.title).toBe("[Agri Studies] Google review request (email + WhatsApp) and review link");
+    expect(out.description).toContain("(Write here what the agent should do.)");
+    expect(out.description).toContain("Needs the Business Profile review short link.");
+    expect(out.description).toContain("1. Open business.google.com");
+    expect(out.description).toContain("[Google Maps listing](https://maps.google.com/?cid=1)");
+    expect(out.description).toContain("```text\nSubject: Thank you\n\nPlease leave a review.\n```");
+    expect(out.description).toContain("**Then the agent:** Add /review page on the site.");
+    expect(out.description).toContain("tab=integrations");
+    expect(out.description).toContain("Needs you key `reviews`");
+    // Read-only: item stays open, no issue created yet (the host popup creates it on submit).
+    expect(itemsNow(w)[0]!.status).toBe("open");
+    expect(w.created).toHaveLength(0);
+  });
+
+  it("prefixes the title with the client name when the sprint belongs to a client", async () => {
+    const w = world({
+      sprints: [wpSprint({ client_name: "AHS Law", site_name: "AHS Law" })],
+      needsYouRecent: [digestRow([item("cases", "Publish 2 case studies or client stories (with permission)")])],
+      routes: [sites],
+    });
+    const out = (await dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "cases" })) as { title: string };
+    expect(out.title).toBe("[AHS Law] Publish 2 case studies or client stories (with permission)");
+  });
+
+  it("refuses an unknown or already-done item", async () => {
+    const w = setup([item("done-1", "Already done", { status: "done" })]);
+    await expect(dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "missing" })).rejects.toThrow(/No open Needs you item/);
+    await expect(dispatch(w.env, "co-1", user, "needs-you-give-prepare", { sprintId: "sp-real", key: "done-1" })).rejects.toThrow(/No open Needs you item/);
   });
 });

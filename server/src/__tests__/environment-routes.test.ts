@@ -124,6 +124,13 @@ vi.mock("../services/execution-workspaces.js", () => ({
   executionWorkspaceService: () => mockExecutionWorkspaceService,
 }));
 
+vi.mock("../services/host-ai-login-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/host-ai-login-policy.js")>()),
+  companyMayUseHostAiLogin: vi.fn(async () => true),
+  assertCompanyAllowsHostCommands: vi.fn(async () => undefined),
+  assertAgentConfigAllowedForCompany: vi.fn(async () => undefined),
+}));
+
 const mockAssertAgentsReadyForEnvironmentChange = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("../services/plugin-environment-driver.js", () => ({
@@ -2611,6 +2618,74 @@ describe("environment routes", () => {
     expect(res.status).toBe(200);
     expect(res.body.provider).toBe("ssh");
     expect(mockEnvironmentService.getLeaseById).toHaveBeenCalledWith("lease-1");
+  });
+
+  it("answers 404 for a lease of a company the board user does not belong to (PAR-17024)", async () => {
+    mockEnvironmentService.getLeaseById.mockResolvedValue({
+      id: "lease-2",
+      companyId: "company-2",
+      environmentId: "env-1",
+      status: "active",
+    });
+    for (const isInstanceAdmin of [false, true]) {
+      const app = createApp({
+        type: "board",
+        userId: "user-2",
+        source: "session",
+        companyIds: ["company-1"],
+        memberships: [{ companyId: "company-1", status: "active", membershipRole: "member" }],
+        isInstanceAdmin,
+      });
+
+      const res = await request(app).get("/api/environment-leases/lease-2");
+
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: "Environment lease not found" });
+    }
+  });
+
+  it("returns a lease of the board user's own company", async () => {
+    mockEnvironmentService.getLeaseById.mockResolvedValue({
+      id: "lease-1",
+      companyId: "company-1",
+      environmentId: "env-1",
+      status: "active",
+    });
+    const app = createApp({
+      type: "board",
+      userId: "user-2",
+      source: "session",
+      companyIds: ["company-1"],
+      memberships: [{ companyId: "company-1", status: "active", membershipRole: "member" }],
+      isInstanceAdmin: false,
+    });
+
+    const res = await request(app).get("/api/environment-leases/lease-1");
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe("lease-1");
+  });
+
+  it("lists only the leases of companies the board user belongs to (PAR-17024)", async () => {
+    const environment = createEnvironment();
+    mockEnvironmentService.getById.mockResolvedValue(environment);
+    mockEnvironmentService.listLeases.mockResolvedValue([
+      { id: "lease-1", companyId: "company-1", environmentId: environment.id, status: "active" },
+      { id: "lease-2", companyId: "company-2", environmentId: environment.id, status: "active" },
+    ]);
+    const app = createApp({
+      type: "board",
+      userId: "user-2",
+      source: "session",
+      companyIds: ["company-1"],
+      memberships: [{ companyId: "company-1", status: "active", membershipRole: "member" }],
+      isInstanceAdmin: false,
+    });
+
+    const res = await request(app).get(`/api/environments/${environment.id}/leases`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((lease: { id: string }) => lease.id)).toEqual(["lease-1"]);
   });
 
   it("rejects agent access regardless of company when environment management is instance-scoped", async () => {

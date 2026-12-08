@@ -1,6 +1,7 @@
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
 import type { IssueDisplayStatus } from "@paperclipai/shared";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
+import { commentAuthorFields, resolveCommentAuthors } from "./comment-authors.js";
 import { notifyStrandedAgentStatus, notifyActiveRunSilence } from "./live-run-recovery-notifications.js";
 import { finishedIdleWake } from "./idle-work-proof.js";
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
@@ -10,6 +11,7 @@ import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { notifyIssueAttentionRetentionWork } from "./retention-work-notifications.js";
 import { notifyRoutineExecutionStatus } from "./routine-execution-status-notifications.js";
 import { notifyMergeConfirmationWork } from "./merged-pr-confirmation-notifications.js";
+import { resetIssueExternalShares, sharedCommentColumns } from "./issue-external-shares.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
 import { notifyNativeHarnessBackupExpiration } from "./native-harness-backup-expiration-notifications.js";
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
@@ -56,6 +58,7 @@ import { loadRunBoundIssue } from "./issue-creation-source.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
 import type { ExecutionProjection } from "@paperclipai/shared";
 import type { IssueParentAdjustment } from "@paperclipai/shared";
+import { normalizeIssueExternalVisibility } from "@paperclipai/shared";
 import {
   confirmPlacement,
   planIssueParentChange,
@@ -2032,6 +2035,18 @@ async function assertParentInCompany(db: Pick<Db, "select">, companyId: string, 
   const [parent] = await db.select({ id: issues.id }).from(issues)
     .where(and(eq(issues.id, parentId), eq(issues.companyId, companyId)));
   if (!parent) throw notFound("Parent issue not found");
+}
+
+/**
+ * A task's goal must be in the task's company. The foreign key checks only existence, and task reads load
+ * the goal by id (ancestors, issue context), so a foreign goal id would show another company's goal
+ * (PAR-16450, N9: reachable through the plugin `issues.create`/`issues.update` host services).
+ */
+async function assertGoalInCompany(db: Pick<Db, "select">, companyId: string, goalId: string | null | undefined) {
+  if (!goalId) return;
+  const [goal] = await db.select({ id: goals.id }).from(goals)
+    .where(and(eq(goals.id, goalId), eq(goals.companyId, companyId)));
+  if (!goal) throw notFound("Goal not found");
 }
 
 /** The 422 text for opening a chat or granting access to it (PAR-12774 4.1). */
@@ -5091,6 +5106,7 @@ const issueListSelect = {
   goalId: issues.goalId,
   parentId: issues.parentId,
   visibility: issues.visibility,
+  externalVisibility: issues.externalVisibility,
   privacyRootIssueId: issues.privacyRootIssueId,
   privacyParentIssueId: issues.privacyParentIssueId,
   title: issues.title,
@@ -10327,6 +10343,7 @@ export function issueService(db: Db) {
         parentAdjustment = parentResolution.adjustment;
         issueData.parentId = parentResolution.effectiveParentId;
         await assertParentInCompany(tx, companyId, issueData.parentId);
+        await assertGoalInCompany(tx, companyId, issueData.goalId);
         await assertExecutionTaskParent(tx as unknown as Db, companyId, issueData.parentId);
         if (issueData.conversationAgentId && issueData.conversationUserId) {
           const identity = `conversation:${companyId}:${issueData.conversationAgentId}:${issueData.conversationUserId}`;
@@ -10810,6 +10827,11 @@ export function issueService(db: Db) {
           ...issueData,
           workspaceSelection: workspaceIntent,
           visibility,
+          // Plan PAR-16416 5.3: a task under a private parent or project, or a chat, is never shared.
+          // Sub-tasks do not inherit: only a caller that names `shared` gets it.
+          externalVisibility: visibility === "open" && !isChat
+            ? normalizeIssueExternalVisibility(issueData.externalVisibility)
+            : "internal",
           privacyRootIssueId,
           privacyParentIssueId,
           // Audit-only provenance; never read for hierarchy or authorization.
@@ -11579,19 +11601,35 @@ export function issueService(db: Db) {
         issueData.executionWorkspaceId !== undefined
           ? issueData.executionWorkspaceId
           : existing.executionWorkspaceId;
-      if (projectChanged) {
+      // A typed workspace selection that the project did not derive (an
+      // explicit pin, an existing workspace, a task directory) is the user's
+      // choice: a project move keeps it. Execution access is checked against
+      // the source's own project, so a pinned source in a denied project still
+      // blocks the run until that project is granted.
+      const existingSelection = existing.workspaceSelection as TaskWorkspaceIntent | null;
+      const projectDerivedSelection = existingSelection?.source === "project"
+        && existingSelection.selection.kind === "configured_source";
+      const pinnedWorkspaceSelection = existingSelection != null && !projectDerivedSelection;
+      let rederivedTargetPolicy: ReturnType<typeof parseProjectExecutionWorkspacePolicy> | undefined;
+      let rederiveProjectSelection = false;
+      if (projectChanged && !pinnedWorkspaceSelection) {
         if (issueData.projectWorkspaceId === undefined && nextProjectWorkspaceId) {
           const [existingPw] = await dbOrTx
             .select({ projectId: projectWorkspaces.projectId })
             .from(projectWorkspaces)
             .where(eq(projectWorkspaces.id, nextProjectWorkspaceId));
           if (!existingPw || existingPw.projectId !== nextProjectId) {
+            // A project-derived selection follows the source it was derived
+            // from; leaving it on the old source would keep runs in the
+            // previous project's workspace.
+            rederiveProjectSelection = projectDerivedSelection;
             if (nextProjectId) {
               const [targetProject] = await dbOrTx
                 .select({ executionWorkspacePolicy: projects.executionWorkspacePolicy })
                 .from(projects)
                 .where(and(eq(projects.id, nextProjectId), eq(projects.companyId, existing.companyId)));
               const targetPolicy = parseProjectExecutionWorkspacePolicy(targetProject?.executionWorkspacePolicy);
+              rederivedTargetPolicy = targetPolicy;
               nextProjectWorkspaceId = await resolveProjectDefaultWorkspaceId(dbOrTx, {
                 companyId: existing.companyId,
                 projectId: nextProjectId,
@@ -11621,7 +11659,7 @@ export function issueService(db: Db) {
         issueData.executionWorkspacePreference !== undefined
           ? issueData.executionWorkspacePreference
           : existing.executionWorkspacePreference;
-      const nextExecutionWorkspaceSettings =
+      let nextExecutionWorkspaceSettings =
         issueData.executionWorkspaceSettings !== undefined
           ? parseIssueExecutionWorkspaceSettings(
               issueData.executionWorkspaceSettings,
@@ -11633,11 +11671,80 @@ export function issueService(db: Db) {
         patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
           ? { ...nextExecutionWorkspaceSettings }
           : null;
+      } else if (
+        projectChanged &&
+        !nextProjectWorkspaceId &&
+        !nextExecutionWorkspaceId &&
+        (nextExecutionWorkspaceSettings?.mode === "isolated_workspace" ||
+          nextExecutionWorkspaceSettings?.mode === "operator_branch") &&
+        (!nextExecutionWorkspaceSettings.workspaceStrategy?.type ||
+          nextExecutionWorkspaceSettings.workspaceStrategy.type ===
+            "git_worktree")
+      ) {
+        const targetHasProjectWorkspace = nextProjectId
+          ? Boolean(
+              await dbOrTx
+                .select({ id: projectWorkspaces.id })
+                .from(projectWorkspaces)
+                .where(
+                  and(
+                    eq(projectWorkspaces.companyId, existing.companyId),
+                    eq(projectWorkspaces.projectId, nextProjectId),
+                  ),
+                )
+                .limit(1)
+                .then((rows: Array<{ id: string }>) => rows[0] ?? null),
+            )
+          : false;
+        if (!targetHasProjectWorkspace) {
+          const downgraded: Record<string, unknown> = {
+            ...nextExecutionWorkspaceSettings,
+            mode: "shared_workspace",
+          };
+          if (
+            nextExecutionWorkspaceSettings.workspaceStrategy?.type ===
+            "git_worktree"
+          ) {
+            delete downgraded.workspaceStrategy;
+          }
+          nextExecutionWorkspaceSettings =
+            parseIssueExecutionWorkspaceSettings(downgraded);
+          patch.executionWorkspaceSettings = nextExecutionWorkspaceSettings
+            ? { ...nextExecutionWorkspaceSettings }
+            : null;
+        }
+      }
+      if (rederiveProjectSelection) {
+        // Mirrors create: the typed selection exists only for a git worktree
+        // source. Moving into a project whose boundary denies the assignee is
+        // allowed; execution access still gates the run.
+        let rederivedSelection: TaskWorkspaceIntent | null = null;
+        if (nextProjectWorkspaceId && nextProjectId && isolatedWorkspacesEnabled) {
+          try {
+            const sourceStrategy = await executionWorkspaceService(db).resolveSourceWorkspaceStrategy({
+              companyId: existing.companyId, assigneeAgentId: nextAssigneeAgentId,
+              assigneeAdapterOverrides: issueData.assigneeAdapterOverrides !== undefined
+                ? issueData.assigneeAdapterOverrides : existing.assigneeAdapterOverrides,
+              executionWorkspaceSettings: nextExecutionWorkspaceSettings, executionWorkspacePolicy: rederivedTargetPolicy ?? null,
+              sourceWorkspaceId: nextProjectWorkspaceId, typedSelection: false, projectId: nextProjectId,
+              executionPolicy: issueData.executionPolicy !== undefined ? issueData.executionPolicy : existing.executionPolicy,
+            }, dbOrTx);
+            if (sourceStrategy === "git_worktree") rederivedSelection = { version: 1, source: "project",
+              selection: { kind: "configured_source", projectWorkspaceId: nextProjectWorkspaceId, mode: "managed_isolated" } };
+          } catch (error) {
+            if (!(error instanceof HttpError) || error.status !== 403) throw error;
+          }
+        }
+        patch.workspaceSelection = rederivedSelection;
       }
       if (nextProjectWorkspaceId) {
         await assertValidProjectWorkspace(
           existing.companyId,
-          nextProjectId ?? null,
+          // A pinned source may live in another project; only a source the
+          // move resolved must belong to the task's project.
+          pinnedWorkspaceSelection && nextProjectWorkspaceId === existing.projectWorkspaceId
+            ? null
+            : nextProjectId ?? null,
           nextProjectWorkspaceId,
           dbOrTx,
         );
@@ -11686,6 +11793,7 @@ export function issueService(db: Db) {
         const changesPrivacy = issueData.visibility !== undefined || issueData.parentId !== undefined || issueData.projectId !== undefined;
         if (changesPrivacy) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue-privacy-tree:${existing.companyId}`}, 0))`);
         if (issueData.parentId) await assertParentInCompany(tx, existing.companyId, issueData.parentId);
+        if (issueData.goalId) await assertGoalInCompany(tx, existing.companyId, issueData.goalId);
         if (lockedParentPlan && issueData.parentId !== undefined) {
           const relocked = await planIssueParentChange(tx, existing, lockedParentPlan.requestedParentId, lockedParentPlan.policy);
           const relockedParentId = relocked.parentId === undefined ? existing.parentId : relocked.parentId;
@@ -11705,6 +11813,12 @@ export function issueService(db: Db) {
           .for("update")
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!receiptExisting) return null;
+        // The move re-derived the source from a row read before this lock; a
+        // workspace selection made in between must not be overwritten.
+        if (rederiveProjectSelection && (receiptExisting.workspaceBindingRevision !== existing.workspaceBindingRevision
+          || !isDeepStrictEqual(receiptExisting.workspaceSelection ?? null, existing.workspaceSelection ?? null))) {
+          throw conflict("The task workspace changed while this move was checked. Read the task again and retry.");
+        }
         if (issueData.executionPolicy !== undefined) assertQualityReviewPolicyMutation({ previousPolicy: receiptExisting.executionPolicy, nextPolicy: issueData.executionPolicy, actorAgentId, actorUserId });
         if ((patch.status ?? receiptExisting.status) === "done" &&
             (receiptExisting.status !== "done" || issueData.executionPolicy !== undefined)) {
@@ -11975,6 +12089,11 @@ export function issueService(db: Db) {
         if (patch.originKind !== undefined || patch.originRunId !== undefined || patch.originId !== undefined) {
           await notifyRoutineExecutionStatus(tx, id);
         }
+        // Plan PAR-16416 5.3: a move to another project, or a change to private (forced included), takes the
+        // task and its comments back to internal and deletes the shared copy, in this transaction.
+        const externalReset = projectChanged ? "project_changed" as const
+          : patch.visibility === "private" && existing.visibility !== "private" ? "made_private" as const : null;
+        if (externalReset) patch.externalVisibility = "internal";
         const updated = await tx
           .update(issues)
           .set(patch)
@@ -11982,6 +12101,13 @@ export function issueService(db: Db) {
           .returning()
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!updated) return null;
+        if (externalReset) {
+          await resetIssueExternalShares(tx, {
+            companyId: updated.companyId, issueIds: [updated.id], reason: externalReset,
+            actor: { agentId: actorAgentId, userId: actorUserId, runId: actorRunId },
+            previouslyShared: existing.externalVisibility === "shared" ? new Set([updated.id]) : undefined,
+          });
+        }
         if (updated.status === "done") {
           await completeTerminalCaseHandoffsForIssue(tx, { companyId: updated.companyId, issueId: updated.id,
             publications: activityPublications });
@@ -12009,6 +12135,10 @@ export function issueService(db: Db) {
               privacy_parent_issue_id = coalesce(i.privacy_parent_issue_id, i.parent_id), updated_at = now()
             from descendants d where i.id = d.id and i.id <> ${updated.id} returning i.id`);
           if (protectedRows.length) {
+            await resetIssueExternalShares(tx, {
+              companyId: updated.companyId, issueIds: protectedRows.map((row: { id: string }) => row.id), reason: "made_private",
+              actor: { agentId: actorAgentId, userId: actorUserId, runId: actorRunId },
+            });
             const descendants = await tx.select().from(issues).where(inArray(issues.id, protectedRows.map((row: { id: string }) => row.id)));
             for (const descendant of descendants) await ensureAssignmentIssueAccessGrant(tx, descendant, null, {
               agentId: actorAgentId ?? null, userId: actorUserId ?? null,
@@ -13150,9 +13280,24 @@ export function issueService(db: Db) {
       const projectedComments = await projectHistoricalRunComments(comments);
       const enrichedComments =
         await enrichCommentsWithDerivedAgentAttribution(projectedComments);
-      return enrichedComments.map((comment) =>
-        redactIssueComment(comment, censorUsernameInLogs),
-      );
+      const authorCompanyId = opts?.companyId ?? enrichedComments[0]?.companyId ?? null;
+      const resolvedAuthors = authorCompanyId
+        ? await resolveCommentAuthors(db, authorCompanyId, {
+            userIds: enrichedComments.map((comment) => comment.authorUserId),
+            agentIds: enrichedComments.map((comment) => comment.authorAgentId ?? comment.derivedAuthorAgentId),
+          })
+        : null;
+      return enrichedComments.map((comment) => {
+        const redacted = redactIssueComment(comment, censorUsernameInLogs);
+        if (!resolvedAuthors) return redacted;
+        return {
+          ...redacted,
+          ...commentAuthorFields(resolvedAuthors, {
+            authorAgentId: comment.authorAgentId ?? comment.derivedAuthorAgentId,
+            authorUserId: comment.authorUserId,
+          }),
+        };
+      });
     },
 
     getCommentCursor: async (issueId: string) => {
@@ -13195,10 +13340,18 @@ export function issueService(db: Db) {
       const [enrichedComment] = await enrichCommentsWithDerivedAgentAttribution(
         [projectedComment ?? comment],
       );
-      return redactIssueComment(
-        enrichedComment ?? projectedComment ?? comment,
-        censorUsernameInLogs,
-      );
+      const finalComment = enrichedComment ?? projectedComment ?? comment;
+      const resolvedAuthors = await resolveCommentAuthors(db, finalComment.companyId, {
+        userIds: [finalComment.authorUserId],
+        agentIds: [finalComment.authorAgentId ?? finalComment.derivedAuthorAgentId],
+      });
+      return {
+        ...redactIssueComment(finalComment, censorUsernameInLogs),
+        ...commentAuthorFields(resolvedAuthors, {
+          authorAgentId: finalComment.authorAgentId ?? finalComment.derivedAuthorAgentId,
+          authorUserId: finalComment.authorUserId,
+        }),
+      };
     },
 
     removeComment: async (commentId: string) => {
@@ -13318,6 +13471,11 @@ export function issueService(db: Db) {
         proactiveChatMessage?: { sourceTaskId: string; userId: string };
         /** Server-only: authenticated Paperclip messages also belong in the Slack thread. */
         mirrorToSlack?: boolean;
+        /**
+         * Server-only (plan PAR-16416 5.3): a person shares the new comment with the partners of this
+         * project, the task's current project, checked by the route. Ignored for an agent author.
+         */
+        externalSharedProjectId?: string | null;
       },
       dbOrTx: any = db,
     ): Promise<IssueComment> {
@@ -13625,6 +13783,8 @@ export function issueService(db: Db) {
           presentation,
           metadata,
           sourceTrust: options?.sourceTrust ?? null,
+          // An agent's comment is always stored internal (plan 5.3).
+          ...sharedCommentColumns(actor.agentId ? null : options?.externalSharedProjectId),
           createdAt: validCreatedAt ?? currentInsertTimestamp!,
           ...(currentInsertTimestamp
             ? { updatedAt: currentInsertTimestamp }

@@ -24,6 +24,7 @@ import {
   syncSkills,
   detectModel,
   getConfigSchema,
+  releaseWarmVoiceSession,
 } from "./server/index.js";
 import { resolveHermesCommand } from "./server/execute.js";
 
@@ -166,6 +167,9 @@ export function createServerAdapter(): ServerAdapterModule {
   return {
     type,
     execute,
+    // Voice M4g: another run on a chat, or a session reset, first takes the session from the warm host.
+    releaseWarmSession: ({ companyId, agentId, taskKey, reason }) =>
+      releaseWarmVoiceSession({ companyId, agentId, chatId: taskKey }, reason),
     testEnvironment,
     sessionCodec,
     sessionManagement,

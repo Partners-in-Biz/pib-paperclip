@@ -41,6 +41,9 @@ import { pickerCss } from "./ModelPicker.js";
 import { GiveButton } from "./GiveToAgent.js";
 import { ShareMenu } from "./ShareMenu.js";
 import { SidePanel } from "./SidePanel.js";
+import { StudioAssetBrowser, type BrowserModel, type PickedStudioAsset } from "./StudioAssetBrowser.js";
+import { StudioAgentChat } from "./StudioAgentChat.js";
+import type { EditorAgentOption } from "./editor/GiveEditToAgent.js";
 import { SaveToDrive } from "./SaveToDrive.js";
 import { FromDrive } from "./FromDrive.js";
 import { VersionsMenu } from "./Versions.js";
@@ -317,7 +320,17 @@ function BoardEditor({ companyId, canvasId }: { companyId: string; canvasId: str
   const reloading = useRef(false);
 
   // Generate on a card: the same models, estimate and generate actions as the Generate tab.
-  const overview = usePluginData<{ models?: PageModel[]; unavailableModels?: Unavailable[]; companyUsed: number; caps: Array<{ scopeKey: string; monthlyCredits: number }>; clientUsage: Array<{ scopeKey: string; used: number }> }>("overview", { companyId });
+  const overview = usePluginData<{
+    models?: PageModel[];
+    unavailableModels?: Unavailable[];
+    agents?: EditorAgentOption[];
+    geminiWrite?: boolean;
+    stockProviders?: { pexels: boolean; pixabay: boolean };
+    companyUsed: number;
+    caps: Array<{ scopeKey: string; monthlyCredits: number }>;
+    clientUsage: Array<{ scopeKey: string; used: number }>;
+  }>("overview", { companyId });
+  const [drawer, setDrawer] = useState<"assets" | "chat" | null>(null);
   const meAction = useStudioAction("me");
   const [canGen, setCanGen] = useState<boolean | null>(null);
   const [meUserId, setMeUserId] = useState<string | null>(null);
@@ -525,6 +538,18 @@ function BoardEditor({ companyId, canvasId }: { companyId: string; canvasId: str
     changed();
   };
 
+  const addAssetCard = (asset: PickedStudioAsset) => {
+    if (nodes.length >= MAX_NODES) return setNotice(`A canvas holds at most ${MAX_NODES} cards.`);
+    const el = document.querySelector(".studio-canvas-flow");
+    const box = el?.getBoundingClientRect();
+    const centre = box ? flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 };
+    const position = spotFor(nodes) || cascadePosition(nodes, { x: centre.x - 110, y: centre.y - 60 });
+    beforeEdit();
+    setNodes((ns) => [...ns, { id: newId("n"), type: "source", position, data: { assetId: asset.id, label: asset.name } }]);
+    changed();
+    assets.refresh();
+  };
+
   const buildOn = useCallback((cardId: string) => {
     const from = now.current.nodes.find((n) => n.id === cardId);
     if (!from) return;
@@ -725,9 +750,49 @@ function BoardEditor({ companyId, canvasId }: { companyId: string; canvasId: str
             </button>
             <button type="button" disabled={!history.current.canUndo || conflict} onClick={undo} aria-label="Undo" title="Undo">↶</button>
             <button type="button" disabled={!history.current.canRedo || conflict} onClick={redo} aria-label="Redo" title="Redo">↷</button>
+            <hr />
+            <button type="button" aria-pressed={drawer === "assets"} onClick={() => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setDrawer((d) => (d === "assets" ? null : "assets")); }} title="Browse Pixabay/Pexels stock, Gemini & Higgsfield AI generation, and Studio Library">Assets &amp; Stock</button>
+            <button type="button" aria-pressed={drawer === "chat"} onClick={() => { setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n))); setDrawer((d) => (d === "chat" ? null : "chat")); }} title="Chat live with an agent on this canvas">✦ Agent Chat</button>
           </div>
           <ZoomRail />
         </div>
+        {!selectedCard && drawer === "assets" ? (
+          <aside aria-label="Canvas assets and stock" className="studio-canvas-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase" }}>Assets &amp; Stock</strong>
+              <Button variant="secondary" onClick={() => setDrawer(null)}>Close</Button>
+            </div>
+            <StudioAssetBrowser
+              companyId={companyId}
+              client={client ?? "own"}
+              canvasSize="16:9"
+              models={(overview.data?.models ?? []) as unknown as BrowserModel[]}
+              unavailableModels={overview.data?.unavailableModels ?? []}
+              geminiWrite={overview.data?.geminiWrite}
+              stockProviders={overview.data?.stockProviders}
+              actionLabel="+ Canvas"
+              onPickAsset={addAssetCard}
+              onLibraryChanged={assets.refresh}
+            />
+          </aside>
+        ) : null}
+        {!selectedCard && drawer === "chat" ? (
+          <aside aria-label="Canvas agent chat" className="studio-canvas-panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase" }}>Agent Chat</strong>
+              <Button variant="secondary" onClick={() => setDrawer(null)}>Close</Button>
+            </div>
+            <StudioAgentChat
+              companyId={companyId}
+              targetKind="canvas"
+              targetId={canvasId}
+              agents={overview.data?.agents}
+              currentRevision={board.data.updatedAt ?? null}
+              active={drawer === "chat"}
+              onRemoteUpdate={() => reload()}
+            />
+          </aside>
+        ) : null}
         {selectedCard ? (
           <SidePanel
             key={selectedCard.id}

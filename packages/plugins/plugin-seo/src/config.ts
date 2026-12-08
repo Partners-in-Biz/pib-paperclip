@@ -6,6 +6,7 @@
  */
 import type { JsonSchema, PluginContext } from "@paperclipai/plugin-sdk";
 import { jevConfigSchema, oauthCallbackUrl, readConfig, secretField, SecretResolver } from "@partnersinbiz/pib-plugin-kit";
+import { DEFAULT_LAUNCH_GATE, LAUNCH_GATES, type LaunchGate } from "./engine/launch.js";
 import { AUTOPILOT_MODES, type AutopilotMode } from "./engine/sprint.js";
 import { DEFAULT_TIMEZONE, validTimezone } from "./engine/time.js";
 import { PLUGIN_ID } from "./namespace.js";
@@ -64,7 +65,25 @@ export const instanceConfigSchema: JsonSchema = {
       },
     },
     pagespeedApiKey: secretField("PageSpeed Insights API key (optional)", "Raises the PageSpeed quota. Without it Google may rate-limit the daily checks."),
-    bingApiKey: secretField("Bing Webmaster API key (optional)", "From Bing Webmaster Tools → Settings → API access. Enables inbound link counts."),
+    bingApiKey: secretField("Bing Webmaster API key (optional)", "From Bing Webmaster Tools → Settings → API access. Enables inbound link counts and Bing organic query/page stats."),
+    aiProbes: {
+      type: "object",
+      title: "AI visibility probes (optional)",
+      description: "Optional API keys for deterministic search-grounded AI visibility checks (probe-ai-visibility). Unconfigured providers are skipped honestly and never faked.",
+      properties: {
+        geminiApiKey: secretField("Gemini API key (optional)", "Enables live Google Search-grounded Gemini visibility probes."),
+        openaiApiKey: secretField("OpenAI API key (optional)", "Enables live ChatGPT web-search visibility probes."),
+        perplexityApiKey: secretField("Perplexity API key (optional)", "Enables live Perplexity Sonar citation probes."),
+      },
+    },
+    launchGate: {
+      type: "string",
+      title: "Site-live gate",
+      description:
+        "Whether SEO work waits for a sprint's site to be live. off: no check. observe: the site is checked and the verdict recorded, nothing is held. enforce: a sprint whose site is not live is paused as Waiting for launch, checked daily, and starts the day the site is live. Switching to off or observe releases every held sprint at the next daily run.",
+      enum: [...LAUNCH_GATES],
+      default: DEFAULT_LAUNCH_GATE,
+    },
     signoffDelegateAgentIds: {
       type: "array",
       title: "Sign-off delegate agents",
@@ -93,6 +112,8 @@ export interface SeoConfig {
   googleClientId: string | null;
   /** Host settings form only (an instance admin saves it); never a preference. Empty = no agent may grant. */
   signoffDelegateAgentIds: string[];
+  /** Host settings form only: the site-live gate (engine/launch.ts). Default observe. */
+  launchGate: LaunchGate;
 }
 
 export function parseSeoConfig(raw: Record<string, unknown>): SeoConfig {
@@ -108,6 +129,7 @@ export function parseSeoConfig(raw: Record<string, unknown>): SeoConfig {
     defaultAutopilotMode: AUTOPILOT_MODES.includes(mode as AutopilotMode) ? (mode as AutopilotMode) : "safe",
     googleClientId: typeof google.clientId === "string" && google.clientId.trim() ? google.clientId.trim() : null,
     signoffDelegateAgentIds: parseDelegateAgentIds(raw.signoffDelegateAgentIds),
+    launchGate: LAUNCH_GATES.includes(raw.launchGate as LaunchGate) ? (raw.launchGate as LaunchGate) : DEFAULT_LAUNCH_GATE,
   };
 }
 
@@ -170,6 +192,7 @@ export function validateSeoConfig(raw: Record<string, unknown>): { ok: boolean; 
     const list = raw.signoffDelegateAgentIds;
     if (!Array.isArray(list) || list.some((v) => typeof v !== "string" || !UUID.test(v.trim()))) errors.push("Sign-off delegate agents must be a list of agent ids (uuids)");
   }
+  if (raw.launchGate != null && raw.launchGate !== "" && !LAUNCH_GATES.includes(raw.launchGate as LaunchGate)) errors.push("Site-live gate must be off, observe or enforce");
   const google = (raw.google && typeof raw.google === "object" ? raw.google : {}) as Record<string, unknown>;
   if (google.clientId && !google.clientSecret) warnings.push("Google client secret is missing.");
   if (typeof google.serviceAccountJson === "string" && google.serviceAccountJson.trim()) {
@@ -177,7 +200,7 @@ export function validateSeoConfig(raw: Record<string, unknown>): { ok: boolean; 
   }
   const jev = (raw.jev && typeof raw.jev === "object" ? raw.jev : {}) as Record<string, unknown>;
   if (typeof jev.apiKey === "string" && jev.apiKey.trim()) {
-    warnings.push("TypeSafe API key is stored as plain text; pick a Paperclip secret instead.");
+    warnings.push("Gemini API key is stored as plain text; pick a Paperclip secret instead.");
   }
   return { ok: errors.length === 0, errors, warnings };
 }

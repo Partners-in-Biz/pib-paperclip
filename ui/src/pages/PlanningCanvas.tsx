@@ -6,6 +6,7 @@ import { CanvasRefsContext, useCanvasRefs } from "@/components/planning-canvas/n
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { NodesLayer } from "@/components/planning-canvas/nodes/NodeView";
 import { RealtimeOverlay } from "@/components/planning-canvas/realtime/RealtimeOverlay";
+import { PartnerBoardView } from "@/components/planning-canvas/partner/PartnerBoardView";
 import { PanelSlot } from "@/components/planning-canvas/panels/panel-slots";
 import { useCanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { cn } from "@/lib/utils";
@@ -46,7 +47,15 @@ export function PlanningCanvas() {
   if (!selectedCompanyId) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
-        Select a company to open the Planning Canvas.
+        Select a company to open Canvases.
+      </div>
+    );
+  }
+
+  if (c.partnerBoard) {
+    return (
+      <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background max-md:h-(--sz-canvas-mobile-h)">
+        <PartnerBoardView companyId={selectedCompanyId} shared={c.partnerBoard} onOpen={c.setPartnerBoard} onClose={() => c.setPartnerBoard(null)} />
       </div>
     );
   }

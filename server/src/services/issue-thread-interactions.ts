@@ -1,5 +1,5 @@
 import { resolveNewTaskParent } from "./issue-hierarchy.js";
-import { SYSTEM_CAUSING_ACTOR } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type ClassedWakeCausingActor } from "./heartbeat/causing-actor.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { notifyMergeConfirmationWork, type MergeConfirmationScope } from "./merged-pr-confirmation-notifications.js";
 import { notifyNativeStatusReassessment } from "./native-status-reassessment-notifications.js";
@@ -139,6 +139,7 @@ import {
   runWorkspaceIsFinalized,
 } from "./issues.js";
 import { questionResponseDeliveryValues } from "./question-response-delivery.js";
+import { hardStopCardAddressee } from "./member-restriction/hard-stop-cards.js";
 import { lockAcceptedChatHandoffSource } from "./chat-completion-delivery.js";
 import {
   cancelPendingIssueInteractionChatPublications,
@@ -193,6 +194,25 @@ type CreateInteractionOptions = {
   requireAcceptedReplay?: boolean;
 };
 
+/**
+ * The cause of the continuation wake after a merged-PR sweep accepted a
+ * confirmation (PAR-17088). No one answers it in Paperclip: a person who did
+ * resolve it is the cause; otherwise the run that asked for the confirmation,
+ * so the continuation keeps that run's class (plan rule 5). With neither the
+ * wake is refused (`none`), never agent service.
+ */
+export function mergedConfirmationWakeCause(interaction: {
+  resolvedByUserId?: string | null;
+  createdByAgentId?: string | null;
+  sourceRunId?: string | null;
+}): ClassedWakeCausingActor {
+  if (interaction.resolvedByUserId) return { type: "user", userId: interaction.resolvedByUserId };
+  if (interaction.createdByAgentId && interaction.sourceRunId) {
+    return { type: "agent", agentId: interaction.createdByAgentId, runId: interaction.sourceRunId };
+  }
+  return systemCausingActor("interaction_resolved");
+}
+
 type InteractionWakeup = (
   agentId: string,
   options: {
@@ -202,7 +222,7 @@ type InteractionWakeup = (
     payload: Record<string, unknown>;
     idempotencyKey: string;
     allowRunCoalescing?: boolean;
-    causingActor: typeof SYSTEM_CAUSING_ACTOR;
+    causingActor: ClassedWakeCausingActor;
     requestedByActorType: "system";
     requestedByActorId: string;
     contextSnapshot: Record<string, unknown>;
@@ -3323,7 +3343,7 @@ export function issueThreadInteractionService(
           // provider conversation. Keep its continuation causally isolated
           // from unrelated queued chat/internal work on the same task.
           allowRunCoalescing: false,
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: mergedConfirmationWakeCause(resolved.interaction),
           requestedByActorType: "system",
           requestedByActorId: "system:pr-merged",
           contextSnapshot: {
@@ -3764,14 +3784,29 @@ export function issueThreadInteractionService(
       const usedDeprecatedResolverPolicyAlias =
         data.resolverPolicy === "board_or_agents" ||
         data.resolverPolicy === "board_only";
-      const governance = await db
+      const companySettings = await db
         .select({
           interactionResolverGovernance:
             companies.interactionResolverGovernance,
+          memberRestrictionMode: companies.memberRestrictionMode,
         })
         .from(companies)
         .where(eq(companies.id, issue.companyId))
-        .then((rows) => rows[0]?.interactionResolverGovernance ?? {});
+        .then((rows) => rows[0]);
+      const governance = companySettings?.interactionResolverGovernance ?? {};
+      // PAR-15255 3.3 (G5): a decision card from a run working for a
+      // restricted member goes to the owner under `enforce`; server-set.
+      const hardStopAddressee = await hardStopCardAddressee(db, {
+        companyId: issue.companyId,
+        issueId: issue.id,
+        kind: data.kind,
+        sourceRunId: data.sourceRunId,
+        actorUserId: actor.userId,
+        addresseeUserId: data.addresseeUserId,
+        addresseeAgentId: data.addresseeAgentId,
+        knownMode: companySettings?.memberRestrictionMode,
+      });
+      if (hardStopAddressee) data.addresseeUserId = hardStopAddressee;
       const policy = resolveInteractionPolicy({
         kind: data.kind,
         requested: data.resolverPolicy,

@@ -183,7 +183,7 @@ const instanceConfigSchema: JsonSchema = {
       ...jevConfigSchema(),
       title: "Smart matching for company memory (optional)",
       description:
-        "An AI service (Jev, from TypeSafe) picks which remembered facts each task needs, so agents get a short, relevant brief. Only the task's title and description and the candidate facts are sent. Without a key, briefs use keyword and recency matching (same size limit). Pick the same Paperclip secret you use in the other PiB plugins.",
+        "Google Gemini Decisions API picks which remembered facts each task needs, so agents get a short, relevant brief. Only the task's title and description and the candidate facts are sent. Without a key, briefs use keyword and recency matching (same size limit). Pick the same GEMINI_API_KEY Paperclip secret you use in the other PiB plugins.",
     },
     governor: {
       type: "object",
@@ -303,6 +303,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "goals.create",
     "goals.update",
     "access.members.read",
+    // PAR-16299: per-member cost beside revenue (owner-only member economics).
+    "costs.by-user.read",
     "database.namespace.migrate",
     "database.namespace.read",
     "database.namespace.write",
@@ -327,6 +329,11 @@ const manifest: PaperclipPluginManifestV1 = {
     "websocket.local",
     // 0.31.3: the Watch live toolbarButton slot (PAR-14752) needs it; the host refused 0.31.x without it (PAR-14783). A new capability, so the release is stop-first (DEPLOY.md).
     "ui.action.register",
+    // PAR-16238 T3: the task side panel's "Live browser" tab (taskSidePanelTab slot). A new capability, so the release is stop-first (DEPLOY.md).
+    "ui.detailTab.register",
+    // PAR-16646: the monthly verification report maps each project to its workspace repo URL (ctx.projects.listWorkspaces). The shared
+    // coreReadTables list has no project_workspaces, so this is the plugin-only way. A new capability, so the release is stop-first.
+    "project.workspaces.read",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: { namespaceSlug: "cockpit", migrationsDir: "migrations", coreReadTables: ["issues", "issue_comments", "heartbeat_runs", "issue_relations", "projects"] },
@@ -394,6 +401,12 @@ const manifest: PaperclipPluginManifestV1 = {
       schedule: "30 4 * * 1",
     },
     {
+      jobKey: JOBS.verificationMonth,
+      displayName: "Monthly verification report",
+      description: "The 1st of each month, 05:00 UTC: for the month that just ended, per repo, the merged PRs, the Revert PRs and revert rate (GitHub search), the first-pass review rate per reviewer seat and the notional spend by build / verify / plan / other seats. Opens one issue for the Operator per company-month; a rerun updates it. Does nothing for a company without an Operator.",
+      schedule: "0 5 1 * *",
+    },
+    {
       jobKey: JOBS.growthReview,
       displayName: "Weekly growth review",
       description: "Mondays 06:30 SAST: opens one growth review issue per scope owner (reconcile the ledger, one line per channel, goal proposals) and one hand-off per channel agent (performance review, at most two new experiments, pending playbook changes). Once a week per company.",
@@ -416,6 +429,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Ask deadline sweep",
       description: "Every 15 minutes: for each company with cockpit enabled, finds asks with expired deadlines that are still open and have no defaultAppliedAt. For each due ask: an effect, a money, legal or grant question and a hard stop escalate and never apply; else if the standing policy covers it, applies via policy and posts a comment; else, once the question is 24 hours old and has a recommended answer, applies that answer and says so on the issue. Idempotent. The same sweep posts the owner's one daily digest from 16:00 SAST (one issue listing everything that waits on the owner, grouped by where they act), once a day.",
       schedule: "*/15 * * * *",
+    },
+    {
+      jobKey: JOBS.browserLoginPush,
+      displayName: "Browser login push",
+      description: "Every minute, owner company with saved settings only: reads the browser daemon's waiting list and sends one critical push \"Login needed: <identity>\" per identity per episode (a reminder every 6 hours) when a task that would be woken waits on an expired login. The link opens the task's Live browser tab. Read only against the daemon: never opens a login and leaves the waiting list alone.",
+      schedule: "* * * * *",
     },
     {
       jobKey: JOBS.hostedUsageRollup,
@@ -480,6 +499,16 @@ const manifest: PaperclipPluginManifestV1 = {
       { type: "sidebar", id: "pib-nav-hosted", displayName: "Hosted clients", exportName: "HostedClientsNav", order: 9 },
       // PAR-14752: Watch live chip on an issue (and an agent chat) while its agent has a live browser session; renders nothing otherwise.
       { type: "toolbarButton", id: "cockpit-browser-live-chip", displayName: "Watch live", exportName: "BrowserLiveChip", entityTypes: ["issue"] },
+      // PAR-16238 T3: follow or take over the server browser in the task's side panel. Shown only while
+      // `browser.live.tab-visible` (worker, owner/admin of the owner company) answers true for this task.
+      {
+        type: "taskSidePanelTab",
+        id: "cockpit-browser-live-tab",
+        displayName: "Live browser",
+        exportName: "BrowserLiveTab",
+        entityTypes: ["issue"],
+        sidePanelTab: { visibilityDataKey: "browser.live.tab-visible", contentMode: "full-bleed" },
+      },
       { type: "dashboardWidget", id: "cockpit-today", displayName: "Company today", exportName: "CompanyTodayWidget" },
     ],
   },

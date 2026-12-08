@@ -596,9 +596,10 @@ function snapshotLine(s: Snapshot): string {
 const GEO_SECTION_LABEL: Record<string, string> = {
   crawlers: "AI crawlers can read it",
   entity: "Says who the business is",
-  answers: "Short direct answers",
+  answers: "Direct answers & structure",
   brand: "Same name everywhere",
-  llms: "llms.txt",
+  extractability: "HTML-first & freshness",
+  llms: "llms.txt (optional)",
   snippets: "Snippets allowed",
 };
 
@@ -733,7 +734,7 @@ export function OptimizationsTab({ bundle, call }: { bundle: SprintBundle; call:
   const full = bundle.sprint.autopilotMode === "full";
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
-      <SectionCard title={proposed.length ? `Changes to approve: ${proposed.length}` : "Changes to approve"} subtitle={full ? "Full autopilot: the SEO agent decides these itself" : "The weekly review suggests at most 2 a week at first; each is measured 14 days after you approve it"} icon={Lightbulb} tone={proposed.length && !full ? "warn" : undefined}>
+      <SectionCard title={proposed.length ? `Changes to approve: ${proposed.length}` : "Changes to approve"} subtitle={full ? "Full autopilot: the SEO agent decides these itself" : "The weekly review suggests at most 2 a week at first; each is measured 28 days after deployment"} icon={Lightbulb} tone={proposed.length && !full ? "warn" : undefined}>
         {proposed.length === 0 ? (
           <p style={{ margin: 0, fontSize: 13, color: tokens.muted }}>Nothing to approve. The weekly review (Mondays) suggests changes when it finds a problem.</p>
         ) : (
@@ -745,7 +746,7 @@ export function OptimizationsTab({ bundle, call }: { bundle: SprintBundle; call:
                 <span style={{ fontSize: 12, color: tokens.muted, ...breakAnywhere }}>Found: {words(o.signalType)} ({o.severity}) · Tasks: {o.proposedTasks.map((t) => t.title).join("; ")}</span>
                 <RawDetails raw={JSON.stringify(o.evidence, null, 2)} label="The numbers behind it" />
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <Button type="button" style={small} onClick={() => void call("approve-optimization", { optimizationId: o.id }, "Approved: the tasks are added for this week and measured in 14 days.")}>Approve</Button>
+                  <Button type="button" style={small} onClick={() => void call("approve-optimization", { optimizationId: o.id }, "Approved: the tasks are added for this week and measured 28 days after deployment.")}>Approve</Button>
                   <Button type="button" variant="secondary" style={small} onClick={() => { setReason(""); setRejecting(o); }}>Reject</Button>
                 </div>
               </div>
@@ -755,7 +756,7 @@ export function OptimizationsTab({ bundle, call }: { bundle: SprintBundle; call:
       </SectionCard>
       {results.some((r) => r.value > 0) ? (
         <div style={grid(320)}>
-          <SectionCard style={top} title="Results" subtitle="Approved changes, measured after 14 days" icon={ChartPie}>
+          <SectionCard style={top} title="Results" subtitle="Approved changes, measured 28 days after deployment" icon={ChartPie}>
             <DonutChart title="Optimization results" segments={results} centerValue={results.reduce((n, r) => n + r.value, 0)} centerLabel="measured" />
           </SectionCard>
           <SectionCard style={top} title="Win rate by kind of change" subtitle="Wins out of measured changes" icon={ChartColumn}>

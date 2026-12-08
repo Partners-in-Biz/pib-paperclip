@@ -156,3 +156,18 @@ it("discards an in-flight failure after the human changes", async () => {
   expect(markRead).toHaveBeenCalledTimes(1);
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
+it("marks an agent message read at the bottom even when newer non-bubble cards push it above the viewport", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  rect.mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("task-chat-scroll-viewport")) {
+      return { top: 0, bottom: 100, height: 100, left: 0, right: 100, width: 100, x: 0, y: 0, toJSON() {} };
+    }
+    return { top: -250, bottom: -150, height: 100, left: 0, right: 100, width: 100, x: 0, y: -250, toJSON() {} };
+  });
+  latest = false;
+  await render([first]);
+  expect(markRead).not.toHaveBeenCalled();
+  latest = true;
+  await render([first]);
+  expect(markRead).toHaveBeenLastCalledWith("chat-1", first);
+});

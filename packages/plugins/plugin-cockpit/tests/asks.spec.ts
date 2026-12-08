@@ -4,7 +4,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { askComment, AskError, answerText, askTone, askWaitingItem, parseAskInput, prefixed, safeHref, staleAsks, wakeReason } from "../src/ask-model.js";
-import { NO_OWNER_MESSAGE, onAskComment, onAskIssueUpdated, openAskViews, reconcileAsks } from "../src/asks.js";
+import { isAuthorizedAskOwner, NO_OWNER_MESSAGE, onAskComment, onAskIssueUpdated, openAskViews, reconcileAsks } from "../src/asks.js";
 import { companyBrief, waitingFrom } from "../src/brief.js";
 import { ownSnapshot, staleAsksCheck } from "../src/own.js";
 import { createEnv, registerCockpit } from "../src/register.js";
@@ -87,6 +87,7 @@ describe("ask-owner input", () => {
     expect(answerText("2", ["A", "B"])).toBe("Option 2: B");
     expect(answerText("Yes, add it", ["A"])).toBe("Yes, add it");
     expect(wakeReason({ identifier: "PIB-4", answer: "1", options: ["Add it", "No"] })).toBe('The owner answered your question on PIB-4: "Option 1: Add it". Read the reply on the issue and carry on.');
+    expect(wakeReason({ identifier: "PIB-4", answer: "1", options: ["Add it", "No"], answeredByUserId: "user-1" })).toBe('The owner (user-1) answered your question on PIB-4: "Option 1: Add it". Read the reply on the issue and carry on.');
     expect(wakeReason({ identifier: null, answer: "x".repeat(500), options: [] }).length).toBeLessThan(420);
     expect(askTone("money")).toBe("bad");
     expect(askTone("legal")).toBe("bad");
@@ -175,8 +176,10 @@ describe("the owner's reply", () => {
     await s.fire("issue.comment.created", { companyId: A, entityType: "issue", entityId: s.issue.id, actorType: "user", actorId: "user-1", payload: { commentId } });
     expect(s.store.asks![0]).toMatchObject({ status: "answered", answer: "1", answer_comment_id: commentId, answered_by_user_id: "user-1" });
     expect(s.issues.get(s.issue.id)).toMatchObject({ assigneeAgentId: "seo", assigneeUserId: null, status: "todo" });
-    expect(s.wakeReasons).toEqual([{ issueId: s.issue.id, reason: `The owner answered your question on ${s.issue.identifier}: "Option 1: Add seo@partnersinbiz.online as a full user". Read the reply on the issue and carry on.` }]);
-    expect(s.comments.at(-1)!.body).toBe("Answer recorded. Handed back to **Sam**, who carries on.");
+    expect(s.wakeReasons).toEqual([{ issueId: s.issue.id, reason: `The owner (user-1) answered your question on ${s.issue.identifier}: "Option 1: Add seo@partnersinbiz.online as a full user". Read the reply on the issue and carry on.` }]);
+    // PAR-17088: the owner's reply caused the wake, so the wake names that person.
+    expect(s.wakeOptions.at(-1)!.options).toMatchObject({ actorUserId: "user-1" });
+    expect(s.comments.at(-1)!.body).toBe("Answer recorded. Verified owner (`user-1`) replied; handed back to **Sam**, who carries on.");
     expect(await openAskViews(s.env, A)).toEqual([]);
     // The line shows in what the agents did.
     expect((await ownSnapshot(s.env, A)).activity[0]!.text).toContain(`The owner answered Sam's question on ${s.issue.identifier}`);
@@ -201,6 +204,51 @@ describe("the owner's reply", () => {
     expect(await onAskComment(s.env, { companyId: A, entityType: "issue", entityId: s.issue.id, actorType: "agent", actorId: "seo", payload: { commentId: "c-agent" } })).toBe("ignored");
     expect(await onAskComment(s.env, { companyId: A, entityType: "issue", entityId: s.issue.id, actorType: "plugin", actorId: "x", payload: { commentId: "c-agent" } })).toBe("ignored");
     expect(s.store.asks![0].status).toBe("open");
+  });
+
+  it("ignores non-owner and local-board user comments silently, keeping the ask open for the addressed owner", async () => {
+    const s = await asked();
+    const commentsBefore = s.comments.length;
+
+    // Another signed-in teammate comments "Approve" — must NOT close the ask, post a system comment, or wake the agent.
+    const otherCommentId = s.userComment(s.issue.id, "Approve", "user-stean");
+    expect(await onAskComment(s.env, { companyId: A, entityType: "issue", entityId: s.issue.id, actorType: "user", actorId: "user-stean", payload: { commentId: otherCommentId } })).toBe("ignored");
+    expect(s.store.asks![0]).toMatchObject({ status: "open" });
+    expect(s.store.asks![0].answer ?? null).toBeNull();
+    expect(s.store.asks![0].answered_by_user_id ?? null).toBeNull();
+    expect(s.issues.get(s.issue.id)).toMatchObject({ assigneeUserId: "user-1", assigneeAgentId: null, status: "in_review" });
+    expect(s.wakeups).toHaveLength(0);
+    expect(s.comments).toHaveLength(commentsBefore + 1); // only Stean's comment; no "Answer recorded" system comment
+
+    // local-board placeholder is also rejected (fail-closed).
+    const localCommentId = s.userComment(s.issue.id, "Approve", "local-board");
+    expect(await onAskComment(s.env, { companyId: A, entityType: "issue", entityId: s.issue.id, actorType: "user", actorId: "local-board", payload: { commentId: localCommentId } })).toBe("ignored");
+    expect(s.store.asks![0]).toMatchObject({ status: "open" });
+    expect(s.store.asks![0].answer ?? null).toBeNull();
+    expect(s.store.asks![0].answered_by_user_id ?? null).toBeNull();
+    expect(s.wakeups).toHaveLength(0);
+
+    // Hourly reconciliation also ignores non-owner comments and keeps the ask open.
+    expect(await reconcileAsks(s.env, A)).toEqual({ answered: 0, closed: 0, open: 1 });
+    expect(s.store.asks![0]).toMatchObject({ status: "open" });
+    expect(s.store.asks![0].answer ?? null).toBeNull();
+    expect(s.store.asks![0].answered_by_user_id ?? null).toBeNull();
+
+    // Once the addressed owner actually replies, reconciliation picks up the owner's reply (skipping Stean's earlier comment).
+    s.clock.set("2026-09-26T10:05:00.000Z");
+    s.userComment(s.issue.id, "Hold off until Friday", "user-1");
+    expect(await reconcileAsks(s.env, A)).toEqual({ answered: 1, closed: 0, open: 0 });
+    expect(s.store.asks![0]).toMatchObject({ status: "answered", answer: "Hold off until Friday", answered_by_user_id: "user-1" });
+    expect(s.wakeReasons).toEqual([{ issueId: s.issue.id, reason: `The owner (user-1) answered your question on ${s.issue.identifier}: "Hold off until Friday". Read the reply on the issue and carry on.` }]);
+  });
+
+  it("isAuthorizedAskOwner fails closed on missing or local-board ids", () => {
+    expect(isAuthorizedAskOwner({ ownerUserId: "user-1" }, "user-1")).toBe(true);
+    expect(isAuthorizedAskOwner({ ownerUserId: "user-1" }, "user-2")).toBe(false);
+    expect(isAuthorizedAskOwner({ ownerUserId: "user-1" }, "local-board")).toBe(false);
+    expect(isAuthorizedAskOwner({ ownerUserId: "user-1" }, null)).toBe(false);
+    expect(isAuthorizedAskOwner({ ownerUserId: null }, "user-1")).toBe(false);
+    expect(isAuthorizedAskOwner({ ownerUserId: "local-board" }, "local-board")).toBe(false);
   });
 
   it("goes to the Operator when the agent that asked is gone", async () => {

@@ -20,7 +20,7 @@ Daemon and CLI for capturing logged-in browser evidence. Not installed by defaul
 - `pib-browser close` - Close the browser context
 
 ### Status and Evidence
-- `pib-browser probe --all --identities <list>` - Check browser session status for identities, writes `/home/paperclip/pib-tools/browser-status.json`
+- `pib-browser probe --all --identities <list>` - Check browser session status for identities, writes `/home/paperclip/pib-tools/browser-status.json`. Its `open` carries `probe: true`, so a probe never starts an automatic login.
 - `pib-evidence <png-file> --issue PAR-N --step <name>` - Upload a PNG screenshot to an issue as an artifact (step: required, string; returns attachmentId, sha256 of local file and url of the stored artifact; finds the upload script via PIB_UPLOAD_ARTIFACT_SCRIPT, the checkout, or the instance skills store, and names the paths it tried if none exists)
 
 ### Person hand-off (log in again by hand)
@@ -48,6 +48,20 @@ A person takes the keyboard and mouse for one identity through the same socket. 
 - `GET /status` `lease`: `null`, `{state:"live", identity, userId, secondsLeft, controlConnected}`, or `{state:"ended", confirmed:false, identity, userId, reason, endedAt}` until a release answers for it.
 - **Waiting list**: every `session_expired` or `handoff_open` answer to an agent (after its token and issue are checked) records identity, issue and time in `$PIB_BROWSER_STATE_DIR/waiting.json` (mode 0600, one entry per identity and issue, kept 7 days). `POST /waiting/clear {"identity":"<id>","issues":["PAR-1"]}` removes entries. Cockpit's "Done" wakes these tasks.
 - Logged: take-over started/ended with the reason, control opened/closed, release result. Never the identity's user, the path, the header or any typed byte.
+
+### Automatic login (PAR-16250)
+
+Shipped switched off: it acts only for an identity with an `autoLogin` entry in `sites.json` (none in this repo). With no such key, `open` answers and records exactly as before. The entry is validated at start (`src/auto-login.cjs`); an invalid or denied entry turns that identity off with one log line.
+
+- **Gates** (all must hold): a credential file root placed for that exact identity, seen at daemon start (`$CREDENTIALS_DIRECTORY/autologin_<identity with : as _>`, from systemd `LoadCredential=autologin:/etc/pib-browser/credentials`; JSON `{"user","password"}`); `mode: "enforce"`; the deny list in code; the attempt state allows it, the caller is an agent `open` without `probe: true`, and nobody holds the screen. An enforce entry with no credential behaves as `off`.
+- **Where:** only inside an agent's `open`, where the logged-in text did not show. For an `observe` or `enforce` identity the logged-out result is taken as soon as the page is on `loginUrl` with the password field. Success: the normal `open` answer. Any failure: `session_expired` and the waiting row, as before.
+- **Order of one attempt:** probe flag, deny list, state file (corrupt or unreadable refuses), limits and stop mark, page checks (final URL, one user / password / submit field, `type=password`, same-origin form action, no one-time-code field or CAPTCHA), time left (32 s), screen check and the in-flight guard in one tick, attempt recorded, screen check again, credential read, fill, fill, submit, wait for the sign-in answer and the logged-in text, privilege check (an in-page fetch that must answer the exact configured status and body), network log cleared, session handed over.
+- **`observe`** runs the same checks up to the screen check and writes a `would_attempt` audit line; it types nothing, records no attempt and never touches the credential.
+- **While an attempt runs** (from the in-flight guard until its context is closed or handed over): a second `open` on the identity gets exit 3 `login_in_progress`; `handoff-open` and the take-over window get `login_in_progress`; a live take-over stream gets `409` before any lease starts; `/release` waits for it and the attempt stops before reading the credential.
+- **Limits:** one attempt per identity per hour, three per 7 days, one at a time on the daemon. `rejected`, `challenge`, `unexpected_page` and `privilege_unconfirmed` stop the identity; a later session check that finds it logged in clears the stop (not `privilege_unconfirmed`, which root clears). `privilege_unconfirmed` also clears the site's cookies in the profile.
+- **Time:** one deadline for the command, 50 s from its arrival (the CLI waits 60 s). The two agent-auth calls answer within 3 s each (`fetch_timeout`).
+- **Files:** state `$PIB_BROWSER_STATE_DIR/autologin.json` (0600); audit `$PIB_BROWSER_STATE_DIR/autologin-audit.log` (0600, one JSON line per attempt or observe decision, also in the journal: time, identity, issue, agent, mode, outcome, ms). No user name, selector, URL, error message or password goes to the answer, `errors.log`, the audit, the state, `net` or `shot`.
+- **`GET /status`** gains `autoLogin: [{identity, mode, lastOutcome, lastAt, stopped, credential}]` (`credential` for enforce identities: the file is there; it is never read). Left out with no `autoLogin` key.
 
 ## Exit Codes
 
@@ -92,6 +106,7 @@ The daemon reads the following environment variables at startup:
 | `PIB_BROWSER_HANDOFF_DIR` | `/run/pib-browser/handoff` | Directory for handoff state |
 | `PIB_BROWSER_SOCKET` | (required) | Unix socket path for daemon |
 | `PIB_BROWSER_SOCKET_MODE` | `0o660` | Socket file permissions (octal) |
+| `CREDENTIALS_DIRECTORY` | (set by systemd) | Directory of `LoadCredential=` files; automatic login reads its credential here only. Unset: no identity has a credential. |
 | `PIB_BROWSER_ERROR_LOG` | `/run/pib-browser/errors.log` | Agent-readable error log (JSON lines, no secrets or page content) |
 | `PIB_BROWSER_CHROMIUM` | (unset) | Explicit path to Chromium executable |
 | `PIB_BROWSER_HEADLESS` | `0` | `0` for headed (default), `1` for headless |

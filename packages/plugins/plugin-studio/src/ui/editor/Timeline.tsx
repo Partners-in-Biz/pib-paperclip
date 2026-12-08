@@ -240,8 +240,8 @@ export function Timeline({ store, keyHistory }: { store: EditorStore; keyHistory
   const canSplit = Boolean(split) && !busy;
   const btn = (on: boolean) => ({ padding: "4px 10px", borderRadius: 6, border: "1px solid #8886", background: "transparent", color: "inherit", cursor: on ? "pointer" : "default", opacity: on ? 1 : 0.5, whiteSpace: "nowrap" }) as const;
   return (
-    <section aria-label="Timeline" data-editor-panel="timeline" tabIndex={0} onKeyDown={onKey} style={{ border: "1px solid #8884", borderRadius: 8, minWidth: 0, outline: "none" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid #8883", minWidth: 0 }}>
+    <section aria-label="Timeline" data-editor-panel="timeline" tabIndex={0} onKeyDown={onKey} style={{ border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, minWidth: 0, outline: "none", overflow: "hidden" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid rgba(255,255,255,0.08)", background: "rgba(0,0,0,0.22)", minWidth: 0 }}>
         <strong>Timeline</strong>
         <span style={{ opacity: 0.75 }} data-timeline-summary>{tracks.length} tracks · {clipCount(doc)} clips · {formatTime(duration)}</span>
         <span style={{ ...ellipsis, flex: "1 1 160px", opacity: 0.75 }} data-timeline-playhead>
@@ -292,10 +292,7 @@ export function Timeline({ store, keyHistory }: { store: EditorStore; keyHistory
           </span>
         </div>
       ) : null}
-      <TextTrack store={store} />
-      <CaptionTrack store={store} />
-      <AudioTrack store={store} />
-      <div ref={scrollRef} style={{ overflowX: "auto", overflowY: "hidden", minWidth: 0 }}>
+      <div ref={scrollRef} style={{ overflowX: "auto", overflowY: "hidden", minWidth: 0, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
         {tracks.length === 0 ? (
           <div style={{ padding: 16, opacity: 0.75 }}>No tracks yet. Add a clip to start.</div>
         ) : (
@@ -369,8 +366,11 @@ export function Timeline({ store, keyHistory }: { store: EditorStore; keyHistory
           </div>
         )}
       </div>
-      {tracks.length ? <div data-timeline-help style={{ ...ellipsis, padding: "4px 12px", fontSize: 12, opacity: 0.7 }}>Alt-drag an edge: trim without closing the gap · drag a ◆ to move a key · lower tracks are drawn in front</div> : null}
+      {tracks.length ? <div data-timeline-help style={{ ...ellipsis, padding: "6px 12px", fontSize: 11, opacity: 0.68, borderBottom: "1px solid rgba(255,255,255,0.08)" }}>Alt-drag an edge: trim without closing the gap · drag a ◆ to move a key · lower tracks are drawn in front</div> : null}
       {keyNote ? <div role="alert" data-key-note style={{ padding: "0 12px 6px", fontSize: 12, color: "#c2410c", overflowWrap: "anywhere" }}>{keyNote}</div> : null}
+      <AudioTrack store={store} />
+      <TextTrack store={store} />
+      <CaptionTrack store={store} />
       {adding ? <AddClipDialog companyId={companyId} client={client} busy={busy} onPick={addPicked} onPickSticker={addSticker} onClose={() => setAdding(false)} /> : null}
     </section>
   );

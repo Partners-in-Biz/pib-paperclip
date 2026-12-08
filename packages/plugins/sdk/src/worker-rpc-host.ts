@@ -1529,6 +1529,18 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      finance: {
+        async recordEvent(input) {
+          return callHost("finance.recordEvent", input);
+        },
+      },
+
+      costs: {
+        async byUser(params) {
+          return callHost("costs.byUser", params);
+        },
+      },
+
       telemetry: {
         async track(
           eventName: string,
@@ -2086,7 +2098,18 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
   /** The host's acting person, kept only when the host sent it (an older host sends neither field). */
   function actingPersonFrom(raw: PluginActingPersonContext | null | undefined): PluginActingPersonContext {
     if (!raw || !("onBehalfOfUserId" in raw)) return {};
-    return { onBehalfOfUserId: stringOrNull(raw.onBehalfOfUserId), onBehalfOfRestricted: raw.onBehalfOfRestricted === true };
+    return {
+      onBehalfOfUserId: stringOrNull(raw.onBehalfOfUserId),
+      onBehalfOfRestricted: raw.onBehalfOfRestricted === true,
+      ...callerClassFrom(raw),
+    };
+  }
+
+  /** The host's caller class (PAR-16697), kept only when the host sent a known kind. */
+  function callerClassFrom(raw: PluginActingPersonContext): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+    const kind = raw.onBehalfOfKind;
+    if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
   }
 
   function actionContextFromParams(params: PerformActionParams): PluginPerformActionContext {

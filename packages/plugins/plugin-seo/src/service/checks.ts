@@ -19,10 +19,13 @@ import {
   runThinContentCheck,
 } from "../checks/site.js";
 import * as db from "../db.js";
+import { CITATION_CATEGORY, CITATION_SOURCE, citationFinding, citationsApply } from "../engine/citations.js";
+import { CRAWL_GATE_CATEGORY, CRAWL_GATE_SOURCE, crawlGate, crawlReasonPart, gateApplies, type CrawlGateResult } from "../engine/crawl-gate.js";
 import { cwvFindings, runPagespeed, RUN_PAGESPEED_PSI_TIMEOUT_MS, type PageHealthRecord, type Strategy } from "../integrations/pagespeed.js";
 import { companyInfo, errorMessage, num, oneOf, SeoError, str, urlParam, type Env, type Params } from "./common.js";
 import { sameSiteHost, stripCacheBusters } from "./url-guards.js";
 import { requireSprint } from "./context.js";
+import { applyKeySlice, planKeyCrawl } from "./key-page-links.js";
 
 async function targetFor(env: Env, companyId: string, params: Params): Promise<{ sprint: db.Sprint | null; url: string }> {
   const sprintId = str(params, "sprintId");
@@ -78,6 +81,47 @@ export async function recordCheckFindings(
     resolved += await db.resolveStaleFindings(env.ctx.db, { sprintId: sprint.id, category: pair.category, url: pair.url, source, current });
   }
   return { recorded, resolved };
+}
+
+/**
+ * PAR-16197 T2a: the daily live crawl probe of a v5 sprint's own site (robots.txt and the home page). It writes the
+ * `crawl-gate` findings and resolves those the site no longer fails, in one call; nothing else writes or resolves that source.
+ * A part we could not fetch (our timeout, DNS, status 0) leaves its stored reasons as they were. Returns the open reasons.
+ */
+export async function runCrawlGateProbe(env: Env, sprint: db.Sprint): Promise<CrawlGateResult & { probed: boolean }> {
+  if (!gateApplies(sprint)) return { failing: false, reasons: [], unjudged: [], probed: false };
+  const siteUrl = urlParam(sprint.siteUrl);
+  const [robots, home] = await Promise.all([
+    runRobotsCheck(env.site, siteUrl).catch(() => null),
+    runMetaCheck(env.site, siteUrl).catch(() => null),
+  ]);
+  const result = crawlGate({
+    siteUrl,
+    robots: robots ? { status: robots.status, robots: robots.robots } : null,
+    home: home ? { status: home.status, finalUrl: home.finalUrl, robotsMeta: [home.meta.robots, home.meta.googlebot].filter(Boolean).join(", ") || null, xRobotsTag: home.xRobotsTag } : null,
+  });
+  const unjudged = new Set(result.unjudged);
+  await recordCheckFindings(
+    env,
+    sprint,
+    CRAWL_GATE_SOURCE,
+    result.reasons.map((reason) => ({ category: CRAWL_GATE_CATEGORY, severity: "critical" as const, url: siteUrl, finding: reason })),
+    [{ category: CRAWL_GATE_CATEGORY, url: siteUrl, ...(unjudged.size > 0 ? { keepOpen: (finding: string) => unjudged.has(crawlReasonPart(finding)) } : {}) }],
+  );
+  return { ...result, probed: true };
+}
+
+/**
+ * PAR-16197 T5b: the `citations` finding. From week 9, a v5 sprint with fewer than CITATION_TARGET live citation or directory
+ * backlinks gets one finding on the site; it resolves once the count reaches the target. A v4 sprint gets nothing.
+ */
+export async function runCitationsCheck(env: Env, sprint: db.Sprint, week: number): Promise<{ applies: boolean; live: number; finding: string | null }> {
+  if (!citationsApply(sprint, week)) return { applies: false, live: 0, finding: null };
+  const live = await db.countLiveCitations(env.ctx.db, sprint.companyId, sprint.id);
+  const finding = citationFinding(live);
+  const url = urlParam(sprint.siteUrl);
+  await recordCheckFindings(env, sprint, CITATION_SOURCE, finding ? [{ category: CITATION_CATEGORY, severity: "medium", url, finding }] : [], [{ category: CITATION_CATEGORY, url }]);
+  return { applies: true, live, finding };
 }
 
 export async function checkRobotsTool(env: Env, companyId: string, params: Params) {
@@ -153,12 +197,18 @@ export async function crawlerSimTool(env: Env, companyId: string, params: Params
 export async function internalLinkAuditTool(env: Env, companyId: string, params: Params) {
   const { sprint, url } = await targetFor(env, companyId, params);
   const sitemapUrl = str(params, "sitemapUrl", { max: 2000 });
-  const result = await runInternalLinkAudit(env.site, {
+  const startAt = num(params, "startAt", { integer: true, min: 0 }) ?? 0;
+  // PAR-16197 T2b: a v5 sprint's crawl pins its list and key pages on the first slice (startAt 0); later slices pass crawlId.
+  const keyPlan = await planKeyCrawl(env, sprint, { startAt, crawlId: str(params, "crawlId", { max: 100 }) ?? null });
+  const full = await runInternalLinkAudit(env.site, {
     siteUrl: sprint?.siteUrl ?? url,
     sitemapUrl: sitemapUrl ? urlParam(sitemapUrl, sprint?.siteUrl ?? url) : null,
     maxPages: num(params, "maxPages", { integer: true, min: 1, max: 40 }) ?? 25,
-    startAt: num(params, "startAt", { integer: true, min: 0 }) ?? 0,
+    startAt,
+    ...(keyPlan?.pinned ? { pinned: keyPlan.pinned } : keyPlan?.keyPages ? { keyPages: keyPlan.keyPages } : {}),
   });
+  const keyLinks = keyPlan && sprint ? await applyKeySlice(env, sprint, keyPlan, full, startAt, recordCheckFindings) : null;
+  const { crawlList: _list, crawlListPartial: _listPartial, keyEdges: _edges, ...result } = full;
   // Orphans are only meaningful for a complete crawl; a partial run returns none and stores nothing.
   const stored = result.partial
     ? { recorded: 0, resolved: 0 }
@@ -169,7 +219,7 @@ export async function internalLinkAuditTool(env: Env, companyId: string, params:
       result.findings.filter((f) => f.category === "links"),
       result.crawledPages.map((page) => ({ category: "links", url: page })),
     );
-  return { ...result, stored };
+  return { ...result, stored, ...(keyLinks ? { crawlId: keyLinks.crawlId, keyPageLinks: keyLinks } : {}) };
 }
 
 export async function checkSoft404Tool(env: Env, companyId: string, params: Params) {

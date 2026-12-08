@@ -4,6 +4,7 @@
  * error or at 80%+ of its budget). Assigned to the Operator when linked,
  * else the owner. Updated as problems change; closed when all is ok.
  */
+import { personWakeActor } from "./wake-actor.js";
 import { createHash } from "node:crypto";
 import { configSaved, createWorkIssue, isModuleEnabled, readConfig, repairUnroutedApprovals, syncAllCompanies, wakeIssue, type SkillSyncer as KitSkillSyncer } from "@partnersinbiz/pib-plugin-kit";
 import { reannounceEffects, reconcileAsks } from "./asks.js";
@@ -291,7 +292,9 @@ async function findOpenByOrigin(env: Env, companyId: string) {
 }
 
 /** Keep the one System health issue for the company current. */
-export async function refreshHealthIssue(env: Env, companyId: string, problems?: Problems): Promise<HealthRefresh> {
+export async function refreshHealthIssue(env: Env, companyId: string, problems?: Problems, options: { actingUserId?: string | null } = {}): Promise<HealthRefresh> {
+  // A person's save or refresh caused the wake; a job passes no person (PAR-17088).
+  const wakeCause = personWakeActor(options.actingUserId);
   const roles = await getRoles(env.ctx, companyId);
   if (!roles) return { action: "skipped", reason: "Cockpit settings not saved" };
   if (!(await healthIssueOn(env, companyId))) return { action: "skipped", reason: "health issue switched off" };
@@ -358,7 +361,7 @@ export async function refreshHealthIssue(env: Env, companyId: string, problems?:
     const before = new Set(tracked?.problemKeys ?? []);
     const fresh = found.keys.some((key) => !before.has(key));
     const assignee = reassign?.assigneeAgentId ?? open.assigneeAgentId ?? null;
-    if ((fresh || reassign) && assignee) await wakeIssue(env.ctx, open.id, companyId, "New system health problems");
+    if ((fresh || reassign) && assignee) await wakeIssue(env.ctx, open.id, companyId, "New system health problems", wakeCause);
     return { action: "updated", issueId: open.id, problems: found.entries.length };
   }
   const created = await createWorkIssue(env.ctx, {
@@ -368,6 +371,7 @@ export async function refreshHealthIssue(env: Env, companyId: string, problems?:
     priority: found.entries.some((entry) => entry.status === "bad") ? "high" : "medium",
     originKind: ORIGIN.health as `plugin:${string}`,
     originId: `${ORIGIN_ID.health}${companyId}`,
+    wakeActor: wakeCause,
     ...(operator ? { assigneeAgentId: operator } : owner ? { assigneeUserId: owner } : {}),
     wakeReason: "System health problems",
   });

@@ -12,8 +12,9 @@ import { DRIVE_LINK_TYPE, driveCopies } from "./drive.js";
 import { driveProvenance } from "./drive-import.js";
 import { StudioError } from "./errors.js";
 import { DEFAULT_PRESET_RATIO, getPhotoPreset } from "./presets.js";
-import { assertReferenceCount, isLipsyncOnly, isSelectable, MODEL_CATALOG, referenceIds } from "./models.js";
+import { assertReferenceCount, isLipsyncOnly, isSelectable, MODEL_CATALOG, providerOf, referenceIds } from "./models.js";
 import type { GenerationRow } from "./generation.js";
+import { isTextRow } from "./gemini/price.js";
 import { assertListOpen, assertOpenToPerson, personFilter } from "./scope.js";
 
 export interface PageModel {
@@ -51,6 +52,22 @@ export const PAGE_MODELS: readonly PageModel[] = MODEL_CATALOG.filter((m) => isS
 export const UNAVAILABLE_MODELS: ReadonlyArray<{ id: string; label: string; kind: "image" | "video"; note: string }> = MODEL_CATALOG.filter((m) => !isSelectable(m)).map(
   (m) => ({ id: m.id, label: m.label, kind: m.kind, note: m.note ?? "Not offered" }),
 );
+
+/** Why a Gemini model is not offered yet: its key is not set (PAR-16131). */
+export const GEMINI_NOT_SET_NOTE = "Needs the Google Gemini key in Studio's plugin settings";
+
+/**
+ * The page's model lists for one company: Gemini models only when the company's Gemini key is set (or fake mode);
+ * otherwise they are listed as unavailable with the reason, never hidden.
+ */
+export function pageModelsFor(geminiReady: boolean): { models: readonly PageModel[]; unavailableModels: ReadonlyArray<{ id: string; label: string; kind: "image" | "video"; note: string }> } {
+  if (geminiReady) return { models: PAGE_MODELS, unavailableModels: UNAVAILABLE_MODELS };
+  const gemini = PAGE_MODELS.filter((m) => providerOf(m.id) === "gemini");
+  return {
+    models: PAGE_MODELS.filter((m) => providerOf(m.id) !== "gemini"),
+    unavailableModels: [...UNAVAILABLE_MODELS, ...gemini.map((m) => ({ id: m.id, label: m.label, kind: m.kind, note: GEMINI_NOT_SET_NOTE }))],
+  };
+}
 
 /** Turns the page's form into the engine's request. Anything outside the offered models and values is refused. */
 export function pageRequest(input: Record<string, unknown>): Record<string, unknown> {
@@ -179,6 +196,8 @@ export async function pageGenerations(ctx: PluginContext, companyId: string, gro
       model: r.model,
       name: r.name,
       assetId: r.asset_id,
+      // A Gemini write is text, never a file: the page must not wait for or draw a file for it.
+      output: isTextRow(r) ? ("text" as const) : ("file" as const),
       estimatedCredits: num(r.estimated_credits),
       error: r.error_message,
       createdAt: iso(r.created_at),

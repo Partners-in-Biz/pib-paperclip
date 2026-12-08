@@ -149,7 +149,7 @@ export function audioExtractArgs(source: string, from: number, span: number, out
   return ["-y", "-ss", String(ms(from)), "-t", String(ms(span)), "-i", `file:${source}`, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", `file:${output}`];
 }
 
-async function extractClipAudio(ctx: PluginContext, companyId: string, input: ResolvedInput, from: number, span: number): Promise<Uint8Array> {
+export async function extractClipAudio(ctx: PluginContext, companyId: string, input: ResolvedInput, from: number, span: number): Promise<Uint8Array> {
   const bucket = await new StudioConfig(ctx, companyId).bucket();
   return withRenderWorkdir(`cap-${randomUUID().slice(0, 8)}`, input.bytes, async (dir) => {
     const src = await downloadObjectToWorkdir(bucket, companyId, input.key, dir, "source.bin");
@@ -165,7 +165,7 @@ export interface CaptionDeps {
   extract?: (ctx: PluginContext, companyId: string, input: ResolvedInput, from: number, span: number) => Promise<Uint8Array>;
 }
 
-async function defaultStt(ctx: PluginContext, companyId: string, provider?: string): Promise<SpeechToText> {
+export async function defaultStt(ctx: PluginContext, companyId: string, provider?: string): Promise<SpeechToText> {
   return sttFor(provider, new StudioConfig(ctx, companyId));
 }
 

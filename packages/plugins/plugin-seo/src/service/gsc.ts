@@ -494,12 +494,120 @@ export async function gscPull(env: Env, info: CompanyInfo, sprint: db.Sprint) {
       });
       contentUpdated += 1;
     }
+    const tracked = new Set(keywords.map((k) => k.phrase.trim().toLowerCase()));
+    // 28-day GSC pull for unmatched buyer queries, cannibalization pairs, searchAppearance (AI Overviews/AI Mode),
+    // and prior-28-day page comparison for content decay. Each extra call is non-fatal so daily pull stays resilient.
+    const startDate28 = addDays(info.today, -28);
+    const priorStart = addDays(info.today, -56);
+    const priorEnd = addDays(info.today, -29);
+    const [rows28, priorPageRows, appearanceRows] = await Promise.all([
+      querySearchAnalytics(env.fetch, accessToken, property, { startDate: startDate28, endDate, dimensions: ["page", "query"], rowLimit: 25000 }).catch(() => rows),
+      querySearchAnalytics(env.fetch, accessToken, property, { startDate: priorStart, endDate: priorEnd, dimensions: ["page"], rowLimit: 5000 }).catch(() => [] as GscRow[]),
+      querySearchAnalytics(env.fetch, accessToken, property, { startDate: startDate28, endDate, dimensions: ["searchAppearance"], rowLimit: 50 }).catch(() => [] as GscRow[]),
+    ]);
+
+    const byQuery = new Map<string, { query: string; impressions: number; clicks: number; posWeighted: number; pages: Map<string, { impressions: number; clicks: number; posWeighted: number }> }>();
+    for (const row of rows28) {
+      const page = row.keys[0] ?? null;
+      const rawQuery = (row.keys[1] ?? "").trim();
+      if (!rawQuery) continue;
+      const norm = rawQuery.toLowerCase();
+      const cur = byQuery.get(norm) ?? { query: rawQuery, impressions: 0, clicks: 0, posWeighted: 0, pages: new Map() };
+      cur.impressions += row.impressions;
+      cur.clicks += row.clicks;
+      cur.posWeighted += row.position * Math.max(row.impressions, 1);
+      if (page) {
+        const comp = comparableUrl(page) ?? page;
+        const pEntry = cur.pages.get(comp) ?? { impressions: 0, clicks: 0, posWeighted: 0 };
+        pEntry.impressions += row.impressions;
+        pEntry.clicks += row.clicks;
+        pEntry.posWeighted += row.position * Math.max(row.impressions, 1);
+        cur.pages.set(comp, pEntry);
+      }
+      byQuery.set(norm, cur);
+    }
+
+    const unmatchedQueries = [...byQuery.values()]
+      .filter((q) => !tracked.has(q.query.toLowerCase()) && q.impressions >= 25)
+      .map((q) => {
+        const sortedPages = [...q.pages.entries()].sort((a, b) => b[1].impressions - a[1].impressions);
+        return {
+          query: q.query,
+          impressions: q.impressions,
+          clicks: q.clicks,
+          position: Math.round((q.posWeighted / Math.max(q.impressions, 1)) * 10) / 10,
+          topPage: sortedPages[0]?.[0] ?? null,
+        };
+      })
+      .sort((a, b) => b.impressions - a.impressions)
+      .slice(0, 50);
+
+    const cannibalizationPairs = [...byQuery.values()]
+      .filter((q) => q.impressions >= 50 && q.pages.size >= 2)
+      .map((q) => {
+        const sortedPages = [...q.pages.entries()].sort((a, b) => b[1].impressions - a[1].impressions);
+        const [leadPage, lead] = sortedPages[0]!;
+        const [rivalPage, rival] = sortedPages[1]!;
+        return {
+          query: q.query,
+          totalImpressions: q.impressions,
+          leadPage,
+          leadImpressions: lead.impressions,
+          leadPosition: Math.round((lead.posWeighted / Math.max(lead.impressions, 1)) * 10) / 10,
+          rivalPage,
+          rivalImpressions: rival.impressions,
+          rivalPosition: Math.round((rival.posWeighted / Math.max(rival.impressions, 1)) * 10) / 10,
+        };
+      })
+      .filter((p) => p.leadImpressions > 0 && p.rivalImpressions / p.leadImpressions >= 0.25)
+      .sort((a, b) => b.totalImpressions - a.totalImpressions)
+      .slice(0, 25);
+
+    const recentByPage28 = aggregatePageRows(rows28);
+    const contentDecay = priorPageRows
+      .map((r) => {
+        const url = comparableUrl(r.keys[0] ?? "") ?? r.keys[0] ?? "";
+        if (!url || r.impressions < 50) return null;
+        const recent = recentByPage28.get(url);
+        const recentImpressions = recent?.impressions ?? 0;
+        const recentClicks = recent?.clicks ?? 0;
+        const dropPct = (r.impressions - recentImpressions) / r.impressions;
+        if (dropPct < 0.3) return null;
+        return {
+          url,
+          recentImpressions,
+          priorImpressions: r.impressions,
+          recentClicks,
+          priorClicks: r.clicks,
+          dropPct: Math.round(dropPct * 1000) / 1000,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.priorImpressions - a.priorImpressions)
+      .slice(0, 25);
+
+    const searchAppearances = appearanceRows
+      .filter((r) => r.keys[0])
+      .map((r) => ({
+        appearance: r.keys[0]!,
+        impressions: r.impressions,
+        clicks: r.clicks,
+        ctr: Math.round(r.ctr * 10000) / 10000,
+        position: Math.round(r.position * 10) / 10,
+      }))
+      .sort((a, b) => b.impressions - a.impressions);
+
     const stats = {
       window: { startDate, endDate },
+      window28: { startDate: startDate28, endDate },
       rows: rows.length,
       matchedKeywords: byKeyword.size,
       trackedKeywords: keywords.length,
       siteTotals: totals ? { ...totals, startDate, endDate } : null,
+      unmatchedQueries,
+      cannibalizationPairs,
+      contentDecay,
+      searchAppearances,
       pulledOn: info.today,
     };
     await db.updateIntegration(env.ctx.db, sprint.companyId, integration.id, { last_pull_at: now, last_error: null, status: "connected", stats });
@@ -536,6 +644,8 @@ export async function gscInspectUrl(env: Env, companyId: string, params: Params)
   }));
 }
 
+const ALLOWED_GSC_DIMENSIONS = new Set(["page", "query", "searchAppearance", "device", "country", "date"]);
+
 export async function gscQuery(env: Env, companyId: string, params: Params) {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   const info = await companyInfo(env, companyId);
@@ -545,6 +655,8 @@ export async function gscQuery(env: Env, companyId: string, params: Params) {
   const limit = num(params, "limit", { integer: true, min: 1, max: 500 }) ?? 100;
   const page = str(params, "page", { max: 2000 });
   const query = str(params, "query", { max: 200 });
+  const rawDims = Array.isArray(params.dimensions) ? params.dimensions.filter((d): d is string => typeof d === "string" && ALLOWED_GSC_DIMENSIONS.has(d)) : [];
+  const dimensions = rawDims.length > 0 ? [...new Set(rawDims)].slice(0, 3) : ["page", "query"];
   const filters: Array<Record<string, string>> = [];
   if (page) filters.push({ dimension: "page", operator: "equals", expression: urlParam(page, sprint.siteUrl) });
   if (query) filters.push({ dimension: "query", operator: "contains", expression: query });
@@ -554,16 +666,23 @@ export async function gscQuery(env: Env, companyId: string, params: Params) {
     const rows = await querySearchAnalytics(env.fetch, accessToken, propertyUrl!, {
       startDate,
       endDate,
-      dimensions: ["page", "query"],
+      dimensions,
       rowLimit: 5000,
       ...(filters.length > 0 ? { dimensionFilterGroups: [{ groupType: "and", filters }] } : {}),
     });
+    const isDefault = dimensions.length === 2 && dimensions[0] === "page" && dimensions[1] === "query";
     const filtered = rows
       .filter((r) => (minPos == null || r.position >= minPos) && (maxPos == null || r.position <= maxPos))
       .sort((a, b) => b.impressions - a.impressions)
       .slice(0, limit)
-      .map((r) => ({ page: r.keys[0], query: r.keys[1], position: Math.round(r.position * 10) / 10, impressions: r.impressions, clicks: r.clicks, ctr: Math.round(r.ctr * 10000) / 10000 }));
-    return { sprintId: sprint.id, propertyUrl, window: { startDate, endDate }, totalRows: rows.length, rows: filtered };
+      .map((r) => {
+        const base = { position: Math.round(r.position * 10) / 10, impressions: r.impressions, clicks: r.clicks, ctr: Math.round(r.ctr * 10000) / 10000 };
+        if (isDefault) return { page: r.keys[0], query: r.keys[1], ...base };
+        const keyed: Record<string, unknown> = {};
+        dimensions.forEach((dim, i) => { keyed[dim] = r.keys[i] ?? null; });
+        return { ...keyed, ...base };
+      });
+    return { sprintId: sprint.id, propertyUrl, window: { startDate, endDate }, dimensions, totalRows: rows.length, rows: filtered };
   });
 }
 
@@ -621,7 +740,7 @@ export async function gscVerificationToken(env: Env, companyId: string, params: 
   const change = verificationChange(result.method, result.token);
   const wp = await sprintVerifyRoute(env, sprint);
   const google = { ...((sprint.verification.google as Record<string, unknown>) ?? {}), method: result.method, token: result.token, site, property: propertyFor(site), requestedAt: env.now().toISOString(), serviceAccountEmail: sa.email };
-  await db.updateSprint(env.ctx.db, companyId, sprint.id, { verification: { ...sprint.verification, google } });
+  await db.setVerificationKey(env.ctx.db, companyId, sprint.id, "google", google);
   if (change.kind === "dns") {
     await addNeedsYou(env, info, sprint, dnsTxtItem(sprint, result.token, taskId ? [taskId] : []));
   }
@@ -679,7 +798,7 @@ export async function gscVerifySite(env: Env, companyId: string, actor: Actor, p
     settings: { ...integration.settings, auth: "service_account", serviceAccountEmail: sa.email },
   });
   const google = { ...((sprint.verification.google as Record<string, unknown>) ?? {}), method, site, property, verifiedAt: env.now().toISOString(), owners: owners.slice(0, 10), addedToSearchConsole: added };
-  await db.updateSprint(env.ctx.db, companyId, sprint.id, { verification: { ...sprint.verification, google } });
+  await db.setVerificationKey(env.ctx.db, companyId, sprint.id, "google", google);
   for (const key of ["gsc_access", "gsc_dns", "gsc_reconnect"]) await resolveNeedsYou(env, info, sprint, key, "the service account").catch(() => undefined);
   await setVerifyFailure(env, (await db.getSprint(env.ctx.db, companyId, sprint.id)) ?? sprint, "google", null).catch(() => undefined);
   let sitemap: { submitted: boolean; sitemapUrl: string; error?: string } | null = null;

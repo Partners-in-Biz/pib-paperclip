@@ -1,5 +1,5 @@
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
-import { SYSTEM_CAUSING_ACTOR } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type ClassedWakeCausingActor } from "./heartbeat/causing-actor.js";
 import { createLiveEventDelivery } from "../realtime/live-event-delivery.js";
 import { createLiveRunEventRedactor } from "./live-run-event-redaction.js";
 import { projectInstanceSecretService } from "./project-instance-secrets.js";
@@ -77,7 +77,10 @@ import {
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
-import { badRequest } from "../errors.js";
+import { badRequest, forbidden, unprocessable } from "../errors.js";
+import { financeService } from "./finance.js";
+import { costService } from "./costs.js";
+import { z } from "zod";
 import type { PluginEventBus } from "./plugin-event-bus.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -126,6 +129,14 @@ const DNS_LOOKUP_TIMEOUT_MS = 5_000;
 /** Only these protocols are allowed for plugin HTTP requests. */
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const TELEMETRY_EVENT_NAME_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * PAR-16728: the plugin keys that may call `costs.byUser`, whatever their manifest declares.
+ * The report is every member's spend, so declaring `costs.by-user.read` is not enough: a plugin
+ * installed from a zip could declare it. Plugin keys are unique per instance. Adding a key here
+ * is a product decision (PAR-16278), not a code fix.
+ */
+export const COSTS_BY_USER_PLUGIN_KEYS: ReadonlySet<string> = new Set(["partnersinbiz.cockpit"]);
 
 /**
  * Validate a URL for plugin fetch: protocol whitelist + private IP blocking.
@@ -752,6 +763,27 @@ function assertPluginWakeSourceAllowed(contextSource: unknown): void {
   }
 }
 
+/** Totals skip this source (finance.ts); only the host's provider import may write it. */
+const RESERVED_FINANCE_SOURCE = "provider_cost_report";
+
+/** Receipt fields a plugin may set on a finance event; companyId and the key are handled apart. */
+const PLUGIN_FINANCE_EVENT_FIELDS = [
+  "eventKind", "direction", "biller", "amountCents", "currency", "estimated", "responsibleUserId",
+  "agentId", "issueId", "projectId", "goalId", "heartbeatRunId", "costEventId",
+  "billingCode", "description", "provider", "pricingTier", "region", "model",
+  "quantity", "unit", "externalInvoiceId", "metadataJson",
+] as const;
+
+/** Same dates the cost routes accept (routes/costs.ts reportDateSchema): ISO date, or ISO timestamp with offset. */
+const costReportDateSchema = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
+
+function parsePluginCostDate(name: "from" | "to", value: unknown): Date | undefined {
+  if (value === undefined || value === null) return undefined;
+  const date = costReportDateSchema.safeParse(value).success ? new Date(value as string) : null;
+  if (!date || Number.isNaN(date.getTime())) throw unprocessable(`invalid '${name}' date`);
+  return date;
+}
+
 export function buildHostServices(
   db: Db,
   pluginId: string,
@@ -1149,6 +1181,43 @@ export function buildHostServices(
       throw new Error(`actorUserId "${userId}" has viewer (read-only) access and cannot take this write action`);
     }
   };
+
+  /**
+   * PAR-17088: the causing actor of a plugin's `requestWakeup(s)`. In order: a
+   * person the plugin names (an active member of the company, viewers too: the
+   * wake is judged as them, never more); an agent run it names (a run of this
+   * company, its agent read from the run row; a named agent must match); the
+   * run the host proved made this tool call. With none, the wake is the
+   * plugin's own job. A named actor core cannot verify is refused
+   * (`plugin_request`, class `none`), never a job.
+   */
+  const pluginWakeCausingActor = async (
+    companyId: string,
+    params: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null },
+    context: WorkerHostCallContext | undefined,
+  ): Promise<ClassedWakeCausingActor> => {
+    const named = (value: string | null | undefined) => (typeof value === "string" && value.trim() ? value : null);
+    const userId = named(params.actorUserId), runId = named(params.actorRunId), agentId = named(params.actorAgentId);
+    if (userId) {
+      const member = await requireActiveHumanMember(companyId, userId, { allowViewer: true }).then(() => true, () => false);
+      return member ? { type: "user", userId } : systemCausingActor("plugin_request");
+    }
+    if (runId) {
+      const [run] = await db.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, companyId))).limit(1);
+      if (!run || (agentId && agentId !== run.agentId)) return systemCausingActor("plugin_request");
+      return { type: "agent", agentId: run.agentId, runId };
+    }
+    if (agentId) return systemCausingActor("plugin_request");
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.companyId === companyId ? scope.toolRun : null;
+    if (toolRun?.agentId && toolRun.runId) return { type: "agent", agentId: toolRun.agentId, runId: toolRun.runId };
+    return systemCausingActor("plugin_job");
+  };
+  const pluginWakeRequestedBy = (cause: ClassedWakeCausingActor) =>
+    cause.type === "user" ? { requestedByActorType: "user" as const, requestedByActorId: cause.userId }
+      : cause.type === "agent" ? { requestedByActorType: "agent" as const, requestedByActorId: cause.agentId }
+      : { requestedByActorType: "system" as const, requestedByActorId: pluginId };
 
   /**
    * Wake the assignee of a continuation issue after a plugin-relayed board-user
@@ -1914,6 +1983,59 @@ export function buildHostServices(
       },
     },
 
+    finance: {
+      async recordEvent(params) {
+        const input = (params ?? {}) as unknown as Record<string, unknown>;
+        const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
+        if (!companyId) throw unprocessable("companyId is required");
+        const rawKey = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
+        if (!rawKey) throw unprocessable("idempotencyKey is required");
+        const metadata = input.metadataJson;
+        if (metadata && typeof metadata === "object" && (metadata as Record<string, unknown>).source === RESERVED_FINANCE_SOURCE) {
+          throw unprocessable(`metadataJson.source "${RESERVED_FINANCE_SOURCE}" is reserved for the host`);
+        }
+        const occurredAt = typeof input.occurredAt === "string" ? new Date(input.occurredAt) : null;
+        if (!occurredAt || Number.isNaN(occurredAt.getTime())) throw unprocessable("occurredAt must be an ISO timestamp");
+        await ensurePluginAvailableForCompany(companyId);
+        // Only the listed receipt fields reach the ledger: no row id, no adapter type, and the
+        // member is what the plugin sent; the run's person is never copied in (plan PAR-16281 D2).
+        const data: Record<string, unknown> = {};
+        for (const field of PLUGIN_FINANCE_EVENT_FIELDS) {
+          if (input[field] !== undefined) data[field] = input[field];
+        }
+        const { event, created } = await financeService(db).recordEvent(
+          companyId,
+          {
+            ...(data as Omit<Parameters<ReturnType<typeof financeService>["recordEvent"]>[1], "occurredAt">),
+            idempotencyKey: `plugin:${pluginKey}:${rawKey}`,
+            occurredAt,
+          },
+          { actorType: "plugin", actorId: pluginId },
+        );
+        return { id: event.id, created };
+      },
+    },
+
+    costs: {
+      // PAR-16298 (plan PAR-16281 D4): the route's own aggregation, so the report cannot drift from
+      // Costs -> By user. The SDK gate already holds the company to the invocation's; the owner
+      // check stays in the plugin, because a worker-to-host call carries no person. Only the
+      // plugin keys in COSTS_BY_USER_PLUGIN_KEYS get past the first line (PAR-16728).
+      async byUser(params) {
+        if (!COSTS_BY_USER_PLUGIN_KEYS.has(pluginKey)) {
+          throw forbidden(`Plugin ${pluginKey} may not read spend per member`);
+        }
+        const input = (params ?? {}) as unknown as Record<string, unknown>;
+        const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
+        if (!companyId) throw unprocessable("companyId is required");
+        const from = parsePluginCostDate("from", input.from);
+        const to = parsePluginCostDate("to", input.to);
+        if (from && to && from > to) throw unprocessable("from must not be after to");
+        await ensurePluginAvailableForCompany(companyId);
+        return costService(db).byUser(companyId, from || to ? { from, to } : undefined);
+      },
+    },
+
     telemetry: {
       async track(params) {
         const eventName = String(params.eventName ?? "").trim();
@@ -2547,7 +2669,7 @@ export function buildHostServices(
             : {}),
         };
       },
-      async requestWakeup(params) {
+      async requestWakeup(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         assertPluginWakeSourceAllowed(params.contextSource);
         await ensurePluginAvailableForCompany(companyId);
@@ -2571,8 +2693,9 @@ export function buildHostServices(
           throw new Error(budgetBlock.reason);
         }
         const contextSource = params.contextSource ?? "plugin.issue.requestWakeup";
+        const causingActor = await pluginWakeCausingActor(companyId, params, context);
         const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor,
           source: "assignment",
           triggerDetail: "system",
           reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -2584,8 +2707,7 @@ export function buildHostServices(
             contextSource,
           },
           idempotencyKey: params.idempotencyKey ?? null,
-          requestedByActorType: "system",
-          requestedByActorId: pluginId,
+          ...pluginWakeRequestedBy(causingActor),
           contextSnapshot: {
             issueId: issue.id,
             taskId: issue.id,
@@ -2615,10 +2737,11 @@ export function buildHostServices(
         });
         return { queued: Boolean(run), runId: run?.id ?? null };
       },
-      async requestWakeups(params) {
+      async requestWakeups(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         assertPluginWakeSourceAllowed(params.contextSource);
         await ensurePluginAvailableForCompany(companyId);
+        const causingActor = await pluginWakeCausingActor(companyId, params, context);
         const results = [];
         for (const issueId of [...new Set(params.issueIds)]) {
           const issue = requireInCompany("Issue", await issues.getById(issueId), companyId);
@@ -2642,7 +2765,7 @@ export function buildHostServices(
           }
           const contextSource = params.contextSource ?? "plugin.issue.requestWakeups";
           const run = await heartbeat.wakeup(issue.assigneeAgentId, {
-            causingActor: SYSTEM_CAUSING_ACTOR,
+            causingActor,
             source: "assignment",
             triggerDetail: "system",
             reason: params.reason ?? "plugin_issue_wakeup_requested",
@@ -2654,8 +2777,7 @@ export function buildHostServices(
               contextSource,
             },
             idempotencyKey: params.idempotencyKeyPrefix ? `${params.idempotencyKeyPrefix}:${issue.id}` : null,
-            requestedByActorType: "system",
-            requestedByActorId: pluginId,
+            ...pluginWakeRequestedBy(causingActor),
             contextSnapshot: {
               issueId: issue.id,
               taskId: issue.id,
@@ -3242,7 +3364,7 @@ export function buildHostServices(
         const agent = await agents.getById(params.agentId);
         requireInCompany("Agent", agent, companyId);
         const run = await heartbeat.wakeup(params.agentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: systemCausingActor("plugin_job"),
           source: "automation",
           triggerDetail: "system",
           reason: params.reason ?? null,
@@ -3739,7 +3861,7 @@ export function buildHostServices(
         if (!session) throw new Error(`Session not found: ${params.sessionId}`);
 
         const run = await heartbeat.wakeup(session.agentId, {
-          causingActor: SYSTEM_CAUSING_ACTOR,
+          causingActor: systemCausingActor("plugin_session_message"),
           source: "automation",
           triggerDetail: "system",
           reason: params.reason ?? null,

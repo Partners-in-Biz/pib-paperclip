@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { GEMINI_CLIP_MAX_SECONDS } from "../src/music/gemini-music.js";
+import { lyriaUsd, usdToCredits } from "../src/gemini/price.js";
 import { MAX_PROMPT_CHARS, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_SECONDS, musicCredits, STABLE_AUDIO_USD_PER_GENERATION } from "../src/music/stable-audio-price.js";
-import { MUSIC_MAX_PROMPT_CHARS, MUSIC_MAX_SECONDS as UI_MAX, MUSIC_DEFAULT_SECONDS as UI_DEFAULT, MUSIC_PRICE_LABEL, musicParams, musicUsageLine } from "../src/ui/editor/audio-track.js";
+import { MUSIC_MAX_PROMPT_CHARS, MUSIC_MAX_SECONDS as UI_MAX, MUSIC_DEFAULT_SECONDS as UI_DEFAULT, GEMINI_CLIP_MAX_SECONDS as UI_CLIP_MAX, MUSIC_PRICE_LABEL, musicParams, musicPlan, musicUsageLine } from "../src/ui/editor/audio-track.js";
 import { createEditorStore, MUSIC_UNKNOWN_MESSAGE, type EditorApi } from "../src/ui/editor/editor-store.js";
 
 const doc = (clips: string[]) => ({ schemaVersion: 1, project: { size: "9:16", width: 1080, height: 1920, fps: 30 }, tracks: [{ id: "v1", kind: "video", clips: clips.map((id) => ({ id })) }] });
@@ -13,6 +15,17 @@ describe("music form", () => {
     expect(UI_DEFAULT).toBe(MUSIC_DEFAULT_SECONDS);
     expect(MUSIC_PRICE_LABEL).toBe(`USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} · ${musicCredits()} credits`);
     expect(MUSIC_PRICE_LABEL).toBe("USD 0.08 · 1.28 credits");
+  });
+  it("shows the Lyria model and USD price chosen from the length, mirroring the server", () => {
+    expect(UI_CLIP_MAX).toBe(GEMINI_CLIP_MAX_SECONDS);
+    for (const [secs, model] of [[1, "lyria-3-clip-preview"], [30, "lyria-3-clip-preview"], [31, "lyria-3.5"], [180, "lyria-3.5"]] as const) {
+      const plan = musicPlan("gemini", secs);
+      expect(plan.usd).toBe(lyriaUsd(model));
+      expect(plan.credits).toBe(usdToCredits(plan.usd));
+    }
+    expect(musicPlan("gemini", 30).label).toBe("Lyria 3 Clip · USD 0.04 · 0.64 credits");
+    expect(musicPlan(undefined, 31).label).toBe("Lyria 3.5 · USD 0.08 · 1.28 credits");
+    expect(musicPlan("stability", 10).label).toBe("Stable Audio 2.5 · USD 0.08 · 1.28 credits");
   });
   it("trims the prompt and refuses empty, over-long and out-of-range input", () => {
     expect(musicParams("  calm piano ", "30", 2)).toEqual({ prompt: "calm piano", duration: 30, at: 2 });

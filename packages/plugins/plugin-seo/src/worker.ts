@@ -28,6 +28,7 @@ import {
   registerModuleWatch,
   registerMonthlyFocusReplies,
   registerRoleWatch,
+  onPartnerApprovalDecided,
   SETUP_STATUS_ROUTE,
   rememberPluginUiBase,
   startHire,
@@ -63,6 +64,7 @@ import { asParams, assignableUser, companyInfo, createEnv, errorMessage, reqStr,
 import { gscConnectStart, gscDisconnect, gscOauthComplete } from "./service/gsc.js";
 import { deliverPreviewAnswers, handStuckPreviewsToSenior, nudgeStalledReviews, previewRows, refreshStalePreviews, reviveOrphanedChanges } from "./service/preview.js";
 import { handleCancelledPreviews } from "./service/cancel.js";
+import { applyPartnerPreviewDecision } from "./service/partner-approval.js";
 import { DRAFT_CLOSED_EVENT, DRAFT_KEPT_EVENT, DRAFT_RESULT_EVENT, draftApprovalRequests, onDraftClosed, onDraftKept, onDraftResult, retryHandovers } from "./service/client-signoff.js";
 import { onSiteChanged, SITE_CHANGED_EVENT, syncApplyWindows, syncSignoff, syncWindowForIssue } from "./service/signoff.js";
 import { loadFacts } from "./service/facts.js";
@@ -93,6 +95,7 @@ import { siteLinkView, siteProjectOptions, wordPressSiteOptions } from "./servic
 import { sprintWordPressSite } from "./service/wordpress.js";
 import { loadServiceAccount } from "./service/google-access.js";
 import { SEO_TOOLS, GROWTH_TOOLS } from "./tools.js";
+import { heldSprintRefusal } from "./held-tools.js";
 import { registerSeoTools } from "./growth-host.js";
 
 let env: Env | null = null;
@@ -187,6 +190,8 @@ const plugin = definePlugin({
     ctx.events.on(DRAFT_KEPT_EVENT, async (event) => {
       await onDraftKept(e, event).catch((error) => ctx.logger.info("SEO draft edit not recorded", { error: errorMessage(error) }));
     });
+    // M6: a partner organization approved (or asked changes to) a previewed page inside Paperclip: applied by the cockpit's own decision handler, once.
+    onPartnerApprovalDecided(ctx, ["seo_report"], (decided, companyId) => applyPartnerPreviewDecision(e, companyId, decided));
     // The CRM's word that an agent write on an approved page went through: the preview counts as applied (PAR-9131 Q16).
     ctx.events.on(SITE_CHANGED_EVENT, async (event) => {
       if (!event.companyId) return;
@@ -200,7 +205,7 @@ const plugin = definePlugin({
       try {
         await (async () => {
           if (await onNeedsYouIssueUpdated(e, companyId, issueId)) return;
-          if (await onBuildIssueUpdated(e, companyId, issueId)) return;
+          if (await onBuildIssueUpdated(e, companyId, issueId, event.actorType === "user" && event.actorId ? { actorUserId: event.actorId } : {})) return;
           // A page group of a site-wide task: sync it, open the next group, wake the task when the last one closes.
           if (await onChunkIssueUpdated(e, companyId, issueId)) return;
           // An agent's close of a task issue is checked first: reopened when the sprint data does not show the work,
@@ -334,6 +339,9 @@ async function runTool(e: Env, name: string, params: unknown, run: ToolRunContex
       if ("refused" in limited) return toolFail(`Access refused: ${limited.refused}.`);
       params = limited.params;
     }
+    // A paused or archived sprint goes fully still: an agent's call that would do work on it is refused (PAR-15785).
+    const held = await heldSprintRefusal(e, run.companyId, name, asParams(params));
+    if (held) return toolFail(held);
     const data = await dispatch(e, run.companyId, await toolActor(e.ctx, run), name, params);
     // MCP clients need structuredContent to be an object: never return null, arrays or bare values.
     return toolOk(toolSummary(name, data), data);

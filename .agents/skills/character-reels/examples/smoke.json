@@ -1,0 +1,71 @@
+{
+  "fps": 30,
+  "world": {
+    "px_per_cm": 6.0,
+    "floor_y": 1560
+  },
+  "background": {
+    "top": "#0B1020",
+    "bottom": "#1E3A5F",
+    "floor": "#14213A"
+  },
+  "voiceover": "placeholder/vo.wav",
+  "music": "placeholder/music_loop.wav",
+  "music_db": -16,
+  "tail_s": 0.6,
+  "character": {
+    "height_cm": 170,
+    "x": 430,
+    "reference_pose": "idle",
+    "talk_pose": "talk",
+    "enter": "left",
+    "poses": {
+      "idle": "placeholder/pose_idle.png",
+      "talk": "placeholder/pose_talk.png",
+      "point": "placeholder/pose_point.png",
+      "wave": "placeholder/pose_wave.png"
+    }
+  },
+  "props": [
+    {
+      "image": "placeholder/prop_desk.png",
+      "height_cm": 75,
+      "x": 760,
+      "front": false
+    }
+  ],
+  "beats": [
+    {
+      "at": 0.0,
+      "pose": "wave"
+    },
+    {
+      "at": 1.6,
+      "pose": "idle"
+    },
+    {
+      "at": 4.6,
+      "pose": "point"
+    },
+    {
+      "at": 6.2,
+      "pose": "idle"
+    }
+  ],
+  "hook": {
+    "text": "Smoke test: the character-reels rig",
+    "until": 2.4
+  },
+  "script": [
+    "This is the character reels rig.",
+    "Captions follow the voice track.",
+    "Text stays inside the safe zone.",
+    "Keyframes land every two seconds."
+  ],
+  "text": {
+    "color": "#FFFFFF",
+    "accent": "#0F172A",
+    "hook_size": 76,
+    "caption_size": 60
+  }
+}

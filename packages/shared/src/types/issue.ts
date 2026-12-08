@@ -1,3 +1,8 @@
+import type {
+  IssueExternalAuthor,
+  IssueExternalVisibility,
+  IssueSharedCopy,
+} from "./partner-shared-projects.js";
 import type { ChatProvider } from "./chat-channels.js";
 import type { TaskWorkspaceIntent, TaskWorkspacePendingSelection } from "./task-workspace.js";
 import type { ExecutionProjection, ExecutionBlocker, TaskInterruptionPresentation } from "./execution-projection.js";
@@ -909,6 +914,12 @@ export interface Issue {
   parentId: string | null;
   /** Present on current API responses; optional for compatibility with older plugin payloads. */
   visibility?: IssueVisibility;
+  /** Marked shared with the project's partners (M4). Anything but `shared` is internal. */
+  externalVisibility?: IssueExternalVisibility;
+  /** Single-task read only: the text partners read, or null when the task is not shared. */
+  sharedCopy?: IssueSharedCopy | null;
+  /** Single-task read only: present when the task came from a partner's accepted proposal. */
+  externalAuthor?: IssueExternalAuthor;
   privacyRootIssueId?: string | null;
   /** Immediate task from which private access flows downward, including chat handoffs. */
   privacyParentIssueId?: string | null;
@@ -1096,6 +1107,12 @@ export interface IssueComment {
   fastResponseRequestId?: string | null;
   authorAgentId: string | null;
   authorUserId: string | null;
+  /** Resolved human or agent display name (server-enriched on read). */
+  authorName?: string | null;
+  /** Resolved human email when authored by a company user (server-enriched on read). */
+  authorEmail?: string | null;
+  /** Resolved company membership role (e.g. owner, admin, member) when authored by a company user. */
+  authorRole?: string | null;
   /** Responsible user attribution. Legacy and plugin-provided comment values may omit it. */
   onBehalfOfUserId?: string | null;
   createdByRunId?: string | null;
@@ -1111,6 +1128,8 @@ export interface IssueComment {
   deletedByUserId?: string | null;
   deletedByRunId?: string | null;
   sourceTrust?: SourceTrustMetadata | null;
+  /** Marked shared with the task's project partners (M4): `shared`; anything else is internal (`IssueCommentVisibility`). */
+  visibility?: string;
   followUpRequested?: boolean;
   /**
    * Only on the answer to a new comment: the assignee is not on the list of

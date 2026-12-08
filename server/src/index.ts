@@ -104,6 +104,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { Server, RequestListener } from "node:http";
 import { createPaperclipHttpServer } from "./http/server.js";
 import { resolve } from "node:path";
+import { registerDeadlineWork } from "./services/deadline-work.js";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { pathToFileURL } from "node:url";
@@ -1995,15 +1996,16 @@ async function startServerWithDatabaseTeardown(
           personalNotesTickInFlight = false;
         }
       };
-      const personalNotesTimer = setInterval(() => {
-        if (heartbeatSchedulerStopped) {
-          clearInterval(personalNotesTimer);
-          return;
-        }
-        void runPersonalNotesTick();
-      }, 30_000);
-      personalNotesTimer.unref?.();
-      void runPersonalNotesTick();
+      // Personal-notes handoffs run as deadline work like routines: the lane sleeps
+      // until the earliest pending note and wakes when a schedule changes, so an
+      // idle instance issues no periodic queries (no fixed poll interval).
+      const personalNoteHandoffs = registerDeadlineWork(deliveryWork, DELIVERY_QUEUES.personalNoteHandoffs, {
+        run: () => runPersonalNotesTick(),
+        next: () => personalNotesSvc.nextScheduledHandoffAt(),
+        canRun: () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped,
+        retryMs: config.heartbeatSchedulerIntervalMs,
+      });
+      trackHeartbeatSchedulerWork(personalNoteHandoffs.ready);
     };
     trackHeartbeatSchedulerWork(runStartupHousekeeping().then(() => {
       if (!heartbeatSchedulerStopped) startHeartbeatScheduler();

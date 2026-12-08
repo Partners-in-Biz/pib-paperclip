@@ -9,6 +9,7 @@ import { agents, authUsers, companies, companyMemberships, createDb, issues } fr
 import { heartbeatService } from "../services/heartbeat.js";
 import { recoveryPostgresSupport, startRecoveryPostgres } from "./helpers/recovery-postgres.js";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 // PAR-14337: the run's shared ssh connection closes at every terminal end,
 // including after an earlier teardown failure. PAR-14564: never while native
@@ -105,7 +106,7 @@ describe.skipIf(!recoveryPostgresSupport.supported)("heartbeat closes the run's 
       adapterConfig: {}, runtimeConfig: { heartbeat: { wakeOnDemand: true } }, permissions: {} });
     const [issue] = await db.insert(issues).values({ companyId, title: "Task", status: "todo",
       assigneeAgentId: agentId, responsibleUserId: userId }).returning();
-    const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual",
+    const run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual",
       contextSnapshot: { issueId: issue!.id } });
     expect(run).not.toBeNull();
     return run!.id;

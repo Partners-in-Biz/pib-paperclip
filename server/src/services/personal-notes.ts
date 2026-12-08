@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import {
   agents,
   issues,
@@ -22,6 +22,7 @@ import { badRequest, notFound } from "../errors.js";
 import { issueService } from "./issues.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 
 type PersonalNoteRow = typeof personalNotes.$inferSelect;
 
@@ -451,6 +452,8 @@ export function personalNoteService(db: Db, deps: PersonalNoteServiceDeps = {}) 
         .returning({ id: personalNotes.id });
 
       if (!updated[0]) throw notFound("Note not found");
+      // Wake the handoff deadline lane: it sleeps until the earliest pending note.
+      await notifyDeliveryWork(db, DELIVERY_QUEUES.personalNoteHandoffs);
       const full = await selectNoteById(companyId, userId, noteId);
       if (!full) throw notFound("Note not found");
       return full;
@@ -644,6 +647,17 @@ export function personalNoteService(db: Db, deps: PersonalNoteServiceDeps = {}) 
       const full = await selectNoteById(companyId, userId, noteId);
       if (!full) throw notFound("Note not found");
       return full;
+    },
+
+    /** The earliest pending scheduled handoff (ms), or null when none is pending. */
+    async nextScheduledHandoffAt(): Promise<number | null> {
+      const [row] = await db
+        .select({ at: personalNotes.scheduledFor })
+        .from(personalNotes)
+        .where(and(eq(personalNotes.scheduledStatus, "pending"), sql`${personalNotes.scheduledFor} is not null`))
+        .orderBy(asc(personalNotes.scheduledFor))
+        .limit(1);
+      return row?.at?.getTime() ?? null;
     },
 
     async tickScheduledHandoffs(now = new Date()): Promise<{ checked: number; dispatched: number; failed: number }> {

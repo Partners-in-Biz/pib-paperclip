@@ -1,8 +1,12 @@
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, loadVoiceConfig, validGeminiVoice, validVoice, XAI_VOICES, type VoiceProvider, type VoiceSettings } from "./config.js";
+import { DEFAULT_GEMINI_VOICE, GEMINI_VOICES, loadVoiceConfig, validGeminiVoice, validLiveVoiceId, validVoice, XAI_VOICES, type VoiceProvider, type VoiceSettings } from "./config.js";
 import { SPEAK_DAILY_CHAR_CAP, SPEAK_DEADLINE_MS, SPEAK_MAX_CHARS, SPEAK_MIN_CHARS, PROVIDER_TIMEOUT_MS, TTS_SAMPLE_RATE } from "./limits.js";
 import { cleanStyle, geminiSpeak, xaiSpeak, type TtsOutcome } from "./tts.js";
-import { XAI_REALTIME_URL, XAI_VOICE_MODEL } from "./namespace.js";
+import { GEMINI_LIVE_MODEL, GEMINI_LIVE_WS_URL, GEMINI_VOICES_URL, XAI_REALTIME_URL, XAI_VOICE_MODEL } from "./namespace.js";
+import { mintGeminiLiveToken } from "./gemini-live.js";
+import { LIVE_SLICE_MINUTES, LIVE_THINKING_LEVELS, liveSliceMicroUsd, validThinkingLevel, type LiveThinkingLevel } from "./live-price.js";
+import { releaseLiveSlice, reserveLiveSlice } from "./spend.js";
+import { GEMINI_TTS_MICRO_USD_PER_CHAR, GROK_LIVE_MICRO_USD_PER_MIN, XAI_TTS_MICRO_USD_PER_CHAR, newFinanceId, recordVoiceFinance } from "./finance.js";
 import { baseMime, MAX_AUDIO_BYTES, mintLiveToken, transcribe, VoiceError } from "./xai.js";
 type FetchLike = typeof fetch;
 
@@ -19,7 +23,7 @@ async function requireKey(ctx: PluginContext, companyId: string) {
   const loaded = await loadVoiceConfig(ctx, companyId);
   const apiKey = await loaded.secrets.get("xaiApiKey");
   if (!apiKey) throw new VoiceError("Voice is not set up yet. Save the xAI key in Voice settings.");
-  return { apiKey, settings: loaded.settings };
+  return { apiKey, settings: loaded.settings, secrets: loaded.secrets };
 }
 
 /** Agent names help the transcriber spell them; failures here never block a note. */
@@ -96,6 +100,10 @@ export interface AgentVoiceProfile {
   grokVoice?: string;
   geminiVoice?: string;
   geminiStyle?: string;
+  /** The Gemini Live voice (Google's preset list); falls back to `geminiVoice`, then the company voice. */
+  liveVoice?: string;
+  /** The Gemini Live thinking level; falls back to the company `liveThinkingLevel`. */
+  thinkingLevel?: LiveThinkingLevel;
 }
 
 /** The agent must belong to the caller's company; a state key per foreign agent id is never read or written. */
@@ -117,7 +125,11 @@ async function readProfile(ctx: PluginContext, agentId: string): Promise<AgentVo
     const style = cleanStyle(raw.geminiStyle);
     if (grok) profile.grokVoice = grok;
     if (gemini) profile.geminiVoice = gemini;
+    const live = validLiveVoiceId(raw.liveVoice);
+    const thinking = validThinkingLevel(raw.thinkingLevel);
     if (style) profile.geminiStyle = style;
+    if (live) profile.liveVoice = live;
+    if (thinking) profile.thinkingLevel = thinking;
   }
   if (!profile.grokVoice) {
     const legacy = validVoice(await ctx.state.get(agentScope(agentId)));
@@ -157,10 +169,98 @@ export async function agentVoiceData(ctx: PluginContext, companyId: string | nul
   const raw = loaded?.config.geminiApiKey;
   return {
     profile,
-    company: { grokVoice: loaded?.settings.voice ?? "eve", geminiVoice: loaded?.settings.geminiVoice ?? DEFAULT_GEMINI_VOICE },
+    company: {
+      grokVoice: loaded?.settings.voice ?? "eve",
+      geminiVoice: loaded?.settings.geminiVoice ?? DEFAULT_GEMINI_VOICE,
+      thinkingLevel: loaded?.settings.liveThinkingLevel ?? "LOW",
+    },
+    thinkingLevels: [...LIVE_THINKING_LEVELS],
     geminiConfigured: raw != null && raw !== "",
     voices: { grok: [...XAI_VOICES], gemini: [...GEMINI_VOICES] },
   };
+}
+
+/** Google's Live voice list is cached 24 h in plugin state, per company. */
+export const LIVE_VOICES_TTL_MS = 24 * 60 * 60 * 1000;
+const voiceCacheScope = (companyId: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "live-voices", stateKey: "prebuilt" });
+
+interface VoiceCache {
+  fetchedAt: number;
+  voices: string[];
+}
+
+async function readVoiceCache(ctx: PluginContext, companyId: string): Promise<VoiceCache | null> {
+  try {
+    const saved = await ctx.state.get(voiceCacheScope(companyId));
+    if (!saved || typeof saved !== "object") return null;
+    const { fetchedAt, voices } = saved as Partial<VoiceCache>;
+    if (typeof fetchedAt !== "number" || !Array.isArray(voices)) return null;
+    const clean = voices.map((v) => validLiveVoiceId(v)).filter((v): v is string => v !== null);
+    return clean.length ? { fetchedAt, voices: clean } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the prebuilt voice names from `GET /v1beta/voices` and drops custom ones. Accepts `voices` entries as
+ * objects (`voiceName`, `name` or `id`, optionally `voices/` prefixed; `type`/`voiceType` of anything but PREBUILT
+ * is dropped; a `custom` flag or id drops it too) or plain strings.
+ */
+export function parseLiveVoices(body: unknown): string[] {
+  const list = body && typeof body === "object" ? (body as { voices?: unknown }).voices : null;
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    let raw: unknown = item;
+    if (item && typeof item === "object") {
+      const v = item as Record<string, unknown>;
+      const kind = String(v.type ?? v.voiceType ?? "prebuilt").toLowerCase();
+      if (!kind.includes("prebuilt") || v.custom === true || v.isCustom === true) continue;
+      raw = v.voiceName ?? v.name ?? v.id;
+    }
+    const id = validLiveVoiceId(typeof raw === "string" ? raw.replace(/^voices\//, "") : raw);
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    out.push(id);
+  }
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The Gemini Live preset voices. Fresh cache (under 24 h) answers without a call. Otherwise one GET to Google; on
+ * trouble the stale cache answers, else the built-in list. The key goes only in the request header, never in the
+ * answer, a log line or an error.
+ */
+export async function listLiveVoicesAction(ctx: PluginContext, context: PluginPerformActionContext, fetchImpl: FetchLike = fetch, now: number = Date.now()) {
+  const { companyId } = requireBoardUser(context);
+  const cached = await readVoiceCache(ctx, companyId);
+  if (cached && now - cached.fetchedAt < LIVE_VOICES_TTL_MS) return { voices: cached.voices, source: "cache" as const };
+  const loaded = await loadVoiceConfig(ctx, companyId);
+  let key: string | undefined;
+  try {
+    key = await loaded.secrets.get("geminiApiKey");
+  } catch {
+    key = undefined;
+  }
+  if (!key) throw new VoiceError("Gemini voices are not set up yet. Save a Gemini key in Voice settings.");
+  try {
+    const res = await fetchImpl(GEMINI_VOICES_URL, { method: "GET", headers: { "x-goog-api-key": key, Accept: "application/json" } });
+    if (!res.ok) throw new VoiceError(`Listing Gemini voices failed (${res.status}).`, res.status);
+    const voices = parseLiveVoices(await res.json());
+    if (!voices.length) throw new VoiceError("Gemini returned no voices.");
+    try {
+      await ctx.state.set(voiceCacheScope(companyId), { fetchedAt: now, voices });
+    } catch {
+      ctx.logger.warn("live voice list not cached", { companyId });
+    }
+    return { voices, source: "google" as const };
+  } catch (err) {
+    ctx.logger.warn("live voice list failed", { companyId, status: err instanceof VoiceError ? (err.status ?? null) : null });
+    if (cached) return { voices: cached.voices, source: "cache" as const };
+    return { voices: [...GEMINI_VOICES], source: "builtin" as const };
+  }
 }
 
 /** Saves (or, with an empty voice, clears) one agent's Grok voice. Unknown ids are refused. */
@@ -210,6 +310,24 @@ export async function setAgentVoiceProfileAction(ctx: PluginContext, params: Rec
     if (style) profile.geminiStyle = style;
     else delete profile.geminiStyle;
   }
+  if ("liveVoice" in params && params.liveVoice !== undefined) {
+    if (cleared(params.liveVoice)) delete profile.liveVoice;
+    else {
+      const voice = validLiveVoiceId(params.liveVoice);
+      if (!voice) throw new VoiceError("Unknown Live voice. Pick one from the list.");
+      // Keep Google's own spelling when the cached list has this voice.
+      const known = (await readVoiceCache(ctx, companyId))?.voices.find((v) => v.toLowerCase() === voice.toLowerCase());
+      profile.liveVoice = known ?? voice;
+    }
+  }
+  if ("thinkingLevel" in params && params.thinkingLevel !== undefined) {
+    if (cleared(params.thinkingLevel)) delete profile.thinkingLevel;
+    else {
+      const level = validThinkingLevel(params.thinkingLevel);
+      if (!level) throw new VoiceError(`Unknown thinking level. Pick one of: ${LIVE_THINKING_LEVELS.join(", ")}.`);
+      profile.thinkingLevel = level;
+    }
+  }
   await writeProfile(ctx, agentId, profile);
   return { profile };
 }
@@ -227,14 +345,31 @@ const modeScope = (companyId: string, userId: string) => ({
 async function geminiConfigured(ctx: PluginContext, companyId: string) {
   const loaded = await loadVoiceConfig(ctx, companyId);
   const raw = loaded.config.geminiApiKey;
-  return { configured: raw != null && raw !== "", defaultProvider: loaded.settings.defaultProvider };
+  return {
+    configured: raw != null && raw !== "",
+    defaultProvider: loaded.settings.defaultProvider,
+    liveProvider: loaded.settings.liveProvider,
+    liveEnabled: loaded.settings.liveEnabled,
+  };
+}
+
+/**
+ * The mode for a person who has not picked one (PAR-16826, PAR-16828): the live conversation when live calls are on
+ * and run on Gemini with a Gemini key saved; else Direct, with the company's default voice engine.
+ */
+export function defaultVoiceMode(input: { configured: boolean; defaultProvider: VoiceProvider; liveProvider: VoiceProvider; liveEnabled: boolean }): VoiceMode {
+  if (input.liveEnabled && input.liveProvider === "gemini" && input.configured) return { mode: "classic" };
+  return { mode: "direct", provider: input.configured && input.defaultProvider === "gemini" ? "gemini" : "grok" };
 }
 
 /** The caller's own mode. Nothing saved, or a state that cannot be read, answers the default and writes nothing. */
-export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPerformActionContext): Promise<VoiceMode & { geminiConfigured: boolean }> {
+export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPerformActionContext): Promise<VoiceMode & { geminiConfigured: boolean; liveProvider: VoiceProvider }> {
   const { companyId, userId } = requireBoardUser(context);
-  const { configured, defaultProvider } = await geminiConfigured(ctx, companyId);
-  const fallback: VoiceMode = { mode: "direct", provider: configured && defaultProvider === "gemini" ? "gemini" : "grok" };
+  const setup = await geminiConfigured(ctx, companyId);
+  const { configured, liveProvider } = setup;
+  // Nothing saved means the person never chose (only `set-my-voice-mode` writes the state), so the default may move:
+  // with Gemini Live on and its key set the call opens in Live; a saved explicit Direct choice is kept below.
+  const fallback = defaultVoiceMode(setup);
   let saved: unknown = null;
   try {
     saved = await ctx.state.get(modeScope(companyId, userId));
@@ -246,7 +381,7 @@ export async function getMyVoiceModeAction(ctx: PluginContext, context: PluginPe
   if (value?.mode === "classic") mode = { mode: "classic" };
   else if (value?.mode === "direct" && value.provider === "grok") mode = { mode: "direct", provider: "grok" };
   else if (value?.mode === "direct" && value.provider === "gemini" && configured) mode = { mode: "direct", provider: "gemini" };
-  return { ...mode, geminiConfigured: configured };
+  return { ...mode, geminiConfigured: configured, liveProvider };
 }
 
 /** Saves the caller's own mode; the person comes from the actor, never from a param. */
@@ -265,6 +400,15 @@ export async function setMyVoiceModeAction(ctx: PluginContext, params: Record<st
   return next;
 }
 
+/** Why a call asked for Gemini runs on Grok (plan PAR-16196). The panel shows it as a one-line note. */
+export type LiveFallbackReason = "no_key" | "budget_day" | "budget_month" | "state_error" | "mint_failed";
+
+/**
+ * Starts a Live call. Order (plan T1, A13): caller, xAI key, `liveEnabled`, then for Gemini the reservation and the
+ * mint. Gemini trouble of any kind is not an error: the call gets the Grok info with a `fallbackReason`.
+ * `params.provider: "grok"` asks for Grok whatever the setting (the panel's restart after Gemini failed before
+ * its first audio, plan T3a): no reservation, no Gemini mint.
+ */
 export async function liveSessionAction(
   ctx: PluginContext,
   context: PluginPerformActionContext,
@@ -272,12 +416,121 @@ export async function liveSessionAction(
   params: Record<string, unknown> = {},
 ) {
   const { companyId, userId } = requireBoardUser(context);
-  const { apiKey, settings } = await requireKey(ctx, companyId);
+  const { apiKey, settings, secrets } = await requireKey(ctx, companyId);
   if (!settings.liveEnabled) throw new VoiceError("Live voice is switched off in Voice settings.");
+  if (settings.liveProvider === "gemini" && params.provider !== "grok") {
+    const gemini = await geminiLiveSession(ctx, companyId, userId, settings, secrets, params, fetchImpl);
+    if (gemini.ok) {
+      ctx.logger.info("live voice session started", { companyId, userId, provider: "gemini" });
+      return gemini.info;
+    }
+    ctx.logger.warn("gemini live fell back to grok", { companyId, reason: gemini.reason });
+    return { ...(await grokLiveSession(ctx, companyId, userId, apiKey, settings, params, fetchImpl)), fallbackReason: gemini.reason };
+  }
+  return grokLiveSession(ctx, companyId, userId, apiKey, settings, params, fetchImpl);
+}
+
+async function geminiLiveSession(
+  ctx: PluginContext,
+  companyId: string,
+  userId: string,
+  settings: VoiceSettings,
+  secrets: { get(path: string): Promise<string | undefined> },
+  params: Record<string, unknown>,
+  fetchImpl?: FetchLike,
+) {
+  let geminiKey: string | undefined;
+  try {
+    geminiKey = await secrets.get("geminiApiKey");
+  } catch {
+    geminiKey = undefined;
+  }
+  if (!geminiKey) return { ok: false as const, reason: "no_key" as LiveFallbackReason };
+  const keyterms = await keytermsFor(ctx, companyId, settings);
+  const profile = await profileFor(ctx, companyId, params.agentId);
+  const voice = profile.liveVoice ?? profile.geminiVoice ?? settings.geminiVoice;
+  const thinkingLevel = profile.thinkingLevel ?? settings.liveThinkingLevel;
+
+  const screenShare = settings.liveScreenShareEnabled;
+  const reserved = await reserveLiveSlice(ctx, liveSliceMicroUsd(thinkingLevel, screenShare));
+  if (!reserved.ok) return { ok: false as const, reason: reserved.reason as LiveFallbackReason };
+  const sliceId = newFinanceId();
+  const sliceEvent = {
+    id: sliceId,
+    companyId,
+    userId,
+    agentId: typeof params.agentId === "string" ? params.agentId : null,
+    category: "voice_live" as const,
+    biller: "google" as const,
+    provider: "gemini" as const,
+    model: GEMINI_LIVE_MODEL,
+    microUsd: reserved.reservation.amount,
+  };
+  let minted;
+  try {
+    minted = await mintGeminiLiveToken(geminiKey, { voice, language: settings.language, thinkingLevel, keyterms, proactiveVideo: screenShare }, fetchImpl);
+  } catch (err) {
+    // Give the slice back only when Google said no (non-2xx) or the call itself threw. A 2xx with a bad body may
+    // have minted a token, so it stays counted.
+    const refused = !(err instanceof VoiceError) || err.status !== undefined;
+    const released = refused ? await releaseLiveSlice(ctx, reserved.reservation) : false;
+    ctx.logger.warn("gemini live mint failed", { companyId, status: err instanceof VoiceError ? (err.status ?? null) : null, released });
+    await recordVoiceFinance(ctx, { ...sliceEvent, direction: "debit", description: "Gemini Live slice reserved" });
+    if (released) await recordVoiceFinance(ctx, { ...sliceEvent, suffix: "release", direction: "credit", description: "Gemini Live slice released" });
+    return { ok: false as const, reason: "mint_failed" as LiveFallbackReason };
+  }
+  await recordVoiceFinance(ctx, { ...sliceEvent, direction: "debit", description: "Gemini Live slice reserved" });
+  return {
+    ok: true as const,
+    info: {
+      provider: "gemini" as const,
+      token: minted.token,
+      expiresAt: minted.expiresAt,
+      newSessionExpiresAt: minted.newSessionExpiresAt,
+      sliceMinutes: LIVE_SLICE_MINUTES,
+      // The browser adds `?access_token=<token>`; the token is never put in a URL here.
+      url: GEMINI_LIVE_WS_URL,
+      model: GEMINI_LIVE_MODEL,
+      voice,
+      ...(profile.geminiStyle ? { voiceStyle: profile.geminiStyle } : {}),
+      thinkingLevel,
+      language: settings.language,
+      keyterms,
+      // The panel shows the Share screen toggle only for this (and only while the call is on Gemini).
+      screenShare,
+    },
+  };
+}
+
+async function grokLiveSession(
+  ctx: PluginContext,
+  companyId: string,
+  userId: string,
+  apiKey: string,
+  settings: VoiceSettings,
+  params: Record<string, unknown>,
+  fetchImpl?: FetchLike,
+) {
   const minted = await mintLiveToken(apiKey, LIVE_TOKEN_SECONDS, fetchImpl);
   const keyterms = await keytermsFor(ctx, companyId, settings);
-  ctx.logger.info("live voice session started", { companyId, userId });
+  // The whole pass is counted: an upper bound, since the call may end sooner.
+  await recordVoiceFinance(ctx, {
+    id: newFinanceId(),
+    companyId,
+    userId,
+    agentId: typeof params.agentId === "string" ? params.agentId : null,
+    category: "voice_live",
+    direction: "debit",
+    biller: "xai",
+    provider: "grok",
+    model: XAI_VOICE_MODEL,
+    microUsd: (LIVE_TOKEN_SECONDS / 60) * GROK_LIVE_MICRO_USD_PER_MIN,
+    description: "Grok realtime token minted",
+    metadata: { basis: "upper_bound", seconds: LIVE_TOKEN_SECONDS },
+  });
+  ctx.logger.info("live voice session started", { companyId, userId, provider: "grok" });
   return {
+    provider: "grok" as const,
     token: minted.token,
     expiresAt: minted.expiresAt,
     url: `${XAI_REALTIME_URL}?model=${encodeURIComponent(XAI_VOICE_MODEL)}`,
@@ -368,6 +621,20 @@ export async function speakAction(
     // Counts and outcomes only: never the key, the text or a provider error body.
     ctx.logger.info("voice speak", { companyId, provider, outcome: result.outcome, chars: text.length, ms: providerMs });
     if (result.outcome !== "ok") return { error: result.outcome };
+    await recordVoiceFinance(ctx, {
+      id: newFinanceId(),
+      companyId,
+      userId,
+      agentId,
+      category: "voice_tts",
+      direction: "debit",
+      biller: provider === "gemini" ? "google" : "xai",
+      provider: provider === "gemini" ? "gemini" : "grok",
+      model: provider === "gemini" ? "gemini-tts" : "xai-tts",
+      microUsd: text.length * (provider === "gemini" ? GEMINI_TTS_MICRO_USD_PER_CHAR : XAI_TTS_MICRO_USD_PER_CHAR),
+      description: "Voice speak",
+      metadata: { characters: text.length, voice },
+    });
     try {
       await ctx.state.set(scope, used + text.length);
     } catch {

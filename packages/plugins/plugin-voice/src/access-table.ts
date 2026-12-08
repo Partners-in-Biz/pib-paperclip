@@ -23,6 +23,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   speak: use("create"),
   "set-agent-voice": settings("edit"),
   "set-agent-voice-profile": settings("edit"),
+  "list-live-voices": settings("view"),
   "get-my-voice-mode": use("create"),
   "set-my-voice-mode": use("create"),
 });

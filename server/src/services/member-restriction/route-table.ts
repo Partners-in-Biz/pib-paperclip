@@ -57,6 +57,7 @@ const TASK_LIST_TEST = "server/src/__tests__/member-restriction-task-list-caller
 const INSTANCE_TEST = "server/src/__tests__/member-restriction-route-table-instance.test.ts";
 const AGENT_PAGES_TEST = "server/src/__tests__/member-restriction-route-table-agent-pages.test.ts";
 const PLANNING_CANVAS_TEST = "server/src/__tests__/planning-canvas-access-routes.test.ts";
+const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-notes.test.ts";
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
 
@@ -318,7 +319,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/companies/import/transfers/:transferId", class: "closed" },
   { method: "POST", path: "/api/companies/import/transfers/:transferId/preview", class: "closed" },
   { method: "POST", path: "/api/companies/import/transfers/:transferId/apply", class: "closed" },
-  { method: "POST", path: "/api/companies", class: "closed" },
+  // PAR-16382: Creating a brand-new organization touches no data of any
+  // existing organization. The route enforces instance_admin or explicit
+  // `company_creator` grant itself and marks non-admin orgs hostAiLoginAllowed=false,
+  // allowing restricted members to own a separate org while staying restricted in existing ones.
+  { method: "POST", path: "/api/companies", class: "open", test: ACCOUNT_TEST },
   { method: "PATCH", path: "/api/companies/:companyId", class: "closed" },
   { method: "PATCH", path: "/api/companies/:companyId/branding", class: "closed" },
   { method: "POST", path: "/api/companies/:companyId/archive", class: "closed" },
@@ -394,6 +399,18 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "POST", path: "/api/approvals/:id/comments", class: "closed" },
   { method: "POST", path: "/api/issues/:id/approvals", class: "closed" },
   { method: "DELETE", path: "/api/issues/:id/approvals/:approvalId", class: "closed" },
+  // PAR-15262 (PAR-15255 3.3, G5): the standalone decision queue is the
+  // owner's; hard stops reach him there. Closed to R, his runs and his keys
+  // (`member-restriction-hard-stop-cards.test.ts`).
+  { method: "POST", path: "/api/companies/:companyId/decision-archive-proposals", class: "closed" },
+  { method: "POST", path: "/api/companies/:companyId/decisions", class: "closed" },
+  { method: "POST", path: "/api/companies/:companyId/decision-bundles", class: "closed" },
+  { method: "GET", path: "/api/companies/:companyId/decisions", class: "closed" },
+  { method: "GET", path: "/api/companies/:companyId/decisions/stats", class: "closed" },
+  { method: "GET", path: "/api/decisions/:id", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/decide", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/dismiss", class: "closed" },
+  { method: "POST", path: "/api/decisions/:id/cancel", class: "closed" },
   // C4c-1 (PAR-12736): agents, runs, chat and agent keys. The agent list
   // holds only the agents on his list, each with id, name, title, icon and
   // status; any other agent by id is "not found" (AC-G4). One run's detail,
@@ -503,6 +520,8 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   ...([
     ["GET", "/api/companies/:companyId/planning-canvases"],
     ["POST", "/api/companies/:companyId/planning-canvases"],
+    // PAR-16414 (M5): before `GET .../:boardId`, which would match it too. A restricted member gets an empty list.
+    ["GET", "/api/companies/:companyId/planning-canvases/shared-with-us"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId"],
@@ -533,7 +552,62 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/handoff"],
     // PAR-13941 (C14): blueprint apply creates a personal board; each issue it makes runs `restrictedTaskBody(..., "createIssue")`.
     ["POST", "/api/companies/:companyId/planning-canvases/from-blueprint"],
+    // PAR-16414 (M5 partner Canvases): the partner-share routes are the board admin's (resolver `admin`),
+    // widening the owner's alone. `shared-with-us` has its own row above the `:boardId` rows.
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares"],
+    ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
+    ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PLANNING_CANVAS_TEST })),
+  // Personal notes are strictly per-user (`req.actor.userId`) and private to each signed-in member.
+  ...([
+    ["GET", "/api/companies/:companyId/personal-notes"],
+    ["POST", "/api/companies/:companyId/personal-notes"],
+    ["POST", "/api/companies/:companyId/personal-notes/daily"],
+    ["GET", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["PATCH", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["DELETE", "/api/companies/:companyId/personal-notes/:noteId"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/schedule-handoff"],
+    ["DELETE", "/api/companies/:companyId/personal-notes/:noteId/schedule-handoff"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/dispatch-now"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/record-handoff"],
+    ["POST", "/api/companies/:companyId/personal-notes/:noteId/split-tasks"],
+  ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PERSONAL_NOTES_TEST })),
+  // PAR-16428 (M4 B1): share lifecycle with linked partner companies, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode, with the one 404 of plan 5.2.
+  ...([
+    ["GET", "/api/companies/:companyId/projects/:projectId/partner-shares"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-shares"],
+    ["PATCH", "/api/companies/:companyId/projects/:projectId/partner-shares/:shareId"],
+    ["DELETE", "/api/companies/:companyId/projects/:projectId/partner-shares/:shareId"],
+    ["GET", "/api/companies/:companyId/shared-projects"],
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/accept"],
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/decline"],
+    ["DELETE", "/api/companies/:companyId/shared-projects/:shareId"],
+    // PAR-16431 (M4 B3): the partner read surface; `resolvePartnerShare` refuses a restricted member in every mode.
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues/:issueId"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/issues/:issueId/comments"],
+    // PAR-16433 (M4 B4b): partner writes and the caller company's own proposals, same resolver.
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/issues/:issueId/comments"],
+    ["POST", "/api/companies/:companyId/shared-projects/:shareId/issues"],
+    ["GET", "/api/companies/:companyId/shared-projects/:shareId/task-requests"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
+  // PAR-16429 (M4 B2): host marking of tasks and comments as shared, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode (403), and every agent credential.
+  ...([
+    ["PUT", "/api/issues/:id/external-visibility"],
+    ["PUT", "/api/issues/:id/comments/:commentId/visibility"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
+  // PAR-16432 (M4 B4a): host people read and decide partner-written input, closed on purpose. The handlers
+  // also refuse a restricted member in `report` and `off` mode (403), and every agent credential.
+  ...([
+    ["GET", "/api/issues/:id/partner-comments"],
+    ["DELETE", "/api/issues/:id/partner-comments/:commentId"],
+    ["GET", "/api/companies/:companyId/projects/:projectId/partner-task-requests"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-task-requests/:requestId/accept"],
+    ["POST", "/api/companies/:companyId/projects/:projectId/partner-task-requests/:requestId/decline"],
+  ] as const).map(([method, path]) => ({ method, path, class: "closed" as const })),
 ];
 
 /**

@@ -26,6 +26,7 @@ import { admitExplicitNativeContinuation } from "../services/explicit-native-con
 import { hasRequiredWorkspaceRecovery } from "../services/workspace-restore-recovery-state.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { environmentRuntimeService } from "../services/environment-runtime.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | undefined;
 let db: ReturnType<typeof createDb>;
@@ -120,7 +121,7 @@ describe("durable Grok routine qualification", () => {
     const acquire = vi.spyOn(runtime, "acquireRunLease").mockRejectedValue(new Error("Unexpected provider allocation"));
     const heartbeat = heartbeatService(db, { environmentRuntime: runtime });
     try {
-      await heartbeat.wakeup(f.agent.id, { causingActor: "system", source: "assignment", reason: "issue_assigned",
+      await heartbeat.wakeup(f.agent.id, { causingActor: systemCausingActor("unattributed"), source: "assignment", reason: "issue_assigned",
         requestedByActorType: "user", requestedByActorId: f.principal.grant.userId,
         payload: { issueId: task.id }, contextSnapshot: { issueId: task.id } });
       await heartbeat.drainActiveRunExecutions();

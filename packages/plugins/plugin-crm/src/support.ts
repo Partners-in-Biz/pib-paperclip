@@ -49,7 +49,7 @@ import {
   type SupportCase,
 } from "./care-store.js";
 import { contactCompanyLinks, getContact } from "./db.js";
-import { CrmError, type Viewer } from "./domain.js";
+import { CrmError, wakeCauseOf, type Viewer } from "./domain.js";
 import { parseClientRef, requireClient, requireClientOfRecord, visibleClients } from "./lookup.js";
 import { openIssueOnce } from "./mail.js";
 import { originFor } from "./origins.js";
@@ -121,6 +121,8 @@ function clamp(value: unknown, max: number): string | null {
 }
 
 export interface NewCase {
+  /** The cause of the case's issue wake: a person's click or an agent run's tool call (PAR-17088). */
+  cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null;
   companyId: string;
   client: ClientKey;
   title: string;
@@ -181,6 +183,7 @@ export async function createCase(ctx: PluginContext, input: NewCase, now = new D
     issueId = await openIssueOnce(ctx, {
       companyId: input.companyId,
       originId: originFor.supportCase(c.id),
+      cause: input.cause,
       title: `Support (${input.severity}): ${info?.name ?? "client"}: ${input.title}`.slice(0, 200),
       description: [
         `A support case for ${info?.name ?? "a client"}${info ? ` (${crmLink(prefix, input.client.kind, input.client.id)})` : ""}.`,
@@ -231,6 +234,7 @@ export async function openSupportCaseTool(ctx: PluginContext, viewer: Viewer, pa
   }
   const result = await createCase(ctx, {
     companyId: viewer.companyId,
+    cause: wakeCauseOf(viewer),
     client,
     title,
     summary: clamp(params.summary, 2000) ?? "",
@@ -749,7 +753,7 @@ export function parseScore(text: string, kind: FeedbackKind): { score: number; c
 
 export const LOW_SCORE = { nps: 6, csat: 2 } as const;
 
-export async function answerFeedback(ctx: PluginContext, feedback: FeedbackRecord, score: number, comment: string | null, source: string, now = new Date()): Promise<FeedbackRecord> {
+export async function answerFeedback(ctx: PluginContext, feedback: FeedbackRecord, score: number, comment: string | null, source: string, now = new Date(), cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null): Promise<FeedbackRecord> {
   const done: FeedbackRecord = { ...feedback, status: "answered", score, comment: comment?.slice(0, 500) ?? null, answeredAt: now.toISOString() };
   await saveFeedback(ctx, done);
   const label = feedback.kind === "nps" ? "NPS" : "CSAT";
@@ -760,6 +764,7 @@ export async function answerFeedback(ctx: PluginContext, feedback: FeedbackRecor
     await openIssueOnce(ctx, {
       companyId: feedback.companyId,
       originId: originFor.feedbackLow(feedback.id),
+      cause,
       title: `Unhappy client: ${info?.name ?? "client"} scored ${score}`.slice(0, 200),
       description: [
         `${info?.name ?? "A client"} answered a ${label} request with ${score} (${feedback.kind === "nps" ? "0 to 10" : "1 to 5"}).${comment ? ` They said: "${comment.slice(0, 300)}"` : ""}`,
@@ -797,7 +802,7 @@ export async function recordFeedbackTool(ctx: PluginContext, viewer: Viewer, par
   if (feedback.status === "answered") throw new CrmError("This feedback was already recorded.");
   const [min, max] = feedback.kind === "nps" ? [0, 10] : [1, 5];
   if (!Number.isInteger(score) || score < min || score > max) throw new CrmError(`score must be a whole number from ${min} to ${max} for ${feedback.kind === "nps" ? "NPS" : "CSAT"}`);
-  const done = await answerFeedback(ctx, feedback, score, clamp(params.comment, 500), "recorded by hand");
+  const done = await answerFeedback(ctx, feedback, score, clamp(params.comment, 500), "recorded by hand", undefined, wakeCauseOf(viewer));
   return { feedbackId: done.id, kind: done.kind, score: done.score, lowScoreIssue: score <= LOW_SCORE[feedback.kind] };
 }
 

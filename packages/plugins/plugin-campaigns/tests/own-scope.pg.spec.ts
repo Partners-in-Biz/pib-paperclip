@@ -79,8 +79,8 @@ type ToolData = {
 };
 type ToolOut = { data?: ToolData; error?: string };
 /** An agent's run for MEMBER, as core sends it (the host names the person the run works for). */
-const tool = (w: World, name: string, params: Record<string, unknown> = {}, forUser = MEMBER) =>
-  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", onBehalfOfUserId: forUser, onBehalfOfRestricted: forUser === MEMBER } as never);
+const tool = (w: World, name: string, params: Record<string, unknown> = {}, forUser = MEMBER, restricted = forUser === MEMBER) =>
+  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: AGENT, runId: "run-1", projectId: "proj-1", onBehalfOfUserId: forUser, onBehalfOfRestricted: restricted } as never);
 const act = <T = Load>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 const route = (userId: string, query: Record<string, string>) =>
@@ -219,19 +219,20 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
     const consent = { companyId: COMPANY, channel: "sms" as const, address: "+27820000001", granted: true, basis: "consent", source: "form", evidence: null, recordedAt: "2026-10-01T00:00:00Z" };
     await upsertConsent(pg.ctx, { ...consent, senderKey: "company:other" } as never);
     const owner = await tool(w, "export-person-data", { email: "ann@x.test" }, OWNER);
-    expect(owner.data?.counts).toEqual({ list_members: 2, consents: 1 });
+    expect(owner.data?.counts).toEqual({ list_members: 2, consents: 1, merge_values: 0 });
     const his = await tool(w, "export-person-data", { email: "ann@x.test" });
     expect(his.data?.listMemberships?.map((m) => m.client.id)).toEqual(["acme"]);
     expect(his.data?.consents).toEqual([]);
     expect(his.data?.person).toEqual({ emails: ["ann@x.test"], phones: [] });
-    expect(his.data?.counts).toEqual({ list_members: 1, consents: 0 });
+    expect(his.data?.counts).toEqual({ list_members: 1, consents: 0, merge_values: 0 });
   });
 
   it("templates, senders, preferences, brands, moves, Growth Lab, Cockpit and Setup stay closed; an owner is not limited", async () => {
     for (const key of ["campaigns.preferences-load", "campaigns.move", "campaigns.set-own-brand", "campaigns.growth-load", "campaigns.audience-tick", "campaigns.audience-contacts", "canvas.cards.search"]) {
       expect(isRefusal(await act(w, key, { campaignId: "c-acme" })), key).toBe(true);
     }
-    for (const name of ["list-campaign-templates", "create-campaign-from-template", "list-sender-identities", "set-sender-identity", "create-feed-digest", "get-playbook"]) {
+    // A campaign's own merge values tie a code to a person: not scoped (PAR-15826).
+    for (const name of ["list-campaign-templates", "create-campaign-from-template", "list-sender-identities", "set-sender-identity", "create-feed-digest", "get-playbook", "set-campaign-merge-values", "list-campaign-merge-values"]) {
       expect((await tool(w, name, { client: "company:acme" })).error, name).toMatch(/^Access refused/);
     }
     for (const routeKey of ["cockpit", "setup-status"]) {
@@ -277,7 +278,17 @@ describe.skipIf(!available)("the same person with the switch off", () => {
     const load = await act(w, "campaigns.load", {});
     expect(load.limitedTo).toBeUndefined();
     expect(load.campaigns.map((c) => c.id)).toEqual(["c-own"]);
-    expect((await tool(w, "list-campaigns", { client: "company:other" })).data?.campaigns?.map((c) => c.id)).toEqual(["c-other"]);
-    expect((await tool(w, "campaign-stats", { campaignId: "c-other" })).error).toBeUndefined();
+    // Core marks him unrestricted here (core off, report or the kill switch): nothing changes.
+    expect((await tool(w, "list-campaigns", { client: "company:other" }, MEMBER, false)).data?.campaigns?.map((c) => c.id)).toEqual(["c-other"]);
+    expect((await tool(w, "campaign-stats", { campaignId: "c-other" }, MEMBER, false)).error).toBeUndefined();
+  });
+
+  it("core restricted (PAR-15255 3.4): the grant decides whatever Setup's switch says, so another company's campaign is refused", async () => {
+    await pg.reset();
+    const w = await world();
+    await crmCompany(w, "other", "Other Co", { ownerUserId: OWNER, managerUserIds: [] });
+    await insertCampaign(pg.ctx, draft("c-other", { kind: "company", id: "other", name: "Other Co" }));
+    limit(w, "off");
+    expect((await tool(w, "campaign-stats", { campaignId: "c-other" })).error).toBeDefined();
   });
 });

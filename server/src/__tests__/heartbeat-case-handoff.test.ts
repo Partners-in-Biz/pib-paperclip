@@ -20,6 +20,7 @@ import { prepareHeartbeatRunScratch, cleanupHeartbeatRunScratch } from "../servi
 import { appendHeartbeatRunEvent } from "../services/heartbeat-run-events.js";
 import { createAgentIdentityRedactor } from "../services/agent-identity-redaction.js";
 import { createHeartbeatRunOutput } from "../services/heartbeat/run-output.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 describe("durable case handoff queue admission", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -57,7 +58,7 @@ describe("durable case handoff queue admission", () => {
   }
   it("blocks generic wakes and admits one exact receipt across separate scheduler instances", async () => {
     const f = await fixture();
-    expect(await heartbeatService(db).wakeup(f.agentId, { causingActor: "system", source: "assignment", reason: "issue_assigned", payload: { issueId: f.issueId } })).toBeNull();
+    expect(await heartbeatService(db).wakeup(f.agentId, { causingActor: systemCausingActor("unattributed"), source: "assignment", reason: "issue_assigned", payload: { issueId: f.issueId } })).toBeNull();
     const first = await heartbeatService(db).wakeup(f.agentId, f.options);
     expect(first).toMatchObject({ status: "queued", wakeupRequestId: f.wakeupRequestId });
     const second = await heartbeatService(db).wakeup(f.agentId, f.options);

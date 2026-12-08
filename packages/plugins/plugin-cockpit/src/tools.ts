@@ -6,6 +6,7 @@
  * fields only).
  */
 import type { JsonSchema, PluginToolDeclaration } from "@paperclipai/plugin-sdk";
+import { DECISION_PRESET_NAMES } from "@partnersinbiz/pib-plugin-kit";
 import { ACCEPTANCE_TOOLS } from "./acceptance-tool-declarations.js";
 import { ACCESS_TOOLS } from "./access-tool-declarations.js";
 import { PAPER_TOOLS } from "./paper-tool-declarations.js";
@@ -36,6 +37,7 @@ export const TOOL_NAMES = {
   governorState: "governor-state",
   watchdogFindings: "watchdog-findings",
   hostedUsageList: "hosted-usage-list",
+  decide: "decide",
 } as const;
 
 const PROFILE_PROPERTIES: Record<string, JsonSchema> = Object.fromEntries(
@@ -185,6 +187,40 @@ export const COCKPIT_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema([], {
       fromMonth: { type: "string", description: "First month to include, YYYY-MM (optional, default five months back)." },
       toMonth: { type: "string", description: "Last month to include, YYYY-MM (optional, default this month)." },
+    }),
+  },
+  {
+    name: TOOL_NAMES.decide,
+    displayName: "Gemini Decisions (fast multimodal QA & classification)",
+    description:
+      "Fast, calibrated yes/no (noul), choice, and rubric score decisions powered by Google Gemini Decisions API (gemini-decision-1, $0 output tokens). Supports text plus native multimodal video, images, audio, and PDFs in one forward pass. Use a built-in QA preset (video-qa, image-qa, ad-compliance, screenshot-qa, pop-verify) and/or custom questions to filter spam, catch video/image defects, verify PDFs/POPs, or grade screenshots without burning frontier tokens.",
+    parametersSchema: schema([], {
+      text: { type: "string", description: "Optional text context, brief, prompt, or serialized JSON to evaluate alongside or without media." },
+      media: {
+        type: "array",
+        maxItems: 4,
+        description: "Optional multimodal items (up to 4): video, image, audio, or PDF as base64 data or a public https:// URI.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["mimeType"],
+          properties: {
+            mimeType: { type: "string", description: "Real MIME type: video/mp4, video/mov, image/png, image/jpeg, image/webp, audio/mp3, audio/wav, application/pdf, etc." },
+            data: { type: "string", description: "Base64-encoded bytes (up to 20 MB)." },
+            uri: { type: "string", description: "Public or signed https:// URL (up to 15 MB)." },
+            resolution: { type: "string", enum: ["low", "medium", "high"], description: "Optional visual resolution for image/video." },
+          },
+        },
+      },
+      preset: {
+        type: "string",
+        enum: [...DECISION_PRESET_NAMES],
+        description: "Optional calibrated QA rubric preset: video-qa, image-qa, ad-compliance, screenshot-qa, or pop-verify. Returns a pass/warn/fail qa summary plus per-check probabilities.",
+      },
+      questions: {
+        type: "object",
+        description: "Optional custom questions keyed by name (up to 50), each with { type: 'noul' | 'choice' | 'score', instructions, criteria? }. Merged with preset when both are given.",
+      },
     }),
   },
   ...MEMORY_TOOL_DECLARATIONS,

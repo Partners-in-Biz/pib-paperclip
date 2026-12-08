@@ -342,10 +342,11 @@ function MemberRestrictionForm({
           Restricted member
         </label>
         {pluginsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading plugins…</p> : null}
-        {pluginsQuery.isError ? (
+        {/* Cached plugins stay on screen through a failed refresh; the error shows only without them. */}
+        {pluginsQuery.error && !pluginsQuery.data ? (
           <p className="text-sm text-destructive">Could not load plugins: {describeError(pluginsQuery.error).body}</p>
         ) : null}
-        {pluginsQuery.isSuccess ? (
+        {pluginsQuery.data ? (
           <ChoiceList
             legend="Plugins open to this member"
             rows={pluginRows}

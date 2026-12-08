@@ -45,11 +45,22 @@ export interface TurnRow extends SpeakMarks {
   startAt?: number;
   endAt: number;
   endKind: "end" | "cap";
+  /** Speech in the utterance, minus the quiet tail that ended it (0.2.11+). */
+  speechMs?: number;
+  /** Loudest mic level of the utterance, and the level that started it (0.2.11+). */
+  peakLevel?: number;
+  startLevel?: number;
   textAt?: number;
   /** Provider time of the transcribe call, as the worker measured it (0.2.5+). */
   sttProviderMs?: number;
   postStartAt?: number;
   postedAt?: number;
+  /** The parts of the post that landed (0.2.11+): the task re-read and route, the chat resolve, the comment POST. */
+  postRouteMs?: number;
+  postResolveMs?: number;
+  postCommentMs?: number;
+  /** How many tries the post took (1 when the first landed), or every try when none did. */
+  postAttempts?: number;
   /** The posted comment's own `createdAt` (server clock). */
   serverPostedAt?: number;
   commentId?: string;
@@ -79,7 +90,7 @@ export interface ReplyGroup {
   turnN?: number;
 }
 
-export const STEP_NAMES = ["stt", "sttProvider", "sttRest", "post", "agent", "agentFinal", "detect", "queue", "tts", "ttsProvider", "start", "silence", "gap"] as const;
+export const STEP_NAMES = ["stt", "sttProvider", "sttRest", "post", "postRoute", "postResolve", "postComment", "agent", "agentFinal", "detect", "queue", "tts", "ttsProvider", "start", "silence", "gap"] as const;
 export type StepName = (typeof STEP_NAMES)[number];
 export type StepValues = Partial<Record<StepName, number>>;
 
@@ -159,6 +170,9 @@ export function rowSteps(row: TurnRow, skew: number, quietMs = ENDPOINT_END_QUIE
   set("sttProvider", row.sttProviderMs);
   if (stt !== undefined && row.sttProviderMs !== undefined) set("sttRest", stt - row.sttProviderMs);
   set("post", diff(row.postedAt, row.textAt));
+  set("postRoute", row.postRouteMs);
+  set("postResolve", row.postResolveMs);
+  set("postComment", row.postCommentMs);
   set("agent", diff(row.replyServerAt, row.serverPostedAt));
   set("agentFinal", diff(row.finalServerAt, row.serverPostedAt));
   if (row.seenAt !== undefined && row.replyServerAt !== undefined) set("detect", Math.max(0, row.seenAt - (row.replyServerAt - skew)));
@@ -186,6 +200,8 @@ export interface TurnStats {
   grok: number;
   /** Turns whose speech began under 1.5 s after the previous turn ended, with no reply seen in between. */
   splits: number;
+  /** Turns whose post took more than one try. */
+  retriedPosts: number;
   skewMs: number;
 }
 
@@ -225,6 +241,7 @@ export function turnStats(rows: TurnRow[], quietMs = ENDPOINT_END_QUIET_MS): Tur
     gemini: rows.filter((r) => r.provider === "gemini").length,
     grok: rows.filter((r) => r.provider === "grok").length,
     splits,
+    retriedPosts: rows.filter((r) => (r.postAttempts ?? 1) > 1).length,
     skewMs: Math.round(skew),
   };
 }
@@ -236,10 +253,16 @@ export interface TimingConstants {
   /** Window after a post in which the reply is read faster; 0 when there is none. */
   fastWindowMs: number;
   geminiPrefetch: boolean;
+  /** Utterances with less speech than this are dropped as noise (0.2.11+). */
+  minSpeechMs?: number;
 }
 
-/** `plugin-voice <version>` plus the constants in force, so two calls can be compared. */
-export function timingStamp(version: string, c: TimingConstants): string {
+/**
+ * `plugin-voice <version>` plus the constants in force, so two calls can be compared. `noiseDropped` (0.2.11+) is
+ * the count of noise bursts the call dropped, `phantomDropped` the transcripts dropped as STT phantom phrases: they
+ * have no row, so the stamp is where they show.
+ */
+export function timingStamp(version: string, c: TimingConstants, counts: { noiseDropped?: number; phantomDropped?: number } = {}): string {
   return [
     `plugin-voice ${version}`,
     `quiet ${c.quietMs} ms`,
@@ -247,6 +270,9 @@ export function timingStamp(version: string, c: TimingConstants): string {
     `await poll ${c.awaitPollMs} ms`,
     `fast window ${c.fastWindowMs} ms`,
     `Gemini prefetch ${c.geminiPrefetch ? "on" : "off"}`,
+    ...(c.minSpeechMs !== undefined ? [`min speech ${c.minSpeechMs} ms`] : []),
+    ...(counts.noiseDropped !== undefined ? [`noise bursts dropped: ${counts.noiseDropped}`] : []),
+    ...(counts.phantomDropped !== undefined ? [`phantom texts dropped: ${counts.phantomDropped}`] : []),
   ].join(", ");
 }
 
@@ -265,7 +291,7 @@ export class TurnClock {
   private readonly groupOf = new Map<string, string>();
 
   /** A turn whose speech ended at `endAt`; `textAt` is set once it is transcribed. */
-  addTurn(init: { startAt?: number; endAt: number; endKind: "end" | "cap"; textAt?: number }): TurnRow {
+  addTurn(init: { startAt?: number; endAt: number; endKind: "end" | "cap"; textAt?: number; speechMs?: number; peakLevel?: number; startLevel?: number }): TurnRow {
     const row: TurnRow = { n: this.turns.length + 1, ...init };
     this.turns.push(row);
     return row;
@@ -302,6 +328,22 @@ export class TurnClock {
 
   get size(): number {
     return this.turns.length;
+  }
+
+  /** Whether this live row is still one of the call's turns (a dropped one is not). */
+  has(row: TurnRow): boolean {
+    return this.turns.includes(row);
+  }
+
+  /**
+   * Removes a turn that turned out to be no turn (a phantom transcript). Later turns move up one number. Speech-to-
+   * text runs in order and a turn's notes come after its own transcript, so no later turn has a note yet.
+   */
+  drop(row: TurnRow): void {
+    const i = this.turns.indexOf(row);
+    if (i < 0) return;
+    this.turns.splice(i, 1);
+    for (let j = i; j < this.turns.length; j += 1) this.turns[j]!.n = j + 1;
   }
 
   /** The live row of turn `n` (1-based). */

@@ -581,9 +581,21 @@ export interface PersonalVars {
   company?: string | null;
   /** This contact's unsubscribe link, for {{unsubscribe_url}}. */
   unsubscribeUrl?: string | null;
+  /** This contact's values of the campaign's own merge fields (`campaign_merge_values`), e.g. `{ offer_code: "SCHTEST01" }`. */
+  custom?: Record<string, string>;
 }
 
-/** Fills {{first_name}}, {{last_name}}, {{name}}, {{company}}, {{email}}, {{unsubscribe_url}}; `{{first_name|there}}` has a fallback. */
+/** The merge fields every campaign has. Any other `{{key}}` is a campaign's own field, filled from `campaign_merge_values`. */
+export const BUILT_IN_MERGE_KEYS = ["first_name", "last_name", "name", "company", "email", "unsubscribe_url"] as const;
+
+/** A merge token: `{{key}}` or `{{key|fallback}}`, spaces allowed inside the braces. Group 1 is the key, group 2 the fallback. */
+export const MERGE_TOKEN_SOURCE = String.raw`\{\{\s*([a-z][a-z0-9_]*)\s*(?:\|([^}]*))?\}\}`;
+
+/**
+ * Fills {{first_name}}, {{last_name}}, {{name}}, {{company}}, {{email}}, {{unsubscribe_url}}; `{{first_name|there}}` has a fallback.
+ * A campaign's own field (`vars.custom`) is filled only with a non-empty value and never with a fallback: without a value the token
+ * stays as typed, so the send guard (`renderGaps`) holds the message instead of sending a blank.
+ */
 export function personalize(template: string, vars: PersonalVars): string {
   const parts = vars.name.trim().split(/\s+/).filter(Boolean);
   const values: Record<string, string> = {
@@ -594,9 +606,9 @@ export function personalize(template: string, vars: PersonalVars): string {
     email: vars.email?.trim() ?? "",
     unsubscribe_url: vars.unsubscribeUrl?.trim() ?? "",
   };
-  return template.replace(/\{\{\s*([a-z_]+)\s*(?:\|([^}]*))?\}\}/gi, (match, rawKey: string, fallback: string | undefined) => {
+  return template.replace(new RegExp(MERGE_TOKEN_SOURCE, "gi"), (match, rawKey: string, fallback: string | undefined) => {
     const key = rawKey.toLowerCase();
-    if (!(key in values)) return match;
+    if (!Object.hasOwn(values, key)) return (vars.custom && Object.hasOwn(vars.custom, key) ? String(vars.custom[key]).trim() : "") || match;
     return values[key]! || (fallback ?? "").trim();
   });
 }

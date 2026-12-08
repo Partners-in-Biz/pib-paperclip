@@ -1,3 +1,5 @@
+import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
+import { wakeCauseOf } from "./wake-cause.js";
 /**
  * Sign-offs and approval (Q1a-2). A post in review becomes approved when every
  * sign-off its scope's policy needs is in for the CURRENT version of the post:
@@ -140,7 +142,7 @@ export async function completeApproval(ctx: PluginContext, actor: ReviewActor, p
   const approval = await scheduleApproved(ctx, companyId, post.id, async (id) => {
     const row = await getPost(ctx, companyId, id);
     return row ? validatePostRow(ctx, companyId, row) : { ok: false, problems: ["The post was removed"] };
-  }, new Date(), who);
+  }, new Date(), who, wakeCauseOf(actor));
   await closePostReview(ctx, actor, fresh, "approved", extraNote ? `${approval.note} ${extraNote}` : approval.note);
   await supersedePendingLinks(ctx, companyId, post.id);
   return { completed: true, pending: [], message: approval.message, approval };
@@ -193,18 +195,18 @@ export async function afterSignoff(ctx: PluginContext, actor: ReviewActor, post:
     // A link for this exact version is already out: the agent is not sent to make (and email) a second one. With no open review issue
     // (an agent closed it, or the post was already in review when the policy began to ask for the client) a fresh one is opened for it.
     if (!(await openLinkFor(ctx, companyId, post.id, state.hash))) {
-      handed = Boolean(await handToSocialAgent(ctx, companyId, post, { task: "client-approval", note: `${intro}Next: ${waiting}. Get the client's approval with \`request-client-approval\` and a Mailbox draft (never send it yourself). Nothing is posted until then.`, wakeReason: "Social post needs the client's approval" }));
+      handed = Boolean(await handToSocialAgent(ctx, companyId, post, { task: "client-approval", note: `${intro}Next: ${waiting}. Get the client's approval with \`request-client-approval\` and a Mailbox draft (never send it yourself). Nothing is posted until then.`, wakeReason: "Social post needs the client's approval", cause: wakeCauseOf(actor) }));
     }
   } else if (state.missing.includes("owner")) {
     // The scope's delegated approver takes it when it could approve it now; a failed hand-off goes to the person, as without one.
     const delegate = await delegateToHandTo(ctx, companyId, post, state);
     if (delegate) {
       const note = `${intro}Next: the scope's delegated approver. Check the post and approve it with \`approve-post-as-delegate\`, or send it back with notes with \`return-post-as-delegate\`. A person may still approve it on the Social page.`;
-      if (await handToDelegate(ctx, companyId, post, delegate, note)) {
+      if (await handToDelegate(ctx, companyId, post, delegate, note, wakeCauseOf(actor))) {
         return { completed: false, pending: state.missing, message: `Recorded. Waiting for ${waiting}: handed to the delegated approver.`, delegateAgentId: delegate };
       }
     }
-    if (targets.person) handed = await handReviewIssue(ctx, companyId, post, targets.person, `${intro}Next: ${waiting}. Open the post on the Social page → Posts and click Approve.`, "Social post needs a team member's approval");
+    if (targets.person) handed = await handReviewIssue(ctx, companyId, post, targets.person, `${intro}Next: ${waiting}. Open the post on the Social page → Posts and click Approve.`, "Social post needs a team member's approval", wakeCauseOf(actor));
   }
   // Nobody to hand to (or no open issue): the sign-off still goes on the issue, when there is one.
   if (!handed && lead) {
@@ -267,6 +269,8 @@ export interface DelegateCaller {
   companyId: string;
   agentId: string | null;
   isAgent: boolean;
+  /** The delegate's run: a wake its return or approval causes names the agent and this run (PAR-17088). */
+  runId?: string | null;
 }
 
 function stampOf(value: unknown): number {
@@ -398,7 +402,7 @@ export async function approvePostByDelegate(ctx: PluginContext, caller: Delegate
   if (!written) throw new SocialError("Your approval could not be recorded, so the post was not approved and stays in review. Try again.");
   const signoffs = currentSignoffs(rows, hash);
   const state: SignoffState = { policy, hash, accountIds: [], signoffs, missing: missingStages(policy, signoffs) };
-  const actor: ReviewActor = { companyId, userId: null, isAgent: true };
+  const actor: ReviewActor = { companyId, userId: null, isAgent: true, agentId, runId: caller.runId ?? null };
   let progress: ApprovalProgress;
   try {
     progress = await afterSignoff(ctx, actor, post, withSignoff(state, "owner"), "The delegated approver");
@@ -434,7 +438,7 @@ export async function returnPostByDelegate(ctx: PluginContext, caller: DelegateC
     ctx.logger.warn("Social delegated return not recorded", { postId: post.id, error: error instanceof Error ? error.message : String(error) });
   }
   if (!written) throw new SocialError("Your return could not be recorded, so the post stays in review. Try again.");
-  await sendBackForChanges(ctx, companyId, post, "The delegated approver", notes, false);
+  await sendBackForChanges(ctx, companyId, post, "The delegated approver", notes, false, wakeCauseOf({ isAgent: true, agentId, runId: caller.runId }));
   return { returned: true, next: "The post is back in draft and the Social agent has your notes." };
 }
 
@@ -444,6 +448,8 @@ export interface VerdictInput {
   notes: string | null;
   toneScore?: number | null;
   toneReason?: string | null;
+  /** The Reviewer's run: a wake its verdict causes names the agent and this run (PAR-17088). */
+  runId?: string | null;
 }
 
 /** The Reviewer's verdict on a post in review. Only the company's Reviewer may record it. */
@@ -529,6 +535,8 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
   const notes = input.notes?.trim() || null;
   if (input.verdict === "changes" && !notes) throw new SocialError("Say what has to change (notes): the Social agent works from your list.");
   const before = await signoffState(ctx, companyId, post);
+  // The Reviewer's own call: a wake it causes names this agent and its run (PAR-17088).
+  const actor: ReviewActor = { companyId, userId: null, isAgent: true, agentId: input.agentId, runId: input.runId ?? null };
 
   // A picture that was on another post cannot pass: a feed that repeats its images looks abandoned.
   if (input.verdict === "pass") {
@@ -552,7 +560,6 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
       if (!written) {
         return { recorded: false, verdict: "pass", next: "The pass could not be recorded. Try again.", warnings: ["No destinations to check"] };
       }
-      const actor: ReviewActor = { companyId, userId: null, isAgent: true };
       const progress = await afterSignoff(ctx, actor, post, withSignoff(before, "reviewer"), "A person");
       return {
         recorded: true,
@@ -652,7 +659,6 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
     if (!written) {
       return { recorded: false, verdict: "pass", score: minScore, next: "The pass could not be recorded. Try again." };
     }
-    const actor: ReviewActor = { companyId, userId: null, isAgent: true };
     const progress = await afterSignoff(ctx, actor, post, withSignoff(before, "reviewer"), "A person");
 
     const warnings = Array.from(allWarnings);
@@ -675,7 +681,7 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
 
   // For "changes", don't run the rubric
   const changesWritten = await recordSignoff(ctx, companyId, post, before.hash, "reviewer", "changes", "tool", { agentId: input.agentId }, notes);
-  await sendBackForChanges(ctx, companyId, post, "The Reviewer", notes ?? "", false);
+  await sendBackForChanges(ctx, companyId, post, "The Reviewer", notes ?? "", false, wakeCauseOf(actor));
   return { recorded: changesWritten, verdict: "changes", next: "The post is back in draft and the Social agent has your notes." };
 }
 
@@ -684,7 +690,7 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
  * gets the review issue (kept open: sending the post for review again reuses it).
  * `person` counts it as a return for the Cockpit's quality metric.
  */
-export async function sendBackForChanges(ctx: PluginContext, companyId: string, post: PostRow, who: string, notes: string, person: boolean): Promise<void> {
+export async function sendBackForChanges(ctx: PluginContext, companyId: string, post: PostRow, who: string, notes: string, person: boolean, cause?: WakeActor): Promise<void> {
   if (!(await setPostStatus(ctx, companyId, post.id, ["review"], "draft"))) return;
   await supersedePendingLinks(ctx, companyId, post.id);
   if (person) {
@@ -692,7 +698,7 @@ export async function sendBackForChanges(ctx: PluginContext, companyId: string, 
   }
   const text = `${who} asked for changes:\n\n> ${notes.replace(/\n/g, "\n> ")}\n\nThe post is back in draft. Fix every point, then send it for review again (\`request-review\`). If the problem is the image or video (missing, off-brand, wrong format, no alt text), call \`request-creative\` for this post first: it opens the hand-off for whoever makes the asset.`;
   // The note has to reach the Social agent even when its review issue was closed or never opened: handToSocialAgent opens a fresh one then.
-  await handToSocialAgent(ctx, companyId, post, { task: "changes", note: text, wakeReason: "Changes requested on a social post" });
+  await handToSocialAgent(ctx, companyId, post, { task: "changes", note: text, wakeReason: "Changes requested on a social post", cause });
 }
 
 /** The longest change note a person can send from the page. */
@@ -737,7 +743,7 @@ export async function requestChangesByPerson(
   if (from === "review") {
     await recordSignoff(ctx, companyId, post, hash, "owner", "changes", "ui", { userId: actor.userId }, notes);
     await closeWeeklyReviewItem(ctx, companyId, post.id, "The post went back to draft for changes. A new review opens when it is sent for review again.").catch(() => undefined);
-    await sendBackForChanges(ctx, companyId, post, "A team member", `${notes}${lasting}`, true);
+    await sendBackForChanges(ctx, companyId, post, "A team member", `${notes}${lasting}`, true, wakeCauseOf(actor));
     const now = await getPost(ctx, companyId, post.id);
     if (now?.status !== "draft") throw new SocialError("The post changed while you were writing. Reload and try again.");
     return { handed: Boolean(await reviewIssueOf(ctx, companyId, post.id)), from, next: "The post is back in draft and the Social agent has your note." };
@@ -749,7 +755,7 @@ export async function requestChangesByPerson(
   await recordSignoff(ctx, companyId, post, hash, "owner", "changes", "ui", { userId: actor.userId }, notes);
   const moved = from === "draft" ? "The post is a draft." : `The post was ${from} and is back in draft, so it does not publish until it is approved again.`;
   const text = `A team member asked for changes:\n\n> ${notes.replace(/\n/g, "\n> ")}${lasting}\n\n${moved} Fix every point, then send it for review again (\`request-review\`). If the problem is the image or video, call \`request-creative\` for this post first.`;
-  const issueId = await handToSocialAgent(ctx, companyId, { ...post, status: "draft" }, { task: "changes", note: text, wakeReason: "Changes requested on a social post" });
+  const issueId = await handToSocialAgent(ctx, companyId, { ...post, status: "draft" }, { task: "changes", note: text, wakeReason: "Changes requested on a social post", cause: wakeCauseOf(actor) });
   return {
     handed: Boolean(issueId),
     from,
@@ -795,7 +801,7 @@ export async function handBackFromDelegate(ctx: PluginContext, actor: ReviewActo
   const targets = await handoffTargets(ctx, companyId, post);
   if (!targets.person) throw new Error("no team member to hand the review issue back to");
   const note = `The delegated approver was cleared, so a team member approves this post now. Next: ${stageList(state.missing)}. Open the post on the Social page → Posts and click Approve.`;
-  if (!(await handReviewIssue(ctx, companyId, post, targets.person, note, "Social post needs a team member's approval"))) throw new Error("the review issue was not handed back");
+  if (!(await handReviewIssue(ctx, companyId, post, targets.person, note, "Social post needs a team member's approval", wakeCauseOf(actor)))) throw new Error("the review issue was not handed back");
   return true;
 }
 
@@ -815,11 +821,11 @@ export async function routeWaitingPost(ctx: PluginContext, actor: ReviewActor, p
     const delegate = await delegateToHandTo(ctx, companyId, post, state);
     if (delegate) {
       const note = "Next: the scope's delegated approver. Check the post and approve it with `approve-post-as-delegate`, or send it back with notes with `return-post-as-delegate`. A person may still approve it on the Social page.";
-      return Boolean(await handToDelegate(ctx, companyId, post, delegate, note));
+      return Boolean(await handToDelegate(ctx, companyId, post, delegate, note, wakeCauseOf(actor)));
     }
   }
   if (state.missing.includes("client") && !(await openLinkFor(ctx, companyId, post.id, state.hash))) {
-    return Boolean(await handToSocialAgent(ctx, companyId, post, { task: "client-approval", note: `The approval policy for this post now asks for the client's approval (Who approves: ${policySummary(state.policy)}). Get it with \`request-client-approval\` and a Mailbox draft (never send it yourself). Nothing is posted until then.`, wakeReason: "Social post needs the client's approval" }));
+    return Boolean(await handToSocialAgent(ctx, companyId, post, { task: "client-approval", note: `The approval policy for this post now asks for the client's approval (Who approves: ${policySummary(state.policy)}). Get it with \`request-client-approval\` and a Mailbox draft (never send it yourself). Nothing is posted until then.`, wakeReason: "Social post needs the client's approval", cause: wakeCauseOf(actor) }));
   }
   return false;
 }

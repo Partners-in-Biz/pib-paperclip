@@ -579,6 +579,8 @@ export async function prewarmHermesVoiceCall(input: {
   cwd: string;
   savedSessionId: string | null;
   runActive: boolean;
+  /** Reads "run active" again after the process is up, just before the session opens (PAR-15806). */
+  readRunActive?: () => Promise<boolean>;
   recheck?: () => Promise<VoiceHostStopReason | null>;
   callStartedAt?: number;
 }): Promise<VoicePrewarmResult> {

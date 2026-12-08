@@ -40,7 +40,7 @@ export function sweepPlanningCanvasRoutes(routesDir = ROUTES_DIR) {
       const next = rest.search(NEXT_ROUTE);
       const body = next < 0 ? rest : rest.slice(0, next);
       const guards = PLANNING_CANVAS_GUARDS.filter((name) => new RegExp(`\\b${name}\\(`).test(body));
-      const level = /planningCanvasForRequest\(db,\s*req,\s*"(\w+)"\)/.exec(body)?.[1] ?? null;
+      const level = /planningCanvasForRequest\(db,\s*req,\s*"(\w+)"[,)]/.exec(body)?.[1] ?? null;
       rows.push({ file, method: match[1].toUpperCase(), path: `/api${match[2]}`, level, guards });
     }
   }
@@ -60,10 +60,13 @@ export const PLANNING_CANVAS_KNOWN_READERS = [
   // The realtime hub (C11) reads the board row to re-resolve access on its sockets.
   /^server\/src\/realtime\/planning-canvas-ws\.ts$/,
   /^server\/src\/__tests__\/planning-canvas[a-z-]*\.test\.ts$/,
+  // Test seed of the partner-share cross-tenant matrix (PAR-17003): it inserts one
+  // board, comment and agent grant per tenant so the matrix can prove isolation.
+  /^server\/src\/__tests__\/helpers\/partner-share-matrix-seed\.ts$/,
   /^scripts\/planning-canvas-[a-z-]*\.(ts|mjs)$/,
 ];
 
-const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches)\b/;
+const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches|_partner_shares)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches|PartnerShares)\b/;
 
 function walk(dir, out) {
   for (const entry of readdirSync(dir)) {

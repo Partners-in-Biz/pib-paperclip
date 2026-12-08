@@ -37,7 +37,7 @@ import { DUE_TERMS, projectFixPath, stuckText } from "../engine/due.js";
 import { suggestBusinessType } from "../engine/business-type.js";
 import { fixPlurals, lowerFirst, plural } from "../engine/plain.js";
 import { BUSINESS_TYPES, PLANS, type BusinessType } from "../templates/plans.js";
-import { readCrmProfile } from "./crm-profile.js";
+import { ensureClientSeoProject, readCrmProfile } from "./crm-profile.js";
 import { ExtrasChoices, ExtrasList } from "./extras.js";
 import { StatePill, quietLink, shortUrl, small, type LinkProps } from "./parts.js";
 import { TEAM_SETUP_HREF } from "./role-skills.js";
@@ -123,10 +123,10 @@ function NewSprintExtras({ data, onChanged, onMessage }: { data: LoadResult; onC
   }
   return (
     <details style={{ fontSize: 13 }}>
-      <summary style={{ cursor: "pointer", color: tokens.muted, minHeight: 32 }}>Extras for new sprints (all off unless you turn them on)</summary>
+      <summary style={{ cursor: "pointer", color: tokens.muted, minHeight: 32 }}>Extras for new sprints (AI search on by default, the rest off)</summary>
       <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
         <span style={{ color: tokens.muted }}>
-          AI search, Google Analytics and page groups are off for every sprint. What you set here is only what a sprint created from now on starts with; running sprints keep their own setting (turn those on one by one, on the sprint's Integrations tab).
+          AI search (GEO) is on for new sprints unless you switch it off here; Google Analytics and page groups stay off until you turn them on. What you set here is only what a sprint created from now on starts with; running sprints keep their own setting (turn those on one by one, on the sprint's Integrations tab).
         </span>
         <ExtrasList states={data.newSprintExtras ?? []} subject="company" serviceAccountReady={Boolean(data.settings.serviceAccountEmail)} busy={busy} onSet={set} />
       </div>
@@ -383,7 +383,7 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
   const [owner, setOwner] = useState<"me" | "none">("me");
   const [mode, setMode] = useState(data.settings.defaultAutopilotMode);
   const [notes, setNotes] = useState("");
-  const [extras, setExtras] = useState<Record<SwitchState["key"], boolean>>({ geo: false, ga4: false, chunks: false });
+  const [extras, setExtras] = useState<Record<SwitchState["key"], boolean>>({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const chosen: ClientRef | null = fixedClient ?? (forClient === "own" ? null : parseClientParam(forClient));
@@ -403,7 +403,7 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
     setMode(data.settings.defaultAutopilotMode);
     setNotes("");
     // Everything off, or what the company chose for new sprints.
-    setExtras({ geo: false, ga4: false, chunks: false, ...Object.fromEntries((data.newSprintExtras ?? []).map((e) => [e.key, e.enabled])) });
+    setExtras({ geo: false, ga4: false, chunks: false, geoWeekly: false, growthScout: false, videoRepurpose: false, ...Object.fromEntries((data.newSprintExtras ?? []).map((e) => [e.key, e.enabled])) });
     setError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -453,13 +453,16 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
   }
 
   const plan = businessType ? PLANS[businessType] : null;
+  const clientName = client?.name ?? clients?.find((c) => c.client === forClient)?.name ?? null;
   async function submit() {
     if (!businessType) return;
     setSaving(true);
     setError("");
     try {
+      const clientProjectId = chosen && clientName ? await ensureClientSeoProject(companyId, chosen, clientName) : null;
       const result = (await create({
         client: chosen ? `${chosen.kind}:${chosen.id}` : null,
+        ...(clientProjectId ? { clientProjectId } : {}),
         siteUrl,
         siteName: siteName || undefined,
         businessType,
@@ -480,7 +483,6 @@ export function CreateSprintModal({ open, data, client, companyId, onClose, onCr
     }
   }
 
-  const clientName = client?.name ?? clients?.find((c) => c.client === forClient)?.name ?? null;
   return (
     <Modal
       open={open}

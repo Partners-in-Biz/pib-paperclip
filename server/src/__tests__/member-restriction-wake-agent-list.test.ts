@@ -11,6 +11,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { runPersonMayUseAgent } from "../services/heartbeat/member-agent-list.js";
 import type { WakeupOptions } from "../services/heartbeat/run-preparation.js";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 /**
  * Invariant A (PAR-12608 4.7, C4c-2a): a run of an agent works for a person
@@ -137,7 +138,7 @@ describe("agent list database support", () => {
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId, wakeReason: reason },
   });
   const systemWake = (s: Seed): WakeupOptions => ({
-    causingActor: "system", requestedByActorType: "system", source: "automation", triggerDetail: "system",
+    causingActor: systemCausingActor("unattributed"), requestedByActorType: "system", source: "automation", triggerDetail: "system",
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId },
   });
 
@@ -181,8 +182,19 @@ describe("agent list database support", () => {
     expect(await denials(s.companyId)).toEqual([]);
   });
 
-  it("enforce: O's comment on R's task starts Y's run, which works for O (AC-A5)", async () => {
+  // PAR-15255 3.2 (G3) replaces AC-A5's "works for O": the run on R's task
+  // works for R, so it needs R's list; with X it starts for R.
+  it("enforce: O's comment on R's task starts no run of unlisted Y; X's run works for R", async () => {
     const s = await seed("enforce");
+    expect(await heartbeat.wakeup(s.agentY, await commentWake(s, s.ownerId))).toBeNull();
+    expect(await runsOf(s.agentY)).toEqual([]);
+    const run = await heartbeat.wakeup(s.agentX, await commentWake(s, s.ownerId));
+    expect(run).toBeTruthy();
+    expect((await finishedRun(run!.id)).responsibleUserId).toBe(s.restrictedId);
+  });
+
+  it("off: O's comment on R's task starts Y's run, which works for O, as today", async () => {
+    const s = await seed("off");
     const run = await heartbeat.wakeup(s.agentY, await commentWake(s, s.ownerId));
     expect(run).toBeTruthy();
     expect((await finishedRun(run!.id)).responsibleUserId).toBe(s.ownerId);

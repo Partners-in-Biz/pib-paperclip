@@ -129,7 +129,7 @@ async function dealClient(ctx: PluginContext, deal: DealDraft): Promise<{ client
  * (a won deal is a fact, so it wins over a human-owned lifecycle), log it,
  * and emit `deal.won`. A deal with no client opens an issue to link one.
  */
-export async function onDealWon(ctx: PluginContext, deal: DealDraft, how: string): Promise<{ firstWin: boolean; emitted: boolean; issueId: string | null }> {
+export async function onDealWon(ctx: PluginContext, deal: DealDraft, how: string, cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null): Promise<{ firstWin: boolean; emitted: boolean; issueId: string | null }> {
   await ctx.db.execute(`UPDATE ${table(ctx, "deals")} SET won_at = now() WHERE id = $1`, [deal.id]);
   const found = await dealClient(ctx, deal);
   const value = deal.amountMinor > 0 ? formatMoneyMinor(deal.amountMinor, deal.currency) : "no amount";
@@ -156,6 +156,7 @@ export async function onDealWon(ctx: PluginContext, deal: DealDraft, how: string
       originId: originFor.wonClient(deal.id),
       ...(await teamAssignee(ctx, deal.companyId, "sales-lead")),
       wakeReason: "A won deal needs its client",
+      wakeActor: cause,
     });
     return { firstWin: false, emitted: false, issueId: issue.id };
   }
@@ -224,6 +225,7 @@ export async function moveDealTo(
   deal: DealDraft,
   stage: { id: string; name: string; kind: string; pipeline_id: string; company_id?: string },
   how: string,
+  cause?: { actorUserId?: string | null; actorRunId?: string | null; actorAgentId?: string | null } | null,
 ): Promise<{ deal: DealDraft; stageKind: string; won: { firstWin: boolean; emitted: boolean; issueId: string | null } | null }> {
   if (stage.company_id != null && stage.company_id !== deal.companyId) throw new Error("Stage was not found");
   // The old stage decides what the deal was (won or not) and which pipeline it was in; a legacy row's own pipeline_id may disagree.
@@ -242,7 +244,7 @@ export async function moveDealTo(
   const kind = stageKind(stage.kind);
   if (stageStopsEnrollments(kind) && deal.contactId) await stopEnrollmentsForContact(ctx, deal.companyId, deal.contactId);
   if (kind !== "won" && wasWon) await ctx.db.execute(`UPDATE ${table(ctx, "deals")} SET won_at = NULL WHERE id = $1`, [deal.id]);
-  const won = moved && kind === "won" && !wasWon ? await onDealWon(ctx, next, how) : null;
+  const won = moved && kind === "won" && !wasWon ? await onDealWon(ctx, next, how, cause) : null;
   return { deal: next, stageKind: kind, won };
 }
 

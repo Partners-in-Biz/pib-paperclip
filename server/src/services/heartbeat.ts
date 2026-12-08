@@ -1,4 +1,8 @@
 import { wakeCausingActorFromActorRef } from "./heartbeat/causing-actor.js";
+import { taskSessionPersonChanged } from "./heartbeat/task-person.js";
+import {
+  MEMBER_AGENT_NOT_LISTED_MESSAGE, MEMBER_RESTRICTED_AGENT_NOT_LISTED, runPersonMayUseAgent,
+} from "./heartbeat/member-agent-list.js";
 import { readVoiceTurnClaim } from "./heartbeat/voice-turn.js";
 import { applyVoiceRunProfile, applyVoiceTurnNote, applyVoiceWarmContext, voiceRunProfileForRun } from "./heartbeat/voice-run-profile.js";
 import { lightPreparationForRun, plainEnvOnly, prefillVoicePreparation, sharedVoicePreparationCache } from "./heartbeat/voice-preparation.js";
@@ -47,7 +51,7 @@ import { createRunLogWriterAuthority } from "./heartbeat/run-log-authority.js";
 import { createHeartbeatRunOutput } from "./heartbeat/run-output.js";
 import { readRecoverableRunLog } from "./native-runtime/native-run-log-recovery.js";
 import { observabilitySecretValues } from "@paperclipai/adapter-utils/agent-observability";
-import { prepareHeartbeatSession, resolveHeartbeatAdapterSession, type EarlySessionCheckpoint } from "./heartbeat/session-preparation.js";
+import { prepareHeartbeatSession, releaseWarmSessionForRun, resolveHeartbeatAdapterSession, type EarlySessionCheckpoint } from "./heartbeat/session-preparation.js";
 export {
   applyCheckpointResumeContext,
   buildEarlySessionCheckpoint,
@@ -921,6 +925,7 @@ export function heartbeatService(
     resolveResponsibleUserIdForRun,
     resolveResponsibleUserIdForRunContext,
     resolveEnforcedCausingPersonId,
+    resolveTaskPersonId,
   } = createHeartbeatRunPreparation(db);
   let shutdownInProgress = false;
   const instanceSettings = instanceSettingsService(db);
@@ -2144,6 +2149,8 @@ export function heartbeatService(
       const preparedConversation = await timePreparation("conversation", () => prepareConversationTurn(db, run));
       run = { ...run, contextSnapshot: preparedConversation.context };
       if (preparedConversation.reset) {
+        // Voice M4g: a reset stops the chat's warm host before the new session starts.
+        await releaseWarmSessionForRun({ runId: run.id, agent, taskKey: dispatchIssueId, warmVoiceTurn: false, sessionReset: true });
         const contextSnapshot = { ...preparedConversation.context, conversationReset: true };
         await setRunStatus(run.id, "succeeded", { finishedAt: new Date(), contextSnapshot, resultJson: { conversationReset: true }, issueCommentStatus: "not_applicable" });
         await setWakeupStatus(run.wakeupRequestId, "completed", { finishedAt: new Date() });
@@ -2461,11 +2468,15 @@ export function heartbeatService(
       // H1 (PAR-14378): under `enforce` the causing person outranks the
       // identity this run would inherit from the task's earlier run.
       const causingPersonId = await resolveEnforcedCausingPersonId(agent.companyId, context, issueContext);
+      // PAR-15255 3.2: a restricted member's task outranks every other person.
+      const taskPersonId = await resolveTaskPersonId(agent.companyId, issueContext);
+      const claimedPersonId = run.responsibleUserId;
       const identityContext = await timePreparation("run_identity", () => initializeRunIdentity(db, {
         companyId: agent.companyId,
         runId: run.id,
         responsibleUserId,
         causingPersonId,
+        taskPersonId,
         interactionId: readNonEmptyString(context.interactionId),
         issueId,
         messageIds:
@@ -2506,6 +2517,32 @@ export function heartbeatService(
         responsibleUserId,
       };
       context.executionIdentityRunId = run.id;
+      // G20: preparation may land on another person than the claim did; his
+      // agent list is checked before anything starts (PAR-15255 3.2).
+      if (responsibleUserId !== claimedPersonId && !(await runPersonMayUseAgent(db, {
+        companyId: agent.companyId, agentId: agent.id, personId: responsibleUserId, target: "heartbeat.run_prepare",
+      }))) {
+        const now = new Date();
+        const cancelled = await setRunStatusIfRunning(run.id, "cancelled", {
+          finishedAt: now, error: MEMBER_AGENT_NOT_LISTED_MESSAGE, errorCode: MEMBER_RESTRICTED_AGENT_NOT_LISTED,
+        });
+        if (cancelled.updated) {
+          await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: now, error: MEMBER_AGENT_NOT_LISTED_MESSAGE });
+          await appendRunEvent(cancelled.run ?? run, {
+            eventType: "lifecycle", stream: "system", level: "warn", message: MEMBER_AGENT_NOT_LISTED_MESSAGE,
+          });
+          await releaseIssueExecutionAndPromote(cancelled.run ?? run, { suppressImmediateRecovery: true });
+          await finalizeAgentStatus(run.agentId, "cancelled");
+        }
+        return;
+      }
+      // A session started under another person's access is not resumed.
+      if (taskKey && responsibleUserId && await taskSessionPersonChanged(db, {
+        companyId: agent.companyId, agentId: agent.id, adapterType: agent.adapterType, taskKey, personId: responsibleUserId,
+        knownMode: issueContext ? issueContext.memberRestrictionMode : undefined,
+      })) {
+        context.forceFreshSession = true;
+      }
       if (
         responsibleUserId &&
         issueContext &&
@@ -4346,7 +4383,7 @@ export function heartbeatService(
         source,
         triggerDetail,
         contextSnapshot,
-        causingActor: wakeCausingActorFromActorRef(actor),
+        causingActor: wakeCausingActorFromActorRef(actor, "unattributed"),
         requestedByActorType: actor?.actorType,
         requestedByActorId: actor?.actorId ?? null,
       }),

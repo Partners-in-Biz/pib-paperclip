@@ -67,4 +67,119 @@ function createFakeBrowser(graph = {}) {
   }
   return { newContext, lastContext: () => lastCtx };
 }
-module.exports = { createFakeBrowser };
+
+// Scripted Chromium for the automatic login (PAR-16250 M1c). One profile per identity: `loggedIn` outlives a
+// closed context, as cookies in a profile do. Every call goes into `s.events` in order. `s.hooks.<method>`
+// replaces a method's behaviour (return a never-settling promise to hang it).
+const FAKE_ORIGIN = 'https://paperclip.partnersinbiz.online';
+function createLoginFakeBrowser({ origin = FAKE_ORIGIN, loginPath = '/auth', signInPath = '/api/auth/sign-in/email', expect = 'Inbox', password = 'right-password' } = {}) {
+  const closedError = () => Object.assign(new Error('Target page, context or browser has been closed'), { name: 'TargetClosedError' });
+  const s = {
+    events: [],
+    contexts: [],
+    profiles: {},
+    password,
+    loginUrl: origin + loginPath,
+    // inspectLoginForm answer for the login page (step 5)
+    form: {
+      fields: { user: { count: 1, type: 'email' }, password: { count: 1, type: 'password' }, submit: { count: 1, type: 'submit' } },
+      passwordFields: 1, formAction: origin + loginPath, formActionSameOrigin: true, oneTimeCode: false, captcha: false
+    },
+    // After submit: sign-in status (null: no response), whether the logged-in text shows, a challenge page.
+    afterSubmit: { status: 200, loggedIn: true, challenge: false },
+    // Privilege check answer: an object, or a function (url) => answer/promise.
+    privilege: { status: 403, body: JSON.stringify({ error: 'Not available for your access level', code: 'MEMBER_RESTRICTED' }), truncated: false },
+    // Where a logged-out profile lands (the site's own login page by default).
+    landing: null,
+    violations: [],
+    hooks: {}
+  };
+  const profile = (id) => (s.profiles[id] = s.profiles[id] || { loggedIn: false });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function newContext(opts = {}) {
+    const { identity } = opts;
+    const ev = (...e) => s.events.push(e);
+    let currentUrl = null;
+    let closed = false;
+    let challenge = false;
+    let typedPassword = null;
+    let net = [];
+    const live = () => { if (closed) throw closedError(); };
+    const hook = (name, args, fallback) => (s.hooks[name] ? s.hooks[name](ctx, ...args) : fallback());
+    const ctx = {
+      identity, opts,
+      goto: async (url, o) => {
+        ev('goto', url, o && o.timeoutMs);
+        return hook('goto', [url, o], async () => {
+          live();
+          currentUrl = profile(identity).loggedIn ? url : (s.landing || s.loginUrl);
+          net.push({ time: '2026-12-03T10:00:00.000Z', method: 'GET', url: currentUrl, status: 200 });
+        });
+      },
+      hasText: async (t) => { live(); ev('hasText'); return profile(identity).loggedIn && t === expect; },
+      waitLoginOrLoggedIn: async (o = {}) => {
+        ev('wait', o.loginUrl ? 'decision' : 'poll', o.timeoutMs);
+        return hook('waitLoginOrLoggedIn', [o], async () => {
+          live();
+          if (profile(identity).loggedIn && o.expect === expect) return { state: 'logged_in' };
+          if (o.loginUrl && currentUrl === o.loginUrl) return { state: 'logged_out' };
+          await sleep(o.timeoutMs || 0);
+          live();
+          return { state: 'timeout' };
+        });
+      },
+      inspectLoginForm: async (sel = {}, o) => {
+        const forForm = Object.keys(sel).length > 0;
+        ev('inspect', forForm ? 'form' : 'challenge');
+        return hook('inspectLoginForm', [sel, o], async () => {
+          live();
+          if (forForm) return JSON.parse(JSON.stringify(s.form));
+          return { fields: {}, passwordFields: 0, formAction: null, formActionSameOrigin: null, oneTimeCode: challenge, captcha: false };
+        });
+      },
+      fill: async (selector, value, o) => {
+        ev('fill', selector, value);
+        if (!closed && selector === 'input[name=password]') typedPassword = value;
+        return hook('fill', [selector, value, o], async () => { live(); });
+      },
+      click: async (selector, text, o) => {
+        ev('click', selector);
+        return hook('click', [selector, text, o], async () => {
+          live();
+          const a = s.afterSubmit;
+          if (a.status !== null) net.push({ time: '2026-12-03T10:00:01.000Z', method: 'POST', url: origin + signInPath, status: a.status });
+          challenge = a.challenge === true;
+          if (a.status >= 200 && a.status <= 299 && a.loggedIn && typedPassword === s.password) profile(identity).loggedIn = true;
+          typedPassword = null;
+        });
+      },
+      fetchFromPage: async (url, o) => {
+        ev('fetch', url, o && o.timeoutMs);
+        return hook('fetchFromPage', [url, o], async () => {
+          live();
+          return typeof s.privilege === 'function' ? s.privilege(url) : { ...s.privilege };
+        });
+      },
+      clearSiteCookies: async () => { ev('clearCookies'); live(); profile(identity).loggedIn = false; },
+      clearNet: () => { ev('clearNet'); net = []; },
+      net: () => net.slice(),
+      text: async () => (profile(identity).loggedIn ? expect : 'Sign in'),
+      describe: async () => ({ type: 'text', autocomplete: '' }),
+      shot: async (p) => { live(); require('node:fs').writeFileSync(p, Buffer.from('fakepng')); return p; },
+      url: () => currentUrl,
+      violations: () => s.violations,
+      close: async () => {
+        ev('close');
+        return hook('close', [], async () => { closed = true; });
+      },
+      isClosed: () => closed
+    };
+    s.contexts.push(ctx);
+    ev('newContext', identity);
+    return ctx;
+  }
+  return { s, newContext, profile };
+}
+
+module.exports = { createFakeBrowser, createLoginFakeBrowser, FAKE_ORIGIN };

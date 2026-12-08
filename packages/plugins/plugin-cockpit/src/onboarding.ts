@@ -8,12 +8,14 @@
  *   manual's onboarding flow as a checklist with a deep link per module.
  * - Billing `invoice.paid`: recorded as activity.
  */
+import { eventWakeActor } from "./wake-actor.js";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
-import { createWorkIssue, isModuleEnabled, parseClientParam, PIB_PLUGINS, type ClientKind, type DealWon, type InvoicePaid, type RolesPayload, type TeamRoleKey } from "@partnersinbiz/pib-plugin-kit";
+import { createWorkIssue, isModuleEnabled, parseClientParam, PIB_PLUGINS, type ClientKind, type DealWon, type InvoicePaid, type RolesPayload, type TeamRoleKey, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { formatAmount, recordActivity } from "./activity.js";
 import { isCanaryClientRef } from "./acceptance-model.js";
 import { crmClient } from "./clients.js";
 import { recordPayment } from "./client-cost.js";
+import { recordCloser } from "./member-economics.js";
 import { ORIGIN, ORIGIN_ID } from "./constants.js";
 import { message, type Env } from "./env.js";
 import { linkFor } from "./health.js";
@@ -104,7 +106,7 @@ async function staffNames(env: Env, companyId: string, roles: RolesPayload | nul
 export type OnboardingResult = { action: "opened"; issueId: string } | { action: "exists" | "skipped"; reason: string } | { action: "failed"; reason: string };
 
 /** Opens the client's onboarding issue once (first win). */
-export async function openOnboarding(env: Env, companyId: string, deal: { key: string; dealId: string | null; clientRef: string; clientName: string; title: string; valueMinor: number | null; currency: string; wonAt: string }): Promise<OnboardingResult> {
+export async function openOnboarding(env: Env, companyId: string, deal: { key: string; dealId: string | null; clientRef: string; clientName: string; title: string; valueMinor: number | null; currency: string; wonAt: string }, wakeActor?: WakeActor): Promise<OnboardingResult> {
   // Claim the client first: re-sent events and a second "first" win never open a second issue.
   const claim = await env.ctx.db.execute(
     `INSERT INTO ${TABLE} (company_id, client_ref, deal_key, deal_id, client_name) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (company_id, client_ref) DO NOTHING`,
@@ -134,6 +136,7 @@ export async function openOnboarding(env: Env, companyId: string, deal: { key: s
       originKind: ORIGIN.onboarding as `plugin:${string}`,
       originId: `${ORIGIN_ID.onboarding}${deal.clientRef}`,
       ...(route.assigneeAgentId ? { assigneeAgentId: route.assigneeAgentId } : route.assigneeUserId ? { assigneeUserId: route.assigneeUserId } : {}),
+      wakeActor,
       wakeReason: `New client won: onboard ${deal.clientName}`,
     });
     await env.ctx.db.execute(`UPDATE ${TABLE} SET issue_id = $3 WHERE company_id = $1 AND client_ref = $2`, [companyId, deal.clientRef, issue.id]);
@@ -155,7 +158,7 @@ export async function openOnboarding(env: Env, companyId: string, deal: { key: s
 }
 
 /** CRM `deal.won`: activity always; onboarding on the first win. */
-export async function onDealWon(env: Env, event: Pick<PluginEvent, "companyId" | "payload">): Promise<{ recorded: boolean; onboarding: OnboardingResult | null }> {
+export async function onDealWon(env: Env, event: Pick<PluginEvent, "companyId" | "payload" | "actorType" | "actorId">): Promise<{ recorded: boolean; onboarding: OnboardingResult | null }> {
   const companyId = event.companyId;
   const p = (event.payload ?? {}) as Partial<DealWon> & Record<string, unknown>;
   const clientRef = clientRefOf(p.clientKind as ClientKind, p.clientRef);
@@ -184,7 +187,10 @@ export async function onDealWon(env: Env, event: Pick<PluginEvent, "companyId" |
     return false;
   });
   if (p.firstWin !== true) return { recorded, onboarding: null };
-  const onboarding = await openOnboarding(env, companyId, { key, dealId: text(p.dealId, 100), clientRef, clientName, title, valueMinor, currency, wonAt });
+  // The deal's owner closed this client (first write wins; it never changes a revenue total).
+  const closer = text(p.ownerUserId, 200);
+  if (closer) await recordCloser(env.ctx, companyId, { clientRef, closerUserId: closer, dealId: text(p.dealId, 100), wonAt }).catch((error) => env.ctx.logger.info("Deal closer not kept", { error: message(error) }));
+  const onboarding = await openOnboarding(env, companyId, { key, dealId: text(p.dealId, 100), clientRef, clientName, title, valueMinor, currency, wonAt }, eventWakeActor(event));
   if (onboarding.action === "failed") env.ctx.logger.info("Onboarding issue not opened", { companyId, clientRef, reason: onboarding.reason });
   return { recorded, onboarding };
 }

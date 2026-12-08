@@ -56,6 +56,7 @@ import { getExecutionBlocker, hasPendingRunCleanup } from "./execution-blocker.j
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import * as workerProof from "./native-runtime/native-workspace-platform-proof.js";
 import { useWorkspaceRecoveryFixture, action, connectionString, db, makeRetryDue, replaceFixtureState, root, run, seed } from "./__tests__/workspace-recovery-fixture.js";
+import { systemCausingActor } from "./heartbeat/causing-actor.js";
 const targets = vi.hoisted(() => new Map<string, AdapterSandboxExecutionTarget>());
 vi.mock("./environment-execution-target.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./environment-execution-target.js")>();
@@ -1438,14 +1439,14 @@ describe("automatic retained workspace recovery", () => {
       await db.update(issues).set({ executionRunId: f.runId, executionAgentNameKey: "worker", executionLockedAt: new Date() }).where(eq(issues.id, f.issueId));
     }
     const enqueue = async (comment: typeof reset) => queue.enqueueWakeup(original.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_commented", requestedByActorType: "user", requestedByActorId: comment.authorUserId!,
       payload: { issueId: f.issueId, commentId: comment.id, mutation: "comment", resumeIntent: true, followUpRequested: true },
       contextSnapshot: { issueId: f.issueId, taskId: f.issueId, commentId: comment.id, wakeCommentId: comment.id,
         wakeCommentIds: [comment.id], source: "issue.comment", wakeReason: "issue_commented", resumeIntent: true, followUpRequested: true },
     });
     if (kind === "system-deferred") expect(await queue.enqueueWakeup(original.agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation", triggerDetail: "system", reason: "issue_updated", requestedByActorType: "system", requestedByActorId: "second-user",
       payload: { issueId: f.issueId, mutation: "update" },
       contextSnapshot: { issueId: f.issueId, taskId: f.issueId, source: "issue.updated", wakeReason: "issue_updated", forceFreshSession: true },

@@ -15,12 +15,17 @@
  */
 import { StudioError } from "./errors.js";
 
-export type RefField = "image_url" | "image_urls";
+/** `inline`: the worker reads the reference bytes itself and sends them in the request (Gemini); no link leaves Studio. */
+export type RefField = "image_url" | "image_urls" | "inline";
 export type AudioRefField = "audio_url" | "audio_urls";
+
+/** Who runs a model's jobs. Only a catalog entry routes to Gemini; any other id stays on Higgsfield (PAR-16131). */
+export type ModelProvider = "higgsfield" | "gemini";
 
 export interface StudioModel {
   /** The REST endpoint id when offered, else the registry id. */
   id: string;
+  provider: ModelProvider;
   registryId: string;
   label: string;
   kind: "image" | "video";
@@ -96,7 +101,7 @@ function live(
   refs: { field: RefField; min?: number; max: number } | null = null,
   duration: VideoDuration | null = null,
 ): StudioModel {
-  return { id, registryId, label, kind, ratios, resolutions, refField: refs?.field ?? null, minRefs: refs?.min ?? 0, maxRefs: refs?.max ?? 0, ...NO_AUDIO, ...durationFields(duration), offered: true, priced: true, note: null, maxCreditsPerJob: null };
+  return { id, provider: "higgsfield", registryId, label, kind, ratios, resolutions, refField: refs?.field ?? null, minRefs: refs?.min ?? 0, maxRefs: refs?.max ?? 0, ...NO_AUDIO, ...durationFields(duration), offered: true, priced: true, note: null, maxCreditsPerJob: null };
 }
 
 const NO_AUDIO = { audioRefField: null, minAudioRefs: 0, maxAudioRefs: 0, nativeDialogue: false } as const;
@@ -128,14 +133,49 @@ function seedance(id: string, registryId: string, label: string, resolutions: st
 }
 
 function unavailable(registryId: string, label: string, kind: StudioModel["kind"], note: string, rest?: string, duration: VideoDuration | null = null): StudioModel {
-  return { id: rest ?? registryId, registryId, label, kind, ratios: [], resolutions: [], refField: null, minRefs: 0, maxRefs: 0, ...durationFields(duration), ...NO_AUDIO, offered: rest !== undefined, priced: false, note, maxCreditsPerJob: null };
+  return { id: rest ?? registryId, provider: "higgsfield", registryId, label, kind, ratios: [], resolutions: [], refField: null, minRefs: 0, maxRefs: 0, ...durationFields(duration), ...NO_AUDIO, offered: rest !== undefined, priced: false, note, maxCreditsPerJob: null };
 }
+
+/**
+ * Nano Banana 2.1 on the Gemini API (PAR-16131, plan PAR-16114 T3 AC3). Ratios are the Nano Banana 2.1 table in
+ * https://ai.google.dev/gemini-api/docs/image-generation#aspect-ratios-and-image-size (read 2026-12-02). Sizes 1K and
+ * 2K only (plan Q7; 4K is left out). Up to 14 reference images, sent inline. Priced locally (`gemini/media.ts`). Its
+ * ceiling: 2K plus 14 references plus the longest prompt is about USD 0.08 (1.3 credits), so 2 credits is a guard.
+ */
+export const NB21_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
+export const NB21_SIZES = ["1K", "2K"];
+export const NB21_MAX_REFS = 14;
+const NANO_BANANA_21: StudioModel = {
+  ...live("gemini-nano-banana-2.1", "gemini_nano_banana_2_1", "Nano Banana 2.1 (Gemini image, up to 14 references)", "image", NB21_RATIOS, NB21_SIZES, { field: "inline", max: NB21_MAX_REFS }),
+  provider: "gemini",
+  maxCreditsPerJob: 2,
+};
+
+/**
+ * Gemini Omni 1.2 Flash video (PAR-16133, plan PAR-16114 T5), the replacement for Veo (shut down in the Gemini API on
+ * 22 Oct 2026). Ratios, 3 to 15 s clips, 360p/720p/1080p and up to 6 inline reference images, from
+ * https://ai.google.dev/gemini-api/docs/video (read 2026-12-02). Priced locally (`gemini/price.ts`). Ceiling: 15 s at
+ * 1080p is USD 1.564 (25.02 credits) plus 6 references (about 0.16 credits), so 26 credits is a guard.
+ */
+export const OMNI_RATIOS = ["9:16", "16:9"];
+export const OMNI_RESOLUTIONS = ["360p", "720p", "1080p"];
+export const OMNI_MAX_REFS = 6;
+export const OMNI_MAX_CREDITS_PER_JOB = 26;
+const OMNI_FLASH: StudioModel = {
+  ...live("gemini-omni-1.2-flash", "gemini_omni_1_2_flash", "Gemini Omni 1.2 Flash (video with sound, up to 6 references)", "video", OMNI_RATIOS, OMNI_RESOLUTIONS, { field: "inline", max: OMNI_MAX_REFS }, { durations: range(3, 15), field: "duration", default: 10 }),
+  provider: "gemini",
+  maxCreditsPerJob: OMNI_MAX_CREDITS_PER_JOB,
+};
+
+const VEO_SHUT_DOWN = "Shut down in the Gemini API on 22 Oct 2026: use Gemini Omni Flash";
 
 export const MODEL_CATALOG: readonly StudioModel[] = [
   live("higgsfield-ai/soul/v2/standard", "text2image_soul_v2", "Soul v2 (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("higgsfield-ai/soul/cinema", "soul_cinematic", "Soul Cinema (image)", "image", SOUL_RATIOS, ["720p", "1080p"]),
   live("z-image/turbo", "z_image", "Z-Image Turbo (image)", "image", ["1:1", "2:3", "3:2", "3:4", "4:3", "7:9", "9:7", "9:16", "16:9", "21:9"], ["1k", "2k"]),
   live("xai/grok-imagine-image-2.0", "grok_image", "Grok Image 2.0 (image, up to 10 references)", "image", ["auto", "1:1", "1:2", "2:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"], ["1k", "2k"], { field: "image_urls", max: 10 }),
+  NANO_BANANA_21,
+  OMNI_FLASH,
   live("recraft/v4.1/text-to-image", "recraft_v4_1", "Recraft V4.1 (image)", "image", ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16"], ["1k"]),
   live("kling-video/v3.0/std/text-to-video", "kling3_0", "Kling 3.0 (video)", "video", KLING_RATIOS, [], null, KLING_DURATION),
   live("kling-video/v3.0-turbo/text-to-video", "kling3_0_turbo", "Kling 3.0 Turbo (video)", "video", KLING_RATIOS, ["720p", "1080p"], null, KLING_DURATION),
@@ -152,8 +192,8 @@ export const MODEL_CATALOG: readonly StudioModel[] = [
   lipsync("wan/v2.7/image-to-video", "wan_2_7", "Wan 2.7 (image to video, lip-sync to your audio)", [], ["720p", "1080p"], { field: "image_url", min: 1, max: 1 }, { field: "audio_url", min: 1, max: 1 }, WAN27_DURATION),
   lipsync("bytedance/seedance-2.5/image-to-video", "seedance_2_5_dialogue", "Seedance 2.5 (image to video, says the line)", [], ["480p"], { field: "image_url", min: 1, max: 1 }, null, SEEDANCE_25_DURATION),
   unavailable("seedance1_5", "Seedance 1.5 (video)", "video", `${NOT_ON_REST} (REST has Seedance 2.0 and 2.5 only)`),
-  unavailable("veo3_1", "Veo 3.1 (video)", "video", NOT_ON_REST),
-  unavailable("veo3_1_lite", "Veo 3.1 Lite (video)", "video", NOT_ON_REST),
+  unavailable("veo3_1", "Veo 3.1 (video)", "video", VEO_SHUT_DOWN),
+  unavailable("veo3_1_lite", "Veo 3.1 Lite (video)", "video", VEO_SHUT_DOWN),
   unavailable("cinematic_studio_video_3_5", "Cinema Studio 3.5 (video)", "video", `${NOT_ON_REST} (REST has Cinema Studio 4.0 only)`),
   unavailable("marketing_studio_video", "Marketing Studio (video)", "video", NOT_ON_REST),
   unavailable("cinematic_studio_image", "Cinema Studio (image)", "image", NOT_ON_REST),
@@ -172,6 +212,11 @@ export function isSelectable(model: StudioModel): boolean {
 
 export function findModel(id: string): StudioModel | undefined {
   return MODEL_CATALOG.find((m) => m.offered && m.id === id);
+}
+
+/** The provider for a model id: Gemini only for a catalog entry that says so; anything else (unknown ids too) is Higgsfield. */
+export function providerOf(id: string): ModelProvider {
+  return findModel(id)?.provider === "gemini" ? "gemini" : "higgsfield";
 }
 
 /** A lip-sync entry needs our audio or speaks a typed line; the generic page form offers neither (T8 adds the mode). */

@@ -5,8 +5,9 @@
  */
 import { t } from "../db.js";
 import * as db from "../db.js";
+import { isFrozenSprint } from "../engine/sprint.js";
 import { actorId, bool, errorMessage, reqStr, SeoError, type Actor, type Env, type Params } from "./common.js";
-import { assertWritable, requireSprint } from "./context.js";
+import { assertWritable, notFrozenSql, requireSprint } from "./context.js";
 import { recheckTaskAnswers } from "./client-signoff.js";
 import { commentOn, getIssue, patchIssue } from "./issues.js";
 
@@ -166,13 +167,16 @@ function readInputs(params: Params): string[] {
 export async function handleCancelledPreviews(env: Env): Promise<number> {
   const rows = await env.ctx.db.query(
     `SELECT id, company_id, sprint_id, task_id, review_issue_id, review_status, stats FROM ${t("previews")}
-      WHERE status = 'cancelled' AND stats->>'cancelHandled' IS NULL ORDER BY cancelled_at LIMIT ${FOLLOW_UP_PREVIEWS}`,
+      WHERE status = 'cancelled' AND stats->>'cancelHandled' IS NULL AND ${notFrozenSql("sprint_id")} ORDER BY cancelled_at LIMIT ${FOLLOW_UP_PREVIEWS}`,
   );
   const ready: Array<Record<string, any>> = [];
   const failed: Array<{ row: Record<string, any>; error: string }> = [];
   for (const row of rows) {
     const companyId = String(row.company_id);
     try {
+      // A paused sprint's row waits, unchanged (no cancelHandled, no attempt), and is followed up after resume (PAR-15785).
+      const owning = await db.getSprint(env.ctx.db, companyId, String(row.sprint_id));
+      if (owning && isFrozenSprint(owning)) continue;
       if (row.review_issue_id && row.review_status === "pending") {
         const issueId = String(row.review_issue_id);
         const issue = await getIssue(env, companyId, issueId);

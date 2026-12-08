@@ -24,7 +24,7 @@ async function threeAsked(): Promise<Booted & { approvals: Array<Record<string, 
     await tool(booted.harness, "build-client-report", { client, period: PERIOD });
     await tool(booted.harness, "set-report-narrative", { client, period: PERIOD, summary: SUMMARY });
     const sent = await tool<Record<string, any>>(booted.harness, "send-client-report", { client, period: PERIOD });
-    expect(sent.approvalIssueId).toBeNull();
+    expect(sent.approvalIssueId).toEqual(expect.any(String));
   }
   return { ...booted, approvals: booted.store.care_approvals! };
 }
@@ -42,8 +42,10 @@ function spyComments(harness: Harness): string[] {
 
 /** The person ticks some clients and answers the card: the host stores the status and the ticked option ids on the interaction. */
 async function answer(harness: Harness, issueId: string, ticked: string[], action: "accept" | "reject" = "accept") {
-  const [interaction] = await harness.ctx.issues.listInteractions(issueId, CO);
-  Object.assign(interaction!, { status: action === "accept" ? "accepted" : "rejected", result: { version: 1, outcome: action === "accept" ? "accepted" : "rejected", selectedOptionIds: ticked } });
+  for (const interaction of await harness.ctx.issues.listInteractions(issueId, CO)) {
+    const own = new Set(((interaction.payload as { options: Array<{ id: string }> }).options).map((o) => o.id));
+    Object.assign(interaction, { status: action === "accept" ? "accepted" : "rejected", result: { version: 1, outcome: action === "accept" ? "accepted" : "rejected", selectedOptionIds: ticked.filter((id) => own.has(id)) } });
+  }
 }
 
 describe("one approval card for the month's client reports", () => {
@@ -55,9 +57,8 @@ describe("one approval card for the month's client reports", () => {
     expect(cards[0]!.title).toBe(`Approve client reports: ${periodLabel(PERIOD)}`);
     expect((await issuesWith(harness, "crm:approval:")).length).toBe(0);
     const interactions = await harness.ctx.issues.listInteractions(cards[0]!.id, CO);
-    expect(interactions).toHaveLength(1);
-    expect(interactions[0]).toMatchObject({ kind: "request_checkbox_confirmation", status: "pending" });
-    expect((interactions[0]!.payload as { options: Array<{ label: string }> }).options.map((o) => o.label).sort()).toEqual([...NAMES].sort());
+    expect(interactions.every((i) => i.kind === "request_checkbox_confirmation" && i.status === "pending")).toBe(true);
+    expect(interactions.flatMap((i) => (i.payload as { options: Array<{ label: string }> }).options.map((o) => o.label)).sort()).toEqual([...NAMES].sort());
     expect(approvals.every((a) => a.issue_id === cards[0]!.id)).toBe(true);
   });
 
@@ -68,7 +69,7 @@ describe("one approval card for the month's client reports", () => {
     await openReportCards(harness.ctx, CO);
     const cards = await issuesWith(harness, "crm:report-batch:");
     expect(cards).toHaveLength(1);
-    expect(await harness.ctx.issues.listInteractions(cards[0]!.id, CO)).toHaveLength(1);
+    expect(await harness.ctx.issues.listInteractions(cards[0]!.id, CO)).toHaveLength(3);
   });
 
   it("approving 2 of 3 sends 2 and holds 1, naming the held client in a comment", async () => {
@@ -101,6 +102,22 @@ describe("one approval card for the month's client reports", () => {
     expect(sentMail(emit)).toHaveLength(0);
     const comments = written.join("\n");
     for (const name of NAMES) expect(comments).toContain(name);
+  });
+
+  it("a late send-client-report joins the open card, or a follow-up card once it is closed: approvalIssueId is never null", async () => {
+    const { harness } = await threeAsked();
+    const [card] = await issuesWith(harness, "crm:report-batch:");
+    await answer(harness, card!.id, []); // answered (all held), the card is closed by the job
+    await runClientCareJob(harness.ctx, new Date());
+    const late = async (ref: string) => {
+      await tool(harness, "build-client-report", { client: ref, period: PERIOD });
+      await tool(harness, "set-report-narrative", { client: ref, period: PERIOD, summary: SUMMARY });
+      return tool<Record<string, any>>(harness, "send-client-report", { client: ref, period: PERIOD });
+    };
+    const again = await late("company:acme"); // held earlier, asked again while the old card is done
+    expect(again.approvalIssueId).toEqual(expect.any(String));
+    expect(again.approvalIssueId).not.toBe(card!.id);
+    expect((await issuesWith(harness, "crm:report-batch:")).length).toBe(2);
   });
 
   it("an agent closing the card has it reopened; a person marking it done sends every client", async () => {

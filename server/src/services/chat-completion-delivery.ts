@@ -1,5 +1,5 @@
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
-import { SYSTEM_CAUSING_ACTOR } from "./heartbeat/causing-actor.js";
+import { systemCausingActor, type ClassedWakeCausingActor } from "./heartbeat/causing-actor.js";
 import { notifyNativeResponsePresentation } from "./native-response-presentation-notifications.js";
 import { nativeResponsePresentationCandidates } from "./native-runtime/native-response-presentation-query.js";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
@@ -73,6 +73,14 @@ export async function recordChatCompletion(tx: Connection, before: Issue, after:
   await notifyDeliveryWork(tx, DELIVERY_QUEUES.chatCompletion);
   await tx.insert(deliveries).values({ companyId: after.companyId, taskId: after.id, statusVersion: after.statusVersion }).onConflictDoNothing();
   return true;
+}
+
+/**
+ * The cause of a chat completion wake (PAR-17088): the conversation's person,
+ * who handed the work off; without one the wake is refused (`none`).
+ */
+export function chatCompletionWakeCause(source: { conversationUserId?: string | null } | null | undefined): ClassedWakeCausingActor {
+  return source?.conversationUserId ? { type: "user", userId: source.conversationUserId } : systemCausingActor("chat_completion");
 }
 
 async function loadAudience(tx: Connection, deliveryId: string) {
@@ -214,7 +222,7 @@ export async function acknowledgeChatCompletionReply(tx: Connection, runId: stri
 
 export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentId: string, options: {
   source: "automation"; triggerDetail: "system"; reason: string; idempotencyKey: string; allowRunCoalescing: boolean;
-  causingActor: typeof SYSTEM_CAUSING_ACTOR;
+  causingActor: ClassedWakeCausingActor;
   requestedByActorType: "system"; requestedByActorId: string; payload: Record<string, unknown>; contextSnapshot: Record<string, unknown>;
 }): Promise<{ id: string } | null> }) {
   async function deliver(id: string): Promise<void> {
@@ -309,7 +317,7 @@ export function chatCompletionDeliveryService(db: Db, heartbeat: { wakeup(agentI
       if (siblings.find(s => !s.delivery.targetRunId)?.delivery.id !== id) return;
       const run = await heartbeat.wakeup(row.handoff.agentId, {
         source: "automation", triggerDetail: "system", reason: CHAT_COMPLETION_WAKE_REASON, idempotencyKey: key, allowRunCoalescing: false,
-        causingActor: SYSTEM_CAUSING_ACTOR, requestedByActorType: "system", requestedByActorId: "chat_completion_delivery",
+        causingActor: chatCompletionWakeCause(row.source), requestedByActorType: "system", requestedByActorId: "chat_completion_delivery",
         payload: { issueId: row.handoff.conversationId, chatCompletionDeliveryIds: [id] },
         contextSnapshot: { issueId: row.handoff.conversationId, taskId: row.handoff.conversationId,
           wakeReason: CHAT_COMPLETION_WAKE_REASON, chatCompletionDeliveryIds: [id], conversationSessionGeneration: row.handoff.sessionGeneration },

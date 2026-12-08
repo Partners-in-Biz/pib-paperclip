@@ -149,10 +149,15 @@ export function startPersistedQueryCache(client: QueryClient, options: {
   let owner: string | null = null;
   let ownerRevision: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerDueAt = Number.POSITIVE_INFINITY;
+  // Set only by a flush that reaches the save path. A flush that had nothing to
+  // save (no verified account yet) must not start the throttle window.
   let lastFlushAt = Number.NEGATIVE_INFINITY;
   const minSaveInterval = options.minSaveIntervalMs ?? QUERY_CACHE_MIN_SAVE_INTERVAL_MS;
   /** Content (without save/read times) and time of this tab's last write, per record key. */
   const written = new Map<string, { content: string; at: number }>();
+  /** Query hashes already present in this account's saved records (written or restored by this tab). */
+  const persistedHashes = new Set<string>();
   let suspended = false;
   let disposed = false;
   let sessionEpoch = 0;
@@ -179,9 +184,10 @@ export function startPersistedQueryCache(client: QueryClient, options: {
   const removeUser = (userId: string | null, preserveCurrent = false) => {
     try { if (storage && userId) removeUserRecords(storage, userId, preserveCurrent ? revisionFor(userId) : undefined); } catch {}
   };
-  const cancelTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+  const cancelTimer = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; timerDueAt = Number.POSITIVE_INFINITY; };
   const clear = () => {
     written.clear();
+    persistedHashes.clear();
     detachInflightGets();
     sessionEpoch += 1;
     cancelTimer();
@@ -213,6 +219,7 @@ export function startPersistedQueryCache(client: QueryClient, options: {
   }
   const suspendAccount = () => {
     written.clear();
+    persistedHashes.clear();
     sessionEpoch += 1;
     removeUser(owner, true);
     suspended = true;
@@ -329,6 +336,7 @@ export function startPersistedQueryCache(client: QueryClient, options: {
         error: null, errorUpdateCount: 0, errorUpdatedAt: 0, fetchFailureCount: 0, fetchFailureReason: null,
         fetchMeta: null, isInvalidated: true, status: "success" as const, fetchStatus: "idle" as const,
       } }));
+    for (const query of queries) persistedHashes.add(query.queryHash);
     hydrate(client, { mutations: [], queries });
   };
   try {
@@ -354,12 +362,12 @@ export function startPersistedQueryCache(client: QueryClient, options: {
 
   const flush = () => {
     cancelTimer();
-    lastFlushAt = now();
     if (observeStorage()) return;
     if (!storage || disposed || suspended || hasUnverifiedSession(client)) return;
     const session = client.getQueryData(queryKeys.auth.session);
     const userId = userIdOf(session);
     if (!userId) return;
+    lastFlushAt = now();
     if (owner !== userId) { owner = userId; ownerRevision = revisionFor(userId); }
     if (ownerRevision !== revisionFor(userId)) { suspendAccount(); return; }
     const entries = readSaved(userId);
@@ -398,10 +406,11 @@ export function startPersistedQueryCache(client: QueryClient, options: {
         const content = JSON.stringify({ ...envelope, savedAt: 0, state: { ...envelope.state,
           queries: envelope.state.queries.map(query => ({ ...query, state: { ...query.state, dataUpdatedAt: 0, dataUpdateCount: 0 } })) } });
         const previous = written.get(key);
+        const markPersisted = () => { for (const query of envelope.state.queries) persistedHashes.add(hashKey(query.queryKey)); };
         if (previous && previous.content === content && envelope.savedAt - previous.at < QUERY_CACHE_REFRESH_UNCHANGED_MS
-          && storage.getItem(key) !== null) continue;
+          && storage.getItem(key) !== null) { markPersisted(); continue; }
         const serialized = JSON.stringify(envelope);
-        if (serialized.length <= MAX_RECORD_BYTES) { storage.setItem(key, serialized); written.set(key, { content, at: envelope.savedAt }); }
+        if (serialized.length <= MAX_RECORD_BYTES) { storage.setItem(key, serialized); written.set(key, { content, at: envelope.savedAt }); markPersisted(); }
         else { storage.removeItem(key); written.delete(key); }
       }
       const userPrefix = `${QUERY_CACHE_PREFIX}${encodeURIComponent(userId)}:`;
@@ -412,6 +421,11 @@ export function startPersistedQueryCache(client: QueryClient, options: {
       if (ownerRevision !== revisionFor(userId) || (active && active !== userId)) { suspendAccount(); return; }
       if (active !== userId) storage.setItem(QUERY_CACHE_ACTIVE, userId);
     } catch {}
+  };
+  /** A successful read of a persistable query this tab has not saved yet (a newly opened task, for example). */
+  const addsSavedData = (query: Query) => {
+    if (!owner || query.state.status !== "success" || persistedHashes.has(hashKey(query.queryKey))) return false;
+    return persistedQueryScope(query.queryKey, query.state.data, owner, companyIdsFor(client, owner)) !== undefined;
   };
   const unsubscribe = client.getQueryCache().subscribe(event => {
     if (disposed) return;
@@ -483,10 +497,18 @@ export function startPersistedQueryCache(client: QueryClient, options: {
       flush(); return;
     }
     // Throttle, not debounce: a pending save is kept, so steady polling still
-    // saves once per interval instead of on every response.
-    if (timer !== undefined) return;
+    // saves once per interval instead of on every response. A read this tab has
+    // not saved yet is new data, not a poll, so it saves on the normal debounce.
     const debounce = options.debounceMs ?? 250;
-    timer = setTimeout(flush, Math.max(debounce, lastFlushAt + minSaveInterval - now()));
+    const newData = addsSavedData(event.query);
+    // One prompt save per query: a read the flush cannot write (too large, filtered) must not
+    // bypass the throttle on every later poll.
+    if (newData) persistedHashes.add(hashKey(event.query.queryKey));
+    const dueAt = newData ? now() + debounce : Math.max(now() + debounce, lastFlushAt + minSaveInterval);
+    if (timer !== undefined && timerDueAt <= dueAt) return;
+    cancelTimer();
+    timerDueAt = dueAt;
+    timer = setTimeout(flush, dueAt - now());
   });
   const onStorage = (event: StorageEvent) => {
     if (owner && event.key === revisionKey(owner) && event.newValue !== ownerRevision) { suspendAccount(); return; }

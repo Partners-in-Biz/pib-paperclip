@@ -118,7 +118,7 @@ const CANDIDATES: Record<HealthSignal["type"], (s: HealthSignal) => Candidate[]>
       {
         hypothesis: `Core Web Vitals on ${url} hold the page back`,
         hypothesisType: "cwv:fix",
-        proposedAction: `Fix LCP/CLS on ${url} (LCP ${s.evidence.lcpMs ?? "?"} ms, CLS ${s.evidence.cls ?? "?"})`,
+        proposedAction: `Fix Core Web Vitals on ${url} (LCP ${s.evidence.lcpMs ?? "?"} ms, CLS ${s.evidence.cls ?? "?"}, INP ${s.evidence.inpMs ?? "?"} ms)`,
         tasks: [agentTask(`Fix Core Web Vitals on ${url}`, "cwv-audit", "opt:cwv-audit", false)],
       },
     ];
@@ -154,6 +154,55 @@ const CANDIDATES: Record<HealthSignal["type"], (s: HealthSignal) => Candidate[]>
       tasks: [agentTask("Pick a new keyword cluster theme and plan a pillar + 3 posts", "cluster-pick", "opt:cluster-pick")],
     },
   ],
+  unmatched_query: (s) => {
+    const query = str(s.evidence.query, "the search query");
+    const impressions = typeof s.evidence.impressions === "number" ? s.evidence.impressions : null;
+    return [
+      {
+        hypothesis: `Google already shows the site for "${query}"${impressions ? ` (${impressions} impressions)` : ""} with no dedicated page answering it`,
+        hypothesisType: "unmatched_query:new-page",
+        proposedAction: `Track "${query}" and publish a dedicated page (or comparison/FAQ section) answering it directly`,
+        tasks: [agentTask(`Create a dedicated page for unmatched GSC query "${query}"`, "content-brief", "opt:unmatched-query-page")],
+      },
+    ];
+  },
+  keyword_cannibalization: (s) => {
+    const query = str(s.evidence.query, "the query");
+    const lead = str(s.evidence.leadPage, "the primary page");
+    const rival = str(s.evidence.rivalPage, "the competing page");
+    return [
+      {
+        hypothesis: `Two pages (${lead} and ${rival}) split ranking signals for "${query}"`,
+        hypothesisType: "cannibalization:merge",
+        proposedAction: `Consolidate ${rival} into ${lead} (301 redirect or clearly differentiate intent & canonicals) for "${query}"`,
+        tasks: [agentTask(`Resolve cannibalization for "${query}"`, "page-rewrite", "opt:cannibalization-merge", false)],
+      },
+    ];
+  },
+  content_decay: (s) => {
+    const url = str(s.evidence.url, "the decaying page");
+    const dropPct = typeof s.evidence.dropPct === "number" ? s.evidence.dropPct : null;
+    return [
+      {
+        hypothesis: `${url} lost ${dropPct ? `${dropPct}% ` : ""}visibility because its facts, dates, or query fan-out coverage became stale`,
+        hypothesisType: "content_decay:refresh",
+        proposedAction: `Refresh ${url} with updated facts, visible dateModified, missing query fan-out answers, and IndexNow ping`,
+        tasks: [agentTask(`Refresh decaying page ${url}`, "page-rewrite", "opt:content-refresh")],
+      },
+    ];
+  },
+  ai_visibility_drop: (s) => {
+    const query = str(s.evidence.query, "the buyer query");
+    const engine = str(s.evidence.engine, "AI search");
+    return [
+      {
+        hypothesis: `The site lost its ${engine} mention for "${query}" due to weaker answer clarity or uncited third-party listicles`,
+        hypothesisType: "ai_visibility:recover",
+        proposedAction: `Strengthen the target page's direct answer & specs for "${query}" and add uncited listicles to outreach_targets`,
+        tasks: [agentTask(`Recover ${engine} visibility for "${query}"`, "geo-answer-blocks", "opt:ai-visibility-recover")],
+      },
+    ];
+  },
 };
 
 const SEVERITY_ORDER: Record<Severity, number> = { high: 0, medium: 1, low: 2 };

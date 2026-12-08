@@ -39,6 +39,8 @@ const mlRunner = {
   sourcemap: false,
   external: ["onnxruntime-node"],
 };
+// The per-host model fetch (PAR-15819): MODNet is pinned in src/ml/external-models.ts and placed outside the repo.
+const mlFetch = { ...mlRunner, entryPoints: ["src/ml/fetch-model.ts"], outfile: "dist/ml/fetch-model.mjs", external: [] };
 
 // The deploy copies dist/ only and the live folder has no node_modules, so the runtime ships inside dist/ml: a pruned copy
 // of onnxruntime-node + onnxruntime-common with only the linux-x64 CPU binaries (binding.js loads
@@ -75,12 +77,13 @@ const workerCtx = await esbuild.context(presets.esbuild.worker);
 const manifestCtx = await esbuild.context(presets.esbuild.manifest);
 const uiCtx = await esbuild.context(ui);
 const mlCtx = await esbuild.context(mlRunner);
+const fetchCtx = await esbuild.context(mlFetch);
 
 if (watch) {
-  await Promise.all([workerCtx.watch(), manifestCtx.watch(), uiCtx.watch(), mlCtx.watch()]);
+  await Promise.all([workerCtx.watch(), manifestCtx.watch(), uiCtx.watch(), mlCtx.watch(), fetchCtx.watch()]);
 } else {
-  await Promise.all([workerCtx.rebuild(), manifestCtx.rebuild(), uiCtx.rebuild(), mlCtx.rebuild()]);
-  await Promise.all([workerCtx.dispose(), manifestCtx.dispose(), uiCtx.dispose(), mlCtx.dispose()]);
+  await Promise.all([workerCtx.rebuild(), manifestCtx.rebuild(), uiCtx.rebuild(), mlCtx.rebuild(), fetchCtx.rebuild()]);
+  await Promise.all([workerCtx.dispose(), manifestCtx.dispose(), uiCtx.dispose(), mlCtx.dispose(), fetchCtx.dispose()]);
   copyMlRuntime();
   // The prompt template gallery's example pictures, served from beside the page.
   cpSync(new URL("./assets/template-samples", import.meta.url), new URL("./dist/ui/template-samples", import.meta.url), { recursive: true });
@@ -92,4 +95,7 @@ if (watch) {
   // is the same set for the browser preview. Closed manifest, so only listed files are ever opened.
   cpSync(new URL("./stickers", import.meta.url), new URL("./dist/stickers", import.meta.url), { recursive: true });
   cpSync(new URL("./stickers", import.meta.url), new URL("./dist/ui/stickers", import.meta.url), { recursive: true });
+  // The bundled CC0 SFX pack (`pib-sfx`): dist/sfx is read by src/video-edit/sfx.ts; dist/ui/sfx lets the UI audition them.
+  cpSync(new URL("./sfx", import.meta.url), new URL("./dist/sfx", import.meta.url), { recursive: true });
+  cpSync(new URL("./sfx", import.meta.url), new URL("./dist/ui/sfx", import.meta.url), { recursive: true });
 }

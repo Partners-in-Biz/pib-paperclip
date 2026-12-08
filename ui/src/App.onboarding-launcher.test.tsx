@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ONBOARDING_AGENT_STEP,
 } from "./lib/onboarding-route";
+import { queryKeys } from "./lib/queryKeys";
 
 /**
  * The third way into onboarding for a company that already exists: the "Add
@@ -136,6 +137,10 @@ describe("the onboarding launcher's Add Agent button", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKeys.health, {
+      status: "ok",
+      deploymentMode: "local_trusted",
+    });
     routeState.companyPrefix = "PC1";
     dialogState.onboardingOpen = false;
     dialogState.onboardingRouteDismissed = true;

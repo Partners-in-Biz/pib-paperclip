@@ -11,6 +11,7 @@ import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.j
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { issueService } from "../services/issues.ts";
+import { listRunIdentityContexts } from "../services/run-identity.ts";
 import { createHeartbeatRunPreparation } from "../services/heartbeat/run-preparation.js";
 import {
   WAKE_CAUSING_ACTOR_CONTEXT_KEY, stampWakeCausingActor, wakeCausingActorFromStoredWake, type WakeCausingActor,
@@ -45,7 +46,7 @@ describe("H1 stamp on stored wakes and failed reads", () => {
       .toEqual({ type: "agent", agentId: "agent-1", runId: "run-1" });
     expect(wakeCausingActorFromStoredWake({ requestedByActorType: "agent", requestedByActorId: "agent-2" }, stamped))
       .toEqual({ type: "agent", agentId: "agent-2", runId: null });
-    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system" }, stamped)).toBe("system");
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system" }, stamped)).toEqual({ type: "system", origin: "unattributed" });
   });
 
   it("answers 503 MEMBER_RESTRICTION_UNAVAILABLE and no person when the restriction read fails (AC-X1)", async () => {
@@ -66,7 +67,8 @@ describe("H1 stamp on stored wakes and failed reads", () => {
     const context: Record<string, unknown> = { [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: "forged" };
     await stampWakeCausingActor({ select } as unknown as Db, "company-1", [context], { type: "agent", agentId: "a", runId: "r" });
     expect(select).not.toHaveBeenCalled();
-    expect(context).toEqual({});
+    // No H1 stamp; the server's wake cause (PAR-16697) is written in every mode.
+    expect(context).toEqual({ wakeCause: { type: "agent", agentId: "a", runId: "r" } });
   });
 });
 
@@ -213,6 +215,20 @@ describe("H1 database support", () => {
     expect(await h1Entries(s.companyId)).toEqual([]);
   });
 
+  // PAR-17088 (plan PAR-16697 "Verification" stage 1): with rule H not binding
+  // (mode off, so core keeps O), the plugin caller of a run U or U's run caused
+  // is never agent service. Core names O here, so rule 1 classes it as O's.
+  it.each(Object.keys(writers) as Array<keyof typeof writers>)("off: %s, the plugin caller is never agent_service (PAR-17088)", async (writer) => {
+    const s = await seed("off");
+    const run = await runFor(s, await writers[writer](s));
+    const contexts = await listRunIdentityContexts(db, s.companyId, run.id);
+    expect(contexts.length).toBeGreaterThan(0);
+    for (const context of contexts) expect(context.pluginCallerKind).not.toBe("agent_service");
+    if (writer !== "a run working for U comments on O's task and wakes X") {
+      expect(contexts.at(-1)).toMatchObject({ pluginCallerKind: "person" });
+    }
+  });
+
   it.each(Object.keys(writers) as Array<keyof typeof writers>)("report: %s, the run keeps O and one entry is recorded (AC-H1)", async (writer) => {
     const s = await seed("report");
     const run = await runFor(s, await writers[writer](s));
@@ -232,7 +248,7 @@ describe("H1 database support", () => {
   });
 
   const systemWake = (s: Seed, contextSnapshot: Record<string, unknown> = {}): WakeupOptions => ({
-    causingActor: "system", source: "automation", triggerDetail: "system", requestedByActorType: "system",
+    causingActor: { type: "system", origin: "unattributed" }, source: "automation", triggerDetail: "system", requestedByActorType: "system",
     payload: { issueId: s.issueId }, contextSnapshot: { issueId: s.issueId, ...contextSnapshot },
   });
 

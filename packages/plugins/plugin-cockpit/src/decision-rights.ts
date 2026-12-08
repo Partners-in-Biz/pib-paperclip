@@ -107,6 +107,8 @@ export async function routeAskToSeat(
     issue: { id: string; identifier?: string | null; title?: string | null; priority?: string | null; projectId?: string | null };
     ask: AskInput;
     askerAgentId: string;
+    /** The asker's heartbeat run: the wakes this routing causes name it (PAR-17088). */
+    askerRunId: string;
     askerName: string | null;
     route: Extract<AskRoute, { to: "seat" }>;
     prefix: string | null;
@@ -136,7 +138,7 @@ export async function routeAskToSeat(
       decisionId = open.id;
       decisionIdentifier = open.identifier ?? null;
       await ctx.issues.createComment(open.id, `**The question changed.**\n\n${text.description}`, companyId, { authorAgentId: input.askerAgentId });
-      await ctx.issues.requestWakeup(open.id, companyId, { reason: `${askerName} changed the question on ${ref}.`, idempotencyKey: `decision:${open.id}:${env.now().toISOString()}` }).catch(() => undefined);
+      await ctx.issues.requestWakeup(open.id, companyId, { reason: `${askerName} changed the question on ${ref}.`, idempotencyKey: `decision:${open.id}:${env.now().toISOString()}`, actorRunId: input.askerRunId, actorAgentId: input.askerAgentId }).catch(() => undefined);
     } else {
       const made = await createWorkIssue(ctx, {
         companyId,
@@ -146,6 +148,7 @@ export async function routeAskToSeat(
         parentId: issue.id,
         ...(issue.projectId ? { projectId: issue.projectId } : {}),
         priority: (issue.priority ?? "medium") as "critical" | "high" | "medium" | "low",
+        wakeActor: { actorRunId: input.askerRunId, actorAgentId: input.askerAgentId },
         originKind: ORIGIN.decision as `plugin:${string}`,
         originId,
         wake: true,

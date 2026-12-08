@@ -295,6 +295,40 @@ describe("TaskSidePanel", () => {
       expect(container.textContent).toContain("Properties content");
     });
 
+    describe("open request", () => {
+      const activeId = () => container.querySelector('[role="tab"][aria-selected="true"]')?.id;
+      it("focuses the requested tab once it is visible and acknowledges it", async () => {
+        const opened = vi.fn();
+        await render(panel({ openPluginTabId: sideTabId, onPluginTabOpened: opened }));
+        expect(activeId()).toBe("side-panel-tab-properties");
+        expect(opened).not.toHaveBeenCalled();
+        sideTabFixture.tabs = [sideTabSlot];
+        await render(panel({ openPluginTabId: sideTabId, onPluginTabOpened: opened }));
+        expect(activeId()).toBe(`side-panel-tab-${sideTabId}`);
+        expect(opened).toHaveBeenCalledWith(sideTabId);
+      });
+
+      it("reopens a tab the user closed", async () => {
+        sideTabFixture.tabs = [sideTabSlot];
+        await render(panel());
+        await act(async () => container.querySelector<HTMLButtonElement>(`#side-panel-tab-${CSS.escape(sideTabId)}`)?.click());
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Close Browser view"]')?.click());
+        await render(panel());
+        expect(sideTab()).toBeNull();
+        await render(panel({ openPluginTabId: sideTabId }));
+        expect(activeId()).toBe(`side-panel-tab-${sideTabId}`);
+      });
+
+      it("focuses the tab in the coordinator workspace", async () => {
+        coordinator.enabled = true;
+        sideTabFixture.tabs = [sideTabSlot];
+        await render(panel());
+        expect(sideTab()).toBeNull();
+        await render(panel({ openPluginTabId: sideTabId }));
+        expect(activeId()).toBe(`side-panel-tab-${sideTabId}`);
+      });
+    });
+
     it("lists the tab only in the launcher in the coordinator workspace", async () => {
       coordinator.enabled = true;
       sideTabFixture.tabs = [sideTabSlot];

@@ -133,13 +133,13 @@ export async function setupStatus(ctx: PluginContext, companyId: string): Promis
     status: jev ? "done" : "optional",
     required: false,
     detail: jev
-      ? "Lead scoring and reply sorting use smart sorting (Jev by TypeSafe)."
-      : "Optional. Used for lead scoring and reply classification. Without it the CRM uses its built-in rules.",
+      ? "Lead scoring, spam filtering, and reply sorting use Gemini Decisions."
+      : "Optional. Used for lead spam filtering, scoring, and reply classification. Without it the CRM uses its built-in rules.",
     href: settings,
     hrefLabel: "Open settings",
     steps: jev ? undefined : [
-      "Create an API key at typesafe.ai → API keys.",
-      "In the CRM settings, under **Smart sorting (Jev by TypeSafe)**, pick or create a Paperclip secret for the TypeSafe API key.",
+      "Create an API key at aistudio.google.com → API keys.",
+      "In the CRM settings, under **Smart sorting (Gemini Decisions)**, pick or create a Paperclip secret (GEMINI_API_KEY).",
       "Click Save Configuration.",
     ],
     agentNext: "Scores new leads and sorts sequence replies (interested, not now, unsubscribe) on its own.",

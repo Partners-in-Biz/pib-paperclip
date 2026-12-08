@@ -1,6 +1,6 @@
 import { definePlugin, runWorker, type PluginContext, type PluginPerformActionContext, type ToolRunContext } from "@paperclipai/plugin-sdk";
 import { registerSocialMediaSync } from "./social-media-sync.js";
-import { actingRestriction, createAccessGuard, normalizeToolResult, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { actingRestriction, createAccessGuard, normalizeToolResult, onPartnerApprovalDecided, registerClientProjectWatch, registerCrmProjection, scopeOfRow, toolFail, type ActingRestriction, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { boardLibrary } from "./board-library.js";
 import { boardScopeInput, boardTarget } from "./board-scope.js";
 import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
@@ -11,12 +11,16 @@ import { getRender } from "./video-edit/render-queue.js";
 import { videoEditScope } from "./video-edit/store.js";
 import { addComment, listComments, listVersions, restoreVersion, saveVersion } from "./canvas-versions.js";
 import { briefDoc } from "./canvas-brief.js";
-import { applyOpsAction, cancelRenderAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction } from "./video-edit/actions.js";
+import { applyOpsAction, cancelMatteAction, cancelRenderAction, changeBackgroundAction, createEditAction, deleteEditAction, getEditAction, listEditsAction, listVersionsAction, removeBackgroundAction, renderAction, restoreVersionAction, saveVersionAction, renderStatusAction, useCutOutAction } from "./video-edit/actions.js";
 import { captionClipAction } from "./video-edit/auto-caption.js";
 import { reframeClipAction } from "./video-edit/reframe.js";
 import { detectBeatsAction } from "./video-edit/beats.js";
 import { cutToBeatAction } from "./video-edit/cut-to-beat.js";
 import { cutSilencesAction } from "./video-edit/silence.js";
+import { addSfxAction } from "./video-edit/sfx.js";
+import { cutRangesAction, transcriptClipAction } from "./video-edit/smart-cut.js";
+import { motionCardAction } from "./video-edit/motion-render.js";
+import { importStockAction, searchStockAction } from "./stock.js";
 import { brandKitAction } from "./video-edit/brand-kits.js";
 import { applyBrandKitAction } from "./video-edit/apply-brand-kit.js";
 import { saveEditTemplateAction } from "./video-edit/edit-templates.js";
@@ -24,6 +28,9 @@ import { createFromTemplateAction, listEditTemplatesAction } from "./video-edit/
 import { assertShareOpen, createShare, listShares, refreshShares, revokeShare } from "./canvas-share.js";
 import { discardGive, prepareGive, recordGive } from "./give.js";
 import { reviewAsset } from "./review.js";
+import { getStudioAgentChat, resetStudioAgentChat, sendStudioAgentChat } from "./agent-chat.js";
+import { qaStudioAsset } from "./qa.js";
+import { applyPartnerSignoffDecision, requestPartnerSignoff } from "./partner-signoff.js";
 import { saveAssetToDrive } from "./drive.js";
 import { getTransfer } from "./drive-jobs.js";
 import { importFromDrive, driveThumbs, listDriveFiles } from "./drive-import.js";
@@ -37,7 +44,8 @@ import { guardAction } from "@partnersinbiz/pib-plugin-kit/refusal";
 import { STUDIO_ACCESS_TABLE } from "./access-table.js";
 import { runDetached } from "./detach.js";
 import { estimateGeneration, generationStatus, processQueue, requestGeneration } from "./generation.js";
-import { agentLimitKey, isAgentLimitKey, setCap } from "./ledger.js";
+import { agentLimitKey, currentPeriod, isAgentLimitKey, setCap, usageByMember } from "./ledger.js";
+import { PERIOD_PATTERN } from "./member-usage.js";
 import { lipsyncAction } from "./lipsync.js";
 import { assetDetail, pageAssets, pageGenerations, pageRequest } from "./page.js";
 import { setBalance } from "./balance.js";
@@ -45,10 +53,15 @@ import { canGenerate, isCompanyOwner, isOwnerOrAdmin, memberRole, overview, usag
 import { sweepLocalCopies } from "./storage.js";
 import { sweepRenderWorkdirs } from "./video-edit/workdir.js";
 import { createRenderExecutor } from "./video-edit/render-pipeline.js";
+import { createMatteExecutor } from "./video-edit/matte-compose.js";
+import { createMatteTicker, processQueueJob, renderClaimAllowed } from "./video-edit/matte-tick.js";
 import { createRenderRunner } from "./video-edit/runner.js";
 import { isVideoEditTool, runVideoEditTool } from "./video-edit/tools.js";
 import { musicAction } from "./video-edit/music.js";
 import { voiceoverAction } from "./video-edit/voiceover.js";
+import { geminiWrite } from "./gemini/write.js";
+import { StudioConfig } from "./config.js";
+import { syncFinance } from "./finance-emit.js";
 import { clientSummaries } from "./summary.js";
 import { assertOpenToPerson, assertReachable, loadIssue, resolveScope, scopeForWork, scopeInput } from "./scope.js";
 import { STUDIO_TOOLS } from "./tools.js";
@@ -130,6 +143,12 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       runDetached(() => void processQueue(ctx).catch((error) => ctx.logger.info("Studio queue kick failed", { error: errorText(error) })));
       return out;
     }
+    case "studio-write": {
+      // Same scope rules as studio-generate: the issue's project decides the client; nothing is a file.
+      const work = await workOf(ctx, run, params);
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), work.projectId);
+      return geminiWrite(ctx, companyId, new StudioConfig(ctx, companyId), where, params, { agentId: run.agentId, runId: run.runId, issueId: work.issueId, projectId: work.projectId });
+    }
     case "studio-generation-status": {
       const work = await workOf(ctx, run, {});
       return generationStatus(ctx, companyId, params, work.projectId);
@@ -151,6 +170,18 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
     case "studio-get-asset": {
       const work = await workOf(ctx, run, {});
       return assetFileForAgent(ctx, companyId, String(params.assetId ?? "").trim(), work.projectId);
+    }
+    case "studio-search-stock":
+      return searchStockAction(ctx, companyId, params);
+    case "studio-import-stock": {
+      const work = await workOf(ctx, run, params);
+      const projectId = (typeof params.projectId === "string" && params.projectId.trim()) || work.projectId;
+      const where = await scopeForWork(ctx, companyId, scopeInput(params), projectId);
+      return importStockAction(ctx, companyId, where, params, { projectId, issueId: work.issueId });
+    }
+    case "studio-qa-asset": {
+      const work = await workOf(ctx, run, {});
+      return qaStudioAsset(ctx, companyId, params, work.projectId);
     }
     case "studio-drive-save": {
       const work = await workOf(ctx, run, {});
@@ -174,6 +205,12 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       const row = await getAssetRow(ctx, companyId, String(params.assetId ?? "").trim());
       await assertReachable(ctx, companyId, scopeOfRow(row), work.projectId);
       return reviewAsset(ctx, companyId, params, { agentId: run.agentId });
+    }
+    case "studio-request-partner-signoff": {
+      const work = await workOf(ctx, run, {});
+      const row = await getAssetRow(ctx, companyId, String(params.assetId ?? "").trim());
+      await assertReachable(ctx, companyId, scopeOfRow(row), work.projectId);
+      return requestPartnerSignoff(ctx, companyId, params);
     }
     case "studio-brand-kit": {
       const work = await workOf(ctx, run, params);
@@ -253,6 +290,20 @@ const plugin = definePlugin({
       const value = p.credits === null || p.credits === "" || p.credits === undefined ? null : Number(p.credits);
       await setCap(ctx, companyId, agentLimitKey(agentId), value, String(context.actor.userId));
       return overview(ctx, companyId, actingRestriction(context.actor));
+    });
+
+    // Spend by member (PAR-16280): owner only, and an owner the host marks restricted (or gives no answer for) is refused too.
+    // The checks run before any read; the period is validated after them.
+    action("member-usage", async (params, context) => {
+      const me = await person(context);
+      if (!(await isCompanyOwner(ctx, me.companyId, context.actor)) || me.restriction !== "unrestricted") {
+        throw new StudioError("Only a company owner can see spend by member.", "forbidden");
+      }
+      const requested = objectParams(params).period;
+      if (requested !== undefined && requested !== null && requested !== "" && !(typeof requested === "string" && PERIOD_PATTERN.test(requested))) {
+        throw new StudioError("Pick a month as YYYY-MM.", "bad_period");
+      }
+      return usageByMember(ctx, me.companyId, typeof requested === "string" && requested ? requested : currentPeriod());
     });
 
     // Page data. Same host company check as "overview"; none of these returns a link or a storage key.
@@ -343,6 +394,15 @@ const plugin = definePlugin({
       if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't approve or reject.", "forbidden");
       return reviewAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
+
+    // M6: ask a partner organization (a client that is on Paperclip) to sign the asset off inside its own Inbox. People only; viewers can't.
+    action("request-partner-signoff", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't ask for a sign-off.", "forbidden");
+      return requestPartnerSignoff(ctx, me.companyId, objectParams(params), me.restriction);
+    });
+    // The partner's decision comes back through the same review handler, once.
+    onPartnerApprovalDecided(ctx, ["studio_signoff"], (decided, companyId) => applyPartnerSignoffDecision(ctx, companyId, decided));
 
     // Save to Drive (PAR-8106): into the asset's own client folder, `02 Assets`. Viewers can't.
     action("drive-save", async (params, context) => {
@@ -512,6 +572,18 @@ const plugin = definePlugin({
       return boardGenerationState(ctx, me.companyId, scope, String(p.generationId ?? "").trim(), me.restriction);
     });
 
+    // Gemini writing (PAR-16134): an ad script for the voiceover dialog, or paired prompts for the paste box. People
+    // who may generate only; a restricted member writes own work only. Charged like a generation (gemini/write.ts).
+    action("gemini-write", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't write with Gemini. Ask a company owner for member access.", "forbidden");
+      const p = objectParams(params);
+      const requested = scopeInput({ client: p.client ?? null }); // absent or "own": own work
+      const where = await resolveScope(ctx, me.companyId, requested ?? null);
+      assertOpenToPerson(where.scope, me.restriction);
+      return geminiWrite(ctx, me.companyId, new StudioConfig(ctx, me.companyId), where, p, { userId: me.userId });
+    });
+
     // Lip-sync on the generate page (PAR-8436): a portrait plus an audio asset or a typed line; same generate path.
     action("studio-lipsync", async (params, context) => {
       const me = await person(context);
@@ -599,6 +671,25 @@ const plugin = definePlugin({
       const { me, p } = await editor(context, params, openEdit, "editId");
       return reframeClipAction(ctx, me.companyId, p, { userId: me.userId });
     });
+    // Background removal (PAR-10126 T13): the job's client is checked against the person, and a cut-out only goes into an
+    // edit of its own client. Each person action takes the video editor's role.
+    action("video-edit-remove-background", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      // No reach callback: the new job takes the edit's client, and `editor` has already checked the edit for this person.
+      return removeBackgroundAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-use-cut-out", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return useCutOutAction(ctx, me.companyId, p, { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-change-background", async (params, context) => {
+      const me = await videoEditor(context);
+      return changeBackgroundAction(ctx, me.companyId, objectParams(params), { userId: me.userId }, (scope) => assertOpenToPerson(scope, me.restriction));
+    });
+    action("video-edit-cancel-matte", async (params, context) => {
+      const me = await videoEditor(context);
+      return cancelMatteAction(ctx, me.companyId, objectParams(params), (scope) => assertOpenToPerson(scope, me.restriction));
+    });
     action("video-edit-detect-beats", async (params, context) => {
       const { me, p } = await reader(context, params, openEdit, "editId");
       return detectBeatsAction(ctx, me.companyId, p);
@@ -610,6 +701,66 @@ const plugin = definePlugin({
     action("video-edit-cut-silences", async (params, context) => {
       const { me, p } = await editor(context, params, openEdit, "editId");
       return cutSilencesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-transcript", async (params, context) => {
+      const { me, p } = await reader(context, params, openEdit, "editId");
+      return transcriptClipAction(ctx, me.companyId, p);
+    });
+    action("video-edit-cut-ranges", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return cutRangesAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-add-sfx", async (params, context) => {
+      const { me, p } = await editor(context, params, openEdit, "editId");
+      return addSfxAction(ctx, me.companyId, p, { userId: me.userId });
+    });
+    action("video-edit-motion-card", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      if (typeof p.editId === "string" && p.editId.trim()) await openEdit(me.companyId, p.editId, me.restriction);
+      const where = await kitScope(me.companyId, p, me.restriction);
+      return motionCardAction(ctx, me.companyId, where, p, { userId: me.userId }, { projectId: typeof p.projectId === "string" ? p.projectId : null, issueId: null });
+    });
+    action("studio-search-stock", async (params, context) => {
+      const me = await person(context);
+      return searchStockAction(ctx, me.companyId, objectParams(params));
+    });
+    action("studio-import-stock", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      const where = await kitScope(me.companyId, p, me.restriction);
+      return importStockAction(ctx, me.companyId, where, p, { projectId: typeof p.projectId === "string" ? p.projectId : null, issueId: null });
+    });
+    action("studio-qa-asset", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      const assetId = String(p.assetId ?? "").trim();
+      if (!assetId) throw new StudioError("assetId is required.", "bad_input");
+      const row = await getAssetRow(ctx, me.companyId, assetId);
+      assertOpenToPerson(scopeOfRow(row), me.restriction);
+      return qaStudioAsset(ctx, me.companyId, p, null);
+    });
+    const assertChatTargetOpen = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
+      if (p.targetKind === "video_edit") await openEdit(companyId, p.targetId, restriction);
+      else if (p.targetKind === "canvas") await openCanvas(companyId, p.targetId, restriction);
+    };
+    action("studio-chat-get", async (params, context) => {
+      const me = await person(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return getStudioAgentChat(ctx, me.companyId, p);
+    });
+    action("studio-chat-send", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return sendStudioAgentChat(ctx, me.companyId, p, { actorUserId: me.userId });
+    });
+    action("studio-chat-reset", async (params, context) => {
+      const me = await videoEditor(context);
+      const p = objectParams(params);
+      await assertChatTargetOpen(me.companyId, p, me.restriction);
+      return resetStudioAgentChat(ctx, me.companyId, p);
     });
     // Video brand kits (video-edit/brand-kits.ts, PAR-10185): one per scope; a restricted member reads or saves own work only.
     const kitScope = async (companyId: string, p: Record<string, unknown>, restriction: ActingRestriction) => {
@@ -725,21 +876,22 @@ const plugin = definePlugin({
     const publishShares = () => refreshShares(ctx).catch((error) => ctx.logger.warn("Studio share pages not refreshed", { error: errorText(error) }));
     runDetached(() => void publishShares());
 
-    // The one-minute job also keeps share pages fresh (new preview links) and deletes revoked or expired ones.
-    ctx.jobs.register("process-queue", async () => {
-      try {
-        await processQueue(ctx);
-      } finally {
-        await publishShares();
-      }
-    });
+    // Background removal (PAR-10126 D5b): the matte tick recovers and starts at most one job; it never waits for it.
+    // The executor (matte-compose.ts) runs the runner, stores the archived matte and composites the cut-out.
+    const mattes = createMatteTicker(ctx, { executor: createMatteExecutor() });
+    // The one-minute job also runs the matte tick (its own try/catch) and keeps share pages fresh (new preview links)
+    // and deletes revoked or expired ones.
+    ctx.jobs.register("process-queue", () => processQueueJob({ processQueue: () => processQueue(ctx), matteTick: () => mattes.tick(), publishShares, logger: ctx.logger }));
     // Video renders (PAR-8276 A7a/A7b): one runner per worker. It recovers renders a dead worker left behind now and on
     // every tick, then claims the oldest queued render and runs the pipeline (download, compile, run, verify, upload).
-    const renders = createRenderRunner(ctx, { executor: createRenderExecutor() });
+    // No claim while a background removal runs (host CPU gate, matte-tick.ts); recovery still runs.
+    const renders = createRenderRunner(ctx, { executor: createRenderExecutor(), claimAllowed: renderClaimAllowed(ctx) });
     runDetached(() => void renders.recover().catch((error) => ctx.logger.warn("Studio render recovery failed", { error: errorText(error) })));
     ctx.jobs.register("process-renders", async () => {
       await renders.tick();
     });
+    // Spend reported to Finance (PAR-16292): its own job, so generating never waits on the host call or fails with it.
+    ctx.jobs.register("sync-finance", async () => void (await syncFinance(ctx)));
     ctx.jobs.register("sweep-local-files", async () => {
       await sweepLocalCopies();
       await sweepRenderWorkdirs();

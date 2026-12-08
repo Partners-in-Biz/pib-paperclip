@@ -23,6 +23,7 @@ import {
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const adapterExecute = vi.hoisted(() => vi.fn(async () => ({
   exitCode: 0,
@@ -125,7 +126,7 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
     const entered = vi.fn(() => { throw new Error("synthetic_native_boundary_reached"); });
     const heartbeat = heartbeatService(db, { pluginWorkerManager: workerManager, nativeSessionBackendFactory: entered });
     heartbeats.push(heartbeat);
-    const run = await heartbeat.wakeup(agentId, { causingActor: "system", source: "on_demand", triggerDetail: "manual", contextSnapshot: { issueId, projectId } });
+    const run = await heartbeat.wakeup(agentId, { causingActor: systemCausingActor("unattributed"), source: "on_demand", triggerDetail: "manual", contextSnapshot: { issueId, projectId } });
     expect(run).not.toBeNull();
     await vi.waitFor(async () => { expect((await heartbeat.getRun(run!.id))?.status).toBe("failed"); }, { timeout: 10_000 });
     await heartbeat.drainActiveRunExecutions();
@@ -257,7 +258,7 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
     const heartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
     heartbeats.push(heartbeat);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       contextSnapshot: { projectId },
@@ -499,13 +500,13 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
     const heartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
     heartbeats.push(heartbeat);
     const sharedRun = await heartbeat.wakeup(agentAId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       contextSnapshot: { projectId: projectAId },
     });
     const overrideRun = await heartbeat.wakeup(agentBId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "on_demand",
       triggerDetail: "manual",
       contextSnapshot: { projectId: projectBId },
@@ -726,7 +727,7 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
     const heartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
     heartbeats.push(heartbeat);
     const run = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment",
       triggerDetail: "manual",
       contextSnapshot: { issueId },

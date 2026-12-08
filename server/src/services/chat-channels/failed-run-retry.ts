@@ -1992,7 +1992,7 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
           allowRunCoalescing: false,
           ...(typeof claimed.payload.taskRetryIntentId === "string"
             ? { taskRetryRequestId: claimed.payload.taskRetryIntentId } : {}),
-          causingActor: wakeCausingActorFromActorRef({ actorType: source.requestedByActorType, actorId: source.requestedByActorId }),
+          causingActor: wakeCausingActorFromActorRef({ actorType: source.requestedByActorType, actorId: source.requestedByActorId }, "unattributed"),
           requestedByActorType: source.requestedByActorType,
           requestedByActorId: source.requestedByActorId,
           durableChatRequest: createDurableChatWakeupRequest({

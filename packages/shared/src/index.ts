@@ -492,6 +492,9 @@ export {
   MEMBER_RESTRICTED_CODE,
   MEMBER_RESTRICTION_KILL_SWITCH_ENV,
   MEMBER_RESTRICTION_REQUIRED_CODE,
+  HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+  HOST_AI_LOGIN_POLICY_UNAVAILABLE_CODE,
+  HOST_COMMANDS_NOT_ALLOWED_CODE,
   COMPANY_MEMBERSHIP_ROLES,
   HUMAN_COMPANY_MEMBERSHIP_ROLES,
   HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS,
@@ -1267,6 +1270,8 @@ export type {
   IssueCostSummary,
   CostByAgent,
   CostByUser,
+  CostByUserBiller,
+  CostByUserTeamSummary,
   CostByUserReport,
   CostByProviderModel,
   CostByBiller,
@@ -1862,6 +1867,7 @@ export {
   interactionResolverGovernanceSchema,
   updateCompanySchema,
   updateCompanyBrandingSchema,
+  updateCompanyHostAiLoginSchema,
   feedbackTargetTypeSchema,
   feedbackTraceStatusSchema,
   feedbackVoteValueSchema,
@@ -1878,6 +1884,7 @@ export {
   type CreateCompany,
   type UpdateCompany,
   type UpdateCompanyBranding,
+  type UpdateCompanyHostAiLogin,
   type UpsertIssueFeedbackVote,
   type ExternalObjectCanonicalIdentityInput,
   type ExternalObjectMentionSourceInput,
@@ -2389,6 +2396,7 @@ export {
   updateMemberPermissionsSchema,
   searchAdminUsersQuerySchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   updateMemberRestrictionSchema,
   updateMemberRestrictionModeSchema,
   type CreateCostEvent,
@@ -2926,6 +2934,8 @@ export * from "./types/personal-note.js";
 export * from "./validators/personal-note.js";
 export * from "./types/planning-canvas.js";
 export * from "./validators/planning-canvas.js";
+export * from "./types/partner-shared-projects.js";
+export * from "./validators/partner-shared-projects.js";
 export * from "./planning-canvas-format.js";
 export * from "./planning-canvas-blueprints.js";
 export * from "./planning-canvas-import.js";

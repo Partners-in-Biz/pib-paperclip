@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { documents, heartbeatRunEvents, heartbeatRuns, issueComments, issueDocuments, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
 import { createRunSecretRedactionRegistry } from "../run-secret-redaction.js";
+import { commentAuthorFields, resolveCommentAuthors } from "../comment-authors.js";
 import { buildLowTrustSourceTrust, redactQuarantinedBodyForHigherTrust, sanitizeQuarantinedCommentForHigherTrust } from "../source-trust.js";
 import { resolveCoreTrustPreset } from "../trust-preset-resolver.js";
 import { fastResponseHistoryBody } from "@paperclipai/shared";
@@ -109,7 +110,8 @@ export async function buildNativeSessionHandoff(input: {
   const commentFields = {
     id: issueComments.id, body: excerpt(sql`${issueComments.body}`),
     truncated: sql<boolean>`length(${issueComments.body}) > ${ENTRY_MAX_CHARS}`,
-    authorAgentId: issueComments.authorAgentId, sourceTrust: issueComments.sourceTrust,
+    authorAgentId: issueComments.authorAgentId, authorUserId: issueComments.authorUserId,
+    sourceTrust: issueComments.sourceTrust,
     createdAt: issueComments.createdAt, origin: issueComments.origin,
   };
   const commentScope = and(eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId), isNull(issueComments.deletedAt),
@@ -186,10 +188,15 @@ export async function buildNativeSessionHandoff(input: {
     const trust = resolveCoreTrustPreset({ companyId, run: { companyId, executionPolicy } });
     return trust.kind === "standard" ? null : buildLowTrustSourceTrust({ issueId, agentId, runId });
   };
+  const commentRowsForAuthors = [...origin, ...recent.slice(0, LIMIT)];
+  const resolvedAuthors = await resolveCommentAuthors(db, companyId, {
+    userIds: commentRowsForAuthors.map((row) => row.authorUserId),
+    agentIds: commentRowsForAuthors.map((row) => row.authorAgentId),
+  });
   const addComment = (row: typeof recent[number], kind: string) => {
     if (entries.some(entry => entry.id === row.id)) return;
     const safe = sanitizeQuarantinedCommentForHigherTrust(row);
-    entries.push({ ...safe, body: fastResponseHistoryBody(safe), kind,
+    entries.push({ ...safe, ...commentAuthorFields(resolvedAuthors, row), body: fastResponseHistoryBody(safe), kind,
       author: row.origin === "fast_response" ? "paperclip_receipt" : row.authorAgentId ? "agent" : "user" });
   };
   if (origin[0]) addComment(origin[0], "original_request");

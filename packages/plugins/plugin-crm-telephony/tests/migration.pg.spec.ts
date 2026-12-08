@@ -16,12 +16,12 @@ describe.skipIf(!available)("CRM Telephony migrations", () => {
     await db.stop();
   });
 
-  it("creates all 10 tables including crm_contacts and tel_number_optouts", async () => {
+  it("creates all 11 tables including crm_contacts and tel_number_optouts", async () => {
     const res = await db.client.query("SELECT tablename FROM pg_tables WHERE schemaname = $1", [NAMESPACE]);
     const tableNames = (res.rows as unknown[])
       .map((r: unknown) => (r as { tablename: string }).tablename)
       .sort();
-    expect(tableNames).toEqual(["crm_contacts", "tel_audit", "tel_calls", "tel_contact_prefs", "tel_messages", "tel_number_optouts", "tel_recordings", "tel_templates", "tel_transcripts"]);
+    expect(tableNames).toEqual(["crm_contacts", "finance_emit_state", "tel_audit", "tel_calls", "tel_contact_prefs", "tel_messages", "tel_number_optouts", "tel_recordings", "tel_templates", "tel_transcripts"]);
   });
 
   it("has no FOREIGN KEY constraints", async () => {

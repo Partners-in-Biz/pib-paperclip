@@ -6,7 +6,7 @@
 import { normalisePageUrl, PIB_PLUGINS, pluginEvent, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../db.js";
 import { t } from "../db.js";
-import { actorId, num, reqStr, SeoError, errorMessage, type Actor, type Env, type Params } from "./common.js";
+import { actorId, num, reqStr, SeoError, errorMessage, wakeActorOf, type Actor, type Env, type Params } from "./common.js";
 import { AFTER_FIRST_PARAGRAPH_APPLY_GUIDANCE, ARCHIVE_APPLY_GUIDANCE, usesAfterFirstParagraph, LINK_EDITS_APPLY_GUIDANCE, LIVE_CHECK_GUIDANCE } from "../apply-guidance.js";
 import { APPROVAL_VALID_DAYS } from "../constants.js";
 import { assertWritable, loadSprintContext } from "./context.js";
@@ -221,7 +221,7 @@ export async function approveSiteWrites(env: Env, companyId: string, actor: Acto
     if (!issueId || seen.has(issueId)) continue;
     seen.add(issueId);
     if (await commentOn(env, companyId, issueId, body)) {
-      await wakeIssue(env.ctx, issueId, companyId, "Client sign-off approved: apply the changes");
+      await wakeIssue(env.ctx, issueId, companyId, "Client sign-off approved: apply the changes", wakeActorOf(actor));
       woken.push(issueId);
     }
   }

@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { GEO_SECTIONS, runGeoAudit, type GeoAuditInput, type GeoAuditResult } from "../checks/geo.js";
 import * as db from "../db.js";
+import { PROBE_ENGINES, runVisibilityProbe, type ProbeEngine, type ProbeKeys } from "../integrations/ai-probe.js";
 import { geoFirewallItem } from "../engine/items.js";
 import {
   AI_ENGINES,
@@ -32,7 +33,7 @@ import { offMessage } from "../engine/switches.js";
 import { isRunning, sprintClock } from "../engine/sprint.js";
 import { daysBetween } from "../engine/time.js";
 import { phaseForWeek } from "../templates/outrank-90.js";
-import { monthlyGeoKey } from "../templates/geo.js";
+import { monthlyGeoKey, weeklyGeoKey } from "../templates/geo.js";
 import { businessTypeOf } from "../templates/plans.js";
 import { actorId, bool, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, urlParam, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
 import { requireSprint } from "./context.js";
@@ -78,6 +79,7 @@ export async function sprintAuditInput(env: Env, sprint: db.Sprint): Promise<Geo
     needsAddress: businessTypeOf(sprint.templateId) !== "saas",
     brandNames: [sprint.siteName, sprint.clientName].filter((n): n is string => Boolean(n && n.trim())),
     preferredPages: preferred,
+    templateVersion: sprint.templateVersion,
     directories: backlinks.filter((b) => (b.type === "directory" || b.type === "citation") && b.url).map((b) => ({ url: b.url!, source: b.source })).slice(0, 8),
   };
 }
@@ -155,11 +157,13 @@ function nextSteps(result: GeoAuditResult, mentionSamples: number | null): strin
   else if (robots.length > 0) next.push(`robots.txt blocks ${robots.join(", ")}: remove or narrow those rules (task w0-geo-crawlers). Training crawlers are the client's choice.`);
   const refused = result.serverProbes.filter((p) => p.blocked && p.kind === "search").map((p) => p.token);
   if (refused.length > 0) next.push(`The server refuses ${refused.join(", ")}: the firewall item is on Needs you (geo_firewall); you cannot change it.`);
-  if (result.llms?.quality === "missing" || result.llms?.quality === "invalid") next.push("No usable llms.txt: optional and unproven, cheap to add (task w1-geo-llms-txt).");
+  if (result.llms?.quality === "missing" || result.llms?.quality === "invalid") next.push("No usable llms.txt (optional advisory file; weight 0%, Google says it is not needed).");
   if (result.entity && result.entity.score < 80) next.push(`Organisation data scores ${result.entity.score}/100: ${result.entity.checks.filter((c) => c.earned < 1).map((c) => c.label.toLowerCase()).slice(0, 4).join(", ")} (task w1-geo-entity).`);
   if (!result.entity?.found && result.entity !== null) next.push("No organisation data on the home page (task w1-geo-entity).");
   const unready = result.answers.filter((a) => !a.answerReady).length;
-  if (unready > 0) next.push(`${unready} of ${result.answers.length} sampled pages have no short direct answer under a question heading (task w4-geo-answers).`);
+  if (unready > 0) next.push(`${unready} of ${result.answers.length} sampled pages lack clear direct answers or structured tables/lists (task w4-geo-answers).`);
+  const unextractable = (result.extractability ?? []).filter((e) => !e.ready).length;
+  if (unextractable > 0) next.push(`${unextractable} of ${result.extractability.length} sampled pages have SSR extractability, stale-year, date, or author issues.`);
   if (result.sameAs.some((c) => c.state === "broken" || c.state === "no-match") || result.directories.some((d) => d.nameFound === false || d.phoneFound === false)) next.push("A profile or listing is broken or shows another name or phone (task w6-geo-brand).");
   if (mentionSamples === 0) next.push("No AI answers sampled yet: ask the key questions and record them with record-ai-mentions (task w2-geo-baseline).");
   if (next.length === 0) next.push("Nothing blocks AI search from reading this site. Keep sampling AI answers (record-ai-mentions) to see whether the business is named.");
@@ -176,13 +180,14 @@ export function geoAuditView(outcome: AuditOutcome, extra: { sprintId?: string; 
     score: result.score,
     band: result.band,
     complete: result.complete,
-    meaning: "AI-search readiness: what can be verified on the site (crawler access, organisation data, answer blocks, brand consistency, llms.txt, snippet limits). It does not say how often AI assistants mention the business: that is record-ai-mentions / list-ai-mentions.",
+    meaning: "AI-search readiness: what can be verified on the site (crawler access, organisation data, answer clarity, brand consistency, HTML-first extractability/freshness, snippet limits; llms.txt is advisory only at 0% weight). It does not say how often AI assistants mention the business: that is record-ai-mentions / probe-ai-visibility / list-ai-mentions.",
     breakdown: result.breakdown,
     crawlers: { search: bots("search"), user: bots("user"), training: bots("training"), note: "Training crawlers are the client's policy choice, never a defect, and do not count in the score." },
     serverProbes: result.serverProbes.map((p) => ({ token: p.token, status: p.status, blocked: p.blocked, ...(p.detail ? { detail: p.detail } : {}) })),
-    llms: result.llms ? { quality: result.llms.quality, links: result.llms.links.length, problems: result.llms.problems, note: "llms.txt is an unproven convention; weight 5%." } : null,
+    llms: result.llms ? { quality: result.llms.quality, links: result.llms.links.length, problems: result.llms.problems, note: "llms.txt is optional/advisory only (weight 0%; Google explicitly says it is not needed)." } : null,
     entity: result.entity ? { found: result.entity.found, score: result.entity.score, types: result.entity.types, sameAs: result.entity.sameAs, missing: result.entity.checks.filter((c) => c.earned < 1).map((c) => ({ check: c.key, ...(c.detail ? { detail: c.detail } : {}) })) } : null,
-    answers: result.answers.map((a) => ({ url: a.url, questionHeadings: a.questionHeadings, directAnswers: a.directAnswers, faqSchemaQuestions: a.faqSchemaQuestions, faqMatchesPage: a.faqMatchesPage, answerReady: a.answerReady })),
+    answers: result.answers.map((a) => ({ url: a.url, questionHeadings: a.questionHeadings, directAnswers: a.directAnswers, structuredBlocks: a.structuredBlocks ?? 0, faqSchemaQuestions: a.faqSchemaQuestions, faqMatchesPage: a.faqMatchesPage, answerReady: a.answerReady })),
+    extractability: (result.extractability ?? []).map((e) => ({ url: e.url, rawWords: e.rawWords, ssrExtractable: e.ssrExtractable, isArticle: e.isArticle, hasDate: e.hasDate, hasAuthor: e.hasAuthor, staleYear: e.staleYear, ready: e.ready })),
     sameAs: result.sameAs.map((c) => ({ url: c.url, kind: c.kind, state: c.state })),
     directories: result.directories.map((d) => ({ source: d.source, status: d.status, nameFound: d.nameFound, phoneFound: d.phoneFound })),
     snippets: result.snippets,
@@ -226,6 +231,73 @@ function mentionView(rows: db.AiMentionRow[]) {
   return rows.map((m) => ({ query: m.query, engine: m.engine, sampledOn: m.sampledOn, mentioned: m.mentioned, cited: m.cited, position: m.position, citedUrls: m.citedUrls.slice(0, 3), competitors: m.competitors, evidence: m.evidence }));
 }
 
+export async function probeAiVisibilityTool(env: Env, companyId: string, actor: Actor, params: Params) {
+  const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  requireOn(sprint, "geo", offMessage("geo"));
+  const info = await companyInfo(env, companyId);
+  const queries = strList(params, "queries", { max: 10, itemMax: 200 });
+  if (queries.length === 0) throw new SeoError("Pass 1 to 10 buyer queries to probe.");
+  const requestedEngines = strList(params, "engines", { max: 3, itemMax: 30 }).filter((e): e is ProbeEngine =>
+    (PROBE_ENGINES as readonly string[]).includes(e),
+  );
+  const providers: ProbeEngine[] = requestedEngines.length > 0 ? [...new Set(requestedEngines)] : [...PROBE_ENGINES];
+  const keys: ProbeKeys = {
+    geminiApiKey: await info.loaded.secrets.get("aiProbes.geminiApiKey").catch(() => undefined),
+    openaiApiKey: await info.loaded.secrets.get("aiProbes.openaiApiKey").catch(() => undefined),
+    perplexityApiKey: await info.loaded.secrets.get("aiProbes.perplexityApiKey").catch(() => undefined),
+  };
+  const siteHost = hostOf(sprint.siteUrl);
+  const brandNames = [...new Set([sprint.siteName, sprint.clientName].filter((n): n is string => Boolean(n && n.trim())))];
+  const knownCompetitors = sprint.competitorUrls.map((c) => c.name).filter(Boolean);
+  const results = [];
+  let recorded = 0;
+  for (const query of queries) {
+    for (const provider of providers) {
+      const r = await runVisibilityProbe(env.fetch, { provider, query, siteHost, brandNames, knownCompetitors, keys });
+      results.push(r);
+      if (r.status === "ok") {
+        await db.upsertMention(env.ctx.db, {
+          id: randomUUID(),
+          companyId,
+          sprintId: sprint.id,
+          query: r.query,
+          queryKey: queryKey(r.query),
+          engine: r.engine,
+          sampledOn: info.today,
+          mentioned: r.mentioned,
+          cited: r.cited,
+          position: null,
+          citedUrls: r.citedUrls,
+          competitors: r.competitors,
+          evidence: r.evidence,
+          note: null,
+          method: `api_probe:${provider}`,
+          recordedBy: actorId(actor),
+        });
+        recorded += 1;
+      }
+    }
+  }
+  const uncitedSources = [...new Set(results.flatMap((r) => r.uncitedSources))].slice(0, 30);
+  const unconfigured = [...new Set(results.filter((r) => r.status === "unconfigured").map((r) => r.provider))];
+  const rows = await db.listMentions(env.ctx.db, companyId, sprint.id);
+  const stats = mentionStats(rows);
+  return {
+    sprintId: sprint.id,
+    recorded,
+    unconfigured,
+    results,
+    uncitedSources,
+    stats: { sampled: stats.sampled, questions: stats.questions, mentioned: stats.mentioned, cited: stats.cited, visible: stats.visible, rate: stats.rate },
+    next:
+      recorded === 0 && unconfigured.length > 0
+        ? `No AI probe keys are configured (${unconfigured.join(", ")}). Add optional keys under SEO Settings → AI visibility probes, or sample with your search/browser tool and call record-ai-mentions.`
+        : uncitedSources.length > 0
+          ? "Probes recorded. Add qualified uncitedSources to the outreach ledger with add-outreach-target."
+          : "Probes recorded. Review list-ai-mentions for trend and rival gaps.",
+  };
+}
+
 export async function recordAiMentionsTool(env: Env, companyId: string, actor: Actor, params: Params) {
   const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
   requireOn(sprint, "geo", offMessage("geo"));
@@ -254,13 +326,28 @@ export async function recordAiMentionsTool(env: Env, companyId: string, actor: A
   }
   const rows = await db.listMentions(env.ctx.db, companyId, sprint.id);
   const stats = mentionStats(rows);
+  const siteHost = hostOf(sprint.siteUrl);
+  const uncitedSources = [...new Set(
+    parsed.samples
+      .filter((s) => !s.mentioned)
+      .flatMap((s) => s.citedUrls)
+      .filter((u) => {
+        const h = hostOf(u);
+        return Boolean(h && (!siteHost || (h !== siteHost && !h.endsWith(`.${siteHost}`))));
+      }),
+  )];
   return {
     sprintId: sprint.id,
     recorded: parsed.samples.length,
     ...(parsed.errors.length > 0 ? { rejected: parsed.errors } : {}),
+    ...(uncitedSources.length > 0 ? { uncitedSources } : {}),
     stats: { sampled: stats.sampled, questions: stats.questions, mentioned: stats.mentioned, cited: stats.cited, visible: stats.visible, rate: stats.rate },
     trend: mentionTrend(rows),
-    next: parsed.errors.length > 0 ? "Fix the rejected samples and send them again. Everything else is recorded." : "Recorded. list-ai-mentions shows the rate, the trend and the competitors named instead.",
+    next: parsed.errors.length > 0
+      ? "Fix the rejected samples and send them again. Everything else is recorded."
+      : uncitedSources.length > 0
+        ? "Recorded. Add uncitedSources to the outreach ledger with add-outreach-target, and review list-ai-mentions for rival comparison gaps."
+        : "Recorded. list-ai-mentions shows the rate, the trend and the competitors named instead.",
   };
 }
 
@@ -330,13 +417,55 @@ export async function scheduledGeo(env: Env, info: CompanyInfo, sprint: db.Sprin
   return { audited: Boolean(outcome.audit), change: outcome.change };
 }
 
+export function isoWeekOf(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, (m! - 1), d!));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+/**
+ * When `geoWeeklyEnabled` is switched on (alongside `geoEnabled`), opens one weekly AI visibility check per ISO week
+ * so uncited listicles and rival mentions become a weekly outreach to-do list.
+ */
+export async function ensureWeeklyGeoTask(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<string | null> {
+  if (!sprint.geoEnabled || !sprint.geoWeeklyEnabled || !isRunning(sprint.status) || !sprint.seededAt) return null;
+  const clock = sprintClock(sprint.startDate, info.today);
+  if (clock.day < 0) return null;
+  const isoWeek = isoWeekOf(info.today);
+  const id = randomUUID();
+  const inserted = await db.insertTasks(env.ctx.db, [{
+    id,
+    companyId: sprint.companyId,
+    sprintId: sprint.id,
+    templateKey: weeklyGeoKey(isoWeek),
+    week: clock.week,
+    phase: phaseForWeek(clock.week),
+    dueDay: clock.day,
+    focus: "AI search",
+    title: `Weekly AI visibility check (${isoWeek}): sample buyer questions, log uncited listicles & rival gaps`,
+    description: null,
+    taskType: "geo-mention-check",
+    owner: "agent",
+    autopilotEligible: true,
+    playbookKey: "w8-geo-recheck",
+    source: "template",
+    parentOptimizationId: null,
+    context: "Weekly AI visibility cadence: run probe-ai-visibility when search-grounded API keys are configured (or record-ai-mentions from live search), check bing-report for Bing AI Performance grounding queries, add uncited third-party listicles with add-outreach-target, and flag newly named rivals for comparison pages.",
+  }]);
+  return inserted > 0 ? id : null;
+}
+
 /**
  * After day 90 (compounding) the plan has no GEO tasks left: open a monthly re-check, once per calendar month, due at
  * once. The playbook is the week-8 re-check's. Returns the new task's id or null.
  */
 export async function ensureMonthlyGeoTask(env: Env, info: CompanyInfo, sprint: db.Sprint): Promise<string | null> {
   const clock = sprintClock(sprint.startDate, info.today);
-  if (!sprint.geoEnabled || clock.runningStatus !== "compounding" || !isRunning(sprint.status) || !sprint.seededAt) return null;
+  if (!sprint.geoEnabled || sprint.geoWeeklyEnabled || clock.runningStatus !== "compounding" || !isRunning(sprint.status) || !sprint.seededAt) return null;
   const month = info.today.slice(0, 7);
   const id = randomUUID();
   const inserted = await db.insertTasks(env.ctx.db, [{

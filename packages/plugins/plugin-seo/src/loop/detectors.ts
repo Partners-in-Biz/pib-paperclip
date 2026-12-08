@@ -13,7 +13,48 @@ export type SignalType =
   | "cwv_regression"
   | "keyword_misalignment"
   | "pillar_orphan"
-  | "compound_stagnation";
+  | "compound_stagnation"
+  | "unmatched_query"
+  | "keyword_cannibalization"
+  | "content_decay"
+  | "ai_visibility_drop";
+
+export interface UnmatchedQuery {
+  query: string;
+  impressions: number;
+  clicks: number;
+  position: number;
+  topPage: string | null;
+}
+
+export interface CannibalizationPair {
+  query: string;
+  totalImpressions: number;
+  leadPage: string;
+  leadImpressions: number;
+  leadPosition: number;
+  rivalPage: string;
+  rivalImpressions: number;
+  rivalPosition: number;
+}
+
+export interface ContentDecayItem {
+  url: string;
+  recentImpressions: number;
+  priorImpressions: number;
+  recentClicks: number;
+  priorClicks: number;
+  dropPct: number;
+}
+
+export interface AiVisibilityDropItem {
+  query: string;
+  engine: string;
+  previouslyVisibleOn: string;
+  lostOn: string;
+  competitors: string[];
+  uncitedUrls: string[];
+}
 
 export type Severity = "low" | "medium" | "high";
 
@@ -63,6 +104,14 @@ export interface DetectorInput {
   pageHealth: Array<{ url: string; lcpMs: number | null; cls: number | null; inpMs: number | null }>;
   /** Audit snapshots, oldest first. */
   snapshots: Array<{ day: number; impressions: number | null }>;
+  /** High-impression GSC queries not matching a tracked keyword (from gscPull 28d stats). */
+  unmatchedQueries?: UnmatchedQuery[];
+  /** Queries where 2+ live URLs split impressions in GSC (from gscPull 28d stats). */
+  cannibalizationPairs?: CannibalizationPair[];
+  /** Pages whose 28d impressions/clicks dropped sharply vs the prior 28d window (from gscPull stats). */
+  contentDecay?: ContentDecayItem[];
+  /** AI-search buyer queries that lost a previously recorded mention/citation (when GEO is on). */
+  aiVisibilityDrops?: AiVisibilityDropItem[];
 }
 
 export const STUCK_MIN = 8;
@@ -171,10 +220,11 @@ export function cwvRegression(input: DetectorInput): HealthSignal[] {
   for (const p of input.pageHealth) {
     const lcp = p.lcpMs ?? 0;
     const cls = p.cls ?? 0;
-    if (lcp > 2500 || cls > 0.1) {
+    const inp = p.inpMs ?? 0;
+    if (lcp > 2500 || cls > 0.1 || inp > 200) {
       out.push({
         type: "cwv_regression",
-        severity: lcp > 4000 || cls > 0.25 ? "high" : "medium",
+        severity: lcp > 4000 || cls > 0.25 || inp > 500 ? "high" : "medium",
         subject: p.url,
         evidence: { url: p.url, lcpMs: p.lcpMs, cls: p.cls, inpMs: p.inpMs },
       });
@@ -238,6 +288,93 @@ export function compoundStagnation(input: DetectorInput): HealthSignal[] {
   return [];
 }
 
+export function unmatchedQuery(input: DetectorInput): HealthSignal[] {
+  if (!input.gscConnected || !input.unmatchedQueries?.length) return [];
+  const tracked = new Set(input.keywords.map((k) => k.phrase.trim().toLowerCase()));
+  const out: HealthSignal[] = [];
+  for (const q of input.unmatchedQueries) {
+    const norm = q.query.trim().toLowerCase();
+    if (!norm || tracked.has(norm)) continue;
+    if (q.impressions < 50 || q.position <= 5) continue;
+    out.push({
+      type: "unmatched_query",
+      severity: q.impressions >= 200 ? "high" : "medium",
+      subject: `query:${norm}`,
+      evidence: { query: q.query, impressions: q.impressions, clicks: q.clicks, position: q.position, url: q.topPage },
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export function keywordCannibalization(input: DetectorInput): HealthSignal[] {
+  if (!input.gscConnected || !input.cannibalizationPairs?.length) return [];
+  const out: HealthSignal[] = [];
+  for (const pair of input.cannibalizationPairs) {
+    const norm = pair.query.trim().toLowerCase();
+    if (!norm || pair.totalImpressions < 50) continue;
+    if (pair.leadImpressions <= 0 || pair.rivalImpressions / pair.leadImpressions < 0.25) continue;
+    out.push({
+      type: "keyword_cannibalization",
+      severity: pair.totalImpressions >= 250 ? "high" : "medium",
+      subject: `cannibal:${norm}`,
+      evidence: {
+        query: pair.query,
+        url: pair.leadPage,
+        leadPage: pair.leadPage,
+        leadImpressions: pair.leadImpressions,
+        leadPosition: pair.leadPosition,
+        rivalPage: pair.rivalPage,
+        rivalImpressions: pair.rivalImpressions,
+        rivalPosition: pair.rivalPosition,
+        totalImpressions: pair.totalImpressions,
+      },
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export function contentDecay(input: DetectorInput): HealthSignal[] {
+  if (!input.gscConnected || !input.contentDecay?.length) return [];
+  const out: HealthSignal[] = [];
+  for (const item of input.contentDecay) {
+    if (item.priorImpressions < 50 || item.dropPct < 0.3) continue;
+    out.push({
+      type: "content_decay",
+      severity: item.dropPct >= 0.5 || item.priorClicks >= 25 ? "high" : "medium",
+      subject: `decay:${item.url}`,
+      evidence: {
+        url: item.url,
+        recentImpressions: item.recentImpressions,
+        priorImpressions: item.priorImpressions,
+        recentClicks: item.recentClicks,
+        priorClicks: item.priorClicks,
+        dropPct: Math.round(item.dropPct * 100),
+      },
+    });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+export function aiVisibilityDrop(input: DetectorInput): HealthSignal[] {
+  if (!input.aiVisibilityDrops?.length) return [];
+  return input.aiVisibilityDrops.slice(0, 5).map((item) => ({
+    type: "ai_visibility_drop" as const,
+    severity: "medium" as const,
+    subject: `ai:${item.engine}:${item.query.trim().toLowerCase()}`,
+    evidence: {
+      query: item.query,
+      engine: item.engine,
+      previouslyVisibleOn: item.previouslyVisibleOn,
+      lostOn: item.lostOn,
+      competitors: item.competitors,
+      uncitedUrls: item.uncitedUrls,
+    },
+  }));
+}
+
 export const DETECTORS: Array<(input: DetectorInput) => HealthSignal[]> = [
   stuckPage,
   lostKeyword,
@@ -248,6 +385,10 @@ export const DETECTORS: Array<(input: DetectorInput) => HealthSignal[]> = [
   keywordMisalignment,
   pillarOrphan,
   compoundStagnation,
+  unmatchedQuery,
+  keywordCannibalization,
+  contentDecay,
+  aiVisibilityDrop,
 ];
 
 export function runDetectors(input: DetectorInput): HealthSignal[] {

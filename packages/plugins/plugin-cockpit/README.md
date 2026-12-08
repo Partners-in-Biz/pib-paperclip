@@ -394,6 +394,26 @@ Cockpit -> Browser shows "Watch live" instead of the SSH steps, only when `brows
 - Activity: take-over started (or stream reconnected), ended (Done / Stop / setting), session check result, each task woken. Identity, person and issue only.
 - UI: "Take over browser" per login row at `takeover`; the drawer has the countdown, names the tasks Done wakes, "Done - resume agent" ("Done - check login" when none) and "Stop". When the daemon reports the lease ended with `logged_in` the drawer shows "Logged in" and sends Done itself. Any other end shows "Login finished, not confirmed" with a Done button on the row; nothing is woken until it is pressed.
 
+### Cockpit 0.35.0: browser login push, with T2, T3, T4 and T6 of PAR-16238
+
+Changelog: the Live browser task side-panel tab (inline live view, take over and Done from the task, the browser chip), and the new job `browser-login-push` (`* * * * *`, owner company with saved settings). When a task that Done would wake waits on a `session_expired` login it sends one critical push `Login needed: <identity>` (tag `browser-login:<identity>`) per identity per episode, and one reminder per 6 h. The link is `/issues/<PAR-n>?sidePanel=plugin-tab:partnersinbiz.cockpit:cockpit-browser-live-tab`; with `browserLive` off there is no `sidePanel` and the body says Live browser is off. The marker is plugin state `browser-login-push:<identity>` = `{firstAt, lastPushAt, failures}`, written before the push; a failed push retries each minute and stops at 3 failures; an empty wake list deletes the marker. No push for `handoff_open` or non-wakeable rows, a non-owner company, unsaved settings or a daemon that is down. The job only reads `/status`: it never calls `open` and leaves waiting rows alone.
+
+**Release is stop-first**: 0.35.0 adds a new capability (take over from the task panel, T3), so stop the running worker before the new version starts; do not hot-swap.
+
+### Cockpit 0.36.0: Member Economics data (PAR-16299, PAR-16278 Stage 7)
+
+Changelog: migration 017 (`crm_companies.managers`, table `client_closers`), the CRM projection keeps `managers` (`companyManagers`), the first won deal stores its closer (first write wins), and the owner-only data key `member-economics` returns revenue per Account Owner for 30 days, the month (vs last month) and 90 days, each with its prior window. ZAR is summed; other currencies are listed. A local_trusted install gets "owner only" because the host sends no person for the local board.
+
+**Release is stop-first**: 0.36.0 adds the capability `costs.by-user.read`, so core with PAR-16298 must be live first, then stop the worker before the new version starts. After deploy run one `crm.resync`, then count the rows of `crm_companies` with null `managers` (N3).
+
+### Cockpit 0.37.0: Member Economics page (PAR-16300, PAR-16278 Stage 8)
+
+Changelog: an owner-only "Member economics" tab. The `member-economics` data key now also returns the host's per-member cost report for each window (`ctx.costs.byUser`), the ZAR rate and a `costError` when the cost read fails. The page shows a window picker with prior-period trend arrows, KPIs, cost-against-revenue bars and a sortable per-member table (billed cost expandable, notional labelled "not billed", "Originated by" never in a total). Everyone but the owner gets no tab; the worker refuses before reading. No new capability: not stop-first beyond 0.36.0.
+
+### Cockpit 0.37.2: Member Economics refusal is an answer, not a 502 (PAR-16398)
+
+Changelog: the `member-economics` data key answers `{ allowed: false }` to everyone but the owner instead of throwing. A thrown refusal reached the page as a 502, which the host's data hook retries for about 30 s, so a non-owner sat on "Loading member economics…". The owner's answer now carries `allowed: true` next to the report. The gate itself is unchanged (an active `owner`, unrestricted, signed in as himself; the live 502 came from an admin account). A non-owner opening `?tab=economics` now lands on Overview. The page still reads a 0.37.1 bare report and the old "owner only" error. No new capability or migration.
+
 ## Develop
 
 ```bash

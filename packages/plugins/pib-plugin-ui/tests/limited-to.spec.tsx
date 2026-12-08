@@ -85,7 +85,7 @@ describe("LimitedClientPicker", () => {
 
   it("ClientWorkspaceBar: ownPath null leaves the back link out (a limited person has no company-wide page)", () => {
     const client = { kind: "company" as const, id: "acme", name: "Acme Ltd" };
-    const linkProps = (to: string) => ({ href: to });
+    const linkProps = (to: string) => ({ href: to, onClick: () => {} });
     act(() => root.render(<ClientWorkspaceBar client={client} active="seo" linkProps={linkProps} ownPath="/seo" />));
     expect([...container.querySelectorAll("a")].find((a) => a.textContent?.includes("Our own"))?.getAttribute("href")).toBe("/seo");
     act(() => root.render(<ClientWorkspaceBar client={client} active="seo" linkProps={linkProps} ownPath={null} />));

@@ -7,7 +7,7 @@ import { addDays } from "./time.js";
 import { sprintLabel, type SprintCopy } from "./copy.js";
 
 /** How the plugin knows an item is done without asking. `manual` = a person says so. */
-export type NeedsYouCheck = "manual" | "site_project" | "service_account" | "gsc_access" | "bing_key" | "github_token" | "task_done" | "playbook_decided" | "wp_connector" | "wp_sftp" | "ga4_access" | "geo_firewall";
+export type NeedsYouCheck = "manual" | "site_project" | "service_account" | "gsc_access" | "bing_key" | "github_token" | "task_done" | "playbook_decided" | "wp_connector" | "wp_sftp" | "ga4_access" | "geo_firewall" | "gbp_month";
 
 export type NeedsYouKind = "grant" | "review" | "pr" | "message" | "task" | "indexing";
 
@@ -130,9 +130,9 @@ const WEEKLY_TITLE_MAX = 120;
  * The weekly issue: a short summary, one section per sprint (client) that has something open. The full steps and
  * copy-ready text live on each client's SEO page: with every item in full this issue reached 300 KB.
  */
-export function weeklyNeedsYouDescription(groups: Array<{ sprint: SprintCopy; items: NeedsYouItem[]; cockpitPath: string | null; proposals?: number }>, week: string): string {
+export function weeklyNeedsYouDescription(groups: Array<{ sprint: SprintCopy; items: NeedsYouItem[]; cockpitPath: string | null; proposals?: number; crawlHold?: string | null }>, week: string): string {
   const shown = groups
-    .filter((g) => openItems(g.items).length > 0 || (g.proposals ?? 0) > 0)
+    .filter((g) => openItems(g.items).length > 0 || (g.proposals ?? 0) > 0 || Boolean(g.crawlHold))
     .sort((a, b) => sprintLabel(a.sprint).localeCompare(sprintLabel(b.sprint)));
   const lines = [
     `What the SEO Specialist needs from a person (week of ${week}). The full steps and copy-ready text are on each client's SEO page.`,
@@ -146,6 +146,8 @@ export function weeklyNeedsYouDescription(groups: Array<{ sprint: SprintCopy; it
     const required = open.filter((i) => !i.optional);
     const optional = open.length - required.length;
     lines.push(`## ${sprintLabel(g.sprint)}`, "");
+    // PAR-16197 T2a: the crawl gate's line (already "Ranking work waits: fix crawl first (<reason>)").
+    if (g.crawlHold) lines.push(`**${g.crawlHold}.** Posts and pages wait until the daily check passes; technical tasks keep going.`, "");
     if (open.length > 0) {
       const target = g.cockpitPath ? `[SEO page → Integrations](${g.cockpitPath}&tab=integrations)` : "the SEO page → Integrations";
       lines.push(`**${required.length} open**${optional > 0 ? ` and ${optional} optional` : ""}: ${target}`, "");

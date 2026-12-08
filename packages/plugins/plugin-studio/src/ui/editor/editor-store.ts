@@ -18,10 +18,15 @@ export interface EditorEdit {
 export interface EditorApi {
   get(editId: string): Promise<unknown>;
   applyOps(params: { editId: string; baseRevision: number; ops: unknown[] }): Promise<unknown>;
-  voiceover?(params: { editId: string; baseRevision: number; script: string; voice: string; at: number }): Promise<unknown>;
-  music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number }): Promise<unknown>;
+  voiceover?(params: { editId: string; baseRevision: number; script: string; voice: string; at: number; provider?: string }): Promise<unknown>;
+  music?(params: { editId: string; baseRevision: number; prompt: string; duration: number; at: number; provider?: string }): Promise<unknown>;
   caption?(params: { editId: string; baseRevision: number; clipId: string; style?: string }): Promise<unknown>;
   reframe?(params: { editId: string; baseRevision: number; clipId: string; provider?: string }): Promise<unknown>;
+  /** Background removal (PAR-10126 T14): the four `video-edit-*` calls of the cut-out panel. */
+  removeBackground?(params: { editId: string; clipId: string; background?: string; provider?: string }): Promise<unknown>;
+  useCutOut?(params: { editId: string; baseRevision: number; clipId: string; generationId: string }): Promise<unknown>;
+  changeBackground?(params: { generationId: string; background: string }): Promise<unknown>;
+  cancelMatte?(params: { generationId: string }): Promise<unknown>;
 }
 
 export type EditorStatus = "idle" | "loading" | "ready" | "error";
@@ -51,8 +56,8 @@ export function isEditConflict(err: unknown): boolean {
 
 function messageOf(err: unknown): string {
   const text = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  // A missing xAI key (PAR-8418): always name the setting, whatever the server worded.
-  if ((err as { code?: unknown } | null)?.code === "not_configured" && !text.includes("xAI voice") && !text.includes("ElevenLabs")) return `Voiceover needs an xAI key: set it under "xAI voice" in Studio's plugin settings.`;
+  // A missing xAI key (PAR-8418): always name the setting, whatever the server worded. ElevenLabs and Gemini name their own.
+  if ((err as { code?: unknown } | null)?.code === "not_configured" && !text.includes("xAI voice") && !text.includes("ElevenLabs") && !text.includes("Google Gemini")) return `Voiceover needs an xAI key: set it under "xAI voice" in Studio's plugin settings.`;
   return text.trim() || "Something went wrong. Try again.";
 }
 
@@ -71,6 +76,8 @@ export type MusicOutcome =
   | { kind: "placed"; clipId: string }
   | { kind: "synthesizing"; message: string }
   | { kind: "failed"; message: string; retry: boolean };
+/** How a `video-edit-voiceover` call ended (PAR-16132): Gemini can answer `synthesizing` like music; same retry rule. */
+export type VoiceoverOutcome = MusicOutcome;
 
 /** Server refusals that happen before anything is reserved: safe to try again. */
 const MUSIC_BEFORE_SPEND = new Set(["bad_request", "not_configured", "provider_cap_reached", "no_room", "edit_conflict"]);
@@ -90,14 +97,22 @@ export interface EditorStore {
   subscribe(listener: () => void): () => void;
   load(editId: string | null): Promise<void>;
   applyOps(ops: unknown[]): Promise<boolean>;
-  /** `video-edit-voiceover`: script to speech on the audio track; the new clip id, or null on failure. */
-  voiceover(params: { script: string; voice: string; at: number }): Promise<string | null>;
+  /** `video-edit-voiceover`: script to speech on the audio track. `retry` is false whenever money may have been spent. */
+  voiceover(params: { script: string; voice: string; at: number; provider?: string }): Promise<VoiceoverOutcome>;
   /** `video-edit-music` (PAR-10257): a prompt to music on the audio track. A cap refusal is also shown as the page toast. */
-  music(params: { prompt: string; duration: number; at: number }): Promise<MusicOutcome>;
+  music(params: { prompt: string; duration: number; at: number; provider?: string }): Promise<MusicOutcome>;
   /** `video-edit-caption`: speech in a video/sound clip becomes captions (PAR-8360). False when the page has no such action. */
   autoCaption(params: { clipId: string; style?: string }): Promise<boolean>;
   /** `video-edit-reframe` (PAR-10126 T7): the clip fills the edit's frame and follows the face. `message` is the server's line for the result. */
   reframe(params: { clipId: string; provider?: string }): Promise<{ ok: boolean; message: string | null }>;
+  /** `video-edit-remove-background` (T14): queues the cut-out of a clip; the edit is not changed. The job id, or null (the toast says why). */
+  startCutOut(params: { clipId: string; background: string; provider?: string }): Promise<string | null>;
+  /** `video-edit-use-cut-out`: puts the finished cut-out on the clip; saved like any edit (undo is Versions). */
+  useCutOut(params: { clipId: string; generationId: string }): Promise<boolean>;
+  /** `video-edit-change-background`: composes the stored cut-out over another colour or picture. */
+  changeBackground(params: { generationId: string; background: string }): Promise<boolean>;
+  /** `video-edit-cancel-matte`: a queued job stops at once, a running one within about 15 s. */
+  cancelCutOut(params: { generationId: string }): Promise<boolean>;
   setPlayhead(seconds: number): void;
   selectClip(clipId: string | null): void;
   dismissToast(): void;
@@ -162,18 +177,38 @@ export function createEditorStore(api: EditorApi): EditorStore {
   }
 
   const applyOps = (ops: unknown[]) => save((p) => api.applyOps({ ...p, ops }));
-  /** `video-edit-voiceover` (PAR-8418): speaks a script onto the audio track; resolves the new clip's id, or null when it failed (the toast says why). */
-  const voiceover = async (params: { script: string; voice: string; at: number }): Promise<string | null> => {
-    if (!api.voiceover) return null;
-    let clipId: string | null = null;
-    const ok = await save(async (p) => {
-      const saved = (await api.voiceover!({ ...p, ...params })) as { clipId?: unknown };
-      clipId = typeof saved?.clipId === "string" ? saved.clipId : null;
-      return saved;
-    });
-    return ok ? clipId : null;
+  /**
+   * `video-edit-voiceover` (PAR-8418): speaks a script onto the audio track. Gemini (PAR-16132) may answer `synthesizing`
+   * (the voice lands in the Library). A failure is also the page toast.
+   */
+  const voiceover = async (params: { script: string; voice: string; at: number; provider?: string }): Promise<VoiceoverOutcome> => {
+    if (!api.voiceover) return { kind: "failed", message: "Voiceover isn't available on this page.", retry: false };
+    if (!editId || state.revision === null || state.busy) return { kind: "failed", message: "The editor is busy. Try again in a moment.", retry: true };
+    set({ busy: true, toast: null });
+    try {
+      const saved = (await api.voiceover({ editId, baseRevision: state.revision, ...params })) as { status?: unknown; revision?: number; doc?: EditDoc; duration?: number; clipId?: unknown } | null;
+      if (saved?.status === "synthesizing") {
+        set({ busy: false });
+        return { kind: "synthesizing", message: "Still making the voiceover; it will be in the Library; add it with Add audio. Don't start it again." };
+      }
+      if (!saved || typeof saved.revision !== "number" || !saved.doc || typeof saved.clipId !== "string") throw Object.assign(new Error(MUSIC_UNKNOWN_MESSAGE), { code: "" });
+      adopt({ ...(state.edit as EditorEdit), revision: saved.revision, doc: saved.doc, duration: saved.duration }, { busy: false });
+      return { kind: "placed", clipId: saved.clipId };
+    } catch (err) {
+      if (isEditConflict(err)) {
+        set({ busy: false });
+        await load(editId);
+        const message = "Someone else changed this video. Their version is loaded; the voiceover was not started.";
+        set({ toast: message });
+        return { kind: "failed", message, retry: true };
+      }
+      const failure = musicFailure(err);
+      const message = (err as { code?: unknown } | null)?.code === "not_configured" ? messageOf(err) : failure.message;
+      set({ busy: false, toast: message });
+      return { kind: "failed", message, retry: failure.retry };
+    }
   };
-  const music = async (params: { prompt: string; duration: number; at: number }): Promise<MusicOutcome> => {
+  const music = async (params: { prompt: string; duration: number; at: number; provider?: string }): Promise<MusicOutcome> => {
     if (!api.music) return { kind: "failed", message: "Music isn't available on this page.", retry: false };
     if (!editId || state.revision === null || state.busy) return { kind: "failed", message: "The editor is busy. Try again in a moment.", retry: true };
     set({ busy: true, toast: null });
@@ -211,6 +246,27 @@ export function createEditorStore(api: EditorApi): EditorStore {
     });
     return { ok, message: ok ? message : null };
   };
+  /** A call that does not change the doc (no revision, no busy): a refusal is the toast. */
+  const side = async (call: (() => Promise<unknown>) | null): Promise<{ ok: boolean; out: Record<string, unknown> | null }> => {
+    if (!call) return { ok: false, out: null };
+    try {
+      return { ok: true, out: (await call()) as Record<string, unknown> | null };
+    } catch (err) {
+      set({ toast: messageOf(err) });
+      return { ok: false, out: null };
+    }
+  };
+  const startCutOut = async (params: { clipId: string; background: string; provider?: string }): Promise<string | null> => {
+    const id = editId;
+    const r = await side(id && api.removeBackground ? () => api.removeBackground!({ editId: id, ...params }) : null);
+    return r.ok && typeof r.out?.generationId === "string" ? r.out.generationId : null;
+  };
+  const useCutOut = (params: { clipId: string; generationId: string }) =>
+    api.useCutOut ? save((p) => api.useCutOut!({ ...p, ...params })) : Promise.resolve(false);
+  const changeBackground = async (params: { generationId: string; background: string }) =>
+    (await side(api.changeBackground ? () => api.changeBackground!(params) : null)).ok;
+  const cancelCutOut = async (params: { generationId: string }) =>
+    (await side(api.cancelMatte ? () => api.cancelMatte!(params) : null)).ok;
 
   return {
     getState: () => state,
@@ -222,6 +278,10 @@ export function createEditorStore(api: EditorApi): EditorStore {
     applyOps,
     autoCaption,
     reframe,
+    startCutOut,
+    useCutOut,
+    changeBackground,
+    cancelCutOut,
     voiceover,
     music,
     setPlayhead: (seconds) => set({ playhead: Number.isFinite(seconds) ? Math.max(0, seconds) : 0 }),

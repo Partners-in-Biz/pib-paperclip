@@ -109,7 +109,7 @@ export function SidebarNotesDropdown({ coordinator = false }: SidebarNotesDropdo
           >
             <span className="flex items-center gap-2">
               <PenTool className="size-4 shrink-0 text-muted-foreground" />
-              Planning Canvas
+              Canvases
             </span>
           </NavLink>
 
@@ -185,7 +185,7 @@ export function SidebarNotesDropdown({ coordinator = false }: SidebarNotesDropdo
             </button>
           </div>
 
-          {/* 2. Planning Canvas */}
+          {/* 2. Canvases */}
           <NavLink
             to="/planning-canvas"
             onClick={closeMobileIfNeeded}
@@ -200,7 +200,7 @@ export function SidebarNotesDropdown({ coordinator = false }: SidebarNotesDropdo
           >
             <span className="flex min-w-0 items-center gap-2">
               <PenTool className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">Planning Canvas</span>
+              <span className="truncate">Canvases</span>
             </span>
           </NavLink>
 

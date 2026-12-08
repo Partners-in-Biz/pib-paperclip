@@ -146,7 +146,9 @@ describe("other states", () => {
 describe("helpers", () => {
   it("placeholderText names the first email and counts the others", () => {
     expect(placeholderText([])).toBeNull();
-    expect(placeholderText([{ number: 2, items: ["{{code}}", "TBC", "TODO"] }])).toBe("Email 2 still says {{code}} and TBC");
+    expect(placeholderText([{ number: 2, items: ["TBC", "{{code}}", "TODO"] }])).toBe("Email 2 still says TBC and {{code}}");
+    expect(placeholderText([{ number: 2, items: ["{{code}}", "TBC"] }])).toBe("Email 2: {{code}} is not a merge field: fix the step text in a new draft, or load values with set-campaign-merge-values");
+    expect(placeholderText([{ number: 1, items: ["{{offer_code}} missing for 3 enrolled contacts"] }])).toBe("Email 1: {{offer_code}} missing for 3 enrolled contacts; add the values with set-campaign-merge-values");
     expect(placeholderText([{ number: 1, items: ["TBC"] }, { number: 3, items: ["TODO"] }])).toBe("Email 1 still says TBC (and 1 other email too)");
   });
 

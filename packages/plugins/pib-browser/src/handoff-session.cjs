@@ -32,6 +32,8 @@ function createHandoffSessions({
   sites,
   handoff,
   makeGuard,
+  // False while the daemon logs this identity in (PAR-16250 M1c): checked before the slot is reserved.
+  canStart = () => true,
   beforeOpen = async () => {},
   timeoutMs = DEFAULT_TIMEOUT_MS,
   pollMs = DEFAULT_POLL_MS,
@@ -110,6 +112,7 @@ function createHandoffSessions({
       return { exit: EXIT.REFUSED_BY_POLICY, ok: false, reason: 'origin not allowed' };
     }
     if (!browser) return { exit: EXIT.NO_BROWSER, ok: false, reason: 'no_browser' };
+    if (!canStart(identityStr)) return { exit: EXIT.NO_BROWSER, ok: false, reason: 'login_in_progress' };
 
     // Reserve the identity before the first await: a second request arriving while this one launches
     // Chromium sees it and is refused, so two windows never fight over one profile directory.
@@ -127,7 +130,8 @@ function createHandoffSessions({
       try { await entry.ctx?.close(); } catch (closeErr) {}
       finish(identityStr, entry, 'open_failed');
       logError({ cmd: 'handoff-open', identity: identityStr }, 'handoff-open', e);
-      const reason = e?.code === 'NO_BROWSER' ? 'browser_launch_failed'
+      const reason = /Opening in existing browser session|ProcessSingleton/i.test(String(e?.message || '')) ? 'identity_busy'
+        : e?.code === 'NO_BROWSER' ? 'browser_launch_failed'
         : isClosedTargetError(e) ? 'browser_closed' : `internal: ${e?.name || 'Error'}`;
       return { exit: EXIT.NO_BROWSER, ok: false, reason };
     }
@@ -154,6 +158,7 @@ function createHandoffSessions({
     start,
     close,
     isOpen: (identityStr) => open.has(identityStr),
+    displayOf: (identityStr) => open.get(identityStr)?.ctx?.display?.() || null,
     // For tests and shutdown: resolves to why the window closed (logged_in, flag_removed, timeout, window_closed).
     done: (identityStr) => lastDone.get(identityStr) || Promise.resolve(null)
   };

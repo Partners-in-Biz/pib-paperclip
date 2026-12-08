@@ -78,9 +78,11 @@ export {
   interactionResolverGovernanceSchema,
   updateCompanySchema,
   updateCompanyBrandingSchema,
+  updateCompanyHostAiLoginSchema,
   type CreateCompany,
   type UpdateCompany,
   type UpdateCompanyBranding,
+  type UpdateCompanyHostAiLogin,
 } from "./company.js";
 export {
   environmentDriverSchema,
@@ -770,6 +772,7 @@ export {
   updateMemberPermissionsSchema,
   searchAdminUsersQuerySchema,
   updateUserCompanyAccessSchema,
+  updateUserCompanyCreationSchema,
   updateMemberRestrictionSchema,
   updateMemberRestrictionModeSchema,
   type CreateCompanyInvite,
@@ -1000,3 +1003,4 @@ export * from "./task-workspace.js";
 export * from "./workspace-repository.js";
 export * from "./personal-note.js";
 export * from "./planning-canvas.js";
+export * from "./partner-shared-projects.js";

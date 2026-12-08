@@ -12,7 +12,8 @@
  * Erasure. `contact.erase.requested` (the CRM sends it after one person's
  * approval; the kit receiver refuses it without one and never runs it twice)
  * removes what Campaigns holds about the person: their enrollments, step events,
- * reply log, Mailbox send requests and SMS or WhatsApp messages, their consents, and
+ * reply log, Mailbox send requests and SMS or WhatsApp messages, their consents, the
+ * values of campaigns' own merge fields kept for their email (`campaign_merge_values`, e.g. an offer code), and
  * the personal text in the step, reply and failed-send issues (the issues stay,
  * cancelled, with the person's name and message removed). Two things stay, and are
  * reported as `retained`: their do-not-contact entries, rewritten to a hash so the
@@ -22,7 +23,8 @@
  *
  * Client lists (Stage 4c). A person on a client's list (`audience_members`) is matched
  * by email and phone in every list of this company: an erasure deletes those rows (and
- * the consents of every address they carry), and `export-person-data` returns them.
+ * the consents of every address they carry), and `export-person-data` returns them, with
+ * their merge field values per campaign.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import {
@@ -269,6 +271,12 @@ export async function eraseSubject(ctx: PluginContext, request: ContactEraseRequ
     count("consents", res.rowCount);
   }
 
+  // The values of campaigns' own merge fields (an offer code tied to their email), in every campaign of the company.
+  for (const email of emails) {
+    const res = await ctx.db.execute(`DELETE FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND email = $2`, [companyId, email]);
+    count("merge_values", res.rowCount);
+  }
+
   // The do-not-contact entries stay, as a hash.
   let hashed = 0;
   try {
@@ -301,6 +309,8 @@ export interface SubjectExport {
   listMemberships: Array<Pick<AudienceMember, "id" | "client" | "listName" | "name" | "email" | "phone" | "source" | "lawfulBasis" | "addedBy" | "addedAt" | "crmLeadId">>;
   /** Their SMS, WhatsApp and email opt-ins and withdrawals, per sender. */
   consents: Array<{ channel: string; address: string; senderKey: string; granted: boolean; basis: string; source: string; recordedAt: unknown }>;
+  /** The values of campaigns' own merge fields kept for their email (such as an offer code), per campaign and field. */
+  mergeValues: Array<{ campaignId: string; field: string; value: string }>;
   counts: Record<string, number>;
 }
 
@@ -319,8 +329,16 @@ export async function exportSubject(ctx: PluginContext, companyId: string, perso
     );
     for (const row of rows) consents.push({ channel: row.channel, address: row.address, senderKey: row.sender_key, granted: row.granted, basis: row.basis, source: row.source, recordedAt: row.recorded_at });
   }
+  const mergeValues: SubjectExport["mergeValues"] = [];
+  for (const email of emails) {
+    const rows = await ctx.db.query<{ campaign_id: string; field_key: string; value: string }>(
+      `SELECT campaign_id, field_key, value FROM ${table(ctx, "campaign_merge_values")} WHERE company_id = $1 AND email = $2 ORDER BY campaign_id, field_key`,
+      [companyId, email],
+    );
+    for (const row of rows) mergeValues.push({ campaignId: row.campaign_id, field: row.field_key, value: row.value });
+  }
   const listMemberships = members.map(({ companyId: _companyId, ...rest }) => rest);
-  return { person: { emails: [...emails], phones: [...phones] }, listMemberships, consents, counts: { list_members: listMemberships.length, consents: consents.length } };
+  return { person: { emails: [...emails], phones: [...phones] }, listMemberships, consents, mergeValues, counts: { list_members: listMemberships.length, consents: consents.length, merge_values: mergeValues.length } };
 }
 
 /** `export-person-data`: the tool answer. The person's campaign sends are in `campaign-stats`. */

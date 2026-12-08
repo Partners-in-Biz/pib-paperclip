@@ -14,6 +14,8 @@ export const SOCIAL_PROJECT_KEY = "social";
  * the host query a uuid column with that string and fail the whole dispatch.
  */
 export const PLAN_ROUTINE_KEY = "plan-next-week";
+export const REDDIT_ROUTINE_KEY = "social-reddit-scout";
+export const FEATURE_VIDEO_ROUTINE_KEY = "social-feature-videos";
 
 export type SocialPlatform =
   | "facebook"
@@ -123,6 +125,14 @@ export interface PlatformOverride {
   privacy?: string;
   subreddit?: string;
   boardId?: string;
+  /** TikTok Direct Post options (PAR-16687). "true" when ticked; absent = unticked. */
+  allowComment?: string;
+  allowDuet?: string;
+  allowStitch?: string;
+  /** "Your brand": promotes the creator's own business (brand_organic_toggle). */
+  brandOrganic?: string;
+  /** "Branded content": a paid partnership (brand_content_toggle). Cannot be SELF_ONLY. */
+  brandContent?: string;
 }
 
 export const OVERRIDE_FIELDS: Record<SocialPlatform, Array<keyof PlatformOverride>> = {
@@ -131,7 +141,7 @@ export const OVERRIDE_FIELDS: Record<SocialPlatform, Array<keyof PlatformOverrid
   threads: ["text", "link"],
   linkedin: ["text", "link"],
   x: ["text", "link"],
-  tiktok: ["text", "title", "privacy"],
+  tiktok: ["text", "title", "privacy", "allowComment", "allowDuet", "allowStitch", "brandOrganic", "brandContent"],
   youtube: ["text", "title", "privacy"],
   pinterest: ["text", "title", "link", "boardId"],
   reddit: ["text", "title", "link", "subreddit"],

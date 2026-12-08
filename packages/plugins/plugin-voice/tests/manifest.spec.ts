@@ -13,6 +13,7 @@ describe("manifest", () => {
       "agents.read",
       "events.subscribe",
       "events.emit",
+      "finance.events.create",
       "http.outbound",
       "plugin.state.read",
       "plugin.state.write",

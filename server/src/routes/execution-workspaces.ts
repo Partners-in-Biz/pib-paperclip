@@ -54,6 +54,7 @@ import {
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
 import { logger } from "../middleware/logger.js";
 import {
+  assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
   collectExecutionWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
@@ -612,7 +613,10 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       },
       run: async (reportProgress) => {
         const ensureWorkspaceAvailable = async () =>
-          await withExecutionWorkspaceLifecycleLock(db, existing.id, () => ensurePersistedExecutionWorkspaceAvailable({
+          await withExecutionWorkspaceLifecycleLock(db, existing.id, (tx) => ensurePersistedExecutionWorkspaceAvailable({
+            // The provision command's host-command guard reads the organization
+            // policy through this handle; without it the check is skipped (PAR-16742).
+            db: tx as unknown as Db,
             base: {
               baseCwd: projectWorkspace?.cwd ?? workspaceCwd,
               source: existing.mode === "shared_workspace" ? "project_primary" : "task_session",
@@ -664,6 +668,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
             throw new Error("Execution workspace needs a local path before Paperclip can run workspace commands");
           }
           return await runWorkspaceJobForControl({
+            db,
             actor: {
               id: actor.agentId ?? null,
               name: actor.actorType === "user" ? "Board" : "Agent",
@@ -1208,13 +1213,12 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     if (!existing) return;
     if (!(await assertWorkspacePrivacy(req, res, existing.id))) return;
     if (!(await assertRuntimeManageAllowed(req, res, existing.companyId))) return;
-    assertNoAgentHostWorkspaceCommandMutation(
-      req,
-      collectExecutionWorkspaceCommandPaths({
-        config: req.body.config,
-        metadata: req.body.metadata,
-      }),
-    );
+    const executionWorkspaceCommandPaths = collectExecutionWorkspaceCommandPaths({
+      config: req.body.config,
+      metadata: req.body.metadata,
+    });
+    assertNoAgentHostWorkspaceCommandMutation(req, executionWorkspaceCommandPaths);
+    await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, executionWorkspaceCommandPaths);
     const patch: Record<string, unknown> = {
       ...(req.body.name === undefined ? {} : { name: req.body.name }),
       ...(req.body.cwd === undefined ? {} : { cwd: req.body.cwd }),
@@ -1361,6 +1365,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               return { cleaned: true, warnings: [] };
             }
             return cleanupExecutionWorkspaceArtifacts({
+              db,
               workspace: existing,
               projectWorkspace,
               teardownCommand: configForCleanup?.teardownCommand ?? projectPolicy?.workspaceStrategy?.teardownCommand ?? null,

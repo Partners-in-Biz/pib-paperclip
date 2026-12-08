@@ -18,6 +18,7 @@ import { executeNativeWorkflowTool } from "./native-workflow-tools.js";
 import { assertNoCaseHandoffMutation } from "../heartbeat/case-handoff-lifecycle.js";
 import { handoffCaseSchema } from "@paperclipai/shared";
 import { skillAccessService } from "../skill-access.js";
+import { commentAuthorFields, resolveCommentAuthors } from "../comment-authors.js";
 import { SKILL_LIBRARY_SCHEMAS, SKILL_LIBRARY_TOOL_DEFINITIONS, SkillLibraryReadCache, executeSkillLibraryTool } from "./native-skill-library-tools.js";
 import { withExternalExecutionAdmission, type ExternalAdmissionTransaction } from "../../modules/external-agents/index.js";
 import { callTaskWorkspaceTool, pendingTaskRepositoryContinuation } from "../task-workspace-tools.js";
@@ -641,7 +642,7 @@ export class PaperclipRunnerToolAuthority {
       }
       if (call.tool === "get_identity") {
         const { actor, run } = await this.#boundContext({ tool: call.tool });
-        const [person] = run.responsibleUserId ? await this.db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(eq(authUsers.id, run.responsibleUserId)) : [];
+        const [person] = run.responsibleUserId ? await this.db.select({ id: authUsers.id, name: authUsers.name, email: authUsers.email }).from(authUsers).where(eq(authUsers.id, run.responsibleUserId)) : [];
         return { agent: redactedActor(actor), responsibleUser: person ?? null, permissions: actor.permissions, tools: this.definitions().map(tool => tool.name) };
       }
       if (call.tool === "list_people") return this.db.select({ id: authUsers.id, name: authUsers.name, role: companyMemberships.membershipRole }).from(companyMemberships)
@@ -936,9 +937,18 @@ export class PaperclipRunnerToolAuthority {
           ))
           .orderBy(desc(issueComments.createdAt))
           .limit(limit);
-        return { comments: comments.reverse().map(comment => {
+        const orderedComments = comments.reverse();
+        const resolvedAuthors = await resolveCommentAuthors(this.db, this.binding.companyId, {
+          userIds: orderedComments.map((comment) => comment.authorUserId),
+          agentIds: orderedComments.map((comment) => comment.authorAgentId),
+        });
+        return { comments: orderedComments.map(comment => {
           const visible = isLowTrustQuarantined(readerSourceTrust) ? comment : sanitizeQuarantinedCommentForHigherTrust(comment);
-          return { ...visible, body: fastResponseHistoryBody(visible) };
+          return {
+            ...visible,
+            ...commentAuthorFields(resolvedAuthors, comment),
+            body: fastResponseHistoryBody(visible),
+          };
         }) };
       }
       case "search_tasks": {

@@ -133,7 +133,10 @@ const aliasFields = ["name", "email-local", "email", "principal"] as const;
     await db.delete(principalPermissionGrants).where(and(eq(principalPermissionGrants.companyId, companyId), eq(principalPermissionGrants.principalId, userId)));
     await db.execute(sql`truncate cloud_sync_write_probe`);
     const second = await resolve(freshDb(), value); // bypass process-local debounce
-    expect(second?.memberships?.[0]).toEqual({ companyId, membershipRole: "owner", status: "active" });
+    // Every actor membership carries its restriction fields (#1016); this owner is not restricted.
+    expect(second?.memberships?.[0]).toEqual({
+      companyId, membershipRole: "owner", status: "active", restricted: false, restrictionMode: "off",
+    });
     expect(await db.select().from(authUsers).where(eq(authUsers.id, userId))).toEqual([beforeUser]);
     expect(await db.select().from(companyMemberships).where(membershipWhere)).toEqual([beforeMembership]);
     expect(await db.execute(sql`select * from cloud_sync_write_probe`)).toEqual([]);

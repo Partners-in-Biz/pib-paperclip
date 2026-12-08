@@ -553,7 +553,7 @@ export async function measureReviewCoverage(env: Env, companyId: string, days = 
  * First-line verdict marker prefilter kept in lockstep with
  * `classifyReviewVerdict` in `measure-model.ts`.
  */
-const VERDICT_FIRST_LINE_SQL =
+export const VERDICT_FIRST_LINE_SQL =
   `ltrim(c.body, E' \\t\\r\\n') ~* '^(CHANGES[ \\t]+NEEDED|CHANGES[ \\t]+REQUESTED|REQUEST[_ \\t]+CHANGES|NEEDS[_ \\t]+CHANGES|REJECT(ED)?|FAIL|PASS|APPROVED|LGTM|DOGFOOD:[ \\t]*(PASS|FAIL))([ \\t]*[:\\-—(]|[ \\t]*(\\r?\\n|$))'`;
 
 /**

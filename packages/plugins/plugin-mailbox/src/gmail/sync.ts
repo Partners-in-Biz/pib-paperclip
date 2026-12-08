@@ -417,6 +417,7 @@ async function syncLocked(env: Env, loaded: LoadedConfig, account: AccountRow, r
  * `handed` is true when the CRM owns the follow-up. Never throws.
  */
 export async function handOffLead(env: Env, account: AccountRow, row: MessageRow): Promise<{ handed: boolean; created: boolean }> {
+  if (account.visibility === "private" && account.auto_tasks_mode === "off") return { handed: false, created: false };
   if (!isLeadCandidate(row)) return { handed: false, created: false };
   try {
     if (!(await isModuleEnabled(env.ctx, account.company_id, PIB_PLUGINS.crm))) return { handed: false, created: false };
@@ -525,18 +526,47 @@ export function replyIssueClient(row: MessageRow, ownAddresses: string[]): Clien
   return ownDomains.includes(domainOf(sender)) ? null : scope;
 }
 
+/**
+ * When a reply arrives on a thread started by an outbound draft (for instance
+ * an internal review email to staff), the sender's CRM match is intentionally
+ * ignored — but the draft's own `sourceIssueId` already records which project
+ * the thread came from.
+ */
+async function threadSourceProjectId(env: Env, companyId: string, threadId: string): Promise<string | undefined> {
+  let thread: MessageRow[];
+  try {
+    thread = await env.store.replyThread(companyId, threadId);
+  } catch {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  for (const message of thread) {
+    if (message.direction !== "outbound") continue;
+    const sourceIssueId = message.draft?.sourceIssueId;
+    if (!sourceIssueId || seen.has(sourceIssueId)) continue;
+    seen.add(sourceIssueId);
+    const issue = await env.ctx.issues.get(sourceIssueId, companyId).catch(() => null);
+    if (issue?.projectId) return issue.projectId;
+  }
+  return undefined;
+}
+
 async function createReplyIssue(env: Env, loaded: LoadedConfig, account: AccountRow, row: MessageRow, threadId: string, assignee: { assigneeAgentId?: string; assigneeUserId?: string }): Promise<void> {
   const accounts = await env.store.listAccounts(account.company_id);
   const scope = replyIssueClient(row, accounts.map((item) => item.address));
   // The kit trusts the CRM's link here: the Mailbox does not hold projects.read.
-  const { projectId } = await resolveClientProjectId(env.ctx, loaded.companyId, scope, { kind: "website", verify: false });
+  const { projectId: clientProjectId } = await resolveClientProjectId(env.ctx, loaded.companyId, scope, { kind: "website", verify: false });
+  const projectId = clientProjectId ?? await threadSourceProjectId(env, loaded.companyId, threadId);
+  const actingUserId = account.owner_user_id && !account.owner_user_id.startsWith("agent:") ? account.owner_user_id : null;
   const input = {
     companyId: loaded.companyId,
     title: `Reply needed: ${row.subject}`.slice(0, 200),
     ...assignee,
+    actingUserId,
     originKind: `plugin:${PLUGIN_ID}` as const,
     originId: replyOrigin(account.id, threadId),
     priority: (row.triage?.urgency ?? 0) >= 2.5 ? ("high" as const) : ("medium" as const),
+    wake: Boolean(assignee.assigneeAgentId),
     wakeReason: "Mail needs a reply",
   };
   const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false) });
@@ -593,10 +623,21 @@ export function followUpComment(row: MessageRow, reopened: boolean): string {
   ].join("\n");
 }
 
-async function openReplyIssues(env: Env, loaded: LoadedConfig, account: AccountRow, rows: MessageRow[]): Promise<number> {
+export async function openReplyIssues(env: Env, loaded: LoadedConfig, account: AccountRow, rows: MessageRow[]): Promise<number> {
   if (!loaded.config.replyIssues) return 0;
+  const mode = account.auto_tasks_mode ?? "company_default";
+  if (mode === "off") return 0;
   let assignee: { assigneeAgentId?: string; assigneeUserId?: string } | null = null;
-  const getAssignee = async () => (assignee ??= await replyAssignee(env, loaded));
+  const getAssignee = async (): Promise<{ assigneeAgentId?: string; assigneeUserId?: string }> => {
+    if (assignee) return assignee;
+    if (mode === "owner") {
+      assignee = account.owner_user_id && !account.owner_user_id.startsWith("agent:") ? { assigneeUserId: account.owner_user_id } : {};
+      return assignee;
+    }
+    assignee = await replyAssignee(env, loaded);
+    return assignee;
+  };
+  if (mode === "owner" && (!account.owner_user_id || account.owner_user_id.startsWith("agent:"))) return 0;
   let opened = 0;
   // Newest first: several mails on one thread in a run act once, on the newest.
   const seen = new Set<string>();

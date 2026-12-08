@@ -2667,6 +2667,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         workspaceCwd: workspace.cwd,
       });
       const cleanup = await cleanupExecutionWorkspaceArtifacts({
+        db,
         workspace,
         projectWorkspace,
         cleanupCommand: config?.cleanupCommand ?? null,

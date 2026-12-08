@@ -17,6 +17,12 @@ import {
   updateEnvironmentSchema,
 } from "@paperclipai/shared";
 import { conflict, forbidden, unprocessable } from "../errors.js";
+import { HOST_AI_LOGIN_NOT_ALLOWED_CODE } from "@paperclipai/shared";
+import {
+  companyMayUseHostAiLogin,
+  HOST_AI_LOGIN_FORBIDDEN_MESSAGE,
+  isSshEnvironmentRemoteAndKeyed,
+} from "../services/host-ai-login-policy.js";
 import { isCloudManagedInstance } from "../services/cloud-instance.js";
 import { getManagedInstanceConfig, SECRET_LIKE_CONFIG_KEY_PATTERN } from "../services/managed-config.js";
 import {
@@ -59,7 +65,7 @@ import {
   assertAgentsReadyForEnvironmentChange,
 } from "../services/plugin-environment-driver.js";
 import { getConfiguredSecretProvider } from "../secrets/configured-provider.js";
-import { assertBoardOrgAccess, getActorInfo } from "./authz.js";
+import { assertBoardOrgAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { environmentService } from "../services/environments.js";
 import { SANDBOX_PLATFORM_PROBE_METADATA_KEY } from "../services/environment-custom-image-runtime.js";
@@ -1062,6 +1068,13 @@ export function environmentRoutes(
         throw conflict("A local environment already exists for this instance.");
       }
     }
+    if (req.body.driver === "ssh" && !(await companyMayUseHostAiLogin(db, companyId))) {
+      if (!isSshEnvironmentRemoteAndKeyed(req.body.config)) {
+        throw forbidden(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+          code: HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+        });
+      }
+    }
     const actor = getActorInfo(req);
     const input = {
       ...req.body,
@@ -1150,16 +1163,21 @@ export function environmentRoutes(
     const leases = await svc.listLeases(environment.id, {
       status: req.query.status as string | undefined,
     });
-    res.json(leases);
+    // Environments are instance-scoped but each lease belongs to one company:
+    // list only the leases of companies the caller may read.
+    res.json(leases.filter((lease) => hasCompanyAccess(req, lease.companyId)));
   });
 
   router.get("/environment-leases/:leaseId", async (req, res) => {
     assertCanReadInstanceEnvironments(req);
-    const lease = await svc.getLeaseById(req.params.leaseId as string);
-    if (!lease) {
-      res.status(404).json({ error: "Environment lease not found" });
-      return;
-    }
+    // A lease of another company answers the same 404 as a missing one.
+    const lease = await getAccessibleResource(
+      req,
+      res,
+      svc.getLeaseById(req.params.leaseId as string),
+      "Environment lease not found",
+    );
+    if (!lease) return;
     res.json(lease);
   });
 
@@ -1217,6 +1235,13 @@ export function environmentRoutes(
         : req.body.driver !== undefined && req.body.driver !== existing.driver
           ? {}
           : existing.config;
+    if (nextDriver === "ssh" && companyIdForSecrets && !(await companyMayUseHostAiLogin(db, companyIdForSecrets))) {
+      if (!isSshEnvironmentRemoteAndKeyed(configSource)) {
+        throw forbidden(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+          code: HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+        });
+      }
+    }
     const patch = {
       ...req.body,
       ...(req.body.envVars !== undefined

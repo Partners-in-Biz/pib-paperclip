@@ -26,6 +26,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
 import { runningProcesses } from "../adapters/index.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
+import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 
 const mockAdapterExecute = vi.hoisted(() =>
   vi.fn(async () => ({
@@ -234,7 +235,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
 
   function assignmentWake(agentId: string, issueId: string) {
     return heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "assignment",
       triggerDetail: "system",
       reason: "issue_assigned",
@@ -306,7 +307,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
     await seedTerminalRun({ companyId, agentId, issueId, finishedSecondsAgo: 10 });
 
     const commentWake = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -334,7 +335,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
       entityId: issueId,
     });
     const throttledAgentCommentWake = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -360,7 +361,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
     });
     const nextAgentCommentId = randomUUID();
     const admittedAfterHumanInput = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_commented",
@@ -390,7 +391,7 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
 
     const commentId = randomUUID();
     const resumeWake = await heartbeat.wakeup(agentId, {
-      causingActor: "system",
+      causingActor: systemCausingActor("unattributed"),
       source: "automation",
       triggerDetail: "system",
       reason: "issue_reopened_via_comment",
@@ -421,6 +422,29 @@ describeEmbeddedPostgres("heartbeat issue rewake throttle", () => {
     const recoveryWake = await assignmentWake(agentId, issueId);
     expect(recoveryWake).toBeNull();
     expect((await latestWakeRequest(agentId))?.reason).toBe("issue_run_cap");
+  });
+
+  it("allows human/board comment wakes on a regular ticket past the hourly cap", async () => {
+    const { companyId, agentId, issueId } = await seedCompanyAgentIssue();
+
+    await seedTerminalRun({ companyId, agentId, issueId, finishedSecondsAgo: 70 });
+    await seedTerminalRun({ companyId, agentId, issueId, finishedSecondsAgo: 40 });
+    await seedTerminalRun({ companyId, agentId, issueId, status: "failed", finishedSecondsAgo: 10 });
+
+    const commentId = randomUUID();
+    const humanWake = await heartbeat.wakeup(agentId, {
+      causingActor: { type: "user", userId: "board-user-1" },
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_commented",
+      payload: { issueId, commentId },
+      contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: commentId },
+      requestedByActorType: "user",
+      requestedByActorId: "board-user-1",
+    });
+
+    expect(humanWake).not.toBeNull();
+    expect((await latestWakeRequest(agentId))?.reason).not.toBe("issue_run_cap");
   });
 
   it("starts every wake on a chat conversation issue past the hourly cap", async () => {

@@ -4,7 +4,7 @@ Thread roll is `40_000` comment bytes in `src/engine/thread.ts` (`THREAD_ROLL_BY
 
 Paperclip plugin `partnersinbiz.seo` (v0.23.2): 90-day SEO sprints for Partners in Biz's own sites and its clients.
 
-- A **sprint** is one site on the 90-day plan for its **kind of business** (see *Plans by business type*): 42–46 tasks over weeks 0–13, then open-ended compounding, plus 13–15 seeded directories and business profiles. Three extras (AI search with 8 more tasks, Google Analytics reading, page groups) are **off until a person switches them on for a sprint** (see *0.23.1*).
+- A **sprint** is one site on the 90-day plan for its **kind of business** (see *Plans by business type*): 42–46 tasks over weeks 0–13, then open-ended compounding, plus 13–15 seeded directories and business profiles. Three extras (AI search with 13 more tasks, on by default since 0.61.0; Google Analytics reading, page groups) are **off until a person switches them on for a sprint** (see *0.23.1*).
 - **Scope.** A sprint without a client is PiB's own. A client sprint references one CRM company or CRM contact (`client_kind` + `client_ref`, name from the CRM projection). `/seo` is the SEO home: **every** sprint, our own sites first, then one group per client, each with its status and the next thing due. `/seo?client=company:<id>` or `?client=contact:<id>` is that client's workspace (shared client bar, opened from the CRM). Opening a sprint in the wrong scope redirects to its own.
 - Each sprint has a **root issue** ("SEO sprint: <site> (<client>)") in the managed **SEO** project. Every task becomes a **sub-issue** on the day it is due; client sprint issues start with `[<client>]` unless the title already names the client. Every task goes to the linked **SEO agent** (see *Hiring the SEO agent*); code and content tasks open in the sprint's **site project** (the repo workspace). What only a person can do is batched in one weekly **Needs you** issue (see *Autonomy*).
 - **A rehearsal sprint opens no work (0.23.2).** A sprint for a fixture site (host ending `.invalid`, e.g. `https://canary.invalid`) or for the canary client (CRM id `canary-…`) keeps its plan, tasks and keywords for a test journey to read, but never gets a root issue or a task issue, never raises a Needs you line or a proposal, is never woken or handed to an agent and is never announced to Social. See *0.23.2*.
@@ -19,8 +19,8 @@ Most PiB clients are South African service businesses, so a sprint follows one o
 
 | `businessType` | Plan | For | What it adds |
 |---|---|---|---|
-| `local` | Local service business (`outrank-90-local`, 54 tasks) | guest houses, clinics, biokineticists, clubs, trades | Google Business Profile (claim, complete), one exact name/address/phone everywhere, service, contact and area pages, reviews, industry listings, local partners and press; seeds Google Business Profile, Bing Places, Apple Business Connect, Facebook, Hellopeter, Foursquare, Yellow Pages, Yell, Brabys, Cylex, Snupit, saYellow, Hotfrog, Showme, YelloSA |
-| `professional` | Professional services (`outrank-90-professional`, 54 tasks) | law firms, accountants, consultancies | practice-area pages, team page with credentials, case studies, area pages, professional bodies, referral partners, industry articles; seeds the local basics plus LinkedIn, Kompass and Clutch |
+| `local` | Local service business (`outrank-90-local`, 54 tasks) | guest houses, clinics, biokineticists, clubs, trades | Google Business Profile (claim in week 0, complete in week 1, with monthly `record-gbp-snapshot` numbers and `gbp-check`), one exact name/address/phone everywhere, service, contact and area pages, a review engine from week 1 (ask, reply within 48 hours, count monthly), industry listings, local partners and press; seeds Google Business Profile, Bing Places, Apple Business Connect, Facebook, Hellopeter, Foursquare, Yellow Pages, Yell, Brabys, Cylex, Snupit, saYellow, Hotfrog, Showme, YelloSA |
+| `professional` | Professional services (`outrank-90-professional`, 54 tasks) | law firms, accountants, consultancies | Google Business Profile and the review engine from week 1, practice-area pages, team page with credentials, case studies, area pages, professional bodies, referral partners, industry articles; seeds the local basics plus LinkedIn, Kompass and Clutch |
 | `ecommerce` | Online shop (`outrank-90-ecommerce`, 53 tasks) | online shops | Google Merchant Center, category and product pages, product reviews, buying guides, collection and comparison pages; seeds Merchant Center, PriceCheck, Hellopeter, Trustpilot, Pinterest and the main SA directories |
 | `saas` | Software (`outrank-90`, 50 tasks) | software | the original Outrank-90 launch plan with G2, Product Hunt and SaaS directories |
 
@@ -28,6 +28,7 @@ Most PiB clients are South African service businesses, so a sprint follows one o
 - **Changing.** `change-plan` (tool, and the sprint's ⋯ menu) adds the new plan's missing tasks and sources (due ones open at once), rewords shared tasks nobody started, marks the old plan's unstarted tasks `na` (not needed; their issues are cancelled) and its unstarted seeded directories rejected (not relevant), and leaves started work open. Sprints created before the variants keep the software plan until someone changes it.
 - A task key means the same work in every plan and has one playbook; a plan can give a shared task its own title. New seeds never carry a domain rating (only from a real source).
 - New code task types: `nap-fix`, `reviews-display`, `area-pages`, `collection-pages`. The directory task's completion check now counts directories and citations.
+- **Monthly Google Business lines and the citation target (v5 sprints on the local and professional plans, T5b).** The daily run puts two lines on the sprint's Needs you digest, once per sprint per month (the month is in the key, `gbp-record:YYYY-MM`, `gbp-reviews:YYYY-MM`): *Record this month's Google Business numbers* when the newest `record-gbp-snapshot` is 30 days old or missing (it closes itself once a fresh snapshot exists), and *Ask for Google reviews this month: <location>* for the weakest location, ranked by 30-day review velocity, or by lowest review count then rating when any location has under 25 days of history; the 90-day velocity is added once it exists. Nothing is sent to customers. From week 9 a `citations` finding says how many of the 80 target live citation and directory backlinks the sprint has. The local and professional plans seed 25 more free South African directories (`SA_DIRECTORY_SEEDS`, each answering HTTP 200 when added). A v4 sprint gets none of this.
 
 ## Numbers: due, overdue, stuck, waiting
 
@@ -125,7 +126,61 @@ npx tsc --noEmit -p .     # typecheck (run `pnpm --filter @paperclipai/plugin-sd
 node ./esbuild.config.mjs # dist/ (worker, manifest, ui, ui/oauth-callback.html + .js)
 ```
 
-Migrations 001–019 are applied on installed instances; 0.23.0 adds `020_seo.sql` and 0.23.1 adds `021_seo.sql`. Never edit an applied one — add `022_seo.sql` and up. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
+Migrations 001–033 are applied on installed instances; 0.59.0 added `033_seo_2026_upgrades.sql` and 0.62.0 adds `034_seo.sql` (both stop-first). Never edit an applied migration. `012_seo.sql`: sprint site link columns (`site_project_id`, `site_access`, `repo_url`, `default_branch`, `framework`, `hosting`, `change_policy`, `verification`), `sprint_tasks.issue_project_id`, and the `needs_you` table.
+
+## 0.62.0: Release B (paged key-page link crawls, Map Pack from week 1, GBP checks; stop-first: migration 034)
+
+Release B of the PAR-16197 pipeline (T1 to T5b). It carries one additive migration, `034_seo.sql`, so the deploy is stop-first (plugin stopped, migration applied, plugin started).
+
+- **switch_log fix (`migrations/021_seo.sql:32`).** 021 allowed only `geo`, `ga4` and `chunks` in the `switch_log_feature_check` CHECK, but the code also logs `geoWeekly`, `growthScout` and `videoRepurpose`. Switching one of those changed the column and then threw, so the trail row was lost. 034 replaces the CHECK (added NOT VALID, then validated). Every old value is still allowed.
+- **New tables (all empty at deploy).** `link_crawls`, `link_key_edges` and `gbp_snapshots`: each has `company_id`, a `(company_id, ...)` index and `ON DELETE CASCADE` from `sprints` (edges cascade from their crawl). `gbp_snapshots` holds business facts only, no reviewer names or texts.
+- **Features.** Paged internal-link audits that pin the crawl list and key pages (`crawlId`), key-page inbound-link blocker, Map Pack tasks from week 1, review engine, `gbp-check` and snapshots, monthly GBP routing, citation target 80 and 25 South African directory seeds.
+
+### Running sprints: what changes
+
+| Change | Reaches running (v4) sprints? | Approval |
+|---|---|---|
+| Key-page link blocker (T2b), citation finding and monthly lines (T5b) | No: `template_version >= 5` only | Peet D |
+| New plan keys, playbooks, rubric (T5a) | No: new keys only; existing playbook text unchanged | PiB row 6 |
+| `internal-link-audit` `crawlId` param (T2b) | Optional; without it the tool answers as before | none needed |
+| `switch_log` CHECK widened (T1) | Yes, for every sprint: it only allows more values | Ada |
+
+### Rollback B (revert 0.62.0 to 0.61.0)
+
+- The old code ignores the three new tables. Crawl and snapshot rows stay for a re-deploy.
+- The widened CHECK accepts every old value, so no revert step is needed. Keep it: narrowing it again fails on any `geoWeekly`, `growthScout` or `videoRepurpose` row logged since.
+- Open `links-key`, `gbp` and `citations` findings stay as ordinary findings.
+- To remove the tables anyway, after rolling back: `DROP TABLE link_key_edges; DROP TABLE link_crawls; DROP TABLE gbp_snapshots;` in the plugin schema.
+
+## 0.60.0: Release A (crawl gate, no migration)
+
+Docs-only note; the plugin stays at 0.60.0. Release A adds no migration. Migration 033 shipped in the 0.59.0 line and is not rolled back.
+
+### Running sprints: what changes
+
+| Change | Reaches running (v4) sprints? | Approval |
+|---|---|---|
+| Crawl hold (T2a), city check (T3), key-page link blocker (T2b), citation finding and monthly lines (T5b), "no review profile in sameAs" finding (T6) | No: `template_version >= 5` only; test on a seeded v4 sprint per gate | Peet D |
+| New plan keys, playbooks, rubric (T4, T5a) | No: new keys only; existing playbook text unchanged | PiB row 6 |
+| 2 new GEO tasks on GEO-on sprints (T6) | Yes, via daily `addGeoTasks` (`jobs.ts:305`) | PiB row 1 and row 7 (explicit) |
+| `yelp` recognised as a profile host (T6) | Yes; it can only add a match. T6 test: every existing geo fixture scores the same | Ada: no score can fall |
+| `internal-link-audit` `crawlId` param (T2b) | Optional; without it the tool answers as today (test) | none needed |
+| GEO default (T6) | No: only sprints created after the release | Peet E |
+
+### Rollback A (revert 0.60.0 to 0.59.0)
+
+- Sprints seeded under v5 keep their new task keys. Their playbook lookup falls to `PLAYBOOKS.custom`, titles come from the stored title, and their order falls to the end.
+- `template_version` 5 is above 4, so the 0.59.0 upgrade job does nothing to them.
+- GEO-on sprints stay on (stored column) and their open GEO issues stay.
+- Open `crawl-gate` findings stay in `audits` and show as ordinary findings.
+- Migration 033 is already in the 0.59.0 line, so it is not rolled back and needs no revert step. No data revert is needed; re-deploying 0.60.0 restores the behaviour.
+
+## 0.59.0: 2026 Official SEO / GEO / AEO Alignment (stop-first: migration 033)
+
+- **Core measurement & detector fixes:** `classifyOutcome` (`engine/measure.ts`) now evaluates CTR/click lift (±25% at ≥ 100 impressions & ≥ 5 clicks) alongside position and impressions; optimization measurement defaults to 28 days and re-anchors to `deployed_at` when generated tasks complete; `cwvRegression` (`loop/detectors.ts`) now flags INP regressions (> 200 ms / > 500 ms); `check-soft404`, `check-thin-content`, and `check-byline` are wired into the core playbooks; `parseRobots` parses `Crawl-delay` and warns when > 10 s throttles Bingbot / Claude-SearchBot.
+- **GEO v2 alignment (Google AI Optimization Guide + Microsoft AI Search Guide + OpenAI/Anthropic/Perplexity crawler docs):** `llms.txt` is now 0% weight (advisory only), with 5% reallocated to HTML-first SSR extractability, freshness (`datePublished`/`dateModified`, stale-year titles), and article author provenance; `snippetFindings` now checks every sampled page (not just home); `analyseAnswerBlocks` recognizes clean structured tables/lists alongside Q-headings and visible FAQ parity; `AI_BOTS` adds `Amazonbot`, `meta-externalfetcher`, `MistralAI-User`, and `PROBED_BOTS` adds `ChatGPT-User`; `GEO_TASKS` adds `w1-geo-chatgpt-hub` (ChatGPT Business Hub).
+- **First-party AI search data:** `gsc-pull` adds a 28-day window for `unmatchedQueries`, automatic `cannibalizationPairs`, prior-28d `contentDecay`, and `searchAppearance` (AI Overviews / AI Mode / rich results), and `gsc-query` accepts optional `dimensions`; Bing integration adds `GetQueryStats`, `GetPageStats`, `bing-report`, `record-bing-ai-report` (`bing_ai_reports` table), and a direct Bing AI Performance Report link in Integrations UI.
+- **Semantic SEO, Oncrawl link-graph diagnostics, & live AI probing:** Adds Topical Map tools (`get-topical-map`, `set-topical-map`, `audit-topical-map` with Central Entity, Source Context, Core vs Outer Section, Query Fan-Out, and live Outer→Core link checks); upgrades `internal-link-audit` with BFS click depth (`deepPages > 3`), broken/redirected internal links, and generic anchor detection; adds weekly `keyword_cannibalization`, `content_decay`, and `ai_visibility_drop` detectors; implements `probe-ai-visibility` across configured Gemini, OpenAI, and Perplexity search-grounded endpoints.
 
 ## 0.54.2: a limited person's SEO page opens his first company (PAR-15401)
 
@@ -444,3 +499,13 @@ With Connector 1.2 (CRM 0.9.0, tool `partnersinbiz.crm:wp-verify`) the agent ver
 - **Sprint page:** the client workspace bar's back link plus one breadcrumb (`Northwind › SEO › site`); one ⋯ menu for run today's work, the weekly review, autopilot, plan type, the sprint issue, pause and archive; one-line stuck and Needs you banners; on a phone the tabs that need you come first. Lists are compact rows on a phone that open a sheet.
 - **Plain words:** Google and Bing errors in one sentence with the raw text once under Details (`engine/plain.ts`; the PageSpeed daily limit is not a Cockpit warning); template titles without GSC, DR or LCP (older sprints show the new wording); no "task(s)"; readable dates (`formatDate` / `formatShortDate`); setup steps render **bold**, `code` and links.
 
+
+
+## 0.61.0: AI search (GEO) on by default for new sprints (no migration)
+
+- **Default.** The company default for GEO is the latest `switch_log` row with `company_id = $1 AND scope = 'company' AND sprint_id IS NULL AND feature = 'geo'`; with no row it is on. The `geo_default` column is no longer read. Only sprints created after the release start on; running sprints keep their setting. The other extras stay off.
+- **Fail closed.** If that row cannot be read, GEO is off for the new sprint and `create-sprint` returns a warning (`get-switches` shows it too). A person's explicit choice at creation still wins.
+- **Write order.** A company-scope `set-switch` writes the `switch_log` row first, then the column; if the log insert fails the column is unchanged. An explicit "on" with no earlier row is logged too.
+- **13 GEO tasks.** New: `w2-geo-review-profiles`. The daily run adds it to a running GEO-on sprint. The GEO add-on is now 13 tasks, not 12. The ChatGPT Business listing task of the first draft is dropped: `w1-geo-chatgpt-hub` (0.59.0) already covers it.
+- **Running sprints.** A running GEO-off sprint stays off; only a company with no recorded GEO choice gets GEO on for new sprints. No migration: the default reads the existing `switch_log` table.
+- **Review profiles.** `yelp` is a recognised profile host (it only adds a match, no score falls). The low finding "No review-platform profile in sameAs" appears on sprints with `template_version >= 5` only. No ChatGPT listing host is recognised: the real host is not documented by OpenAI.

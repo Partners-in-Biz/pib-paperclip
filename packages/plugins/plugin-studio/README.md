@@ -39,6 +39,59 @@ Per company, in the plugin's settings:
 
 - `r2.accountId`, `r2.bucket`, `r2.accessKeyId`, `r2.secretAccessKey`: the private bucket, and the same token as Mailbox and Billing. The `studio/` folder is fixed in code, not a setting.
 - `higgsfield.apiKey`: a secret reference.
+- `gemini.apiKey` ("Google Gemini"): a secret reference to the Paperclip Secret `GEMINI_API_KEY`. A board user binds it (agents can't read Secrets). Without it every Gemini option stays hidden and a Gemini call refuses with `not_configured`.
+
+## Gemini API terms
+
+Studio calls Google's Gemini API (Interactions API) directly with one key for every company (PAR-16114). From Google's Gemini API Additional Terms of Service (https://ai.google.dev/gemini-api/terms) and docs, read 2026-12-02:
+
+- Ownership: "Google won't claim ownership over that content. You acknowledge that Google may generate the same or similar content for others." We are responsible for lawful use of what we make. Commercial use is allowed; media output needs no attribution. Each Gemini asset records `params.licence = "gemini-api-terms"`.
+- SynthID: every generated image carries an invisible SynthID watermark (image-generation doc); Lyria music and Omni video carry SynthID too. Don't try to remove it.
+- Age: users of the API must be 18 or older.
+- Training: the key is on the paid tier, so prompts and outputs are not used to improve Google's products.
+- Retention: background jobs (images, video) need `store=true`; Google keeps stored interactions for 55 days on the paid tier. Studio deletes each interaction (`DELETE /v1beta/interactions/{id}`) once its output is stored; a failed delete is logged and does not fail the job. Music, voice and writing run with `store=false`.
+- API only: no browser automation of the Gemini app or AI Studio. Every call goes through the API key.
+- Spend: a hard USD 30 a month across all companies (`GEMINI_MONTHLY_USD_CAP` in `src/gemini/price.ts`, 480 credits), under Peet's USD 40 monthly credit. Prices are dated constants in the same file; a Google price change needs a PR.
+
+## Nano Banana 2.1 images on Gemini (0.1.89)
+
+- `gemini-nano-banana-2.1` is the only catalog model with `provider: "gemini"`. A model id routes to Gemini only through that catalog entry; any other id (an unknown `gemini-*` too) stays on Higgsfield. The row's `provider` column picks the provider again in the queue.
+- Ratios from Google's Nano Banana 2.1 table (https://ai.google.dev/gemini-api/docs/image-generation#aspect-ratios-and-image-size, read 2026-12-02); sizes 1K and 2K; 0 to 14 reference images, read from the row's own company folder, png/jpeg/webp only, at most 14 MB together, sent inline. Background mode only.
+- Price: USD 0.0336 (1K) or 0.0504 (2K) plus input tokens, under the USD 30 Gemini cap (checked under the `provider:gemini` lock). Usage above the estimate adjusts the row up, never down. A 5xx or timeout on create keeps the credits and is never sent again; a 4xx or 429 is refunded; a background `failed` or `cancelled` keeps the credits. Gemini errors never pause the company or mark the Higgsfield balance empty.
+- `output_url` holds the marker `gemini:interaction/<id>`; Studio reads the bytes back from Google, stores them and then deletes the interaction (best effort).
+- The page and board pickers offer it only when `gemini.apiKey` resolves (or `PIB_STUDIO_FAKE_PROVIDER=1`); otherwise the page lists it as unavailable with the reason.
+
+## Gemini voiceover (0.1.90)
+
+- `providers.tts` may now be `gemini` (Gemini 3.8 Flash TTS); `xai` stays the default. The voiceover dialog offers a provider only when its key is set, with that provider's voices (Gemini: 30 voices, default Kore). Agents pass `provider: "gemini"` to `video-edit-voiceover`.
+- Price: chars / 12 seconds of speech at the price of the request date (USD 0.00225 per 10 s, doubling on 2027-01-01) plus the input text; the ceiling is a full 4,000-character script on that date. It counts against the USD 30 Gemini cap, checked under the `provider:gemini` lock. Usage above the estimate adjusts the row up, never down.
+- Money: only a refusal Google did not bill (400, 401, 403, 404, 429) is refunded. A timeout (`GEMINI_TTS_TIMEOUT_MS`, 180 s), 5xx or a body that is not WAV keeps the credits ("It may have been charged"); a store failure after a good voice keeps them too ("charged, not saved"). xAI and ElevenLabs voiceovers are unchanged.
+- A Gemini voice that takes over 12 s answers `status: "synthesizing"`; the voice lands in the Library and is added with Add audio. Probe and placement end by 27 s, else `voiceover_not_placed` (asset and charge kept).
+
+## Gemini writing (0.1.92)
+
+- Gemini 4 (`gemini-4-hydrogen`) writes an ad voiceover script (plain text, at most 4,000 characters) or a paired image + video JSON prompt (one json block, checked by the same parser as a pasted agent answer). Agents use the `studio-write` tool; people use "Write with Gemini" in the "Paste agent prompts" box and "Write script with Gemini" in the voiceover dialog. Both show only when `gemini.apiKey` resolves (or `PIB_STUDIO_FAKE_PROVIDER=1`).
+- One unary call, `store:false`, `max_output_tokens` 2048, `thinking_level` low, 20 s timeout inside the 30 s RPC. The brief (and tone and template) is fenced in tags the fixed system instruction names as quoted data; the key is only in the header. Briefs and templates over 4,000 characters are refused before anything is written.
+- Money: each call is one `generations` row (`provider = 'gemini'`, `status` `synthesizing`) with a 0.4-credit reserve (USD 0.025) under the USD 30 Gemini cap, settled `succeeded` with `asset_id` NULL (text is never a file) or `failed`. Only a refusal Google did not bill is refunded; a timeout, 5xx, `incomplete` ("cut short") or an unusable answer keeps the reserve and is never retried by Studio. Usage above the reserve adjusts up. A row left `synthesizing` (crash) is failed by the 10-minute sweeper without a refund.
+
+## Rolling back Gemini
+
+There is no migration, but a release with Gemini leaves rows old code mishandles: open `provider = 'gemini'` rows would be submitted to or polled on Higgsfield. Before installing a version without Gemini, in this order:
+
+1. Stop the Studio worker: disable the plugin, so nothing is mid-write.
+2. For every company whose `providers.tts` setting is `gemini`, set it back to `xai` (board settings). Old code refuses an unknown provider.
+3. Run the rollback script, one transaction, as the database owner:
+
+   ```sh
+   psql "$DATABASE_URL" -v schema=<studio plugin namespace> -f packages/plugins/plugin-studio/scripts/rollback-gemini.sql
+   ```
+
+   - `queued` Gemini rows were never sent: they become `failed` / `rolled_back`, with a `refund` ledger row of minus the reserve where a reserve exists.
+   - `submitting`, `submitted`, `storing` and `synthesizing` Gemini rows may have been charged: they become `failed` / `rolled_back`, credits kept.
+   - `succeeded` and `failed` rows, and every other provider's rows, are not touched. A second run changes nothing.
+4. Install the old version and enable it.
+
+Rolling forward again needs nothing: the cap re-reads the ledger, and kept rows still count. `tests/gemini-rollback.pg.spec.ts` covers the script.
 
 ## Host ffmpeg (video editor)
 

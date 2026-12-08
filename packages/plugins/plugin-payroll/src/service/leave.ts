@@ -91,6 +91,7 @@ export async function requestLeave(env: Env, companyId: string, actor: Actor, pa
       ...(approver ? { assigneeUserId: approver } : {}),
       originKind: LEAVE_ORIGIN as Parameters<typeof createWorkIssue>[1]["originKind"],
       originId: request.id,
+      wakeActor: actor.kind === "user" ? { actorUserId: actor.userId } : undefined,
       wake: false,
     });
     await db.updateLeave(env.ctx, companyId, request.id, { approval_issue_id: issue.id });

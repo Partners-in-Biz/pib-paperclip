@@ -204,6 +204,20 @@ export interface HostServices {
     write(params: WorkerToHostMethods["metrics.write"][0]): Promise<void>;
   };
 
+  /** Provides `costs.byUser`. */
+  costs: {
+    byUser(
+      params: WorkerToHostMethods["costs.byUser"][0],
+    ): Promise<WorkerToHostMethods["costs.byUser"][1]>;
+  };
+
+  /** Provides `finance.recordEvent`. */
+  finance: {
+    recordEvent(
+      params: WorkerToHostMethods["finance.recordEvent"][0],
+    ): Promise<WorkerToHostMethods["finance.recordEvent"][1]>;
+  };
+
   /** Provides `telemetry.track`. */
   telemetry: {
     track(params: WorkerToHostMethods["telemetry.track"][0]): Promise<void>;
@@ -283,8 +297,9 @@ export interface HostServices {
     removeBlockers(params: WorkerToHostMethods["issues.relations.removeBlockers"][0]): Promise<WorkerToHostMethods["issues.relations.removeBlockers"][1]>;
     assertCheckoutOwner(params: WorkerToHostMethods["issues.assertCheckoutOwner"][0]): Promise<WorkerToHostMethods["issues.assertCheckoutOwner"][1]>;
     getSubtree(params: WorkerToHostMethods["issues.getSubtree"][0]): Promise<WorkerToHostMethods["issues.getSubtree"][1]>;
-    requestWakeup(params: WorkerToHostMethods["issues.requestWakeup"][0]): Promise<WorkerToHostMethods["issues.requestWakeup"][1]>;
-    requestWakeups(params: WorkerToHostMethods["issues.requestWakeups"][0]): Promise<WorkerToHostMethods["issues.requestWakeups"][1]>;
+    /** `context` carries the host-proven tool run, the wake's cause when the plugin names none (PAR-17088). */
+    requestWakeup(params: WorkerToHostMethods["issues.requestWakeup"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.requestWakeup"][1]>;
+    requestWakeups(params: WorkerToHostMethods["issues.requestWakeups"][0], context?: WorkerHostCallContext): Promise<WorkerToHostMethods["issues.requestWakeups"][1]>;
     getOrchestrationSummary(params: WorkerToHostMethods["issues.summaries.getOrchestration"][0]): Promise<WorkerToHostMethods["issues.summaries.getOrchestration"][1]>;
     listComments(params: WorkerToHostMethods["issues.listComments"][0]): Promise<WorkerToHostMethods["issues.listComments"][1]>;
     createComment(params: WorkerToHostMethods["issues.createComment"][0]): Promise<WorkerToHostMethods["issues.createComment"][1]>;
@@ -463,6 +478,12 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Metrics
   "metrics.write": "metrics.write",
+
+  // Finance
+  "finance.recordEvent": "finance.events.create",
+
+  // Costs
+  "costs.byUser": "costs.by-user.read",
 
   // Telemetry
   "telemetry.track": "telemetry.track",
@@ -860,6 +881,21 @@ export function createHostClientHandlers(
       return services.metrics.write(params);
     }),
 
+    // Finance: gated() refuses a missing capability and a companyId outside the invocation's company.
+    "finance.recordEvent": gated("finance.recordEvent", async (params) => {
+      return services.finance.recordEvent(params);
+    }),
+
+    // Costs: strict company scope. The call must name the invocation's company; a call with
+    // no companyId or no invocation company is refused, never widened to another company.
+    "costs.byUser": gated("costs.byUser", async (params, context) => {
+      if (!readNonEmptyString(isRecord(params) ? params.companyId : null)) {
+        throw missingCompanyContextError("costs.byUser", null, context);
+      }
+      const companyId = resolveRequiredCompanyId("costs.byUser", params, context);
+      return services.costs.byUser({ ...params, companyId });
+    }),
+
     // Telemetry
     "telemetry.track": gated("telemetry.track", async (params) => {
       return services.telemetry.track(params);
@@ -1002,11 +1038,11 @@ export function createHostClientHandlers(
     "issues.getSubtree": gated("issues.getSubtree", async (params) => {
       return services.issues.getSubtree(params);
     }),
-    "issues.requestWakeup": gated("issues.requestWakeup", async (params) => {
-      return services.issues.requestWakeup(params);
+    "issues.requestWakeup": gated("issues.requestWakeup", async (params, context) => {
+      return services.issues.requestWakeup(params, context);
     }),
-    "issues.requestWakeups": gated("issues.requestWakeups", async (params) => {
-      return services.issues.requestWakeups(params);
+    "issues.requestWakeups": gated("issues.requestWakeups", async (params, context) => {
+      return services.issues.requestWakeups(params, context);
     }),
     "issues.summaries.getOrchestration": gated("issues.summaries.getOrchestration", async (params) => {
       return services.issues.getOrchestrationSummary(params);

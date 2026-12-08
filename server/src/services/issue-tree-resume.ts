@@ -87,7 +87,7 @@ async function dispatch(db: Db, input: {
     triggerDetail: "system",
     reason: "issue_tree_resumed",
     payload: { issueId: input.issueId, rootIssueId: input.rootIssueId, holdId: input.holdId, interruptedRunId: input.runId },
-    causingActor: wakeCausingActorFromActorRef(input.actor),
+    causingActor: wakeCausingActorFromActorRef(input.actor, "unattributed"),
     requestedByActorType: input.actor.actorType,
     requestedByActorId: input.actor.actorId,
     // The saved wake request is the durable receipt the recovery sweep checks.

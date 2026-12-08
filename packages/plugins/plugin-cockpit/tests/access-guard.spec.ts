@@ -39,24 +39,25 @@ describe("Cockpit access guard (PAR-12700, PAR-12701)", () => {
     await assertPluginAccess({ harness, setup: plugin.definition.setup, onApiRequest: plugin.definition.onApiRequest, manifest, table: COCKPIT_ACCESS_TABLE, srcDir: SRC });
   }, 60_000);
 
-  it("has no data handlers and an api: row for each of its 9 manifest routes", () => {
-    expect(NAMED_DATA_HANDLERS[manifest.id]).toBeUndefined();
+  it("has two named data handlers (the tab-visibility mark and the owner-gated member economics) and an api: row for each of its 9 manifest routes", () => {
+    expect(NAMED_DATA_HANDLERS[manifest.id]).toEqual(["browser.live.tab-visible", "member-economics"]);
     const routes = (manifest.apiRoutes ?? []).map((r) => `api:${r.routeKey}`).sort();
     expect(routes).toHaveLength(9);
     expect(Object.keys(COCKPIT_ACCESS_TABLE).filter((key) => key.startsWith("api:")).sort()).toEqual(routes);
   });
 
-  it("uses only the Cockpit's own catalog resources, none scoped, and keeps owner-only work ADMIN_ONLY", () => {
-    for (const entry of Object.values(COCKPIT_ACCESS_TABLE)) {
+  it("uses only the Cockpit's own catalog resources, scopes overview/paper page actions, and keeps owner-only work ADMIN_ONLY", () => {
+    const expectedScoped = new Set(["cockpit.load", "paper.load", "paper.month", "paper.save", "paper.reset", "paper.write-now", "paper.compile-now"]);
+    for (const [key, entry] of Object.entries(COCKPIT_ACCESS_TABLE)) {
       if (typeof entry === "object" && "resource" in entry) {
-        expect(entry.resource).toMatch(/^cockpit\.(dashboards|settings|paper)$/);
-        expect(entry.scoped).toBeUndefined();
+        expect(entry.resource, key).toMatch(/^cockpit\.(dashboards|settings|paper)$/);
+        expect(entry.scoped, key).toBe(expectedScoped.has(key) ? true : undefined);
       }
     }
     for (const key of ["cockpit.attest", "goals.confirm", "ownerDefaults.save", "ownerDigest.post", "tool:access-grant", "api:access-inventory", "api:owner-push"]) {
       expect(COCKPIT_ACCESS_TABLE[key]).toBe(ADMIN_ONLY);
     }
-    expect(COCKPIT_ACCESS_TABLE["paper.save"]).toEqual({ resource: "cockpit.paper", action: "edit" });
+    expect(COCKPIT_ACCESS_TABLE["paper.save"]).toEqual({ resource: "cockpit.paper", action: "edit", scoped: true });
   });
 
   it("only src/ui/actions.ts imports usePluginAction, and its page hook is the UI kit's withRefusal (4.6, PAR-12701)", () => {
@@ -78,7 +79,7 @@ describe("Cockpit access guard (PAR-12700, PAR-12701)", () => {
         expect(nav, slot.exportName).toMatch(new RegExp(`export function ${slot.exportName}\\b`));
         continue;
       }
-      const kind = slot.type === "sidebar" ? "sidebar" : slot.type === "dashboardWidget" || slot.type === "toolbarButton" ? "widget" : "page";
+      const kind = slot.type === "sidebar" ? "sidebar" : slot.type === "dashboardWidget" || slot.type === "toolbarButton" || slot.type === "taskSidePanelTab" ? "widget" : "page";
       // `export const X = withHelp(Y)` gates in Y; otherwise X itself is the gate.
       const inner = new RegExp(`export const ${slot.exportName} = withHelp\\((\\w+)\\)`).exec(index)?.[1] ?? slot.exportName;
       const gate = new RegExp(`function ${inner}\\(props: \\w+\\) \\{\\n  const access = useAccess\\(useAccessMe\\(\\), props\\.context\\.companyId\\);\\n  return \\(\\n    <AccessGate state=\\{access\\} kind="${kind}"`);

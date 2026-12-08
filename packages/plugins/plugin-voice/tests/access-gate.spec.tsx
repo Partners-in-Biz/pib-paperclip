@@ -81,6 +81,21 @@ describe("Voice overlay gate", () => {
     await render();
     expect(mic()).not.toBeNull();
     expect(live()).not.toBeNull();
+    // Inline composer is present, so no duplicate floating live trigger renders.
+    expect(document.querySelector('[data-pib-voice="floating-live"]')).toBeNull();
     expect(calls.data).toContain("status");
+  });
+
+  it("renders a floating live voice button on screens without a composer when open, and hides it when closed (0.5.3)", async () => {
+    document.body.querySelector('[data-testid="chat-composer"]')?.remove();
+    access.answer = { mode: "enforce", open: false, permissions: [] };
+    await render();
+    expect(document.querySelector('[data-pib-voice="floating-live"]')).toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    access.answer = { mode: "off", open: true, permissions: ["voice.use:view", "voice.use:create"] };
+    await render();
+    expect(document.querySelector('[data-pib-voice="floating-live"]')).not.toBeNull();
   });
 });

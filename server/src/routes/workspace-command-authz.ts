@@ -1,5 +1,7 @@
 import type { Request } from "express";
+import type { Db } from "@paperclipai/db";
 import { forbidden } from "../errors.js";
+import { assertCompanyAllowsHostCommands } from "../services/host-ai-login-policy.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,6 +74,19 @@ export function assertNoAgentHostWorkspaceCommandMutation(req: Request, paths: s
   throw forbidden(
     `Agent keys cannot modify host-executed workspace commands (${paths.join(", ")}).`,
   );
+}
+
+/**
+ * Refuse writing any host-executed workspace command for organizations whose
+ * `host_ai_login_allowed` flag is false (PAR-16382 / H3).
+ */
+export async function assertCompanyAllowsWorkspaceCommands(
+  db: Pick<Db, "select">,
+  companyId: string,
+  paths: string[],
+): Promise<void> {
+  if (paths.length === 0) return;
+  await assertCompanyAllowsHostCommands(db, companyId);
 }
 
 export function collectAgentAdapterWorkspaceCommandPaths(

@@ -156,6 +156,12 @@ function fakeHost(opts: { sprint?: Row; tasks?: Row[]; integration?: Row; config
           const t = tasks.get(String(params[0]));
           if (!t || t.issue_id) return { rowCount: 0 };
           t.issue_status = "creating";
+        } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.sprints SET verification = COALESCE(verification")) {
+          // setVerificationKey: merge one key, honouring the onlyIfUnset guard like Postgres (rowCount 0 when it blocks).
+          const key = String(params[0]);
+          const current = (sprint.verification ?? {}) as Record<string, unknown>;
+          if (sql.includes("'liveAt') IS NULL") && (current[key] as { liveAt?: unknown } | undefined)?.liveAt != null) return { rowCount: 0 };
+          sprint.verification = { ...current, [key]: JSON.parse(String(params[1])) };
         } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.sprints SET")) {
           applySet(sprint, sql, params);
         } else if (sql.startsWith("UPDATE plugin_seo_8099f8879a.integrations SET")) {
@@ -594,6 +600,24 @@ describe("Needs you digest", () => {
     expect(host.issueUpdates.filter((u) => u.id === "iss-b1").pop()!.patch).toMatchObject({ status: "todo", assigneeAgentId: "agent-1" });
     expect(host.wakeups).toContain("iss-b1");
     expect(host.issueUpdates.find((u) => u.id === "new-1" && u.patch.status === "done")).toBeDefined();
+  });
+
+  // PAR-17088: the person or agent run who resolves the item causes the
+  // continuation wake; a plugin check names none (a job).
+  it.each([
+    ["a person", { actor: { kind: "user", userId: "member-1" } as Actor }, { actorUserId: "member-1" }],
+    ["an agent run", { actor: agentActor }, { actorRunId: "run-1", actorAgentId: "agent-1" }],
+    ["a plugin check", {}, {}],
+  ] as const)("resolving by %s wakes the task with that cause", async (_who, opts, expected) => {
+    const host = fakeHost({ tasks: [taskRow({ id: "b-1", status: "blocked", issue_id: "iss-b1", issue_status: "blocked", assignee_kind: "agent" })] });
+    const db = await import("../src/db.js");
+    const info = await companyInfo(host.env, "co-1");
+    const sprint = (await db.getSprint(host.env.ctx.db, "co-1", "sp-1"))!;
+    await blockTask(host.env, "co-1", agentActor, { taskId: "b-1", reason: "DNS needed", humanAsk: "Add the TXT record" });
+    await resolveNeedsYou(host.env, info, sprint, "task:b-1", "Peet", null, opts);
+    const call = vi.mocked(host.ctx.issues.requestWakeup).mock.calls.find((c) => c[0] === "iss-b1")!;
+    const options = call[2] as Record<string, unknown>;
+    for (const key of ["actorUserId", "actorRunId", "actorAgentId"]) expect(options[key]).toBe((expected as Record<string, unknown>)[key]);
   });
 
   it("does not resolve a checkable item the plugin still sees open", async () => {

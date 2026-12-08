@@ -21,7 +21,7 @@ describe("skill budget", () => {
 
   it("references carry what does not fit, and each stays a readable size", () => {
     for (const s of SKILLS) for (const file of s.files ?? []) expect(file.content.length, `${s.skillKey}/${file.path}`).toBeLessThan(16_000);
-    expect(skill("social-publish").files!.map((f) => f.path)).toEqual(["references/approvals.md"]);
+    expect(skill("social-publish").files!.map((f) => f.path)).toEqual(["references/approvals.md", "references/reddit-and-video.md"]);
     expect(skill("social-content").files!.map((f) => f.path)).toEqual(["references/platforms.md", "references/media-studio.md", "references/social-craft.md"]);
   });
 

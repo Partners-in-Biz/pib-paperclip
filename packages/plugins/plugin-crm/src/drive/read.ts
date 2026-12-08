@@ -5,12 +5,14 @@
  * The company comes from the event, never from the payload.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_PRODUCER_PLUGINS, DRIVE_READ_EVENTS, DRIVE_THUMB_SIZES, DRIVE_THUMBS_MAX, DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, type DriveThumbSize } from "@partnersinbiz/pib-plugin-kit";
+import { DRIVE_PRODUCER_PLUGINS, DRIVE_READ_EVENTS, type AccessCaller, type AccessCheck, DRIVE_THUMB_SIZES, DRIVE_THUMBS_MAX, DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, type DriveThumbSize } from "@partnersinbiz/pib-plugin-kit";
 import { registerProducerRoute } from "./producer-route.js";
 import { putToR2 } from "./r2-put.js";
 import { R2StreamError, type R2Fetch } from "./r2-stream.js";
 import { DriveNotBoundError, type Broker, type DriveFileInfo } from "./broker.js";
-import { createBrokerForCompany, driveFolderEnsure, resolveProducerSaveProject } from "./tools.js";
+import { createBrokerForCompany, driveFolderEnsure, requireDriveEntity, resolveProducerSaveProject } from "./tools.js";
+import { parseActingCaller } from "./save-route.js";
+import type { Viewer } from "../domain.js";
 import { acquireTransferSlot } from "./transfer-slots.js";
 
 export const READ_MAX_BYTES = 5 * 1024 * 1024;
@@ -232,6 +234,13 @@ function errorReason(e: unknown): { reason: string; hint: string } {
   return { reason: code === "too_large" ? "too_large" : "broker_error", hint: e instanceof Error ? e.message : String(e) };
 }
 
+/** The CRM guard's decision for a read's acting person, as a `tool:drive_file_save` call (the worker wires `guard.decide`). */
+export interface DriveReadAccess {
+  decide?: (companyId: string, caller: AccessCaller) => Promise<{ check: AccessCheck } | { refused: string }>;
+  /** Throws when the project is not one of the viewer's companies' projects (default `requireDriveEntity`). */
+  requireProject?: (ctx: unknown, viewer: Viewer, projectId: string) => Promise<void>;
+}
+
 /**
  * The two event routes, through `registerProducerRoute` like the save route (PAR-8114): only known producers are
  * heard, the company is the host-set one from the event, and replies use bare names. The client comes from the
@@ -243,17 +252,50 @@ export function registerDriveReadRoutes(
   producers: readonly string[] = DRIVE_PRODUCER_PLUGINS,
   /** Tests only: the fetch used for the R2 PUT of a large read. */
   r2Fetch?: R2Fetch,
+  /**
+   * PAR-16363 (G12): a read made inside a producer's guarded call carries `actingCaller` (kit `driveList` / `driveRead` /
+   * `driveThumbs`). It is decided like the save route: a limited person reads only folders of his companies' projects;
+   * any other client gets the same `no_project` answer as an unknown one. No `actingCaller` (a job): today's answer.
+   * A malformed one, or one with no `decide`, is refused (fail closed).
+   */
+  access: DriveReadAccess = {},
 ): void {
   const clientOf = (p: Record<string, unknown>): Client => ({
     clientKind: typeof p.clientKind === "string" ? p.clientKind : undefined,
     clientRef: typeof p.clientRef === "string" ? p.clientRef : undefined,
   });
+  const requireProject = access.requireProject ?? ((c: unknown, v: Viewer, id: string) => requireDriveEntity(c as PluginContext, v, "project", id));
+  /** `null`: go on. Otherwise the failure reply for the caller. */
+  const actingRefusal = async (companyId: string, payload: Record<string, unknown>): Promise<{ reason: string; hint: string } | null> => {
+    const caller = parseActingCaller(payload.actingCaller);
+    if (caller === undefined) return null;
+    const refuse = (why: string) => ({ reason: "access_refused", hint: `Access refused: the person this read works for may not read here (${why}).` });
+    if (caller === null) return refuse("the read names its person in a form the CRM does not accept");
+    if (!access.decide) return refuse("the CRM cannot check the person this read works for");
+    const r = await access.decide(companyId, caller);
+    if ("refused" in r) return refuse(r.refused);
+    const { decision } = r.check;
+    if (decision.scope !== "linked") return null;
+    const userId = caller.onBehalfOf?.userId ?? caller.userId;
+    const viewer: Viewer = { companyId, userId, agentId: caller.agentId, role: null, runId: caller.runId, linkedCompanyIds: decision.companyIds };
+    const client = clientOf(payload);
+    const projectId = await resolveProducerSaveProject(ctx, companyId, { kind: "marketing", clientKind: client.clientKind, clientRef: client.clientRef });
+    // Unresolved: the read itself answers no_project. Resolved but not his: the same answer, so it does not say it exists.
+    if (!projectId) return null;
+    const ok = await requireProject(ctx, viewer, projectId).then(() => true, () => false);
+    return ok ? null : { reason: "no_project", hint: client.clientRef ? "No project is linked to this client in the CRM." : "No project is set for the company's own Drive folder (drive.ownProjectId)." };
+  };
 
   registerProducerRoute(
     ctx,
     DRIVE_READ_EVENTS.listRequested,
     async ({ producer, companyId, requestId, payload, reply }) => {
       try {
+        const refused = await actingRefusal(companyId, payload);
+        if (refused) {
+          await reply(DRIVE_READ_EVENTS.listFailed, refused);
+          return;
+        }
         const res = await listAssetFiles(ctx, companyId, clientOf(payload), brokerFor);
         if (res.status === "ok" && "files" in res) await reply(DRIVE_READ_EVENTS.listed, { files: res.files });
         else await reply(DRIVE_READ_EVENTS.listFailed, { reason: res.status, hint: (res as { hint?: string }).hint });
@@ -270,6 +312,11 @@ export function registerDriveReadRoutes(
     DRIVE_READ_EVENTS.readRequested,
     async ({ producer, companyId, requestId, payload, reply }) => {
       try {
+        const refused = await actingRefusal(companyId, payload);
+        if (refused) {
+          await reply(DRIVE_READ_EVENTS.readFailed, refused);
+          return;
+        }
         // A large read (PAR-8125) names an R2 PUT link: the file is copied there and only its size and sha256 come back.
         if (payload.r2PutUrl !== undefined) {
           const progress = (bytesDone: number, bytesTotal: number) => reply(DRIVE_READ_EVENTS.readProgress, { bytesDone, bytesTotal }).catch(() => undefined);
@@ -294,6 +341,11 @@ export function registerDriveReadRoutes(
     DRIVE_READ_EVENTS.thumbsRequested,
     async ({ producer, companyId, requestId, payload, reply }) => {
       try {
+        const refused = await actingRefusal(companyId, payload);
+        if (refused) {
+          await reply(DRIVE_READ_EVENTS.thumbsFailed, refused);
+          return;
+        }
         const res = await thumbAssetFiles(ctx, companyId, clientOf(payload), payload.fileIds, payload.size, brokerFor);
         if (res.status === "ok" && "thumbs" in res) await reply(DRIVE_READ_EVENTS.thumbs, { thumbs: res.thumbs });
         else await reply(DRIVE_READ_EVENTS.thumbsFailed, { reason: res.status, hint: (res as { hint?: string }).hint });

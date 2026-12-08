@@ -57,11 +57,12 @@ import { notifyOwner } from "./push/notify.js";
 import { operatorAgentId } from "./roles.js";
 import { TOOL_NAMES } from "./tools.js";
 
+const keyPrefix = (ownerUserId?: string | null) => (ownerUserId ? `paper:u:${ownerUserId}:` : "paper:");
 const key = (companyId: string, stateKey: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "cockpit", stateKey });
-const SETTINGS = (companyId: string) => key(companyId, "paper:settings");
-const META = (companyId: string) => key(companyId, "paper:meta");
-const MONTH = (companyId: string, month: string) => key(companyId, `paper:index:${month}`);
-const EDITION = (companyId: string, date: string, edition: PaperEditionKey) => key(companyId, `paper:edition:${date}:${edition}`);
+const SETTINGS = (companyId: string, ownerUserId?: string | null) => key(companyId, `${keyPrefix(ownerUserId)}settings`);
+const META = (companyId: string, ownerUserId?: string | null) => key(companyId, `${keyPrefix(ownerUserId)}meta`);
+const MONTH = (companyId: string, month: string, ownerUserId?: string | null) => key(companyId, `${keyPrefix(ownerUserId)}index:${month}`);
+const EDITION = (companyId: string, date: string, edition: PaperEditionKey, ownerUserId?: string | null) => key(companyId, `${keyPrefix(ownerUserId)}edition:${date}:${edition}`);
 
 /** Origin id of an edition's writing task: one per company, day and edition. */
 export const paperTaskOriginId = (companyId: string, date: string, edition: PaperEditionKey) => `cockpit:paper:${companyId}:${date}:${edition}`;
@@ -100,38 +101,38 @@ function parseMeta(value: unknown): PaperMeta {
   };
 }
 
-async function readMeta(env: Env, companyId: string): Promise<PaperMeta> {
-  return parseMeta(await env.ctx.state.get(META(companyId)));
+async function readMeta(env: Env, companyId: string, ownerUserId?: string | null): Promise<PaperMeta> {
+  return parseMeta(await env.ctx.state.get(META(companyId, ownerUserId)));
 }
 
-export async function readPaperSettings(env: Env, companyId: string): Promise<PaperSettings> {
-  return normalizeSettings(await env.ctx.state.get(SETTINGS(companyId)));
+export async function readPaperSettings(env: Env, companyId: string, ownerUserId?: string | null): Promise<PaperSettings> {
+  return normalizeSettings(await env.ctx.state.get(SETTINGS(companyId, ownerUserId)));
 }
 
-export async function savePaperSettings(env: Env, companyId: string, value: unknown, actor: string): Promise<PaperSettings> {
+export async function savePaperSettings(env: Env, companyId: string, value: unknown, actor: string, ownerUserId?: string | null): Promise<PaperSettings> {
   const next = { ...normalizeSettings(value), updatedAt: env.now().toISOString(), updatedBy: actor };
   for (const edition of PAPER_EDITIONS) {
     if (next.editions[edition].sections.length === 0) throw new CockpitError(`The ${edition} edition needs at least one section. Turn the edition off instead of emptying it.`);
   }
-  await env.ctx.state.set(SETTINGS(companyId), next);
+  await env.ctx.state.set(SETTINGS(companyId, ownerUserId), next);
   return next;
 }
 
-export async function getEdition(env: Env, companyId: string, date: string, edition: PaperEditionKey): Promise<PaperEditionDoc | null> {
-  return parseEdition(await env.ctx.state.get(EDITION(companyId, date, edition)));
+export async function getEdition(env: Env, companyId: string, date: string, edition: PaperEditionKey, ownerUserId?: string | null): Promise<PaperEditionDoc | null> {
+  return parseEdition(await env.ctx.state.get(EDITION(companyId, date, edition, ownerUserId)));
 }
 
-export async function listMonth(env: Env, companyId: string, month: string): Promise<PaperIndexEntry[]> {
-  return parseIndex(await env.ctx.state.get(MONTH(companyId, month)));
+export async function listMonth(env: Env, companyId: string, month: string, ownerUserId?: string | null): Promise<PaperIndexEntry[]> {
+  return parseIndex(await env.ctx.state.get(MONTH(companyId, month, ownerUserId)));
 }
 
 /** The newest editions across months, newest first. */
-export async function latestEntries(env: Env, companyId: string, limit: number): Promise<{ entries: PaperIndexEntry[]; months: string[] }> {
-  const meta = await readMeta(env, companyId);
+export async function latestEntries(env: Env, companyId: string, limit: number, ownerUserId?: string | null): Promise<{ entries: PaperIndexEntry[]; months: string[] }> {
+  const meta = await readMeta(env, companyId, ownerUserId);
   const entries: PaperIndexEntry[] = [];
   for (const month of meta.months) {
     if (entries.length >= limit) break;
-    entries.push(...(await listMonth(env, companyId, month)));
+    entries.push(...(await listMonth(env, companyId, month, ownerUserId)));
   }
   return { entries: entries.slice(0, limit), months: meta.months };
 }
@@ -157,10 +158,16 @@ export interface PublishResult {
 }
 
 /** `copy: false` leaves the Daily brief issue alone (the edition was read from a brief that is already posted there). */
-export async function publishEdition(env: Env, companyId: string, input: PublishInput, by: { source: "agent" | "auto"; agentId: string | null; copy?: boolean }): Promise<PublishResult> {
+export async function publishEdition(env: Env, companyId: string, input: PublishInput, by: { source: "agent" | "auto"; agentId: string | null; copy?: boolean; ownerUserId?: string | null }): Promise<PublishResult> {
   const { ctx } = env;
   const now = env.now();
-  const [settings, meta, company, previous] = await Promise.all([readPaperSettings(env, companyId), readMeta(env, companyId), companyInfo(ctx, companyId), getEdition(env, companyId, input.date, input.edition)]);
+  const ownerScope = by.ownerUserId ?? null;
+  const [settings, meta, company, previous] = await Promise.all([
+    readPaperSettings(env, companyId, ownerScope),
+    readMeta(env, companyId, ownerScope),
+    companyInfo(ctx, companyId),
+    getEdition(env, companyId, input.date, input.edition, ownerScope),
+  ]);
   // A compiled edition never replaces a written one.
   if (previous && previous.source === "agent" && by.source === "auto") throw new CockpitError("A written edition is already published for that day.");
   const agent = by.agentId ? await ctx.agents.get(by.agentId, companyId).catch(() => null) : null;
@@ -168,7 +175,7 @@ export async function publishEdition(env: Env, companyId: string, input: Publish
     date: input.date,
     edition: input.edition,
     number: previous?.number || meta.count + 1,
-    name: paperName(settings, company.name),
+    name: ownerScope ? (settings.name.trim() || "My Daily Paper") : paperName(settings, company.name),
     headline: input.headline,
     standfirst: input.standfirst,
     figures: input.figures,
@@ -181,9 +188,9 @@ export async function publishEdition(env: Env, companyId: string, input: Publish
     words: 0,
   };
   doc.words = countWords(doc);
-  await ctx.state.set(EDITION(companyId, doc.date, doc.edition), doc);
+  await ctx.state.set(EDITION(companyId, doc.date, doc.edition, ownerScope), doc);
   const month = monthOf(doc.date);
-  await ctx.state.set(MONTH(companyId, month), upsertIndex(await listMonth(env, companyId, month), indexEntry(doc)));
+  await ctx.state.set(MONTH(companyId, month, ownerScope), upsertIndex(await listMonth(env, companyId, month, ownerScope), indexEntry(doc)));
   const latest = meta.published[doc.edition];
   const nextMeta: PaperMeta = {
     ...meta,
@@ -192,34 +199,38 @@ export async function publishEdition(env: Env, companyId: string, input: Publish
     published: { ...meta.published, [doc.edition]: !latest || doc.date > latest ? doc.date : latest },
   };
 
-  // The writing task for that day and edition is done once the edition is out.
+  // The writing task for that day and edition is done once the edition is out (company paper only).
   let closedTaskId: string | null = null;
-  try {
-    const open = (await ctx.issues.list({ companyId, originKind: ORIGIN.paper as `plugin:${string}`, originId: paperTaskOriginId(companyId, doc.date, doc.edition), limit: 5 })) as Array<{ id: string; status?: string }>;
-    for (const task of open) {
-      if (["done", "cancelled"].includes(String(task.status))) continue;
-      await ctx.issues.update(task.id, { status: "done" }, companyId);
-      closedTaskId = task.id;
+  if (!ownerScope) {
+    try {
+      const open = (await ctx.issues.list({ companyId, originKind: ORIGIN.paper as `plugin:${string}`, originId: paperTaskOriginId(companyId, doc.date, doc.edition), limit: 5 })) as Array<{ id: string; status?: string }>;
+      for (const task of open) {
+        if (["done", "cancelled"].includes(String(task.status))) continue;
+        await ctx.issues.update(task.id, { status: "done" }, companyId);
+        closedTaskId = task.id;
+      }
+    } catch (error) {
+      ctx.logger.info("Paper: the writing task was not closed", { companyId, error: message(error) });
     }
-  } catch (error) {
-    ctx.logger.info("Paper: the writing task was not closed", { companyId, error: message(error) });
   }
-  await ctx.state.set(META(companyId), nextMeta);
+  await ctx.state.set(META(companyId, ownerScope), nextMeta);
 
   const href = linkFor(paperPath(doc.date, doc.edition), company.prefix);
-  // A copy on the Daily brief issue: the thread the owner replies on, and what reaches their inbox.
+  // A copy on the Daily brief issue: company paper only (personal employee papers stay private).
   let briefIssueId: string | null = null;
-  try {
-    if (by.copy !== false) briefIssueId = (await postDailyBrief(env, companyId, editionMarkdown(doc, href), by.agentId)).issueId;
-  } catch (error) {
-    ctx.logger.info("Paper: the copy on the Daily brief issue was not posted", { companyId, error: message(error) });
+  if (!ownerScope) {
+    try {
+      if (by.copy !== false) briefIssueId = (await postDailyBrief(env, companyId, editionMarkdown(doc, href), by.agentId)).issueId;
+    } catch (error) {
+      ctx.logger.info("Paper: the copy on the Daily brief issue was not posted", { companyId, error: message(error) });
+    }
   }
-  // One push per edition (a re-publish the same day is dropped as a duplicate by the push policy).
+  // One push per edition (to the personal paper owner when scoped, else company owner).
   let push: string | null = null;
   try {
-    const owner = assignableUser((await getRoles(ctx, companyId))?.ownerUserId ?? null);
-    if (owner) {
-      push = (await notifyOwner(ctx, { companyId, class: "paper", title: `${EDITION_LABEL[doc.edition]}: ${doc.headline}`.slice(0, 120), body: doc.standfirst.slice(0, 240), issueRef: `paper:${doc.date}:${doc.edition}`, ownerUserId: owner, url: href }, { now: () => now })).outcome;
+    const recipient = ownerScope ?? assignableUser((await getRoles(ctx, companyId))?.ownerUserId ?? null);
+    if (recipient) {
+      push = (await notifyOwner(ctx, { companyId, class: "paper", title: `${EDITION_LABEL[doc.edition]}: ${doc.headline}`.slice(0, 120), body: doc.standfirst.slice(0, 240), issueRef: ownerScope ? `paper:u:${ownerScope}:${doc.date}:${doc.edition}` : `paper:${doc.date}:${doc.edition}`, ownerUserId: recipient, url: href }, { now: () => now })).outcome;
     }
   } catch (error) {
     ctx.logger.info("Paper: the push was not sent", { companyId, error: message(error) });
@@ -260,7 +271,7 @@ async function writer(env: Env, companyId: string): Promise<{ id: string | null;
 }
 
 /** Opens (or wakes) the Operator's task to write an edition for today. One task per day and edition. */
-export async function requestEdition(env: Env, companyId: string, edition: PaperEditionKey, options: { force?: boolean; by?: string } = {}): Promise<RequestResult> {
+export async function requestEdition(env: Env, companyId: string, edition: PaperEditionKey, options: { force?: boolean; by?: string; actorUserId?: string | null } = {}): Promise<RequestResult> {
   const { ctx } = env;
   const settings = await readPaperSettings(env, companyId);
   if (!settings.editions[edition].enabled && !options.force) return { requested: false, reason: "off" };
@@ -277,7 +288,7 @@ export async function requestEdition(env: Env, companyId: string, edition: Paper
   const open = found.find((i) => !["done", "cancelled"].includes(String(i.status)));
   if (open) {
     await mark(open.id);
-    if (options.force) await ctx.issues.requestWakeup(open.id, companyId, { reason: `${options.by ?? "The owner"} asked for the ${edition} edition now.`, idempotencyKey: `paper:${open.id}:${env.now().toISOString()}` }).catch(() => undefined);
+    if (options.force) await ctx.issues.requestWakeup(open.id, companyId, { reason: `${options.by ?? "The owner"} asked for the ${edition} edition now.`, idempotencyKey: `paper:${open.id}:${env.now().toISOString()}`, ...(options.actorUserId ? { actorUserId: options.actorUserId } : {}) }).catch(() => undefined);
     return { requested: true, issueId: open.id, created: false };
   }
   // A closed task for today means the edition was already written: only a person asking again opens another.
@@ -306,6 +317,8 @@ export async function requestEdition(env: Env, companyId: string, edition: Paper
     originId,
     wake: true,
     wakeReason: `The ${edition} edition of the paper is due.`,
+    // A person's click that opened the task is the cause of its first wake (PAR-17088); the scheduled edition has none.
+    wakeActor: options.actorUserId ? { actorUserId: options.actorUserId } : undefined,
   });
   await mark(made.id);
   return { requested: true, issueId: made.id, created: true };
@@ -544,28 +557,117 @@ function boardUser(context: PluginPerformActionContext): { companyId: string; us
   return { companyId, userId: String((context.actor as { userId?: unknown }).userId ?? "board") };
 }
 
-export async function loadPaperView(env: Env, companyId: string, p: Record<string, unknown>): Promise<PaperView> {
-  const [settings, company, latest, meta] = await Promise.all([readPaperSettings(env, companyId), companyInfo(env.ctx, companyId), latestEntries(env, companyId, 40), readMeta(env, companyId)]);
+/** Personal edition compiled solely from the signed-in employee's assigned tasks (never reads company-wide snapshots). */
+export async function publishPersonalCompiled(
+  env: Env,
+  companyId: string,
+  edition: PaperEditionKey,
+  userId: string,
+  why: string,
+): Promise<PublishResult> {
+  const settings = await readPaperSettings(env, companyId, userId);
+  const date = sastDate(env.now());
+  const company = await companyInfo(env.ctx, companyId);
+  const allIssues = (await env.ctx.issues.list({ companyId, limit: 200 }).catch(() => [])) as Array<{
+    id: string;
+    identifier?: string | null;
+    title?: string;
+    status?: string;
+    priority?: string;
+    assigneeUserId?: string | null;
+    updatedAt?: string | Date;
+  }>;
+  const issues = allIssues.filter((i) => i.assigneeUserId === userId);
+  const open = issues.filter((i) => !["done", "cancelled"].includes(String(i.status ?? "")));
+  const blocked = open.filter((i) => i.status === "blocked");
+  const inProgress = open.filter((i) => i.status === "in_progress" || i.status === "in_review");
+  const cutoff = env.now().getTime() - 48 * 3_600_000;
+  const doneRecent = issues.filter((i) => {
+    if (i.status !== "done" || !i.updatedAt) return false;
+    const ms = i.updatedAt instanceof Date ? i.updatedAt.getTime() : Date.parse(i.updatedAt);
+    return Number.isFinite(ms) && ms >= cutoff;
+  });
+
+  const fmtIssue = (i: (typeof issues)[number]) => {
+    const label = i.identifier ? `${i.identifier}: ${i.title ?? "Untitled"}` : (i.title ?? "Untitled");
+    const status = i.status ? ` (${String(i.status).replace(/_/g, " ")})` : "";
+    const href = linkFor(`/issues/${i.identifier || i.id}`, company.prefix);
+    return `- [${label}](${href})${status}`;
+  };
+
+  const headline =
+    blocked.length > 0
+      ? `${blocked.length} blocked task${blocked.length === 1 ? "" : "s"} and ${open.length} open on your desk`
+      : open.length > 0
+        ? `${open.length} open task${open.length === 1 ? "" : "s"} on your desk`
+        : "Your desk is clear today";
+  const standfirst = `${inProgress.length} in progress · ${blocked.length} blocked · ${doneRecent.length} finished in the last 48 hours. ${why}`;
+
+  const sections = [
+    {
+      id: "my-open",
+      title: "On your desk",
+      source: "company" as const,
+      body: open.length ? open.slice(0, 20).map(fmtIssue).join("\n") : "No open tasks assigned to you right now.",
+      mood: (blocked.length > 0 ? "bad" : open.length > 0 ? "warn" : "ok") as "bad" | "warn" | "ok",
+    },
+    ...(doneRecent.length > 0
+      ? [{
+          id: "my-done",
+          title: "Recently completed",
+          source: "company" as const,
+          body: doneRecent.slice(0, 15).map(fmtIssue).join("\n"),
+          mood: "ok" as const,
+        }]
+      : []),
+  ];
+
+  const figures = [
+    { label: "Open tasks", value: String(open.length), tone: (open.length > 0 ? "warn" : "ok") as "warn" | "ok" },
+    { label: "In progress", value: String(inProgress.length), tone: "neutral" as const },
+    { label: "Blocked", value: String(blocked.length), tone: (blocked.length > 0 ? "bad" : "ok") as "bad" | "ok" },
+    { label: "Done (48h)", value: String(doneRecent.length), tone: "ok" as const },
+  ];
+
+  // Keep user's configured section list intact; this personal edition uses their items only.
+  void settings;
+  return publishEdition(
+    env,
+    companyId,
+    { edition, date, headline, standfirst, figures, sections },
+    { source: "auto", agentId: null, copy: false, ownerUserId: userId },
+  );
+}
+
+export async function loadPaperView(env: Env, companyId: string, p: Record<string, unknown>, ownerUserId?: string | null): Promise<PaperView> {
+  const [settings, company, latest, meta] = await Promise.all([
+    readPaperSettings(env, companyId, ownerUserId),
+    companyInfo(env.ctx, companyId),
+    latestEntries(env, companyId, 40, ownerUserId),
+    readMeta(env, companyId, ownerUserId),
+  ]);
   const today = sastDate(env.now());
   const wanted = isDate(p.date) ? { date: p.date, edition: isEdition(p.edition) ? p.edition : null } : null;
   let edition: PaperEditionDoc | null = null;
   if (wanted) {
     for (const e of wanted.edition ? [wanted.edition] : (["evening", "morning"] as const)) {
-      edition = await getEdition(env, companyId, wanted.date, e);
+      edition = await getEdition(env, companyId, wanted.date, e, ownerUserId);
       if (edition) break;
     }
   } else if (latest.entries[0]) {
-    edition = await getEdition(env, companyId, latest.entries[0].date, latest.entries[0].edition);
+    edition = await getEdition(env, companyId, latest.entries[0].date, latest.entries[0].edition, ownerUserId);
   }
-  const operatorId = await operatorAgentId(env, companyId).catch(() => null);
+  const operatorId = ownerUserId ? null : await operatorAgentId(env, companyId).catch(() => null);
   const operator = operatorId ? await env.ctx.agents.get(operatorId, companyId).catch(() => null) : null;
   const writing: PaperView["writing"] = {};
-  for (const e of PAPER_EDITIONS) {
-    const taskId = meta.taskDate[e] === today && meta.published[e] !== today ? meta.taskIssueId[e] : null;
-    if (taskId) writing[e] = taskId;
+  if (!ownerUserId) {
+    for (const e of PAPER_EDITIONS) {
+      const taskId = meta.taskDate[e] === today && meta.published[e] !== today ? meta.taskIssueId[e] : null;
+      if (taskId) writing[e] = taskId;
+    }
   }
   return {
-    name: paperName(settings, company.name),
+    name: ownerUserId ? (settings.name.trim() || "My Daily Paper") : paperName(settings, company.name),
     settings,
     presets: SECTION_PRESETS,
     edition,
@@ -578,33 +680,48 @@ export async function loadPaperView(env: Env, companyId: string, p: Record<strin
 }
 
 export function registerPaper(env: Env, guard: AccessGuard): void {
-  guard.action("paper.load", async (raw, context) => loadPaperView(env, requireCompany(context), params(raw)));
-  guard.action("paper.month", async (raw, context) => {
+  const scopeUser = (context: PluginPerformActionContext, scope: "all" | "linked"): string | null =>
+    scope === "linked" ? String((context.actor as { userId?: unknown })?.userId ?? "board") : null;
+
+  guard.action("paper.load", async (raw, context, check) =>
+    loadPaperView(env, requireCompany(context), params(raw), scopeUser(context, check.decision.scope)),
+  );
+  guard.action("paper.month", async (raw, context, check) => {
     const month = String(params(raw).month ?? "");
     if (!/^\d{4}-\d{2}$/.test(month)) throw new CockpitError("month must be YYYY-MM");
-    return { month, entries: await listMonth(env, requireCompany(context), month) };
+    return { month, entries: await listMonth(env, requireCompany(context), month, scopeUser(context, check.decision.scope)) };
   });
-  guard.action("paper.save", async (raw, context) => {
+  guard.action("paper.save", async (raw, context, check) => {
     const { companyId, userId } = boardUser(context);
-    return { settings: await savePaperSettings(env, companyId, params(raw).settings, `user:${userId}`) };
+    const ownerScope = check.decision.scope === "linked" ? userId : null;
+    return { settings: await savePaperSettings(env, companyId, params(raw).settings, `user:${userId}`, ownerScope) };
   });
-  guard.action("paper.reset", async (_raw, context) => {
+  guard.action("paper.reset", async (_raw, context, check) => {
     const { companyId, userId } = boardUser(context);
-    const current = await readPaperSettings(env, companyId);
-    return { settings: await savePaperSettings(env, companyId, { ...defaultSettings(), name: current.name }, `user:${userId}`) };
+    const ownerScope = check.decision.scope === "linked" ? userId : null;
+    const current = await readPaperSettings(env, companyId, ownerScope);
+    return { settings: await savePaperSettings(env, companyId, { ...defaultSettings(), name: current.name }, `user:${userId}`, ownerScope) };
   });
-  // Ask the Operator for an edition now (a fresh task, or a wake on today's open one).
-  guard.action("paper.write-now", async (raw, context) => {
-    const { companyId } = boardUser(context);
+  // Ask the Operator for an edition now (company paper), or compile a personal edition for a scoped employee.
+  guard.action("paper.write-now", async (raw, context, check) => {
+    const { companyId, userId } = boardUser(context);
     const edition = params(raw).edition;
     if (!isEdition(edition)) throw new CockpitError("edition must be morning or evening");
-    return requestEdition(env, companyId, edition, { force: true, by: "The owner" });
+    if (check.decision.scope === "linked") {
+      const result = await publishPersonalCompiled(env, companyId, edition, userId, "Compiled from your assigned items.");
+      return { date: result.doc.date, edition: result.doc.edition, number: result.doc.number, personal: true };
+    }
+    return requestEdition(env, companyId, edition, { force: true, by: "The owner", actorUserId: userId });
   });
   // An edition from the numbers right now (no writer): for a first look, or a day the Operator is down.
-  guard.action("paper.compile-now", async (raw, context) => {
-    const { companyId } = boardUser(context);
+  guard.action("paper.compile-now", async (raw, context, check) => {
+    const { companyId, userId } = boardUser(context);
     const edition = params(raw).edition;
     if (!isEdition(edition)) throw new CockpitError("edition must be morning or evening");
+    if (check.decision.scope === "linked") {
+      const result = await publishPersonalCompiled(env, companyId, edition, userId, "Compiled from your assigned items.");
+      return { date: result.doc.date, edition: result.doc.edition, number: result.doc.number };
+    }
     const result = await publishCompiled(env, companyId, edition, "Compiled by the Cockpit from the numbers.");
     return { date: result.doc.date, edition: result.doc.edition, number: result.doc.number };
   });

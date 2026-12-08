@@ -1,4 +1,5 @@
 import type { JsonSchema, PluginToolDeclaration } from "@paperclipai/plugin-sdk";
+import { DECISION_PRESET_NAMES } from "@partnersinbiz/pib-plugin-kit";
 import { LINK_TARGETS } from "./assets.js";
 import { MAX_BRIEF_ASSETS, MAX_BRIEF_PROMPTS } from "./canvas-brief.js";
 import { MAX_TEXT } from "./canvas-rules.js";
@@ -14,13 +15,20 @@ import { MAX_LINE_CHARS } from "./lipsync.js";
 import { PHOTO_PRESETS } from "./presets.js";
 import { LIPSYNC, PROVIDERS } from "./providers/registry.js";
 import { MAX_START_ASSETS } from "./video-edit/actions.js";
+import { DEFAULT_BACKGROUND, MATTE_MAX_SEC, MATTE_PER_COMPANY } from "./video-edit/matte-jobs.js";
 import { MAX_OPS, OP_NAMES } from "./video-edit/ops.js";
 import { ADJUST_RANGE, NEUTRAL_ADJUST, PIB_BASIC_IDS } from "./video-edit/looks.js";
 import { ADJUST_FIELDS, BLEND_MODES, CAPTION_STYLES, EASES, EFFECTS, LIMITS, SIZES, TEXT_ANIMATIONS, TRANSITIONS } from "./video-edit/timeline.js";
 import { STICKER_PACKS } from "./video-edit/sticker-packs.js";
-import { DEFAULT_VOICE, ELEVENLABS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
+import { SFX_IDS } from "./video-edit/sfx-packs.js";
+import { MOTION_TEMPLATE_IDS } from "./video-edit/motion-cards.js";
+import { FACECAM_SLOT_IDS, MOTION_BACKGROUND_IDS, MOTION_CARD_IDS, MOTION_PALETTE_IDS } from "./video-edit/motion-style.js";
+import { STOCK_PROVIDERS } from "./stock.js";
+import { DEFAULT_VOICE, ELEVENLABS_VOICES, GEMINI_DEFAULT_VOICE, GEMINI_TTS_VOICES, XAI_VOICES } from "./video-edit/tts.js";
 import { MAX_PROMPT_CHARS, MUSIC_DEFAULT_SECONDS, MUSIC_MAX_SECONDS, STABLE_AUDIO_MONTHLY_USD_CAP, STABLE_AUDIO_USD_PER_GENERATION } from "./music/stable-audio-price.js";
 import { MAX_SCRIPT_CHARS, ttsCredits } from "./video-edit/tts-price.js";
+import { WRITE_MAX_INPUT_CHARS, WRITE_MAX_TONE_CHARS, WRITE_RESERVE_CREDITS, WRITE_SECONDS, WRITE_TASKS } from "./gemini/write.js";
+import { GEMINI_MODELS, GEMINI_MONTHLY_USD_CAP } from "./gemini/price.js";
 
 const text = (description: string): JsonSchema => ({ type: "string", description });
 const CLIENT = text('"company:<id>" or "contact:<id>". Omit it to use the client of the issue\'s project, or own work if it has none.');
@@ -32,7 +40,7 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 }
 
 const GENERATE_FIELDS = {
-  model: text("Provider model path, e.g. higgsfield-ai/soul/v2/standard"),
+  model: text("Model id, e.g. higgsfield-ai/soul/v2/standard, or gemini-nano-banana-2.1 (Google Gemini image, 1K or 2K, up to 14 references; runs only when Studio's Gemini key is set)"),
   prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt."),
   preset: { type: "string", enum: PHOTO_PRESETS.map((preset) => preset.id), description: "Optional Photo Studio style. It builds the prompt and sets the default model and ratio (1:1)." } as JsonSchema,
   params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"9:16"}' } as JsonSchema,
@@ -40,7 +48,7 @@ const GENERATE_FIELDS = {
   referenceAssetIds: {
     type: "array",
     items: { type: "string" },
-    maxItems: 10,
+    maxItems: 14,
     description: "Optional Studio library image asset ids to use as reference images, from the same client as the generation. Studio passes them to the model; only some models take them, and how many.",
   } as JsonSchema,
   client: CLIENT,
@@ -51,7 +59,7 @@ const GENERATE_FIELDS = {
 const EDIT_ID = text("The video edit, from video-edit-create or video-edit-list");
 const RENDER_ID = text("The render, from video-edit-render");
 
-/** The video edit tools (PAR-8276 A8b). Granted to no agent yet: an agent needs an explicit grant, and render time is the company's machine. */
+/** The video edit tools (PAR-8276 A8b + Pro upgrade). */
 const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
   {
     name: "video-edit-create",
@@ -129,19 +137,57 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "video-edit-remove-background",
+    displayName: "Remove the background of a video clip",
+    description:
+      `Cut the person out of one video clip of the edit (at most ${MATTE_MAX_SEC} s of it) and put them on a solid colour or a picture. The result is a new video clip on that colour or picture, not a transparent layer. Returns a generationId at once: the work runs in the background (a few minutes), so poll studio-generation-status with that id until it says succeeded; its assetId is the cut-out, a new video in the edit's library. Put it on the clip with video-edit-apply-ops setProps {assetId, version: 1, in: 0, out: <the clip's out minus in>}. The edit is not changed until you do. Engines: local-fast (default; plain backgrounds, and close-ups of hands) or local-fine (MODNet: keeps the whole subject on a busy background, softer hair edges; about 1 min of work per video minute). Free: runs on our server. One at a time per run, ${MATTE_PER_COMPANY} per company; more answers busy.`,
+    parametersSchema: schema(["editId", "clipId"], {
+      editId: EDIT_ID,
+      clipId: text("The video clip to cut out"),
+      provider: { type: "string", enum: PROVIDERS.matting.map((p) => p.key), description: "Optional engine: local-fast, or local-fine for a busy background or hair; default: the company's setting" } as JsonSchema,
+      background: text(`Optional: a colour as #RRGGBB, or the asset id of a picture in the edit's library; default ${DEFAULT_BACKGROUND} (green, which chroma key can lift later)`),
+    }),
+  },
+  {
+    name: "video-edit-use-cut-out",
+    displayName: "Apply a completed background cut-out to a clip",
+    description: "Replaces clip `clipId` with the finished cut-out video from `generationId` (returned by video-edit-remove-background once studio-generation-status is succeeded) at `baseRevision`. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "clipId", "generationId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      clipId: text("The video clip to replace with the cut-out"),
+      generationId: text("The generationId returned by video-edit-remove-background"),
+    }),
+  },
+  {
+    name: "video-edit-change-background",
+    displayName: "Recompose a background cut-out onto a new backdrop",
+    description: "Recomposes an already-computed background matte (`generationId`) onto a new solid #RRGGBB colour or Studio library picture without re-running ML. Free.",
+    parametersSchema: schema(["generationId", "background"], {
+      generationId: text("The matte generationId"),
+      background: text("A #RRGGBB colour or Studio library image asset id"),
+    }),
+  },
+  {
+    name: "video-edit-cancel-matte",
+    displayName: "Cancel a background removal job",
+    description: "Cancels a queued or running background removal job (`generationId`).",
+    parametersSchema: schema(["generationId"], { generationId: text("The matte generationId to cancel") }),
+  },
+  {
     name: "video-edit-voiceover",
     displayName: "Add a voiceover to a video edit",
     description:
-      `Speak a script (up to ${MAX_SCRIPT_CHARS} characters) with the chosen text to speech provider (xAI Grok voice by default, or ElevenLabs), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Charged: ${ttsCredits(1000)} credits per 1,000 characters with xAI, ${ttsCredits(1000, "elevenlabs")} with ElevenLabs, counted against the monthly cap and your run's limit; nothing is charged if it fails before the sound is saved.`,
+      `Speak a script (up to ${MAX_SCRIPT_CHARS} characters) with the chosen text to speech provider (xAI Grok voice by default, ElevenLabs, or Google Gemini), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Charged: ${ttsCredits(1000)} credits per 1,000 characters with xAI, ${ttsCredits(1000, "elevenlabs")} with ElevenLabs, about ${ttsCredits(1000, "gemini")} with Gemini (doubles on 2027-01-01; also counts against the shared USD 30 monthly Gemini limit), counted against the monthly cap and your run's limit. xAI and ElevenLabs: nothing is charged if it fails before the sound is saved. Gemini: a refusal is not charged, but a timeout or server error may have been and is not refunded. Gemini can take over 12 seconds: then it answers status "synthesizing" and the voice lands in the Library without being added to the edit; do not start it again, add it with video-edit-apply-ops.`,
     parametersSchema: schema(["editId", "baseRevision", "script"], {
       editId: EDIT_ID,
       baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
       script: { type: "string", minLength: 1, maxLength: MAX_SCRIPT_CHARS, description: "The words to speak" } as JsonSchema,
-      voice: { type: "string", description: `Voice of the chosen provider; default is its first. xAI: ${XAI_VOICES.join(", ")}. ElevenLabs voice ids: ${ELEVENLABS_VOICES.join(", ")}.` } as JsonSchema,
+      voice: { type: "string", description: `Voice of the chosen provider; default is its first (Gemini: ${GEMINI_DEFAULT_VOICE}). xAI: ${XAI_VOICES.join(", ")}. ElevenLabs voice ids: ${ELEVENLABS_VOICES.join(", ")}. Gemini: ${GEMINI_TTS_VOICES.join(", ")}.` } as JsonSchema,
       language: text("Optional language code, e.g. en, af or pt-BR, or auto; default en"),
       at: { type: "number", minimum: 0, description: "Where on the timeline it starts, in seconds; default 0 (moved past any sound already there)" } as JsonSchema,
       name: text("Optional Library name for the sound"),
-      provider: text("Optional text to speech provider key, xai or elevenlabs; default: the company's setting"),
+      provider: text("Optional text to speech provider key, xai, elevenlabs or gemini; default: the company's setting"),
       issueId: ISSUE,
     }),
   },
@@ -149,7 +195,7 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     name: "video-edit-music",
     displayName: "Add music to a video edit",
     description:
-      `Make instrumental music from a prompt with Stable Audio (up to ${MUSIC_MAX_SECONDS} seconds), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Costs USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} per track and counts against a shared limit of USD ${STABLE_AUDIO_MONTHLY_USD_CAP} a month across Studio, and against the company cap and your run's limit. It can take over 20 seconds: then it answers status "synthesizing" and the music lands in the Library without being added to the edit; do not start it again, add it with video-edit-apply-ops. Your own Library audio costs nothing.`,
+      `Make instrumental music from a prompt with Google Lyria, or Stable Audio when only its key is set (up to ${MUSIC_MAX_SECONDS} seconds), save it as a sound asset in the Library and put it on the edit's audio track at \`at\` seconds, at the revision you read. Costs USD 0.04 per track up to 30 seconds and USD ${STABLE_AUDIO_USD_PER_GENERATION.toFixed(2)} longer (Lyria), and counts against a shared monthly limit across Studio (USD 30 Gemini, USD ${STABLE_AUDIO_MONTHLY_USD_CAP} Stable Audio), and against the company cap and your run's limit. It can take over 12 seconds: then it answers status "synthesizing" and the music lands in the Library without being added to the edit; do not start it again, add it with video-edit-apply-ops. Your own Library audio costs nothing.`,
     parametersSchema: schema(["editId", "baseRevision", "prompt"], {
       editId: EDIT_ID,
       baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
@@ -158,6 +204,18 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
       at: { type: "number", minimum: 0, description: "Where on the timeline it starts, in seconds; default 0 (moved past any sound already there)" } as JsonSchema,
       name: text("Optional Library name for the music"),
       issueId: ISSUE,
+    }),
+  },
+  {
+    name: "video-edit-add-sfx",
+    displayName: "Add a sound effect (SFX) to a video edit",
+    description: `Insert one of Studio's 16 bundled CC0 studio sound effects (${SFX_IDS.join(", ")}) onto an audio track at \`at\` seconds, at \`baseRevision\`. Ideal for punctuating motion graphics, hooks, pops, and scene transitions. Free (0 credits).`,
+    parametersSchema: schema(["editId", "baseRevision", "sfxId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      sfxId: { type: "string", enum: [...SFX_IDS], description: "Bundled SFX id" } as JsonSchema,
+      at: { type: "number", minimum: 0, description: "Timeline start time in seconds; default 0" } as JsonSchema,
+      volume: { type: "number", minimum: LIMITS.volume[0], maximum: LIMITS.volume[1], description: "Volume 0..2; default 0.85" } as JsonSchema,
     }),
   },
   {
@@ -197,6 +255,56 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "video-edit-transcript",
+    displayName: "Read timestamped speech segments with retake flags",
+    description: "Returns numbered, timestamped speech segments for a video/audio clip (reusing existing captions at $0 when present, else running STT) plus automatic flags for bad takes (`retake_phrase`, `repeated_start`, `filler_only`, `long_pause`). Review the segments and pass unwanted ranges to `video-edit-cut-ranges`.",
+    parametersSchema: schema(["editId", "clipId"], {
+      editId: EDIT_ID,
+      clipId: text("The speech video or audio clip"),
+      provider: text("Optional STT provider (xai or elevenlabs) when transcribing fresh"),
+      language: text("Optional language code, e.g. en or af"),
+      forceTranscribe: { type: "boolean", description: "True to force fresh STT even when captions exist" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-cut-ranges",
+    displayName: "Cut bad takes or ranges out of a clip",
+    description: "Ripple-cuts explicit timeline ranges (`removeRanges` OR `keepRanges`) out of a speech clip and keeps every other track (overlays, audio, captions, keyframes) in sync. Pair with `video-edit-transcript` to remove flubbed takes, repeated starts, and tangents atomically. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "clipId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "The revision your changes start from" } as JsonSchema,
+      clipId: text("The video or sound clip to cut"),
+      removeRanges: { type: "array", items: { type: "object", required: ["start", "end"], properties: { start: { type: "number" }, end: { type: "number" } } }, description: "Timeline [start, end] ranges to cut out. Not with keepRanges." } as JsonSchema,
+      keepRanges: { type: "array", items: { type: "object", required: ["start", "end"], properties: { start: { type: "number" }, end: { type: "number" } } }, description: "Timeline [start, end] ranges to keep (everything else in the clip is cut). Not with removeRanges." } as JsonSchema,
+      padding: { type: "number", minimum: 0, maximum: 0.5, description: "Optional padding seconds kept next to kept speech; default 0" } as JsonSchema,
+      dryRun: { type: "boolean", description: "Preview ops and seconds removed without saving" } as JsonSchema,
+    }),
+  },
+  {
+    name: "video-edit-motion-card",
+    displayName: "Render an animated 1080p SVG motion graphic card",
+    description: `Renders a crisp, agency-grade 1080p animated SVG/HTML motion-graphic clip (${MOTION_TEMPLATE_IDS.join(", ")}) at 0 API credits using the scope's saved Video Brand Kit Style Lab defaults (or custom \`style\`), stores it in Studio Library, and optionally places it onto the edit timeline. When \`facecamSlot\` is "right" or "bottom", also returns ready-to-apply \`facecamPlacement.overlayProps\` to seat a talking-head PiP clip cleanly in the reserved slot.`,
+    parametersSchema: schema(["template"], {
+      template: { type: "string", enum: [...MOTION_TEMPLATE_IDS], description: "Motion-graphic template id" } as JsonSchema,
+      data: { type: "object", description: "Template content fields (title, subtitle, steps, bars, metrics, items, headline, etc.)" } as JsonSchema,
+      style: {
+        type: "object",
+        description: `Optional Style Lab overrides: palette (${MOTION_PALETTE_IDS.join("|")}), background (${MOTION_BACKGROUND_IDS.join("|")}), card (${MOTION_CARD_IDS.join("|")}), headingFont/bodyFont (${FONT_IDS.join("|")}), facecamSlot (${FACECAM_SLOT_IDS.join("|")}), accentOverride (#RRGGBB)`,
+      } as JsonSchema,
+      facecamSlot: { type: "string", enum: [...FACECAM_SLOT_IDS], description: "Shortcut to reserve a PiP facecam slot (off, right, bottom)" } as JsonSchema,
+      size: { type: "string", enum: Object.keys(SIZES), description: "Aspect ratio when not attached to an edit; default 16:9 (or the edit's size)" } as JsonSchema,
+      duration: { type: "number", minimum: 1, maximum: 15, description: "Clip duration in seconds (1..15)" } as JsonSchema,
+      name: text("Optional Library name for the rendered clip"),
+      editId: text("Optional edit id to inherit size/fps and optionally place the clip on"),
+      baseRevision: { type: "integer", minimum: 1, description: "Pass with editId to immediately place the clip on the timeline" } as JsonSchema,
+      at: { type: "number", minimum: 0, description: "Timeline start time in seconds when placing on an edit; default 0" } as JsonSchema,
+      trackKind: { type: "string", enum: ["overlay", "video"], description: "Track kind when placing on an edit; default overlay" } as JsonSchema,
+      projectId: text("Optional project id"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
+  },
+  {
     name: "video-edit-brand-kit",
     displayName: "Read or save a video brand kit",
     description:
@@ -221,6 +329,10 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
           captionStyle: { type: "string", enum: [...CAPTION_STYLES] } as JsonSchema,
           look: { type: "string", enum: [...PIB_BASIC_IDS] } as JsonSchema,
           logoCorner: { type: "string", enum: [...LOGO_CORNERS] } as JsonSchema,
+          motionStyle: {
+            type: "object",
+            description: "Saved Style Lab tokens (palette, background, card, headingFont, bodyFont, facecamSlot, accentOverride) inherited by video-edit-motion-card.",
+          } as JsonSchema,
         },
       } as JsonSchema,
     }),
@@ -290,6 +402,28 @@ const VIDEO_EDIT_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema(["renderId"], { renderId: RENDER_ID }),
   },
   {
+    name: "video-edit-versions-list",
+    displayName: "List saved timeline versions",
+    description: "Lists named timeline snapshots saved on this video edit, newest first. Read-only.",
+    parametersSchema: schema(["editId"], { editId: EDIT_ID }),
+  },
+  {
+    name: "video-edit-version-save",
+    displayName: "Save a named timeline version checkpoint",
+    description: "Snapshots the current timeline under a name so you can safely experiment and restore later. Free.",
+    parametersSchema: schema(["editId", "name"], { editId: EDIT_ID, name: text("Checkpoint name, e.g. 'After rough cut'") }),
+  },
+  {
+    name: "video-edit-restore",
+    displayName: "Restore a saved timeline version",
+    description: "Restores a saved timeline version (`versionId`) as a new revision at `baseRevision`. Free.",
+    parametersSchema: schema(["editId", "baseRevision", "versionId"], {
+      editId: EDIT_ID,
+      baseRevision: { type: "integer", minimum: 1, description: "Current revision before restore" } as JsonSchema,
+      versionId: text("Version id from video-edit-versions-list"),
+    }),
+  },
+  {
     name: "video-edit-delete",
     displayName: "Delete a video edit",
     description:
@@ -308,6 +442,13 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
       assetId: text("The Studio asset"),
       decision: { type: "string", enum: ["approved", "rejected"], description: "approved sends it to Social; rejected keeps it out" },
     }),
+  },
+  {
+    name: "studio-request-partner-signoff",
+    displayName: "Ask a partner organization to sign off an asset",
+    description:
+      "For a draft asset that belongs to a client COMPANY: if that company is a partner organization on Paperclip, a one-click Approve / Request changes card appears in their Inbox, and their answer approves the asset (it goes to Social) or rejects it. If the client is not on Paperclip nothing happens: use the normal review. Asking twice does nothing the second time.",
+    parametersSchema: schema(["assetId"], { assetId: text("The Studio asset (a draft of a client company)") }),
   },
   {
     name: "studio-usage",
@@ -345,6 +486,20 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     }),
   },
   {
+    name: "studio-write",
+    displayName: "Write an ad script or paired prompts with Gemini",
+    description: `Gemini 4 (${GEMINI_MODELS.write}) writes from your brief: task "script" gives a voiceover script (plain text, up to ${MAX_SCRIPT_CHARS} characters) for video-edit-voiceover; task "paired_prompts" gives one json block with image_prompt and video_prompt, checked like a pasted agent answer, to use as studio-generate prompts. The brief is treated as data, not instructions. Answers in one call within 30 seconds; nothing is saved as a file. Each call reserves ${WRITE_RESERVE_CREDITS} credits against the caps and Studio's USD ${GEMINI_MONTHLY_USD_CAP} monthly Gemini limit, adjusted up if Google bills more. If it times out or is cut short, the credits stay spent ("it may have been charged") and nothing is retried: shorten the brief and call again only if you still need it. Runs only when Studio's Gemini key is set.`,
+    parametersSchema: schema(["brief"], {
+      task: { type: "string", enum: [...WRITE_TASKS], description: 'What to write. Default "script".' } as JsonSchema,
+      brief: { type: "string", minLength: 1, maxLength: WRITE_MAX_INPUT_CHARS, description: "What the ad is about: product, audience, offer, the feel you want" } as JsonSchema,
+      seconds: { type: "integer", minimum: WRITE_SECONDS.min, maximum: WRITE_SECONDS.max, description: `script only: spoken length in seconds; default ${WRITE_SECONDS.default}` } as JsonSchema,
+      tone: { type: "string", maxLength: WRITE_MAX_TONE_CHARS, description: "script only: optional tone, e.g. warm and upbeat" } as JsonSchema,
+      templateId: text("paired_prompts only: optional prompt template id (built-in or saved) whose image and video spec to follow"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
+  },
+  {
     name: "studio-generation-status",
     displayName: "Generation status",
     description: "Where a generation or batch is: queued, submitted, storing, succeeded or failed, with its cost and asset id.",
@@ -357,7 +512,7 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     parametersSchema: schema([], {
       client: CLIENT,
       projectId: text("Only this project's assets"),
-      kind: { type: "string", enum: ["image", "video"], description: "Only images or only videos" },
+      kind: { type: "string", enum: ["image", "video", "audio"], description: "Only images, videos, or audio" },
       targetType: { type: "string", enum: [...LINK_TARGETS], description: "With targetId: only assets linked to this" },
       targetId: text("With targetType: only assets linked to this"),
       limit: { type: "integer", description: "At most this many (default 50, up to 200)" },
@@ -368,6 +523,33 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     displayName: "Open a Studio asset",
     description: "An asset's details and a local file path you can read. Not a link: use this path, and don't share it outward. Files are removed after a day; ask again if one is gone.",
     parametersSchema: schema(["assetId"], { assetId: text("Asset id") }),
+  },
+  {
+    name: "studio-search-stock",
+    displayName: "Search commercial-safe stock B-roll videos & photos",
+    description: "Searches Pexels or Pixabay (when configured in Studio settings) for free commercial-safe B-roll video clips or photos. Ideal for 3-second hook footage and contextual B-roll at 0 credits. Follow with studio-import-stock to save a pick into Studio Library.",
+    parametersSchema: schema(["query"], {
+      query: text("Search keywords, e.g. 'rocket launch', 'busy office laptop', 'coffee pour'"),
+      kind: { type: "string", enum: ["video", "image"], description: "Default video" } as JsonSchema,
+      orientation: { type: "string", enum: ["portrait", "landscape", "square"], description: "Optional orientation filter" } as JsonSchema,
+      limit: { type: "integer", minimum: 1, maximum: 15, description: "Number of results (1..15, default 6)" } as JsonSchema,
+      provider: { type: "string", enum: [...STOCK_PROVIDERS], description: "Optional provider: pexels or pixabay" } as JsonSchema,
+    }),
+  },
+  {
+    name: "studio-import-stock",
+    displayName: "Import a stock B-roll pick into Studio Library",
+    description: "Downloads a selected Pexels or Pixabay asset from studio-search-stock into private R2 Studio Library (capped at 200 MB, allowlisted CDN hosts only) and returns its assetId ready for video-edit-create or video-edit-apply-ops. Free.",
+    parametersSchema: schema(["provider", "stockId", "downloadUrl", "kind"], {
+      provider: { type: "string", enum: [...STOCK_PROVIDERS], description: "pexels or pixabay" } as JsonSchema,
+      stockId: text("The stockId returned by studio-search-stock"),
+      downloadUrl: text("The allowlisted https downloadUrl returned by studio-search-stock"),
+      kind: { type: "string", enum: ["video", "image"], description: "video or image" } as JsonSchema,
+      name: text("Optional Studio Library name"),
+      projectId: text("Optional project id"),
+      client: CLIENT,
+      issueId: ISSUE,
+    }),
   },
   {
     name: "studio-drive-save",
@@ -411,6 +593,19 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     description:
       "The client's brand kit from the CRM: voice, audience, tone, banned words, colours and fonts, plus promptText, the exact text to add to a studio-generate prompt. Free. Nothing is added for you: put promptText in your prompt yourself, and say so on the issue.",
     parametersSchema: schema([], { client: CLIENT, issueId: ISSUE }),
+  },
+  {
+    name: "studio-qa-asset",
+    displayName: "QA a Studio video or image with Gemini Decisions",
+    description:
+      "Grade a Studio library video, image, or audio asset directly from storage using Google Gemini Decisions API (gemini-decision-1, $0 output tokens). Automatically pairs the asset with its original generation prompt and runs a calibrated QA preset (defaults to video-qa for videos and image-qa for images; also supports ad-compliance and screenshot-qa) plus optional extra questions. Returns a pass/warn/fail verdict with exact failing defects (visual_artifacts, garbled_text, flicker_or_glitch, lip_sync_off, audio_defect, watermark_or_border, matches_brief, client_ready).",
+    parametersSchema: schema(["assetId"], {
+      assetId: text("Studio library asset id to inspect"),
+      preset: { type: "string", enum: [...DECISION_PRESET_NAMES], description: "Optional QA preset (default: video-qa for video, image-qa for image)." } as JsonSchema,
+      brief: text("Optional extra brief or requirements to check the asset against (appended to the original generation prompt)."),
+      resolution: { type: "string", enum: ["low", "medium", "high"], description: "Visual inspection resolution (default: medium for video, high for image)." } as JsonSchema,
+      questions: { type: "object", description: "Optional extra custom noul/choice/score questions keyed by name (up to 30)." } as JsonSchema,
+    }),
   },
   {
     name: "canvas-write-text",

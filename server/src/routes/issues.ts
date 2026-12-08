@@ -1,6 +1,7 @@
 import { confirmMcpAttachmentCleanup, recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "../services/public-mcp/upload-cleanup.js";
-import { SYSTEM_CAUSING_ACTOR, wakeCausingActorFromActor, wakeCausingActorFromActorRef } from "../services/heartbeat/causing-actor.js";
+import { systemCausingActor, wakeCausingActorFromActor, wakeCausingActorFromActorRef } from "../services/heartbeat/causing-actor.js";
 import { actingPersonBoundByH, assertNamesOnlyHimself } from "../services/member-restriction/acting-person.js";
+import { assertRestrictedActorMayCloseCard } from "../services/member-restriction/hard-stop-cards.js";
 import { refusedOnlyByMemberRestriction } from "../services/member-restriction/action-list.js";
 import { restrictedTaskBody } from "../services/member-restriction/body-allowlist.js";
 import { assertCanAssignTasks as assertCanAssignTasksFor, type TaskAssignmentAuthorizationScope } from "./task-assignment-guard.js";
@@ -12,6 +13,7 @@ import {
   restrictedAgentIdsForActor,
 } from "../services/member-restriction/agent-read.js";
 import { actorPersonMembership, memberRestrictionForActor } from "../services/member-restriction/actor-memberships.js";
+import { taskRunAnswerFields, type TaskRunAnswerFields } from "../services/heartbeat/task-person.js";
 import {
   memberRestrictionOrUnavailable,
   memberRestrictionResolver,
@@ -307,7 +309,10 @@ import {
   getAccessibleResource,
   getActorInfo,
 } from "./authz.js";
+import { assertExternalMarkingPerson } from "./issue-external-visibility.js";
+import { externalShareProblem, hostIssueExternalShareFields } from "../services/issue-external-shares.js";
 import {
+  assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
@@ -2724,7 +2729,7 @@ async function queueResolvedInteractionContinuationWakeup(input: {
         input.idempotencyKey ??
         `interaction:${input.interaction.id}:${input.interaction.status}`,
       allowRunCoalescing: !hasExternalPromptBinding,
-      causingActor: wakeCausingActorFromActorRef(input.actor),
+      causingActor: wakeCausingActorFromActorRef(input.actor, "interaction_resolved"),
       requestedByActorType: input.actor.actorType,
       requestedByActorId: input.actor.actorId,
       contextSnapshot: {
@@ -3529,6 +3534,12 @@ const ISSUE_UPDATE_WAKE_FIELDS = [
   "assigneeAgentId", "assigneeUserId", "status", "parentId", "responsibleUserId", "comment", "blockedByIssueIds",
 ] as const;
 
+/** The signed-in person behind a request, for `runWorksFor` (PAR-15255 3.2); null for an agent. */
+function taskRunCallerUserId(req: Request): string | null {
+  const actor = getActorInfo(req);
+  return actor.actorType === "user" ? actor.actorId : null;
+}
+
 export function issueRoutes(
   db: Db,
   storage: StorageService,
@@ -3666,7 +3677,7 @@ export function issueRoutes(
         payload: { issueId, requestId, intent: "goal_control" },
         idempotencyKey: `goal_control:${requestId}`,
         // The person who asked (H1); a server-made stop before reassignment stays "system".
-        causingActor: causingActor ?? SYSTEM_CAUSING_ACTOR,
+        causingActor: causingActor ?? systemCausingActor("recovery_liveness"),
         requestedByActorType: "system",
         contextSnapshot: {
           issueId,
@@ -10060,8 +10071,9 @@ export function issueRoutes(
         timing.time("documents", () => documentsSvc.getIssueDocumentPayload(issue)),
         timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       ]);
+      const externalShare = await timing.time("external_share", () => hostIssueExternalShareFields(db, issue));
       res.setHeader("Server-Timing", timing.header());
-      res.json({ ...issue, ...documentPayload, workProducts });
+      res.json({ ...issue, ...externalShare, ...documentPayload, workProducts });
       return;
     }
     const inboxArchiveFieldsPromise =
@@ -10085,6 +10097,7 @@ export function issueRoutes(
       currentExecutionWorkspace,
       workProducts,
       createdFrom,
+      externalShare,
     ] = await Promise.all([
       timing.time("project_goal", () => resolveIssueProjectAndGoal(issue)),
       timing.time("ancestors", () => svc.getAncestors(issue.id)),
@@ -10108,6 +10121,7 @@ export function issueRoutes(
         : Promise.resolve(null)),
       timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       timing.time("created_from", () => resolveVisibleIssueCreationSource(req, issue)),
+      timing.time("external_share", () => hostIssueExternalShareFields(db, issue)),
     ]);
     const [recoveryActionsByRelationIssue, revalidatedActiveRecoveryAction, mentionedProjects] = await Promise.all([
       timing.time("relation_recovery", () => relationRecoveryActionMap(recoveryActionsSvc, issue.companyId, relations)),
@@ -10138,6 +10152,7 @@ export function issueRoutes(
     res.setHeader("Server-Timing", timing.header());
     res.json({
       ...issue,
+      ...externalShare,
       ...inboxArchiveFields,
       goalId: goal?.id ?? issue.goalId,
       ancestors: visibleAncestry.ancestors,
@@ -13115,10 +13130,9 @@ export function issueRoutes(
       }
       // PAR-12950: a restricted member's body, before the first write; host keys are put back after the agent command check.
       const restrictedBody = await restrictedTaskBody(db, req, companyId, "createIssue", req.body, null);
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const createIssueCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, createIssueCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, companyId, createIssueCommandPaths);
       req.body = restrictedBody;
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
@@ -13803,10 +13817,9 @@ export function issueRoutes(
         ))
       )
         return;
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const createChildCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, createChildCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, parent.companyId, createChildCommandPaths);
       req.body = restrictedBody;
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
@@ -14129,10 +14142,9 @@ export function issueRoutes(
             : {}),
         };
         requestedChildren.push(childBody);
-        assertNoAgentHostWorkspaceCommandMutation(
-          req,
-          collectIssueWorkspaceCommandPaths(childBody),
-        );
+        const batchChildCommandPaths = collectIssueWorkspaceCommandPaths(childBody);
+        assertNoAgentHostWorkspaceCommandMutation(req, batchChildCommandPaths);
+        await assertCompanyAllowsWorkspaceCommands(db, sourceIssue.companyId, batchChildCommandPaths);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -14891,10 +14903,9 @@ export function issueRoutes(
         ["status", "assigneeAgentId", "assigneeUserId", "blockedByIssueIds", "parentId", "projectId"].some(key => req.body[key] !== undefined);
       if (mcpParticipationChange) await assertMcpTaskParticipation(db, existing);
 
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      const patchIssueCommandPaths = collectIssueWorkspaceCommandPaths(req.body);
+      assertNoAgentHostWorkspaceCommandMutation(req, patchIssueCommandPaths);
+      await assertCompanyAllowsWorkspaceCommands(db, existing.companyId, patchIssueCommandPaths);
       req.body = restrictedBody;
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {
@@ -16072,6 +16083,7 @@ export function issueRoutes(
         await deliverAgentUnblockNotification({
           issue: blockedIssue,
           wakeup: createUnblockOwnerWakeup({ db, heartbeat, companyId: blockedIssue.companyId }),
+          causingActor: wakeCausingActorFromActor(actor),
           markNotified: async (blockedOwnerNotifiedAt) => {
             ownerNotifiedAt = blockedOwnerNotifiedAt;
           },
@@ -17249,6 +17261,18 @@ export function issueRoutes(
 
       await queueTaskWatchdogEvaluation(issue, actor.runId);
       const changes = issueResponse.changes ?? {};
+      // PAR-15255 3.2: an assignment on a restricted member's task says whose
+      // access the run uses. The change is saved: an unreadable answer is left out.
+      let taskRunFields: TaskRunAnswerFields = {};
+      if (req.body.assigneeAgentId !== undefined && issue.assigneeAgentId) {
+        taskRunFields = await taskRunAnswerFields(db, {
+          companyId: issue.companyId, issueId: issue.id, conversationAgentId: issue.conversationAgentId,
+          callerUserId: taskRunCallerUserId(req), assigneeAgentId: issue.assigneeAgentId,
+        }).catch((err) => {
+          logger.warn({ err, issueId: issue.id }, "could not read the task person for the assign answer");
+          return {};
+        });
+      }
       if (prefersMinimalIssueUpdateResponse(req)) {
         res.setHeader("Preference-Applied", "return=minimal");
         res.json({
@@ -17258,10 +17282,11 @@ export function issueRoutes(
           changes,
           comment,
           ...(parentAdjusted ? { parentAdjusted } : {}),
+          ...taskRunFields,
         });
         return;
       }
-      res.json({ ...issueResponse, changes, comment, ...(parentAdjusted ? { parentAdjusted } : {}) });
+      res.json({ ...issueResponse, changes, comment, ...(parentAdjusted ? { parentAdjusted } : {}), ...taskRunFields });
     },
   );
 
@@ -19075,6 +19100,10 @@ export function issueRoutes(
         ))
       )
         return;
+      // PAR-15255 3.3: nobody working for a restricted member closes another user's card (its creator may withdraw).
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId, async () => current, {
+        creatingAgentMayClose: true,
+      });
       await assertPendingReviewInteractionVerdictAllowed(req, issue, current);
 
       const actor = getActorInfo(req);
@@ -19201,6 +19230,8 @@ export function issueRoutes(
         return;
       }
       assertBoard(req);
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId,
+        () => issueThreadInteractionService(db).getForIssue(issue, interactionId));
 
       const actor = getActorInfo(req);
       const interaction = await issueThreadInteractionService(
@@ -19261,6 +19292,8 @@ export function issueRoutes(
         return;
       }
       assertBoard(req);
+      await assertRestrictedActorMayCloseCard(db, req.actor, issue.companyId,
+        () => issueThreadInteractionService(db).getForIssue(issue, interactionId));
 
       const actor = getActorInfo(req);
       let nativeRunId: string | null = null;
@@ -19783,6 +19816,16 @@ export function issueRoutes(
         "Issue not found",
       );
       if (!issue) return;
+      // Plan PAR-16416 5.3: only a signed-in, unrestricted, non-viewer member shares a new comment with the
+      // project's partners (agents 403, before anything is written); a private, chat or project-less task is 422.
+      let externalSharedProjectId: string | null = null;
+      if (req.body.visibility === "shared") {
+        await assertExternalMarkingPerson(db, req, issue.companyId);
+        if (!(await assertIssueReadAllowed(req, res, issue))) return;
+        const problem = await externalShareProblem(db, issue);
+        if (problem) throw unprocessable(problem);
+        externalSharedProjectId = issue.projectId;
+      }
       if (issue.conversationAgentId && req.actor.type === "board") {
         // A person who cannot read the chat gets "not found" (PAR-12942, AC-G3).
         if (!(await assertIssueReadAllowed(req, res, issue))) return;
@@ -19899,6 +19942,13 @@ export function issueRoutes(
       // PAR-12608 4.7 (AC-A5): read before the comment is saved, so a failed
       // read is a 503 with nothing written. Not bound: null.
       const commenterAgentList = await restrictedAgentIdsForActor(db, req.actor, issue.companyId);
+      // PAR-15255 3.2: on a restricted member's task the assignee's run works
+      // for him; read before the save as well, so a failed read writes nothing.
+      const taskRunFields = await taskRunAnswerFields(db, {
+        companyId: issue.companyId, issueId: issue.id, conversationAgentId: issue.conversationAgentId,
+        callerUserId: taskRunCallerUserId(req),
+        assigneeAgentId: issue.assigneeAgentId,
+      });
       const closedExecutionWorkspace =
         await getClosedIssueExecutionWorkspace(issue);
 
@@ -20243,6 +20293,8 @@ export function issueRoutes(
           clientRequestId: actor.actorType === "user" ? req.body.clientRequestId : undefined,
           mirrorToSlack: actor.actorType === "user",
           sourceTrust,
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         let txResult: {
           comment: Awaited<ReturnType<typeof svc.addComment>>;
@@ -20357,6 +20409,8 @@ export function issueRoutes(
           mirrorToSlack: actor.actorType === "user",
           authorizationReason: commentAuthorizationReason,
           sourceTrust: await sourceTrustForActorWrite(currentIssue, actor),
+          // Only when a person shares the new comment; otherwise the options stay as before.
+          ...(externalSharedProjectId ? { externalSharedProjectId } : {}),
         };
         const add = (dbOrTx: Db = db) =>
           svc.addComment(
@@ -20407,6 +20461,8 @@ export function issueRoutes(
           identifier: currentIssue.identifier,
           issueTitle: currentIssue.title,
           authorizationReason: commentAuthorizationReason,
+          // Plan PAR-16416 5.3: a comment created shared records the mark (new: shared) here.
+          ...(externalSharedProjectId ? { visibility: "shared", externalSharedProjectId } : {}),
           ...(isDirectParentReportDecision(commentAccessDecision)
             ? { directParentReportGrant: true }
             : {}),
@@ -20893,7 +20949,10 @@ export function issueRoutes(
       // comment; the answer says so, so the screen can tell him (AC-A5).
       const assigneeNotListed = Boolean(commenterAgentList && currentIssue.assigneeAgentId
         && !commenterAgentList.has(currentIssue.assigneeAgentId));
-      res.status(201).json(assigneeNotListed ? { ...comment, wakeSkipped: "agent_not_listed" } : comment);
+      const taskPersonFields = currentIssue.assigneeAgentId === issue.assigneeAgentId ? taskRunFields : {};
+      res.status(201).json(assigneeNotListed
+        ? { ...comment, ...taskPersonFields, wakeSkipped: "agent_not_listed" }
+        : { ...comment, ...taskPersonFields });
     },
   );
 

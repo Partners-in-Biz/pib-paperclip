@@ -5,6 +5,9 @@ import path from "node:path";
 import { and, eq, inArray } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
+
+/** What `request(app)` returns (a supertest TestAgent). */
+type Client = ReturnType<typeof request>;
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog, agents, authUsers, companies, companyMemberships, createDb, documents as documentRows, heartbeatRuns,
@@ -73,7 +76,7 @@ type Ids = {
 /** One request per row; every row answers R with "Issue not found". */
 type Case = {
   row: string;
-  send: (client: request.SuperTest<request.Test>, ids: Ids) => request.Test;
+  send: (client: Client, ids: Ids) => request.Test;
 };
 
 const KEY = "plan";
@@ -81,10 +84,10 @@ const BODY = "Owner wrote this document.";
 const doc = ({ issueId }: Ids) => `/api/issues/${issueId}/documents/${KEY}`;
 /** The four rows C4j-2 opens (PAR-12943). `pathCompanyId` is the upload's path company; it defaults to the task's. */
 const WRITES = {
-  lock: (c: request.SuperTest<request.Test>, ids: Ids) => c.post(`${doc(ids)}/lock`),
-  unlock: (c: request.SuperTest<request.Test>, ids: Ids) => c.post(`${doc(ids)}/unlock`),
-  delete: (c: request.SuperTest<request.Test>, ids: Ids) => c.delete(doc(ids)),
-  upload: (c: request.SuperTest<request.Test>, ids: Ids, pathCompanyId = ids.companyId) =>
+  lock: (c: Client, ids: Ids) => c.post(`${doc(ids)}/lock`),
+  unlock: (c: Client, ids: Ids) => c.post(`${doc(ids)}/unlock`),
+  delete: (c: Client, ids: Ids) => c.delete(doc(ids)),
+  upload: (c: Client, ids: Ids, pathCompanyId = ids.companyId) =>
     c.post(`/api/companies/${pathCompanyId}/issues/${ids.issueId}/attachments`).attach("file", Buffer.from("R's file"), "r.txt"),
 };
 type Write = keyof typeof WRITES;

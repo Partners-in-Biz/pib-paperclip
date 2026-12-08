@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PLANNING_CANVAS_CHAT_ERROR_CODES, type PlanningCanvasChatMessageResult } from "@paperclipai/shared";
+import { PLANNING_CANVAS_CHAT_ERROR_CODES, type IssueAssigneeAdapterOverrides, type PlanningCanvasChatMessageResult } from "@paperclipai/shared";
 import { ApiError } from "@/api/client";
 import { heartbeatsApi } from "@/api/heartbeats";
 import { issuesApi } from "@/api/issues";
@@ -74,11 +74,12 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
       issuesApi.list(companyId!, { originKind: THREAD_ORIGIN_KIND, originId: `${boardId}:chat`, assigneeAgentId: agentId!, limit: 20 }),
     enabled,
   });
-  const found = useMemo(
-    () => threads.data?.find((i) => i.createdByUserId === userId && !["cancelled"].includes(i.status))?.id ?? null,
+  const foundIssue = useMemo(
+    () => threads.data?.find((i) => i.createdByUserId === userId && !["cancelled"].includes(i.status)) ?? null,
     [threads.data, userId],
   );
-  const threadId = sentThread && sentThread.agentId === agentId ? sentThread.issueId : found;
+  const threadId = sentThread && sentThread.agentId === agentId ? sentThread.issueId : (foundIssue?.id ?? null);
+  const thread = foundIssue && foundIssue.id === threadId ? foundIssue : null;
 
   const comments = useQuery({
     queryKey: ["planning-canvas-chat", companyId, boardId, agentId, "comments", threadId],
@@ -95,24 +96,41 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
   const liveRun = runs.data?.find((r) => r.status === "running" || r.status === "queued") ?? null;
 
   const mutation = useMutation({
-    mutationFn: ({ body, context }: { body: string; context?: ChatContext }) =>
+    mutationFn: ({
+      body,
+      context,
+      assigneeAdapterOverrides,
+    }: {
+      body: string;
+      context?: ChatContext;
+      assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;
+    }) =>
       planningCanvasesApi.sendChat(companyId!, boardId!, {
         agentId: agentId!,
         body,
         ...(context ? { context } : {}),
+        ...(assigneeAdapterOverrides !== undefined ? { assigneeAdapterOverrides } : {}),
         clientRequestId: requestId.current!,
       }),
   });
 
   const send = useCallback(
-    async (body: string, context?: ChatContext): Promise<boolean> => {
+    async (
+      body: string,
+      context?: ChatContext,
+      assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null,
+    ): Promise<boolean> => {
       const text = body.trim();
       if (!text || !companyId || !boardId || !agentId || off || inFlight.current) return false;
       inFlight.current = true;
       requestId.current ??= crypto.randomUUID();
       setNotice(null);
       try {
-        const result: PlanningCanvasChatMessageResult = await mutation.mutateAsync({ body: text, context });
+        const result: PlanningCanvasChatMessageResult = await mutation.mutateAsync({
+          body: text,
+          context,
+          assigneeAdapterOverrides,
+        });
         requestId.current = null;
         setSentThread({ agentId, issueId: result.threadIssueId });
         void client.invalidateQueries({ queryKey: ["planning-canvas-chat", companyId, boardId, agentId] });
@@ -129,9 +147,16 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
     [companyId, boardId, agentId, off, mutation, client],
   );
 
+  const stop = useCallback(async () => {
+    if (!liveRun) return;
+    await heartbeatsApi.cancel(liveRun.id);
+    void client.invalidateQueries({ queryKey: ["planning-canvas-chat", companyId, boardId, agentId, "runs"] });
+  }, [liveRun, client, companyId, boardId, agentId]);
+
   return {
     userId,
     threadId,
+    thread,
     comments: comments.data ?? [],
     loading: enabled && (threads.isLoading || (Boolean(threadId) && comments.isLoading)),
     loadError: threads.error ?? comments.error,
@@ -140,5 +165,6 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
     notice,
     off,
     send,
+    stop,
   };
 }

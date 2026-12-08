@@ -4,18 +4,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planningCanvasOpBatchSchema } from "@paperclipai/shared";
 import { typedMetaOf } from "@/components/planning-canvas/nodes/typed-meta";
-import { WebLinkNode, youTubeEmbedSrc } from "./WebLinkNode";
+import { resolveWebLinkEmbed, WebLinkNode, xEmbedSrc, youTubeEmbedSrc } from "./WebLinkNode";
 
 const ID = "dQw4w9WgXcQ";
 const NOCOOKIE = `https://www.youtube-nocookie.com/embed/${ID}`;
 
-/** The D1a hostile forms (plan PAR-14389 E) plus the accepted YouTube forms. */
-const FORMS = [
+const YOUTUBE_FORMS = [
   `https://www.youtube.com/watch?v=${ID}`,
   `https://youtu.be/${ID}?t=42`,
   `https://m.youtube.com/shorts/${ID}`,
   `https://www.youtube.com/embed/${ID}?autoplay=1&mute=1&origin=https://evil.test`,
   `https://www.youtube-nocookie.com/embed/${ID}?autoplay=1&controls=0`,
+];
+
+const NON_YOUTUBE_HOSTILE_FORMS = [
   `https://youtube.com.evil.test/watch?v=${ID}`,
   `https://evil.test/youtube.com/watch?v=${ID}`,
   `https://evil.test/watch?v=${ID}&host=youtube.com`,
@@ -27,6 +29,9 @@ const FORMS = [
   `https://www.youtube.com/embed/${ID}/extra`,
   `https://www.youtube.com/watch?v=${ID}&v=${ID}`,
   `https://www.youtube.com/embed/%64Qw4w9WgXcQ`,
+];
+
+const REFUSED_FORMS = [
   `http://www.youtube.com/watch?v=${ID}`,
   `javascript:alert(1)//https://www.youtube.com/watch?v=${ID}`,
   `https://user@www.youtube.com/watch?v=${ID}`,
@@ -67,28 +72,27 @@ function opsBatch(url: string) {
 }
 
 describe("web link card on raw stored nodes (PAR-14389 E D1b)", () => {
-  it.each(FORMS)("%s: no iframe, or exactly the nocookie embed of the 11-character id", async (url) => {
-    const stored = planningCanvasOpBatchSchema.safeParse(opsBatch(url)).success;
-    // Render what the route stored; render refused forms too, as a row an older build might have written.
+  it.each(YOUTUBE_FORMS)("%s: loads only the nocookie YouTube embed on click", async (url) => {
+    expect(planningCanvasOpBatchSchema.safeParse(opsBatch(url)).success).toBe(true);
     await renderRaw({ url });
-    expect(frames()).toHaveLength(0); // nothing loads before the click
-    const button = container.querySelector<HTMLButtonElement>("button");
-    if (button) await act(async () => button.click());
-    for (const frame of frames()) {
-      expect(frame.getAttribute("src")).toMatch(new RegExp(`^${NOCOOKIE}(\\?start=\\d+)?$`));
-      expect(frame.getAttribute("src")).toMatch(/^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}(\?start=\d+)?$/);
-    }
-    if (frames().length) expect(stored).toBe(true);
+    expect(frames()).toHaveLength(0);
+    await act(async () => play()!.click());
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]!.getAttribute("src")).toMatch(new RegExp(`^${NOCOOKIE}(\\?start=\\d+)?$`));
+  });
+
+  it.each(NON_YOUTUBE_HOSTILE_FORMS)("%s: never resolves as YouTube and loads nothing before click", async (url) => {
+    expect(youTubeEmbedSrc(url)).toBeNull();
+    await renderRaw({ url });
+    expect(frames()).toHaveLength(0);
     for (const a of container.querySelectorAll("a")) expect(a.getAttribute("href")).toMatch(/^https:\/\//);
   });
 
-  it("refused forms are refused by the ops schema and draw no link and no frame", async () => {
-    for (const url of [`http://www.youtube.com/watch?v=${ID}`, "javascript:alert(1)", `https://user@www.youtube.com/watch?v=${ID}`]) {
-      expect(planningCanvasOpBatchSchema.safeParse(opsBatch(url)).success, url).toBe(false);
-      await renderRaw({ url });
-      expect(container.querySelector("a, iframe, button")).toBeNull();
-      expect(container.textContent).toContain("This link can't be shown");
-    }
+  it.each(REFUSED_FORMS)("%s: refused by the ops schema and draws no link, button or frame", async (url) => {
+    expect(planningCanvasOpBatchSchema.safeParse(opsBatch(url)).success, url).toBe(false);
+    await renderRaw({ url });
+    expect(container.querySelector("a, iframe, button")).toBeNull();
+    expect(container.textContent).toContain("This link can't be shown");
   });
 
   it("the player frame carries the sandbox, allow, referrer and lazy attributes", async () => {
@@ -121,19 +125,41 @@ describe("web link card on raw stored nodes (PAR-14389 E D1b)", () => {
   it("shows the host of url even when the preview names another site, and preview HTML as text", async () => {
     await renderRaw({
       url: "https://evil.test/login",
-      preview: { title: "<b>accounts.google.com</b> Sign in", description: "<img src=x onerror=alert(1)>", siteName: "Google", fetchedAt: "2026-11-26T00:00:00Z" },
+      preview: {
+        title: "<b>accounts.google.com</b> Sign in",
+        description: "<img src=x onerror=alert(1)>",
+        siteName: "Google",
+        image: "https://cdn.evil.test/preview.png",
+        fetchedAt: "2026-11-26T00:00:00Z",
+      },
     });
     expect(container.querySelector("[data-weblink-host]")?.getAttribute("data-weblink-host")).toBe("evil.test");
     expect(container.querySelector("[data-weblink-host] span")?.textContent).toBe("evil.test");
     expect(container.textContent).toContain("<b>accounts.google.com</b> Sign in");
-    expect(container.textContent).not.toContain("Google"); // siteName is never shown as the site
-    expect(container.querySelector("b, img")).toBeNull();
+    expect(container.textContent).not.toContain("Google");
+    expect(container.querySelector("b")).toBeNull();
+    const img = container.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("https://cdn.evil.test/preview.png");
+    expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
     const open = container.querySelector("a")!;
     expect(open.getAttribute("href")).toBe("https://evil.test/login");
     expect(open.getAttribute("target")).toBe("_blank");
     expect(open.getAttribute("rel")).toBe("noopener noreferrer");
     expect(frames()).toHaveLength(0);
-    expect(container.querySelector("button")).toBeNull();
+    expect(play()?.textContent).toContain("Load site");
+  });
+
+  it("loads any valid https site in a sandboxed iframe on click and can close it", async () => {
+    await renderRaw({ url: "https://example.com/article" });
+    expect(frames()).toHaveLength(0);
+    await act(async () => play()!.click());
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]!.getAttribute("src")).toBe("https://example.com/article");
+    expect(frames()[0]!.getAttribute("sandbox")).toContain("allow-scripts");
+    const closeBtn = container.querySelector<HTMLButtonElement>('button[title="Close site embed"]');
+    expect(closeBtn).toBeTruthy();
+    await act(async () => closeBtn!.click());
+    expect(frames()).toHaveLength(0);
   });
 
   it("youTubeEmbedSrc builds only the nocookie embed", () => {
@@ -150,5 +176,58 @@ describe("web link card on raw stored nodes (PAR-14389 E D1b)", () => {
   it("shows 'from 12:34' on a card with a start time", async () => {
     await renderRaw({ url: `https://youtu.be/${ID}?t=754` });
     expect(container.textContent).toContain("from 12:34");
+  });
+
+  it("xEmbedSrc builds only the platform.twitter.com Tweet embed from the numeric id", () => {
+    const statusId = "2129345178993647820";
+    expect(xEmbedSrc(`https://x.com/nicksaraev/status/${statusId}/video/1`)).toBe(
+      `https://platform.twitter.com/embed/Tweet.html?id=${statusId}&theme=dark&dnt=true`,
+    );
+    expect(xEmbedSrc(`https://twitter.com/nicksaraev/status/${statusId}?s=20`, "light")).toBe(
+      `https://platform.twitter.com/embed/Tweet.html?id=${statusId}&theme=light&dnt=true`,
+    );
+    expect(xEmbedSrc(`https://x.com.evil.test/nicksaraev/status/${statusId}`)).toBeNull();
+  });
+
+  it("renders a click-to-load X video embed with the rebuilt iframe URL", async () => {
+    const statusId = "2129345178993647820";
+    await renderRaw({ url: `https://x.com/nicksaraev/status/${statusId}/video/1` });
+    expect(frames()).toHaveLength(0);
+    expect(play()?.textContent).toContain("Play X video");
+    await act(async () => play()!.click());
+    const [frame] = frames();
+    expect(frame).toBeTruthy();
+    expect(frame!.getAttribute("src")).toBe(
+      `https://platform.twitter.com/embed/Tweet.html?id=${statusId}&theme=light&dnt=true`,
+    );
+  });
+
+  it("resolves Vimeo, Loom, TikTok, Instagram, Spotify, Figma, and direct media embeds", () => {
+    expect(resolveWebLinkEmbed("https://vimeo.com/123456789")?.src).toBe("https://player.vimeo.com/video/123456789?dnt=1");
+    expect(resolveWebLinkEmbed("https://www.loom.com/share/a1b2c3d4e5f678901234567890abcdef")?.src).toBe(
+      "https://www.loom.com/embed/a1b2c3d4e5f678901234567890abcdef",
+    );
+    expect(resolveWebLinkEmbed("https://www.tiktok.com/@creator/video/7123456789012345678")?.src).toBe(
+      "https://www.tiktok.com/embed/v2/7123456789012345678",
+    );
+    expect(resolveWebLinkEmbed("https://www.instagram.com/reel/CxYz1234567/")?.src).toBe(
+      "https://www.instagram.com/reel/CxYz1234567/embed/",
+    );
+    expect(resolveWebLinkEmbed("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT")?.src).toBe(
+      "https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT",
+    );
+    expect(resolveWebLinkEmbed("https://www.figma.com/design/abc123XYZ/My-File")?.kind).toBe("figma");
+    expect(resolveWebLinkEmbed("https://cdn.example.com/photo.webp")?.kind).toBe("image");
+    expect(resolveWebLinkEmbed("https://cdn.example.com/video.mp4")?.kind).toBe("video");
+  });
+
+  it("renders direct image and click-to-load direct video links", async () => {
+    await renderRaw({ url: "https://cdn.example.com/photo.png" });
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("https://cdn.example.com/photo.png");
+
+    await renderRaw({ url: "https://cdn.example.com/clip.mp4" });
+    expect(container.querySelector("video")).toBeNull();
+    await act(async () => play()!.click());
+    expect(container.querySelector("video")?.getAttribute("src")).toBe("https://cdn.example.com/clip.mp4");
   });
 });

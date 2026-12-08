@@ -81,6 +81,27 @@ describe("who does the hiring", () => {
     expect(hiringLine(allPaused)).toBe(allPaused.problem);
   });
 
+  it("explains why the CEO or org-chart head cannot hire instead of claiming none exists", () => {
+    const ceoError = pickHiringAgent(toHiringCandidates(par.map((agent) => (agent.id === "pib" ? { ...agent, status: "error" } : agent))));
+    expect(ceoError.agent).toBeNull();
+    expect(ceoError.problem).toBe("PiB is the CEO, but cannot hire right now because it is in error.");
+    expect(ceoError.fix).toBe("Open Agents -> PiB, resolve its error, then check again. Until then Setup assigns hire tasks to you.");
+
+    const ceoPausedAndOff = pickHiringAgent(toHiringCandidates(par.map((agent) => (agent.id === "pib" ? { ...agent, status: "paused", permissions: { canCreateAgents: false } } : agent))));
+    expect(ceoPausedAndOff.agent).toBeNull();
+    expect(ceoPausedAndOff.problem).toBe("PiB is the CEO, but cannot hire right now because it is paused and has Can create agents turned off.");
+    expect(ceoPausedAndOff.fix).toBe("Open Agents -> PiB, resume it and tick Can create agents, then check again. Until then Setup assigns hire tasks to you.");
+
+    const ceoPending = pickHiringAgent(toHiringCandidates(par.map((agent) => (agent.id === "pib" ? { ...agent, status: "pending_approval" } : agent))));
+    expect(ceoPending.problem).toBe("PiB is the CEO, but cannot hire right now because it is awaiting approval.");
+    expect(ceoPending.fix).toBe("Open Agents -> PiB, approve it, then check again. Until then Setup assigns hire tasks to you.");
+
+    const headError = pickHiringAgent(toHiringCandidates(para.map((agent) => (agent.id === "steve" ? { ...agent, status: "error" } : agent))));
+    expect(headError.agent).toBeNull();
+    expect(headError.problem).toBe("Steve is the head of the org chart, but cannot hire right now because it is in error.");
+    expect(headError.fix).toBe("Open Agents -> Steve, resolve its error, then check again. Until then Setup assigns hire tasks to you.");
+  });
+
   it("reads host agent records and Team page agents the same way", () => {
     expect(toHiringCandidate({ id: "1", name: "A", permissions: { canCreateAgents: false } })).toMatchObject({ canCreateAgents: false, reportsTo: null, title: null });
     expect(toHiringCandidate({ id: "1", name: "A" })).toMatchObject({ canCreateAgents: null });

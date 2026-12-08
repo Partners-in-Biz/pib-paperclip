@@ -106,7 +106,7 @@ export function IntegrationsTab({ companyId, bundle, load, call, reload, onMessa
   const gscLabel = gsc ? `${STATUS_WORDS[gsc.status] ?? gsc.status}${gsc.auth === "service_account" ? " · service account" : gsc.auth === "oauth" ? " · Google sign-in" : ""}` : null;
   return (
     <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
-      <NeedsYouSection sprintId={sprintId} view={bundle.needsYou} call={call} issueLink={bundle.needsYou?.issueId ? <IssueLink id={bundle.needsYou.issueId} identifier={bundle.needsYou.issueIdentifier} /> : null} />
+      <NeedsYouSection sprintId={sprintId} view={bundle.needsYou} call={call} onMessage={onMessage} issueLink={bundle.needsYou?.issueId ? <IssueLink id={bundle.needsYou.issueId} identifier={bundle.needsYou.issueIdentifier} /> : null} />
       {bundle.sprint.site ? <SiteRepoSection sprintId={sprintId} site={bundle.sprint.site} projects={bundle.projects ?? []} wordpressSites={bundle.wordpressSites ?? []} prefix={bundle.prefix} call={call} /> : null}
       <Section title="Extras (off until you turn them on)" icon={Plug}>
         <span style={{ fontSize: 13, color: tokens.muted }}>
@@ -248,8 +248,16 @@ export function IntegrationsTab({ companyId, bundle, load, call, reload, onMessa
       ) : null}
       <Section title="Bing Webmaster Tools" icon={Share2} actions={bing ? <Pill tone={statusTone(bing.status)} dot>{STATUS_WORDS[bing.status] ?? bing.status}</Pill> : null}>
         <span style={{ fontSize: 13, color: tokens.muted }}>
-          Bing's version of Search Console. The agent adds and verifies the site itself, then reads the links pointing to it every day. {load.settings.bingApiKey ? "The Bing API key is set." : "It needs the Bing API key (see Setup)."}
-          {typeof bing?.stats?.totalInboundLinks === "number" ? ` Links pointing to the site: ${String(bing.stats.totalInboundLinks)}.` : ""}
+          Bing's version of Search Console (powers Microsoft Copilot and feeds ChatGPT Search). The agent adds and verifies the site itself, then reads links, organic queries, and top pages every day. {load.settings.bingApiKey ? "The Bing API key is set." : "It needs the Bing API key (see Setup)."}
+          {typeof bing?.stats?.totalInboundLinks === "number" ? ` Inbound links: ${String(bing.stats.totalInboundLinks)}.` : ""}
+          {typeof bing?.stats?.bingImpressions === "number" ? ` Bing impressions: ${formatCompact(Number(bing.stats.bingImpressions))}, clicks: ${formatCompact(Number(bing.stats.bingClicks ?? 0))}.` : ""}
+        </span>
+        <span style={{ fontSize: 12.5, color: tokens.muted }}>
+          First-party Copilot &amp; AI citations:{" "}
+          <a href={`https://www.bing.com/webmasters/aiperformance?siteUrl=${encodeURIComponent(bing?.propertyUrl ?? bundle.sprint.siteUrl)}`} target="_blank" rel="noreferrer" style={{ color: tokens.fg, textDecoration: "underline" }}>
+            Open Bing AI Performance Report
+          </a>{" "}
+          (export grounding queries and record with the SEO agent).
         </span>
         {bingProblem ? <PlainProblem problem={bingProblem} /> : null}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

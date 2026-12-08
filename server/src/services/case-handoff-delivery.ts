@@ -109,7 +109,7 @@ export function caseHandoffDeliveryService(db: Db, options: { heartbeat: Heartbe
     await options.heartbeat.wakeup(row.toAgentId, {
       source: "assignment", triggerDetail: "system", reason: "case_handoff",
       idempotencyKey: `case-handoff:${row.id}`,
-      causingActor: wakeCausingActorFromActorRef({ actorType: row.actorType, actorId: row.actorId, runId: row.sourceRunId }),
+      causingActor: wakeCausingActorFromActorRef({ actorType: row.actorType, actorId: row.actorId, runId: row.sourceRunId }, "unattributed"),
       requestedByActorType: row.actorType, requestedByActorId: row.actorId,
       payload: { issueId: row.issueId, mutation: "case_handoff", caseId: row.caseId, handoffId: row.id, commentId: row.commentId },
       contextSnapshot: { issueId: row.issueId, taskKey: row.issueId, caseId: row.caseId, caseHandoffId: row.id,

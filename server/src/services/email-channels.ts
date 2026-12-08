@@ -1,5 +1,5 @@
 import { budgetServiceInTransaction } from "./budgets.js";
-import { SYSTEM_CAUSING_ACTOR } from "./heartbeat/causing-actor.js";
+import { systemCausingActor } from "./heartbeat/causing-actor.js";
 import { notifyToolConnectionHealth, writeToolConnectionHealthChange } from "./tool-connection-health-notifications.js";
 import type { ConnectionManagementContext } from "./connection-management.js";
 import { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
@@ -1483,7 +1483,11 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
         return;
       }
       await options.heartbeat.wakeup(endpoint.assignedAgentId, {
-        causingActor: SYSTEM_CAUSING_ACTOR,
+        // PAR-17088: the inbox's sponsor is the member the mail reaches; the
+        // run is theirs, never agent service. No sponsor: refused (`none`).
+        causingActor: endpoint.sponsorUserId
+          ? { type: "user", userId: endpoint.sponsorUserId }
+          : systemCausingActor("mail_channel"),
         source: "automation",
         triggerDetail: "callback",
         reason: "email_received",

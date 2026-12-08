@@ -268,7 +268,7 @@ export async function bootstrapCompany(
   } else {
     run = withStep(run, "modules", { status: "done", detail: "The module choice was already saved." }, now);
     try {
-      issueNote = issueStatus(await refreshFinishIssue(ctx, input.companyId, { allowCreate: true }, clock));
+      issueNote = issueStatus(await refreshFinishIssue(ctx, input.companyId, { allowCreate: true, wakeActor: input.userId ? { actorUserId: input.userId } : undefined }, clock));
     } catch (error) {
       issueNote = { status: "failed", detail: `Could not open the Finish setup issue: ${message(error)}` };
     }

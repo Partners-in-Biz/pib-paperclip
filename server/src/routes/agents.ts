@@ -54,7 +54,6 @@ import { assertAiConnectionCreateAccess, canInstallSharedAiConnectionForNewAgent
 import { isAiConnectionCompatible } from "@paperclipai/shared";
 import { applyConnectorSkills, resolveConnectorAssignments, annotateConnectorSkills, isConnectorSkill } from "../services/connector-runtime.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
-import { readNonEmptyString } from "../modules/wake-queue/domain/values.js";
 import { canRetryStoppedRun } from "../services/cancelled-native-startup.js";
 import { getNativeReviewAssignment, readNativeReviewAssignmentContext, type NativeReviewAssignmentContext } from "../services/native-runtime/native-review-participant.js";
 import { paperclipRunnerTransitionConfig, normalizeLegacyRunnerProvider, isPaperclipRunnerProvider, PAPERCLIP_RUNNER_ACPX_PROFILES } from "@paperclipai/adapter-utils";
@@ -147,9 +146,17 @@ import { assertAuthenticated, assertBoard, assertCompanyAccess, assertInstanceAd
 import { runAdapterLoginStartSpine } from "./adapter-login-route-spine.js";
 import { isLoginCommandSupportedAdapterType } from "../services/login-command.js";
 import {
+  assertCompanyAllowsWorkspaceCommands,
   assertNoAgentHostWorkspaceCommandMutation,
   collectAgentAdapterWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
+import {
+  assertAgentConfigAllowedForCompany,
+  companyMayUseHostAiLogin,
+  HOST_AI_LOGIN_FORBIDDEN_MESSAGE,
+  readStoredAiBinding,
+} from "../services/host-ai-login-policy.js";
+import { HOST_AI_LOGIN_NOT_ALLOWED_CODE } from "@paperclipai/shared";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { environmentService } from "../services/environments.js";
 
@@ -327,6 +334,10 @@ import {
 } from "../services/native-runtime/provider-profile.js";
 import { managedAgentProfileService } from "../services/managed-agent-profiles.js";
 import { remoteAgentProfileService } from "../services/remote-agent-profiles.js";
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
 
 const AGENT_SKILL_ASSIGNMENT_MODES = ["add", "remove", "replace"] as const;
 
@@ -2770,6 +2781,34 @@ export function agentRoutes(
     );
   }
 
+  async function assertCompanyAllowsAgentConfiguration(
+    companyId: string,
+    input: {
+      adapterType: string;
+      adapterConfig: Record<string, unknown>;
+      runtimeConfig: unknown;
+      defaultEnvironmentId: string | null | undefined;
+      setupOnly?: boolean;
+    },
+  ) {
+    await assertCompanyAllowsWorkspaceCommands(
+      db,
+      companyId,
+      collectAgentAdapterWorkspaceCommandPaths(input.adapterConfig),
+    );
+    if (input.setupOnly) return;
+    const environment = input.defaultEnvironmentId
+      ? await environmentsSvc.getById(input.defaultEnvironmentId)
+      : null;
+    await assertAgentConfigAllowedForCompany(db, companyId, {
+      adapterType: input.adapterType,
+      aiBinding: readStoredAiBinding(input.runtimeConfig),
+      homeMode: typeof input.adapterConfig.homeMode === "string" ? input.adapterConfig.homeMode : null,
+      environment,
+      adapterConfig: input.adapterConfig,
+    });
+  }
+
   function assertNoAgentLocalAdapterHostCommandMutation(
     req: Request,
     adapterType: string,
@@ -3238,6 +3277,14 @@ export function agentRoutes(
       res.json(requireServerAdapter(modelAdapterType).models ?? []);
       return;
     }
+    const hostAiAllowed = await companyMayUseHostAiLogin(db, companyId);
+    if (!hostAiAllowed) {
+      const staticModels = requireServerAdapter(modelAdapterType).models ?? [];
+      res.json(type === "paperclip_runner" && modelAdapterType === "grok_local"
+        ? staticModels.filter(model => model.id !== "grok-build")
+        : staticModels);
+      return;
+    }
     const models = refresh
       ? await refreshAdapterModels(modelAdapterType)
       : await listAdapterModels(modelAdapterType);
@@ -3251,6 +3298,10 @@ export function agentRoutes(
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     const type = assertKnownAdapterType(req.params.type as string);
+    if (!(await companyMayUseHostAiLogin(db, companyId))) {
+      res.json(null);
+      return;
+    }
 
     const detected = await detectAdapterModel(type);
     res.json(detected);
@@ -3437,6 +3488,13 @@ export function agentRoutes(
       type = selection.adapterType;
       adapterConfigForTest = selection.adapterConfig;
       if (requestedEnvironment) await assertAdapterTestEnvironmentForCompany(companyId, requestedEnvironment.id, type);
+      await assertAgentConfigAllowedForCompany(db, companyId, {
+        adapterType: type,
+        aiBinding: poolBinding ?? null,
+        homeMode: typeof adapterConfigForTest.homeMode === "string" ? adapterConfigForTest.homeMode : null,
+        environment: requestedEnvironment,
+        adapterConfig: adapterConfigForTest,
+      });
       const adapter = requireServerAdapter(type);
       if (!retainsSavedExecution) await assertSelectableAdapterType(type, adapterConfigForTest, companyId);
       if (poolBinding?.mode === "router") {
@@ -4444,6 +4502,15 @@ export function agentRoutes(
         rollbackAdapterConfig,
       );
     }
+    await assertCompanyAllowsAgentConfiguration(existing.companyId, {
+      adapterType: rollbackAdapterType,
+      adapterConfig: rollbackAdapterConfig,
+      runtimeConfig: rollbackConfig.runtimeConfig ?? existing.runtimeConfig,
+      defaultEnvironmentId:
+        typeof rollbackConfig.defaultEnvironmentId === "string" || rollbackConfig.defaultEnvironmentId === null
+          ? rollbackConfig.defaultEnvironmentId
+          : existing.defaultEnvironmentId,
+    });
 
     const actor = getActorInfo(req);
     const updated = await svc.rollbackConfigRevision(id, revisionId, {
@@ -4711,6 +4778,12 @@ export function agentRoutes(
     await assertAgentDefaultEnvironmentSelection(companyId, hireInput.defaultEnvironmentId, {
       allowedDrivers: allowedEnvironmentDriversForAgent(hireInput.adapterType),
       allowedSandboxProviders: allowedSandboxProvidersForAgent(hireInput.adapterType),
+    });
+    await assertCompanyAllowsAgentConfiguration(companyId, {
+      adapterType: hireInput.adapterType,
+      adapterConfig: normalizedAdapterConfig,
+      runtimeConfig: normalizedRuntimeConfig,
+      defaultEnvironmentId: hireInput.defaultEnvironmentId ?? null,
     });
 
     const company = await db
@@ -5037,6 +5110,13 @@ export function agentRoutes(
     await assertAgentDefaultEnvironmentSelection(companyId, createInput.defaultEnvironmentId, {
       allowedDrivers: allowedEnvironmentDriversForAgent(createInput.adapterType),
       allowedSandboxProviders: allowedSandboxProvidersForAgent(createInput.adapterType),
+    });
+    await assertCompanyAllowsAgentConfiguration(companyId, {
+      adapterType: createInput.adapterType,
+      adapterConfig: normalizedAdapterConfig,
+      runtimeConfig: normalizedRuntimeConfig,
+      defaultEnvironmentId: createInput.defaultEnvironmentId ?? null,
+      setupOnly: Boolean(setupId),
     });
 
     const managedBinding = normalizedRuntimeConfig.aiConnection ? aiRuntimeConnectionBindingSchema.parse(normalizedRuntimeConfig.aiConnection) : undefined;
@@ -5889,6 +5969,21 @@ export function agentRoutes(
           allowedSandboxProviders: allowedSandboxProvidersForAgent(requestedAdapterType),
         },
       );
+    }
+    if (
+      touchesAdapterConfiguration ||
+      requestedRuntimeConfig !== undefined ||
+      Object.prototype.hasOwnProperty.call(patchData, "defaultEnvironmentId")
+    ) {
+      await assertCompanyAllowsAgentConfiguration(existing.companyId, {
+        adapterType: requestedAdapterType,
+        adapterConfig: nextAiConfig,
+        runtimeConfig: requestedRuntimeConfig ?? existing.runtimeConfig,
+        defaultEnvironmentId: Object.prototype.hasOwnProperty.call(patchData, "defaultEnvironmentId")
+          ? (typeof patchData.defaultEnvironmentId === "string" ? patchData.defaultEnvironmentId : null)
+          : existing.defaultEnvironmentId,
+        setupOnly: isAgentSetupDraft(existing),
+      });
     }
     const touchesProfileFields = touchesAgentProfileChangeConsentFields(patchData);
     const profileOnlyChange = touchesProfileFields && Object.keys(patchData).every((key) =>
@@ -6753,6 +6848,11 @@ export function agentRoutes(
     const agent = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
     if (!agent) return;
     await assertBoardCanManageAgentsForCompany(req, agent.companyId);
+    if (!(await companyMayUseHostAiLogin(db, agent.companyId))) {
+      throw forbidden(HOST_AI_LOGIN_FORBIDDEN_MESSAGE, {
+        code: HOST_AI_LOGIN_NOT_ALLOWED_CODE,
+      });
+    }
     if (agent.adapterType !== "claude_local") {
       res.status(400).json({ error: "Login is only supported for claude_local agents" });
       return;

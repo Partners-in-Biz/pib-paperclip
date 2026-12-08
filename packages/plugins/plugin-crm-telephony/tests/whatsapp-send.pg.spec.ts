@@ -27,6 +27,9 @@ function createMockDbClient(pgDb: PgDb): PluginDatabaseClient {
 
 function makeSettings(overrides?: Partial<TelephonySettings>): TelephonySettings {
   return {
+    callCentsPerMinute: 2,
+    transcribeCentsPerMinute: 1,
+    summaryCentsPerMinute: 0.2,
     recordingEnabled: false,
     whatsappFrom: null,
     whatsappEnabled: true,

@@ -5,7 +5,7 @@ import { agents, companies, createDb, environmentLeases, environments, heartbeat
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 const checkRemoteRun = vi.hoisted(() => vi.fn());
-const runSshCommand = vi.hoisted(() => vi.fn(async () => ({ stdout: "removed\n", stderr: "" })));
+const runSshCommand = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ stdout: "removed\n", stderr: "" })));
 vi.mock("@paperclipai/adapter-utils/ssh", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@paperclipai/adapter-utils/ssh")>()),
   ensureSshWorkspaceReady: async (config: { remoteWorkspacePath: string }) => ({ remoteCwd: config.remoteWorkspacePath }),
