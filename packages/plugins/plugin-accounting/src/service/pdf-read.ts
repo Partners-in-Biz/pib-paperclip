@@ -1,11 +1,12 @@
 /**
  * PDF pre-read (PAR-16199 T3a). Job `pdf-read` (every 2 min) claims one queued PDF and skims it with one blocking
- * Gemini call; job `gemini-sweep` (every 10 min) deletes this plugin's stale uploads.
+ * Gemini call; job `gemini-sweep` (every 10 min) deletes this plugin's stale uploads and applies the draft retention.
  *
  * One tick: claim the row (before any upload or spend), read the switch and the key, load the bytes, paid-tier
  * canary, reserve spend, upload, ONE call, delete the file in the same tick, settle. A throwing read of the switch,
  * the key, the canary or the spend state makes no Gemini call and counts no attempt. The statement text is untrusted
- * data: it only ever becomes a draft CSV that `import-statement` checks again. T3b adds the zoom for a failed skim.
+ * data: it only ever becomes a draft CSV that `import-statement` checks again. A skim that fails the checks (or has a scan page) stays `reading` and is claimed once more: that tick zooms
+ * (`page_image` at `high`) on the failing pages only, merges, checks again, and the row is `drafted` or `failed`.
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
@@ -15,7 +16,7 @@ import {
   type GeminiConn, type GeminiFetch, type GeminiReservation,
 } from "@partnersinbiz/pib-plugin-kit";
 import * as db from "../db.js";
-import { checkSkim, MAX_DRAFT_BYTES, MAX_PREREAD_PAGES, parseSkim, pdfPageCount, SKIM_PROMPT, SKIM_SCHEMA, skimBudget, skimToCsv } from "../domain/pdf-skim.js";
+import { checkSkim, MAX_DRAFT_BYTES, MAX_PREREAD_PAGES, MAX_ZOOM_PAGES, mergeZoom, parseSkim, pdfPageCount, SKIM_PROMPT, SKIM_SCHEMA, skimBudget, skimToCsv, zoomBudget, zoomPages, ZOOM_PROMPT, type Skim, type SkimChecks } from "../domain/pdf-skim.js";
 import { errorMessage } from "./common.js";
 import { statementSource } from "./bank.js";
 
@@ -73,6 +74,10 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   }
   if (!row) return { outcome: "idle" };
   const claimed = row;
+  // A row skimmed and waiting for its one zoom: the skim and its checks are in `checks`.
+  const { skim: storedSkim, ...skimChecks } = (claimed.status === "reading" && claimed.checks ? claimed.checks : {}) as { skim?: Skim } & Record<string, unknown>;
+  const stored: Skim | null = storedSkim && Array.isArray(storedSkim.rows) ? storedSkim : null;
+  const base = stored ? skimChecks : {};
   const finish = (patch: db.PdfReadPatch) => db.finishPdfRead(ctx.db, claimed, patch).catch(() => false);
   /** Nothing was sent or charged and it is not the file's fault: try again later, no attempt counted. */
   const defer = async (minutes: number, reason: string): Promise<PdfReadTick> => {
@@ -83,7 +88,7 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   const fail = async (reason: string, extra: Partial<db.PdfReadPatch> = {}): Promise<PdfReadTick> => {
     const n = claimed.attempts + 1;
     if (n >= MAX_ATTEMPTS) {
-      await finish({ ...extra, status: "failed", attempt: true, checks: { note: reason } });
+      await finish({ ...extra, status: "failed", attempt: true, checks: { ...base, note: reason } });
       return { outcome: "failed", reason };
     }
     await finish({ ...extra, attempt: true, retryInMinutes: BACKOFF_MINUTES[n - 1] ?? 30 });
@@ -91,7 +96,7 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   };
   /** A failure we must not retry (the charge may have happened, or the file is not eligible): the agent reads it itself. */
   const giveUp = async (reason: string, extra: Partial<db.PdfReadPatch> = {}): Promise<PdfReadTick> => {
-    await finish({ ...extra, status: "failed", attempt: true, checks: { note: reason } });
+    await finish({ ...extra, status: "failed", attempt: true, checks: { ...base, note: reason } });
     return { outcome: "failed", reason };
   };
 
@@ -119,12 +124,17 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   const pages = pdfPageCount(bytes);
   if (pages < 1) return giveUp("page count unreadable");
   if (pages > MAX_PREREAD_PAGES) return giveUp("too long for pre-read", { pages });
+  let plan: number[] | null = null;
+  if (stored) {
+    plan = zoomPages(stored, skimChecks as unknown as SkimChecks, pages);
+    if (!plan || plan.length > MAX_ZOOM_PAGES) return giveUp(plan ? `${plan.length} pages to zoom, over ${MAX_ZOOM_PAGES}` : "nothing to zoom", { pages });
+  }
   if (left() < MIN_LEFT_MS) return defer(0, "tick deadline");
 
   // 3. The paid-tier canary, then the spend reservation. A failed canary or a cap hit waits; it is not an attempt.
   const paid = await paidTierCanary(ctx, key, { fetchImpl, now: clock, log: logTo(ctx) }).catch(() => false);
   if (!paid) return defer(60, "Gemini key not on the paid tier");
-  const budget = skimBudget(pages);
+  const budget = plan ? zoomBudget(plan.length) : skimBudget(pages);
   const reserved = await reserveGeminiSpend(ctx, {
     companyId: claimed.companyId,
     amount: geminiReserveMicroUsd(GEMINI_HYDROGEN_RATES, budget.inputTokens, budget.maxOutputTokens),
@@ -153,7 +163,12 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
         return geminiInteract({
           ...conn(Math.min(REQUEST_MS, left())),
           model: PDF_READ_MODEL,
-          input: [{ type: "text", text: SKIM_PROMPT }, documentPart(file.uri, file.mimeType || "application/pdf", { layers: ["page_text"] })],
+          input: [
+            { type: "text", text: plan ? ZOOM_PROMPT(plan, stored!) : SKIM_PROMPT },
+            ...(plan
+              ? plan.map((p) => documentPart(file.uri, file.mimeType || "application/pdf", { startPage: p, endPage: p, layers: ["page_image"], resolution: "high" }))
+              : [documentPart(file.uri, file.mimeType || "application/pdf", { layers: ["page_text"] })]),
+          ],
           responseSchema: SKIM_SCHEMA,
           maxOutputTokens: budget.maxOutputTokens,
           thinking: "low",
@@ -179,18 +194,33 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   }
   await settleGeminiSpend(ctx, reservation, geminiUsageMicroUsd(GEMINI_HYDROGEN_RATES, outcome.usage));
 
+  // 5a. Zoom: merge the re-read pages over the skim, check again. One round: the row ends `drafted` or `failed`.
+  if (plan) {
+    const zoom = parseSkim(withPeriod(outcome.text, stored!));
+    if (!zoom) return giveUp("Gemini zoom answer unreadable", { pages });
+    const merged = mergeZoom(stored!, zoom, plan, pages);
+    const zoomChecks = { ...checkSkim(merged), zoomed: plan };
+    const zoomCsv = skimToCsv(merged);
+    if (!zoomChecks.passed || new TextEncoder().encode(zoomCsv).byteLength > MAX_DRAFT_BYTES) {
+      await finish({ status: "failed", pages, checks: zoomChecks });
+      return { outcome: "failed", reason: "checks failed after the zoom" };
+    }
+    await finish({ status: "drafted", pages, draftCsv: zoomCsv, checks: zoomChecks });
+    return { outcome: "drafted", reason: "checks passed after the zoom" };
+  }
+
   // 5. Skim to checks. A skim that fails them stays `reading` with its rows, for the zoom (T3b).
   const skim = parseSkim(outcome.text);
   if (!skim) return fail("Gemini answer unreadable", { pages });
   const checks = checkSkim(skim);
-  if (checks.passed) {
+  if (checks.passed && skim.emptyPages.length === 0) {
     const csv = skimToCsv(skim);
     if (new TextEncoder().encode(csv).byteLength > MAX_DRAFT_BYTES) return giveUp("draft over 1 MB", { pages });
     await finish({ status: "drafted", pages, draftCsv: csv, checks });
     return { outcome: "drafted", reason: "checks passed" };
   }
   await finish({ status: "reading", pages, checks: { ...checks, skim } });
-  return { outcome: "skimmed", reason: "checks failed; waiting for the zoom" };
+  return { outcome: "skimmed", reason: "needs the zoom" };
 }
 
 /**
@@ -201,7 +231,15 @@ export async function runGeminiSweep(ctx: PluginContext, deps: PdfReadDeps = {})
   const clock = deps.clock ?? Date.now;
   const fetchImpl: GeminiFetch = deps.fetchImpl ?? ((url, init) => fetch(url, init));
   const deadline = clock() + TICK_DEADLINE_MS;
-  const result = { companies: 0, filesDeleted: 0, errors: 0 };
+  const result = { companies: 0, filesDeleted: 0, errors: 0, expired: 0, deleted: 0 };
+  // Retention (T3b): drafts not imported in 30 days expire, rows go after 90 days. Needs no key.
+  try {
+    const kept = await db.retirePdfReads(ctx.db);
+    result.expired = kept.expired;
+    result.deleted = kept.deleted;
+  } catch {
+    result.errors += 1;
+  }
   let companyIds: string[] = [];
   try {
     companyIds = await db.pdfReadCompanies(ctx.db);
@@ -221,4 +259,16 @@ export async function runGeminiSweep(ctx: PluginContext, deps: PdfReadDeps = {})
     }
   }
   return result;
+}
+
+/** The zoom shows only some pages, so the printed period (page 1) may be missing from its reply: fall back to the skim's. */
+function withPeriod(text: string, skim: Skim): string {
+  try {
+    const o = JSON.parse(text) as Record<string, any>;
+    const ok = (d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    if (o && typeof o === "object" && !(ok(o.period?.start) && ok(o.period?.end))) o.period = { start: skim.periodStart, end: skim.periodEnd };
+    return JSON.stringify(o);
+  } catch {
+    return text;
+  }
 }

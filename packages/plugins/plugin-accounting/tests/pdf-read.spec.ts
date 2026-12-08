@@ -6,9 +6,9 @@ import { randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as db from "../src/db.js";
-import { checkSkim, parseSkim, pdfPageCount, skimToCsv } from "../src/domain/pdf-skim.js";
+import { checkSkim, mergeZoom, parseSkim, pdfPageCount, skimToCsv, zoomPages } from "../src/domain/pdf-skim.js";
 import { ensureBook } from "../src/service/books.js";
-import { queuePdfStatements, saveBankAccount } from "../src/service/bank.js";
+import { importStatement, pdfBatchIssueText, pdfStatementsTool, queuePdfStatements, saveBankAccount } from "../src/service/bank.js";
 import { readSettings } from "../src/service/common.js";
 import { runGeminiSweep, runPdfReadTick } from "../src/service/pdf-read.js";
 import { pgAvailable, startPgCtx, type PgCtx } from "./helpers/pg-ctx.js";
@@ -37,6 +37,24 @@ function objStmPdf(inside: number, plain = 0): Uint8Array {
     randomBytes(300),
   ]));
 }
+
+describe("zoom page choice", () => {
+  const skim = (over: Record<string, unknown> = {}) => parseSkim(JSON.stringify({ ...SKIM, ...over }))!;
+  it("a balance break at row N zooms the pages of N-1 and N; a total mismatch alone zooms first and last; an empty page is zoomed", () => {
+    const s = skim({ rows: SKIM.rows.map((r, i) => (i === 2 ? { ...r, balance: 20000 } : r)) });
+    expect(zoomPages(s, checkSkim(s), 2)).toEqual([1, 2]);
+    const t = skim({ closingBalance: 20000 });
+    expect(zoomPages(t, checkSkim(t), 4)).toEqual([1, 4]);
+    const e = skim({ emptyPages: [3] });
+    expect(zoomPages(e, checkSkim(e), 4)).toEqual([3]);
+    expect(zoomPages(skim(), checkSkim(skim()), 2)).toBeNull();
+  });
+  it("merges re-read rows over the skim rows of the zoomed pages only", () => {
+    const s = skim();
+    const z = skim({ rows: [{ ...SKIM.rows[2], amount: -2, page: 2 }] });
+    expect(mergeZoom(s, z, [2], 2).rows.map((r) => r.amountMinor)).toEqual([-15000, 1150000, -200]);
+  });
+});
 
 describe("skim parsing and checks", () => {
   it("a good skim passes all three checks and becomes the draft CSV", () => {
@@ -69,6 +87,15 @@ describe("skim parsing and checks", () => {
     expect(pdfPageCount(new TextEncoder().encode("%PDF-1.4"))).toBe(0);
   });
 
+  it("does not match endstream as a stream start, and a file of small bombs stops at the first one", () => {
+    const bomb = deflateSync(Buffer.alloc(60 * 1024 * 1024));
+    const many = Buffer.concat([Buffer.from("%PDF-1.5\n"), ...Array.from({ length: 200 }, () => Buffer.concat([Buffer.from("1 0 obj\n<< /Type /ObjStm >>\nstream\n"), bomb, Buffer.from("\nendstream\nendobj\n")])), Buffer.from("<< /Type /Page >>\n")]);
+    const started = Date.now();
+    expect(pdfPageCount(new Uint8Array(many))).toBe(1);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(pdfPageCount(new TextEncoder().encode("%PDF-1.4\n<< /Type /Page >>\nendstream\n<< /Type /Page >>"))).toBe(2);
+  });
+
   it("counts pages kept in Flate object streams (PDF 1.5+: pdf-lib, cairo), alone and mixed with plain page objects", () => {
     expect(pdfPageCount(objStmPdf(20))).toBe(20);
     expect(pdfPageCount(objStmPdf(1))).toBe(1);
@@ -87,6 +114,7 @@ interface Fake {
   canaryStatus: number;
   callStatus: number;
   text: string;
+  texts: string[];
   usage: { total_input_tokens: number; total_output_tokens: number; total_thought_tokens: number };
   files: Array<{ name: string; displayName: string; createTime: string }>;
   uploads: () => number;
@@ -95,7 +123,7 @@ interface Fake {
 }
 
 function fakeGemini(): Fake {
-  const f = { calls: [], canaryStatus: 200, callStatus: 200, text: JSON.stringify(SKIM), usage: { total_input_tokens: 4_000, total_output_tokens: 600, total_thought_tokens: 100 }, files: [], fetch: vi.fn() } as unknown as Fake;
+  const f = { calls: [], canaryStatus: 200, callStatus: 200, text: JSON.stringify(SKIM), texts: [], usage: { total_input_tokens: 4_000, total_output_tokens: 600, total_thought_tokens: 100 }, files: [], fetch: vi.fn() } as unknown as Fake;
   const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
   f.fetch.mockImplementation(async (url: string, init: RequestInit) => {
     const method = init.method ?? "GET";
@@ -106,7 +134,7 @@ function fakeGemini(): Fake {
     if (url === `${G}/v1beta/interactions` && method === "POST") {
       if ((body as { model?: string }).model === "gemini-4-neon") return json(f.canaryStatus, { status: "incomplete" });
       if (f.callStatus !== 200) return json(f.callStatus, { error: { status: "X" } });
-      return json(200, { status: "completed", usage: f.usage, steps: [{ type: "model_output", content: [{ type: "text", text: f.text }] }] });
+      return json(200, { status: "completed", usage: f.usage, steps: [{ type: "model_output", content: [{ type: "text", text: f.texts.shift() ?? f.text }] }] });
     }
     if (url.startsWith(`${G}/v1beta/files?`)) return json(200, { files: f.files });
     if (method === "DELETE") return json(200, {});
@@ -184,8 +212,145 @@ describe.skipIf(!pgAvailable)("pdf-read job on real Postgres", () => {
     const r = await row("b.pdf");
     expect(r).toMatchObject({ status: "reading", draft_csv: null });
     expect(r.checks).toMatchObject({ passed: false, runningBalance: { ok: false, row: 2 }, skim: { rows: expect.any(Array) } });
-    expect(await tick()).toEqual({ outcome: "idle" });
     expect(fake.interactions()).toBe(1);
+  });
+
+  const zoomText = (rows: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => JSON.stringify({ ...SKIM, rows, ...extra });
+  const zoomCall = () => fake.calls.filter((c) => (c.body as { model?: string } | undefined)?.model === "gemini-4-hydrogen")[1]!.body as Record<string, any>;
+  const bad3 = () => JSON.stringify({ ...SKIM, rows: SKIM.rows.map((r, i) => (i === 2 ? { ...r, balance: 20000 } : r)) });
+
+  it("zoom: one wrong balance on page 2 zooms pages 1 and 2 only, as page_image at high, then drafts; never a third call", async () => {
+    fake.texts = [bad3(), zoomText(SKIM.rows)];
+    await enqueue("z.pdf");
+    expect(await tick()).toMatchObject({ outcome: "skimmed" });
+    expect(await tick()).toMatchObject({ outcome: "drafted" });
+    const call = zoomCall();
+    expect(call.input.slice(1).map((p: any) => [p.resolution, p.processing.page_options])).toEqual([
+      ["high", { start_page: 1, end_page: 1, content_layers: ["page_image"] }],
+      ["high", { start_page: 2, end_page: 2, content_layers: ["page_image"] }],
+    ]);
+    expect(call.generation_config.max_output_tokens).toBe(4_000 + 1_700 * 2);
+    expect(fake.uploads()).toBe(2);
+    expect(fake.deletes()).toBe(2);
+    const r = await row("z.pdf");
+    expect(r).toMatchObject({ status: "drafted", claim_token: null });
+    expect(r.checks).toMatchObject({ passed: true, zoomed: [1, 2] });
+    expect(r.draft_csv).toContain("20349.50");
+    expect(await tick()).toEqual({ outcome: "idle" });
+    expect(fake.interactions()).toBe(2);
+  });
+
+  it("zoom: a zoom reply with no period still merges (the skim's period is used)", async () => {
+    const { period: _p, ...noPeriod } = { ...SKIM };
+    fake.texts = [bad3(), JSON.stringify(noPeriod)];
+    await enqueue("np.pdf");
+    await tick();
+    expect(await tick()).toMatchObject({ outcome: "drafted" });
+    const prompt = (zoomCall().input[0] as { text: string }).text;
+    expect(prompt).toContain("2026-09-01 to 2026-09-30");
+  });
+
+  it("the gemini-sweep job applies the retention, with no key configured", async () => {
+    await enqueue("sw-old.pdf");
+    await enqueue("sw-stale.pdf");
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'x'`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET created_at = now() - interval '91 days', expires_at = now() - interval '61 days' WHERE object_key = 'sw-old.pdf'`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET expires_at = now() - interval '1 day' WHERE object_key = 'sw-stale.pdf'`);
+    h.configs.set(CO, { legalName: "Pdf Co", pdfPreRead: true });
+    expect(await runGeminiSweep(h.ctx, { fetchImpl: fake.fetch, resolveKey: async () => undefined })).toMatchObject({ expired: 1, deleted: 1 });
+    expect(await row("sw-old.pdf")).toBeUndefined();
+    expect(await row("sw-stale.pdf")).toMatchObject({ status: "expired", draft_csv: null });
+  });
+
+  it("importing a statement clears its draft (new statement and already-seen digest), keeping status and checks", async () => {
+    const R2 = { accountId: "acc", bucket: "books-private", accessKeyId: "AK", secretAccessKey: "secret-ref-1" };
+    const P = "co-imp";
+    h.configs.set(P, { legalName: "I Co", vatCategory: "B", financialYearEndMonth: 2, r2: R2, pdfPreRead: true });
+    h.setRoles(P, ROLES);
+    await ensureBook(h.ctx, P);
+    const bank = await saveBankAccount(h.ctx, P, { name: "Cheque" });
+    const k1 = `accounting/${P}/statements/i1.pdf`;
+    const k2 = `accounting/${P}/statements/i2.pdf`;
+    await db.queuePdfRead(h.ctx.db, P, "b", k1);
+    await db.queuePdfRead(h.ctx.db, P, "b", k2);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'x', checks = '{"passed":true}'::jsonb WHERE company_id = $1`, [P]);
+    const csv = skimToCsv(parseSkim(JSON.stringify(SKIM))!);
+    const user = { kind: "user" as const, userId: "user-owner" };
+    const left = async (k: string) => (await h.q(`SELECT status, draft_csv, checks FROM plugin_accounting_03d0185a67.pdf_reads WHERE object_key = $1`, [k]))[0] as Record<string, any>;
+    expect(await importStatement(h.ctx, P, user, { bankAccountId: bank.id, content: csv, fileName: "i1.pdf", pdfObjectKey: k1 })).toMatchObject({ duplicateFile: false });
+    expect(await left(k1)).toMatchObject({ status: "drafted", draft_csv: null, checks: { passed: true } });
+    expect(await left(k2)).toMatchObject({ draft_csv: "x" });
+    expect(await importStatement(h.ctx, P, user, { bankAccountId: bank.id, content: csv, fileName: "i2.pdf", pdfObjectKey: k2 })).toMatchObject({ duplicateFile: true });
+    expect(await left(k2)).toMatchObject({ status: "drafted", draft_csv: null, checks: { passed: true } });
+  });
+
+  it("zoom: a zoom that still fails is failed with its checks, after exactly one round", async () => {
+    fake.texts = [bad3(), bad3()];
+    await enqueue("zf.pdf");
+    await tick();
+    expect(await tick()).toMatchObject({ outcome: "failed" });
+    const r = await row("zf.pdf");
+    expect(r).toMatchObject({ status: "failed", draft_csv: null });
+    expect(r.checks).toMatchObject({ passed: false, zoomed: [1, 2] });
+    expect(await tick()).toEqual({ outcome: "idle" });
+    expect(fake.interactions()).toBe(2);
+  });
+
+  it("zoom: more than 4 pages to zoom is failed with no call", async () => {
+    const rows = [1, 2, 3, 4, 5].map((p, i) => ({ date: "2026-09-01", description: `Row ${i}`, reference: "", amount: 10, balance: 10 * (i + 1) + 1, page: p }));
+    fake.text = JSON.stringify({ ...SKIM, openingBalance: 0, closingBalance: 50, rows, emptyPages: [1, 2, 3, 4, 5] });
+    await enqueue("many.pdf");
+    await tick({}, 5);
+    expect(await tick({}, 5)).toMatchObject({ outcome: "failed" });
+    expect(fake.interactions()).toBe(1);
+    expect(await row("many.pdf")).toMatchObject({ status: "failed" });
+  });
+
+  it("deletes expired and old rows, and clears the draft when the file is imported", async () => {
+    await enqueue("old.pdf");
+    await enqueue("stale.pdf");
+    await enqueue("fresh.pdf");
+    await enqueue("imp.pdf");
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'x', checks = '{"passed":true}'::jsonb`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET created_at = now() - interval '91 days', expires_at = now() - interval '61 days' WHERE object_key = 'old.pdf'`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE object_key = 'stale.pdf'`);
+    await db.clearPdfDraft(h.ctx.db, CO, "imp.pdf");
+    expect(await row("imp.pdf")).toMatchObject({ status: "drafted", draft_csv: null, checks: { passed: true } });
+    expect(await db.retirePdfReads(h.ctx.db)).toEqual({ expired: 1, deleted: 1 });
+    expect(await row("old.pdf")).toBeUndefined();
+    expect(await row("stale.pdf")).toMatchObject({ status: "expired", draft_csv: null });
+    expect(await row("fresh.pdf")).toMatchObject({ status: "drafted", draft_csv: "x" });
+  });
+
+  it("pdf-statements returns the draft per file, csv only while drafted", async () => {
+    const R2 = { accountId: "acc", bucket: "books-private", accessKeyId: "AK", secretAccessKey: "secret-ref-1" };
+    const P = "co-draft";
+    h.configs.set(P, { legalName: "D Co", vatCategory: "B", financialYearEndMonth: 2, r2: R2, pdfPreRead: true });
+    h.setRoles(P, ROLES);
+    await ensureBook(h.ctx, P);
+    const bank = await saveBankAccount(h.ctx, P, { name: "Cheque" });
+    const keys = ["a", "b", "c"].map((n) => `accounting/${P}/statements/${n}.pdf`);
+    const q = await queuePdfStatements(h.ctx, P, { kind: "user", userId: "user-owner" }, { bankAccountId: bank.id, files: keys.map((k) => ({ objectKey: k, fileName: k.split("/").pop() })) });
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'CSV', checks = '{"passed":true,"zoomed":[1,2],"skim":{"rows":[]}}'::jsonb WHERE object_key = $1`, [keys[0]]);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'failed', checks = '{"passed":false}'::jsonb WHERE object_key = $1`, [keys[1]]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([37, 80]))));
+    try {
+      const out = await pdfStatementsTool(h.ctx, P, { batchId: q.batchId });
+      expect(out.files.map((f: any) => f.draft)).toEqual([
+        { status: "drafted", csv: "CSV", checks: { passed: true, zoomed: [1, 2] }, pagesZoomed: [1, 2] },
+        { status: "failed", csv: null, checks: { passed: false }, pagesZoomed: [] },
+        { status: "queued", csv: null, checks: null, pagesZoomed: [] },
+      ]);
+      expect(out.next[0]).toContain("drafted");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the batch text tells the agent to use a drafted draft and still import", () => {
+    const text = pdfBatchIssueText({ id: "b1", name: "Cheque" }, "batch-1", ["a.pdf"]);
+    expect(text).toContain("`drafted`");
+    expect(text).toContain("still checked again at import");
   });
 
   it("two ticks at once: one claim wins and one upload happens", async () => {
