@@ -47,7 +47,7 @@ function setup(thread: MessageRow[]) {
 /** The comments the plugin posted on an issue (the plugin may write comments, not read them). */
 const comments = async (harness: { ctx: { issues: { createComment: unknown } } }, issueId: string) =>
   ((harness.ctx.issues.createComment as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((call) => call[0] === issueId).map((call) => String(call[1])));
-const outcome = (emit: ReturnType<typeof setup>["emit"]) => emit.mock.calls.filter((call) => call[0] === "mail.draft.outcome").map((call) => call[2] as Record<string, any>);
+const outcome = (emit: ReturnType<typeof setup>["emit"]) => emit.mock.calls.filter((call) => call[0] === "mail.draft.outcome").map((call) => call[2] as Record<string, unknown>);
 
 describe("a sent draft tells its issues and its case (PAR-17319)", () => {
   it("links the draft to its case, the issue it was made for and the thread's Reply-needed issue", async () => {

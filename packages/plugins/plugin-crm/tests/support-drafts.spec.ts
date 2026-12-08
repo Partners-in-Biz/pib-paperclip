@@ -4,7 +4,7 @@ import { bootCare, CO, issuesWith, MAILBOX, tool, type Booted } from "./helpers/
 
 const HOUR = 3_600_000;
 
-function supportMail(extra: Record<string, unknown> = {}, triage: Record<string, unknown> = {}): any {
+function supportMail(extra: Record<string, unknown> = {}, triage: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     key: "mail:s-1", accountAddress: "peet@partnersinbiz.online", messageId: "s-1", threadId: "t-9", from: { email: "ada@acme.co.za", name: "Ada" }, to: [{ email: "peet@partnersinbiz.online" }],
     subject: "Our website is down", snippet: "Hi, the contact form shows an error since this morning.", receivedAt: new Date().toISOString(), attachments: [],
@@ -51,7 +51,7 @@ describe("a sent draft records the case's first response with no agent run (PAR-
 
   it("the named case closes its first-response breach issue and tells the case issue; resolution stays open", async () => {
     const booted = await boot();
-    const made = await tool<Record<string, any>>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce", severity: "urgent" });
+    const made = await tool<{ caseId: string; issueId: string }>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce", severity: "urgent" });
     await runSupportSla(booted.harness.ctx, CO, new Date(Date.now() + 2 * HOUR));
     const [breach] = await issuesWith(booted.harness, "crm:support-breach:");
     expect(breach!.status).not.toBe("done");
@@ -65,7 +65,7 @@ describe("a sent draft records the case's first response with no agent run (PAR-
 
   it("finds the case from a linked breach issue when the drafter named no case", async () => {
     const booted = await boot();
-    const made = await tool<Record<string, any>>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce", severity: "urgent" });
+    const made = await tool<{ caseId: string; issueId: string }>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce", severity: "urgent" });
     await runSupportSla(booted.harness.ctx, CO, new Date(Date.now() + 2 * HOUR));
     const [breach] = await issuesWith(booted.harness, "crm:support-breach:");
     await outcome(booted, { issueIds: [breach!.id] });
@@ -74,7 +74,7 @@ describe("a sent draft records the case's first response with no agent run (PAR-
 
   it("ignores a case of another company", async () => {
     const booted = await boot();
-    const made = await tool<Record<string, any>>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
+    const made = await tool<{ caseId: string; issueId: string }>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
     await outcome(booted, { supportCaseId: made.caseId }, "co-2");
     expect(booted.store.support_cases![0]!.first_response_at ?? null).toBeNull();
   });
@@ -83,7 +83,7 @@ describe("a sent draft records the case's first response with no agent run (PAR-
 describe("a deleted draft goes on the case (PAR-17319)", () => {
   it("puts the reason on the timeline and the case issue, and wakes its agent; the case stays unanswered", async () => {
     const booted = await boot();
-    const made = await tool<Record<string, any>>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
+    const made = await tool<{ caseId: string; issueId: string }>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
     const wake = vi.spyOn(booted.harness.ctx.issues, "requestWakeup");
     await outcome(booted, { status: "deleted", supportCaseId: made.caseId, reason: "Wrong tone for this client", by: { kind: "user", id: "user-peet" } });
     expect(booted.store.support_cases![0]!.first_response_at ?? null).toBeNull();
@@ -94,7 +94,7 @@ describe("a deleted draft goes on the case (PAR-17319)", () => {
 
   it("does not tell an issue the Mailbox already told", async () => {
     const booted = await boot();
-    const made = await tool<Record<string, any>>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
+    const made = await tool<{ caseId: string; issueId: string }>(booted.harness, "open-support-case", { client: "company:acme", title: "Emails bounce" });
     await outcome(booted, { status: "deleted", supportCaseId: made.caseId, reason: "Not needed", issueIds: [made.issueId] });
     expect(said(booted, made.issueId)).toEqual([]);
   });

@@ -37,6 +37,7 @@ describe("delete-draft on the page", () => {
         validateParams(sql, params);
         if (sql.includes(`FROM ${NAMESPACE}.messages WHERE company_id = $1 AND id = $2`)) return rows.has(String(params[1])) ? [rows.get(String(params[1]))] : [];
         if (sql.includes(".delegations WHERE account_id")) return [{ can_read: true, can_draft: true, can_send: false }];
+        if (sql.includes("draft ->> 'purposeKey'")) return [...rows.values()].filter((r) => r.draft?.purposeKey === params[2] && r.status === "draft").reverse();
         return [];
       },
       async execute(sql: string, params: unknown[] = []) {
@@ -51,9 +52,11 @@ describe("delete-draft on the page", () => {
     };
     (harness.ctx as unknown as { db: typeof db }).db = db;
     vi.spyOn(harness.ctx.issues, "createComment");
+    const emit = vi.spyOn(harness.ctx.events, "emit");
     await plugin.definition.setup(harness.ctx);
-    const act = (params: Record<string, unknown>) => harness.performAction<Record<string, any>>("mailbox.delete-draft", params, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
-    return { harness, rows, act };
+    const act = (params: Record<string, unknown>) => harness.performAction<Record<string, unknown>>("mailbox.delete-draft", params, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+    const outcomes = () => emit.mock.calls.filter((call) => call[0] === "mail.draft.outcome");
+    return { harness, rows, act, outcomes };
   }
 
   it("a person's own draft linked to an issue needs a reason, which goes on that issue", async () => {
@@ -73,6 +76,18 @@ describe("delete-draft on the page", () => {
     harness.seed({ issues: [{ id: "foreign-1", companyId: "co-2", title: "Not ours", status: "todo", createdAt: new Date() } as never] });
     const refused = await harness.executeTool<{ error?: string }>("create-draft", { accountId: "acc-1", subject: "x", to: "ada@acme.co.za", issueId: "foreign-1" }, agent);
     expect(refused.error).toMatch(/not an issue of this company/);
+  });
+
+  it("a linked draft that a person edits, or a newer draft replaces, announces no outcome: it was neither sent nor deleted", async () => {
+    const { harness, rows, outcomes } = await boot(msg("d-3", { draft: { by: { kind: "user", id: "user-peet" }, issueId: "task-1" } }));
+    await harness.performAction("mailbox.update-draft", { messageId: "d-3", subject: "Re: down (v2)" }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+    const agent = { agentId: "am-1", companyId: CO };
+    const first = await harness.executeTool<{ data?: { id: string } }>("create-draft", { accountId: "acc-1", subject: "Re: down", to: "ada@acme.co.za", issueId: "task-1", purposeKey: "acme:reply" }, agent);
+    const second = await harness.executeTool<{ data?: { id: string; replaced?: string[] } }>("create-draft", { accountId: "acc-1", subject: "Re: down", to: "ada@acme.co.za", issueId: "task-1", purposeKey: "acme:reply" }, agent);
+    expect(second.data!.replaced).toEqual([first.data!.id]);
+    expect(rows.has(first.data!.id)).toBe(false);
+    expect(outcomes()).toEqual([]);
+    expect(comments(harness as never, "task-1")).toEqual([]);
   });
 
   it("a person's own draft linked to nothing is deleted without a reason", async () => {
