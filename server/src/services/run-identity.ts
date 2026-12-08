@@ -18,6 +18,7 @@ import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from 
 import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
 import { classifyPluginCaller, PLUGIN_CALLER_VERSION } from "./run-plugin-caller.js";
 import { linkRunAtClassing } from "./issue-access-people.js";
+import { runPluginCallerShadowCheck } from "./plugin-caller-shadow-check.js";
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
 export async function explicitOperatorRunIdentity(
@@ -170,6 +171,9 @@ async function append(
   // F21 (PAR-16697 stage 1b): the classed run is linked to its wake's task and
   // inherits the links of the run it continues or that caused its wake.
   await linkRunAtClassing(executor, { companyId: input.companyId, runId: input.runId });
+  // PAR-17369 (stage 1d): shadow check of an `agent_service` run with an empty
+  // list against the old answer. Additive and isolated: never fails classing.
+  await runPluginCallerShadowCheck(executor, { companyId: input.companyId, runId: input.runId, caller });
   return created;
 }
 

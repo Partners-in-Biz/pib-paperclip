@@ -1183,6 +1183,56 @@ them anyway, export them, then `DELETE FROM issue_access_people WHERE source =
 'backfill'`; a person whose later action met an existing backfill row (and so
 added no row of its own) leaves the task too, so do this only before stage 3.
 
+### Shadow check
+
+PAR-16697 stage 1d (PAR-17369) compares the list of people with the old way of
+finding a run's person, before any guard reads the list (stage 3). It changes
+no class, list or access.
+
+When core classes a run `agent_service` and the run's people are empty (no
+class or wake person, and no live person row on any task the run is linked
+to), `server/src/services/plugin-caller-shadow-check.ts` computes the old answer
+for those tasks: every creator and every `responsible_user_id` on the task's
+whole parent chain (`creator_search`, `task_person`; a superset of the 12-level
+search, which by construction finds nobody for an `agent_service` run), the
+creating run's person (`creating_run`), and the agent's last run on the task
+when it was classed `person` (`agent_last_run`). An active member of the
+company whose role is not `owner` or `admin` in that answer is a mismatch. The
+check runs in a savepoint at the end of the classing; a failure is logged
+("plugin caller shadow check failed") and the classing commits.
+
+A mismatch is one `activity_log` row per classed run revision: action
+`run.plugin_caller_shadow_mismatch`, actor `system` /
+`plugin-caller-shadow-check`, entity `heartbeat_run` (the run id), `details`
+with the class, the linked tasks and the members found (task, user, role,
+finder, depth). Count them, for the stage 3 window:
+
+```sql
+SELECT company_id, count(*) AS mismatches, count(DISTINCT run_id) AS runs
+FROM activity_log
+WHERE action = 'run.plugin_caller_shadow_mismatch'
+  AND created_at >= now() - interval '48 hours'
+GROUP BY company_id;
+```
+
+The same comparison over every open task (status not `done` or `cancelled`)
+with no live person row is read-only:
+
+```sh
+# exit 0: none; exit 2: lists the tasks; exit 1: error
+pnpm plugin-caller:shadow-check
+# options: --company <company-id>, --json
+```
+
+The two counts are not the same check. The run check reads only the classed
+agent's own session on the task (`agent_last_run`); the open-task query reads
+the session of every agent on the task, so it can name a member the run check
+never sees. A zero in one count is not a zero in the other: stage 3's entry
+conditions need both at zero, or each mismatch explained.
+
+An `origin_run_id` that is not a uuid finds no creating run; the check does
+not fail on it.
+
 ## Migration snapshots
 
 `drizzle-kit generate` diffs `packages/db/src/schema/` against the newest snapshot in `packages/db/src/migrations/meta/`. That snapshot must describe the schema that every migration produces when they run in order. A snapshot that drifts from the schema makes the *next* migration wrong, because `generate` folds the drift into it. The drift can add a column that an earlier migration already created, which makes that migration fail on a fresh database. It can also drop a column that the schema still uses.
