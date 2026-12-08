@@ -29,6 +29,7 @@ import type { IssueAssignmentWakeupDeps } from "../services/issue-assignment-wak
 import { createRunSecretRedactionRegistry } from "../services/run-secret-redaction.js";
 import { notifySecretProposalResolution } from "../services/secret-proposal-notifications.js";
 import { assertCanResolveProposal } from "../services/secret-proposal-authorization.js";
+import { ownProjectConfigPerson } from "../services/member-restriction/own-project-config.js";
 
 type SecretRoutesDeps = {
   heartbeat?: IssueAssignmentWakeupDeps;
@@ -109,6 +110,40 @@ function isCompanyScopedSecret(secret: { scope?: string | null }) {
 export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   const router = Router();
   const svc = secretService(db);
+  // PAR-17397 5.6: a run or key working for a restricted person gets 403 `MEMBER_RESTRICTED`
+  // before the board check; the handler then runs `ownProjectConfigPerson` for his own session.
+  // The second call in each handler is for his own session (it needs the company check first and
+  // returns his id under `enforce`); this first one only turns away runs and keys working for him.
+  async function assertOwnUserSecretsDoor(req: Parameters<typeof assertBoard>[0]) {
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigPerson(db, req, req.actor.companyId);
+    assertBoard(req);
+  }
+
+  /**
+   * PAR-17397 4.5 / Q5: his own session fills in his value and nothing else. A storage reference or provider
+   * config would let him point his "own value" at another path the provider account can read (or write),
+   * so only `value` and `status` pass, and only for a definition the server stores itself.
+   */
+  async function assertOwnValueOnly(
+    personId: string | null,
+    companyId: string,
+    body: Record<string, unknown>,
+    target: { secretId?: string; definitionKey?: string; definitionId?: string },
+  ) {
+    if (!personId) return;
+    for (const field of ["externalRef", "providerVersionRef", "providerConfigId"]) {
+      if (body[field] != null) throw unprocessable(`${field} cannot be set on your own personal secret value`);
+    }
+    const entries = await svc.listCurrentUserSecretValues(companyId, personId);
+    const entry = entries.find(({ definition, secret }) =>
+      target.secretId ? secret?.id === target.secretId
+        : target.definitionId ? definition.id === target.definitionId
+          : definition.key === target.definitionKey);
+    // An unknown name or another person's secret falls through to today's 404.
+    if (entry?.definition.managedMode === "external_reference") {
+      throw unprocessable("This personal secret is stored outside Paperclip and cannot be set here");
+    }
+  }
   const proposals = createSecretProposalsService(db);
   const access = accessService(db);
   const issues = deps.issues ?? issueService(db);
@@ -727,9 +762,10 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   });
 
   router.get("/companies/:companyId/me/user-secrets", async (req, res) => {
-    assertBoard(req);
+    await assertOwnUserSecretsDoor(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    await ownProjectConfigPerson(db, req, companyId);
     res.json(await svc.listCurrentUserSecretValues(companyId, currentUserId(req)));
   });
 
@@ -737,9 +773,11 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets",
     validate(createUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
+      const personId = await ownProjectConfigPerson(db, req, companyId);
+      await assertOwnValueOnly(personId, companyId, req.body, { definitionKey: req.body.definitionKey, definitionId: req.body.definitionId });
       const ownerUserId = currentUserId(req);
       const created = await svc.createCurrentUserSecretValue(
         companyId,
@@ -777,10 +815,12 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets/:secretId",
     validate(updateUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       const secretId = req.params.secretId as string;
       assertCompanyAccess(req, companyId);
+      const personId = await ownProjectConfigPerson(db, req, companyId);
+      await assertOwnValueOnly(personId, companyId, req.body, { secretId });
       const ownerUserId = currentUserId(req);
       const updated = await svc.updateCurrentUserSecretValue(
         companyId,
@@ -822,10 +862,12 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
     "/companies/:companyId/me/user-secrets/:secretId/rotate",
     validate(rotateUserSecretValueSchema),
     async (req, res) => {
-      assertBoard(req);
+      await assertOwnUserSecretsDoor(req);
       const companyId = req.params.companyId as string;
       const secretId = req.params.secretId as string;
       assertCompanyAccess(req, companyId);
+      const personId = await ownProjectConfigPerson(db, req, companyId);
+      await assertOwnValueOnly(personId, companyId, req.body, { secretId });
       const ownerUserId = currentUserId(req);
       const rotated = await svc.rotateCurrentUserSecretValue(
         companyId,
@@ -859,10 +901,11 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
   );
 
   router.delete("/companies/:companyId/me/user-secrets/:secretId", async (req, res) => {
-    assertBoard(req);
+    await assertOwnUserSecretsDoor(req);
     const companyId = req.params.companyId as string;
     const secretId = req.params.secretId as string;
     assertCompanyAccess(req, companyId);
+    await ownProjectConfigPerson(db, req, companyId);
     const ownerUserId = currentUserId(req);
     const removed = await svc.removeCurrentUserSecretValue(companyId, ownerUserId, secretId);
     if (!removed) {

@@ -63,6 +63,7 @@ const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-to
 const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
 const GIT_AUTHORIZATION_TEST = "server/src/__tests__/member-restriction-git-authorization.test.ts";
 const MEMBER_ENV_TEST = "server/src/__tests__/member-restriction-member-env.test.ts";
+const USER_SECRETS_TEST = "server/src/__tests__/member-restriction-user-secrets.test.ts";
 
 export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntry[] = [
   // C4b-1a (PAR-12730): the task routes of `routes/issues.ts`. Comments,
@@ -206,6 +207,15 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   // own-project-config seam, so a run or key working for him gets 403 (F2).
   { method: "GET", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
   { method: "PUT", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
+  // PAR-17397 4.5 / 5.6 (PAR-17412): his own values for the personal-secret
+  // names an admin defined. The definition admin routes and the company secrets
+  // list stay closed. Each handler also calls the own-project-config seam, so a
+  // run or key working for him gets 403 (F2, F15).
+  { method: "GET", path: "/api/companies/:companyId/me/user-secrets", class: "open", test: USER_SECRETS_TEST },
+  { method: "POST", path: "/api/companies/:companyId/me/user-secrets", class: "open", test: USER_SECRETS_TEST },
+  { method: "PATCH", path: "/api/companies/:companyId/me/user-secrets/:secretId", class: "open", test: USER_SECRETS_TEST },
+  { method: "POST", path: "/api/companies/:companyId/me/user-secrets/:secretId/rotate", class: "open", test: USER_SECRETS_TEST },
+  { method: "DELETE", path: "/api/companies/:companyId/me/user-secrets/:secretId", class: "open", test: USER_SECRETS_TEST },
   // Closed: runtime services need `runtime:*`, which the action list denies;
   // deleting a project, as deleting a task, is the owner's.
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-services/:action", class: "closed" },

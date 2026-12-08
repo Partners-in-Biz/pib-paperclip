@@ -52,6 +52,11 @@ vi.mock("../services/index.js", () => ({
   logActivity: mockLogActivity,
 }));
 
+// The routes call the member-restriction seam; this file has no database, so the caller is unrestricted.
+vi.mock("../services/member-restriction/own-project-config.js", () => ({
+  ownProjectConfigPerson: async () => null,
+}));
+
 vi.mock("../services/access.js", () => ({
   accessService: () => mockAccessService,
 }));
