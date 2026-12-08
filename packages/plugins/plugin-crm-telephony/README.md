@@ -1,6 +1,6 @@
 # CRM Telephony
 
-Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.5.1 (the Twilio webhook tries only the companies the call may act for; PAR-11224).
+Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.6.7 (Deepgram reads recordings from R2; the media pipeline can defer a row and stops at a 240 s tick deadline; PAR-17398). Changes per version: `CHANGELOG.md`.
 
 Voice calls, SMS, and WhatsApp messaging integrated with CRM contacts. Secrets are managed exclusively through Paperclip's secrets system; they are never logged or persisted in plain text.
 
@@ -32,6 +32,22 @@ Nothing has to be pasted into the Twilio console: status and recording callbacks
 ### Tables
 
 `tel_calls` holds one row per call (parent call SID, direction, from, to, status, started/answered/ended, duration, recorded). `tel_audit` records `voice.dial`, `voice.dial.blocked` (reason: outside_allowed_hours, outside_us_calling_hours, cap_reached, unsupported_region, caller_id_not_configured) and `voice.dial.failed`.
+
+## Media pipeline (0.6.7)
+
+A recording moves `received` (copied to R2) → `downloaded` (R2 copy verified, Twilio copy deleted) → `twilio_deleted` → `transcribed` (Deepgram) → `summarised` → `noted`. The `media-pipeline` job runs it.
+
+- **Audio source.** Deepgram fetches the R2 copy through a presigned GET valid for 300 s (`src/audio-source.ts`, same signing as playback). The Twilio copy is already gone at that point.
+- **Defer.** A step may return `defer: { until, reason }`. The engine clears the lease and sets `next_attempt_at = until`; `attempts`, `state` and `last_error` stay as they are.
+- **Tick deadline.** One tick runs for at most 240 s. Steps get the deadline as `deadline` in their context; the engine checks it before each row and releases a row it does not start (lease cleared, no attempt counted), so the next tick picks it up.
+- **Dead rows.** The issue for a dead row says the Twilio copy is gone and the R2 copy is kept until the company's retention period ends (or, with no R2 copy, that Twilio was not deleted).
+
+### What changes on deploy (0.6.6 → 0.6.7)
+
+- Deepgram now runs for a company with recording on, R2 filled in and a Deepgram key. Before, the transcribe step always failed ("R2 infrastructure not yet deployed").
+- No company has a real recorded call yet (PAR-16461), so nothing is transcribed or charged on deploy.
+- No migration.
+- Rollback: roll back to 0.6.6. Deferred rows are picked up again by the old engine, whose claim already filters on `next_attempt_at <= now()`; the transcribe step goes back to failing.
 
 ## Build and test
 
