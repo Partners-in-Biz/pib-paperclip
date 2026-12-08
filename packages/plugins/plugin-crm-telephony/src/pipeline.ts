@@ -4,6 +4,9 @@ import { claimRecordings, releaseLease } from "./lease.js";
 
 export const MAX_ATTEMPTS = 6;
 
+/** One tick may run for this long (job limit is 5 min; PAR-16199 R4). Rows not started by then are released. */
+export const TICK_DEADLINE_MS = 240_000;
+
 /**
  * Thrown when a step detects the row has been tombstoned (erased_at set).
  * Signals to the pipeline that the row should be abandoned without incrementing attempts.
@@ -44,6 +47,8 @@ export interface PipelineStepCtx {
   ctx: PluginContext;
   namespace: string;
   row: RecordingRow;
+  /** End of this tick. A step that waits on a slow provider should defer rather than run past it. */
+  deadline: Date;
   extendLease(): Promise<boolean>;
   isErased(): Promise<boolean>;
 }
@@ -56,6 +61,11 @@ export interface StepResult {
     bytes?: number;
     sha256?: string;
   };
+  /**
+   * Try again later without counting an attempt: the engine clears the lease and sets
+   * next_attempt_at = until. `state`, `error` and `patch` are ignored; attempts and state stay as they are.
+   */
+  defer?: { until: Date; reason: string };
 }
 
 export type PipelineStep = (sc: PipelineStepCtx) => Promise<StepResult>;
@@ -67,6 +77,9 @@ export interface PipelineOpts {
   batch?: number;
   leaseSeconds?: number;
   namespace?: string;
+  /** Milliseconds since the epoch; tests pass a fake clock. */
+  clock?: () => number;
+  tickDeadlineMs?: number;
 }
 
 /**
@@ -76,7 +89,9 @@ export interface PipelineOpts {
  * Always calls raiseDeadIssues at the end.
  */
 export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) {
-  const now = opts?.now ?? new Date();
+  const clock = opts?.clock ?? Date.now;
+  const deadline = new Date(clock() + (opts?.tickDeadlineMs ?? TICK_DEADLINE_MS));
+  const now = opts?.now ?? new Date(clock());
   const batch = opts?.batch ?? 5;
   const leaseSeconds = opts?.leaseSeconds ?? 600;
   const steps = opts?.steps ?? {};
@@ -86,6 +101,8 @@ export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) 
   let failed = 0;
   let dead = 0;
   let abandoned = 0;
+  let deferred = 0;
+  let released = 0;
 
   const namespace = opts?.namespace ?? (ctx.db as any).namespace ?? "";
   if (!namespace) throw new Error("namespace required: pass in opts.namespace or ensure ctx.db.namespace is set");
@@ -93,7 +110,7 @@ export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) 
   // If no steps registered, skip processing and go straight to issue sweep
   if (states.length === 0) {
     const issuesRaised = await raiseDeadIssues(ctx, namespace);
-    return { processed, failed, dead, abandoned, issuesRaised };
+    return { processed, failed, dead, abandoned, deferred, released, issuesRaised };
   }
 
   // Claim rows for states with handlers
@@ -107,6 +124,18 @@ export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) 
   for (const row of rows) {
     const step = steps[row.state];
     if (!step) continue;
+
+    // Tick deadline: a row not started by now is released (lease cleared, no attempt) for the next tick.
+    if (clock() >= deadline.getTime()) {
+      try {
+        await releaseLease(ctx.db as any, { namespace, token, id: row.id, patch: {} });
+        released++;
+      } catch (err) {
+        ctx.logger.debug(`Failed to release ${row.recording_sid} at tick deadline: ${err}`);
+        abandoned++;
+      }
+      continue;
+    }
 
     // Try to extend lease before running the step
     const extendLease = async (): Promise<boolean> => {
@@ -148,11 +177,29 @@ export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) 
         ctx,
         namespace,
         row,
+        deadline,
         extendLease,
         isErased,
       };
 
       const result = await step(stepCtx);
+
+      if (result.defer) {
+        const until = result.defer.until;
+        if (!(until instanceof Date) || Number.isNaN(until.getTime())) throw new Error(`invalid defer.until (${result.defer.reason})`);
+        const deferResult = await ctx.db.execute(
+          `UPDATE ${namespace}.tel_recordings SET lease_token = NULL, lease_until = NULL, next_attempt_at = $1, updated_at = now()
+           WHERE id = $2::uuid AND lease_token = $3::uuid AND erased_at IS NULL`,
+          [until.toISOString(), row.id, token],
+        );
+        if (deferResult.rowCount === 0) {
+          abandoned++;
+          continue;
+        }
+        deferred++;
+        ctx.logger.debug(`recording ${row.recording_sid} ${row.state} deferred until ${until.toISOString()}: ${result.defer.reason}`);
+        continue;
+      }
 
       // Success: update state and reset attempts
       const updates = ["state = $1", "attempts = 0", "lease_token = NULL", "lease_until = NULL", "updated_at = now()"];
@@ -228,7 +275,15 @@ export async function runMediaPipeline(ctx: PluginContext, opts?: PipelineOpts) 
 
   const issuesRaised = await raiseDeadIssues(ctx, namespace);
 
-  return { processed, failed, dead, abandoned, issuesRaised };
+  return { processed, failed, dead, abandoned, deferred, released, issuesRaised };
+}
+
+/** What the dead-row issue says about where the audio still is. */
+export function deadRowCopyText(r2Key: string | null): string {
+  if (!r2Key) {
+    return "No R2 copy was stored, so the recording was not deleted from Twilio (it is deleted only after the R2 copy is verified).";
+  }
+  return `The Twilio copy is gone: it is deleted once the R2 copy is verified. The R2 copy is kept until the company's retention period ends (R2 key: ${r2Key}). Exception: if Last Error is an R2 check or Twilio delete error, the Twilio copy was not deleted.`;
 }
 
 /**
@@ -243,8 +298,9 @@ export async function raiseDeadIssues(ctx: PluginContext, namespace: string, lim
     attempts: number;
     last_error: string | null;
     company_id: string | null;
+    r2_key: string | null;
   }>(
-    `SELECT id, recording_sid, call_sid, attempts, last_error, company_id FROM ${namespace}.tel_recordings
+    `SELECT id, recording_sid, call_sid, attempts, last_error, company_id, r2_key FROM ${namespace}.tel_recordings
      WHERE state = 'dead' AND dead_issue_id IS NULL AND company_id IS NOT NULL
      ORDER BY updated_at LIMIT $1`,
     [limit],
@@ -266,7 +322,7 @@ Call SID: ${row.call_sid}
 Attempts: ${row.attempts}
 Last Error: ${row.last_error || "(none)"}
 
-The recording is still available on Twilio and has not been deleted. Please check the error and consider manual intervention or pipeline reconfiguration.`,
+${deadRowCopyText(row.r2_key)} Please check the error and consider manual intervention or pipeline reconfiguration.`,
         priority: "high",
       });
 
