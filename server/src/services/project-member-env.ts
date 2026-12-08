@@ -5,6 +5,7 @@ import { envBindingSchema } from "@paperclipai/shared";
 import { isAdapterProviderInheritedEnvKey, isServerSecretEnvKey } from "@paperclipai/adapter-utils/server-utils";
 import { unprocessable } from "../errors.js";
 import { FORBIDDEN_ENV_BINDING_KEYS, MANAGED_GITHUB_TOKEN_KEYS } from "./heartbeat/run-preparation.js";
+import { ownProjectConfigReleaseOn } from "./member-restriction/own-project-config.js";
 import { secretService } from "./secrets.js";
 
 /**
@@ -30,6 +31,37 @@ export function memberEnvKeyRefusal(key: string): string | null {
   if (FORBIDDEN_ENV_BINDING_KEYS.has(name) || MANAGED_GITHUB_TOKEN_KEYS.has(name)) return "set by Paperclip for each run";
   if (isAdapterProviderInheritedEnvKey(name)) return "an agent provider credential or address";
   return null;
+}
+
+/** His env as a run applies it: bindings and where their declarations live. */
+export type MemberEnvForRun = { pathPrefix: string; env: Record<string, unknown> };
+
+/**
+ * PAR-17411 (stage 7, plan 4.5, 5.5): the My env of the person a run works for
+ * on its project, or null. Reads that person's row only; null with no project,
+ * no person or the release switch off. The restriction is not re-read: a row
+ * keeps applying to his runs after his restriction is lifted (plan section 10).
+ * A stored row is filtered again here as the route would refuse it (a company
+ * `secret_ref`, a refused key, an invalid binding), so a row written around the
+ * route reaches no run.
+ */
+export async function memberEnvForRun(
+  db: Db,
+  input: { companyId: string; projectId: string | null | undefined; personId: string | null | undefined },
+): Promise<MemberEnvForRun | null> {
+  if (!input.projectId || !input.personId?.trim() || !ownProjectConfigReleaseOn()) return null;
+  const [row] = await db.select({ env: projectMemberEnv.env }).from(projectMemberEnv)
+    .where(and(
+      eq(projectMemberEnv.companyId, input.companyId),
+      eq(projectMemberEnv.projectId, input.projectId),
+      eq(projectMemberEnv.userId, input.personId),
+    ));
+  const env = Object.fromEntries(Object.entries(row?.env ?? {}).filter(([key, raw]) => {
+    if (memberEnvKeyRefusal(key)) return false;
+    const parsed = envBindingSchema.safeParse(raw);
+    return parsed.success && (typeof parsed.data === "string" || parsed.data.type !== "secret_ref");
+  }));
+  return Object.keys(env).length > 0 ? { pathPrefix: memberEnvPathPrefix(input.personId), env } : null;
 }
 
 const refuse = (key: string, reason: string) =>
