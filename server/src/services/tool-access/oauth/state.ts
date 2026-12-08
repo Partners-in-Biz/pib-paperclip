@@ -7,6 +7,7 @@ import { connectionIntentPayloadSchema } from "@paperclipai/shared";
 import { badRequest, forbidden } from "../../../errors.js";
 
 import { actorBinding } from "../actor.js";
+import { resolveTaskInteraction } from "../../issue-access-people.js";
 function oauthActorType(value: string | null): ActorInfo["actorType"] | null {
   return value === "agent" ||
     value === "user" ||
@@ -187,7 +188,10 @@ async function rejectPendingOAuthInteraction(
             eq(issueThreadInteractions.companyId, stateRow.companyId),
             eq(issueThreadInteractions.status, "pending"),
           ),
-        );
+        )
+        // F13: a person who declined in the provider's window answered the request.
+        .returning()
+        .then((rows) => resolveTaskInteraction(tx, rows));
     });
   }
   return { peekOAuthState, validateOAuthState, consumeOAuthState, rejectPendingOAuthInteraction };

@@ -182,3 +182,81 @@ export function scanTaskTextWrites(serverSrc: string): TaskTextWrite[] {
     return /\bissues\b/.test(text) ? findTaskTextWrites(path.relative(serverSrc, full).split(path.sep).join("/"), text) : [];
   });
 }
+
+export type InteractionAnswerWrite = {
+  file: string;
+  line: number;
+  functionName: string;
+  /** The update chain pipes its returned rows into `resolveTaskInteraction`. */
+  funnelled: boolean;
+};
+
+/**
+ * Interaction answers in one source text: `.update(<issueThreadInteractions>)
+ * .set({...})` whose object names `resolvedByUserId` (or cannot be read). F13
+ * funnels each through `resolveTaskInteraction` (census section 3).
+ */
+export function findInteractionAnswerWrites(file: string, text: string): InteractionAnswerWrite[] {
+  if (!/issueThreadInteractions/.test(text)) return [];
+  const { program } = parseSync(file, text) as unknown as { program: AstNode };
+  const tables = new Set<string>();
+  for (const statement of program.body as AstNode[]) {
+    if (statement.type !== "ImportDeclaration" || (statement.source as AstNode).value !== "@paperclipai/db") continue;
+    for (const specifier of statement.specifiers as AstNode[]) {
+      if (specifier.type === "ImportSpecifier" && nameOf(specifier.imported) === "issueThreadInteractions") {
+        tables.add(nameOf(specifier.local)!);
+      }
+    }
+  }
+  if (tables.size === 0) return [];
+  let line = 1;
+  let lineOffset = 0;
+  const lineOf = (offset: number) => {
+    if (offset < lineOffset) { line = 1; lineOffset = 0; }
+    for (; lineOffset < offset; lineOffset += 1) if (text[lineOffset] === "\n") line += 1;
+    return line;
+  };
+  const writes: InteractionAnswerWrite[] = [];
+  const visit = (node: AstNode, ancestors: AstNode[], names: string[]) => {
+    const own = functionName(node, ancestors[ancestors.length - 1]);
+    const scope = own ? [...names, own] : names;
+    if (node.type === "CallExpression" && isNode(node.callee) && node.callee.type === "MemberExpression"
+      && nameOf(node.callee.property) === "update") {
+      const [table] = node.arguments as AstNode[];
+      const access = ancestors[ancestors.length - 1];
+      const call = ancestors[ancestors.length - 2];
+      if (table?.type === "Identifier" && tables.has(table.name as string)
+        && access?.type === "MemberExpression" && nameOf(access.property) === "set" && call?.type === "CallExpression") {
+        const argument = (call.arguments as AstNode[])[0];
+        const answers = !isNode(argument) || argument.type !== "ObjectExpression"
+          || (argument.properties as AstNode[]).some((property) =>
+            property.type === "SpreadElement" || nameOf(property.key) === "resolvedByUserId");
+        if (answers) {
+          // The whole chain: climb while this node is the object of a member access or the callee of a call.
+          let top: AstNode = node;
+          for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+            const parent = ancestors[index]!;
+            if ((parent.type === "MemberExpression" && parent.object === top) || (parent.type === "CallExpression" && parent.callee === top)) {
+              top = parent;
+            } else break;
+          }
+          writes.push({
+            file, line: lineOf(node.start), functionName: scope.length > 0 ? scope.join(" > ") : "<module>",
+            funnelled: /\bresolveTaskInteraction\(/.test(text.slice(top.start, (top as { end: number }).end)),
+          });
+        }
+      }
+    }
+    ancestors.push(node);
+    for (const child of children(node)) visit(child, ancestors, scope);
+    ancestors.pop();
+  };
+  visit(program, [], []);
+  return writes;
+}
+
+/** Every interaction answer in `server/src`, paths relative to it. */
+export function scanInteractionAnswerWrites(serverSrc: string): InteractionAnswerWrite[] {
+  return sourceFiles(serverSrc).flatMap((full) =>
+    findInteractionAnswerWrites(path.relative(serverSrc, full).split(path.sep).join("/"), readFileSync(full, "utf8")));
+}

@@ -12868,7 +12868,8 @@ export function issueService(db: Db) {
                 ),
               )
               .returning()
-              .then((rows) => addCheckoutPerson(tx, rows[0] ?? null, current.assigneeAgentId));
+              // Only an agent run reaches this adoption (it needs a checkout run); a person's checkout has none.
+              .then((rows) => rows[0] ?? null);
           });
           if (adopted) {
             const [enriched] = await withIssueLabels(db, [adopted]);

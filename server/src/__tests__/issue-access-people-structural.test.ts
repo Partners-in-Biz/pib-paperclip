@@ -1,7 +1,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { findTaskTextWrites, scanTaskTextWrites } from "./helpers/task-text-writers.js";
+import {
+  findInteractionAnswerWrites,
+  findTaskTextWrites,
+  scanInteractionAnswerWrites,
+  scanTaskTextWrites,
+} from "./helpers/task-text-writers.js";
 
 /**
  * PAR-17366 structural spec (plan PAR-16697 rev 4, stage 1a; census PAR-17364
@@ -85,6 +90,26 @@ describe("task text is written only in listed functions (PAR-16697 stage 1a stru
     ]);
   });
 
+  it("each way to write one fails it: other receiver, insert, bulk insert, a second function in a listed file", () => {
+    const seeded = `
+      import { issues, issues as table } from "@paperclipai/db";
+      export async function setIssueTitleTwin(trx: any) {
+        await trx.update(table).set({ parentId: null });
+      }
+      export async function insertOne(client: any) {
+        await client.insert(issues).values({ title: "x" });
+      }
+      export async function bulk(tx: any, rows: unknown[]) {
+        await insertRowsInChunks(tx, table, rows);
+      }
+    `;
+    expect(violations(findTaskTextWrites("services/issue-title.ts", seeded))).toEqual([
+      "services/issue-title.ts:4 setIssueTitleTwin writes parentId outside the listed functions",
+      "services/issue-title.ts:7 insertOne writes assigneeAgentId, assigneeUserId, description, parentId, title outside the listed functions",
+      "services/issue-title.ts:10 bulk writes assigneeAgentId, assigneeUserId, description, parentId, title outside the listed functions",
+    ]);
+  });
+
   it("a listed person action that drops its people writer fails it", () => {
     const seeded = `
       import { issues } from "@paperclipai/db";
@@ -94,6 +119,65 @@ describe("task text is written only in listed functions (PAR-16697 stage 1a stru
     `;
     expect(violations(findTaskTextWrites("services/issue-title.ts", seeded))).toEqual([
       "services/issue-title.ts:4 setIssueTitle (F16 title route) no longer calls a people writer",
+    ]);
+  });
+});
+
+/**
+ * F13: an interaction update that names `resolvedByUserId` pipes its rows into
+ * `resolveTaskInteraction`, unless listed here with the census reason it is no
+ * person's answer (or the person was added by the comment that caused it, F5).
+ */
+const NOT_AN_ANSWER: Record<string, string> = {
+  "services/agent-conversations.ts > prepareConversationTurn": "chat message; its comment adds the person (F5)",
+  "services/issue-thread-interactions.ts > supersedeOnboardingTaskQuestionsMovedToChat": "system: questions moved to chat",
+  "services/issue-thread-interactions.ts > expireStaleRequestConfirmationTarget > expireInTransaction": "system expiry",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > cancelPendingForDeletedAddressee": "system cancel",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > sweepSupersededPendingRequestConfirmations": "system sweep",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > create": "agent's newer request supersedes its own (F12)",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > expireRequestConfirmationsSupersededByComment":
+    "expiry by a comment; the comment adds its person (F5)",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > expireRequestConfirmationsSupersededByHistoricalComments":
+    "expiry by existing comments; their authors were added when they wrote them (F5)",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > expireStaleRequestConfirmationsForIssueDocument":
+    "expiry by a document write; the write adds its person (F8)",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > expirePendingInteractionsForTerminalIssue": "system expiry on a closed task",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > withdrawInteraction": "author withdraws (F14, agent write)",
+  "services/issue-thread-interactions.ts > issueThreadInteractionService > cancelQuestions": "author cancels (F14, agent write)",
+  "services/tool-gateway.ts > createToolGatewayService > reflectToolActionInteractionLifecycle": "system projection of a tool action's state",
+};
+
+function answerViolations(writes: ReturnType<typeof findInteractionAnswerWrites>) {
+  return writes
+    .filter((write) => !write.funnelled && !NOT_AN_ANSWER[`${write.file} > ${write.functionName}`])
+    .map((write) => `${write.file}:${write.line} ${write.functionName} answers an interaction without resolveTaskInteraction`);
+}
+
+describe("interaction answers go through resolveTaskInteraction (census F13)", () => {
+  it("every interaction answer in server/src is funnelled or listed", () => {
+    const writes = scanInteractionAnswerWrites(SERVER_SRC);
+    expect(writes.filter((write) => write.funnelled).length).toBeGreaterThanOrEqual(13);
+    expect(answerViolations(writes)).toEqual([]);
+    const seen = new Set(writes.map((write) => `${write.file} > ${write.functionName}`));
+    expect(Object.keys(NOT_AN_ANSWER).filter((key) => !seen.has(key))).toEqual([]);
+  });
+
+  it("a seeded answer outside the funnel fails it, under any receiver or table alias", () => {
+    const seeded = `
+      import { issueThreadInteractions as answers } from "@paperclipai/db";
+      export async function quietAnswer(trx: any, userId: string) {
+        await trx.update(answers).set({ status: "accepted", resolvedByUserId: userId }).where(1);
+      }
+      export async function opaqueAnswer(db: any, patch: object) {
+        await db.update(answers).set(patch).returning();
+      }
+      export async function funnelled(tx: any, userId: string) {
+        await tx.update(answers).set({ resolvedByUserId: userId }).returning().then((rows: any) => resolveTaskInteraction(tx, rows));
+      }
+    `;
+    expect(answerViolations(findInteractionAnswerWrites("services/seeded.ts", seeded))).toEqual([
+      "services/seeded.ts:4 quietAnswer answers an interaction without resolveTaskInteraction",
+      "services/seeded.ts:7 opaqueAnswer answers an interaction without resolveTaskInteraction",
     ]);
   });
 });
