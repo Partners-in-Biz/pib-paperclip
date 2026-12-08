@@ -330,19 +330,28 @@ export function projectRoutes(db: Db) {
   });
 
   router.get("/projects/:id/git-authorization", async (req, res) => {
+    // PAR-17397 5.6: a run or key working for a restricted person gets 403 `MEMBER_RESTRICTED`.
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
     assertBoard(req);
     const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
-    if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
+    if (!project) return;
+    // PAR-17397 4.3: his own session never sees whose authorization it is when it is another person's.
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    if (!(await assertProjectReadAllowed(req, res, project))) return;
     if (!req.actor.userId) throw forbidden("A signed-in user is required");
-    res.json(await projectGitAuthorizationService(db).read(project.companyId, project.id, req.actor.userId));
+    res.json(await projectGitAuthorizationService(db).read(project.companyId, project.id, req.actor.userId, personId ? { personId } : null));
   });
 
   router.put("/projects/:id/git-authorization", validate(z.object({ grantId: z.string().uuid().nullable() }).strict()), async (req, res) => {
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
     assertBoard(req);
     const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
-    if (!project || !(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
+    if (!project) return;
+    // PAR-17397 4.3: he sets his own and clears it when it is his; another person's stays.
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    if (!(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
     if (!req.actor.userId) throw forbidden("A signed-in user is required");
-    res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId));
+    res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId, personId ? { personId } : null));
   });
 
   router.put("/projects/:id/repositories", validate(z.object({ repositoryIds: z.array(z.string().regex(/^\d+$/)) })), async (req, res) => {

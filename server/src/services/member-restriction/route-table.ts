@@ -61,6 +61,7 @@ const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-no
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
 const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
+const GIT_AUTHORIZATION_TEST = "server/src/__tests__/member-restriction-git-authorization.test.ts";
 
 export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntry[] = [
   // C4b-1a (PAR-12730): the task routes of `routes/issues.ts`. Comments,
@@ -194,11 +195,13 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   // so a run or key working for him gets 403 (F2).
   { method: "GET", path: "/api/companies/:companyId/project-repositories", class: "open", test: REPOSITORIES_TEST },
   { method: "PUT", path: "/api/projects/:id/repositories", class: "open", test: REPOSITORIES_TEST },
-  // Closed: git authorization is the company's tool access (4.6 "tool
-  // access"); runtime services need `runtime:*`, which the action list
-  // denies; deleting a project, as deleting a task, is the owner's.
-  { method: "GET", path: "/api/projects/:id/git-authorization", class: "closed" },
-  { method: "PUT", path: "/api/projects/:id/git-authorization", class: "closed" },
+  // PAR-17397 4.3 (PAR-17408): he sets his own background GitHub authorization
+  // and clears it when it is his; another person's is neither shown nor
+  // replaced. Each handler also calls the own-project-config seam (F2).
+  { method: "GET", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
+  { method: "PUT", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
+  // Closed: runtime services need `runtime:*`, which the action list denies;
+  // deleting a project, as deleting a task, is the owner's.
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-services/:action", class: "closed" },
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-commands/:action", class: "closed" },
   { method: "DELETE", path: "/api/projects/:id", class: "closed" },
