@@ -419,6 +419,43 @@ describe("reply issues: follow-ups and client projects", () => {
     expect(created.projectId).toBe("proj-web");
   });
 
+  it("resolves a multi-company contact to their sole company with a linked project, or lists all linked companies when multiple have projects", async () => {
+    const t = setup({ ...JEV_CONFIG, triageIssueAssignee: "agent-42" });
+    t.store.crm.push(
+      { kind: "company", id: "co-hold", name: "Intellidrive", domain: "intellidrive.co.za", emails: [], accountIds: [] },
+      { kind: "company", id: "co-brand", name: "Covalonic", domain: "covalonic.com", emails: [], accountIds: [] },
+      { kind: "contact", id: "ct-jaco", name: "Jaco", domain: null, emails: ["jaco@intellidrive.co.za"], accountIds: ["co-hold", "co-brand"] },
+    );
+    await rememberClientProjects(t.host.ctx, CO, {
+      clientKind: "company",
+      clientRef: "co-brand",
+      projects: [{ projectId: "proj-cov", kind: "website" }],
+      updatedAt: new Date().toISOString(),
+    });
+    t.gmail.jevResponse = needsReply();
+    t.gmail.addMessage({ id: "mc1", threadId: "th-mc1", headers: { From: "Jaco <jaco@intellidrive.co.za>", Subject: "Small request" }, snippet: "Can we update the button?" });
+    await syncAccount(t.env, await t.loaded(), { ...t.store.accounts.get("acc-1")! }, await t.run());
+    const single = [...t.host.issues.values()][0]!;
+    expect(single.projectId).toBe("proj-cov");
+
+    // When a contact has TWO companies with linked projects and the email is ambiguous, don't guess — list all linked companies on the issue.
+    t.store.crm.push(
+      { kind: "company", id: "co-igen", name: "iGen", domain: "igen.co.za", emails: [], accountIds: [] },
+      { kind: "company", id: "co-penny", name: "Penny", domain: null, emails: [], accountIds: [] },
+      { kind: "company", id: "co-saga", name: "SA Gun Auctions", domain: "sagunauctions.co.za", emails: [], accountIds: [] },
+      { kind: "contact", id: "ct-werner", name: "Werner Vos", domain: null, emails: ["wernervos@igen.co.za"], accountIds: ["co-igen", "co-saga", "co-penny"] },
+    );
+    await rememberClientProjects(t.host.ctx, CO, { clientKind: "company", clientRef: "co-penny", projects: [{ projectId: "proj-penny", kind: "website" }], updatedAt: new Date().toISOString() });
+    await rememberClientProjects(t.host.ctx, CO, { clientKind: "company", clientRef: "co-saga", projects: [{ projectId: "proj-saga", kind: "website" }], updatedAt: new Date().toISOString() });
+    t.gmail.addMessage({ id: "mc2", threadId: "th-mc2", headers: { From: "Werner Vos <wernervos@igen.co.za>", Subject: "Exclusive Auctions" }, snippet: "1. Regte Logo insit 2. Verwyder Categories" });
+    await syncAccount(t.env, await t.loaded(), { ...t.store.accounts.get("acc-1")! }, await t.run());
+    const multi = [...t.host.issues.values()].find((i) => i.originId === "mailbox:reply:acc-1:th-mc2")!;
+    expect(multi.projectId).toBeUndefined();
+    expect(String(multi.description)).toContain("contact:ct-werner");
+    expect(String(multi.description)).toContain("Penny (`company:co-penny`, project linked)");
+    expect(String(multi.description)).toContain("SA Gun Auctions (`company:co-saga`, project linked)");
+  });
+
   describe("replyIssueClient", () => {
     const row = (clientSource: string | null, email = "ann@client.co.za") =>
       ({ client_kind: "company", client_ref: "co-1", from_addr: { email }, triage: { clientSource } }) as unknown as MessageRow;

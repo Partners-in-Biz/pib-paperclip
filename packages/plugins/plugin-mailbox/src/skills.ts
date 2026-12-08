@@ -47,10 +47,12 @@ Never answer a legal threat or a money question you cannot check: ask the owner.
 ## One issue per thread, in the client's project
 A thread keeps its one "Reply needed" issue. New mail that needs a reply reopens it if it was closed, or wakes you if it was blocked, with a comment naming the new message: answer that message, not only the first one.
 
-The issue opens in the client's own project when the sender is a reliable match: an outside sender the CRM knows, a client mail mapping, or a person's correction. Mail from our own staff and Jev's guesses open with no project. Work beyond a reply (a fix, a build, a publish) goes in a child issue in the project it belongs to: \`partnersinbiz.crm:list-client-projects\` lists a client's projects, and platform work goes in the company's own platform project. Unsure which project: say so and do not guess, because the project decides the repository.
+The issue opens in the client's own project when the sender is a reliable match: an outside sender the CRM knows, a client mail mapping, or a person's correction. When a sender contact belongs to several CRM companies, the Mailbox checks all of that contact's companies and their projects (listing them on the issue if more than one company has projects). Mail from our own staff and Jev's guesses open with no project. Work beyond a reply (a fix, a build, a change list, a publish) **must** go in a child issue in the project it belongs to: \`partnersinbiz.crm:list-client-projects\` lists a client's projects (including projects across all companies linked to a contact or sibling companies of a projectless holding company), and platform work goes in the company's own platform project. Unsure which project: still open the child issue with no project, assign it to Engineering/PiB to route, and say so — do not guess, because the project decides the repository, and never skip creating the child issue.
 
 ## Closing a "Reply needed" issue
-When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means the thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, or \`correct-triage\` set needsReply false because no reply is needed.
+When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means:
+- The thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, OR \`correct-triage\` set \`needsReply: false\`.
+- If the mail asks for changes, fixes, builds, or deliverables (\`asksForWork\`), a child issue was opened after that mail arrived (or \`correct-triage\` set \`asksForWork: false\` when no work ticket is needed). Never close \`done\` with only a holding draft and a passive comment saying someone else should escalate or decide — open the child issue, call \`partnersinbiz.cockpit:ask-owner\`, or mark the issue \`blocked\` if a tool fails.
 
 ## Do-not-email list
 - A message whose subject or first line is "unsubscribe" or "stop" (the unsubscribe header sends one) puts the sender on the list for marketing mail. The list is per sender: an opt-out on a client's mailbox is that client's list, the company's own mailbox has its own.
@@ -76,7 +78,7 @@ Details and troubleshooting: \`references/email-provider.md\`.
 A client's website form or a BCC copy that arrives in a company mailbox is the client's, not the company's own lead. \`list-client-mail-maps\` shows the mappings and the sender domains of mail that looks like a client's but is not mapped; \`map-client-mail\` maps a domain or address to a client (find the client with \`partnersinbiz.crm:find-records\` first), and \`remove-client-mail-map\` undoes one. Mapped mail is filed under the client and its leads go to the CRM in the client's scope. Details: \`references/client-mail.md\`.
 
 ## Triage
-- \`correct-triage\` fixes the category, urgency, needsReply or client (\`company:<id>\`, \`contact:<id>\`, \`none\`). Corrections improve the accuracy stats.
+- \`correct-triage\` fixes the category, urgency, needsReply, asksForWork or client (\`company:<id>\`, \`contact:<id>\`, \`none\`). Corrections improve the accuracy stats.
 
 ## Mail other plugins send
 - Billing, Payroll, CRM, Campaigns and others send through the Mailbox with events. \`mail-status\` with the request key shows sent, retrying, or failed and why.

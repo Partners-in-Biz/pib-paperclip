@@ -144,6 +144,7 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
       category,
       urgency: { type: "integer", minimum: 0, maximum: 3, description: "0 can wait, 1 normal, 2 soon, 3 urgent." },
       needsReply: { type: "boolean", description: "Whether it needs a written reply from us." },
+      asksForWork: { type: "boolean", description: "Whether the email asks for changes, fixes, builds, or project work beyond a reply. Set false only when no child work issue is needed." },
       client: str("company:<crm id>, contact:<crm id>, or none."),
     }),
   },

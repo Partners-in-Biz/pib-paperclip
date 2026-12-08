@@ -557,7 +557,8 @@ export const CRM_TOOLS: PluginToolDeclaration[] = [
   {
     name: "list-client-projects",
     displayName: "List client projects",
-    description: "The Paperclip projects (code folders) that belong to a client, each with its kind, and the company's projects that belong to no client yet (suggested ones match the client's name).",
+    description:
+      "The Paperclip projects (code folders) that belong to a client, each with its kind, and the company's projects that belong to no client yet (suggested ones match the client's name). For a contact, also returns linkedCompanies and relatedCompanyProjects across all companies that contact belongs to. For a company with no direct projects, also returns relatedCompanyProjects from sibling companies that share its contacts.",
     parametersSchema: schema(["client"], { client: P.client }),
   },
   {

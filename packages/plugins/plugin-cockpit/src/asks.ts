@@ -17,7 +17,7 @@
  *   events.
  */
 import type { PluginEvent, ToolRunContext } from "@paperclipai/plugin-sdk";
-import { askAnsweredKey, askCardProblems, askEffectComment, askEffectKeys, emitAskAnswered, runAskEffect, type AskAnswered, type AskEffectResult } from "@partnersinbiz/pib-plugin-kit";
+import { ASK_KINDS_NEEDING_SCREEN, askAnsweredKey, askCardProblems, askEffectComment, askEffectKeys, emitAskAnswered, runAskEffect, type AskAnswered, type AskEffectResult } from "@partnersinbiz/pib-plugin-kit";
 import { recordActivity } from "./activity.js";
 import { askComment, AskError, ASK_LIMITS, describeEffect, INTERNAL_EFFECTS, parseAskInput, unreadableIssueMessage, wakeReason, type AskEffect, type AskInput, type AskKind, type AskView } from "./ask-model.js";
 import { readDecisionRights, routeAskToSeat } from "./decision-rights.js";
@@ -375,12 +375,18 @@ export async function askOwner(env: Env, run: Pick<ToolRunContext, "agentId" | "
     if (INTERNAL_EFFECTS.has(input.effect.key)) throw new AskError(`${input.effect.key} is not an effect an agent may ask for: only the Cockpit's own questions use it.`);
     if (input.effect.key.startsWith("cockpit.") && !askEffectKeys().includes(input.effect.key)) throw new AskError(`${input.effect.key} is not an effect the Cockpit knows.`);
   }
-  // A card with no deep link, a grant with no steps, or an effect on a money question is refused here, so the owner never has to hunt for the screen.
-  const problems = askCardProblems({ kind: input.kind, links: input.links, steps: input.steps, effect: input.effect });
-  if (problems.length > 0) throw new AskError(`The question is not ready to send:\n- ${problems.join("\n- ")}`);
   const issue = await env.ctx.issues.get(input.issueId, companyId).catch(() => null);
   if (!issue) throw new AskError(unreadableIssueMessage(input.issueId));
   if (CLOSED.has(String(issue.status))) throw new AskError(`Issue ${issue.identifier ?? issue.id} is closed. Ask on an open issue: the one waiting for the answer.`);
+  // For plain decisions and info questions, auto-link the issue itself when the agent omitted `links` so escalations never fail on link boilerplate; grant/money/legal still require the exact screen link.
+  if (input.links.length === 0 && !ASK_KINDS_NEEDING_SCREEN.includes(input.kind)) {
+    const prefix = await prefixOf(env, companyId);
+    const ref = issue.identifier ?? issue.id;
+    input.links = [{ label: issue.identifier ? `${issue.identifier}: ${issue.title}`.slice(0, 80) : "Issue", href: prefix ? `/${prefix}/issues/${ref}` : `/issues/${ref}` }];
+  }
+  // A card with no deep link, a grant with no steps, or an effect on a money question is refused here, so the owner never has to hunt for the screen.
+  const problems = askCardProblems({ kind: input.kind, links: input.links, steps: input.steps, effect: input.effect });
+  if (problems.length > 0) throw new AskError(`The question is not ready to send:\n- ${problems.join("\n- ")}`);
   const now = env.now().toISOString();
 
   // Decision rights: only a hard stop reaches the owner. Anything else goes to the seat that decides its class, here and now.

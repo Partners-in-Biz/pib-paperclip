@@ -1663,6 +1663,7 @@ async function correctTriageFor(companyId: string, messageId: string, params: Re
     category: optionalString(params, "category") ?? null,
     urgency: params.urgency == null || params.urgency === "" ? null : Number(params.urgency),
     needsReply: typeof params.needsReply === "boolean" ? params.needsReply : null,
+    asksForWork: typeof params.asksForWork === "boolean" ? params.asksForWork : null,
     client: optionalString(params, "client") ?? null,
   };
   const e = requireEnv();

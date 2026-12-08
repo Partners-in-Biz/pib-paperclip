@@ -64,6 +64,8 @@ export interface StoredTriage {
   category: MailCategory | null;
   urgency: number | null;
   needsReply: number | null;
+  /** Probability (0..1) that the email asks for changes, fixes, builds, or project work beyond a reply. */
+  asksForWork?: number | null;
   phishing: number | null;
   /** Confidence of the category answer (1 for deterministic, null for rules). */
   confidence: number | null;

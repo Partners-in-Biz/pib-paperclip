@@ -47,6 +47,7 @@ describe("triage with Jev", () => {
         category: { type: "choice", choice: "lead", probabilities: { lead: 0.9, other: 0.1 }, confidence: 0.9 },
         urgency: { type: "score", score: 2.2, legend: {}, probabilities: { "2": 0.8, "3": 0.2 }, confidence: 0.8 },
         needs_reply: { type: "noul", noul: 0.93 },
+        asks_for_work: { type: "noul", noul: 0.12 },
         phishing: { type: "noul", noul: 0.02 },
       })();
     };
@@ -64,14 +65,14 @@ describe("triage with Jev", () => {
     expect(String(request.state.snippet).length).toBeLessThanOrEqual(500);
     expect(JSON.stringify(request.state)).not.toContain("jo@newbiz.co.za");
     expect(request.model).toBe("gemini-decision-1");
-    expect(Object.keys(request.questions).sort()).toEqual(["category", "needs_reply", "phishing", "urgency"]);
+    expect(Object.keys(request.questions).sort()).toEqual(["asks_for_work", "category", "needs_reply", "phishing", "urgency"]);
     expect(Object.keys(request.questions.category!.criteria as object).sort()).toEqual([...MAIL_CATEGORIES].sort());
     expect((request.questions.urgency!.criteria as unknown[]).length).toBe(4);
 
     const row = store.messages.get("gm_acc-1_j1")!;
     expect(row.triage).toMatchObject({ category: "lead", urgency: 2.2, needsReply: 0.93, phishing: 0.02, confidence: 0.9, source: "jev", labels: ["PiB/Lead", "PiB/Needs reply"] });
     expect(row.category).toBe("lead");
-    expect(host.decisions.map((d) => d.question_key).sort()).toEqual(["category", "needs_reply", "phishing", "urgency"]);
+    expect(host.decisions.map((d) => d.question_key).sort()).toEqual(["asks_for_work", "category", "needs_reply", "phishing", "urgency"]);
     expect(host.decisions.every((d) => d.purpose === "mail-triage" && d.subject_id === row.id)).toBe(true);
     expect(gmail.labels.map((l) => l.name)).toEqual(expect.arrayContaining(["PiB/Lead", "PiB/Needs reply"]));
     const event = host.emitted.find((e) => e.name === MAIL_EVENTS.received)!;
@@ -127,6 +128,48 @@ describe("deterministic triage", () => {
     expect(store.messages.get("gm_acc-1_d2")!.triage).toMatchObject({ clientKind: "contact", clientRef: "crm-ct-2" });
     // Domain match (not free mail) finds the company too.
     expect(store.messages.get("gm_acc-1_d3")!.triage).toMatchObject({ clientKind: "company", clientRef: "crm-co-1", clientSource: "domain" });
+  });
+
+  it("does not lock a multi-company contact onto accountIds[0]: matches by text, single-project company, or stays on contact", async () => {
+    const { gmail, env, account, loaded, run, store, host } = setup();
+    const igen: CrmClientRow = { kind: "company", id: "co-igen", name: "iGen", domain: "igen.co.za", emails: [], accountIds: [] };
+    const saga: CrmClientRow = { kind: "company", id: "co-saga", name: "SA Gun Auctions", domain: "sagunauctions.co.za", emails: [], accountIds: [] };
+    const penny: CrmClientRow = { kind: "company", id: "co-penny", name: "Penny", domain: null, emails: [], accountIds: [] };
+    const werner: CrmClientRow = {
+      kind: "contact",
+      id: "ct-werner",
+      name: "Werner Vos",
+      domain: null,
+      emails: ["wernervos@igen.co.za"],
+      accountIds: ["co-igen", "co-saga", "co-penny"],
+    };
+    store.crm = [igen, saga, penny, werner];
+    const { rememberClientProjects } = await import("@partnersinbiz/pib-plugin-kit");
+    await rememberClientProjects(host.ctx, CO, {
+      clientKind: "company",
+      clientRef: "co-penny",
+      projects: [{ projectId: "proj-penny", kind: "website" }],
+      updatedAt: new Date().toISOString(),
+    });
+    await rememberClientProjects(host.ctx, CO, {
+      clientKind: "company",
+      clientRef: "co-saga",
+      projects: [{ projectId: "proj-saga", kind: "website" }],
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Mentioning "Penny" picks Penny directly even though iGen is accountIds[0].
+    gmail.addMessage({ id: "w1", headers: { From: "Werner Vos <wernervos@igen.co.za>", Subject: "Penny home page changes" }, snippet: "1. Regte logo insit 2. Verwyder categories" });
+    // Ambiguous subject ("Exclusive Auctions") stays on contact:ct-werner rather than locking onto projectless iGen.
+    gmail.addMessage({ id: "w2", headers: { From: "Werner Vos <wernervos@igen.co.za>", Subject: "Exclusive Auctions" }, snippet: "1. Regte Logo insit 2. Sit Upcoming auctions in" });
+    await syncAccount(env, await loaded(), account, await run());
+
+    const m1 = store.messages.get("gm_acc-1_w1")!;
+    expect(m1.triage).toMatchObject({ clientKind: "company", clientRef: "co-penny", clientSource: "email" });
+    expect(m1.triage?.asksForWork).toBeGreaterThanOrEqual(0.7);
+    const m2 = store.messages.get("gm_acc-1_w2")!;
+    expect(m2.triage).toMatchObject({ clientKind: "contact", clientRef: "ct-werner", clientSource: "email" });
+    expect(m2.triage?.asksForWork).toBeGreaterThanOrEqual(0.7);
   });
 
   it("links a reply to the plugin message it answers, by In-Reply-To or by thread", async () => {

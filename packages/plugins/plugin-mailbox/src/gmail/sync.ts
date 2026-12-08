@@ -47,7 +47,7 @@ import { errorMessage, type Env } from "./env.js";
 import { decodeEncodedWords, headerMap, isBounceMail, isBulkMail, parseAddressList, parseMessageIds } from "./headers.js";
 import { ensureLabelIds } from "./labels.js";
 import { withGmail } from "./tokens.js";
-import { opensReplyTask, triageMessage, type TriageRunContext } from "./triage.js";
+import { opensReplyTask, senderContactLookup, triageMessage, type TriageRunContext } from "./triage.js";
 import type { AccountRow, AttachmentMeta, BounceInfo, ClientMapRow, CrmClientRow, MessageRow, NewGmailMessage } from "./types.js";
 import { suppressFromInbound } from "../suppression.js";
 import { replyOrigin, unansweredMessage } from "../done-checks.js";
@@ -551,11 +551,55 @@ async function threadSourceProjectId(env: Env, companyId: string, threadId: stri
   return undefined;
 }
 
+export interface SenderContactContext {
+  contact: CrmClientRow | null;
+  companies: Array<{ id: string; name: string; projectId: string | null }>;
+}
+
+/**
+ * Resolves the sender contact's linked companies and their Paperclip projects.
+ * If the matched client (`scope`) has no direct project (for example a holding
+ * company or multi-company contact), falls back to the sender contact's linked
+ * companies and picks a project automatically only when exactly one of those
+ * companies has a linked project (never guesses between two client repos).
+ */
+async function resolveSenderProjectContext(
+  env: Env,
+  companyId: string,
+  row: MessageRow,
+  scope: ClientScope,
+): Promise<{ projectId: string | null; sender: SenderContactContext }> {
+  const { projectId: directProjectId } = await resolveClientProjectId(env.ctx, companyId, scope, { kind: "website", verify: false });
+  const lookup = await senderContactLookup(env.store, row.company_id, row.from_addr?.email ?? null);
+  const companies: SenderContactContext["companies"] = [];
+  for (const co of lookup.companies) {
+    const { projectId } = await resolveClientProjectId(env.ctx, companyId, { kind: "company", id: co.id }, { kind: "website", verify: false });
+    companies.push({ id: co.id, name: co.name, projectId });
+  }
+  let projectId = directProjectId;
+  if (!projectId && scope && companies.length > 0) {
+    const withProject = companies.filter((co) => co.projectId);
+    if (withProject.length === 1) projectId = withProject[0]!.projectId;
+  }
+  return { projectId, sender: { contact: lookup.contact, companies } };
+}
+
+function senderContactLines(sender: SenderContactContext | undefined, inClientProject: boolean): string[] {
+  if (!sender?.contact || sender.companies.length === 0) return [];
+  if (inClientProject && sender.companies.length <= 1) return [];
+  const list = sender.companies
+    .map((co) => `${co.name} (\`company:${co.id}\`${co.projectId ? ", project linked" : ", no project"})`)
+    .join("; ");
+  return [
+    `- Sender contact: ${sender.contact.name} (\`contact:${sender.contact.id}\`) — linked companies: ${list}. Call \`partnersinbiz.crm:list-client-projects\` with \`contact:${sender.contact.id}\` to see every project across their companies.`,
+  ];
+}
+
 async function createReplyIssue(env: Env, loaded: LoadedConfig, account: AccountRow, row: MessageRow, threadId: string, assignee: { assigneeAgentId?: string; assigneeUserId?: string }): Promise<void> {
   const accounts = await env.store.listAccounts(account.company_id);
   const scope = replyIssueClient(row, accounts.map((item) => item.address));
   // The kit trusts the CRM's link here: the Mailbox does not hold projects.read.
-  const { projectId: clientProjectId } = await resolveClientProjectId(env.ctx, loaded.companyId, scope, { kind: "website", verify: false });
+  const { projectId: clientProjectId, sender } = await resolveSenderProjectContext(env, loaded.companyId, row, scope);
   const projectId = clientProjectId ?? await threadSourceProjectId(env, loaded.companyId, threadId);
   const actingUserId = account.owner_user_id && !account.owner_user_id.startsWith("agent:") ? account.owner_user_id : null;
   const input = {
@@ -569,11 +613,11 @@ async function createReplyIssue(env: Env, loaded: LoadedConfig, account: Account
     wake: Boolean(assignee.assigneeAgentId),
     wakeReason: "Mail needs a reply",
   };
-  const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false) });
+  const withoutProject = () => createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, false, sender) });
   let created: { id: string };
   if (projectId) {
     try {
-      created = await createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, true), projectId });
+      created = await createWorkIssue(env.ctx, { ...input, description: replyIssueDescription(row, account.address, true, sender), projectId });
     } catch (error) {
       // A stale link (an archived project) must not cost the reply.
       env.ctx.logger.info("Reply issue not created in the client's project; opening it without one", { messageId: row.id, projectId, error: errorMessage(error) });
@@ -598,17 +642,20 @@ async function handleFollowUp(env: Env, loaded: LoadedConfig, account: AccountRo
   const issueId = await env.store.threadIssueId(account.id, threadId);
   const issue = issueId ? await env.ctx.issues.get(issueId, loaded.companyId) : null;
   if (!issue) return "create";
+  const accounts = await env.store.listAccounts(account.company_id);
+  const scope = replyIssueClient(row, accounts.map((item) => item.address));
+  const { sender } = await resolveSenderProjectContext(env, loaded.companyId, row, scope);
   const closed = issue.status === "done" || issue.status === "cancelled";
   if (closed) {
     const unassigned = !issue.assigneeAgentId && !issue.assigneeUserId;
     await env.ctx.issues.update(issue.id, { status: "todo", ...(unassigned ? await assignee() : {}) }, loaded.companyId);
   }
-  await env.ctx.issues.createComment(issue.id, followUpComment(row, closed), loaded.companyId);
+  await env.ctx.issues.createComment(issue.id, followUpComment(row, closed, sender, Boolean(issue.projectId)), loaded.companyId);
   if (closed || (issue.status !== "in_progress" && issue.status !== "todo")) await wakeIssueWhenIdle(env.ctx, issue.id, loaded.companyId, "New mail on this thread needs a reply");
   return "done";
 }
 
-export function followUpComment(row: MessageRow, reopened: boolean): string {
+export function followUpComment(row: MessageRow, reopened: boolean, sender?: SenderContactContext, inClientProject = false): string {
   const from = row.from_addr ? `${row.from_addr.name ? `${row.from_addr.name} ` : ""}<${row.from_addr.email}>` : "unknown sender";
   return [
     `**New mail on this thread needs a reply**${reopened ? " (reopened)" : ""}.`,
@@ -616,10 +663,13 @@ export function followUpComment(row: MessageRow, reopened: boolean): string {
     `- From: ${from}`,
     `- Subject: ${row.subject}`,
     `- Received: ${row.received_at ?? row.created_at}`,
+    ...senderContactLines(sender, inClientProject),
     "",
     `> ${(row.snippet ?? "").slice(0, 400)}`,
     "",
-    `Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`), then answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`), or \`correct-triage\` it if no reply is needed.`,
+    `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`), then answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`), or \`correct-triage\` it if no reply is needed.`,
+    "2. If this message asks for changes, fixes, builds, or new deliverables, **you must open a child issue** with the full list of requested work (use `partnersinbiz.crm:list-client-projects` on the contact or company to find the project; if unsure which project, still open the child issue with no project and assign it to Engineering/PiB to route — never skip opening it).",
+    "3. Never close this issue `done` with only a comment saying someone else should decide or escalate: if a decision is needed, call `partnersinbiz.cockpit:ask-owner` or open a child issue; if a tool fails, set status to `blocked`.",
   ].join("\n");
 }
 
@@ -657,7 +707,7 @@ export async function openReplyIssues(env: Env, loaded: LoadedConfig, account: A
   return opened;
 }
 
-export function replyIssueDescription(row: MessageRow, accountAddress: string, inClientProject = false): string {
+export function replyIssueDescription(row: MessageRow, accountAddress: string, inClientProject = false, sender?: SenderContactContext): string {
   const t = row.triage;
   const from = row.from_addr ? `${row.from_addr.name ? `${row.from_addr.name} ` : ""}<${row.from_addr.email}>` : "unknown sender";
   return [
@@ -667,17 +717,18 @@ export function replyIssueDescription(row: MessageRow, accountAddress: string, i
     `- Subject: ${row.subject}`,
     `- Category: ${t?.category ?? "unknown"}${t?.clientName ? ` · client ${t.clientName}` : ""}`,
     `- Received: ${row.received_at ?? row.created_at}`,
+    ...senderContactLines(sender, inClientProject),
     "",
     `> ${(row.snippet ?? "").slice(0, 400)}`,
     "",
     `1. Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${row.id}\`)${(row.attachments ?? []).length ? `; open an attachment with \`get-attachment\`` : ""}.`,
     `2. Draft the answer with \`create-draft\` (accountId \`${row.account_id}\`, replyToMessageId \`${row.id}\`) and send it with \`send-draft\` when your delegation allows sending. Log it on the client in the CRM${row.client_ref ? ` (\`${row.client_kind ?? "company"}:${row.client_ref}\`)` : ""}.`,
     inClientProject
-      ? "3. If it asks for work beyond a reply (a fix, a build, a publish), open a child issue with that work. This issue is in the client's own project; use another of the client's projects only if the work belongs there (`partnersinbiz.crm:list-client-projects`)."
-      : "3. If it asks for work beyond a reply (a fix, a build, a publish), open a child issue with that work in the project it belongs to: `partnersinbiz.crm:list-client-projects` lists a client's projects. The client shown above is a hint, so check it against what the mail is about. Platform work goes in PiB Platform. Unsure which project: say so on the child issue and do not guess, because the project decides the repository.",
-    "4. Mark this issue done with what you drafted or sent. Never answer phishing or legal threats: ask the owner instead (`partnersinbiz.cockpit:ask-owner`).",
+      ? "3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work. This issue is in the client's own project; use another of the client's projects only if the work belongs there (`partnersinbiz.crm:list-client-projects`)."
+      : "3. If it asks for work beyond a reply (a fix, a build, a change list, a publish), **open a child issue** with that work in the project it belongs to: `partnersinbiz.crm:list-client-projects` lists a client's projects (for a contact or a company with no direct projects, it also shows projects on their other linked companies). The client shown above is a hint, so check it against what the mail is about. Platform work goes in PiB Platform. Unsure which project: **still open the child issue** with no project, assign it to Engineering/PiB to route, and say so on the child issue — do not guess, because the project decides the repository, and never skip opening the child issue.",
+    "4. Mark this issue done with what you drafted or sent. Never answer phishing or legal threats: ask the owner instead (`partnersinbiz.cockpit:ask-owner`). Never close `done` with only a comment asking someone else to decide or escalate — open a child issue or call `ask-owner` (which routes non-hard-stops to the deciding seat), or set `blocked` if a tool fails.",
     "",
-    "**Done when** the thread has your reply draft or a sent reply, or `correct-triage` says no reply is needed (needsReply false). Closing checks it.",
+    "**Done when** the thread has your reply draft or a sent reply, any requested changes/work has a child issue opened after the mail arrived (or `correct-triage` set `asksForWork: false`), or `correct-triage` says no reply is needed (needsReply false). Closing checks it.",
     "",
     `No access to this mailbox? \`list-mailboxes\` shows your delegation. Ask the owner once (\`partnersinbiz.cockpit:ask-owner\`) to give you access in Mailbox → Mailboxes → Give an agent access.`,
   ].join("\n");
