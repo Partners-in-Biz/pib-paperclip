@@ -88,6 +88,15 @@ import {
 } from "@paperclipai/adapter-codex-local/server";
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/**
+ * `LIKE` pattern for every config path below `prefix`. `%`, `_` and backslash in
+ * the prefix are escaped (Postgres' default `LIKE` escape is backslash), so a
+ * prefix holding a user id (`memberEnv.<userId>`, PAR-17397 5.5) never matches
+ * another person's paths.
+ */
+function likeChildPathPattern(prefix: string): string {
+  return `${prefix.replace(/[\\%_]/g, (char) => `\\${char}`)}.%`;
+}
 const AGENT_ACCESS_CONFIG_PATH_PREFIX = "access.";
 // System consumer id for a durable orphan-sandbox teardown. The cleanup sweep
 // resolves the recorded connection secret under this id so the audit trail
@@ -4226,7 +4235,7 @@ export function secretService(db: Db | DbTransaction) {
               eq(userSecretDeclarations.companyId, companyId),
               eq(userSecretDeclarations.targetType, target.targetType),
               eq(userSecretDeclarations.targetId, target.targetId),
-              like(userSecretDeclarations.configPath, `${pathPrefix}.%`),
+              like(userSecretDeclarations.configPath, likeChildPathPattern(pathPrefix)),
             ));
         }
         if (normalizedRefs.length === 0) return;
@@ -4883,7 +4892,7 @@ export function secretService(db: Db | DbTransaction) {
                   eq(companySecretBindings.targetId, target.targetId),
                   or(
                     eq(companySecretBindings.configPath, pathPrefix),
-                    like(companySecretBindings.configPath, `${pathPrefix}.%`),
+                    like(companySecretBindings.configPath, likeChildPathPattern(pathPrefix)),
                   ),
                 ),
               );
@@ -5153,7 +5162,7 @@ export function secretService(db: Db | DbTransaction) {
               eq(companySecretBindings.companyId, companyId),
               eq(companySecretBindings.targetType, target.targetType),
               eq(companySecretBindings.targetId, target.targetId),
-              like(companySecretBindings.configPath, `${pathPrefix}.%`),
+              like(companySecretBindings.configPath, likeChildPathPattern(pathPrefix)),
             ),
           );
         if (refs.length === 0) return;
@@ -5180,7 +5189,7 @@ export function secretService(db: Db | DbTransaction) {
               eq(userSecretDeclarations.companyId, companyId),
               eq(userSecretDeclarations.targetType, target.targetType),
               eq(userSecretDeclarations.targetId, target.targetId),
-              like(userSecretDeclarations.configPath, `${pathPrefix}.%`),
+              like(userSecretDeclarations.configPath, likeChildPathPattern(pathPrefix)),
             ),
           );
         if (userRefs.length === 0) return;

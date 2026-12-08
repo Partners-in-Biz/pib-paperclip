@@ -1,4 +1,5 @@
 import { projectGitAuthorizationService } from "../services/project-git-authorization.js";
+import { projectMemberEnvService } from "../services/project-member-env.js";
 import { skillAccessRequestContext } from "../services/skill-access.js";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -10,7 +11,7 @@ import { persistActivity, publishActivity } from "../services/activity-log.js";
 import { z } from "zod";
 import { lockedProjectRepositoryIds, normalizeProjectRepositoryUrl, resolveProjectRepositorySelection } from "../services/project-repositories.js";
 import { toolAccessService } from "../services/tool-access.js";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Db } from "@paperclipai/db";
 import { agents, authUsers, companyMemberships, instanceUserRoles, projectAccessMembers } from "@paperclipai/db";
 import { inArray } from "drizzle-orm";
@@ -25,6 +26,7 @@ import {
   isUuidLike,
   matchWorkspaceRuntimeServiceToCommand,
   normalizeProjectUrlKey,
+  updateProjectMemberEnvSchema,
   updateProjectSchema,
   updateProjectWorkspaceSchema,
   workspaceRuntimeControlTargetSchema,
@@ -352,6 +354,56 @@ export function projectRoutes(db: Db) {
     if (!(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
     if (!req.actor.userId) throw forbidden("A signed-in user is required");
     res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId, personId ? { personId } : null));
+  });
+
+  /**
+   * PAR-17397 4.5 (PAR-17410): his private env on a project he can read and edit.
+   * Only his own session under `enforce` with the release switch on reaches it.
+   * A run or key working for him gets 403 `MEMBER_RESTRICTED`; for every other
+   * caller, and for a project he cannot read, in another company or unknown,
+   * the route does not exist (`next()`: today's "API route not found").
+   */
+  async function memberEnvCaller(req: Request, res: Response, next: NextFunction) {
+    if (req.actor.type === "agent") {
+      if (req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
+      next();
+      return null;
+    }
+    const id = req.params.id as string;
+    const project = req.actor.type === "board" && isUuidLike(id) ? await svc.getById(id) : null;
+    if (!project) { next(); return null; }
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    const readable = personId !== null && (await access.decide({
+      actor: req.actor, action: "project:read", resource: { type: "project", companyId: project.companyId, projectId: project.id },
+    })).allowed;
+    if (!personId || !readable) { next(); return null; }
+    if (!(await assertProjectWorkspaceWriteAllowed(req, res, project))) return null;
+    return { project, personId };
+  }
+
+  router.get("/projects/:id/member-env", async (req, res, next) => {
+    const caller = await memberEnvCaller(req, res, next);
+    if (!caller) return;
+    res.json({ bindings: await projectMemberEnvService(db).read(caller.project.id, caller.personId) });
+  });
+
+  router.put("/projects/:id/member-env", async (req, res, next) => {
+    const caller = await memberEnvCaller(req, res, next);
+    if (!caller) return;
+    const parsed = updateProjectMemberEnvSchema.safeParse(req.body);
+    if (!parsed.success) throw unprocessable("Body must be { bindings: { NAME: binding } }");
+    const { project, personId } = caller;
+    const bindings = await projectMemberEnvService(db).replace(
+      { companyId: project.companyId, projectId: project.id, userId: personId, bindings: parsed.data.bindings },
+      { strictMode: strictSecretsMode },
+    );
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: project.companyId, actorType: actor.actorType, actorId: actor.actorId,
+      action: "project.member_env_updated", entityType: "project", entityId: project.id,
+      details: { envKeys: Object.keys(bindings).sort() },
+    });
+    res.json({ bindings });
   });
 
   router.put("/projects/:id/repositories", validate(z.object({ repositoryIds: z.array(z.string().regex(/^\d+$/)) })), async (req, res) => {
