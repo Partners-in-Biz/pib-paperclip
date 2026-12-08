@@ -151,7 +151,9 @@ function nextUtc(now: number, unit: "day" | "month"): number {
   return unit === "day" ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) : Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
 }
 
-const logTo = (ctx: PluginContext): GeminiConn["log"] => (event, fields) => ctx.logger.warn(event, fields);
+/** Kit events carry numbers and constant codes only. Routine ones (`uploaded`, `swept`) go to debug. */
+const logTo = (ctx: PluginContext): GeminiConn["log"] => (event, fields) =>
+  /\.(uploaded|swept)$/.test(event) ? ctx.logger.debug(event, fields) : ctx.logger.warn(event, fields);
 
 /**
  * The `twilio_deleted` step: Deepgram or Gemini by the company's setting. Build it once per tick: the "one new
