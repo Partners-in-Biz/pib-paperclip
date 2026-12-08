@@ -1096,6 +1096,10 @@ function CheckboxConfirmationCard({
   errorMessage: (error: unknown) => string;
   draftKey?: string;
 }) {
+  const validOptionIds = useMemo(
+    () => new Set(interaction.payload.options.map((option) => option.id)),
+    [interaction.payload.options],
+  );
   const restored = draftKey
     ? loadStructuredDraft<{ selected: string[]; reason: string }>(draftKey, {
         selected: interaction.payload.defaultSelectedOptionIds ?? [],
@@ -1105,9 +1109,11 @@ function CheckboxConfirmationCard({
   const [selected, setSelected] = useState(
     () =>
       new Set(
-        restored?.selected ??
+        (
+          restored?.selected ??
           interaction.payload.defaultSelectedOptionIds ??
-          [],
+          []
+        ).filter((id) => validOptionIds.has(id)),
       ),
   );
   const preparingApproval = isInteractionPreparingApproval(interaction);
@@ -1158,7 +1164,11 @@ function CheckboxConfirmationCard({
     setActionError(null);
     try {
       if (action === "accept")
-        await onAcceptInteraction?.(interaction, undefined, [...selected]);
+        await onAcceptInteraction?.(
+          interaction,
+          undefined,
+          [...selected].filter((id) => validOptionIds.has(id)),
+        );
       else await onRejectInteraction?.(interaction, reason.trim() || undefined);
       if (draftKey) clearDraft(draftKey);
     } catch (error) {
@@ -1406,8 +1416,10 @@ function SuggestedTasksCard({
   const [selected, setSelected] = useState(
     () =>
       new Set(
-        restored?.selected ??
-          interaction.payload.tasks.map((task) => task.clientKey),
+        (
+          restored?.selected ??
+          interaction.payload.tasks.map((task) => task.clientKey)
+        ).filter((key) => taskByKey.has(key)),
       ),
   );
   const [rejecting, setRejecting] = useState(false);
@@ -1618,9 +1630,16 @@ function ItemVerdictsCard({
         drafts: Array<[string, VerdictDraft]>;
       }>(draftKey, { page: firstPendingIndex, drafts: [] })
     : null;
+  const validItemIds = useMemo(
+    () => new Set(items.map((candidate) => candidate.id)),
+    [items],
+  );
   const [page, setPage] = useState(restored?.page ?? firstPendingIndex);
   const [drafts, setDrafts] = useState<Map<string, VerdictDraft>>(
-    () => new Map(restored?.drafts ?? []),
+    () =>
+      new Map(
+        (restored?.drafts ?? []).filter(([id]) => validItemIds.has(id)),
+      ),
   );
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1965,7 +1984,7 @@ export function TaskChatCompactInteractionCard({
       {interaction.status === "pending" ? <div className="p-4 space-y-3">
         <h3 className="text-sm font-medium text-foreground">Suggested Task</h3>
         {audienceLabel ? <p className="text-xs text-muted-foreground">{audienceLabel}</p> : null}
-        <SuggestedTasksCard interaction={interaction} onAcceptInteraction={onAcceptInteraction}
+        <SuggestedTasksCard key={interaction.id} interaction={interaction} onAcceptInteraction={onAcceptInteraction}
           onRejectInteraction={onRejectInteraction} errorMessage={errorMessage} draftKey={draftKey} coordinator />
       </div> : <div className="p-4"><ReceiptDisclosure interaction={interaction} externalReferences={externalReferences} compact /></div>}
     </CoordinatorTaskCommitment>;
@@ -2022,6 +2041,7 @@ export function TaskChatCompactInteractionCard({
         />
       ) : interaction.kind === "ask_user_questions" ? (
         <AskUserQuestionsCard
+          key={interaction.id}
           interaction={interaction}
           onSubmitInteractionAnswers={onSubmitInteractionAnswers}
           onCancelInteraction={
@@ -2034,6 +2054,7 @@ export function TaskChatCompactInteractionCard({
         />
       ) : interaction.kind === "request_confirmation" ? (
         <ConfirmationCard
+          key={interaction.id}
           interaction={interaction}
           planDocument={planDocument}
           onAcceptInteraction={onAcceptInteraction}
@@ -2047,6 +2068,7 @@ export function TaskChatCompactInteractionCard({
         />
       ) : interaction.kind === "request_checkbox_confirmation" ? (
         <CheckboxConfirmationCard
+          key={interaction.id}
           interaction={interaction}
           onAcceptInteraction={onAcceptInteraction}
           onRejectInteraction={onRejectInteraction}
@@ -2056,6 +2078,7 @@ export function TaskChatCompactInteractionCard({
         />
       ) : interaction.kind === "suggest_tasks" ? (
         <SuggestedTasksCard
+          key={interaction.id}
           interaction={interaction}
           onAcceptInteraction={onAcceptInteraction}
           onRejectInteraction={onRejectInteraction}
@@ -2064,6 +2087,7 @@ export function TaskChatCompactInteractionCard({
         />
       ) : (
         <ItemVerdictsCard
+          key={interaction.id}
           interaction={interaction}
           onSubmitInteractionVerdicts={onSubmitInteractionVerdicts}
           externalReferences={externalReferences}
