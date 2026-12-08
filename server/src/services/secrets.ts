@@ -5266,16 +5266,20 @@ export function secretService(db: Db | DbTransaction) {
       return normalized;
     },
 
+    // `pathPrefix` (default `env`) is where the env's bindings and declarations
+    // live on the consumer; a member env (PAR-17397 5.5) uses `memberEnv.<userId>`.
     resolveEnvBindings: async (
       companyId: string,
       envValue: unknown,
       context?: Omit<SecretBindingContext, "configPath">,
+      options?: { pathPrefix?: string },
     ): Promise<{ env: Record<string, string>; secretKeys: Set<string>; manifest: RuntimeSecretManifestEntry[] }> => {
       const record = asRecord(envValue);
       if (!record) return { env: {} as Record<string, string>, secretKeys: new Set<string>(), manifest: [] };
       const resolved: Record<string, string> = {};
       const secretKeys = new Set<string>();
       const manifest: RuntimeSecretManifestEntry[] = [];
+      const pathPrefix = options?.pathPrefix ?? "env";
 
       for (const [key, rawBinding] of Object.entries(record)) {
         if (!ENV_KEY_RE.test(key)) {
@@ -5295,8 +5299,8 @@ export function secretService(db: Db | DbTransaction) {
             binding.version,
             context
               ? {
-                  bindingContext: { ...context, configPath: `env.${key}` },
-                  accessContext: { ...context, configPath: `env.${key}` },
+                  bindingContext: { ...context, configPath: `${pathPrefix}.${key}` },
+                  accessContext: { ...context, configPath: `${pathPrefix}.${key}` },
                 }
               : undefined,
           );
@@ -5315,7 +5319,7 @@ export function secretService(db: Db | DbTransaction) {
             context
               ? {
                   ...context,
-                  configPath: `env.${key}`,
+                  configPath: `${pathPrefix}.${key}`,
                   responsibleUserId: context.responsibleUserId ?? null,
                 }
               : undefined,
@@ -5338,16 +5342,18 @@ export function secretService(db: Db | DbTransaction) {
       companyId: string,
       envValue: unknown,
       context: Omit<SecretBindingContext, "configPath">,
+      options?: { pathPrefix?: string },
     ): Promise<MissingRuntimeBinding[]> => {
       const record = asRecord(envValue);
       if (!record) return [];
+      const pathPrefix = options?.pathPrefix ?? "env";
       const secretRefs = Object.entries(record).flatMap(([key, rawBinding]) => {
         if (!ENV_KEY_RE.test(key)) return [];
         const parsed = envBindingSchema.safeParse(rawBinding);
         if (!parsed.success) return [];
         const binding = canonicalizeBinding(parsed.data as EnvBinding);
         if (binding.type !== "secret_ref") return [];
-        return [{ key, configPath: `env.${key}`, secretId: binding.secretId }];
+        return [{ key, configPath: `${pathPrefix}.${key}`, secretId: binding.secretId }];
       });
       const userSecretRefs = Object.entries(record).flatMap(([key, rawBinding]) => {
         if (!ENV_KEY_RE.test(key)) return [];
@@ -5356,7 +5362,7 @@ export function secretService(db: Db | DbTransaction) {
         const binding = canonicalizeBinding(parsed.data as EnvBinding);
         if (binding.type !== "user_secret_ref") return [];
         if (!binding.required || binding.allowMissingOverride) return [];
-        return [{ key, configPath: `env.${key}`, binding }];
+        return [{ key, configPath: `${pathPrefix}.${key}`, binding }];
       });
       if (secretRefs.length === 0 && userSecretRefs.length === 0) return [];
 
