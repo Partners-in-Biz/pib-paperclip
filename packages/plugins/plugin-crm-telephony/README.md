@@ -1,6 +1,6 @@
 # CRM Telephony
 
-Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.6.7 (Deepgram reads recordings from R2; the media pipeline can defer a row and stops at a 240 s tick deadline; PAR-17398). Changes per version: `CHANGELOG.md`.
+Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.7.0 (optional Gemini provider for call transcription and summary, off by default; PAR-17402). Changes per version: `CHANGELOG.md`.
 
 Voice calls, SMS, and WhatsApp messaging integrated with CRM contacts. Secrets are managed exclusively through Paperclip's secrets system; they are never logged or persisted in plain text.
 
@@ -48,6 +48,24 @@ A recording moves `received` (copied to R2) → `downloaded` (R2 copy verified, 
 - No company has a real recorded call yet (PAR-16461), so nothing is transcribed or charged on deploy.
 - No migration.
 - Rollback: roll back to 0.6.6. Deferred rows are picked up again by the old engine, whose claim already filters on `next_attempt_at <= now()`; the transcribe step goes back to failing.
+
+## Gemini provider (0.7.0)
+
+Per company, Telephony settings → Features → Transcription: `deepgram` (default for everyone) or `gemini`. With `gemini`, one background `gemini-4-hydrogen` call (thinking low, JSON schema) transcribes and summarises a recording; the summary step and its Anthropic call are skipped. Code: `src/gemini-transcribe.ts`, kit `gemini-files.ts` and `gemini-spend.ts` (PAR-16199 plan rev 4).
+
+- **Key.** Plugins → CRM Telephony → Configuration → Credentials → `GEMINI_API_KEY` (a billed key). Before any audio goes out, a 1-token `gemini-4-neon` call must answer 200 (paid-tier canary, cached 1 h); otherwise rows wait an hour.
+- **What Gemini takes.** Recordings of at most 30 minutes and 64 MB. Longer ones go to Deepgram when the company has its key, else they wait ("too long for Gemini"). At most one new upload per media-pipeline tick.
+- **Flow.** Tick 1: canary, spend reserved, a slot in instance state `gemini-pending` (at most 20), the R2 WAV uploaded once (Files API, mode M: the model labels agent and contact from the voices), the job started, its handle saved, the row deferred 60 s. Later ticks read the job: running defers 60 s; done stores the transcript (`provider = 'gemini'`; segments keep `channel` and add `speaker` and `labelledBy: "model"`), deletes the job and the file, settles the spend and moves the row to `summarised`.
+- **Failures.** A failed job, or one still running after 20 minutes, may have been charged: it is never retried on Gemini. The row falls back to Deepgram when the company has its key, else it goes `dead`. A refusal Google did not bill retries once. A cap hit, a failed canary or a throwing read (setting, key, spend state, job read) defers the row without a call or an attempt; every request stops 20 s before the tick deadline, and under 60 s left the row defers.
+- **Caps.** USD 3 a UTC month and USD 0.50 a UTC day for this plugin on this instance; one company at most 60% of the day. Each call reserves its worst case first (input 5,000 + 1,800 tokens per minute, `maxOutputTokens` 4,000 + 700 per minute: about USD 0.28 for 30 minutes) and settles to the reported usage.
+- **Finance.** One event per recording: biller `google` with the settled cost (`estimated: false`; `true` when Google reported no usage). No separate summary event.
+- **Cleanup.** Job `gemini-sweep` (every 10 minutes), per company with that company's key: deletes this plugin's uploads older than 10 minutes, and every `gemini-pending` handle older than 30 minutes (job and file); that recording then goes to Deepgram.
+- **Rollback:** set `transcriptionProvider` back to `deepgram`. A job already started for a row is left to the sweeper (deleted within 30 minutes); its reservation stays counted.
+
+### What changes on deploy (0.6.7 → 0.7.0)
+
+- Nothing for any company until its owner picks `gemini`. No migration.
+- New secret field `GEMINI_API_KEY` and new job `gemini-sweep` (no new capability).
 
 ## Build and test
 

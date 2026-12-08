@@ -30,6 +30,7 @@ function makeSettings(overrides?: Partial<TelephonySettings>): TelephonySettings
     callCentsPerMinute: 2,
     transcribeCentsPerMinute: 1,
     summaryCentsPerMinute: 0.2,
+    transcriptionProvider: "deepgram",
     recordingEnabled: false,
     whatsappFrom: null,
     whatsappEnabled: true,

@@ -262,6 +262,13 @@ function TelephonySettingsBody() {
                   <span>{key === "recordingEnabled" ? "Recording" : key === "smsEnabled" ? "SMS" : "WhatsApp"}</span>
                 </label>
               ))}
+              <Field label="Transcription">
+                <Select value={form.transcriptionProvider} onChange={(e) => handleChange("transcriptionProvider", e.currentTarget.value as "deepgram" | "gemini")} disabled={saving} aria-invalid={!!fieldErrors.transcriptionProvider}>
+                  <option value="deepgram">Deepgram, then Anthropic summary (default)</option>
+                  <option value="gemini">Gemini (transcript and summary in one call; needs a paid Gemini API key)</option>
+                </Select>
+                <FieldError message={fieldErrors.transcriptionProvider} />
+              </Field>
             </div>
           </Section>
 

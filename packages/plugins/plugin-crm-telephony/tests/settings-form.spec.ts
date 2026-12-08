@@ -3,7 +3,7 @@ import { toFormState, toSavePayload, validateForm, describeSecretStatus, SECRET_
 import type { TelephonySettings } from "../src/settings.js";
 
 const baseSettings: TelephonySettings = {
-  callCentsPerMinute: 2, transcribeCentsPerMinute: 1, summaryCentsPerMinute: 0.2,
+  callCentsPerMinute: 2, transcribeCentsPerMinute: 1, summaryCentsPerMinute: 0.2, transcriptionProvider: "deepgram",
   recordingEnabled: true, smsEnabled: false, whatsappEnabled: true,
   maxCallsPerDay: 50, maxSmsPerDay: 100, maxWhatsappPerDay: 75, recordingRetentionDays: 30,
   allowedHours: { start: "09:00", end: "17:00", timezone: "Africa/Johannesburg" },
@@ -84,11 +84,12 @@ describe("Settings form utilities", () => {
     expect(errors).toEqual({ maxCallsPerDay: message });
   });
 
-  it("describeSecretStatus lists the credential secrets including ANTHROPIC_API_KEY (the two number secrets are gone)", () => {
+  it("describeSecretStatus lists the credential secrets including ANTHROPIC_API_KEY and GEMINI_API_KEY (the two number secrets are gone)", () => {
     const rows = describeSecretStatus({});
-    expect(rows).toHaveLength(10);
+    expect(rows).toHaveLength(11);
     expect(rows.map((r) => r.name)).not.toContain("TWILIO_ZA_NUMBER");
     expect(rows.map((r) => r.name)).toContain("ANTHROPIC_API_KEY");
+    expect(rows.map((r) => r.name)).toContain("GEMINI_API_KEY");
     expect(rows.every((r) => r.status === "missing")).toBe(true);
   });
 

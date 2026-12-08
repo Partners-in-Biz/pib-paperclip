@@ -27,6 +27,7 @@ export const instanceConfigSchema: JsonSchema = {
         TWILIO_TWIML_APP_SID: secret("Twilio TwiML App SID (optional)", "Not needed: the Dialer places calls through the REST API."),
         TWILIO_WHATSAPP_FROM: secret("Twilio WhatsApp sender (legacy)", "Only read to seed the Numbers list in Telephony settings when it is empty. Add numbers there instead."),
         DEEPGRAM_API_KEY: secret("Deepgram API key", "Transcribes recordings. Only with recording on."),
+        GEMINI_API_KEY: secret("Gemini API key (paid tier)", "Transcribes and summarises recordings when Transcription is set to Gemini in Telephony settings. Must be a billed key."),
         ANTHROPIC_API_KEY: secret("Anthropic API key", "Summarises transcripts. Only with recording on."),
       },
     } as unknown as JsonSchema,
@@ -118,6 +119,12 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Report spend to Finance",
       description: "Sends ended calls and transcribed or summarised recordings to the company's finance ledger as estimates, oldest first, 50 at a time",
       schedule: "* * * * *",
+    },
+    {
+      jobKey: "gemini-sweep",
+      displayName: "Gemini cleanup",
+      description: "Deletes this plugin's Gemini uploads older than 10 minutes and Gemini jobs older than 30 minutes, per company with its own key",
+      schedule: "*/10 * * * *",
     },
   ],
   webhooks: [

@@ -56,7 +56,8 @@ describe("R2 audio source", () => {
 
   it("the worker wires it into the transcribe step; the always-throwing stub is gone", () => {
     const worker = readFileSync(join(here, "../src/worker.ts"), "utf8");
-    expect(worker).toContain("makeTranscribeStep({ audioUrl: makeR2AudioSource() })");
+    expect(worker).toContain("const audioUrl = makeR2AudioSource();");
+    expect(worker).toContain("deepgram: makeTranscribeStep({ audioUrl })");
     expect(worker).not.toContain("R2 infrastructure not yet deployed");
   });
 });
