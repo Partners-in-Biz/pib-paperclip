@@ -107,6 +107,18 @@ export function ownProjectConfigSession(actor: Request["actor"], personId: strin
 }
 
 /**
+ * PAR-17397 4.4a / 5.4: with no run in scope, a restricted authorizer's stored
+ * project authorization may serve the host for `workspace` only when he
+ * attached it (`metadata.attachedByUserId` is his id) and the release switch
+ * is on. Pure: the restriction itself is still read by the caller's rule 4.6a
+ * row 5 check, which this only skips.
+ */
+export function hostCloneOfOwnRepository(metadata: Record<string, unknown> | null | undefined, authorizerId: string): boolean {
+  const stamp = metadata?.attachedByUserId;
+  return typeof stamp === "string" && stamp.length > 0 && stamp === authorizerId && ownProjectConfigReleaseOn();
+}
+
+/**
  * `memberConfig` of the project read: `{ open }` for a bound caller (his own
  * session under `enforce`), `open` false with the release switch off; absent
  * (undefined) for everybody else, so their answer is today's.
