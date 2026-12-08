@@ -90,6 +90,7 @@ import {
 import { isLoopbackHost } from "../url-utils.js";
 import { trustedBoardMutationOrigin } from "../middleware/board-mutation-guard.js";
 import { connectionIntentService } from "../services/connection-intents.js";
+import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 import { redactRemoteUrlCredential } from "../services/remote-url-credentials.js";
 import { connectionIntentDeliveryService } from "../services/connection-intent-delivery.js";
 import type { heartbeatService } from "../services/heartbeat.js";
@@ -954,6 +955,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
             workspaceServices: req.body.workspaceServices,
             redirectUri: oauthRedirectUri(req),
             actor: connectionRequestActor(req),
+            agentWrite: agentTaskWriteFromActor(req.actor),
             ...(personalSubjectUserId ? { subjectUserId: personalSubjectUserId } : {}),
             ...(dedicatedSubjectAgentId ? { subjectAgentId: dedicatedSubjectAgentId } : {}),
             ...(req.body.interactionId ? { interactionId: req.body.interactionId } : {}),
@@ -1042,6 +1044,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
       workspaceServices: req.body.workspaceServices,
       redirectUri: oauthRedirectUri(req),
       actor: connectionRequestActor(req),
+      agentWrite: agentTaskWriteFromActor(req.actor),
       returnTo: oauthBrowserOrigin(req) ?? undefined,
       ...(subjectUserId ? { subjectUserId } : {}),
       ...(subjectAgentId ? { subjectAgentId } : {}),

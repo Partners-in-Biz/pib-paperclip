@@ -19,6 +19,7 @@ import {
 } from "./github-commit-details.js";
 import type { ImportIssueWorkProductRow } from "./import-write-types.js";
 import { githubCredentialsRefused } from "./member-restriction/github-credentials.js";
+import { recordAgentTaskWrite, type AgentTaskWrite } from "./issue-access-people.js";
 
 type IssueWorkProductRow = typeof issueWorkProducts.$inferSelect;
 type WorkProductTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -291,7 +292,13 @@ export function workProductService(
       return row ? toIssueWorkProduct(row) : null;
     },
 
-    createForIssue: async (issueId: string, companyId: string, data: Omit<typeof issueWorkProducts.$inferInsert, "issueId" | "companyId">) => {
+    createForIssue: async (
+      issueId: string,
+      companyId: string,
+      data: Omit<typeof issueWorkProducts.$inferInsert, "issueId" | "companyId">,
+      /** PAR-16697 stage 1b (F15): the agent write of an agent's work product. */
+      agentWrite: AgentTaskWrite | null = null,
+    ) => {
       const row = await db.transaction(async (tx) => {
         await notifyNativeStatusReassessment(tx, { companyId, issueId });
         if (data.type === "pull_request") {
@@ -311,7 +318,7 @@ export function workProductService(
               ),
             );
         }
-        return await tx
+        const inserted = await tx
           .insert(issueWorkProducts)
           .values({
             ...data,
@@ -320,6 +327,8 @@ export function workProductService(
           })
           .returning()
           .then((rows) => rows[0] ?? null);
+        if (inserted) await recordAgentTaskWrite(tx, { companyId, issueId, write: agentWrite });
+        return inserted;
       });
       return row ? toIssueWorkProduct(row) : null;
     },

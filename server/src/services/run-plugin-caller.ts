@@ -99,7 +99,7 @@ function taskIdOf(run: { nativeIssueId: string | null; issueId: string | null; c
  * when the stamp says otherwise, so a merged person's wake never turns into
  * system work. Without either, the stored-wake reading (`unattributed`).
  */
-async function wakeCauseOfRun(
+export async function wakeCauseOfRun(
   executor: Reader,
   run: { id: string; companyId: string; agentId: string; wakeupRequestId: string | null; contextSnapshot: Record<string, unknown> | null },
 ): Promise<ClassedWakeCausingActor> {

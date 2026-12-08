@@ -135,6 +135,7 @@ import {
   READ_CHAT_ATTACHMENT_TOOL_NAME,
   type NativeChatAttachmentReadScope,
 } from "./chat-attachment-read.js";
+import type { AgentTaskWrite } from "../issue-access-people.js";
 
 const EXTERNAL_WORKSPACE_OPERATIONS = new Set(["get_workspace", "list_workspaces", "select_workspace", "prepare_repository", "register_deliverable"]);
 const IMPLEMENTED_OPERATIONS = new Set([
@@ -325,6 +326,11 @@ export class PaperclipRunnerToolAuthority {
   #skillLibraryCache = new SkillLibraryReadCache();
   close() { this.#taskAttachmentCache.close(); this.#skillLibraryCache.close(); }
   constructor(readonly db: Db, readonly binding: Binding) {}
+
+  /** PAR-16697 stage 1b: core writes for the run it executes, so the write is proven. */
+  get #agentWrite(): AgentTaskWrite {
+    return { runId: this.binding.runId, proven: true };
+  }
 
   /** The run that called the tool causes the wakes it starts (PAR-12608 4.7). */
   private causingActor(): WakeCausingActor {
@@ -1699,7 +1705,7 @@ export class PaperclipRunnerToolAuthority {
         const comment = await issueService(tx).addComment(
           this.binding.issueId,
           body,
-          { agentId: this.binding.agentId, runId: this.binding.runId },
+          { agentId: this.binding.agentId, runId: this.binding.runId, agentWrite: this.#agentWrite },
           { authorizationReason: "paperclip_runner_protocol", sourceTrust },
           tx,
         );
@@ -1749,6 +1755,7 @@ export class PaperclipRunnerToolAuthority {
           : requiredString(input.changeSummary),
         createdByAgentId: this.binding.agentId,
         createdByRunId: this.binding.runId,
+        agentWrite: this.#agentWrite,
         sourceTrust,
       });
       const activity = await persistActivity(tx, {
@@ -1979,6 +1986,7 @@ export class PaperclipRunnerToolAuthority {
         originFingerprint: inputFingerprint,
         actorAgentId: this.binding.agentId,
         actorRunId: this.binding.runId,
+        agentWrite: this.#agentWrite,
         idempotencyKey: durableIdempotencyKey,
         onDeduplicated: () => { deduplicated = true; },
       };
@@ -1996,6 +2004,7 @@ export class PaperclipRunnerToolAuthority {
           const readyChild = await issueService(tx).update(child.id, {
             status: "todo",
             actorAgentId: this.binding.agentId,
+            agentWrite: this.#agentWrite,
           }, tx);
           if (readyChild) {
             childStatus = readyChild.status;
@@ -2206,7 +2215,7 @@ export class PaperclipRunnerToolAuthority {
       const updated = changed ? await issueService(tx).update(taskId, {
         companyGuard: this.binding.companyId, assigneeAgentId, assigneeUserId,
         status: target.status === "in_progress" ? "todo" : target.status,
-        statusVersion: target.statusVersion + 1, actorAgentId: this.binding.agentId,
+        statusVersion: target.statusVersion + 1, actorAgentId: this.binding.agentId, agentWrite: this.#agentWrite,
       }, tx) : target;
       if (!updated) throw new Error("paperclip_runner_task_not_found");
       const receipt = {
@@ -2214,7 +2223,7 @@ export class PaperclipRunnerToolAuthority {
         stateRevision: updated.statusVersion, entityRefs: [taskId],
         scheduledWakeIds: changed && assigneeAgentId && updated.status === "todo" ? [`${durableKey}:${updated.statusVersion}`] : [],
       };
-      if (changed) await issueService(tx).addComment(taskId, reason, { agentId: this.binding.agentId, runId: this.binding.runId });
+      if (changed) await issueService(tx).addComment(taskId, reason, { agentId: this.binding.agentId, runId: this.binding.runId, agentWrite: this.#agentWrite });
       const activity = await persistActivity(tx, {
         companyId: this.binding.companyId, actorType: "agent", actorId: this.binding.agentId,
         agentId: this.binding.agentId, runId: this.binding.runId, issueId: taskId,
@@ -2267,6 +2276,7 @@ export class PaperclipRunnerToolAuthority {
       await this.#lockAuthorizedMutationContext(tx as unknown as Db);
       const actor = {
         actorType: "agent", actorId: this.binding.agentId, agentId: this.binding.agentId, runId: this.binding.runId,
+        agentWrite: this.#agentWrite,
       } as const;
       return receiptOnly
         ? setIssueTitle(tx as unknown as Db, this.binding.companyId, this.binding.issueId, titleInput, actor, { receiptOnly: true })
@@ -2380,6 +2390,7 @@ export class PaperclipRunnerToolAuthority {
         blockedByIssueIds,
         actorAgentId: this.binding.agentId,
         actorRunId: this.binding.runId,
+        agentWrite: this.#agentWrite,
       }, tx);
       if (!updated) throw new Error("paperclip_runner_task_not_found");
       return {
@@ -3107,7 +3118,7 @@ export class PaperclipRunnerToolAuthority {
               supersedeOnUserComment: normalizedPayload.supersedeOnUserComment ?? false,
             } : {}),
           },
-        } as never, { agentId: this.binding.agentId, runId: this.binding.runId, userId: null, identityContextId },
+        } as never, { agentId: this.binding.agentId, runId: this.binding.runId, userId: null, identityContextId, agentWrite: this.#agentWrite },
         { replayAcceptedInteractionIds, requireAcceptedReplay });
         if (interaction.sourceRunId !== this.binding.runId) return { interaction, disposition: "duplicate" };
         const activity = await persistActivity(tx, {

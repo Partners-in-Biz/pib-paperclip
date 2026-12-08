@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { activityLog, agentApiKeys, agents, authUsers, chatCompletionDeliveries, chatTaskHandoffs, companyMemberships, heartbeatRuns, issueComments, issueThreadInteractions, issues, projects } from "@paperclipai/db";
+import { activityLog, agentApiKeys, agents, authUsers, chatCompletionDeliveries, chatTaskHandoffs, companyMemberships, heartbeatRuns, issueComments, issueThreadInteractions, issues, projects, runAccessTasks } from "@paperclipai/db";
+import { listTaskPeople } from "../services/issue-access-people.js";
 import type { AgentApiKeyScope } from "@paperclipai/shared";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { sendAgentChatMessage } from "../services/agent-chat-messages.js";
@@ -416,5 +417,30 @@ import { recoveryPostgresSupport as support } from "./helpers/recovery-postgres.
     const detail = await fetch(`${server.apiUrl}/api/companies/${f.companyId}/chats/${f.agentId}`, { headers: { Cookie: cookie } });
     expect(detail.status).toBe(200);
     expect(await detail.json()).toMatchObject({ id: a.conversationId, unreadMessageCount: 0 });
+  });
+  // PAR-16697 stage 1b (review of PR #1645): the chat message is an agent write to the chat task (F1 create, F5 comment).
+  describe("run links on the chat task", () => {
+    const chatTask = async (f: Fixture) => (await f.snapshot()).issues.find(issue => issue.conversationAgentId)!;
+    const people = async (f: Fixture, issueId: string) =>
+      (await listTaskPeople(server.db, { companyId: f.companyId, issueId })).map(row => row.userId ?? `<${row.kind}>`).sort();
+    const linked = async (runId: string) => (await server.db.select({ issueId: runAccessTasks.issueId }).from(runAccessTasks)
+      .where(eq(runAccessTasks.runId, runId))).map(row => row.issueId);
+
+    it.each(["http", "native"])("a run token (%s) links the run and puts its person on the chat", async transport => {
+      const f = await fixture();
+      if (transport === "native") await f.authority.execute({ tool: "send_chat_message", arguments: input, callId: randomUUID() });
+      else expect((await httpSend(f)).status).toBe(201);
+      const chat = await chatTask(f);
+      expect(await linked(f.runId)).toContain(chat.id);
+      expect(await people(f, chat.id)).toEqual([f.responsibleUserId]);
+    });
+
+    it("a long-lived key naming the run leaves an unproven row and no link", async () => {
+      const f = await fixture(), key = await apiKey(f);
+      expect((await keySend(f, key.token)).status).toBe(201);
+      const chat = await chatTask(f);
+      expect(await people(f, chat.id)).toEqual(["<unproven_write>"]);
+      expect(await linked(f.runId)).not.toContain(chat.id);
+    });
   });
 });

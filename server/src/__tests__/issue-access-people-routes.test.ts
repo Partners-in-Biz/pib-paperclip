@@ -370,9 +370,10 @@ describe("issue access people database support", () => {
         chain.push(child.body.id);
         parentId = child.body.id;
       }
-      expect(await people(chain[0]!)).toEqual([MEMBER]);
+      // Stage 1b: each key write also marks its task unproven (and the child inherits that row).
+      expect(await people(chain[0]!)).toEqual(["<unproven_write>", MEMBER]);
       expect(chain).toHaveLength(13);
-      expect(await people(chain[12]!)).toEqual([MEMBER]);
+      expect(await people(chain[12]!)).toEqual(["<unproven_write>", MEMBER]);
     });
 
     it("a delegated task, a follow-up and an unblock task made by a run on the member's task", async () => {
@@ -411,9 +412,11 @@ describe("issue access people database support", () => {
       expect(await people(named.body.id)).toEqual([MEMBER]);
       // A key naming the member's run (header and body) proves no run: the body run is audit data only.
       const byKey = await request(app).post(`/api/companies/${companyId}/issues`).set(asKey(limitedRun))
-        .send({ title: "By key", projectId, parentId: null, status: "backlog", originRunId: limitedRun, authenticatedRunId: limitedRun });
+        .send({ title: "By key", projectId, parentId: null, status: "backlog", originRunId: limitedRun, authenticatedRunId: limitedRun,
+          agentWrite: { runId: limitedRun, proven: true } });
       expect(byKey.status, JSON.stringify(byKey.body)).toBe(201);
-      expect(await people(byKey.body.id)).toEqual([]);
+      // Stage 1b: the key's write leaves only an unproven row; the member's run is not linked.
+      expect(await people(byKey.body.id)).toEqual(["<unproven_write>"]);
       expect((await db.select({ originRunId: issues.originRunId }).from(issues).where(eq(issues.id, byKey.body.id)))[0]?.originRunId)
         .toBe(limitedRun);
     });

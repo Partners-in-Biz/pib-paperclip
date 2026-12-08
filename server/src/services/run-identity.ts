@@ -17,6 +17,7 @@ import { isUuidLike } from "@paperclipai/shared";
 import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
 import { classifyPluginCaller } from "./run-plugin-caller.js";
+import { linkRunAtClassing } from "./issue-access-people.js";
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
 export async function explicitOperatorRunIdentity(
@@ -60,7 +61,7 @@ export async function explicitOperatorRunIdentity(
 }
 
 export type RunIdentityContext = typeof runIdentityContexts.$inferSelect;
-type Executor = Pick<Db, "select" | "insert" | "update" | "execute">;
+type Executor = Pick<Db, "select" | "selectDistinct" | "insert" | "update" | "execute">;
 
 /**
  * Lock the task before the run, matching task mutation ordering. Identity
@@ -165,6 +166,9 @@ async function append(
     .returning();
   if (!created) throw new Error("Failed to persist run identity");
   if (created.status === "accepted") await activate(executor, created);
+  // F21 (PAR-16697 stage 1b): the classed run is linked to its wake's task and
+  // inherits the links of the run it continues or that caused its wake.
+  await linkRunAtClassing(executor, { companyId: input.companyId, runId: input.runId });
   return created;
 }
 

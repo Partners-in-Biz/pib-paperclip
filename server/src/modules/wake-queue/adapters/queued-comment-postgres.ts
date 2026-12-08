@@ -8,7 +8,7 @@ import { notifyCancelledWorkspacePreservation } from "../../../services/cancelle
 import { notifyInstructionCollection } from "../../../services/instruction-collection-notifications.js";
 import { notifyChatInboundWakeNotices } from "../../../services/chat-inbound-wake-notice-notifications.js";
 import { notifyChatRunMilestones } from "../../../services/chat-run-milestone-notifications.js";
-import { addTaskPersonForAction } from "../../../services/issue-access-people.js";
+import { addTaskPersonForAction, recordAgentTaskWrite } from "../../../services/issue-access-people.js";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, agents, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
@@ -71,6 +71,10 @@ function buildTransaction(tx: Db, companyId: string, issueId: string, deps: Queu
 
     async addTaskPersonForAction({ issueId, userId }) {
       await addTaskPersonForAction(tx, { companyId, issueId, userId });
+    },
+
+    async recordAgentTaskWrite({ issueId, write }) {
+      await recordAgentTaskWrite(tx, { companyId, issueId, write });
     },
 
     async touchIssueUpdatedAt({ issueId, updatedAt }) {

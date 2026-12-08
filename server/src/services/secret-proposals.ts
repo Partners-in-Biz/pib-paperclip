@@ -21,7 +21,7 @@ import { getSecretProvider } from "../secrets/provider-registry.js";
 import { agentService } from "./agents.js";
 import { logActivity } from "./activity-log.js";
 import { normalizeSecretKey, secretService } from "./secrets.js";
-import { resolveTaskInteraction } from "./issue-access-people.js";
+import { recordAgentTaskWrite, resolveTaskInteraction } from "./issue-access-people.js";
 
 const CONFIG_PATH_RE = /^(?:env\.[A-Za-z_][A-Za-z0-9_]*|access\.[A-Za-z_][A-Za-z0-9_]*)$/;
 const SECRET_NAME_RE = /^[^/\s]+(?:\/[^/\s]+)*$/;
@@ -178,6 +178,7 @@ export function createSecretProposalsService(db: Db) {
     txDb: Db,
     proposal: Proposal,
     sourceSecretLabel: string,
+    runProven: boolean,
   ) {
     if (!proposal.originIssueId || !proposal.targetId || !proposal.configPath) return proposal;
     const target = await txDb
@@ -227,6 +228,9 @@ export function createSecretProposalsService(db: Db) {
         },
       })
       .returning();
+    // F12 (PAR-16697 stage 1b): the proposing run wrote a card to its task.
+    await recordAgentTaskWrite(txDb, { companyId: proposal.companyId, issueId: proposal.originIssueId,
+      write: { runId: proposal.originRunId, proven: runProven } });
 
     const [linked] = await txDb
       .update(companySecretProposals)
@@ -365,7 +369,10 @@ export function createSecretProposalsService(db: Db) {
     );
   }
 
-  async function createBinding(context: Pick<ProposalRunContext, "companyId" | "heartbeatRunId">, input: {
+  async function createBinding(context: Pick<ProposalRunContext, "companyId" | "heartbeatRunId"> & {
+    /** PAR-16697 stage 1b (F12): true only when the run's own token made the call. */
+    runProven?: boolean;
+  }, input: {
     secretId?: string | null;
     sourceConfigPath?: string | null;
     secretProposalId?: string | null;
@@ -482,7 +489,7 @@ export function createSecretProposalsService(db: Db) {
         }).returning().then((rows) => rows[0]);
         await recordCreated(proposal, txDb);
         if (!sourceSecretLabel) throw conflict("Binding proposal source secret label is unavailable");
-        return createBindingInteraction(txDb, proposal, sourceSecretLabel);
+        return createBindingInteraction(txDb, proposal, sourceSecretLabel, context.runProven === true);
       },
     );
   }

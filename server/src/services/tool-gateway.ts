@@ -237,6 +237,16 @@ import {
   verifyToolArgumentsSignature,
 } from "./tool-content-guards.js";
 import { extendApprovedExecutionWaitDeadline } from "./approved-execution-wait.js";
+import { recordAgentTaskWrite, type AgentTaskWrite } from "./issue-access-people.js";
+
+/**
+ * PAR-16697 stage 1b (F12): a gateway session's agent write. Proven only when
+ * a run JWT for the session's own run created it (`runProven`).
+ */
+function sessionAgentWrite(session: { agentId: string | null; runId: string | null; runProven?: boolean }): AgentTaskWrite | null {
+  if (!session.agentId) return null;
+  return session.runProven === true && session.runId ? { runId: session.runId, proven: true } : { runId: session.runId, proven: false };
+}
 
 const DEFAULT_SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 60 * 60 * 1000;
@@ -2903,7 +2913,7 @@ export function createToolGatewayService(
           },
         },
       },
-      { agentId: input.session.agentId },
+      { agentId: input.session.agentId, agentWrite: sessionAgentWrite(input.session) },
     );
 
     // Sign the row only while it is still pending. A concurrent matching call can
@@ -4818,6 +4828,8 @@ export function createToolGatewayService(
       addresseeUserId: userId,
       payload,
     });
+    // F12 (PAR-16697 stage 1b): the session's run wrote an interaction to the task.
+    await recordAgentTaskWrite(db, { companyId: session.companyId, issueId: session.issueId, write: sessionAgentWrite(session) });
   }
 
   /**
@@ -6340,7 +6352,7 @@ export function createToolGatewayService(
           questions: elicitationQuestions(input.request),
         },
       },
-      { agentId: input.session.agentId },
+      { agentId: input.session.agentId, agentWrite: sessionAgentWrite(input.session) },
     );
     const now = new Date();
     await db

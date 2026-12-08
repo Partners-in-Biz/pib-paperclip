@@ -207,7 +207,9 @@ export function secretRoutes(db: Db, deps: SecretRoutesDeps = {}) {
           justification: body.justification,
         })
       : body.kind === "binding"
-        ? await proposals.createBinding({ companyId: context.companyId, heartbeatRunId: context.heartbeatRunId }, {
+        ? await proposals.createBinding({
+            companyId: context.companyId, heartbeatRunId: context.heartbeatRunId, runProven: context.actorSource === "agent_jwt",
+          }, {
             secretId: body.secretId, sourceConfigPath: body.sourceConfigPath,
             secretProposalId: body.secretProposalId, targetAgentId: body.targetAgentId,
             configPath: body.configPath, justification: body.justification, bindingTargetPolicy: "self_and_reports",
