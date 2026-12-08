@@ -1119,6 +1119,18 @@ adds nobody. `issue-access-people-structural.test.ts` fails when a write to a
 task's title, description, assignee or parent appears outside its listed
 functions. Company imports leave their people to the backfill.
 
+The owner take-over (`POST /api/issues/:id/access-people/take-over`, stage 2)
+is the only remover. A signed-in owner calls it (an instance admin counts as
+owner, as in `assertCompanyOwner`); agents, agent keys, run tokens and board
+keys are refused. `takeOverTaskPeople` stamps `removed_at` and
+`removed_by_user_id` on the live rows of every person who is not an active
+owner, and on the live unproven row, for the task and its open subtasks. It
+writes one `issue.access_taken_over` activity entry per task. Rows are never
+deleted: to undo a take-over, clear `removed_at` and `removed_by_user_id` on the
+rows it stamped (a row whose person has acted again since has a newer live
+row; leave that one removed). A member who acts after the take-over gets a new
+live row through the normal person actions.
+
 ### Backfill of the people of a task
 
 Tasks from before migration 0468 have nobody on them. A one-off command fills
