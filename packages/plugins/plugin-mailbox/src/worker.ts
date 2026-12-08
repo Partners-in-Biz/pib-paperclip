@@ -635,8 +635,9 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
       return { content: `${data.accounts.length} mailbox(es); default ${data.defaultAddress ?? "none"}`, data };
     }
     if (name === "get-attachment") {
-      const data = await getAttachment(requireEnv(), run.companyId, run.agentId, requiredString(body, "messageId"), requiredString(body, "attachmentId"), optionalString(body, "account"));
-      return { content: `${data.filename} (${data.mime}, ${data.bytes} bytes)${data.url ? ", url valid 15 minutes" : ""}${data.text != null ? ", text included" : ""}`, data };
+      const data = await getAttachment(requireEnv(), run.companyId, run.agentId, requiredString(body, "messageId"), requiredString(body, "attachmentId"), optionalString(body, "account"), { file: body.file === true });
+      const summary = "file" in data ? ", file returned for saving" : `${data.url ? ", url valid 15 minutes" : ""}${data.text != null ? ", text included" : ""}`;
+      return { content: `${data.filename} (${data.mime}, ${data.bytes} bytes)${summary}`, data };
     }
     if (name === "attach-to-issue") {
       const data = await attachToIssue(requireEnv(), run.companyId, run.agentId, {

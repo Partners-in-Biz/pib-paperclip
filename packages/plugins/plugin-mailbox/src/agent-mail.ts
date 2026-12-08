@@ -17,6 +17,7 @@ import {
   storeAttachment,
   TEXT_MAX_BYTES,
 } from "./gmail/attachments.js";
+import { SNIFF_MIME_TYPES, sniffFileType, uploadFilename } from "./gmail/sniff.js";
 import { isPrivateMail } from "./private-mail.js";
 import type { Env } from "./gmail/env.js";
 import type { MessageRow } from "./gmail/types.js";
@@ -112,13 +113,16 @@ export async function listMailboxes(env: Env, companyId: string, agentId: string
   };
 }
 
+const FILE_NEXT =
+  "The file is in `file` (filename, mimeType, base64 data). The tool gateway saves a large one as a run file: continue only when the call completed with savedFiles (artifactId, then GET /api/assets/<artifactId>/content) or when file.data does not start with `[Paperclip withheld`. Then upload it to the issue with its mimeType (see the Mailbox skill, Attachments).";
+
 /**
  * One attachment for an agent: the file stored in private R2 with an https
  * `url` valid 15 minutes, plus `text` for statement files (CSV, OFX, QFX,
  * QIF, TXT, MT940) up to 200 KB. Both feed Accounting's `import-statement`
  * (`text` as `content`, or `url`).
  */
-export async function getAttachment(env: Env, companyId: string, agentId: string, messageId: string, attachmentId: string, mailbox?: string | null) {
+export async function getAttachment(env: Env, companyId: string, agentId: string, messageId: string, attachmentId: string, mailbox?: string | null, options: { file?: boolean } = {}) {
   const row = await findMessage(env, companyId, messageId, await accountIdFor(env, companyId, mailbox));
   if (!row) throw new MailboxError("Message not found. Pass the mailbox (account) too when several mailboxes are connected.");
   const grant = await delegation(env, row.account_id, agentId);
@@ -133,6 +137,30 @@ export async function getAttachment(env: Env, companyId: string, agentId: string
   if (!account?.token_sealed || account.status !== "connected") throw new MailboxError("That mailbox is not connected to Gmail right now, so the attachment cannot be fetched");
   const loaded = await loadMailboxConfig(env.ctx, companyId);
   const bytes = await downloadAttachment(env, loaded, account, row, meta);
+  if (options.file === true) {
+    // File mode: the bytes go back for the tool gateway to save as a run file. No R2 link is needed.
+    const sniffed = sniffFileType(bytes);
+    if (!sniffed) {
+      throw new MailboxError(
+        `file:true cannot return ${meta.filename} (labelled ${meta.mime || "unknown"}): its bytes are not one of ${SNIFF_MIME_TYPES.join(", ")}. Statements (CSV, OFX, QIF, TXT, MT940) come back as text when you call get-attachment without file.`,
+      );
+    }
+    return {
+      messageId: row.id,
+      gmailMessageId: row.gmail_message_id,
+      accountId: row.account_id,
+      attachmentId,
+      filename: meta.filename,
+      mime: meta.mime,
+      bytes: bytes.byteLength,
+      url: null,
+      urlExpiresAt: null,
+      text: null,
+      note: null,
+      file: { filename: uploadFilename(meta.filename, sniffed), mimeType: sniffed.mimeType, data: Buffer.from(bytes).toString("base64") },
+      next: FILE_NEXT,
+    };
+  }
   const textType = isTextAttachment(meta.filename, meta.mime);
   const text = textType && bytes.byteLength <= TEXT_MAX_BYTES ? decodeText(bytes) : null;
   const r2 = await privateR2(loaded);

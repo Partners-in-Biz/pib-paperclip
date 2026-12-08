@@ -128,12 +128,15 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
     name: "get-attachment",
     displayName: "Get an attachment",
     description:
-      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url. To share an email attachment with downstream agents on a task, use attach-to-issue.",
+      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url. To share an email attachment with downstream agents on a task, use attach-to-issue. With file: true it returns the bytes (file.filename, file.mimeType, file.data base64) for the tool gateway to save as a run file, and no url.",
     parametersSchema: schema(["messageId", "attachmentId"], {
       messageId,
       attachmentId: str("attachmentId from get-message, list-inbox or the Bank statement received issue."),
       account: str("The mailbox (account id or address) when several are connected. Omit to find it from the message id."),
+      file: { type: "boolean", description: "Return the file bytes for the tool gateway to save as a run file (call through /api/tool-gateway only). Images, PDF, audio and MP4 video only; the type is read from the bytes. Default false." },
     }),
+    // Gmail download + base64 + worker RPC of up to 25 MB is longer than the gateway's 10 s default.
+    timeoutMs: 60_000,
   },
   {
     name: "attach-to-issue",

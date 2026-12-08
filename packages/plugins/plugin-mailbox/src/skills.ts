@@ -19,6 +19,7 @@ The company's Gmail hub, with the \`partnersinbiz.mailbox\` tools. Every plugin 
 - Inbound mail auto-attaches files to its "Reply needed" issue (up to 10 files / 10 MB each; phishing/private mail skipped), and child issues inherit ancestor task attachments automatically.
 - \`attach-to-issue\` (\`messageId\`, \`issueId\`, optional \`attachmentId\`, \`account\`) copies email files straight onto any Paperclip issue (deduped). Prefer it over \`get-attachment\` when sharing files with tasks or other seats.
 - \`get-message\` lists each \`attachmentId\`. \`get-attachment\` returns \`filename\`, \`mime\`, \`bytes\`, an https \`url\` (15 min), and \`text\` for statements (CSV/OFX/QIF/TXT/MT940 ≤200 KB) for \`partnersinbiz.accounting:import-statement\`. Without R2, statement text and \`attach-to-issue\` still work.
+- A photo, PDF, audio or MP4 file you must hold yourself comes through the tool gateway with \`get-attachment\` \`file: true\`: recipe in \`references/attachment-file.md\`.
 
 ## Drafting and sending
 - \`create-draft\` on a mailbox where \`mayDraft\` is true: \`to\` (and \`cc\`, \`bcc\`), subject, \`body\` (optional \`html\`). \`replyToMessageId\` keeps the Gmail thread. \`replyTo\` and \`fromName\` set where replies go and the name shown when it is not the mailbox's own. Always pass \`purpose\`. Only \`reply\` or \`followup\` with \`replyToMessageId\` (the stored message it answers), or \`invoice\` (mail the client asked for), may be sent by you to an existing client; a reply or followup without \`replyToMessageId\` is held. Any other purpose (upsell, proposal, offer, outreach, referral, review-ask, promotion, newsletter, idea, other), no purpose, or \`unasked: true\` holds the draft: \`send-draft\` is refused when a recipient is an existing client (CRM customer by contact, domain or billing email), and a person sends it from the Mailbox drafts. A plugin's draft is held the same way. Mail to a prospect with no customer record is not held. A newer draft of yours with the same purpose and first recipient replaces your older open one. Every draft stays in the Paperclip Mailbox drafts, never in Gmail Drafts.
@@ -137,6 +138,16 @@ export const PRIVACY_REFERENCE = `# Erasure, consent and the do-not-email list
 - Agents never erase mail or edit the list to undo an opt-out. If someone asks to be forgotten, say the request goes through the CRM and the owner approves it.
 `;
 
+export const ATTACHMENT_FILE_REFERENCE = `# Getting an email file with get-attachment file: true
+
+A photo, PDF, audio or MP4 file you must hold yourself (\`attach-to-issue\` does not fit, e.g. another company's issue) comes through the tool gateway with \`file: true\`. The type is read from the bytes (HEIC, M4A, MOV and other types are refused). The gateway saves a large file as a run file. \`$API\` is the API base (ending in /api), \`$TOK\` your pcgt_ gateway session token.
+1. \`curl -sS -X POST "$API/tool-gateway/tools/call" -H "x-paperclip-tool-gateway-token: $TOK" -H "Content-Type: application/json" -d '{"tool":"partnersinbiz.mailbox:get-attachment","parameters":{"messageId":"...","attachmentId":"...","file":true}}' > out.json\`
+2. Stop condition. Continue only when the call is \`completed\` and \`.result.savedFiles[0].artifactId\` exists, or \`.result.result.data.file.data\` does not start with \`[Paperclip withheld\`. On \`capture is busy\` retry once, else stop and report. Never call \`/assets/null\`.
+3. Get the bytes: \`curl -sS "$API/assets/$(jq -r '.result.savedFiles[0].artifactId' out.json)/content" -H "Authorization: Bearer $PAPERCLIP_API_KEY" -o "$NAME"\`, or inline \`jq -r '.result.result.data.file.data' out.json | base64 -d > "$NAME"\`. \`NAME\` is \`.result.result.data.file.filename\`, \`TYPE\` is \`.result.result.data.file.mimeType\`.
+4. Upload: \`curl -sS -X POST "$API/companies/$C/issues/$I/attachments" -H "Authorization: Bearer $PAPERCLIP_API_KEY" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -F "file=@$NAME;type=$TYPE"\`.
+Over 10 MB, or a file that belongs in Drive: \`partnersinbiz.crm:drive_file_save\` instead.
+`;
+
 export const EMAIL_PROVIDER_REFERENCE = `# The email provider (Resend or Amazon SES)
 
 ## What it is for
@@ -200,6 +211,7 @@ export const SKILLS: PluginManagedSkillDeclaration[] = [
       { path: "references/client-mail.md", content: CLIENT_MAIL_REFERENCE },
       { path: "references/privacy.md", content: PRIVACY_REFERENCE },
       { path: "references/email-provider.md", content: EMAIL_PROVIDER_REFERENCE },
+      { path: "references/attachment-file.md", content: ATTACHMENT_FILE_REFERENCE },
     ],
   },
 ];

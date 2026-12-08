@@ -198,3 +198,94 @@ describe("attach-to-issue and reply-issue auto-attachments", () => {
     await expect(attachToIssue(ctx.env, CO, "agent-reader", { messageId: "gm_acc-1_m1", issueId: target.id })).rejects.toThrow(/Private client messages/);
   });
 });
+
+describe("get-attachment file mode", () => {
+  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const ftyp = (brand: string) => Uint8Array.from([0, 0, 0, 24, ...Buffer.from(`ftyp${brand}`, "latin1"), 0, 0, 0, 0, 0, 0, 0, 0]);
+
+  function fileSetup(filename: string, bytes: Uint8Array, mime = "application/octet-stream") {
+    const ctx = setup(R2);
+    withMessage(ctx, [{ attachmentId: "att-1", filename, mime, bytes: bytes.length }]);
+    ctx.store.delegate("acc-1", "agent-bk");
+    ctx.gmail.attachments.set("m1:att-1", bytes);
+    return ctx;
+  }
+  const call = (ctx: ReturnType<typeof setup>, file?: boolean) =>
+    getAttachment(ctx.env, CO, "agent-bk", "gm_acc-1_m1", "att-1", null, file === undefined ? undefined : { file });
+  type FileOut = { file: { filename: string; mimeType: string; data: string } };
+
+  it("without file the result is the statement shape and has no file key", async () => {
+    const ctx = setup(R2);
+    withMessage(ctx);
+    ctx.store.delegate("acc-1", "agent-bk");
+    ctx.gmail.attachments.set("m1:att-1", new TextEncoder().encode(CSV));
+    const result = await call(ctx);
+    expect(result).not.toHaveProperty("file");
+    expect(result.text).toBe(CSV);
+    expect(result.url).toMatch(/^https:\/\//);
+    expect(await call(ctx, false)).not.toHaveProperty("file");
+  });
+
+  it("returns the bytes of a PNG labelled octet-stream, with no R2 upload and no url", async () => {
+    const ctx = fileSetup("IMG_0001", PNG);
+    const result = await call(ctx, true);
+    expect(result).toMatchObject({ url: null, urlExpiresAt: null, text: null, bytes: PNG.length });
+    const { file } = result as unknown as FileOut;
+    expect(file).toEqual({ filename: "IMG_0001.png", mimeType: "image/png", data: Buffer.from(PNG).toString("base64") });
+    expect(Buffer.from(file.data, "base64")).toEqual(Buffer.from(PNG));
+    expect(ctx.gmail.r2.size).toBe(0);
+    expect(ctx.gmail.calls.filter((c) => c.url.host.endsWith(".r2.cloudflarestorage.com"))).toHaveLength(0);
+  });
+
+  it.each([
+    ["IMG_0001", "IMG_0001.png"],
+    ["scan.dat", "scan.dat.png"],
+    ["photo.PNG", "photo.PNG"],
+    ["../a/b.png", "ab.png"],
+    ["", "attachment.png"],
+    [".hidden.png", "hidden.png"],
+  ])("makes %j an upload-safe name (%j)", async (name, expected) => {
+    const ctx = fileSetup(name, PNG);
+    const { file } = (await call(ctx, true)) as unknown as FileOut;
+    expect(file.filename).toBe(expected);
+    expect(file.filename).not.toMatch(/[/\\]|^\./);
+  });
+
+  it("keeps a .JPG name on a JPEG", async () => {
+    const ctx = fileSetup("photo.JPG", Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]));
+    expect(((await call(ctx, true)) as unknown as FileOut).file).toMatchObject({ filename: "photo.JPG", mimeType: "image/jpeg" });
+  });
+
+  it("refuses a text body labelled image/png, an SVG and a docx, with no file", async () => {
+    for (const [name, mime, body] of [
+      ["fake.png", "image/png", new TextEncoder().encode("just some text")],
+      ["logo.svg", "image/svg+xml", new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>")],
+      ["doc.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Uint8Array.from([0x50, 0x4b, 3, 4, 0, 0])],
+    ] as const) {
+      await expect(call(fileSetup(name, body, mime), true)).rejects.toThrow(/file:true cannot return .*not one of image\/jpeg/);
+    }
+  });
+
+  it.each([
+    ["heic", false],
+    ["M4A ", false],
+    ["qt  ", false],
+    ["isom", true],
+    ["mp42", true],
+    ["M4V ", true],
+  ])("treats ftyp brand %j as MP4 video: %s", async (brand, accepted) => {
+    const ctx = fileSetup("clip.bin", ftyp(brand));
+    if (accepted) expect(((await call(ctx, true)) as unknown as FileOut).file).toMatchObject({ mimeType: "video/mp4", filename: "clip.bin.mp4" });
+    else await expect(call(ctx, true)).rejects.toThrow(/cannot return/);
+  });
+
+  it("still needs read access, a listed attachment and the 25 MB cap in file mode", async () => {
+    const ctx = fileSetup("a.png", PNG);
+    await expect(getAttachment(ctx.env, CO, "agent-x", "gm_acc-1_m1", "att-1", null, { file: true })).rejects.toThrow(/You may not read/);
+    await expect(getAttachment(ctx.env, CO, "agent-bk", "gm_acc-1_m1", "nope", null, { file: true })).rejects.toThrow(/get-message lists each attachmentId/);
+    const big = setup(R2);
+    withMessage(big, [{ attachmentId: "att-1", filename: "big.png", mime: "image/png", bytes: 26 * 1024 * 1024 }]);
+    big.store.delegate("acc-1", "agent-bk");
+    await expect(call(big, true)).rejects.toThrow(/larger than 25 MB/);
+  });
+});

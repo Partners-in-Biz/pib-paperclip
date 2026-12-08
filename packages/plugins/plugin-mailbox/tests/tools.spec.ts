@@ -26,7 +26,7 @@ describe("Mailbox tool surface", () => {
     const tool = (name: string) => MAILBOX_TOOLS.find((t) => t.name === name)!.parametersSchema as { required: string[]; properties: Record<string, Schema> };
     expect(tool("list-mailboxes").required).toEqual([]);
     expect(tool("get-attachment").required).toEqual(["messageId", "attachmentId"]);
-    expect(Object.keys(tool("get-attachment").properties)).toEqual(["messageId", "attachmentId", "account"]);
+    expect(Object.keys(tool("get-attachment").properties)).toEqual(["messageId", "attachmentId", "account", "file"]);
     expect(MAILBOX_TOOLS.find((t) => t.name === "get-attachment")!.description).toMatch(/feeds partnersinbiz\.accounting:import-statement/);
     expect(tool("list-inbox").properties.category!.enum).toContain("bank_statement");
   });
@@ -39,10 +39,16 @@ describe("Mailbox skill", () => {
     for (const tool of MAILBOX_TOOLS) expect(MAILBOX_DRAFT_SKILL, tool.name).toContain(`\`${tool.name}\``);
   });
 
+  it("has the get-attachment file recipe with the real gateway paths and a stop condition", () => {
+    const recipe = SKILLS[0]!.files!.find((file) => file.path === "references/attachment-file.md")!.content;
+    for (const needle of [".result.savedFiles[0].artifactId", ".result.result.data.file.filename", ".result.result.data.file.mimeType", ".result.result.data.file.data", "[Paperclip withheld", "capture is busy", "/assets/null", "type=$TYPE", "drive_file_save", "/assets/$(jq"]) expect(recipe).toContain(needle);
+    expect(MAILBOX_DRAFT_SKILL).toContain("references/attachment-file.md");
+  });
+
   it("stays within the skill budget, with the reference material in the skill's files", () => {
     // The kit contract fails a skill over 18,000 characters; the new material lives in references the agent opens when needed.
     expect(SKILLS[0]!.markdown!.length).toBeLessThanOrEqual(18_000);
-    expect(SKILLS[0]!.files!.map((file) => file.path)).toEqual(["references/sender-domains.md", "references/client-mail.md", "references/privacy.md", "references/email-provider.md"]);
+    expect(SKILLS[0]!.files!.map((file) => file.path)).toEqual(["references/sender-domains.md", "references/client-mail.md", "references/privacy.md", "references/email-provider.md", "references/attachment-file.md"]);
     for (const file of SKILLS[0]!.files ?? []) {
       expect(SKILLS[0]!.markdown!, file.path).toContain(file.path);
       expect(file.content.length, file.path).toBeGreaterThan(300);

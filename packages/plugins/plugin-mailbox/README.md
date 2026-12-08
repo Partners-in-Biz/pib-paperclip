@@ -64,6 +64,11 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.13.0: `get-attachment` file mode
+
+- `get-attachment` takes `file: true` and returns `file: {filename, mimeType, data}` (base64) with `url: null` and no R2 upload, for the tool gateway's binary spill to save as a run file. The type is read from the bytes (jpeg, png, gif, webp, pdf, MP4 video, mpeg, ogg, wav; HEIC, M4A, MOV and the rest are refused) and the filename is made upload-safe. Without `file` nothing changes. The tool now declares `timeoutMs: 60_000`.
+- Deploy: no capability or migration change.
+
 ## 0.12.0: auto-attach inbound email files to Reply-needed tasks and `attach-to-issue` tool
 
 - Inbound emails that open a "Reply needed" issue (or arrive as a follow-up on that thread) now automatically download their attachments from Gmail and upload them as native Paperclip issue attachments before waking the assignee (up to 10 files / 10 MB per file / 25 MB total; private client messages and suspected phishing are skipped; duplicates are skipped on follow-ups).
