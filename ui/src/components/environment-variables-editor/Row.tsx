@@ -62,6 +62,8 @@ export interface EnvironmentVariableRowProps {
   /** Enter pressed in the value of the last row — append a fresh row and focus it. */
   onEnterInValueLast: () => void;
   onCreateSecret: (name: string, value: string) => Promise<CompanySecret>;
+  /** A restricted member's My env: no company secrets, no "create secret" (PAR-17397 F21). */
+  memberMode?: boolean;
   onToast: (message: string) => void;
   /** Parent-driven focus request for this row (append flow, source switch). */
   focusRequest: "name" | "value" | null;
@@ -84,6 +86,7 @@ export function EnvironmentVariableRow({
   onNamePaste,
   onEnterInValueLast,
   onCreateSecret,
+  memberMode = false,
   onToast,
   focusRequest,
   onFocusConsumed,
@@ -99,7 +102,7 @@ export function EnvironmentVariableRow({
   const boundSecret = row.source === "secret" ? secrets.find((s) => s.id === row.secretId) ?? null : null;
   const userSecretsEnabled = (userSecretDefinitions?.length ?? 0) > 0;
   const sensitive =
-    row.source === "text" && !row.sensitiveDismissed && isSensitiveEnv(row.name, row.textValue);
+    !memberMode && row.source === "text" && !row.sensitiveDismissed && isSensitiveEnv(row.name, row.textValue);
 
   // Consume parent focus requests (append / source-switch flows).
   useEffect(() => {
@@ -284,10 +287,12 @@ export function EnvironmentVariableRow({
                     <span className="text-sm">Text value</span>
                     <span className="text-(length:--text-micro) text-muted-foreground">Store the value inline as plain text.</span>
                   </DropdownMenuItem>
+                  {memberMode ? null : (
                   <DropdownMenuItem className="flex-col items-start gap-0.5" onSelect={() => switchSource("secret")}>
                     <span className="text-sm">Organization secret</span>
                     <span className="text-(length:--text-micro) text-muted-foreground">Resolve a stored organization secret at run start.</span>
                   </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem className="flex-col items-start gap-0.5" onSelect={() => switchSource("user_secret")}>
                     <span className="text-sm">User secret</span>
                     <span className="text-(length:--text-micro) text-muted-foreground">
@@ -564,7 +569,7 @@ export function EnvironmentVariableRow({
 
       {/* Actions cell — mobile col 2 line 1 / desktop col 3 */}
       <div className="col-start-2 row-start-1 flex items-center justify-end gap-0.5 self-start @[40rem]/env:col-start-3 @[40rem]/env:self-center">
-        {row.source === "text" && !sensitive && (row.name.trim() || row.textValue) ? (
+        {row.source === "text" && !memberMode && !sensitive && (row.name.trim() || row.textValue) ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild disabled={disabled}>
               <button

@@ -26,6 +26,7 @@ import {
   validateName,
   valueFromRows,
   type EnvRow,
+  type NameIssue,
 } from "./model";
 import type { EnvironmentVariableDirtyFields } from "./Row";
 
@@ -125,6 +126,13 @@ export interface EnvironmentVariablesEditorProps {
    */
   userSecretDefinitions?: readonly UserSecretDefinition[];
   onCreateSecret: (name: string, value: string) => Promise<CompanySecret>;
+  /**
+   * A restricted member's My env (PAR-17397 F21): plain values and personal secrets only,
+   * no company-secret source and no "create secret".
+   */
+  memberMode?: boolean;
+  /** A server refusal per variable name, shown on that row (a 422 naming a key). */
+  keyErrors?: Readonly<Record<string, string>>;
   /** Optional "Recently used" picker group + quick-bind chips. */
   recentlyUsedSecrets?: readonly CompanySecret[];
   /** Read-only rendering. */
@@ -153,6 +161,8 @@ export const EnvironmentVariablesEditor = forwardRef<EnvironmentVariablesEditorH
   secrets,
   userSecretDefinitions,
   onCreateSecret,
+  memberMode = false,
+  keyErrors,
   recentlyUsedSecrets,
   disabled,
   reservedPrefixes = DEFAULT_RESERVED_PREFIXES,
@@ -456,8 +466,11 @@ export const EnvironmentVariablesEditor = forwardRef<EnvironmentVariablesEditorH
           </div>
 
           {rows.map((row, index) => {
-            const issue = validateName(row.name, duplicateNames, reservedPrefixes);
-            const touched = touchedNames.has(row.name.trim());
+            const refusal = keyErrors?.[row.name.trim()];
+            const issue: NameIssue | null = refusal
+              ? { level: "error", message: refusal }
+              : validateName(row.name, duplicateNames, reservedPrefixes);
+            const touched = Boolean(refusal) || touchedNames.has(row.name.trim());
             return (
               <EnvironmentVariableRow
                 key={row.id}
@@ -476,6 +489,7 @@ export const EnvironmentVariablesEditor = forwardRef<EnvironmentVariablesEditorH
                 onNamePaste={(text) => bulkImport(text, row.id)}
                 onEnterInValueLast={addRow}
                 onCreateSecret={onCreateSecret}
+                memberMode={memberMode}
                 onToast={(message) => toast?.pushToast({ title: message, tone: "success" })}
                 focusRequest={pendingFocus?.rowId === row.id ? pendingFocus.field : null}
                 onFocusConsumed={() => setPendingFocus(null)}
