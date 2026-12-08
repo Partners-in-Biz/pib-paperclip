@@ -132,7 +132,7 @@ export async function checkReplyThread(
       });
       if (!hasChild) {
         missing.push(
-          `"${workMsg.subject}" from ${formatFrom(workMsg)} asks for changes or work, but no child issue was opened after it arrived: open a child issue for the work (if unsure which project, leave project unset and assign it to Engineering/PiB to route — never skip it), or call \`correct-triage\` on \`${workMsg.id}\` with \`asksForWork: false\` if no work ticket is needed.`,
+          `"${workMsg.subject}" from ${formatFrom(workMsg)} asks for changes or work, but no child issue was opened after it arrived: open a child issue for the work (if unsure which project, leave project unset and assign it to Engineering or the Operator to route — never skip it), or call \`correct-triage\` on \`${workMsg.id}\` with \`asksForWork: false\` if no work ticket is needed.`,
         );
       }
     }
