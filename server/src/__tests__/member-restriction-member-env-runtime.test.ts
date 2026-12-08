@@ -186,6 +186,26 @@ describe("member env run-time database support", () => {
     expect(JSON.stringify(run.env)).not.toContain("r-own-token");
   });
 
+  it("a shared key is dropped from his env before resolution: his unset personal secret there does not stop the run", async () => {
+    const p = await project({ MY_TOKEN: { type: "plain", value: "shared-token" } });
+    await put(R, p.id, { MY_TOKEN: { type: "user_secret_ref", key: "UNSET_PAT" } });
+    expect((await runFor(p, R)).env.MY_TOKEN).toBe("shared-token");
+  });
+
+  it("plan section 10: with the company's mode moved to off or report, his row keeps applying to his runs", async () => {
+    const p = await project();
+    await put(R, p.id, { LOG_LEVEL: "debug" });
+    try {
+      for (const mode of ["off", "report"] as const) {
+        await db.update(companies).set({ memberRestrictionMode: mode }).where(eq(companies.id, Y));
+        expect((await runFor(p, R)).env.LOG_LEVEL, mode).toBe("debug");
+        expect((await runFor(p, O)).env, mode).not.toHaveProperty("LOG_LEVEL");
+      }
+    } finally {
+      await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, Y));
+    }
+  });
+
   it("a key the agent's own env sets keeps the company value too", async () => {
     const p = await project();
     await put(R, p.id, { API_BASE: "https://his.example", ONLY_MINE: "mine" });
