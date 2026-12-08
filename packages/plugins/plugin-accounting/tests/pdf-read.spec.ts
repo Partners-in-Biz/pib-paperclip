@@ -3,6 +3,7 @@
  * SQL guard with a fake Gemini (no live calls; the figures are synthetic, shaped like tests/fixtures/fnb.csv).
  */
 import { randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as db from "../src/db.js";
 import { checkSkim, parseSkim, pdfPageCount, skimToCsv } from "../src/domain/pdf-skim.js";
@@ -23,6 +24,19 @@ const SKIM = {
     { date: "2026-09-15", description: "Office rent, Sept", reference: "", amount: -1000.5, balance: 20349.5, page: 2 },
   ],
 };
+
+/** A synthetic PDF 1.5 shape: the page tree and the page objects only inside a compressed object stream (plus `plain` readable page objects). */
+function objStmPdf(inside: number, plain = 0): Uint8Array {
+  const body = deflateSync(Buffer.from(`<< /Type /Pages /Count ${inside + plain} >> ${"<< /Type /Page /Parent 1 0 R >> ".repeat(inside)}`));
+  return new Uint8Array(Buffer.concat([
+    Buffer.from("%PDF-1.5\n"),
+    Buffer.from(`1 0 obj\n<< /Type /ObjStm /N ${inside + 1} /First 12 /Filter /FlateDecode /Length ${body.length} >>\nstream\n`),
+    body,
+    Buffer.from("\nendstream\nendobj\n"),
+    Buffer.from("<< /Type /Page >>\n".repeat(plain)),
+    randomBytes(300),
+  ]));
+}
 
 describe("skim parsing and checks", () => {
   it("a good skim passes all three checks and becomes the draft CSV", () => {
@@ -53,6 +67,13 @@ describe("skim parsing and checks", () => {
     expect(pdfPageCount(pdf(3))).toBe(3);
     expect(pdfPageCount(new TextEncoder().encode("%PDF-1.4 /Type /Pages /Count 7"))).toBe(7);
     expect(pdfPageCount(new TextEncoder().encode("%PDF-1.4"))).toBe(0);
+  });
+
+  it("counts pages kept in Flate object streams (PDF 1.5+: pdf-lib, cairo), alone and mixed with plain page objects", () => {
+    expect(pdfPageCount(objStmPdf(20))).toBe(20);
+    expect(pdfPageCount(objStmPdf(1))).toBe(1);
+    expect(pdfPageCount(objStmPdf(3, 2))).toBe(5);
+    expect(pdfPageCount(new Uint8Array(randomBytes(500)))).toBe(0);
   });
 });
 
@@ -217,6 +238,19 @@ describe.skipIf(!pgAvailable)("pdf-read job on real Postgres", () => {
     expect(await row("f.pdf")).toMatchObject({ status: "failed", attempts: 1 });
     expect(await tick()).toEqual({ outcome: "idle" });
     expect(fake.interactions()).toBe(1);
+  });
+
+  it("a PDF with its pages in object streams reaches Gemini (page count not 0)", async () => {
+    await enqueue("os.pdf");
+    expect(await tick({ loadBytes: async () => objStmPdf(3) })).toMatchObject({ outcome: "drafted" });
+    expect(await row("os.pdf")).toMatchObject({ pages: 3 });
+    expect(fake.interactions()).toBe(1);
+  });
+
+  it("over 12 pages inside object streams is still refused with no call", async () => {
+    await enqueue("os13.pdf");
+    expect(await tick({ loadBytes: async () => objStmPdf(10, 3) })).toMatchObject({ outcome: "failed", reason: "too long for pre-read" });
+    expect(fake.fetch).not.toHaveBeenCalled();
   });
 
   it("more than 12 pages: failed with the note and no Gemini call at all", async () => {

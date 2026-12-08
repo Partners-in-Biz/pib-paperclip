@@ -673,11 +673,11 @@ export async function queuePdfStatements(ctx: PluginContext, companyId: string, 
   });
   const batchId = newId();
   await db.setMark(ctx.db, companyId, pdfBatchMark(batchId), JSON.stringify({ bankAccountId: bank.id, files } satisfies PdfBatch));
-  // pdfPreRead on: one queued row per file for the `pdf-read` job (never blocks the batch issue).
-  if ((await readSettings(ctx, companyId)).pdfPreRead) {
-    for (const f of files) {
-      await db.queuePdfRead(ctx.db, companyId, batchId, f.objectKey).catch((error) => ctx.logger.warn("PDF pre-read row not queued", { companyId, error: errorMessage(error) }));
-    }
+  // pdfPreRead on: one queued row per file for the `pdf-read` job. Never blocks the batch issue, even when the config read throws.
+  try {
+    if ((await readSettings(ctx, companyId)).pdfPreRead) for (const f of files) await db.queuePdfRead(ctx.db, companyId, batchId, f.objectKey);
+  } catch (error) {
+    ctx.logger.warn("PDF pre-read rows not queued", { companyId, error: errorMessage(error) });
   }
   const route = await routeBookkeeping(ctx, companyId);
   const issue = await openIssue(ctx, {

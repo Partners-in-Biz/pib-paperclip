@@ -2,6 +2,7 @@
  * PDF pre-read (PAR-16199 T3a), the pure part: the skim JSON Gemini returns, the three checks and the draft CSV.
  * The statement text is untrusted data: nothing here follows it, and every field is type-checked.
  */
+import { constants, inflateSync } from "node:zlib";
 import { runningBalanceBreak, type ParsedLine } from "./statements.js";
 
 export const MAX_PREREAD_PAGES = 12;
@@ -129,14 +130,34 @@ export function skimToCsv(skim: Skim): string {
   return ["Date,Description,Reference,Amount,Balance", ...lines].join("\n");
 }
 
-/** Page count of a PDF from its bytes: the page objects, else the largest /Count. 0 when it cannot be told. */
+const MAX_INFLATED_BYTES = 50 * 1024 * 1024;
+
+/** Page count of a PDF from its bytes. PDF 1.5+ keeps page objects inside Flate-compressed object streams, so those are inflated too. 0 when it cannot be told. */
 export function pdfPageCount(bytes: Uint8Array): number {
-  const text = new TextDecoder("latin1").decode(bytes);
-  const pages = text.match(/\/Type\s*\/Page(?![A-Za-z])/g)?.length ?? 0;
-  if (pages > 0) return pages;
-  let max = 0;
-  for (const m of text.matchAll(/\/Count\s+(\d{1,4})/g)) max = Math.max(max, Number(m[1]));
-  return max;
+  const latin1 = new TextDecoder("latin1");
+  const texts = [latin1.decode(bytes)];
+  let budget = MAX_INFLATED_BYTES;
+  const raw = texts[0]!;
+  for (const m of raw.matchAll(/stream\r?\n/g)) {
+    if (budget <= 0) break;
+    const start = m.index! + m[0].length;
+    const end = raw.indexOf("endstream", start);
+    if (end < 0) break;
+    try {
+      const out = inflateSync(bytes.subarray(start, end), { maxOutputLength: budget, finishFlush: constants.Z_SYNC_FLUSH });
+      budget -= out.byteLength;
+      texts.push(latin1.decode(out));
+    } catch {
+      // Not a Flate stream (an image, a font, a content stream in another filter): skip it.
+    }
+  }
+  let pages = 0;
+  let maxCount = 0;
+  for (const t of texts) {
+    pages += t.match(/\/Type\s*\/Page(?![A-Za-z])/g)?.length ?? 0;
+    for (const m of t.matchAll(/\/Count\s+(\d{1,4})/g)) maxCount = Math.max(maxCount, Number(m[1]));
+  }
+  return pages > 0 ? pages : maxCount;
 }
 
 /** Plan spend arithmetic: skim input 2,000 + 800 a page, `maxOutputTokens` 4,000 + 1,700 a page. */
