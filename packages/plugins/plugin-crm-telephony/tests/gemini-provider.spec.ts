@@ -54,7 +54,7 @@ describe("secret, job and caps", () => {
     const secrets = (instanceConfigSchema as { properties: { secrets: { properties: Record<string, unknown> } } }).properties.secrets.properties;
     expect(Object.keys(secrets)).toContain("GEMINI_API_KEY");
     expect(manifest.jobs?.find((j) => j.jobKey === "gemini-sweep")?.schedule).toBe("*/10 * * * *");
-    expect(manifest.version).toBe("0.7.0");
+    expect(manifest.version).toBe("0.7.1");
   });
 
   it("caps: USD 3 a month, USD 0.50 a day, 60% per company", () => {

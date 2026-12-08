@@ -203,6 +203,30 @@ describe.skipIf(!available)("timeline", () => {
       expect(result!.summary).toBe("Summary text");
     });
 
+    it("strips the internal Gemini cost fields from next_actions (PAR-17448)", async () => {
+      const callSid = "call_t003";
+      const recordingId = randomUUID();
+      await db.db.execute(
+        `INSERT INTO ${NAMESPACE}.tel_calls (id, company_id, contact_id, user_id, direction, from_e164, to_e164, call_sid, status, created_at, recorded)
+         VALUES ($1, $2, $3, $4, 'outbound', '+111****1111', '+222****2222', $5, 'completed', now(), true)`,
+        [randomUUID(), companyId1, contactId, userId, callSid],
+      );
+      await db.db.execute(
+        `INSERT INTO ${NAMESPACE}.tel_recordings (id, call_sid, recording_sid, twilio_url, state)
+         VALUES ($1, $2, 'rec_003', 'https://secret.url', 'summarised')`,
+        [recordingId, callSid],
+      );
+      const stored = { items: ["Send the quote"], sentiment: "positive", costMicroUsd: 51_000, costSettled: true };
+      await db.db.execute(
+        `INSERT INTO ${NAMESPACE}.tel_transcripts (id, recording_id, call_sid, provider, language, text, segments, summary, next_actions)
+         VALUES ($1, $2, $3, 'gemini', 'en', 'Agent: hi', '[]'::jsonb, 'Quote asked', $4::jsonb)`,
+        [randomUUID(), recordingId, callSid, JSON.stringify(stored)],
+      );
+
+      const result = await getTranscript(db.db, NAMESPACE, { companyId: companyId1, callSid });
+      expect(result!.next_actions).toEqual({ items: ["Send the quote"], sentiment: "positive" });
+    });
+
     it("returns null for non-existent transcript", async () => {
       const result = await getTranscript(db.db, NAMESPACE, { companyId: companyId1, callSid: "nonexistent" });
       expect(result).toBeNull();
