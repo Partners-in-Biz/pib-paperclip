@@ -29,7 +29,7 @@ describe("manifest", () => {
   });
 
   it("declares the Gmail job, the OAuth route and the capabilities it uses", () => {
-    expect(manifest.version).toBe("0.12.1");
+    expect(manifest.version).toBe("0.13.0");
     for (const cap of ["jobs.schedule", "http.outbound", "secrets.read-ref", "events.emit", "events.subscribe", "api.routes.register", "plugin.state.read", "plugin.state.write", "issues.create", "issues.wakeup", "issues.read", "issues.update", "issue.comments.create", "issue.attachments.read", "issue.attachments.write", "ui.page.register", "agents.read", "webhooks.receive", "access.members.read"]) {
       expect(manifest.capabilities).toContain(cap);
     }

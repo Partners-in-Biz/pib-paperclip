@@ -212,6 +212,16 @@ describe("openReplyIssues auto_tasks_mode", () => {
     });
   });
 
+  it("opens no reply task for team mail, where every sender and recipient is ours (PAR-17319)", async () => {
+    const { env, loaded, created } = makeEnv();
+    const acc = makeAccount({ owner_user_id: "u-peet", auto_tasks_mode: "company_default", address: "peet.stander@partnersinbiz.online" });
+    const team = makeMessage({ from_addr: { email: "stean@partnersinbiz.online", name: "Stean" }, to_addrs: [{ email: "peet.stander@partnersinbiz.online" }] });
+    expect(await openReplyIssues(env, loaded, acc, [team])).toBe(0);
+    expect(created).toHaveLength(0);
+    // The same mail with a client on copy is a client's mail and opens one.
+    expect(await openReplyIssues(env, loaded, acc, [{ ...team, cc_addrs: [{ email: "client@acme.com" }] }])).toBe(1);
+  });
+
   it("routes reply tasks to company default triage while tagging actingUserId when auto_tasks_mode is company_default", async () => {
     const { env, loaded, created } = makeEnv();
     const acc = makeAccount({ owner_user_id: "u-peet", auto_tasks_mode: "company_default" });

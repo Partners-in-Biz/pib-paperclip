@@ -32,6 +32,8 @@ interface Props {
   drafter: string;
   /** True when an agent wrote it, so "Request rewrite" has someone to ask. */
   agentDrafted: boolean;
+  /** True when an issue or a support case waits on this draft: deleting it needs a reason, which goes on that issue (PAR-17319). */
+  linked?: boolean;
   /** Gmail is connected for the mailbox, so it can send (and add a signature or files). */
   canSend: boolean;
   onClose: () => void;
@@ -171,7 +173,8 @@ function RecipientField({ label, values, onChange, search }: { label: string; va
   );
 }
 
-export function DraftEditor({ draft, from, drafter, agentDrafted, canSend, onClose, onChanged }: Props) {
+export function DraftEditor({ draft, from, drafter, agentDrafted, linked = false, canSend, onClose, onChanged }: Props) {
+  const needsReason = agentDrafted || linked;
   const update = useMailboxAction("mailbox.update-draft");
   const send = useMailboxAction("mailbox.send-draft");
   const remove = useMailboxAction("mailbox.delete-draft");
@@ -287,12 +290,12 @@ export function DraftEditor({ draft, from, drafter, agentDrafted, canSend, onClo
     return "Asked the agent for a new version";
   });
   const discard = () => act(async () => {
-    if (!agentDrafted && !window.confirm("Delete this draft?")) return "Draft kept";
+    if (!needsReason && !window.confirm("Delete this draft?")) return "Draft kept";
     await remove({ messageId: draft.id, reason });
-    return agentDrafted ? "Draft deleted. The agent was told why." : "Draft deleted";
+    return agentDrafted ? "Draft deleted. The agent was told why." : linked ? "Draft deleted. The linked task was told why." : "Draft deleted";
   });
 
-  const reasonOk = reason.trim().length >= 3 || (panel === "delete" && !agentDrafted);
+  const reasonOk = reason.trim().length >= 3 || (panel === "delete" && !needsReason);
 
   return (
     <Modal
@@ -308,7 +311,7 @@ export function DraftEditor({ draft, from, drafter, agentDrafted, canSend, onClo
         </>
       ) : (
         <>
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => (agentDrafted ? setPanel("delete") : void discard())}>{agentDrafted ? "Delete…" : "Delete"}</Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => (needsReason ? setPanel("delete") : void discard())}>{needsReason ? "Delete…" : "Delete"}</Button>
           {agentDrafted ? <Button type="button" variant="secondary" disabled={busy} onClick={() => setPanel("rewrite")}>Request rewrite…</Button> : null}
           <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
           <Button type="button" variant="secondary" disabled={busy || !dirty} onClick={() => void save()}>Save</Button>
@@ -325,8 +328,10 @@ export function DraftEditor({ draft, from, drafter, agentDrafted, canSend, onClo
             {panel === "rewrite"
               ? "Tell the agent what to change. It saves a new version over this draft, and keeps any lasting preference for next time."
               : agentDrafted
-                ? `This removes the draft. ${drafter} is told your reason and keeps one lesson from it, so say what was wrong.`
-                : "This removes the draft."}
+                ? `This removes the draft. ${drafter} is told your reason and keeps one lesson from it, so say what was wrong.${linked ? " The task it was for gets your reason too." : ""}`
+                : linked
+                  ? "This removes the draft. The task it was for gets your reason, and its assignee is woken to write a new one or close it."
+                  : "This removes the draft."}
           </Note>
           <Field label={panel === "rewrite" ? "What should change?" : "Why delete it?"}>
             <TextArea value={reason} onChange={(event) => setReason(event.target.value)} rows={4} autoFocus placeholder={panel === "rewrite" ? "Shorter, friendlier, and mention the 14 November deadline" : "Wrong tone for this client / sent already by phone / not our job"} />

@@ -55,6 +55,11 @@ export const MAIL_EVENTS = {
    * version. The draft is theirs now: a newer request for the same purpose does not replace it (PAR-14558).
    */
   draftKept: "mail.draft.kept",
+  /**
+   * Mailbox → everyone: any Mailbox draft was sent or deleted, with what it was linked to (its support case, its issues, its
+   * thread). The CRM records a case's first response from it with no agent run (PAR-17319). At-most-once: dedupe by `key`.
+   */
+  draftOutcome: "mail.draft.outcome",
   /** Mailbox → everyone: a new inbound message, already triaged. */
   received: "mail.received",
   /**
@@ -191,6 +196,30 @@ export interface MailDraftKept {
   context: MailSendRequested["context"];
 }
 
+/** `mail.draft.outcome`: a Mailbox draft was sent or deleted (PAR-17319). */
+export interface MailDraftOutcome {
+  /** `draft:<status>:<mailboxDraftId>`. */
+  key: string;
+  status: "sent" | "deleted";
+  mailboxDraftId: string;
+  accountAddress: string;
+  /** The Gmail thread the draft answers or went out on; null for a new mail that was deleted. */
+  threadId: string | null;
+  /** With status `sent`: the provider's message id. */
+  messageId?: string | null;
+  at: string;
+  by: { kind: "agent" | "user"; id: string } | null;
+  /** How the comments name who did it: the agent's name, or "a person on the Mailbox page". */
+  byLabel: string;
+  /** With status `deleted`: the one-line reason the person gave (required when the draft is linked). */
+  reason?: string | null;
+  /** The support case the draft was made for, when the drafter named it. */
+  supportCaseId?: string | null;
+  /** The issues the draft is linked to: the one it was made for, the drafting run's task, the thread's Reply-needed issue. */
+  issueIds: string[];
+  subject: string;
+}
+
 export interface MailSendResult {
   key: string;
   status: "sent" | "failed";
@@ -267,6 +296,12 @@ export interface MailReceived {
   inReplyTo?: string | null;
   from: MailAddress;
   to: MailAddress[];
+  cc?: MailAddress[];
+  /**
+   * Every sender and recipient is on our own side (partnersinbiz.online, the company's mailbox addresses or their own
+   * domains): team mail. It never opens a support case or a Reply-needed issue (PAR-17319).
+   */
+  internal?: boolean;
   subject: string;
   snippet: string;
   receivedAt: string;

@@ -99,6 +99,7 @@ import { connectStart, disconnect, oauthComplete, removeAccount } from "./gmail/
 import { correctTriage, markReadInGmail, readMessageBody, searchMail, type TriageCorrection } from "./gmail/read.js";
 import { handleDraftRequested } from "./gmail/draft.js";
 import { deleteMail, replyMode, startReply } from "./mail-actions.js";
+import { onDraftSent } from "./draft-outcome.js";
 import { deleteDraftWithReason, draftAttachments, editDraft, mailboxSignature, requestRewrite, withSignature } from "./draft-edit.js";
 import { announceDraftClosed, assertHeldDraftMaySend, cleanPurpose, holdFor, purposeKeyFor, replaceOlderDraftsSafely } from "./draft-purpose.js";
 import { newerSentReply, removeSupersededDrafts, reusableReplyDraft } from "./reply-dedupe.js";
@@ -356,7 +357,7 @@ const plugin = definePlugin({
       const messageId = requiredString(params, "messageId");
       const viewer = await resolveViewer(ctx, companyId, userId, check);
       await assertMessageVisible(companyId, messageId, viewer);
-      return sendDraft(companyId, null, messageId);
+      return sendDraft(companyId, null, messageId, { kind: "user", id: userId });
     });
     user("mailbox.delete-mail", async (companyId, userId, params, check) => {
       const ids = Array.isArray(params.messageIds) ? params.messageIds.map(String) : [requiredString(params, "messageId")];
@@ -1369,6 +1370,10 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
   const purposeKey = purposeKeyFor(params.purposeKey, purpose, to, agentId);
   // `reply`/`followup` without a stored message to answer is held: the label alone is the agent's word (PAR-14558).
   const hold = agentId ? holdFor(purpose, params.unasked === true, answers) : null;
+  // What the draft is for: that issue and case hear when it is sent or deleted (PAR-17319). An issue must be this company's.
+  const issueId = optionalString(params, "issueId") ?? null;
+  if (issueId && !(await requireEnv().ctx.issues.get(issueId, companyId).catch(() => null))) throw new MailboxError("issueId is not an issue of this company");
+  const supportCaseId = optionalString(params, "supportCaseId")?.slice(0, 80) ?? null;
   await requireStore().insertDraft({
     id,
     companyId,
@@ -1384,6 +1389,8 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
       threadId,
       by,
       sourceIssueId,
+      issueId,
+      supportCaseId,
       replyTo: replyTo.address,
       fromName: cleanDisplayName(params.fromName),
       purpose,
@@ -1399,7 +1406,7 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
   return { id, status: "draft", to: to.map((a) => a.email), ...(replaced.length ? { replaced } : {}), ...(hold ? { heldForPerson: true, note: "Held for a person: send-draft is refused when a recipient is an existing client (CRM customer, by contact, domain or billing email), and when that cannot be checked. Only purpose reply or followup answering a stored message (replyToMessageId), or invoice, is not held. Mail to a prospect with no customer record is not held." } : {}) };
 }
 
-async function sendDraft(companyId: string, agentId: string | null, messageId: string) {
+async function sendDraft(companyId: string, agentId: string | null, messageId: string, by: DraftExtras["by"] = agentId ? { kind: "agent", id: agentId } : null) {
   const s = requireStore();
   const row = await s.getMessage(companyId, messageId);
   if (!row) throw new MailboxError("Draft was not found");
@@ -1473,6 +1480,8 @@ async function sendDraft(companyId: string, agentId: string | null, messageId: s
   }
   // A plugin's draft went out: tell that plugin, so it does not ask about the same pages again (PAR-14329).
   await announceDraftClosed(requireEnv().ctx, companyId, row, "sent");
+  // The issues and the support case the draft was for hear it went out, with no agent run (PAR-17319).
+  await onDraftSent(requireEnv(), companyId, row, account!.address, { messageId: result.messageId ?? null, threadId: result.threadId ?? null, sentAt: result.sentAt ?? null }, by);
   // The other open drafts answering the same message are now leftovers: remove them so no one sends them (PAR-8030).
   let removedDrafts: string[] = [];
   if (replyToMessageId) {

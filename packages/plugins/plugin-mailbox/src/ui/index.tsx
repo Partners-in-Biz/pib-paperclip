@@ -1743,6 +1743,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           from={addressOf(previewDraft.account_id)}
           drafter={drafterName(previewDraft.drafted_by)}
           agentDrafted={previewDraft.drafted_by?.kind === "agent"}
+          linked={Boolean(taskLinkMap[previewDraft.id])}
           canSend={canSendFrom(accounts.find((row) => row.id === previewDraft.account_id) ?? null)}
           onClose={() => setPreview(null)}
           onChanged={async (text, close) => {

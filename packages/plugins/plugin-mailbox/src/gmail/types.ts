@@ -141,6 +141,10 @@ export interface DraftExtras {
   fromName?: string | null;
   /** The task the agent's run was working on when it saved this draft. */
   sourceIssueId?: string | null;
+  /** The issue this draft was made for, named by the drafter: it hears when the draft is sent or deleted (PAR-17319). */
+  issueId?: string | null;
+  /** The CRM support case this draft answers: its first response is recorded when the draft is sent (PAR-17319). */
+  supportCaseId?: string | null;
   /** Who saved the draft: an agent (tool or action) or a person on the Mailbox page. */
   by?: { kind: "agent" | "user"; id: string } | null;
   /** Append the Gmail signature of the sending mailbox when the draft is sent. */
