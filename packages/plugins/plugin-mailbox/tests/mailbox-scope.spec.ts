@@ -184,6 +184,7 @@ describe("openReplyIssues auto_tasks_mode", () => {
       claimThreadIssue: vi.fn(async () => true),
       setThreadIssue: vi.fn(async () => undefined),
       listAccounts: vi.fn(async () => []),
+      replyThread: vi.fn(async () => []),
     };
     const env = { ctx, store, now: () => Date.now() } as unknown as Env;
     const loaded = {

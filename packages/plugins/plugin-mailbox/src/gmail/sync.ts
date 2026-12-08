@@ -723,11 +723,22 @@ export async function openReplyIssues(env: Env, loaded: LoadedConfig, account: A
   if (mode === "owner" && (!account.owner_user_id || account.owner_user_id.startsWith("agent:"))) return 0;
   let opened = 0;
   const wanted = rows.filter(wantsReply);
-  // Team mail (every sender and recipient is ours) never opens a Reply-needed issue; it still shows in the inbox (PAR-17319).
+  // Team mail (every sender and recipient is ours) opens no Reply-needed issue; it still shows in the inbox (PAR-17319).
+  // Except a staff answer on a thread an agent wrote on: the agent's task waits on it (the 0.11.2 project hand-down).
   const own = wanted.length ? await env.store.listAccounts(account.company_id).then((list) => list.map((item) => item.address), () => [account.address]) : [];
+  const agentWaits = async (row: MessageRow) => {
+    try {
+      const thread = row.gmail_thread_id ? await env.store.replyThread(account.company_id, row.gmail_thread_id) : [];
+      return thread.some((item) => item.direction === "outbound" && item.status === "sent" && item.draft?.by?.kind === "agent");
+    } catch {
+      return false;
+    }
+  };
+  const open: MessageRow[] = [];
+  for (const row of wanted) if (!isInternalMail(row, own) || (await agentWaits(row))) open.push(row);
   // Newest first: several mails on one thread in a run act once, on the newest.
   const seen = new Set<string>();
-  for (const row of wanted.filter((item) => !isInternalMail(item, own)).sort((a, b) => receivedMs(b) - receivedMs(a))) {
+  for (const row of open.sort((a, b) => receivedMs(b) - receivedMs(a))) {
     const threadId = row.gmail_thread_id ?? row.gmail_message_id!;
     if (seen.has(threadId)) continue;
     seen.add(threadId);

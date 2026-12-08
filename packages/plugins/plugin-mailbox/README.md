@@ -70,7 +70,7 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - On send (page or `send-draft`): each linked issue gets "Sent by <who> at <time>, message <id>"; the thread's Reply-needed issue closes when the thread is answered and it has no open subtask.
 - On delete: a linked draft needs a one-line reason (the page asks, the action refuses without it); each linked issue gets "Draft deleted by <who>: <reason>", a Reply-needed issue closed on that draft opens again when the thread has no answer, and the assignee is woken with the person as the cause.
 - Both emit `mail.draft.outcome` (kit 0.37.0 `MailDraftOutcome`) for the CRM. No agent run is needed.
-- Team mail (every sender, To and Cc on partnersinbiz.online, the company's mailbox addresses or their own non-free-mail domains, `src/internal-mail.ts`) opens no Reply-needed issue and carries `internal: true` on `mail.received`. It still shows in the inbox.
+- Team mail (every sender, To and Cc on partnersinbiz.online, the company's mailbox addresses or their own non-free-mail domains, `src/internal-mail.ts`) opens no Reply-needed issue and carries `internal: true` on `mail.received`. It still shows in the inbox. Exception: a staff answer on a thread an agent sent mail on still opens one, because the agent's task waits on it (0.11.2 project hand-down). The CRM never opens a support case for team mail.
 
 ## 0.12.0: auto-attach inbound email files to Reply-needed tasks and `attach-to-issue` tool
 
