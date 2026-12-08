@@ -4,7 +4,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project, ProjectWorkspace, SessionMemberRestriction } from "@paperclipai/shared";
+import { MEMBER_RESTRICTED_CODE, type Project, type ProjectWorkspace, type SessionMemberRestriction } from "@paperclipai/shared";
+import { ApiError } from "@/api/api-error";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { queryKeys } from "@/lib/queryKeys";
 import { LegacyProjectRepository } from "./LegacyProjectRepository";
@@ -76,7 +77,8 @@ async function render(session: Who, ui: ReactNode) {
 beforeEach(() => {
   vi.clearAllMocks();
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
-  for (const read of [api.secrets, api.userSecrets, api.environments, api.repoOptions]) read.mockResolvedValue([]);
+  for (const read of [api.secrets, api.userSecrets, api.environments]) read.mockResolvedValue([]);
+  api.repoOptions.mockResolvedValue({ repositories: [], connectionCount: 1, failedConnectionCount: 0 });
   api.gitAuth.mockResolvedValue({ authorization: null, options: [] });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
@@ -119,23 +121,77 @@ describe("legacy repository row", () => {
   });
 });
 
+describe("own source repos and git authorization (PAR-17397 stage 9)", () => {
+  const open = { ...project, memberConfig: { open: true }, lockedRepositoryIds: ["1"],
+    workspaces: [{ ...legacyWorkspace, id: "ws-gh", name: "o/company-owned-repository-with-a-very-long-name", repoUrl: null,
+      metadata: { githubRepositoryId: "1", githubRepositoryUrl: "https://github.com/o/company-owned" } } as unknown as ProjectWorkspace] } as unknown as Project;
+  const hidden = ["Codebase", "Execution Workspaces", "Budget", "Workspaces"];
+
+  it("memberConfig.open: Source repos and Background GitHub authorization show; the rest stays hidden", async () => {
+    await render(as("enforce"), <ProjectProperties project={open} onFieldUpdate={() => {}} />);
+    expect(container.textContent).toContain("Source repos");
+    expect(container.querySelector('[aria-label="Background GitHub authorization"]')).not.toBeNull();
+    expect(container.textContent).toContain("Added by your organization");
+    expect(container.querySelector('[aria-label="Remove o/company-owned-repository-with-a-very-long-name"]')).toBeNull();
+    expect(container.textContent).not.toContain("Existing repo URL");
+    expect(container.querySelector('[data-testid="env-editor"]')).toBeNull();
+    for (const text of hidden) expect(container.textContent).not.toContain(text);
+    for (const read of [api.secrets, api.userSecrets, api.environments]) expect(read).not.toHaveBeenCalled();
+    expect(api.gitAuth).toHaveBeenCalled();
+  });
+
+  it.each([["memberConfig.open false", { ...project, memberConfig: { open: false } }], ["no memberConfig", project]])(
+    "%s: none of it shows", async (_name, shown) => {
+      await render(as("enforce"), <ProjectProperties project={shown as unknown as Project} onFieldUpdate={() => {}} />);
+      expect(container.textContent).not.toContain("Source repos");
+      expect(container.querySelector('[aria-label="Background GitHub authorization"]')).toBeNull();
+      expect(api.gitAuth).not.toHaveBeenCalled();
+      expect(api.repoOptions).not.toHaveBeenCalled();
+    });
+
+  it("a git authorization held by another member shows no action", async () => {
+    api.gitAuth.mockResolvedValue({ grantId: null, authorizedByUserId: null, authorizedByOther: true, options: [] });
+    await render(as("enforce"), <ProjectProperties project={open} onFieldUpdate={() => {}} />);
+    expect(container.textContent).toContain("Authorized by another member");
+    const section = container.querySelector('[aria-label="Background GitHub authorization"]')!;
+    expect(section.querySelector("button")).toBeNull();
+    expect(section.querySelector('[role="combobox"]')).toBeNull();
+  });
+
+  it("offers no way to connect GitHub to a restricted member", async () => {
+    await render(as("enforce"), <ProjectProperties project={open} onFieldUpdate={() => {}} />);
+    expect(container.textContent).not.toContain("Connect GitHub");
+  });
+});
+
 describe("new project dialog", () => {
-  it.each([["enforce", false], ["report", true]] as const)(
-    "shows the repository picker and reads its options only when open, R at %s; creates with repositoryIds: []",
-    async (mode, open) => {
-      api.create.mockResolvedValue({ id: "project-new" });
-      await render(as(mode), <NewProjectForm companyId={C} onClose={() => {}} />);
-      expect(Boolean(container.querySelector('[aria-label="Source repositories"]'))).toBe(open);
-      expect(api.repoOptions.mock.calls.length > 0).toBe(open);
-      const input = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "R project");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => {
-        container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      });
-      expect(api.create).toHaveBeenCalledWith(C, expect.objectContaining({ name: "R project", repositoryIds: [] }));
-    },
-  );
+  const picker = () => container.querySelector('[aria-label="Source repositories"]');
+  async function submit() {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "R project");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  }
+
+  it.each([["enforce"], ["report"]] as const)("shows the repository picker and reads his catalogue, R at %s", async (mode) => {
+    api.create.mockResolvedValue({ id: "project-new" });
+    await render(as(mode), <NewProjectForm companyId={C} onClose={() => {}} />);
+    expect(picker()).not.toBeNull();
+    expect(api.repoOptions).toHaveBeenCalled();
+    await submit();
+    expect(api.create).toHaveBeenCalledWith(C, expect.objectContaining({ name: "R project", repositoryIds: [] }));
+  });
+
+  it("hides the picker and sends repositoryIds: [] once the server refuses his own configuration (switch off)", async () => {
+    api.create.mockResolvedValue({ id: "project-new" });
+    api.repoOptions.mockRejectedValue(new ApiError("refused", 403, { code: MEMBER_RESTRICTED_CODE }));
+    await render(as("enforce"), <NewProjectForm companyId={C} onClose={() => {}} />);
+    expect(picker()).toBeNull();
+    await submit();
+    expect(api.create).toHaveBeenCalledWith(C, expect.objectContaining({ repositoryIds: [] }));
+  });
 });

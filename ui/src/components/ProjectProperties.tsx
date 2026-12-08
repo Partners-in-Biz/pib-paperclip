@@ -230,7 +230,11 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
   // PAR-12608 4.6 (AC-G10): a restricted member at `enforce` gets no host
   // configuration here (env, repositories, codebase, workspace storage,
   // execution workspaces); its reads are closed and its writes refused.
-  const hostConfigClosed = useMemberRestrictionGate(project.companyId).closed;
+  const memberGate = useMemberRestrictionGate(project.companyId);
+  const hostConfigClosed = memberGate.closed;
+  // PAR-17397 stage 9: his own source repos and git authorization open on `memberConfig.open`;
+  // everything else of host configuration stays closed for him.
+  const ownConfigOpen = memberGate.enforced && project.memberConfig?.open === true;
   const queryClient = useQueryClient();
   const [openProjectConfirmation, setOpenProjectConfirmation] = useState(false);
   const [executionWorkspaceAdvancedOpen, setExecutionWorkspaceAdvancedOpen] = useState(false);
@@ -519,8 +523,8 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
             {showAccessMembers ? <ProjectAccessMembers project={project} canManage={canManagePrivacy} /> : null}
           </div>
         </PropertyRow>
-        {hostConfigClosed ? null : repositories ?? <ProjectRepositories key={project.id} project={project} />}
-        {hostConfigClosed ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
+        {hostConfigClosed && !ownConfigOpen ? null : repositories ?? <ProjectRepositories key={project.id} project={project} ownOnly={hostConfigClosed} />}
+        {hostConfigClosed && !ownConfigOpen ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
         {hostConfigClosed ? null : <PropertyRow
           label={<FieldLabel label="Env" state={fieldState("env")} />}
           alignStart

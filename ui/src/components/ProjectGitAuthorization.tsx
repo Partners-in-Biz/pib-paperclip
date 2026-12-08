@@ -30,6 +30,9 @@ export function ProjectGitAuthorization({ project }: { project: Project }) {
         Project repository editors can add repositories covered by this connection. Manage repository access in the GitHub connection.
         Task runs continue to use their own identity.
       </p>
+      {data?.authorizedByOther && (
+        <p role="status" className="text-sm">Authorized by another member. Only that member can change it.</p>
+      )}
       {data?.grantId && (
         <p role="status" className="text-sm">
           Authorized:{" "}
@@ -37,7 +40,7 @@ export function ProjectGitAuthorization({ project }: { project: Project }) {
             "selected grant (unavailable or owned by another member)"}
         </p>
       )}
-      {data && (
+      {data && !data.authorizedByOther && (
         <div className="flex flex-wrap gap-2">
           <Select value={selected} onValueChange={setSelected} disabled={save.isPending}>
             <SelectTrigger aria-label="Your GitHub authorization">
@@ -61,7 +64,7 @@ export function ProjectGitAuthorization({ project }: { project: Project }) {
           )}
         </div>
       )}
-      {data && !data.options.length && (
+      {data && !data.authorizedByOther && !data.options.length && (
         <p className="text-sm text-muted-foreground">
           Connect your GitHub account and install the Connector for this company to authorize it.
         </p>
