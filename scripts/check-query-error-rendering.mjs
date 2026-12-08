@@ -69,6 +69,9 @@ export const ALLOWLIST = new Set([
   "ui/src/lib/issue-chat-messages.ts:is-error-render",
   "ui/src/lib/account-scope.ts:retry-false",
   "ui/src/lib/copilot-task-model-catalog.ts:retry-false",
+  // Shared-project partner pages (M4 U4/U5): a 403/404 share is a final answer shown at once, not retried.
+  "ui/src/pages/SharedProjectDetail.tsx:retry-false",
+  "ui/src/components/SharedProjectPartnerInput.tsx:retry-false",
 ]);
 
 /**

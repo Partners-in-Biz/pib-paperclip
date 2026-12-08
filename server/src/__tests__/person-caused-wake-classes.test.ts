@@ -169,7 +169,7 @@ describe("person-caused wake classes database support", () => {
    * person when it names one (with rule H off that can be the task's person,
    * see member-restriction-h1-run-person), else the member who caused it.
    */
-  function expectPerson(context: { pluginCallerKind: string; pluginCallerUserId: string | null }, userId: string, s?: Seed) {
+  function expectPerson(context: { pluginCallerKind: string | null; pluginCallerUserId: string | null }, userId: string, s?: Seed) {
     expect(context.pluginCallerKind).not.toBe("agent_service");
     expect(context.pluginCallerKind).toBe("person");
     expect(s ? [userId, s.ownerId] : [userId]).toContain(context.pluginCallerUserId);
