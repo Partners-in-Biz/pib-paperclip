@@ -308,6 +308,7 @@ export const queryKeys = {
     dryRun: (id: string) => ["status-cards", "detail", id, "dry-run"] as const,
   },
   issues: {
+    partnerComments: (id: string) => ["issues", id, "partner-comments"] as const,
     recoveryActions: (id: string, actionId: string | null, runId: string | null) =>
       ["issues", id, "recovery-actions", actionId, runId] as const,
     allRecoveryActions: (id: string) => ["issues", id, "recovery-actions"] as const,
@@ -535,6 +536,8 @@ export const queryKeys = {
     accessMembers: (id: string) => ["projects", "access-members", id] as const,
     partnerShares: (companyId: string, projectId: string) =>
       ["projects", "partner-shares", companyId, projectId] as const,
+    partnerProposals: (companyId: string, projectId: string) =>
+      ["projects", "partner-proposals", companyId, projectId] as const,
   },
   cases: {
     handoffs: (id: string) => ["cases", "handoffs", id] as const,
