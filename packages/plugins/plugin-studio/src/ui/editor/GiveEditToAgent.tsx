@@ -45,7 +45,7 @@ export const AGENT_BRIEF_PRESETS: readonly AgentBriefPreset[] = [
     id: "gemini-broll",
     label: "Generate Gemini B-Roll",
     instruction:
-      "Use Google Gemini (gemini-omni-1.2-flash for video with sound or gemini-nano-banana-2.1 for stills) to generate bespoke B-roll scenes that elevate this video, add them onto the timeline, polish audio & captions, and render.",
+      "Use Google Gemini (gemini-omni-1.2-flash for video with sound or gemini-nano-banana-3 for stills, transparent PNG overlays, and 4K art) to generate bespoke B-roll scenes that elevate this video, add them onto the timeline, polish audio & captions, and render.",
   },
   {
     id: "tighten-cuts",
@@ -95,7 +95,7 @@ export function buildAgentEditBrief(input: {
       body,
       "",
       "### Notes",
-      "- Prefer Google Gemini (`gemini-omni-1.2-flash`, `gemini-nano-banana-2.1`, Gemini 3.8 TTS, Gemini Lyria) or Pixabay/Pexels stock (`studio-search-stock` / `studio-import-stock`) alongside Higgsfield where appropriate.",
+      "- Prefer Google Gemini (`gemini-omni-1.2-flash`, `gemini-nano-banana-3`, Gemini 3.8 TTS, Gemini Lyria) or Pixabay/Pexels stock (`studio-search-stock` / `studio-import-stock`) alongside Higgsfield where appropriate.",
       "- Save a version snapshot (`video-edit-version-save`) before major structural edits, render the final MP4, and run `studio-qa-asset` (`video-qa`) before reporting back.",
     ].join("\n"),
   };

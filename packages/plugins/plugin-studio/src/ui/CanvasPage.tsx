@@ -56,9 +56,9 @@ import { CARD_LABELS, DELETE_KEYS, deleteConfirmText, isTypingTarget, cascadePos
 interface Summary { id: string; title: string; client: { kind: string; id: string; name: string } | null; revision: number; cards: number; updatedAt: string }
 interface Board extends Summary { doc: CanvasDoc; projectId?: string | null }
 interface LibraryAsset { id: string; name: string; kind: string; status?: string; prompt?: string | null; model?: string | null; credits?: number | null }
-interface PageModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null }
+interface PageModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null; backgrounds?: string[]; tasks?: string[] }
 interface Unavailable { id: string; label: string; kind: "image" | "video"; note: string }
-interface GenRow { id: string; groupId: string; status: string; assetId: string | null; error: string | null }
+interface GenRow { id: string; groupId: string; status: string; assetId: string | null; assetIds?: string[]; error: string | null }
 
 const SAVE_DELAY_MS = 1200;
 const POLL_MS = 4000;
@@ -371,7 +371,7 @@ function BoardEditor({ companyId, canvasId }: { companyId: string; canvasId: str
     for (const n of now.current.nodes) {
       const mine = rows.filter((r) => r.groupId === n.data.groupId);
       if (!n.data.groupId || !mine.length || mine.some((r) => !FINISHED.has(r.status))) continue;
-      const done = mine.filter((r) => r.assetId).map((r) => r.assetId as string);
+      const done = mine.flatMap((r) => (r.assetIds && r.assetIds.length > 0 ? r.assetIds : r.assetId ? [r.assetId] : []));
       if (done.length) {
         flow.updateNodeData(n.id, { assetId: done[0], groupId: "" });
         // Each result is its own card next to this one; a wired output card is filled instead of a new one.

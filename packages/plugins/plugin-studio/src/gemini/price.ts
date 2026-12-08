@@ -5,8 +5,10 @@
  * Source: Google's pricing table, https://ai.google.dev/gemini-api/docs/pricing (served as
  * https://aistudio.google.com/docs/pricing), Standard paid tier, read 2026-12-02 (`GEMINI_PRICES_READ_ON`).
  * - Lyria 3 Clip Preview (30 s) USD 0.04 per song; Lyria 3.5 (full song) USD 0.08 per song. Flat per request.
- * - Nano Banana 2.1: input USD 1.50/1M (text/image/video); output USD 30/1M for images, USD 7.50/1M text and thinking.
- *   1K image = 1,120 tokens = USD 0.0336; 2K = 1,680 tokens = USD 0.0504. (4K is not offered.)
+ * - Nano Banana 3 (`gemini-nano-banana-3`) and Nano Banana 2.1 (`gemini-nano-banana-2.1`): input USD 1.50/1M
+ *   (text/image/video); output USD 30/1M for images, USD 7.50/1M text and thinking.
+ *   1K = 1,120 tokens = USD 0.0336; 2K = 1,680 tokens = USD 0.0504; 4K = 3,780 tokens = USD 0.113;
+ *   8K = 11,340 tokens = USD 0.3402. Layered SVG shares the same text/image rates. (NB 2.1 offers 1K/2K only.)
  * - Gemini 3.8 Flash TTS: input USD 0.50/1M text, output USD 9.00/1M audio (= USD 0.00225 per 10 s) through
  *   2026-12-31; from 2027-01-01 input USD 1.00/1M, output USD 18.00/1M (= USD 0.0045 per 10 s).
  * - Gemini Omni 1.2 Flash: input USD 1.50/1M; output USD 12/1M video (USD 9/1M text); 360p 1,931, 720p 5,792 and
@@ -27,7 +29,7 @@ import { StudioError } from "../errors.js";
 import { USD_PER_CREDIT } from "../seedance-price.js";
 
 export const GEMINI_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing";
-export const GEMINI_PRICES_READ_ON = "2026-12-02";
+export const GEMINI_PRICES_READ_ON = "2026-12-08";
 
 /**
  * USD 30 a month across every company: 480 credits. Peet approved USD 40 of Gemini credit a month (PAR-10142), and
@@ -43,6 +45,7 @@ export const GEMINI_MODELS = {
   musicClip: "lyria-3-clip-preview",
   musicFull: "lyria-3.5",
   image: "gemini-nano-banana-2.1",
+  imageV3: "gemini-nano-banana-3",
   tts: "gemini-3.8-flash-tts",
   video: "gemini-omni-1.2-flash",
   write: "gemini-4-hydrogen",
@@ -57,8 +60,9 @@ export const isTextRow = (row: { provider?: string | null; model?: string | null
 /** Flat price per request. */
 export const LYRIA_USD: Readonly<Record<string, number>> = { "lyria-3-clip-preview": 0.04, "lyria-3.5": 0.08 };
 
-export type ImageSize = "1K" | "2K";
-export const NB21_IMAGE_USD: Readonly<Record<ImageSize, number>> = { "1K": 0.0336, "2K": 0.0504 };
+export type ImageSize = "1K" | "2K" | "4K" | "8K";
+export const NB3_IMAGE_USD: Readonly<Record<ImageSize, number>> = { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 };
+export const NB21_IMAGE_USD: Readonly<Record<"1K" | "2K", number>> = { "1K": 0.0336, "2K": 0.0504 };
 
 /** The TTS price doubles from this instant (UTC). Prices switch by the request time. */
 export const TTS_PRICE_SWITCH = Date.parse("2027-01-01T00:00:00Z");
@@ -87,6 +91,7 @@ const after = (at: Date) => at.getTime() >= TTS_PRICE_SWITCH;
 export function tokenRates(model: string, at: Date = new Date()): TokenRates | null {
   switch (model) {
     case GEMINI_MODELS.image:
+    case GEMINI_MODELS.imageV3:
       return { input: 1.5, output: 30 };
     case GEMINI_MODELS.video:
       return { input: 1.5, output: OMNI_VIDEO_USD_PER_M };
@@ -107,7 +112,7 @@ export const lyriaUsd = (model: string): number => {
   if (usd === undefined) throw new StudioError(`No Gemini music price for "${model.slice(0, 40)}".`, "no_price");
   return usd;
 };
-export const imageUsd = (size: ImageSize): number => NB21_IMAGE_USD[size];
+export const imageUsd = (size: ImageSize): number => NB3_IMAGE_USD[size];
 export const ttsUsd = (seconds: number, at: Date = new Date()): number => seconds * (after(at) ? TTS_USD_PER_SECOND.from : TTS_USD_PER_SECOND.before);
 export const omniUsd = (seconds: number, resolution: OmniResolution): number => (seconds * OMNI_TOKENS_PER_SECOND[resolution] * OMNI_VIDEO_USD_PER_M) / 1_000_000;
 export const hydrogenUsd = (inputTokens: number, outputTokens: number): number => (inputTokens * HYDROGEN_USD_PER_M.input + outputTokens * HYDROGEN_USD_PER_M.output) / 1_000_000;

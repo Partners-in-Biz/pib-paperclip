@@ -43,6 +43,8 @@ interface Model {
   minRefs?: number;
   durations?: number[];
   defaultDuration?: number | null;
+  backgrounds?: string[];
+  tasks?: string[];
 }
 
 interface Asset {
@@ -677,6 +679,8 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const preset = getPhotoPreset(presetId);
   const [ratio, setRatio] = useState(model?.ratios[0] ?? "");
   const [resolution, setResolution] = useState(model?.resolutions[0] ?? "");
+  const [background, setBackground] = useState("auto");
+  const [task, setTask] = useState("");
   const [duration, setDuration] = useState(String(model?.defaultDuration ?? ""));
   const [batchSize, setBatchSize] = useState("1");
   const [client, setClient] = useState("own");
@@ -723,12 +727,14 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
     if (!model.ratios.includes(ratio)) setRatio(model.ratios[0] ?? "");
     if (!model.resolutions.includes(resolution)) setResolution(model.resolutions[0] ?? "");
     if (!(model.durations ?? []).includes(Number(duration))) setDuration(String(model.defaultDuration ?? ""));
+    if (!model.backgrounds?.includes(background)) setBackground("auto");
+    if (task && !model.tasks?.includes(task)) setTask("");
   }, [model?.id]);
   const finalPrompt = preset ? prompt : fillPrompt(prompt, fields);
   const blanks = preset ? [] : missingFields(prompt, fields);
   const fieldNames = preset ? [] : placeholdersOf(prompt);
   // Any change to the request makes the shown price stale.
-  useEffect(() => setEstimate(null), [modelId, finalPrompt, presetId, ratio, resolution, duration, batchSize, client]);
+  useEffect(() => setEstimate(null), [modelId, finalPrompt, presetId, ratio, resolution, background, task, duration, batchSize, client]);
 
   /** Bring the composer into view when picking wrapped it out of sight (a phone or a narrow window). */
   const showComposer = () => composerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -806,7 +812,21 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
     }
   }
 
-  const request = () => ({ companyId, model: model?.id, prompt: finalPrompt, preset: presetId || undefined, ratio, resolution, ...(model?.durations?.length ? { duration: Number(duration) } : {}), batchSize: Number(batchSize), client });
+  const effectiveResolutions = (model?.resolutions ?? []).filter((r) => !(task === "svg_layering" && r === "8K"));
+  const effectiveResolution = effectiveResolutions.includes(resolution) ? resolution : (effectiveResolutions[0] ?? resolution);
+  const request = () => ({
+    companyId,
+    model: model?.id,
+    prompt: finalPrompt,
+    preset: presetId || undefined,
+    ratio,
+    resolution: effectiveResolution,
+    ...(model?.backgrounds?.length && background !== "auto" ? { background } : {}),
+    ...(model?.tasks?.length && task ? { task } : {}),
+    ...(model?.durations?.length ? { duration: Number(duration) } : {}),
+    batchSize: Number(batchSize),
+    client,
+  });
 
   async function runEstimate() {
     setBusy(true);
@@ -928,14 +948,33 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
               </Select>
             </Field>
             <Field label="Resolution">
-              <Select aria-label="Resolution" value={resolution} onChange={(e) => setResolution(e.target.value)}>
-                {(model?.resolutions ?? []).map((r) => (
+              <Select aria-label="Resolution" value={effectiveResolution} onChange={(e) => setResolution(e.target.value)}>
+                {effectiveResolutions.map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
                 ))}
               </Select>
             </Field>
+            {model?.backgrounds?.length ? (
+              <Field label="Background">
+                <Select aria-label="Background" value={background} onChange={(e) => setBackground(e.target.value)}>
+                  {model.backgrounds.map((b) => (
+                    <option key={b} value={b}>
+                      {b === "transparent" ? "Transparent PNG" : b === "opaque" ? "Opaque" : "Auto"}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : null}
+            {model?.tasks?.includes("svg_layering") ? (
+              <Field label="Output mode">
+                <Select aria-label="Output mode" value={task} onChange={(e) => setTask(e.target.value)}>
+                  <option value="">Standard image</option>
+                  <option value="svg_layering">Editable SVG + PNG preview</option>
+                </Select>
+              </Field>
+            ) : null}
             {model?.kind === "video" ? (
               <Field label="Duration (seconds)">
                 <div role="group" aria-label="Duration" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>

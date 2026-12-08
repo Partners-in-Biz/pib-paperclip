@@ -15,10 +15,22 @@ export const RESOLUTION_CHIPS = ["1k", "2k", "4k"] as const;
 /** Lengths always shown for a video model; others the model lists follow. */
 export const DURATION_CHIPS = ["5", "10", "15"] as const;
 export const QUALITY_CHIPS = ["Draft", "Standard", "High"] as const;
+export const BACKGROUND_CHIPS = ["auto", "transparent", "opaque"] as const;
+export const TASK_CHIPS = ["standard", "svg_layering", "upscale", "decompose"] as const;
 /** Same as MAX_BATCH in generation.ts (a test keeps them equal). */
 export const BATCH_MAX = 8;
 
-export interface SettingsModel { id: string; label: string; ratios: readonly string[]; resolutions: readonly string[]; qualities?: readonly string[]; durations?: readonly number[]; defaultDuration?: number | null }
+export interface SettingsModel {
+  id: string;
+  label: string;
+  ratios: readonly string[];
+  resolutions: readonly string[];
+  qualities?: readonly string[];
+  durations?: readonly number[];
+  defaultDuration?: number | null;
+  backgrounds?: readonly string[];
+  tasks?: readonly string[];
+}
 export interface Chip { value: string; disabled: string | null }
 
 function chips(wanted: readonly string[], offered: readonly string[], extras: boolean, field: string, model: SettingsModel | undefined): Chip[] {
@@ -62,6 +74,29 @@ export function qualityChips(model: SettingsModel | undefined): Chip[] {
   const offered = model?.qualities ?? [];
   const why = !model ? "Pick a model first" : offered.length === 0 ? "No model in the catalog takes a quality setting yet" : null;
   return QUALITY_CHIPS.map((value) => ({ value, disabled: why ?? (offered.includes(value) ? null : `${model?.label ?? "This model"} doesn't offer ${value}`) }));
+}
+
+/** Background chips (auto, transparent, opaque) for models that support native alpha transparency (Nano Banana 3). */
+export function backgroundChips(model: SettingsModel | undefined, task?: string): Chip[] {
+  const offered = model?.backgrounds ?? [];
+  if (offered.length === 0) return [];
+  return BACKGROUND_CHIPS.map((value) => {
+    if (task === "upscale") return { value, disabled: "Upscale keeps the original background" };
+    if (task === "decompose" && value === "transparent") return { value, disabled: "Layer split keeps Layer 0 opaque and foreground layers transparent" };
+    return { value, disabled: offered.includes(value) ? null : `${model?.label ?? "This model"} doesn't offer ${value}` };
+  });
+}
+
+/** Task mode chips for models with special modes (Nano Banana 3: standard, svg_layering, upscale, decompose). */
+export function taskChips(model: SettingsModel | undefined, refCount = 0): Chip[] {
+  const offered = model?.tasks ?? [];
+  if (offered.length === 0) return [];
+  return TASK_CHIPS.map((value) => {
+    if (value === "standard") return { value, disabled: null };
+    if (!offered.includes(value)) return { value, disabled: `${model?.label ?? "This model"} doesn't offer ${value}` };
+    if ((value === "upscale" || value === "decompose") && refCount === 0) return { value, disabled: "Connect at least 1 reference image card first" };
+    return { value, disabled: null };
+  });
 }
 
 /** One visible line saying why some chips of a group are off: the shared reason, or which values the model lacks. */

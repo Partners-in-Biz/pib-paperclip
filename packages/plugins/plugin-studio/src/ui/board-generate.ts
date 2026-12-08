@@ -18,13 +18,27 @@ export interface BoardModel {
   label: string;
   kind: "image" | "video";
   ratios: string[];
+  resolutions: string[];
   minRefs: number;
   maxRefs: number;
   provider: "higgsfield" | "gemini";
+  backgrounds?: string[];
+  tasks?: string[];
 }
 
 /** The models a person can pick: Studio's page list (offered, priced, not lip-sync only). */
-export const BOARD_MODELS: readonly BoardModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, minRefs, maxRefs, provider }) => ({ id, label, kind, ratios, minRefs, maxRefs, provider }));
+export const BOARD_MODELS: readonly BoardModel[] = MODEL_CATALOG.filter((m) => isSelectable(m) && !isLipsyncOnly(m)).map(({ id, label, kind, ratios, resolutions, minRefs, maxRefs, provider, backgrounds, tasks }) => ({
+  id,
+  label,
+  kind,
+  ratios,
+  resolutions,
+  minRefs,
+  maxRefs,
+  provider,
+  ...(backgrounds?.length ? { backgrounds } : {}),
+  ...(tasks?.length ? { tasks } : {}),
+}));
 
 /** The card's picker: Gemini models only once the company's Gemini key is set (PAR-16131). */
 export function boardModels(geminiReady: boolean): readonly BoardModel[] {
@@ -46,6 +60,9 @@ export interface CardSettings {
   model: string;
   inputKeys: string[];
   lastGenerationId: string | null;
+  resolution?: string;
+  background?: string;
+  task?: string;
 }
 
 /** The card's settings from its props. Unknown or malformed values fall back; never throws. */
@@ -53,7 +70,9 @@ export function settingsFromProps(props: Record<string, string | number | boolea
   const p = props ?? {};
   const kind = p.kind === "video" ? "video" : "image";
   const models = BOARD_MODELS.filter((m) => m.kind === kind);
-  const model = typeof p.model === "string" && models.some((m) => m.id === p.model) ? p.model : (models[0]?.id ?? "");
+  const picked = typeof p.model === "string" ? models.find((m) => m.id === p.model) : undefined;
+  const modelObj = picked ?? models[0];
+  const model = modelObj?.id ?? "";
   let inputKeys: string[] = [];
   if (typeof p.inputKeys === "string" && p.inputKeys) {
     try {
@@ -63,12 +82,18 @@ export function settingsFromProps(props: Record<string, string | number | boolea
       inputKeys = [];
     }
   }
+  const resolution = typeof p.resolution === "string" && modelObj?.resolutions.includes(p.resolution) ? p.resolution : undefined;
+  const background = typeof p.background === "string" && modelObj?.backgrounds?.includes(p.background) ? p.background : undefined;
+  const task = typeof p.task === "string" && modelObj?.tasks?.includes(p.task) ? p.task : undefined;
   return {
     prompt: typeof p.prompt === "string" ? p.prompt : "",
     kind,
     model,
     inputKeys,
     lastGenerationId: typeof p.lastGenerationId === "string" && p.lastGenerationId ? p.lastGenerationId : null,
+    ...(resolution ? { resolution } : {}),
+    ...(background ? { background } : {}),
+    ...(task ? { task } : {}),
   };
 }
 
@@ -80,6 +105,9 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 export function propsFromSettings(s: CardSettings): Record<string, string> {
   const out: Record<string, string> = { prompt: s.prompt.slice(0, 1200), kind: s.kind, model: s.model, inputKeys: JSON.stringify(s.inputKeys.slice(0, MAX_INPUTS)) };
   if (s.lastGenerationId) out.lastGenerationId = s.lastGenerationId;
+  if (s.resolution) out.resolution = s.resolution;
+  if (s.background && s.background !== "auto") out.background = s.background;
+  if (s.task) out.task = s.task;
   // Escapes and multi-byte text can grow a prompt; cut it until the whole set fits.
   while (bytes(out) > PROPS_MAX_BYTES && out.prompt) out.prompt = out.prompt.slice(0, Math.max(0, out.prompt.length - Math.max(1, Math.ceil((bytes(out) - PROPS_MAX_BYTES) / 2))));
   return out;

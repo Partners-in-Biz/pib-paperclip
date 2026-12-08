@@ -115,7 +115,7 @@ function buildInitialIssueDescription(
       "",
       "### Workflow Instructions",
       "- Use the `video-editor` skill and `video-edit-*` tools directly on this Edit ID.",
-      "- Prefer Google Gemini (`gemini-omni-1.2-flash`, `gemini-nano-banana-2.1`, Gemini 3.8 TTS, Gemini Lyria) and free stock (`studio-search-stock` / `studio-import-stock`) alongside Higgsfield where appropriate.",
+      "- Prefer Google Gemini (`gemini-nano-banana-3` for stills/transparent PNGs/4K-8K/editable SVG/layer splits, `gemini-omni-1.2-flash` for video with sound, Gemini 3.8 TTS, Gemini Lyria) and free stock (`studio-search-stock` / `studio-import-stock`) alongside Higgsfield where appropriate.",
       "- Save a version snapshot (`video-edit-version-save`) before major changes, reply concisely in this thread with what you changed, and run `studio-qa-asset` when rendering.",
     ].join("\n");
   }
@@ -130,7 +130,7 @@ function buildInitialIssueDescription(
     message,
     "",
     "### Workflow Instructions",
-    "- Use Studio tools (`studio-search-stock`, `studio-import-stock`, `studio-generate` with Gemini or Higgsfield, `studio-write`, `canvas-write-text`, `canvas-create-from-brief`) as needed and reply concisely in this thread.",
+    "- Use Studio tools (`studio-search-stock`, `studio-import-stock`, `studio-generate` with `gemini-nano-banana-3` for transparent PNGs/4K/8K/upscale/editable SVG/layer decomposition or Higgsfield, `studio-write`, `canvas-write-text`, `canvas-create-from-brief`) as needed and reply concisely in this thread.",
   ].join("\n");
 }
 

@@ -16,9 +16,9 @@ import { SaveToDrive } from "./SaveToDrive.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { BrandKitBox } from "./BrandKit.js";
 import { LayoutConfigure, TextConfigure } from "./LayoutCard.js";
-import { aspectChips, BATCH_MAX, clampBatch, disabledNote, durationChips, effectiveDuration, effectiveValue, qualityChips, resolutionChips, type Chip } from "../canvas-settings.js";
+import { aspectChips, backgroundChips, BATCH_MAX, clampBatch, disabledNote, durationChips, effectiveDuration, effectiveValue, qualityChips, resolutionChips, taskChips, type Chip } from "../canvas-settings.js";
 
-export interface PanelModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null }
+export interface PanelModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null; backgrounds?: string[]; tasks?: string[] }
 export interface PanelUnavailable { id: string; label: string; kind: "image" | "video"; note: string }
 export interface Estimate { creditsEach: number; creditsTotal: number; monthlyCap: number | null; remaining: number }
 export interface PanelCard { id: string; type: string; data: Record<string, string> }
@@ -147,23 +147,49 @@ function GenerateConfigure({ card, companyId, client, canGenerate, models, unava
   const options = modelOptions(kind, refs.length, models, unavailable);
   const model = models.find((m) => m.id === (options.find((o) => o.id === data.model && !o.disabled) ?? options.find((o) => !o.disabled))?.id);
   const ratio = effectiveValue(data.ratio, model?.ratios ?? []);
-  const resolution = effectiveValue(data.resolution, model?.resolutions ?? []);
+  const taskVal = model?.tasks?.length && data.task && model.tasks.includes(data.task) ? data.task : undefined;
+  const allowedRes = (model?.resolutions ?? []).filter((r) => {
+    if (taskVal === "upscale" && r === "1K") return false;
+    if ((taskVal === "svg_layering" || taskVal === "decompose") && r === "8K") return false;
+    return true;
+  });
+  const resolution = effectiveValue(data.resolution, allowedRes.length ? allowedRes : (model?.resolutions ?? []));
+  const bgVal =
+    model?.backgrounds?.length && data.background && model.backgrounds.includes(data.background) && taskVal !== "upscale" && !(taskVal === "decompose" && data.background === "transparent")
+      ? data.background
+      : undefined;
   const duration = kind === "video" ? effectiveDuration(data.duration, model) : undefined;
   const durations = durationChips(model);
   const batch = clampBatch(data.batch);
   const ratios = aspectChips(model);
-  const resolutions = resolutionChips(model);
+  const resolutions = resolutionChips(model ? { ...model, resolutions: allowedRes } : model);
+  const backgrounds = backgroundChips(model, taskVal);
+  const tasks = taskChips(model, refs.length);
   const qualities = qualityChips(model);
-  const request = { companyId, model: model?.id, prompt: inputs.prompt, ratio, resolution, ...(duration === undefined ? {} : { duration }), batchSize: batch, client, ...(refs.length ? { referenceAssetIds: refs } : {}) };
+  const request = {
+    companyId,
+    model: model?.id,
+    prompt: inputs.prompt,
+    ratio,
+    resolution,
+    ...(bgVal && bgVal !== "auto" ? { background: bgVal } : {}),
+    ...(taskVal ? { task: taskVal } : {}),
+    ...(duration === undefined ? {} : { duration }),
+    batchSize: batch,
+    client,
+    ...(refs.length ? { referenceAssetIds: refs } : {}),
+  };
   const key = JSON.stringify(request);
   // Any change to what would be sent makes the shown price stale.
   useEffect(() => setEstimate(null), [key]);
 
   const running = Boolean(data.groupId);
+  const promptOptional = taskVal === "upscale" || taskVal === "decompose";
   const blocker =
     canGenerate === false ? "Viewers can look at canvases but can't generate." :
     !model ? `No ${kind} model takes ${refs.length} reference image${refs.length === 1 ? "" : "s"}.` :
-    !inputs.prompt ? "Wire in a prompt card or write the prompt here." :
+    promptOptional && refs.length === 0 ? `Connect at least 1 reference image card for ${taskVal}.` :
+    !promptOptional && !inputs.prompt ? "Wire in a prompt card or write the prompt here." :
     inputs.missing.length ? `Fix first: ${inputs.missing.join("; ")}.` : null;
   const ready = !blocker && !busy && !running && canGenerate === true;
 
@@ -193,6 +219,8 @@ function GenerateConfigure({ card, companyId, client, canGenerate, models, unava
       </div>
       <ChipGroup label="Aspect ratio" chips={ratios} value={ratio} note={disabledNote(ratios, model)} onPick={(v) => edit({ ratio: v })} />
       <ChipGroup label="Resolution" chips={resolutions} value={resolution} note={disabledNote(resolutions, model)} onPick={(v) => edit({ resolution: v })} />
+      {tasks.length ? <ChipGroup label="Mode" chips={tasks} value={taskVal ?? "standard"} note={disabledNote(tasks, model)} onPick={(v) => edit({ task: v === "standard" ? "" : v })} /> : null}
+      {backgrounds.length ? <ChipGroup label="Background" chips={backgrounds} value={bgVal ?? "auto"} note={disabledNote(backgrounds, model)} onPick={(v) => edit({ background: v })} /> : null}
       {kind === "video" ? <ChipGroup label="Duration (seconds)" chips={durations} value={duration === undefined ? undefined : String(duration)} note={disabledNote(durations, model)} onPick={(v) => edit({ duration: v })} /> : null}
       <ChipGroup label="Quality" chips={qualities} value={undefined} note={disabledNote(qualities, model)} onPick={(v) => edit({ quality: v })} />
       <div style={group}>
