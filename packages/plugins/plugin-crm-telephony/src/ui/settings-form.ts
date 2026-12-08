@@ -19,6 +19,7 @@ export interface SettingsFormState {
   smsHolidays: string;
   publicBaseUrl: string;
   numbers: NumberRow[];
+  transcriptionProvider: "deepgram" | "gemini";
 }
 
 /** One editable row of the Numbers list. */
@@ -98,6 +99,7 @@ export const SECRET_LABELS = {
   TWILIO_TWIML_APP_SID: "Twilio TwiML App SID",
   TWILIO_WHATSAPP_FROM: "Twilio WhatsApp From (legacy, seeds Numbers)",
   DEEPGRAM_API_KEY: "Deepgram API Key",
+  GEMINI_API_KEY: "Gemini API Key",
   SMS_PROVIDER_API_KEY: "SMS Provider API Key",
   TEL_BRIDGE_AGENT_NUMBER: "Tel Bridge Agent Number",
   ANTHROPIC_API_KEY: "Anthropic API Key",
@@ -124,6 +126,7 @@ export function toFormState(settings: TelephonySettings): SettingsFormState {
     smsHolidays: settings.smsHolidays.join("\n"),
     publicBaseUrl: settings.publicBaseUrl ?? "",
     numbers: settings.numbers.map(numberToRow),
+    transcriptionProvider: settings.transcriptionProvider ?? "deepgram",
   };
 }
 
@@ -251,6 +254,7 @@ export function toSavePayload(form: SettingsFormState): Partial<TelephonySetting
     smsHolidays: parseLines(form.smsHolidays),
     publicBaseUrl: form.publicBaseUrl.trim() || null,
     numbers: rowsToNumbers(form.numbers) as TelephonyNumber[],
+    transcriptionProvider: form.transcriptionProvider,
   };
 }
 

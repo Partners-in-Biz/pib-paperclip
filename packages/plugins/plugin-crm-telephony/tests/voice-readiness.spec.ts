@@ -4,7 +4,7 @@ import { PLUGIN_ID } from "../src/namespace.js";
 import type { SecretStatus, TelephonySettings } from "../src/settings.js";
 
 const settings: TelephonySettings = {
-  callCentsPerMinute: 2, transcribeCentsPerMinute: 1, summaryCentsPerMinute: 0.2,
+  callCentsPerMinute: 2, transcribeCentsPerMinute: 1, summaryCentsPerMinute: 0.2, transcriptionProvider: "deepgram",
   recordingEnabled: false, whatsappEnabled: false, smsEnabled: false,
   maxCallsPerDay: 50, maxSmsPerDay: 200, maxWhatsappPerDay: 200, recordingRetentionDays: 30,
   allowedHours: { start: "08:00", end: "18:00", timezone: "Africa/Johannesburg" },

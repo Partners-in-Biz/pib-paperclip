@@ -31,6 +31,14 @@ export interface TelephonySettings {
   callCentsPerMinute: number;
   transcribeCentsPerMinute: number;
   summaryCentsPerMinute: number;
+  /** Who transcribes recordings (PAR-16199 T2b). `deepgram` unless the company switched; rollback = back to `deepgram`. */
+  transcriptionProvider: TranscriptionProvider;
+}
+
+export type TranscriptionProvider = "deepgram" | "gemini";
+
+export function validateTranscriptionProvider(value: unknown): TranscriptionProvider {
+  return value === "gemini" ? "gemini" : "deepgram";
 }
 
 export interface SecretStatus {
@@ -247,7 +255,21 @@ export async function readSettings(ctx: PluginContext, companyId: string): Promi
     callCentsPerMinute: rate(raw.callCentsPerMinute, DEFAULT_CALL_CENTS_PER_MINUTE),
     transcribeCentsPerMinute: rate(raw.transcribeCentsPerMinute, DEFAULT_TRANSCRIBE_CENTS_PER_MINUTE),
     summaryCentsPerMinute: rate(raw.summaryCentsPerMinute, DEFAULT_SUMMARY_CENTS_PER_MINUTE),
+    transcriptionProvider: validateTranscriptionProvider(raw.transcriptionProvider),
   };
+}
+
+/**
+ * The provider only, for the media pipeline. Unlike `readSettings` it throws when the saved settings cannot be read,
+ * so the Gemini step defers instead of guessing (plan T2b: a throwing read makes no call).
+ */
+export async function readTranscriptionProvider(ctx: PluginContext, companyId: string): Promise<TranscriptionProvider> {
+  const saved = await ctx.state.get(settingsStateKey(companyId));
+  if (saved && typeof saved === "object" && "transcriptionProvider" in saved) {
+    return validateTranscriptionProvider((saved as Record<string, unknown>).transcriptionProvider);
+  }
+  const cfg = await ctx.config.get(companyId);
+  return validateTranscriptionProvider(cfg && typeof cfg === "object" ? (cfg as Record<string, unknown>).transcriptionProvider : undefined);
 }
 
 /**
@@ -443,6 +465,14 @@ export async function saveSettings(
     const num = typeof params[key] === "string" && (params[key] as string).trim() === "" ? NaN : Number(params[key]);
     if (!Number.isFinite(num) || num < 0 || num > 1000) errors[key] = "Must be a number from 0 to 1000 (US cents per minute)";
     else updates[key] = num;
+  }
+
+  if ("transcriptionProvider" in params) {
+    if (params.transcriptionProvider !== "deepgram" && params.transcriptionProvider !== "gemini") {
+      errors.transcriptionProvider = "Must be deepgram or gemini";
+    } else {
+      updates.transcriptionProvider = params.transcriptionProvider;
+    }
   }
 
   if (Object.keys(errors).length > 0) {

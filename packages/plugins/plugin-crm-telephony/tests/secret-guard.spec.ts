@@ -48,11 +48,13 @@ describe("secret-guard", () => {
     for (const t of tokens) {
       expect(allowed.has(t as never)).toBe(true);
     }
+    // GEMINI_* also names kit constants (GEMINI_HYDROGEN_RATES), so only the key itself is checked.
+    expect(srcText.includes("GEMINI_API_KEY") && allowed.has("GEMINI_API_KEY")).toBe(true);
   });
 
   it("allowlist: pattern + no dupes", () => {
     const seen = new Set<string>();
-    const pat = /^(TWILIO|DEEPGRAM|SMS_PROVIDER|TEL|ANTHROPIC|R2)_[A-Z0-9_]{3,}$/;
+    const pat = /^(TWILIO|DEEPGRAM|GEMINI|SMS_PROVIDER|TEL|ANTHROPIC|R2)_[A-Z0-9_]{3,}$/;
     for (const name of TELEPHONY_SECRET_NAMES) {
       expect(pat.test(name) && !seen.has(name)).toBe(true);
       seen.add(name);

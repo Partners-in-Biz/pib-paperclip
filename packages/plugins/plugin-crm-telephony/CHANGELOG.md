@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Optional Gemini provider for call recordings (PAR-17402, plan PAR-16199 rev 4): per-company `transcriptionProvider` (`deepgram` default, `gemini`) in Telephony settings, secret `GEMINI_API_KEY`. One background `gemini-4-hydrogen` job per recording (mode M) does transcript and summary; stored with `provider = 'gemini'`, segments add `speaker` and `labelledBy`.
+- Paid-tier canary, spend caps (USD 3 a month, USD 0.50 a day, 60% per company), at most 30 min / 64 MB, one new upload per tick, 20-minute job limit; a possibly charged failure falls back to Deepgram or goes `dead`.
+- Finance: Gemini recordings report biller `google` with the settled cost, and no separate summary event.
+- New job `gemini-sweep` (every 10 min): own uploads older than 10 min and job handles older than 30 min.
+- No migration. Rollback: set `transcriptionProvider` back to `deepgram` (or reinstall 0.6.7).
+
 ## 0.6.7
 
 - Deepgram reads the recording from R2 through a presigned GET (300 s, `src/audio-source.ts`). The stub that always threw "R2 infrastructure not yet deployed" is gone (PAR-17398).

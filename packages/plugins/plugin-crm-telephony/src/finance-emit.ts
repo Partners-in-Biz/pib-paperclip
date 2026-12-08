@@ -43,6 +43,10 @@ export interface RecordingFinanceRow extends Record<string, unknown> {
   user_id: string | null;
   duration_s: unknown;
   created_at: unknown;
+  /** From tel_transcripts; `gemini` rows carry the settled cost (PAR-16199 T2b). */
+  provider?: string | null;
+  cost_micro_usd?: unknown;
+  cost_settled?: unknown;
 }
 
 /** The stored user, or null for inbound calls ('unknown') and missing values. */
@@ -88,12 +92,25 @@ function recordingEvent(row: RecordingFinanceRow, category: "tel_transcribe" | "
   };
 }
 
-export const transcribeEvent = (row: RecordingFinanceRow, rates: FinanceRates) => recordingEvent(row, "tel_transcribe", "deepgram", rates.transcribeCentsPerMinute);
+/** Deepgram: duration x rate. Gemini: biller `google` (as plugin-voice) with the settled cost (1 cent = 10,000 micro-USD). */
+export function transcribeEvent(row: RecordingFinanceRow, rates: FinanceRates): PluginFinanceEventInput {
+  const event = recordingEvent(row, "tel_transcribe", "deepgram", rates.transcribeCentsPerMinute);
+  const micro = Number(row.cost_micro_usd);
+  if (row.provider !== "gemini" || row.cost_micro_usd == null || !Number.isFinite(micro) || micro < 0) return event;
+  return {
+    ...event,
+    biller: "google",
+    amountCents: Number((micro / 10_000).toFixed(4)),
+    estimated: row.cost_settled !== true && row.cost_settled !== "true",
+    metadataJson: { ...event.metadataJson, provider: "gemini", model: "gemini-4-hydrogen", costMicroUsd: micro },
+  };
+}
 export const summaryEvent = (row: RecordingFinanceRow, rates: FinanceRates) => recordingEvent(row, "tel_summary", "anthropic", rates.summaryCentsPerMinute);
 
 const CALL_SELECT = "id, company_id, call_sid, user_id, direction, duration_s, created_at";
-const REC_SELECT = "r.id, COALESCE(r.company_id::text, c.company_id) AS company_id, r.recording_sid, r.call_sid, c.user_id, c.duration_s, r.created_at";
-const REC_FROM = () => `${ns("tel_recordings")} r JOIN ${ns("tel_calls")} c ON c.call_sid = r.call_sid`;
+const REC_SELECT =
+  "r.id, COALESCE(r.company_id::text, c.company_id) AS company_id, r.recording_sid, r.call_sid, c.user_id, c.duration_s, r.created_at, t.provider, t.next_actions->>'costMicroUsd' AS cost_micro_usd, t.next_actions->>'costSettled' AS cost_settled";
+const REC_FROM = () => `${ns("tel_recordings")} r JOIN ${ns("tel_calls")} c ON c.call_sid = r.call_sid LEFT JOIN ${ns("tel_transcripts")} t ON t.recording_id = r.id`;
 
 /** One tick of the finance job: never throws. Returns how many rows were sent. */
 export async function syncFinance(ctx: PluginContext): Promise<{ sent: number }> {
