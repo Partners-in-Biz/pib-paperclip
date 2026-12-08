@@ -76,8 +76,8 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   const claimed = row;
   // A row skimmed and waiting for its one zoom: the skim and its checks are in `checks`.
   const { skim: storedSkim, ...skimChecks } = (claimed.status === "reading" && claimed.checks ? claimed.checks : {}) as { skim?: Skim } & Record<string, unknown>;
-  const zooming = !!storedSkim && Array.isArray(storedSkim.rows);
-  const base = zooming ? skimChecks : {};
+  const stored: Skim | null = storedSkim && Array.isArray(storedSkim.rows) ? storedSkim : null;
+  const base = stored ? skimChecks : {};
   const finish = (patch: db.PdfReadPatch) => db.finishPdfRead(ctx.db, claimed, patch).catch(() => false);
   /** Nothing was sent or charged and it is not the file's fault: try again later, no attempt counted. */
   const defer = async (minutes: number, reason: string): Promise<PdfReadTick> => {
@@ -125,8 +125,8 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
   if (pages < 1) return giveUp("page count unreadable");
   if (pages > MAX_PREREAD_PAGES) return giveUp("too long for pre-read", { pages });
   let plan: number[] | null = null;
-  if (zooming) {
-    plan = zoomPages(storedSkim, skimChecks as unknown as SkimChecks, pages);
+  if (stored) {
+    plan = zoomPages(stored, skimChecks as unknown as SkimChecks, pages);
     if (!plan || plan.length > MAX_ZOOM_PAGES) return giveUp(plan ? `${plan.length} pages to zoom, over ${MAX_ZOOM_PAGES}` : "nothing to zoom", { pages });
   }
   if (left() < MIN_LEFT_MS) return defer(0, "tick deadline");
@@ -164,7 +164,7 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
           ...conn(Math.min(REQUEST_MS, left())),
           model: PDF_READ_MODEL,
           input: [
-            { type: "text", text: plan ? ZOOM_PROMPT(plan) : SKIM_PROMPT },
+            { type: "text", text: plan ? ZOOM_PROMPT(plan, stored!) : SKIM_PROMPT },
             ...(plan
               ? plan.map((p) => documentPart(file.uri, file.mimeType || "application/pdf", { startPage: p, endPage: p, layers: ["page_image"], resolution: "high" }))
               : [documentPart(file.uri, file.mimeType || "application/pdf", { layers: ["page_text"] })]),
@@ -196,12 +196,12 @@ export async function runPdfReadTick(ctx: PluginContext, deps: PdfReadDeps = {})
 
   // 5a. Zoom: merge the re-read pages over the skim, check again. One round: the row ends `drafted` or `failed`.
   if (plan) {
-    const zoom = parseSkim(outcome.text);
+    const zoom = parseSkim(withPeriod(outcome.text, stored!));
     if (!zoom) return giveUp("Gemini zoom answer unreadable", { pages });
-    const merged = mergeZoom(storedSkim, zoom, plan, pages);
+    const merged = mergeZoom(stored!, zoom, plan, pages);
     const zoomChecks = { ...checkSkim(merged), zoomed: plan };
     const zoomCsv = skimToCsv(merged);
-    if (!zoomChecks.passed || merged.emptyPages.length > 0 || new TextEncoder().encode(zoomCsv).byteLength > MAX_DRAFT_BYTES) {
+    if (!zoomChecks.passed || new TextEncoder().encode(zoomCsv).byteLength > MAX_DRAFT_BYTES) {
       await finish({ status: "failed", pages, checks: zoomChecks });
       return { outcome: "failed", reason: "checks failed after the zoom" };
     }
@@ -259,4 +259,16 @@ export async function runGeminiSweep(ctx: PluginContext, deps: PdfReadDeps = {})
     }
   }
   return result;
+}
+
+/** The zoom shows only some pages, so the printed period (page 1) may be missing from its reply: fall back to the skim's. */
+function withPeriod(text: string, skim: Skim): string {
+  try {
+    const o = JSON.parse(text) as Record<string, any>;
+    const ok = (d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    if (o && typeof o === "object" && !(ok(o.period?.start) && ok(o.period?.end))) o.period = { start: skim.periodStart, end: skim.periodEnd };
+    return JSON.stringify(o);
+  } catch {
+    return text;
+  }
 }

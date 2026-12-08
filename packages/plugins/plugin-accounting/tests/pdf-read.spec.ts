@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import * as db from "../src/db.js";
 import { checkSkim, mergeZoom, parseSkim, pdfPageCount, skimToCsv, zoomPages } from "../src/domain/pdf-skim.js";
 import { ensureBook } from "../src/service/books.js";
-import { pdfBatchIssueText, pdfStatementsTool, queuePdfStatements, saveBankAccount } from "../src/service/bank.js";
+import { importStatement, pdfBatchIssueText, pdfStatementsTool, queuePdfStatements, saveBankAccount } from "../src/service/bank.js";
 import { readSettings } from "../src/service/common.js";
 import { runGeminiSweep, runPdfReadTick } from "../src/service/pdf-read.js";
 import { pgAvailable, startPgCtx, type PgCtx } from "./helpers/pg-ctx.js";
@@ -238,6 +238,50 @@ describe.skipIf(!pgAvailable)("pdf-read job on real Postgres", () => {
     expect(r.draft_csv).toContain("20349.50");
     expect(await tick()).toEqual({ outcome: "idle" });
     expect(fake.interactions()).toBe(2);
+  });
+
+  it("zoom: a zoom reply with no period still merges (the skim's period is used)", async () => {
+    const { period: _p, ...noPeriod } = { ...SKIM };
+    fake.texts = [bad3(), JSON.stringify(noPeriod)];
+    await enqueue("np.pdf");
+    await tick();
+    expect(await tick()).toMatchObject({ outcome: "drafted" });
+    const prompt = (zoomCall().input[0] as { text: string }).text;
+    expect(prompt).toContain("2026-09-01 to 2026-09-30");
+  });
+
+  it("the gemini-sweep job applies the retention, with no key configured", async () => {
+    await enqueue("sw-old.pdf");
+    await enqueue("sw-stale.pdf");
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'x'`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET created_at = now() - interval '91 days', expires_at = now() - interval '61 days' WHERE object_key = 'sw-old.pdf'`);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET expires_at = now() - interval '1 day' WHERE object_key = 'sw-stale.pdf'`);
+    h.configs.set(CO, { legalName: "Pdf Co", pdfPreRead: true });
+    expect(await runGeminiSweep(h.ctx, { fetchImpl: fake.fetch, resolveKey: async () => undefined })).toMatchObject({ expired: 1, deleted: 1 });
+    expect(await row("sw-old.pdf")).toBeUndefined();
+    expect(await row("sw-stale.pdf")).toMatchObject({ status: "expired", draft_csv: null });
+  });
+
+  it("importing a statement clears its draft (new statement and already-seen digest), keeping status and checks", async () => {
+    const R2 = { accountId: "acc", bucket: "books-private", accessKeyId: "AK", secretAccessKey: "secret-ref-1" };
+    const P = "co-imp";
+    h.configs.set(P, { legalName: "I Co", vatCategory: "B", financialYearEndMonth: 2, r2: R2, pdfPreRead: true });
+    h.setRoles(P, ROLES);
+    await ensureBook(h.ctx, P);
+    const bank = await saveBankAccount(h.ctx, P, { name: "Cheque" });
+    const k1 = `accounting/${P}/statements/i1.pdf`;
+    const k2 = `accounting/${P}/statements/i2.pdf`;
+    await db.queuePdfRead(h.ctx.db, P, "b", k1);
+    await db.queuePdfRead(h.ctx.db, P, "b", k2);
+    await h.q(`UPDATE plugin_accounting_03d0185a67.pdf_reads SET status = 'drafted', draft_csv = 'x', checks = '{"passed":true}'::jsonb WHERE company_id = $1`, [P]);
+    const csv = skimToCsv(parseSkim(JSON.stringify(SKIM))!);
+    const user = { kind: "user" as const, userId: "user-owner" };
+    const left = async (k: string) => (await h.q(`SELECT status, draft_csv, checks FROM plugin_accounting_03d0185a67.pdf_reads WHERE object_key = $1`, [k]))[0] as Record<string, any>;
+    expect(await importStatement(h.ctx, P, user, { bankAccountId: bank.id, content: csv, fileName: "i1.pdf", pdfObjectKey: k1 })).toMatchObject({ duplicateFile: false });
+    expect(await left(k1)).toMatchObject({ status: "drafted", draft_csv: null, checks: { passed: true } });
+    expect(await left(k2)).toMatchObject({ draft_csv: "x" });
+    expect(await importStatement(h.ctx, P, user, { bankAccountId: bank.id, content: csv, fileName: "i2.pdf", pdfObjectKey: k2 })).toMatchObject({ duplicateFile: true });
+    expect(await left(k2)).toMatchObject({ status: "drafted", draft_csv: null, checks: { passed: true } });
   });
 
   it("zoom: a zoom that still fails is failed with its checks, after exactly one round", async () => {

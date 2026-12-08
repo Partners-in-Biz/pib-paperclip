@@ -198,8 +198,8 @@ export function zoomPages(skim: Skim, checks: SkimChecks, pageCount: number): nu
   return list.length > 0 ? list : checks.passed ? null : [1, pageCount].filter((p, i, a) => p >= 1 && a.indexOf(p) === i);
 }
 
-export const ZOOM_PROMPT = (pages: number[]) =>
-  `${SKIM_PROMPT}\nYou are shown only page ${pages.join(", page ")} as an image. Read only those pages: leave every line printed on any other page out, and set page to the real page number. openingBalance and closingBalance are the printed ones when they are on these pages, otherwise 0.`;
+export const ZOOM_PROMPT = (pages: number[], skim: Skim) =>
+  `${SKIM_PROMPT}\nYou are shown only page ${pages.join(", page ")} as an image. The statement period is ${skim.periodStart} to ${skim.periodEnd}: copy it into period. Read only those pages: leave every line printed on any other page out, and set page to the real page number. openingBalance and closingBalance are the printed ones when they are on these pages, otherwise 0.`;
 
 /** The zoomed rows replace the skim rows of the zoomed pages (page order, printed order inside a page). */
 export function mergeZoom(skim: Skim, zoom: Skim, zoomed: number[], pageCount: number): Skim {
