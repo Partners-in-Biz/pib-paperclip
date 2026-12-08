@@ -8,6 +8,7 @@ import { isSystemIssueDocumentKey, issueDocumentKeySchema } from "@paperclipai/s
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { isUniqueViolation } from "../db-errors.js";
 import { insertRowsInChunks } from "./batch-insert.js";
+import { addTaskPersonForAction } from "./issue-access-people.js";
 import type { ImportIssueDocumentRow } from "./import-write-types.js";
 
 function normalizeDocumentKey(key: string) {
@@ -242,6 +243,10 @@ export function documentService(db: Db) {
         try {
           return await db.transaction(async (tx) => {
           await notifyStatusCardIssueChange(tx, issue.companyId);
+          // F8 (D3): a person's document write puts that person on the task.
+          if (!input.createdByAgentId) {
+            await addTaskPersonForAction(tx, { companyId: issue.companyId, issueId: issue.id, userId: input.createdByUserId });
+          }
           const now = new Date();
           const existing = await tx
             .select({
@@ -633,6 +638,10 @@ export function documentService(db: Db) {
             lockedAt: existing.lockedAt,
           });
         }
+        // F9 (D3): a person's restore is a document write.
+        if (!input.createdByAgentId) {
+          await addTaskPersonForAction(tx, { companyId: existing.companyId, issueId: input.issueId, userId: input.createdByUserId });
+        }
 
         const revision = await tx
           .select({
@@ -813,7 +822,7 @@ export function documentService(db: Db) {
       });
     },
 
-    deleteIssueDocument: async (issueId: string, rawKey: string) => {
+    deleteIssueDocument: async (issueId: string, rawKey: string, actorUserId: string | null = null) => {
       const key = normalizeDocumentKey(rawKey);
       return db.transaction(async (tx) => {
         const existing = await tx
@@ -833,6 +842,8 @@ export function documentService(db: Db) {
         }
 
         await notifyIssueRecovery(tx, { companyId: existing.companyId });
+        // F10 (D3): removing a document changes what the task tells an agent.
+        await addTaskPersonForAction(tx, { companyId: existing.companyId, issueId, userId: actorUserId });
         await tx.delete(issueDocuments).where(eq(issueDocuments.documentId, existing.id));
         await notifyStatusCardIssueChange(tx, existing.companyId);
         await tx.delete(documents).where(eq(documents.id, existing.id));

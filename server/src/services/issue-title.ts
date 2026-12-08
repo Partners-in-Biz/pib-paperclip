@@ -6,6 +6,7 @@ import { setIssueTitleSchema, type SetIssueTitle } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { persistActivity, type ActivityPublication, type LogActivityInput } from "./activity-log.js";
 import { issueReferenceService } from "./issue-references.js";
+import { addTaskPersonForAction } from "./issue-access-people.js";
 
 type TitleActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId" | "runId" | "agentApiKeyId">;
 type TitleResult = { id: string; title: string; titleNeedsGeneration: boolean; changed: boolean };
@@ -81,6 +82,8 @@ export async function setIssueTitle(
   await notifyStatusCardIssueChange(tx, companyId);
   await notifyAttentionRetentionWork(tx, { companyId });
   await tx.update(issues).set({ title, titleNeedsGeneration: false, updatedAt: new Date() }).where(predicate);
+  // F16 (D3): a person's title edit puts that person on the task.
+  if (actor.actorType === "user") await addTaskPersonForAction(tx, { companyId, issueId, userId: actor.actorId });
   await issueReferenceService(tx).syncIssue(issueId, tx);
   const { publication } = await persistActivity(tx, {
     ...actor, companyId, action: "issue.updated", entityType: "issue", entityId: issueId,

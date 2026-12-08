@@ -1,0 +1,169 @@
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import {
+  heartbeatRuns,
+  issueAccessPeople,
+  runAccessTasks,
+  type Db,
+  type IssueAccessPeopleSource,
+} from "@paperclipai/db";
+import { loadRunBoundIssue } from "./issue-creation-source.js";
+
+/**
+ * The people of a task (PAR-16697 plan rev 4, "Target design" 1 and 2).
+ *
+ * `addTaskPeople` is the only writer of `issue_access_people`. It only ever
+ * adds: a live row is never replaced, and nothing here removes one. Callers run
+ * it inside the transaction of the action that caused it, so a failed people
+ * write fails the action (fail closed).
+ *
+ * Stage 1a calls it from the person-action write functions of the census
+ * (PAR-17364, section 3): create, assign, comment, title or description edit,
+ * document or attachment write, interaction answer, reopen, re-parent. A status,
+ * label or priority change adds nobody (D3).
+ */
+
+type PeopleTx = Pick<Db, "select" | "selectDistinct" | "insert">;
+
+function distinctIds(values: ReadonlyArray<string | null | undefined> | undefined): string[] {
+  return [...new Set((values ?? []).map((value) => value?.trim() ?? "").filter((value) => value.length > 0))];
+}
+
+export async function addTaskPeople(
+  tx: PeopleTx,
+  input: {
+    companyId: string;
+    issueId: string;
+    source: IssueAccessPeopleSource;
+    /** People who acted on the task. */
+    userIds?: ReadonlyArray<string | null | undefined>;
+    /** Tasks whose live rows (people and unproven writes) the task takes over. */
+    fromIssueIds?: ReadonlyArray<string | null | undefined>;
+  },
+): Promise<void> {
+  const userIds = distinctIds(input.userIds);
+  if (userIds.length > 0) {
+    await tx.insert(issueAccessPeople).values(userIds.map((userId) => ({
+      companyId: input.companyId, issueId: input.issueId, userId, kind: "person" as const, source: input.source,
+    }))).onConflictDoNothing();
+  }
+  const fromIssueIds = distinctIds(input.fromIssueIds).filter((id) => id !== input.issueId);
+  if (fromIssueIds.length === 0) return;
+  // Company-scoped: a task of another company passes nobody on.
+  const inherited = await tx.selectDistinct({ userId: issueAccessPeople.userId, kind: issueAccessPeople.kind })
+    .from(issueAccessPeople)
+    .where(and(
+      eq(issueAccessPeople.companyId, input.companyId),
+      inArray(issueAccessPeople.issueId, fromIssueIds),
+      isNull(issueAccessPeople.removedAt),
+    ));
+  if (inherited.length === 0) return;
+  await tx.insert(issueAccessPeople).values(inherited.map((row) => ({
+    companyId: input.companyId, issueId: input.issueId, userId: row.userId, kind: row.kind, source: input.source,
+  }))).onConflictDoNothing();
+}
+
+/**
+ * F13 (PAR-16697 census, D3): the one funnel for an interaction answer. Every
+ * resolved row whose resolver is a person puts that person on its task, in the
+ * answer's transaction. Callers pass the rows their resolving update returned.
+ */
+export async function resolveTaskInteraction<T extends {
+  companyId: string; issueId: string; status: string; resolvedByUserId: string | null; resolvedByAgentId: string | null;
+}>(tx: PeopleTx, rows: T[]): Promise<T[]> {
+  for (const row of rows) {
+    if (row.status === "pending" || row.resolvedByAgentId) continue;
+    await addTaskPersonForAction(tx, { companyId: row.companyId, issueId: row.issueId, userId: row.resolvedByUserId });
+  }
+  return rows;
+}
+
+/** A person's action on a task (D3): puts that person on the task. */
+export async function addTaskPersonForAction(
+  tx: PeopleTx,
+  input: { companyId: string; issueId: string; userId: string | null | undefined },
+): Promise<void> {
+  if (!input.userId) return;
+  await addTaskPeople(tx, { companyId: input.companyId, issueId: input.issueId, source: "user_action", userIds: [input.userId] });
+}
+
+/**
+ * The tasks a run works on: its links (`run_access_tasks`, written from stage
+ * 1b) and the task it was woken for. Pass only a run proven by the caller's own
+ * run token; a run id from a request body or a long-lived key's header is audit
+ * data and never names a list. Company-scoped: a run of another company has no tasks.
+ */
+export async function runAccessTaskIds(
+  tx: PeopleTx,
+  input: { companyId: string; runId: string | null | undefined },
+): Promise<string[]> {
+  if (!input.runId) return [];
+  const [run] = await tx.select().from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId)));
+  if (!run) return [];
+  const linked = await tx.select({ issueId: runAccessTasks.issueId }).from(runAccessTasks)
+    .where(and(eq(runAccessTasks.companyId, input.companyId), eq(runAccessTasks.runId, input.runId)));
+  const bound = await loadRunBoundIssue(tx as Db, run);
+  return distinctIds([...linked.map((row) => row.issueId), bound?.id]);
+}
+
+/**
+ * The caller's run when its own run token proved it (`agent_jwt`), else null.
+ * A long-lived key's `X-Paperclip-Run-Id` header and any run id in a body are
+ * not proof (plan rev 4, F2).
+ */
+export function provenActorRunId(actor: { type: string; source?: string; runId?: string | null }): string | null {
+  return actor.type === "agent" && actor.source === "agent_jwt" ? actor.runId?.trim() || null : null;
+}
+
+/** The live people of a task, for tests and the stage 1c reader. */
+export async function listTaskPeople(
+  db: Pick<Db, "select">,
+  input: { companyId: string; issueId: string },
+): Promise<Array<{ userId: string | null; kind: string; source: string }>> {
+  return db.select({ userId: issueAccessPeople.userId, kind: issueAccessPeople.kind, source: issueAccessPeople.source })
+    .from(issueAccessPeople)
+    .where(and(
+      eq(issueAccessPeople.companyId, input.companyId),
+      eq(issueAccessPeople.issueId, input.issueId),
+      isNull(issueAccessPeople.removedAt),
+    ));
+}
+
+const CLOSED_STATUSES = new Set(["done", "cancelled"]);
+
+type IssuePeopleRow = {
+  id: string;
+  companyId: string;
+  parentId: string | null;
+  title: string;
+  description: string | null;
+  status: string;
+  assigneeAgentId: string | null;
+  assigneeUserId: string | null;
+};
+
+/**
+ * F2 (census section 3): an update puts its person on the task for a title or
+ * description edit, an assignment, a reopen or a re-parent. A status, label or
+ * priority change adds nobody (D3). A re-parent also adds the new parent's
+ * list, whoever moved the task.
+ */
+export async function addTaskPeopleForIssueUpdate(
+  tx: PeopleTx,
+  before: IssuePeopleRow,
+  after: IssuePeopleRow,
+  actorUserId: string | null,
+): Promise<void> {
+  const reparented = Boolean(after.parentId) && after.parentId !== before.parentId;
+  if (reparented) {
+    await addTaskPeople(tx, { companyId: after.companyId, issueId: after.id, source: "from_parent", fromIssueIds: [after.parentId] });
+  }
+  if (!actorUserId) return;
+  const personAction = reparented
+    || after.title !== before.title
+    || after.description !== before.description
+    || (after.assigneeAgentId !== null && after.assigneeAgentId !== before.assigneeAgentId)
+    || (after.assigneeUserId !== null && after.assigneeUserId !== before.assigneeUserId)
+    || (CLOSED_STATUSES.has(before.status) && !CLOSED_STATUSES.has(after.status));
+  if (personAction) await addTaskPersonForAction(tx, { companyId: after.companyId, issueId: after.id, userId: actorUserId });
+}

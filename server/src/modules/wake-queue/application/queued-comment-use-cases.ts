@@ -104,6 +104,7 @@ export function createEditQueuedComment(deps: { issueLock: QueuedCommentIssueLoc
           throw new QueuedCommentMutationError("queued_comment_not_pending", "The queued message is no longer pending");
         }
         await tx.touchIssueUpdatedAt({ issueId: input.issue.id, updatedAt: input.now });
+        if (input.actor.actorType === "user") await tx.addTaskPersonForAction({ issueId: input.issue.id, userId: input.actor.actorId });
         await tx.syncCommentReferences(input.commentId);
         await tx.syncCommentExternalObjectsSafely(input.commentId);
 
