@@ -17,6 +17,14 @@ export interface ProjectGitAuthorization {
   options: Array<{ grantId: string; connectionName: string; login: string }>;
 }
 
+/**
+ * `GET`/`PUT /api/projects/:id/member-env` (PAR-17397 4.5): a restricted member's
+ * own private env on a project, `plain` and `user_secret_ref` bindings only.
+ */
+export interface ProjectMemberEnv {
+  bindings: AgentEnvConfig;
+}
+
 export type ProjectWorkspaceSourceType = "local_path" | "git_repo" | "remote_managed" | "non_git_path";
 export type ProjectWorkspaceVisibility = "default" | "advanced";
 export type ProjectVisibility = "open" | "private";

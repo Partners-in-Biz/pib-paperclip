@@ -62,6 +62,7 @@ const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-t
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
 const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
 const GIT_AUTHORIZATION_TEST = "server/src/__tests__/member-restriction-git-authorization.test.ts";
+const MEMBER_ENV_TEST = "server/src/__tests__/member-restriction-member-env.test.ts";
 
 export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntry[] = [
   // C4b-1a (PAR-12730): the task routes of `routes/issues.ts`. Comments,
@@ -200,6 +201,11 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   // replaced. Each handler also calls the own-project-config seam (F2).
   { method: "GET", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
   { method: "PUT", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
+  // PAR-17397 4.5 (PAR-17410): his private env on a project he can edit, read
+  // and written only by his own session. Each handler also calls the
+  // own-project-config seam, so a run or key working for him gets 403 (F2).
+  { method: "GET", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
+  { method: "PUT", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
   // Closed: runtime services need `runtime:*`, which the action list denies;
   // deleting a project, as deleting a task, is the owner's.
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-services/:action", class: "closed" },
@@ -759,7 +765,7 @@ export const MEMBER_RESTRICTION_MOUNT_TABLE: readonly MemberRestrictionMountEntr
       "USE <inline>", "USE \"/api\" apiCompression", "USE httpLogger", "USE privateHostnameGuard",
       "USE cloudRuntimeIdentityMiddleware", "USE cloudWarmStandbyMiddleware", "USE actorMiddleware",
       "USE cloudControlMiddleware", "USE skillAccessRequestContext", "USE errorHandler"] },
-  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" <inline>"] },
+  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" apiRouteNotFound"] },
   { row: 1, rule: "not bound: no company data", mounts: ["USE \"/api/liveness\" livenessRoutes", "USE \"/api/ready\" readinessRoutes"] },
   { row: 2, rule: "refused: only a managed-run bearer or a Cloud inspection permit, never a member's session or key",
     mounts: ["USE \"/api/customer-success/v1\" customerSuccessRoutes"], toProve: MOUNT_TEST },

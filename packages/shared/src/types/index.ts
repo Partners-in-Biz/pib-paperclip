@@ -368,6 +368,7 @@ export type {
   ProjectRepository,
   ProjectRepositoryOptions,
   ProjectGitAuthorization,
+  ProjectMemberEnv,
   ProjectAccessMember,
   ProjectAccessSubjectType,
   ProjectDiscoverySummary,

@@ -1539,6 +1539,8 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "PUT /api/projects/{id}/repositories",
   "GET /api/projects/{id}/git-authorization",
   "PUT /api/projects/{id}/git-authorization",
+  "GET /api/projects/{id}/member-env",
+  "PUT /api/projects/{id}/member-env",
   "DELETE /api/issues/{id}/documents/{key}",
   "GET /api/companies/{companyId}/decisions",
   "GET /api/cloud/stacks",
@@ -5186,6 +5188,22 @@ registry.registerPath({
   description: "Board project workspace writers can select only their own active company-installed grant. No task authority or token is stored.",
   request: { params: z.object({ id: z.string() }), body: jsonBody(z.object({ grantId: z.string().uuid().nullable() }).strict()) },
   responses: { 200: r.ok(projectGitAuthorizationResponse), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+const projectMemberEnvResponse = z.object({ bindings: z.record(z.string(), z.unknown()) });
+registry.registerPath({
+  method: "get", path: "/api/projects/{id}/member-env", tags: ["projects"],
+  summary: "Read the caller's own private env on a project (restricted member)",
+  description: "Only a restricted member's own session reaches it; it returns his bindings only.",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(projectMemberEnvResponse), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
+  method: "put", path: "/api/projects/{id}/member-env", tags: ["projects"],
+  summary: "Replace the caller's own private env on a project (restricted member)",
+  description: "plain values and active personal secrets only; company secrets, server secret names, run-time names and agent provider names answer 422 naming the key.",
+  request: { params: z.object({ id: z.string() }), body: jsonBody(z.object({ bindings: z.record(z.string(), z.unknown()) }).strict()) },
+  responses: { 200: r.ok(projectMemberEnvResponse), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
 
 registry.registerPath({
