@@ -28,10 +28,12 @@ interface FakeGemini {
   canaryStatus: number;
   startStatus: number;
   files: { name: string; displayName: string; createTime: string }[];
+  /** DELETE on these URLs answers 500 (a failed Google delete). */
+  failDeletes: Set<string>;
 }
 
 function fakeGemini(): FakeGemini {
-  const fake: FakeGemini = { calls: [], job: { status: "in_progress" }, canaryStatus: 200, startStatus: 200, files: [], fetch: vi.fn<(url: string, init: RequestInit) => Promise<Response>>() };
+  const fake: FakeGemini = { calls: [], job: { status: "in_progress" }, canaryStatus: 200, startStatus: 200, files: [], failDeletes: new Set(), fetch: vi.fn<(url: string, init: RequestInit) => Promise<Response>>() };
   const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
   fake.fetch.mockImplementation(async (url: string, init: RequestInit) => {
     const method = init.method ?? "GET";
@@ -52,7 +54,7 @@ function fakeGemini(): FakeGemini {
       return json(200, { status: fake.job.status, ...(fake.job.status === "failed" ? { usage } : {}) });
     }
     if (url.startsWith(`${G}/v1beta/files?`)) return json(200, { files: fake.files });
-    if (method === "DELETE") return json(200, {});
+    if (method === "DELETE") return fake.failDeletes.has(url) ? json(500, { error: { status: "INTERNAL" } }) : json(200, {});
     return json(404, {});
   });
   return fake;
@@ -297,6 +299,46 @@ describe.skipIf(!available)("telephony Gemini provider (real Postgres, fake Gemi
     await n.run(other.id);
     n.gemini.job = { status: "failed" };
     expect(await n.run(other.id)).toMatchObject({ state: "dead", error: expect.stringContaining("no Deepgram key") });
+  });
+
+  const JOB_URL = `${G}/v1beta/interactions/job-1`;
+  const FILE_URL = `${G}/v1beta/files/f1`;
+
+  it.each([["job", JOB_URL], ["file", FILE_URL]])("done: a failed %s delete keeps the handle (the row is still summarised)", async (_what, url) => {
+    const h = harness();
+    const { id } = await seed();
+    await h.run(id);
+    h.gemini.job = { status: "completed", text: OUTPUT };
+    h.gemini.failDeletes.add(url);
+    expect(await h.run(id)).toEqual({ state: "summarised" });
+    expect((await pendingOf(h))[id]).toMatchObject({ interactionId: "job-1", fileName: "files/f1" });
+  });
+
+  it.each([["job", JOB_URL], ["file", FILE_URL]])("failed: a failed %s delete keeps the handle; the row still moves to Deepgram and never re-uploads", async (_what, url) => {
+    const h = harness();
+    const { id } = await seed();
+    await h.run(id);
+    h.gemini.job = { status: "failed" };
+    h.gemini.failDeletes.add(url);
+    expect(await h.run(id)).toEqual({ state: "transcribed" });
+    expect((await pendingOf(h))[id]).toMatchObject({ interactionId: "job-1" });
+    expect(await h.run(id)).toEqual({ state: "transcribed" });
+    expect(h.uploads()).toBe(1);
+  });
+
+  it.each([["job", `${G}/v1beta/interactions/job-old`], ["file", `${G}/v1beta/files/old`]])("sweeper: a failed %s delete keeps the stale handle; the next sweep clears it", async (_what, url) => {
+    const h = harness();
+    const co = "11111111-1111-4111-8111-111111111111";
+    await seed({ company: co });
+    const reservation = { amount: 1, companyId: co, day: "day:2026-12-08", month: "month:2026-12" };
+    await putPendingHandle(h.ctx, { recordingId: "old", companyId: co, fileName: "files/old", interactionId: "job-old", reservation, startedAt: T0 - 31 * 60_000 });
+    const key = async () => "key-11";
+    h.gemini.failDeletes.add(url);
+    expect(await runGeminiSweep(h.ctx, { namespace: NAMESPACE, fetchImpl: h.gemini.fetch, clock: h.clock, resolveSecret: key })).toMatchObject({ handlesCleared: 0 });
+    expect(Object.keys(await pendingOf(h))).toEqual(["old"]);
+    h.gemini.failDeletes.clear();
+    expect(await runGeminiSweep(h.ctx, { namespace: NAMESPACE, fetchImpl: h.gemini.fetch, clock: h.clock, resolveSecret: key })).toMatchObject({ handlesCleared: 1 });
+    expect(await pendingOf(h)).toEqual({});
   });
 
   it("a job still running after 20 min counts as 'maybe' and deletes both", async () => {

@@ -200,14 +200,20 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
       const rows = await ctx.db.query<{ erased_at: unknown }>(`SELECT erased_at FROM ${namespace}.tel_recordings WHERE id = $1::uuid`, [row.id]);
       return rows.length === 0 || rows[0].erased_at !== null;
     };
-    const cleanup = async (h: GeminiHandle) => {
-      if (h.interactionId) await geminiDeleteInteraction(conn(20_000), h.interactionId);
-      if (h.fileName) await deleteGeminiFile(conn(20_000), h.fileName);
+    /** True only when Google says both the job and the file are gone. */
+    const cleanup = (h: GeminiHandle) => deleteRemote(conn(20_000), h);
+    /** The handle is the only way to find a stored job: it stays when a delete failed, and the sweeper retries. */
+    const dropHandle = async (gone: boolean) => {
+      if (gone) await removePendingHandle(ctx, row.id);
+      else ctx.logger.warn("telephony gemini: a Google delete failed; the handle stays for the sweeper", {});
     };
-    /** A "maybe" outcome (or a refused retry): never Gemini again for this row; Deepgram if the company has it, else dead. */
-    const giveUp = async (reason: string): Promise<StepResult> => {
+    /**
+     * A "maybe" outcome (or a refused retry): never Gemini again for this row; Deepgram if the company has it, else dead.
+     * `gone: false` keeps the handle (the `no-gemini` marker is checked before the handle, so the row still moves on).
+     */
+    const giveUp = async (reason: string, gone = true): Promise<StepResult> => {
       await ctx.state.set(noGeminiSlot(companyId, row.id), { at: new Date(clock()).toISOString(), reason });
-      await removePendingHandle(ctx, row.id);
+      await dropHandle(gone);
       ctx.logger.warn("telephony gemini: falling back", { reason });
       let deepgramKey: string | null = null;
       try {
@@ -224,9 +230,9 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
       // A job in flight: read it (reads do not count against the one-upload-per-tick limit).
       const age = clock() - handle.startedAt;
       const failJob = async (usage: GeminiUsage | null, reason: string) => {
-        await cleanup(handle);
+        const gone = await cleanup(handle);
         await settleGeminiSpend(ctx, handle.reservation, geminiUsageMicroUsd(GEMINI_HYDROGEN_RATES, usage));
-        return giveUp(reason);
+        return giveUp(reason, gone);
       };
       if (!handle.interactionId || !handle.fileName) return failJob(null, "job start was not recorded");
       let job: Awaited<ReturnType<typeof geminiReadBackground>>;
@@ -241,16 +247,16 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
       if (!parsed) return failJob(job.usage, "unreadable output");
       const cost = geminiUsageMicroUsd(GEMINI_HYDROGEN_RATES, job.usage);
       if (await erased()) {
-        await cleanup(handle);
+        const gone = await cleanup(handle);
         await settleGeminiSpend(ctx, handle.reservation, cost);
-        await removePendingHandle(ctx, row.id);
+        await dropHandle(gone);
         return { state: "erased" };
       }
       const stored = await storeGeminiTranscript(sc, { language: await callLanguage(sc), segments: parsed.segments, summary: parsed.summary, costMicroUsd: cost ?? handle.reservation.amount, costSettled: cost !== null });
-      await cleanup(handle);
+      const gone = await cleanup(handle);
       await settleGeminiSpend(ctx, handle.reservation, cost);
       try {
-        await removePendingHandle(ctx, row.id);
+        await dropHandle(gone);
       } catch {
         ctx.logger.warn("telephony gemini: handle not removed; the sweeper clears it", {});
       }
@@ -345,8 +351,11 @@ export function makeTranscriptionStep(deps: GeminiStepDeps): PipelineStep {
     try {
       await putPendingHandle(ctx, { ...placeholder, fileName: file.name, interactionId: started.id });
     } catch {
-      await cleanup({ ...placeholder, fileName: file.name, interactionId: started.id });
-      return giveUp("handle not saved");
+      const full = { ...placeholder, fileName: file.name, interactionId: started.id };
+      const gone = await cleanup(full);
+      // A failed delete: one more try to keep the handle, so the sweeper can find the job later.
+      if (!gone) await putPendingHandle(ctx, full).catch(() => undefined);
+      return giveUp("handle not saved", gone);
     }
     return defer(GEMINI_POLL_MS, "Gemini job started");
   };
@@ -412,6 +421,13 @@ export async function storeGeminiTranscript(
   return true;
 }
 
+/** Deletes a handle's job and file. True only when both are gone (2xx, 403 or 404); a missing id counts as gone. */
+async function deleteRemote(conn: GeminiConn, h: GeminiHandle): Promise<boolean> {
+  const job = h.interactionId ? (await geminiDeleteInteraction(conn, h.interactionId)).gone : true;
+  const file = h.fileName ? (await deleteGeminiFile(conn, h.fileName)).gone : true;
+  return job && file;
+}
+
 export interface GeminiSweepOptions {
   namespace: string;
   fetchImpl?: GeminiFetch;
@@ -455,9 +471,12 @@ export async function runGeminiSweep(ctx: PluginContext, opts: GeminiSweepOption
       result.companies += 1;
       const conn: GeminiConn = { apiKey: apiKey ?? "", fetchImpl, now: clock, log: logTo(ctx), timeoutMs: 20_000 };
       for (const h of stale) {
-        if (apiKey && h.interactionId) await geminiDeleteInteraction(conn, h.interactionId);
-        if (apiKey && h.fileName) await deleteGeminiFile(conn, h.fileName);
         await ctx.state.set(noGeminiSlot(companyId, h.recordingId), { at: new Date(clock()).toISOString(), reason: "swept" }).catch(() => undefined);
+        // Cleared only when Google says both are gone; otherwise (or without a key) the handle stays for the next sweep.
+        if (!apiKey || !(await deleteRemote(conn, h))) {
+          ctx.logger.warn("gemini-sweep: a Google delete failed or the key is missing; the handle stays", {});
+          continue;
+        }
         await removePendingHandle(ctx, h.recordingId);
         result.handlesCleared += 1;
       }
