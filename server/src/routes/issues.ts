@@ -56,7 +56,7 @@ import {
 } from "../services/issue-creation-source.js";
 import { activeIssueInteractionCondition, readTaskQuestionContext } from "../services/issue-question-context.js";
 import { setIssueTitle } from "../services/issue-title.js";
-import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
+import { agentTaskWriteFromActor, type AgentTaskWrite } from "../services/issue-access-people.js";
 import { setIssueTitleSchema } from "@paperclipai/shared";
 import { grantReferencedResourcesForIssueMention } from "../services/referenced-entity-context.js";
 import { resolveConfirmationFromComment } from "../services/confirmation-comment-resolution.js";
@@ -6836,6 +6836,8 @@ export function issueRoutes(
 
   async function blockWatchdogParentOnCurrentChild(input: {
     actor: ReturnType<typeof getActorInfo>;
+    /** PAR-16697 stage 1b: the agent write of the request that made the child. */
+    agentWrite: AgentTaskWrite | null;
     watchdogParentIssueId: string | null | undefined;
     currentChildIssueId: string | null | undefined;
   }) {
@@ -6863,6 +6865,7 @@ export function issueRoutes(
       actorAgentId: input.actor.agentId,
       actorUserId:
         input.actor.actorType === "user" ? input.actor.actorId : null,
+      agentWrite: input.agentWrite,
     });
     await logActivity(db, {
       companyId: watchdogParent.companyId,
@@ -14078,6 +14081,7 @@ export function issueRoutes(
       }
       await blockWatchdogParentOnCurrentChild({
         actor,
+        agentWrite: agentTaskWriteFromActor(req.actor),
         watchdogParentIssueId: serializationContext?.watchdogParentIssueId,
         currentChildIssueId: currentSerializedChild?.id ?? issue.id,
       });
@@ -14210,6 +14214,8 @@ export function issueRoutes(
           createdByAgentId: actor.agentId,
           createdByUserId: actor.actorType === "user" ? actor.actorId : null,
           actorRunId: actor.runId,
+          // F1 (PAR-16697 stage 1b): each child links the proven run, else carries an unproven row.
+          agentWrite: agentTaskWriteFromActor(req.actor),
           actorResponsibleUserId: authenticatedActorResponsibleUserId(req),
           trustExplicitResponsibleUserId: actor.actorType === "user",
           actorAgentId: actor.agentId,
@@ -14355,6 +14361,7 @@ export function issueRoutes(
       }
       await blockWatchdogParentOnCurrentChild({
         actor,
+        agentWrite: agentTaskWriteFromActor(req.actor),
         watchdogParentIssueId: serializationContext?.watchdogParentIssueId,
         currentChildIssueId:
           existingSerializedChild?.id ?? result.newlyCreatedIssues[0]?.id,

@@ -2349,6 +2349,8 @@ const ACCEPTED_PLAN_DECOMPOSITION_FINGERPRINT_CHILD_METADATA_KEYS = new Set([
   "actorUserId",
   "executionWorkspaceInheritanceMode",
   "skipExecutionWorkspaceInheritance",
+  // Who wrote, not what: a retry by the same request keeps its fingerprint (PAR-17367).
+  "agentWrite",
 ]);
 
 function normalizeAcceptedPlanDecompositionFingerprintChild(

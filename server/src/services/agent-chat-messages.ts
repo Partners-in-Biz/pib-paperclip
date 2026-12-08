@@ -15,6 +15,7 @@ import { readNativeReviewAssignmentContext } from "./native-runtime/native-revie
 import { nativeRunKeyScope } from "./native-runtime/native-skill-test-scope.js";
 import { crossIssueInfluenceLimitError, observeCrossIssueInfluence } from "./cross-issue-influence-limit.js";
 import { restrictedAgentIdsForActor } from "./member-restriction/agent-read.js";
+import type { AgentTaskWrite } from "./issue-access-people.js";
 
 type Actor = { companyId: string; agentId: string; runId: string; agentApiKeyId?: string | null;
   keyScope?: AgentApiKeyScope | null; onBehalfOfUserId?: string | null;
@@ -40,6 +41,8 @@ export async function sendAgentChatMessage(
   const parsed = sendChatMessageSchema.safeParse(value);
   if (!parsed.success) throw badRequest("Chat messages require body and idempotencyKey only", parsed.error.issues);
   if (![actor.companyId, actor.agentId, actor.runId].every(isUuidLike)) throw forbidden("An authenticated task run is required");
+  // PAR-16697 stage 1b (F1, F5): proven for the run's own token or core's native tool path; a long-lived key is not.
+  const agentWrite: AgentTaskWrite = { runId: actor.runId, proven: actor.source === "agent_jwt" || Boolean(options.authorizeNative) };
   const credentialScope = agentApiKeyScopeSchema.safeParse(actor.keyScope ?? { kind: "standard" });
   if (!credentialScope.success) throw forbidden("The agent credential scope is invalid");
   if (credentialScope.data.kind !== "standard") throw forbidden("Scoped test and task bridge credentials cannot publish agent chat messages");
@@ -123,7 +126,7 @@ export async function sendAgentChatMessage(
         title: `Chat with ${context.agent.name}`, assigneeAgentId: actor.agentId,
         conversationAgentId: actor.agentId, conversationUserId: userId,
         conversationState: "waiting", status: "in_review", createdByAgentId: actor.agentId,
-        responsibleUserId: userId, trustExplicitResponsibleUserId: true,
+        responsibleUserId: userId, trustExplicitResponsibleUserId: true, agentWrite,
       });
       const opened = await persistActivity(tx, { companyId: actor.companyId, actorType: "agent", actorId: actor.agentId,
         agentId: actor.agentId, runId: actor.runId, action: "issue.conversation_opened", entityType: "issue", entityId: conversation.id,
@@ -181,7 +184,7 @@ export async function sendAgentChatMessage(
     }
     const sourceTrust = await resolveActorSourceTrustForIssue({ db: tx, issue: source,
       actor: { actorType: "agent", actorId: actor.agentId, agentId: actor.agentId, runId: actor.runId } });
-    const comment = await svc.addComment(conversation.id, input.body, { agentId: actor.agentId, runId: actor.runId }, {
+    const comment = await svc.addComment(conversation.id, input.body, { agentId: actor.agentId, runId: actor.runId, agentWrite }, {
       clientRequestId: requestId, sourceTrust, proactiveChatMessage: { sourceTaskId: source.id, userId },
       metadata: { version: 1, chatMessage: { sourceTaskId: source.id, sourceTaskIdentifier: source.identifier!, sourceRunId: actor.runId, contentHash },
         sections: [{ rows: [{ type: "issue_link", issueId: source.id, identifier: source.identifier, label: "Source task" }] }] },
