@@ -15,12 +15,16 @@ import {
   type KdpPaperStock,
 } from "../domain.js";
 import type { KdpCoverSpec, KdpPreflightReport, KdpRoyaltyEstimate, PnlSummary } from "../kdp-math.js";
+import { TRANSLATION_TARGETS } from "../growth-books.js";
+import type { KdpDraftRunRecord, RankSnapshotRecord } from "../domain.js";
 
 interface BookDetailData {
   book: BookRecord;
   bible: BibleEntryRecord[];
   chapters: ChapterRecord[];
   pages: BookPageRecord[];
+  rankSnapshots: RankSnapshotRecord[];
+  draftRuns: KdpDraftRunRecord[];
   coverSpec: KdpCoverSpec;
   royaltyEst: KdpRoyaltyEstimate;
   preflight: KdpPreflightReport;
@@ -78,6 +82,10 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const upsertPage = usePluginAction("upsert-page");
   const comicPrompt = usePluginAction("comic-prompt");
   const exportKit = usePluginAction("export-kit");
+  const stageDraft = usePluginAction("stage-kdp-draft");
+  const createTranslation = usePluginAction("create-translation");
+  const [translateLang, setTranslateLang] = useState("es");
+  const [draftEdition, setDraftEdition] = useState<"ebook" | "paperback" | "hardcover">("paperback");
 
   const d = detail.data;
   const book = d?.book;
@@ -342,6 +350,40 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
     }
   }
 
+  async function runStageDraft() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await stageDraft({ companyId, bookId: curBook.id, edition: draftEdition })) as { runbook: { cliHint: string; steps: Array<{ step: number; action: string }> } };
+      refreshAll();
+      setCompiledPrompt(
+        `[pib-browser KDP Bookshelf Draft Assist — STOP BEFORE PUBLISH]\nCommand:\n${out.runbook.cliHint}\n\nSteps:\n${out.runbook.steps.map((s) => `${s.step}. ${s.action}`).join("\n")}`,
+      );
+      setMsg({ text: `Staged ${draftEdition} KDP Bookshelf Draft runbook (human clicks final Publish).`, tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runTranslate() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await createTranslation({ companyId, bookId: curBook.id, targetLanguage: translateLang, spawnPipeline: true })) as { book: BookRecord; clonedPages: number };
+      refreshAll();
+      setMsg({
+        text: `Created ${translateLang.toUpperCase()} edition "${out.book.title}" (${out.clonedPages} comic pages preserved with SVG asset links for instant bubble translation).`,
+        tone: "success",
+      });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div style={{ display: "grid", gap: 14 }}>
       <div style={{ ...row, justifyContent: "space-between" }}>
@@ -352,6 +394,12 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
           </div>
         </div>
         <div style={row}>
+          <Select value={translateLang} onChange={(e) => setTranslateLang(e.target.value)} style={{ width: 150 }}>
+            {Object.entries(TRANSLATION_TARGETS).map(([code, meta]) => (
+              <option key={code} value={code}>{meta.label}</option>
+            ))}
+          </Select>
+          <Button variant="secondary" disabled={busy} onClick={() => void runTranslate()}>Translate Edition</Button>
           <Button variant="secondary" disabled={busy} onClick={() => void runSpawnPipeline()}>
             {book.pipelineIssueIds.length ? `Spawn more issues (${book.pipelineIssueIds.length})` : "Spawn Agent Pipeline"}
           </Button>
@@ -574,7 +622,21 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
               <div style={{ ...row, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
                 <Button disabled={busy} onClick={() => void runExport("kit")}>Download KDP Submission Kit (.json)</Button>
                 <Button variant="secondary" disabled={busy} onClick={() => void runExport("html")}>Download Print Preview (.html)</Button>
+                <Select value={draftEdition} onChange={(e) => setDraftEdition(e.target.value as typeof draftEdition)} style={{ width: 130 }}>
+                  <option value="paperback">Paperback</option>
+                  <option value="ebook">Kindle eBook</option>
+                  <option value="hardcover">Hardcover</option>
+                </Select>
+                <Button variant="secondary" disabled={busy} onClick={() => void runStageDraft()}>Stage KDP Draft (pib-browser)</Button>
               </div>
+              {curDetail.draftRuns.length > 0 ? (
+                <div style={{ display: "grid", gap: 4, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                  <strong style={{ fontSize: 12 }}>Recent KDP Draft Assist Runs ({curDetail.draftRuns.length})</strong>
+                  {curDetail.draftRuns.slice(0, 5).map((r) => (
+                    <div key={r.id} style={muted}>{r.createdAt.slice(0, 16).replace("T", " ")} · {r.edition} · {r.status} · preflight={r.preflightReady ? "pass" : "warn"}</div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </Section>
         </div>

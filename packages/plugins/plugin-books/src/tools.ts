@@ -283,4 +283,69 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
       source: str("Optional source label (default csv_import)."),
     }),
   },
+  {
+    name: "books-mine-keywords",
+    displayName: "Mine live Amazon autocomplete keywords",
+    description: "Query live Amazon Books/Kindle buyer autocomplete suggestions for a seed keyword and pack the highest-signal phrases into 7 KDP backend slots (<= 50 chars each, removing title duplicates and prohibited terms).",
+    parametersSchema: obj(["seed"], {
+      seed: str("Seed topic or buyer search phrase (e.g. 'ancient greece comic')."),
+      marketplace: oneOf(KDP_MARKETPLACES, "Target Amazon marketplace (default US)."),
+      alias: oneOf(["stripbooks", "digital-text"], "Amazon department: stripbooks (Books) or digital-text (Kindle Store)."),
+      titleAndSubtitle: str("Optional book title + subtitle so words already indexed by Amazon are omitted from backend slots."),
+    }),
+  },
+  {
+    name: "books-track-rank",
+    displayName: "Track ASIN BSR & sales velocity",
+    description: "Fetch live ASIN BSR, rating, review count, and price from configured Keepa/Rainforest provider (or record a manual snapshot) and compute estimated daily unit sales.",
+    parametersSchema: obj(["asin"], {
+      asin: str("Amazon ASIN (e.g. B0...)."),
+      bookId: str("Optional catalog book id to update its BSR/rating."),
+      marketplace: oneOf(KDP_MARKETPLACES, "Amazon marketplace (default US)."),
+      bsr: int("Manual BSR override if no Keepa/Rainforest API key is configured."),
+      rating: { type: "number", description: "Manual star rating override (e.g. 4.8)." },
+      reviewCount: int("Manual review count override."),
+      priceCents: int("Manual price in cents override."),
+    }),
+  },
+  {
+    name: "books-stage-kdp-draft",
+    displayName: "Stage KDP Bookshelf draft runbook (pib-browser)",
+    description: "Run KDP preflight + enforce Amazon's 3-titles/day safety cap and generate a step-by-step pib-browser Bookshelf Draft Assist runbook (ALWAYS stops before Publish so a human approves final publishing).",
+    parametersSchema: obj(["bookId"], {
+      bookId: str("Book id to stage on Amazon KDP Bookshelf."),
+      edition: oneOf(["ebook", "paperback", "hardcover"], "KDP edition to stage (default paperback)."),
+      notes: str("Optional staging notes."),
+    }),
+  },
+  {
+    name: "books-sync-amazon-ads",
+    displayName: "Sync Amazon Ads campaigns (API or CSV)",
+    description: "Sync Sponsored Products / Brands campaigns via Amazon Advertising API (if LWA credentials are configured) or import an Amazon Ads Campaign Manager CSV/TSV export and link campaigns to catalog books.",
+    parametersSchema: obj([], {
+      csvText: str("Optional Amazon Ads Campaign Manager CSV/TSV export (used when syncing from CSV instead of live LWA API)."),
+    }),
+  },
+  {
+    name: "books-propose-ad-changes",
+    displayName: "Generate governed Amazon Ads proposals",
+    description: "Analyze Real ACoS (joining KDP royalties + KENP with Amazon Ads spend) vs breakeven ACoS and create human-approved optimization proposals (pause bleeders, scale winners, launch auto discovery for live books).",
+    parametersSchema: obj([], {}),
+  },
+  {
+    name: "books-series-funnel",
+    displayName: "Analyze series read-through & LTV",
+    description: "Calculate Book 1 -> Book 2 -> Book N read-through percentages (units + KENP), estimated reader LTV, and actionable back-matter or box-set recommendations for a series.",
+    parametersSchema: obj(["seriesId"], { seriesId: str("Series id.") }),
+  },
+  {
+    name: "books-create-translation",
+    displayName: "Create localized translation edition",
+    description: "Clone a book, its Character/World Bible, chapters, and comic pages (preserving Studio SVG asset IDs for instant speech-bubble translation) into a target marketplace edition (de, es, fr, it, ja).",
+    parametersSchema: obj(["bookId", "targetLanguage"], {
+      bookId: str("Source book id."),
+      targetLanguage: oneOf(["de", "es", "fr", "it", "ja"], "Target language code."),
+      spawnPipeline: bool("If true, automatically create Paperclip Project issues for the translation."),
+    }),
+  },
 ];

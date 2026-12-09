@@ -249,11 +249,49 @@ export interface KdpConnectorConfig {
   kdpAccountLabel: string;
   defaultMarketplace: KdpMarketplace;
   researchProvider: "manual" | "keepa" | "rainforest" | "dataforseo";
+  researchApiKeyRef: string;
   amazonAdsProfileId: string;
+  amazonAdsClientId: string;
+  amazonAdsRefreshTokenRef: string;
+  amazonAdsRegion: "NA" | "EU" | "FE";
   browserAssistEnabled: boolean;
+  autoRankSync: boolean;
   dailyPublishCap: number;
   lastRoyaltySyncAt: string | null;
   lastRankSyncAt: string | null;
+  updatedAt: string;
+}
+
+export interface RankSnapshotRecord {
+  id: string;
+  companyId: string;
+  bookId: string | null;
+  asin: string;
+  marketplace: string;
+  bsr: number | null;
+  categoryRank: number | null;
+  categoryName: string;
+  rating: number | null;
+  reviewCount: number;
+  priceCents: number | null;
+  estDailyUnits: number;
+  source: string;
+  capturedAt: string;
+}
+
+export interface KdpDraftRunRecord {
+  id: string;
+  companyId: string;
+  bookId: string;
+  edition: "ebook" | "paperback" | "hardcover";
+  status: "planned" | "running" | "staged_draft" | "approved_published" | "failed";
+  preflightReady: boolean;
+  stopBeforePublish: boolean;
+  kdpUrl: string;
+  runbook: Record<string, unknown>;
+  evidencePaths: string[];
+  notes: string;
+  createdAt: string;
   updatedAt: string;
 }
 

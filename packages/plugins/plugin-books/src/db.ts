@@ -12,13 +12,16 @@ import {
   type ComicPanel,
   type ImprintRecord,
   type KdpConnectorConfig,
+  type KdpDraftRunRecord,
   type KdpMarketplace,
   type KdpPaperStock,
+  type RankSnapshotRecord,
   type ResearchRecord,
   type RoyaltyRowRecord,
   type SeriesRecord,
 } from "./domain.js";
 import type { ParsedKdpRow } from "./kdp-math.js";
+import type { AmazonAdCampaignRecord, AmazonAdProposalRecord, GeneratedAdProposal, ParsedAdRow } from "./amazon-ads.js";
 
 export function tbl(ctx: PluginContext, name: string): string {
   if (!/^plugin_[a-z0-9_]+$/.test(ctx.db.namespace)) throw new Error("Unsafe namespace");
@@ -778,8 +781,13 @@ export async function getConnectorConfig(ctx: PluginContext, companyId: string):
       kdpAccountLabel: "",
       defaultMarketplace: "US",
       researchProvider: "manual",
+      researchApiKeyRef: "",
       amazonAdsProfileId: "",
+      amazonAdsClientId: "",
+      amazonAdsRefreshTokenRef: "",
+      amazonAdsRegion: "NA",
       browserAssistEnabled: false,
+      autoRankSync: false,
       dailyPublishCap: 3,
       lastRoyaltySyncAt: null,
       lastRankSyncAt: null,
@@ -791,8 +799,13 @@ export async function getConnectorConfig(ctx: PluginContext, companyId: string):
     kdpAccountLabel: String(r.kdp_account_label ?? ""),
     defaultMarketplace: String(r.default_marketplace ?? "US") as KdpMarketplace,
     researchProvider: String(r.research_provider ?? "manual") as KdpConnectorConfig["researchProvider"],
+    researchApiKeyRef: String(r.research_api_key_ref ?? ""),
     amazonAdsProfileId: String(r.amazon_ads_profile_id ?? ""),
+    amazonAdsClientId: String(r.amazon_ads_client_id ?? ""),
+    amazonAdsRefreshTokenRef: String(r.amazon_ads_refresh_token_ref ?? ""),
+    amazonAdsRegion: (String(r.amazon_ads_region ?? "NA") as "NA" | "EU" | "FE"),
     browserAssistEnabled: Boolean(r.browser_assist_enabled),
+    autoRankSync: Boolean(r.auto_rank_sync),
     dailyPublishCap: num(r.daily_publish_cap, 3),
     lastRoyaltySyncAt: r.last_royalty_sync_at ? iso(r.last_royalty_sync_at) : null,
     lastRankSyncAt: r.last_rank_sync_at ? iso(r.last_rank_sync_at) : null,
@@ -808,21 +821,393 @@ export async function saveConnectorConfig(
   const cur = await getConnectorConfig(ctx, companyId);
   const next = { ...cur, ...patch };
   await ctx.db.execute(
-    `INSERT INTO ${tbl(ctx, "kdp_connector_config")} (company_id, kdp_account_label, default_marketplace, research_provider, amazon_ads_profile_id, browser_assist_enabled, daily_publish_cap, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+    `INSERT INTO ${tbl(ctx, "kdp_connector_config")} (
+       company_id, kdp_account_label, default_marketplace, research_provider, research_api_key_ref,
+       amazon_ads_profile_id, amazon_ads_client_id, amazon_ads_refresh_token_ref, amazon_ads_region,
+       browser_assist_enabled, auto_rank_sync, daily_publish_cap, updated_at
+     )
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
      ON CONFLICT (company_id) DO UPDATE SET
        kdp_account_label=EXCLUDED.kdp_account_label, default_marketplace=EXCLUDED.default_marketplace,
-       research_provider=EXCLUDED.research_provider, amazon_ads_profile_id=EXCLUDED.amazon_ads_profile_id,
-       browser_assist_enabled=EXCLUDED.browser_assist_enabled, daily_publish_cap=EXCLUDED.daily_publish_cap, updated_at=now()`,
+       research_provider=EXCLUDED.research_provider, research_api_key_ref=EXCLUDED.research_api_key_ref,
+       amazon_ads_profile_id=EXCLUDED.amazon_ads_profile_id, amazon_ads_client_id=EXCLUDED.amazon_ads_client_id,
+       amazon_ads_refresh_token_ref=EXCLUDED.amazon_ads_refresh_token_ref, amazon_ads_region=EXCLUDED.amazon_ads_region,
+       browser_assist_enabled=EXCLUDED.browser_assist_enabled, auto_rank_sync=EXCLUDED.auto_rank_sync,
+       daily_publish_cap=EXCLUDED.daily_publish_cap, updated_at=now()`,
     [
       companyId,
       next.kdpAccountLabel.trim(),
       next.defaultMarketplace,
       next.researchProvider,
+      next.researchApiKeyRef.trim(),
       next.amazonAdsProfileId.trim(),
+      next.amazonAdsClientId.trim(),
+      next.amazonAdsRefreshTokenRef.trim(),
+      next.amazonAdsRegion,
       next.browserAssistEnabled,
+      next.autoRankSync,
       Math.max(1, Math.min(3, Math.round(next.dailyPublishCap))),
     ],
   );
   return getConnectorConfig(ctx, companyId);
+}
+
+// --- Phase 2: Rank Snapshots, KDP Draft Runs, Amazon Ads Campaigns & Proposals ---
+
+function mapRank(r: Row): RankSnapshotRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    bookId: r.book_id ? String(r.book_id) : null,
+    asin: String(r.asin ?? ""),
+    marketplace: String(r.marketplace ?? "US"),
+    bsr: numOrNull(r.bsr),
+    categoryRank: numOrNull(r.category_rank),
+    categoryName: String(r.category_name ?? ""),
+    rating: numOrNull(r.rating),
+    reviewCount: num(r.review_count, 0),
+    priceCents: numOrNull(r.price_cents),
+    estDailyUnits: num(r.est_daily_units, 0),
+    source: String(r.source ?? "manual"),
+    capturedAt: iso(r.captured_at),
+  };
+}
+
+export async function listRankSnapshots(ctx: PluginContext, companyId: string, bookId?: string): Promise<RankSnapshotRecord[]> {
+  const rows = bookId
+    ? await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "book_rank_snapshots")} WHERE company_id=$1 AND book_id=$2 ORDER BY captured_at DESC LIMIT 90`, [companyId, bookId])
+    : await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "book_rank_snapshots")} WHERE company_id=$1 ORDER BY captured_at DESC LIMIT 120`, [companyId]);
+  return rows.map(mapRank);
+}
+
+export async function insertRankSnapshot(
+  ctx: PluginContext,
+  companyId: string,
+  input: Omit<RankSnapshotRecord, "id" | "companyId" | "capturedAt">,
+): Promise<RankSnapshotRecord> {
+  const id = randomUUID();
+  await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "book_rank_snapshots")} (id, company_id, book_id, asin, marketplace, bsr, category_rank, category_name, rating, review_count, price_cents, est_daily_units, source)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+    [
+      id,
+      companyId,
+      input.bookId,
+      input.asin.trim().toUpperCase(),
+      input.marketplace,
+      input.bsr,
+      input.categoryRank,
+      input.categoryName,
+      input.rating,
+      input.reviewCount,
+      input.priceCents,
+      input.estDailyUnits,
+      input.source,
+    ],
+  );
+  if (input.bookId && (input.bsr !== null || input.rating !== null)) {
+    await ctx.db.execute(
+      `UPDATE ${tbl(ctx, "books")} SET bsr=COALESCE($3, bsr), rating=COALESCE($4, rating), review_count=GREATEST(review_count, $5), updated_at=now() WHERE company_id=$1 AND id=$2`,
+      [companyId, input.bookId, input.bsr, input.rating, input.reviewCount],
+    );
+  }
+  await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "kdp_connector_config")} (company_id, last_rank_sync_at, updated_at)
+     VALUES ($1, now(), now())
+     ON CONFLICT (company_id) DO UPDATE SET last_rank_sync_at=now(), updated_at=now()`,
+    [companyId],
+  );
+  const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "book_rank_snapshots")} WHERE id=$1`, [id]);
+  return mapRank(row!);
+}
+
+function mapDraftRun(r: Row): KdpDraftRunRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    bookId: String(r.book_id),
+    edition: String(r.edition ?? "paperback") as KdpDraftRunRecord["edition"],
+    status: String(r.status ?? "planned") as KdpDraftRunRecord["status"],
+    preflightReady: Boolean(r.preflight_ready),
+    stopBeforePublish: Boolean(r.stop_before_publish),
+    kdpUrl: String(r.kdp_url ?? ""),
+    runbook: asJson<Record<string, unknown>>(r.runbook, {}),
+    evidencePaths: asStrArr(r.evidence_paths),
+    notes: String(r.notes ?? ""),
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+export async function listDraftRuns(ctx: PluginContext, companyId: string, bookId?: string): Promise<KdpDraftRunRecord[]> {
+  const rows = bookId
+    ? await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "kdp_draft_runs")} WHERE company_id=$1 AND book_id=$2 ORDER BY created_at DESC LIMIT 30`, [companyId, bookId])
+    : await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "kdp_draft_runs")} WHERE company_id=$1 ORDER BY created_at DESC LIMIT 50`, [companyId]);
+  return rows.map(mapDraftRun);
+}
+
+export async function countRecentDraftRuns(ctx: PluginContext, companyId: string): Promise<number> {
+  const [row] = await ctx.db.query<Row>(
+    `SELECT COUNT(*)::int AS cnt FROM ${tbl(ctx, "kdp_draft_runs")} WHERE company_id=$1 AND status != 'failed' AND created_at >= now() - interval '24 hours'`,
+    [companyId],
+  );
+  return num(row?.cnt, 0);
+}
+
+export async function createDraftRun(
+  ctx: PluginContext,
+  companyId: string,
+  input: { bookId: string; edition: "ebook" | "paperback" | "hardcover"; preflightReady: boolean; kdpUrl: string; runbook: Record<string, unknown>; notes?: string },
+): Promise<KdpDraftRunRecord> {
+  const id = randomUUID();
+  await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "kdp_draft_runs")} (id, company_id, book_id, edition, status, preflight_ready, stop_before_publish, kdp_url, runbook, notes)
+     VALUES ($1,$2,$3,$4,'planned',$5,true,$6,$7::jsonb,$8)`,
+    [id, companyId, input.bookId, input.edition, input.preflightReady, input.kdpUrl, JSON.stringify(input.runbook), input.notes ?? ""],
+  );
+  const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "kdp_draft_runs")} WHERE id=$1`, [id]);
+  return mapDraftRun(row!);
+}
+
+export async function updateDraftRunStatus(
+  ctx: PluginContext,
+  companyId: string,
+  id: string,
+  patch: { status: KdpDraftRunRecord["status"]; kdpUrl?: string; evidencePaths?: string[]; notes?: string },
+): Promise<KdpDraftRunRecord | null> {
+  await ctx.db.execute(
+    `UPDATE ${tbl(ctx, "kdp_draft_runs")}
+     SET status=$3, kdp_url=COALESCE($4, kdp_url), evidence_paths=COALESCE($5::jsonb, evidence_paths), notes=COALESCE($6, notes), updated_at=now()
+     WHERE company_id=$1 AND id=$2`,
+    [companyId, id, patch.status, patch.kdpUrl ?? null, patch.evidencePaths ? JSON.stringify(patch.evidencePaths) : null, patch.notes ?? null],
+  );
+  const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "kdp_draft_runs")} WHERE company_id=$1 AND id=$2`, [companyId, id]);
+  return row ? mapDraftRun(row) : null;
+}
+
+function mapAdCampaign(r: Row): AmazonAdCampaignRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    bookId: r.book_id ? String(r.book_id) : null,
+    asin: String(r.asin ?? ""),
+    profileId: String(r.profile_id ?? ""),
+    externalCampaignId: String(r.external_campaign_id ?? ""),
+    name: String(r.name ?? ""),
+    adType: String(r.ad_type ?? "sponsored_products") as AmazonAdCampaignRecord["adType"],
+    targetingType: String(r.targeting_type ?? "auto") as AmazonAdCampaignRecord["targetingType"],
+    state: String(r.state ?? "paused") as AmazonAdCampaignRecord["state"],
+    dailyBudgetCents: num(r.daily_budget_cents, 500),
+    impressions: num(r.impressions, 0),
+    clicks: num(r.clicks, 0),
+    spendCents: num(r.spend_cents, 0),
+    salesCents: num(r.sales_cents, 0),
+    orders: num(r.orders, 0),
+    kenpRead: num(r.kenp_read, 0),
+    currency: String(r.currency ?? "USD"),
+    source: String(r.source ?? "csv_import"),
+    lastSyncedAt: iso(r.last_synced_at),
+    createdAt: iso(r.created_at),
+  };
+}
+
+export async function listAdCampaigns(ctx: PluginContext, companyId: string): Promise<AmazonAdCampaignRecord[]> {
+  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "amazon_ad_campaigns")} WHERE company_id=$1 ORDER BY spend_cents DESC, last_synced_at DESC LIMIT 200`, [companyId]);
+  return rows.map(mapAdCampaign);
+}
+
+export async function upsertAdCampaigns(
+  ctx: PluginContext,
+  companyId: string,
+  rows: readonly ParsedAdRow[],
+  opts: { profileId?: string; source?: string } = {},
+): Promise<{ imported: number; matchedBooks: number }> {
+  const books = await listBooks(ctx, companyId);
+  const byAsin = new Map<string, string>();
+  for (const b of books) if (b.asin) byAsin.set(b.asin.trim().toUpperCase(), b.id);
+  let matchedBooks = 0;
+
+  for (const r of rows) {
+    let bookId = r.asin ? byAsin.get(r.asin.trim().toUpperCase()) ?? null : null;
+    if (!bookId) {
+      const lower = r.name.toLowerCase();
+      const byName = books.find((b) => (b.asin && lower.includes(b.asin.toLowerCase())) || lower.includes(b.title.toLowerCase()));
+      bookId = byName?.id ?? null;
+    }
+    if (bookId) matchedBooks += 1;
+
+    const existing = await ctx.db.query<Row>(
+      `SELECT id FROM ${tbl(ctx, "amazon_ad_campaigns")} WHERE company_id=$1 AND external_campaign_id=$2 LIMIT 1`,
+      [companyId, r.externalCampaignId],
+    );
+    const id = existing[0] ? String(existing[0].id) : randomUUID();
+    await ctx.db.execute(
+      `INSERT INTO ${tbl(ctx, "amazon_ad_campaigns")} (
+         id, company_id, book_id, asin, profile_id, external_campaign_id, name, ad_type, targeting_type,
+         state, daily_budget_cents, impressions, clicks, spend_cents, sales_cents, orders, kenp_read, currency, source, last_synced_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
+       ON CONFLICT (id) DO UPDATE SET
+         book_id=COALESCE(EXCLUDED.book_id, ${tbl(ctx, "amazon_ad_campaigns")}.book_id),
+         asin=CASE WHEN EXCLUDED.asin != '' THEN EXCLUDED.asin ELSE ${tbl(ctx, "amazon_ad_campaigns")}.asin END,
+         name=EXCLUDED.name, state=EXCLUDED.state, daily_budget_cents=EXCLUDED.daily_budget_cents,
+         impressions=EXCLUDED.impressions, clicks=EXCLUDED.clicks, spend_cents=EXCLUDED.spend_cents,
+         sales_cents=EXCLUDED.sales_cents, orders=EXCLUDED.orders, kenp_read=EXCLUDED.kenp_read,
+         source=EXCLUDED.source, last_synced_at=now()`,
+      [
+        id,
+        companyId,
+        bookId,
+        r.asin,
+        opts.profileId ?? "",
+        r.externalCampaignId,
+        r.name,
+        r.adType,
+        r.targetingType,
+        r.state,
+        r.dailyBudgetCents,
+        r.impressions,
+        r.clicks,
+        r.spendCents,
+        r.salesCents,
+        r.orders,
+        r.kenpRead,
+        r.currency,
+        opts.source ?? "csv_import",
+      ],
+    );
+  }
+  return { imported: rows.length, matchedBooks };
+}
+
+function mapAdProposal(r: Row): AmazonAdProposalRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    bookId: r.book_id ? String(r.book_id) : null,
+    campaignId: r.campaign_id ? String(r.campaign_id) : null,
+    kind: String(r.kind ?? "launch_sp_campaign") as AmazonAdProposalRecord["kind"],
+    title: String(r.title ?? ""),
+    rationale: String(r.rationale ?? ""),
+    payload: asJson<Record<string, unknown>>(r.payload, {}),
+    status: String(r.status ?? "in_review") as AmazonAdProposalRecord["status"],
+    decidedBy: r.decided_by ? String(r.decided_by) : null,
+    decidedAt: r.decided_at ? iso(r.decided_at) : null,
+    createdAt: iso(r.created_at),
+  };
+}
+
+export async function listAdProposals(ctx: PluginContext, companyId: string): Promise<AmazonAdProposalRecord[]> {
+  const rows = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "amazon_ad_proposals")} WHERE company_id=$1 ORDER BY created_at DESC LIMIT 80`, [companyId]);
+  return rows.map(mapAdProposal);
+}
+
+export async function insertAdProposals(
+  ctx: PluginContext,
+  companyId: string,
+  items: readonly GeneratedAdProposal[],
+): Promise<AmazonAdProposalRecord[]> {
+  const created: AmazonAdProposalRecord[] = [];
+  for (const item of items) {
+    const id = randomUUID();
+    await ctx.db.execute(
+      `INSERT INTO ${tbl(ctx, "amazon_ad_proposals")} (id, company_id, book_id, campaign_id, kind, title, rationale, payload, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'in_review')`,
+      [id, companyId, item.bookId, item.campaignId, item.kind, item.title, item.rationale, JSON.stringify(item.payload)],
+    );
+    const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "amazon_ad_proposals")} WHERE id=$1`, [id]);
+    if (row) created.push(mapAdProposal(row));
+  }
+  return created;
+}
+
+export async function decideAdProposal(
+  ctx: PluginContext,
+  companyId: string,
+  proposalId: string,
+  decision: "approved" | "rejected",
+  decidedBy: string,
+): Promise<AmazonAdProposalRecord | null> {
+  await ctx.db.execute(
+    `UPDATE ${tbl(ctx, "amazon_ad_proposals")} SET status=$3, decided_by=$4, decided_at=now() WHERE company_id=$1 AND id=$2`,
+    [companyId, proposalId, decision, decidedBy],
+  );
+  const [row] = await ctx.db.query<Row>(`SELECT * FROM ${tbl(ctx, "amazon_ad_proposals")} WHERE company_id=$1 AND id=$2`, [companyId, proposalId]);
+  return row ? mapAdProposal(row) : null;
+}
+
+export async function cloneBookForTranslation(
+  ctx: PluginContext,
+  companyId: string,
+  sourceBookId: string,
+  targetLang: string,
+  currency: string,
+): Promise<{ book: BookRecord; clonedPages: number; clonedChapters: number; clonedBible: number }> {
+  const src = await getBook(ctx, companyId, sourceBookId);
+  if (!src) throw new Error("Source book not found.");
+  const [bible, chapters, pages] = await Promise.all([
+    listBibleEntries(ctx, companyId, { bookId: src.id }),
+    listChapters(ctx, companyId, src.id),
+    listPages(ctx, companyId, src.id),
+  ]);
+  const copy = await createBook(ctx, companyId, {
+    imprintId: src.imprintId,
+    seriesId: src.seriesId,
+    seriesOrder: src.seriesOrder,
+    title: `${src.title} [${targetLang.toUpperCase()}]`,
+    subtitle: src.subtitle,
+    authorName: src.authorName,
+    format: src.format,
+    status: "drafting",
+    language: targetLang,
+    descriptionHtml: src.descriptionHtml,
+    categories: src.categories,
+    keywords: [],
+    trimSize: src.trimSize,
+    paperStock: src.paperStock,
+    bleed: src.bleed,
+    targetPages: src.targetPages,
+    listPriceCents: src.listPriceCents,
+    ebookPriceCents: src.ebookPriceCents,
+    currency,
+    aiDisclosure: { ...src.aiDisclosure, translations: "ai_assisted" },
+    coverAssetId: src.coverAssetId,
+    canvasBoardId: src.canvasBoardId,
+  });
+  for (const b of bible) {
+    await upsertBibleEntry(ctx, companyId, {
+      bookId: copy.id,
+      seriesId: b.seriesId,
+      entryType: b.entryType,
+      name: b.name,
+      summary: b.summary,
+      visualPrompt: b.visualPrompt,
+      referenceAssetIds: b.referenceAssetIds,
+    });
+  }
+  for (const ch of chapters) {
+    await upsertChapter(ctx, companyId, {
+      bookId: copy.id,
+      position: ch.position,
+      title: ch.title,
+      outline: ch.outline,
+      contentMd: ch.contentMd,
+      status: "outline",
+    });
+  }
+  for (const p of pages) {
+    await upsertPage(ctx, companyId, {
+      bookId: copy.id,
+      pageNumber: p.pageNumber,
+      layoutTemplate: p.layoutTemplate,
+      gutterStyle: p.gutterStyle,
+      artStyle: p.artStyle,
+      panels: p.panels,
+      referenceAssetIds: p.referenceAssetIds,
+      studioAssetId: p.studioAssetId,
+      svgAssetId: p.svgAssetId,
+      status: "scripted",
+      notes: `Localize speech bubbles/captions to ${targetLang.toUpperCase()} (edit SVG text layers in Studio SVG Editor without re-rendering artwork).`,
+    });
+  }
+  return { book: copy, clonedPages: pages.length, clonedChapters: chapters.length, clonedBible: bible.length };
 }

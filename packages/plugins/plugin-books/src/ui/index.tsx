@@ -31,12 +31,16 @@ import {
   type BookRecord,
   type ImprintRecord,
   type KdpConnectorConfig,
+  type KdpDraftRunRecord,
   type KdpMarketplace,
+  type RankSnapshotRecord,
   type ResearchRecord,
   type RoyaltyRowRecord,
   type SeriesRecord,
 } from "../domain.js";
 import type { PnlSummary } from "../kdp-math.js";
+import type { AmazonAdCampaignRecord, AmazonAdProposalRecord } from "../amazon-ads.js";
+import type { SeriesFunnelReport } from "../growth-books.js";
 import { PLUGIN_ID } from "../namespace.js";
 import { BookWorkbench } from "./BookWorkbench.js";
 
@@ -47,6 +51,12 @@ interface OverviewData {
   research: ResearchRecord[];
   royalties: RoyaltyRowRecord[];
   connector: KdpConnectorConfig;
+  rankSnapshots: RankSnapshotRecord[];
+  draftRuns: KdpDraftRunRecord[];
+  adCampaigns: AmazonAdCampaignRecord[];
+  adProposals: AmazonAdProposalRecord[];
+  dailyDraftsUsed: number;
+  seriesFunnels: SeriesFunnelReport[];
   pnl: PnlSummary;
   byStatus: Record<string, number>;
 }
@@ -83,6 +93,11 @@ export function BooksPage(_props: PluginPageProps) {
   const promoteResearch = usePluginAction("promote-research");
   const importRoyalties = usePluginAction("import-royalties");
   const saveConnector = usePluginAction("save-connector");
+  const mineKeywords = usePluginAction("mine-keywords");
+  const trackRank = usePluginAction("track-rank");
+  const syncAmazonAds = usePluginAction("sync-amazon-ads");
+  const proposeAdChanges = usePluginAction("propose-ad-changes");
+  const decideAdProposal = usePluginAction("decide-ad-proposal");
 
   // New book form
   const [newTitle, setNewTitle] = useState("");
@@ -113,9 +128,15 @@ export function BooksPage(_props: PluginPageProps) {
   const [impPen, setImpPen] = useState("");
   const [impMarket, setImpMarket] = useState<KdpMarketplace>("US");
 
-  // KDP CSV & Connector
+  // KDP CSV & Connector + Phase 2 live miners & Amazon Ads
   const [csvText, setCsvText] = useState("");
+  const [adsCsvText, setAdsCsvText] = useState("");
   const [connDraft, setConnDraft] = useState<Partial<KdpConnectorConfig> | null>(null);
+  const [kwSeed, setKwSeed] = useState("");
+  const [kwMarket, setKwMarket] = useState<KdpMarketplace>("US");
+  const [kwResult, setKwResult] = useState<{ suggestions: string[]; packedSlots: string[]; source: string } | null>(null);
+  const [rankAsin, setRankAsin] = useState("");
+  const [rankBsr, setRankBsr] = useState("");
 
   if (!companyId) return <Page title="Books & KDP" description="Select a company to manage your publishing catalog.">{null}</Page>;
 
@@ -258,6 +279,89 @@ export function BooksPage(_props: PluginPageProps) {
       setConnDraft(null);
       refresh();
       setMsg({ text: "Saved Amazon KDP connector settings.", tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMineKeywords() {
+    if (!kwSeed.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await mineKeywords({ companyId, seed: kwSeed.trim(), marketplace: kwMarket })) as { suggestions: string[]; packedSlots: string[]; source: string };
+      setKwResult(out);
+      if (!resNiche.trim()) setResNiche(kwSeed.trim());
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTrackRank() {
+    if (!rankAsin.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await trackRank({
+        companyId,
+        asin: rankAsin.trim(),
+        marketplace: conn?.defaultMarketplace ?? "US",
+        ...(rankBsr.trim() ? { bsr: Number.parseInt(rankBsr, 10) } : {}),
+      });
+      setRankAsin("");
+      setRankBsr("");
+      refresh();
+      setMsg({ text: "Recorded ASIN rank snapshot.", tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncAds(fromApi: boolean) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await syncAmazonAds({ companyId, ...(fromApi ? {} : { csvText: adsCsvText }) })) as { mode: string; imported: number; matchedBooks: number };
+      if (!fromApi) setAdsCsvText("");
+      refresh();
+      setMsg({ text: `Synced ${out.imported} Amazon Ads campaign(s) via ${out.mode} (${out.matchedBooks} matched to catalog).`, tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleProposeAds() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await proposeAdChanges({ companyId })) as { proposed: number };
+      refresh();
+      setMsg({
+        text: out.proposed ? `Generated ${out.proposed} governed Amazon Ads proposal(s) for human review.` : "No new ad proposals needed right now.",
+        tone: "success",
+      });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDecideProposal(proposalId: string, decision: "approved" | "rejected") {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await decideAdProposal({ companyId, proposalId, decision });
+      refresh();
+      setMsg({ text: `Proposal ${decision}.`, tone: "success" });
     } catch (e) {
       setMsg({ text: errorText(e), tone: "danger" });
     } finally {
@@ -453,13 +557,33 @@ export function BooksPage(_props: PluginPageProps) {
 
               {(ov?.series ?? []).map((s) => {
                 const members = (ov?.books ?? []).filter((b) => b.seriesId === s.id);
+                const funnel = (ov?.seriesFunnels ?? []).find((f) => f.seriesId === s.id);
                 return (
                   <div key={s.id} style={card}>
                     <div style={{ ...row, justifyContent: "space-between" }}>
                       <strong>{s.title}</strong>
-                      <span style={muted}>{s.format} · {members.length}/{s.targetBooks} books</span>
+                      <span style={muted}>
+                        {s.format} · {members.length}/{s.targetBooks} books
+                        {funnel && funnel.totalSeriesRevenueCents > 0 ? ` · Series Rev ${money(funnel.totalSeriesRevenueCents)} · Reader LTV ${money(funnel.estReaderLtvCents)}` : ""}
+                      </span>
                     </div>
                     {s.description ? <div style={muted}>{s.description}</div> : null}
+                    {funnel && funnel.steps.length > 0 ? (
+                      <div style={{ display: "grid", gap: 4 }}>
+                        {funnel.steps.map((st) => (
+                          <div key={st.bookId} style={{ ...row, justifyContent: "space-between", fontSize: 12 }}>
+                            <span>Book {st.order}: <strong>{st.title}</strong> ({st.status})</span>
+                            <span style={muted}>
+                              {st.unitsSold} units · {st.kenpRead} KENP · {money(st.revenueCents)}
+                              {st.readThroughFromPrevPct !== null ? ` · ${st.readThroughFromPrevPct}% read-through` : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {funnel && funnel.recommendations.length > 0 ? (
+                      <div style={{ fontSize: 12, color: "#d97706" }}>{funnel.recommendations.join(" · ")}</div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -468,6 +592,29 @@ export function BooksPage(_props: PluginPageProps) {
 
           {tab === "research" ? (
             <div style={{ display: "grid", gap: 14 }}>
+              <div style={card}>
+                <strong>Live Amazon Buyer Keyword Miner (Free Autocomplete + 7-Slot KDP Packer)</strong>
+                <div style={row}>
+                  <Input value={kwSeed} placeholder="e.g. ancient greece comic for kids" onChange={(e) => setKwSeed(e.target.value)} style={{ flex: "1 1 240px" }} />
+                  <Select value={kwMarket} onChange={(e) => setKwMarket(e.target.value as KdpMarketplace)} style={{ width: 90 }}>
+                    {KDP_MARKETPLACES.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </Select>
+                  <Button disabled={busy || !kwSeed.trim()} onClick={() => void handleMineKeywords()}>Mine Amazon Keywords</Button>
+                </div>
+                {kwResult ? (
+                  <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
+                    <div style={muted}>Source: {kwResult.source} · {kwResult.suggestions.length} live buyer suggestions → {kwResult.packedSlots.length}/7 KDP backend slots:</div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      {kwResult.packedSlots.map((slot, idx) => (
+                        <div key={idx} style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", fontFamily: "monospace", fontSize: 12 }}>
+                          Slot {idx + 1} ({slot.length}/50): {slot}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
               <div style={card}>
                 <strong>Log Niche / Category / Competitor Scorecard</strong>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10 }}>
@@ -519,24 +666,86 @@ export function BooksPage(_props: PluginPageProps) {
                   </Field>
                   <Field label="Market Research Provider">
                     <Select value={conn.researchProvider ?? "manual"} onChange={(e) => setConnDraft({ ...conn, researchProvider: e.target.value as KdpConnectorConfig["researchProvider"] })}>
-                      <option value="manual">Manual / Agent Web Research</option>
+                      <option value="manual">Manual / Free Amazon Autocomplete</option>
                       <option value="keepa">Keepa API</option>
                       <option value="rainforest">Rainforest API</option>
                       <option value="dataforseo">DataForSEO Amazon Labs</option>
                     </Select>
                   </Field>
-                  <Field label="Amazon Ads Profile ID (plugin-ads)"><Input value={conn.amazonAdsProfileId ?? ""} placeholder="Optional LWA profile ID" onChange={(e) => setConnDraft({ ...conn, amazonAdsProfileId: e.target.value })} /></Field>
-                  <Field label="Daily Publish Safety Cap (max 3)">
+                  <Field label="Research API Key Secret Ref"><Input value={conn.researchApiKeyRef ?? ""} placeholder="secret-ref (optional)" onChange={(e) => setConnDraft({ ...conn, researchApiKeyRef: e.target.value })} /></Field>
+                  <Field label="Amazon Ads Region">
+                    <Select value={conn.amazonAdsRegion ?? "NA"} onChange={(e) => setConnDraft({ ...conn, amazonAdsRegion: e.target.value as "NA" | "EU" | "FE" })}>
+                      <option value="NA">North America (NA)</option>
+                      <option value="EU">Europe (EU)</option>
+                      <option value="FE">Far East (FE)</option>
+                    </Select>
+                  </Field>
+                  <Field label="Amazon Ads Profile ID"><Input value={conn.amazonAdsProfileId ?? ""} placeholder="Profile ID" onChange={(e) => setConnDraft({ ...conn, amazonAdsProfileId: e.target.value })} /></Field>
+                  <Field label="Amazon LWA Client ID"><Input value={conn.amazonAdsClientId ?? ""} placeholder="amzn1.application-oa2-client..." onChange={(e) => setConnDraft({ ...conn, amazonAdsClientId: e.target.value })} /></Field>
+                  <Field label="Amazon LWA Secret Ref"><Input value={conn.amazonAdsRefreshTokenRef ?? ""} placeholder="secret-ref for LWA refresh token" onChange={(e) => setConnDraft({ ...conn, amazonAdsRefreshTokenRef: e.target.value })} /></Field>
+                  <Field label={`Daily Publish Safety Cap (${ov?.dailyDraftsUsed ?? 0}/${conn.dailyPublishCap ?? 3} used today)`}>
                     <Input type="number" min={1} max={3} value={String(conn.dailyPublishCap ?? 3)} onChange={(e) => setConnDraft({ ...conn, dailyPublishCap: Number(e.target.value) || 3 })} />
                   </Field>
                 </div>
                 <div style={row}>
                   <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
                     <input type="checkbox" checked={Boolean(conn.browserAssistEnabled)} onChange={(e) => setConnDraft({ ...conn, browserAssistEnabled: e.target.checked })} />
-                    Enable pib-browser KDP Bookshelf Draft Assist (stage drafts only; human approves Publish)
+                    Enable pib-browser KDP Draft Assist (stage drafts only)
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={Boolean(conn.autoRankSync)} onChange={(e) => setConnDraft({ ...conn, autoRankSync: e.target.checked })} />
+                    Daily automated BSR rank sync
                   </label>
                   <Button disabled={busy} onClick={() => void handleSaveConnector()}>Save KDP Settings</Button>
                 </div>
+              </div>
+
+              <div style={card}>
+                <div style={{ ...row, justifyContent: "space-between" }}>
+                  <strong>Amazon Ads Campaigns &amp; Governed Proposals ({ov?.adCampaigns.length ?? 0} campaigns · {(ov?.adProposals ?? []).filter((p) => p.status === "in_review").length} pending review)</strong>
+                  <div style={row}>
+                    <Button variant="secondary" disabled={busy} onClick={() => void handleSyncAds(true)}>Sync Live Amazon Ads API</Button>
+                    <Button disabled={busy} onClick={() => void handleProposeAds()}>Analyze Real ACoS &amp; Propose</Button>
+                  </div>
+                </div>
+                <textarea
+                  rows={3}
+                  value={adsCsvText}
+                  onChange={(e) => setAdsCsvText(e.target.value)}
+                  placeholder="Or paste Amazon Ads Campaign Manager CSV: Campaign ID,Campaign Name,ASIN,State,Budget,Impressions,Clicks,Spend,Sales,Orders,KENP"
+                  style={{ width: "100%", boxSizing: "border-box", fontFamily: "monospace", fontSize: 12, padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "transparent", color: "inherit" }}
+                />
+                <div><Button variant="secondary" disabled={busy || !adsCsvText.trim()} onClick={() => void handleSyncAds(false)}>Import Amazon Ads CSV</Button></div>
+                {(ov?.adProposals ?? []).slice(0, 10).map((pr) => (
+                  <div key={pr.id} style={{ padding: 10, borderRadius: 8, border: "1px solid var(--border)", display: "grid", gap: 6 }}>
+                    <div style={{ ...row, justifyContent: "space-between" }}>
+                      <strong>{pr.title}</strong>
+                      <span style={{ fontSize: 11, padding: "2px 7px", borderRadius: 99, border: "1px solid var(--border)" }}>{pr.status}</span>
+                    </div>
+                    <div style={muted}>{pr.rationale}</div>
+                    {pr.status === "in_review" ? (
+                      <div style={row}>
+                        <Button style={{ height: 28, fontSize: 12 }} disabled={busy} onClick={() => void handleDecideProposal(pr.id, "approved")}>Approve</Button>
+                        <Button variant="secondary" style={{ height: 28, fontSize: 12 }} disabled={busy} onClick={() => void handleDecideProposal(pr.id, "rejected")}>Reject</Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+
+              <div style={card}>
+                <strong>ASIN BSR &amp; Sales Velocity Rank Tracker</strong>
+                <div style={row}>
+                  <Input value={rankAsin} placeholder="ASIN (e.g. B0...)" onChange={(e) => setRankAsin(e.target.value)} style={{ width: 170 }} />
+                  <Input type="number" value={rankBsr} placeholder="BSR (leave blank for Keepa/Rainforest)" onChange={(e) => setRankBsr(e.target.value)} style={{ width: 240 }} />
+                  <Button variant="secondary" disabled={busy || !rankAsin.trim()} onClick={() => void handleTrackRank()}>Track ASIN Rank</Button>
+                </div>
+                {(ov?.rankSnapshots ?? []).slice(0, 10).map((s) => (
+                  <div key={s.id} style={{ ...row, justifyContent: "space-between", fontSize: 12.5, borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                    <span><strong>{s.asin}</strong> ({s.marketplace}) · BSR {s.bsr ? `#${s.bsr.toLocaleString()}` : "—"} · Est. {s.estDailyUnits}/day</span>
+                    <span style={muted}>{s.rating ? `${s.rating}★ (${s.reviewCount})` : ""} · {s.source} · {s.capturedAt.slice(0, 10)}</span>
+                  </div>
+                ))}
               </div>
 
               <div style={card}>

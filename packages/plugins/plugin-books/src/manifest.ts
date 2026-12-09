@@ -10,7 +10,7 @@ const manifest: PaperclipPluginManifestV1 = {
   version: PLUGIN_VERSION,
   displayName: "Books & KDP",
   description:
-    "Manage an agent-operated Amazon KDP publishing empire: imprints, series, box-set bundles, niche & category research, Nano Banana 3 comic & illustrated page storyboards, KDP wrap cover calculator, compliance preflight, Planning Canvas cards, and KDP royalty/KENP Real ACoS P&L.",
+    "Manage an agent-operated Amazon KDP publishing empire: imprints, series & read-through funnels, box-set bundles, live Amazon keyword & BSR research, Nano Banana 3 comic & illustrated storyboards, KDP cover/spine calculator, compliance preflight, pib-browser KDP draft staging, Amazon Ads optimization proposals, Planning Canvas cards, and Real ACoS P&L.",
   author: "Partners in Biz",
   categories: ["connector", "automation", "ui"],
   capabilities: [
@@ -25,6 +25,8 @@ const manifest: PaperclipPluginManifestV1 = {
     "issues.read",
     "issues.create",
     "issues.update",
+    "secrets.read-ref",
+    "jobs.schedule",
     "plugin.state.read",
     "plugin.state.write",
     "api.routes.register",
@@ -34,6 +36,14 @@ const manifest: PaperclipPluginManifestV1 = {
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   database: { namespaceSlug: "books", migrationsDir: "migrations" },
   tools: BOOKS_TOOLS,
+  jobs: [
+    {
+      jobKey: "sync-kdp-ranks",
+      displayName: "Sync KDP BSR & review ranks",
+      description: "Daily read-only check of published catalog ASINs via configured Keepa/Rainforest research provider and managed skill sync.",
+      schedule: "15 6 * * *",
+    },
+  ],
   apiRoutes: [
     { ...SETUP_STATUS_ROUTE },
     { ...COCKPIT_ROUTE },
@@ -42,7 +52,7 @@ const manifest: PaperclipPluginManifestV1 = {
     {
       projectKey: BOOKS_PROJECT_KEY,
       displayName: "Books & KDP Publishing",
-      description: "Managed publishing pipeline for PiB's own imprints, series, comics, illustrated books, and box-set bundles.",
+      description: "Managed publishing pipeline for PiB's own imprints, series, comics, illustrated books, translations, and box-set bundles.",
       status: "in_progress",
       color: "#d97706",
     },

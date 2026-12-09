@@ -9,27 +9,41 @@ import {
 import {
   COCKPIT_ROUTE,
   SETUP_STATUS_ROUTE,
+  createSkillSyncer,
   normalizeToolResult,
   registerCanvasCards,
 } from "@partnersinbiz/pib-plugin-kit";
 import {
+  cloneBookForTranslation,
+  countRecentDraftRuns,
   createBook,
+  createDraftRun,
   createImprint,
   createSeries,
+  decideAdProposal,
   getBook,
   getConnectorConfig,
   getResearch,
+  getSeries,
   importRoyaltyRows,
+  insertAdProposals,
+  insertRankSnapshot,
+  listAdCampaigns,
+  listAdProposals,
   listBibleEntries,
   listBooks,
   listChapters,
+  listDraftRuns,
   listImprints,
   listPages,
+  listRankSnapshots,
   listResearch,
   listRoyalties,
   listSeries,
   saveConnectorConfig,
   updateBook,
+  updateDraftRunStatus,
+  upsertAdCampaigns,
   upsertBibleEntry,
   upsertChapter,
   upsertPage,
@@ -38,12 +52,13 @@ import {
 import {
   BOOK_FORMATS,
   BOOK_STATUSES,
-  KDP_PAPER_STOCKS,
   isBookFormat,
   isBookStatus,
   isPaperStock,
   type BookRecord,
   type ComicPanel,
+  type KdpConnectorConfig,
+  type KdpDraftRunRecord,
   type KdpMarketplace,
 } from "./domain.js";
 import {
@@ -60,10 +75,21 @@ import {
   buildCoverPrompt,
   buildKdpSubmissionKit,
 } from "./comic-engine.js";
+import { estimateDailyUnitsFromBsr, fetchAmazonAutocomplete, fetchLiveAsinMetrics } from "./kdp-research.js";
+import { buildKdpBrowserRunbook } from "./kdp-browser.js";
+import {
+  evaluateKdpAdProposals,
+  fetchAmazonSpCampaigns,
+  parseAmazonAdsCsv,
+  refreshAmazonLwaToken,
+  type AmazonAdsRegion,
+} from "./amazon-ads.js";
+import { TRANSLATION_TARGETS, computeSeriesFunnel } from "./growth-books.js";
 import { bookCardKinds } from "./canvas-cards.js";
 import { spawnBookPipelineIssues } from "./projects.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { BOOKS_TOOLS } from "./tools.js";
+import { SKILLS } from "./skills.js";
 
 function objParams(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -90,31 +116,64 @@ const optBool = (p: Record<string, unknown>, key: string): boolean | undefined =
 const optStrArr = (p: Record<string, unknown>, key: string): string[] | undefined =>
   Array.isArray(p[key]) ? (p[key] as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
 
+async function resolveSecret(ctx: PluginContext, ref: string): Promise<string> {
+  const trimmed = ref.trim();
+  if (!trimmed) return "";
+  try {
+    return (await ctx.secrets.resolve(trimmed)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 async function buildOverview(ctx: PluginContext, companyId: string) {
-  const [imprints, series, books, research, royalties, connector] = await Promise.all([
+  const [imprints, series, books, research, royalties, connector, rankSnapshots, draftRuns, adCampaigns, adProposals, dailyDraftsUsed] = await Promise.all([
     listImprints(ctx, companyId),
     listSeries(ctx, companyId),
     listBooks(ctx, companyId),
     listResearch(ctx, companyId),
     listRoyalties(ctx, companyId),
     getConnectorConfig(ctx, companyId),
+    listRankSnapshots(ctx, companyId),
+    listDraftRuns(ctx, companyId),
+    listAdCampaigns(ctx, companyId),
+    listAdProposals(ctx, companyId),
+    countRecentDraftRuns(ctx, companyId),
   ]);
   const pnl = summarizePnl(royalties);
   const byStatus: Record<string, number> = {};
   for (const s of BOOK_STATUSES) byStatus[s] = 0;
   for (const b of books) byStatus[b.status] = (byStatus[b.status] ?? 0) + 1;
-  return { imprints, series, books, research, royalties, connector, pnl, byStatus };
+  const seriesFunnels = series.map((s) => computeSeriesFunnel(s, books, royalties));
+  return {
+    imprints,
+    series,
+    books,
+    research,
+    royalties,
+    connector,
+    rankSnapshots,
+    draftRuns,
+    adCampaigns,
+    adProposals,
+    dailyDraftsUsed,
+    seriesFunnels,
+    pnl,
+    byStatus,
+  };
 }
 
 async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: string) {
   const book = await getBook(ctx, companyId, bookId);
   if (!book) throw new Error("Book not found.");
-  const [bible, chapters, pages, royalties, seriesBooks] = await Promise.all([
+  const [bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns] = await Promise.all([
     listBibleEntries(ctx, companyId, { bookId: book.id, seriesId: book.seriesId }),
     listChapters(ctx, companyId, book.id),
     listPages(ctx, companyId, book.id),
     listRoyalties(ctx, companyId, book.id),
     book.seriesId ? listBooks(ctx, companyId, { seriesId: book.seriesId }) : Promise.resolve([]),
+    listRankSnapshots(ctx, companyId, book.id),
+    listDraftRuns(ctx, companyId, book.id),
   ]);
   const coverSpec = calculateKdpCoverSpec(book.trimSize, book.targetPages, book.paperStock);
   const royaltyEst = estimateKdpRoyalties({
@@ -129,7 +188,128 @@ async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: st
     renderedPages: pages.filter((p) => Boolean(p.studioAssetId)).length,
   });
   const pnl = summarizePnl(royalties);
-  return { book, bible, chapters, pages, royalties, seriesBooks, coverSpec, royaltyEst, preflight, pnl };
+  return { book, bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, coverSpec, royaltyEst, preflight, pnl };
+}
+
+async function runTrackRank(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const asin = reqStr(p, "asin").toUpperCase();
+  const bookId = optStr(p, "bookId") || null;
+  const marketplace = (optStr(p, "marketplace") as KdpMarketplace) ?? "US";
+  const conn = await getConnectorConfig(ctx, companyId);
+
+  if (conn.researchProvider !== "manual" && conn.researchApiKeyRef && optNum(p, "bsr") === undefined) {
+    const apiKey = await resolveSecret(ctx, conn.researchApiKeyRef);
+    if (apiKey) {
+      const live = await fetchLiveAsinMetrics({ provider: conn.researchProvider, apiKey, asin, marketplace });
+      if (live) {
+        return insertRankSnapshot(ctx, companyId, {
+          bookId,
+          asin: live.asin,
+          marketplace: live.marketplace,
+          bsr: live.bsr,
+          categoryRank: live.categoryRank,
+          categoryName: live.categoryName,
+          rating: live.rating,
+          reviewCount: live.reviewCount,
+          priceCents: live.priceCents,
+          estDailyUnits: live.estDailyUnits,
+          source: live.source,
+        });
+      }
+    }
+  }
+
+  const bsr = optNum(p, "bsr") ?? null;
+  return insertRankSnapshot(ctx, companyId, {
+    bookId,
+    asin,
+    marketplace,
+    bsr,
+    categoryRank: optNum(p, "categoryRank") ?? null,
+    categoryName: optStr(p, "categoryName") ?? "",
+    rating: optNum(p, "rating") ?? null,
+    reviewCount: optNum(p, "reviewCount") ?? 0,
+    priceCents: optNum(p, "priceCents") ?? null,
+    estDailyUnits: estimateDailyUnitsFromBsr(bsr, "print"),
+    source: "manual",
+  });
+}
+
+async function runStageKdpDraft(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+  const edition = (optStr(p, "edition") as "ebook" | "paperback" | "hardcover") ?? "paperback";
+  const [conn, dailyCapUsed] = await Promise.all([getConnectorConfig(ctx, companyId), countRecentDraftRuns(ctx, companyId)]);
+  const runbook = buildKdpBrowserRunbook({
+    book: detail.book,
+    edition,
+    preflight: detail.preflight,
+    dailyCapUsed,
+    dailyCapLimit: conn.dailyPublishCap,
+  });
+  const run = await createDraftRun(ctx, companyId, {
+    bookId: detail.book.id,
+    edition,
+    preflightReady: detail.preflight.ready,
+    kdpUrl: runbook.startUrl,
+    runbook: runbook as unknown as Record<string, unknown>,
+    notes: optStr(p, "notes") ?? "",
+  });
+  if (detail.book.status === "preflight" || detail.book.status === "layout") {
+    await updateBook(ctx, companyId, detail.book.id, { status: "kdp_draft" });
+  }
+  return { run, runbook };
+}
+
+async function runSyncAmazonAds(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const csvText = optStr(p, "csvText")?.trim();
+  if (csvText) {
+    const parsed = parseAmazonAdsCsv(csvText);
+    if (!parsed.length) throw new Error("No Amazon Ads campaign rows found in CSV/TSV.");
+    const res = await upsertAdCampaigns(ctx, companyId, parsed, { source: "csv_import" });
+    return { mode: "csv_import", ...res };
+  }
+  const conn = await getConnectorConfig(ctx, companyId);
+  if (!conn.amazonAdsProfileId || !conn.amazonAdsClientId || !conn.amazonAdsRefreshTokenRef) {
+    throw new Error("Amazon Ads API credentials not configured yet (set Profile ID, LWA Client ID & Refresh Token secret ref in KDP settings, or import an Amazon Ads CSV).");
+  }
+  const tokenBlob = await resolveSecret(ctx, conn.amazonAdsRefreshTokenRef);
+  if (!tokenBlob) throw new Error("Could not resolve Amazon Ads secret reference.");
+  // Secret may be JSON `{"clientSecret":"...","refreshToken":"..."}` or raw refresh token if clientSecret is omitted.
+  let clientSecret = "";
+  let refreshToken = tokenBlob;
+  try {
+    const parsed = JSON.parse(tokenBlob) as { clientSecret?: string; refreshToken?: string };
+    if (parsed.refreshToken) {
+      refreshToken = parsed.refreshToken;
+      clientSecret = parsed.clientSecret ?? "";
+    }
+  } catch {
+    // Plain string refresh token
+  }
+  const accessToken = await refreshAmazonLwaToken({
+    clientId: conn.amazonAdsClientId,
+    clientSecret,
+    refreshToken,
+  });
+  const campaigns = await fetchAmazonSpCampaigns({
+    region: conn.amazonAdsRegion as AmazonAdsRegion,
+    profileId: conn.amazonAdsProfileId,
+    clientId: conn.amazonAdsClientId,
+    accessToken,
+  });
+  const res = await upsertAdCampaigns(ctx, companyId, campaigns, { profileId: conn.amazonAdsProfileId, source: "amazon_ads_api" });
+  return { mode: "amazon_ads_api", ...res };
+}
+
+async function runProposeAdChanges(ctx: PluginContext, companyId: string) {
+  const [books, campaigns, royalties] = await Promise.all([
+    listBooks(ctx, companyId),
+    listAdCampaigns(ctx, companyId),
+    listRoyalties(ctx, companyId),
+  ]);
+  const generated = evaluateKdpAdProposals({ books, campaigns, royalties });
+  const saved = generated.length ? await insertAdProposals(ctx, companyId, generated) : [];
+  return { proposed: saved.length, proposals: saved };
 }
 
 let pluginCtx: PluginContext | null = null;
@@ -137,16 +317,64 @@ let pluginCtx: PluginContext | null = null;
 const plugin = definePlugin({
   async setup(ctx: PluginContext) {
     pluginCtx = ctx;
+    const syncSkills = createSkillSyncer(ctx, SKILLS);
+
     // --- Planning Canvas cards (`card-book`, `card-series`, `card-niche`) ---
     registerCanvasCards({
       register: (key, handler) => ctx.actions.register(key, handler),
       kinds: bookCardKinds(ctx),
     });
 
+    // --- Scheduled Job: Daily KDP BSR Rank Sync & Skill Reconciliation ---
+    ctx.jobs.register("sync-kdp-ranks", async () => {
+      try {
+        const companies = await ctx.companies.list();
+        for (const co of companies) {
+          syncSkills.soon(co.id);
+          const conn = await getConnectorConfig(ctx, co.id);
+          if (!conn.autoRankSync || conn.researchProvider === "manual" || !conn.researchApiKeyRef) continue;
+          const apiKey = await resolveSecret(ctx, conn.researchApiKeyRef);
+          if (!apiKey) continue;
+          const liveBooks = (await listBooks(ctx, co.id, { status: "live" })).filter((b) => Boolean(b.asin));
+          for (const b of liveBooks.slice(0, 25)) {
+            try {
+              const snap = await fetchLiveAsinMetrics({
+                provider: conn.researchProvider,
+                apiKey,
+                asin: b.asin!,
+                marketplace: conn.defaultMarketplace,
+              });
+              if (snap) {
+                await insertRankSnapshot(ctx, co.id, {
+                  bookId: b.id,
+                  asin: snap.asin,
+                  marketplace: snap.marketplace,
+                  bsr: snap.bsr,
+                  categoryRank: snap.categoryRank,
+                  categoryName: snap.categoryName,
+                  rating: snap.rating,
+                  reviewCount: snap.reviewCount,
+                  priceCents: snap.priceCents,
+                  estDailyUnits: snap.estDailyUnits,
+                  source: snap.source,
+                });
+              }
+            } catch (err) {
+              ctx.logger.info("KDP rank sync skipped ASIN", { asin: b.asin, error: err instanceof Error ? err.message : String(err) });
+            }
+          }
+        }
+      } catch (err) {
+        ctx.logger.info("KDP rank sync job finished with error", { error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
     // --- UI Data handlers ---
     ctx.data.register("overview", async (params) => {
       const p = objParams(params);
-      return buildOverview(ctx, reqCompanyId(p));
+      const companyId = reqCompanyId(p);
+      syncSkills.soon(companyId);
+      return buildOverview(ctx, companyId);
     });
 
     ctx.data.register("book-detail", async (params) => {
@@ -158,7 +386,9 @@ const plugin = definePlugin({
     const act = (key: string, fn: (companyId: string, p: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>) =>
       ctx.actions.register(key, async (params, context) => {
         const p = objParams(params);
-        return fn(reqCompanyId(p, context?.companyId ?? undefined), p, context);
+        const companyId = reqCompanyId(p, context?.companyId ?? undefined);
+        syncSkills.soon(companyId);
+        return fn(companyId, p, context);
       });
 
     act("create-imprint", async (companyId, p) => {
@@ -387,11 +617,57 @@ const plugin = definePlugin({
       return saveConnectorConfig(ctx, companyId, {
         kdpAccountLabel: optStr(p, "kdpAccountLabel"),
         defaultMarketplace: optStr(p, "defaultMarketplace") as KdpMarketplace | undefined,
-        researchProvider: optStr(p, "researchProvider") as "manual" | "keepa" | "rainforest" | "dataforseo" | undefined,
+        researchProvider: optStr(p, "researchProvider") as KdpConnectorConfig["researchProvider"] | undefined,
+        researchApiKeyRef: optStr(p, "researchApiKeyRef"),
         amazonAdsProfileId: optStr(p, "amazonAdsProfileId"),
+        amazonAdsClientId: optStr(p, "amazonAdsClientId"),
+        amazonAdsRefreshTokenRef: optStr(p, "amazonAdsRefreshTokenRef"),
+        amazonAdsRegion: optStr(p, "amazonAdsRegion") as "NA" | "EU" | "FE" | undefined,
         browserAssistEnabled: optBool(p, "browserAssistEnabled"),
+        autoRankSync: optBool(p, "autoRankSync"),
         dailyPublishCap: optNum(p, "dailyPublishCap"),
       });
+    });
+
+    // --- Phase 2 UI Actions ---
+    act("mine-keywords", async (_companyId, p) => {
+      return fetchAmazonAutocomplete({
+        seed: reqStr(p, "seed"),
+        marketplace: (optStr(p, "marketplace") as KdpMarketplace) ?? "US",
+        alias: optStr(p, "alias") === "digital-text" ? "digital-text" : "stripbooks",
+        titleAndSubtitle: optStr(p, "titleAndSubtitle") ?? "",
+      });
+    });
+
+    act("track-rank", (companyId, p) => runTrackRank(ctx, companyId, p));
+    act("stage-kdp-draft", (companyId, p) => runStageKdpDraft(ctx, companyId, p));
+    act("update-draft-run", async (companyId, p) => {
+      const status = (optStr(p, "status") as KdpDraftRunRecord["status"]) ?? "staged_draft";
+      const updated = await updateDraftRunStatus(ctx, companyId, reqStr(p, "runId"), {
+        status,
+        kdpUrl: optStr(p, "kdpUrl"),
+        evidencePaths: optStrArr(p, "evidencePaths"),
+        notes: optStr(p, "notes"),
+      });
+      if (!updated) throw new Error("Draft run not found.");
+      return updated;
+    });
+    act("sync-amazon-ads", (companyId, p) => runSyncAmazonAds(ctx, companyId, p));
+    act("propose-ad-changes", (companyId) => runProposeAdChanges(ctx, companyId));
+    act("decide-ad-proposal", async (companyId, p, context) => {
+      const decision = optStr(p, "decision") === "approved" ? "approved" : "rejected";
+      const decidedBy = context?.actor?.onBehalfOfUserId ?? "board";
+      const updated = await decideAdProposal(ctx, companyId, reqStr(p, "proposalId"), decision, decidedBy);
+      if (!updated) throw new Error("Proposal not found.");
+      return updated;
+    });
+    act("create-translation", async (companyId, p) => {
+      const lang = reqStr(p, "targetLanguage").toLowerCase();
+      const target = TRANSLATION_TARGETS[lang];
+      if (!target) throw new Error(`Unsupported targetLanguage "${lang}". Use de, es, fr, it, or ja.`);
+      const out = await cloneBookForTranslation(ctx, companyId, reqStr(p, "bookId"), lang, target.currency);
+      const pipeline = p.spawnPipeline === true ? await spawnBookPipelineIssues(ctx, companyId, out.book) : null;
+      return { ...out, marketplace: target.marketplace, pipeline };
     });
 
     // --- Agent Tools ---
@@ -404,6 +680,7 @@ const plugin = definePlugin({
         { displayName: decl.displayName, description: decl.description, parametersSchema: decl.parametersSchema },
         async (params: unknown, runCtx: ToolRunContext): Promise<ToolResult> => {
           try {
+            syncSkills.soon(runCtx.companyId);
             const out = await fn(runCtx.companyId, objParams(params), runCtx);
             return normalizeToolResult({ content: JSON.stringify(out, null, 2), data: out });
           } catch (err) {
@@ -617,6 +894,33 @@ const plugin = definePlugin({
       return importRoyaltyRows(ctx, companyId, rows, optStr(p, "source") ?? "csv_import");
     });
 
+    // --- Phase 2 Agent Tools ---
+    tool("books-mine-keywords", (_companyId, p) =>
+      fetchAmazonAutocomplete({
+        seed: reqStr(p, "seed"),
+        marketplace: (optStr(p, "marketplace") as KdpMarketplace) ?? "US",
+        alias: optStr(p, "alias") === "digital-text" ? "digital-text" : "stripbooks",
+        titleAndSubtitle: optStr(p, "titleAndSubtitle") ?? "",
+      }),
+    );
+    tool("books-track-rank", (companyId, p) => runTrackRank(ctx, companyId, p));
+    tool("books-stage-kdp-draft", (companyId, p) => runStageKdpDraft(ctx, companyId, p));
+    tool("books-sync-amazon-ads", (companyId, p) => runSyncAmazonAds(ctx, companyId, p));
+    tool("books-propose-ad-changes", (companyId) => runProposeAdChanges(ctx, companyId));
+    tool("books-series-funnel", async (companyId, p) => {
+      const series = await getSeries(ctx, companyId, reqStr(p, "seriesId"));
+      if (!series) throw new Error("Series not found.");
+      const [books, royalties] = await Promise.all([listBooks(ctx, companyId), listRoyalties(ctx, companyId)]);
+      return computeSeriesFunnel(series, books, royalties);
+    });
+    tool("books-create-translation", async (companyId, p) => {
+      const lang = reqStr(p, "targetLanguage").toLowerCase();
+      const target = TRANSLATION_TARGETS[lang];
+      if (!target) throw new Error(`Unsupported targetLanguage "${lang}". Use de, es, fr, it, or ja.`);
+      const out = await cloneBookForTranslation(ctx, companyId, reqStr(p, "bookId"), lang, target.currency);
+      const pipeline = p.spawnPipeline === true ? await spawnBookPipelineIssues(ctx, companyId, out.book) : null;
+      return { ...out, marketplace: target.marketplace, pipeline };
+    });
   },
   async onApiRequest(req) {
     if (!pluginCtx) return { status: 503, body: { error: "Books plugin is not ready." } };
@@ -656,6 +960,8 @@ const plugin = definePlugin({
             realAcosPct: ov.pnl.realAcosPct,
             unitsSold: ov.pnl.totalUnits,
             kenpRead: ov.pnl.totalKenpRead,
+            activeAdCampaigns: ov.adCampaigns.filter((c) => c.state === "enabled").length,
+            pendingAdProposals: ov.adProposals.filter((pr) => pr.status === "in_review").length,
           },
           formats: BOOK_FORMATS,
         },
