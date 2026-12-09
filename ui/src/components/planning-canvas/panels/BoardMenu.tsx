@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { FolderKanban, MoreHorizontal, Trash2 } from "lucide-react";
 import { planningCanvasesApi, type PlanningCanvasListItem } from "@/api/planningCanvases";
+import { OptionSelect } from "@/components/OptionSelect";
 import { MOBILE_TAP_H } from "@/components/planning-canvas/canvas-constants";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
@@ -38,13 +39,13 @@ export function BoardMenu({ c }: { c: CanvasController }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Board menu" title="Rename, project, delete">
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Board menu" title={projectName ? `${projectName} — Rename, project, delete` : "Rename, project, delete"}>
           {projectName ? <FolderKanban className="size-3.5 text-blue-500" /> : <MoreHorizontal className="size-3.5" />}
-          {projectName ? <span className="max-w-28 truncate">{projectName}</span> : null}
+          {projectName ? <span className="max-w-20 truncate lg:max-w-24">{projectName}</span> : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="flex w-64 flex-col gap-3 rounded-xl p-3">
-        <label className="grid gap-1 text-xs text-muted-foreground">
+        <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">
           Name
           <input
             type="text"
@@ -54,26 +55,26 @@ export function BoardMenu({ c }: { c: CanvasController }) {
               setBoardTitle(e.target.value);
               setDirty(true);
             }}
-            className="h-8 rounded-md border border-border bg-background px-2 text-sm font-medium text-foreground outline-none focus:border-ring"
+            className="h-8 w-full min-w-0 rounded-md border border-border bg-background px-2 text-sm font-medium text-foreground outline-none focus:border-ring"
           />
         </label>
-        <label className="grid gap-1 text-xs text-muted-foreground">
-          Project
-          <select
-            aria-label="Board project"
+        <div className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+          <span>Project</span>
+          <OptionSelect
+            ariaLabel="Board project"
+            items={projects.map((p) => ({ value: p.id, label: p.name }))}
             value={projectId}
             disabled={setProject.isPending}
-            onChange={(e) => setProject.mutate(e.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none focus:border-ring"
-          >
-            <option value="">No project (only me)</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+            onChange={(next) => {
+              if (next !== projectId) setProject.mutate(next);
+            }}
+            emptyLabel="No project (only me)"
+            placeholder="No project (only me)"
+            searchPlaceholder="Search projects…"
+            className="min-w-0"
+            triggerClassName="h-8 px-2 text-sm font-normal"
+          />
+        </div>
         {boards.length > 1 ? (
           <Button type="button" size="xs" variant="ghost" className="justify-start text-destructive" onClick={() => deleteBoardMutation.mutate(board.id)}>
             <Trash2 className="size-3.5" />

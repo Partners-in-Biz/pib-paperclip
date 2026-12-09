@@ -468,29 +468,11 @@ export function OrgChart() {
   }
 
   return (
-    <div className="flex h-(--sz-calc-38) min-h-(--sz-420px) flex-col md:h-full md:min-h-0">
-      <div className="mb-2 flex shrink-0 flex-wrap items-center justify-start gap-2">
-        {showImport && (
-          <Link to="/company/import">
-            <Button variant="outline" size="sm">
-              <Upload className="mr-1.5 h-3.5 w-3.5" />
-              Import company
-            </Button>
-          </Link>
-        )}
-        {showExport && (
-          <Link to="/company/export">
-            <Button variant="outline" size="sm">
-              <Download className="mr-1.5 h-3.5 w-3.5" />
-              Export company
-            </Button>
-          </Link>
-        )}
-      </div>
+    <div className="flex h-full min-h-(--sz-420px) flex-col md:min-h-0">
       <div
         ref={containerRef}
         data-testid="org-chart-viewport"
-        className="w-full flex-1 min-h-0 overflow-hidden relative bg-muted/20 border border-border rounded-lg"
+        className="w-full flex-1 min-h-0 overflow-hidden relative bg-muted/20"
         style={{
           cursor: dragging ? "grabbing" : "grab",
           touchAction: "none",
@@ -506,6 +488,26 @@ export function OrgChart() {
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
       >
+        {showImport || showExport ? (
+          <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5">
+            {showImport && (
+              <Link to="/company/import">
+                <Button variant="outline" size="xs" className="bg-background/90 backdrop-blur-xs">
+                  <Upload className="size-3.5" />
+                  Import company
+                </Button>
+              </Link>
+            )}
+            {showExport && (
+              <Link to="/company/export">
+                <Button variant="outline" size="xs" className="bg-background/90 backdrop-blur-xs">
+                  <Download className="size-3.5" />
+                  Export company
+                </Button>
+              </Link>
+            )}
+          </div>
+        ) : null}
         {/* Zoom controls */}
         <div className="absolute top-3 right-3 z-10 flex flex-col gap-1.5">
           <button

@@ -151,7 +151,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
           the header's spare width goes to the workspace/organization name,
           which is the user's orientation anchor and truncates otherwise.
           Search is the first nav item below instead. */}
-      <div className="flex h-(--sz-60px) shrink-0 items-center gap-1 px-3">
+      <div className="flex h-11 shrink-0 items-center gap-1 px-3">
         <SidebarCompanyMenu />
       </div>
 

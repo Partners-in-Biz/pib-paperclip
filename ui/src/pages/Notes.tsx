@@ -29,10 +29,13 @@ import {
   LayoutGrid,
   Link2,
   ListChecks,
+  Menu,
   Mic,
   MicOff,
   NotebookPen,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Pin,
   Plus,
@@ -51,6 +54,7 @@ import {
 import { Link, useNavigate, useParams } from "@/lib/router";
 import { useCompany } from "@/context/CompanyContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
+import { useOptionalSidebar } from "@/context/SidebarContext";
 import { useDialogActions } from "@/context/DialogContext";
 import { useToastActions } from "@/context/ToastContext";
 import { personalNotesApi } from "@/api/personalNotes";
@@ -165,7 +169,23 @@ export function Notes() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(routeNoteId ?? null);
   const [mobileEditorOpen, setMobileEditorOpen] = useState(Boolean(routeNoteId));
+  const [listCollapsed, setListCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("paperclip.notes.listCollapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [scheduleDialogNote, setScheduleDialogNote] = useState<PersonalNote | null>(null);
+  const sidebar = useOptionalSidebar();
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("paperclip.notes.listCollapsed", listCollapsed ? "1" : "0");
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }, [listCollapsed]);
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Personal Notes" }]);
@@ -602,33 +622,45 @@ export function Notes() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Page Header */}
-      <div className={cn("flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-3 md:px-5 md:py-3.5", mobileEditorFocused && "max-md:hidden")}>
-        <div className="flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-lg border border-border bg-muted/40">
-            <NotebookPen className="size-4.5 text-foreground" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold tracking-tight text-foreground">Personal Notes</h1>
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                Private to you
-              </span>
-              <span className="hidden rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">
-                ⇧N quick note
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Thinking-to-execution cockpit — dictate, structure as agent briefs, delegate checklist lines, or schedule recurring handoffs.
-            </p>
-          </div>
+      {/* Compact Page Toolbar */}
+      <div className={cn("flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5", mobileEditorFocused && "max-md:hidden")}>
+        <div className="flex items-center gap-2">
+          {sidebar?.isMobile ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={sidebar.toggleSidebar}
+              aria-label="Open sidebar"
+            >
+              <Menu className="size-4" />
+            </Button>
+          ) : null}
+          {viewMode === "split" ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className="hidden size-7 text-muted-foreground hover:text-foreground md:inline-flex"
+              aria-label={listCollapsed ? "Show notes list" : "Hide notes list"}
+              title={listCollapsed ? "Show notes list" : "Hide notes list"}
+              onClick={() => setListCollapsed((v) => !v)}
+            >
+              {listCollapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+            </Button>
+          ) : null}
+          <NotebookPen className="size-4 shrink-0 text-muted-foreground" />
+          <h1 className="text-sm font-semibold tracking-tight text-foreground">Personal Notes</h1>
+          <span className="hidden rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground lg:inline">
+            ⇧N
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={openDailyMutation.isPending}
             onClick={() => openDailyMutation.mutate()}
           >
@@ -643,7 +675,7 @@ export function Notes() {
               title="Split view"
               onClick={() => setViewMode("split")}
               className={cn(
-                "inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
+                "inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors",
                 viewMode === "split" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -656,7 +688,7 @@ export function Notes() {
               title="Grid view"
               onClick={() => setViewMode("grid")}
               className={cn(
-                "inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
+                "inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors",
                 viewMode === "grid" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -669,7 +701,7 @@ export function Notes() {
               title="Handoffs timeline"
               onClick={() => setViewMode("timeline")}
               className={cn(
-                "inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
+                "inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors",
                 viewMode === "timeline" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -683,8 +715,8 @@ export function Notes() {
             </button>
           </div>
 
-          <Button size="sm" onClick={() => handleCreateNote()}>
-            <Plus className="size-4" />
+          <Button size="xs" onClick={() => handleCreateNote()}>
+            <Plus className="size-3.5" />
             New note
           </Button>
         </div>
@@ -693,7 +725,7 @@ export function Notes() {
       {/* Filter & Search Bar (hidden in timeline view) */}
       {viewMode !== "timeline" ? (
         <div className={cn("contents", mobileEditorFocused && "max-md:hidden")}>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/15 px-3 py-2 md:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/80 bg-muted/15 px-3 py-1">
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
@@ -1140,8 +1172,9 @@ export function Notes() {
           {/* Left Notes List */}
           <div
             className={cn(
-              "w-full shrink-0 flex-col overflow-y-auto border-r border-border md:flex md:w-80 lg:w-96",
-              mobileEditorOpen && selectedNote ? "hidden" : "flex",
+              "w-full shrink-0 flex-col overflow-y-auto border-r border-border md:w-72 lg:w-80",
+              mobileEditorOpen && selectedNote ? "max-md:hidden" : "flex",
+              listCollapsed ? "md:hidden" : "md:flex",
             )}
           >
             {filteredNotes.map((note) => {

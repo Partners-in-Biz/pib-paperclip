@@ -154,7 +154,7 @@ describe("CompanySettingsSidebar", () => {
       primarySidebarStyles.nav,
     );
     const settingsHeader = container.querySelector('[data-slot="settings-sidebar-header"]');
-    expect(settingsHeader?.classList).toContain("h-(--sz-60px)");
+    expect(settingsHeader?.classList).toContain("h-11");
     expect(settingsHeader?.classList).toContain("items-center");
     expect(settingsHeader?.textContent).toContain("Back to app");
     const backGroup = container.querySelector('[data-slot="settings-back-group"]');
