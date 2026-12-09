@@ -1,13 +1,12 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   useHostContext,
   useHostNavigation,
-  usePluginAction,
-  usePluginData,
   type PluginPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
 import {
+  AccessGate,
   Button,
   EmptyState,
   Field,
@@ -20,9 +19,12 @@ import {
   Select,
   Tabs,
   errorText,
+  useAccess,
   useGroupedNav,
   usePibBaseStyles,
 } from "@partnersinbiz/pib-plugin-ui";
+import { useAccessMe, useBooksAction } from "./actions.js";
+import { ModuleOffBanner, useModuleEnabled } from "./module-switch.js";
 import {
   BOOK_FORMATS,
   KDP_MARKETPLACES,
@@ -73,9 +75,19 @@ const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignIte
 const muted: CSSProperties = { fontSize: 12, color: "var(--muted-foreground)" };
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
-export function BooksPage(_props: PluginPageProps) {
+export function BooksPage(props: PluginPageProps) {
+  const access = useAccess(useAccessMe(), props.context.companyId);
+  return (
+    <AccessGate state={access} kind="page" moduleName="Books & KDP">
+      <BooksPageBody {...props} />
+    </AccessGate>
+  );
+}
+
+function BooksPageBody(_props: PluginPageProps) {
   usePibBaseStyles();
   const { companyId } = useHostContext();
+  const navigation = useHostNavigation();
   const [tab, setTab] = useState("dashboard");
   const [rev, setRev] = useState(0);
   const [openBookId, setOpenBookId] = useState<string | null>(() =>
@@ -84,20 +96,36 @@ export function BooksPage(_props: PluginPageProps) {
   const [formatFilter, setFormatFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; tone: "success" | "danger" } | null>(null);
+  const [ov, setOv] = useState<OverviewData | null>(null);
 
-  const overview = usePluginData<OverviewData>("overview", useMemo(() => ({ companyId: companyId ?? "", rev }), [companyId, rev]));
-  const createBook = usePluginAction("create-book");
-  const createSeries = usePluginAction("create-series");
-  const createImprint = usePluginAction("create-imprint");
-  const saveResearch = usePluginAction("save-research");
-  const promoteResearch = usePluginAction("promote-research");
-  const importRoyalties = usePluginAction("import-royalties");
-  const saveConnector = usePluginAction("save-connector");
-  const mineKeywords = usePluginAction("mine-keywords");
-  const trackRank = usePluginAction("track-rank");
-  const syncAmazonAds = usePluginAction("sync-amazon-ads");
-  const proposeAdChanges = usePluginAction("propose-ad-changes");
-  const decideAdProposal = usePluginAction("decide-ad-proposal");
+  const loadOverview = useBooksAction("books.overview");
+  const createBook = useBooksAction("create-book");
+  const createSeries = useBooksAction("create-series");
+  const createImprint = useBooksAction("create-imprint");
+  const saveResearch = useBooksAction("save-research");
+  const promoteResearch = useBooksAction("promote-research");
+  const importRoyalties = useBooksAction("import-royalties");
+  const saveConnector = useBooksAction("save-connector");
+  const mineKeywords = useBooksAction("mine-keywords");
+  const trackRank = useBooksAction("track-rank");
+  const syncAmazonAds = useBooksAction("sync-amazon-ads");
+  const proposeAdChanges = useBooksAction("propose-ad-changes");
+  const decideAdProposal = useBooksAction("decide-ad-proposal");
+
+  useEffect(() => {
+    if (!companyId) return;
+    let alive = true;
+    void loadOverview({ companyId })
+      .then((data) => {
+        if (alive) setOv(data as OverviewData);
+      })
+      .catch((err) => {
+        if (alive) setMsg({ text: errorText(err), tone: "danger" });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [companyId, rev]);
 
   // New book form
   const [newTitle, setNewTitle] = useState("");
@@ -140,7 +168,6 @@ export function BooksPage(_props: PluginPageProps) {
 
   if (!companyId) return <Page title="Books & KDP" description="Select a company to manage your publishing catalog.">{null}</Page>;
 
-  const ov = overview.data;
   const refresh = () => setRev((n) => n + 1);
 
   async function handleCreateBook() {
@@ -394,6 +421,7 @@ export function BooksPage(_props: PluginPageProps) {
       title="Books & Amazon KDP"
       description="Agent-operated publishing house — comics, illustrated books, non-fiction, fiction series, box-set bundles & KDP P&L"
     >
+      <ModuleOffBanner companyId={companyId} pluginKey={PLUGIN_ID} />
       {msg ? <PageMessage tone={msg.tone} message={msg.text} /> : null}
 
       {openBookId ? (
@@ -653,7 +681,15 @@ export function BooksPage(_props: PluginPageProps) {
           {tab === "kdp" && conn ? (
             <div style={{ display: "grid", gap: 14 }}>
               <div style={card}>
-                <strong>Amazon KDP 3-Layer Connector Settings</strong>
+                <div style={{ ...row, justifyContent: "space-between" }}>
+                  <strong>Amazon KDP 3-Layer Connector Settings</strong>
+                  <a
+                    {...navigation.linkProps("/settings/plugins")}
+                    style={{ fontSize: 12, color: "var(--primary)", textDecoration: "underline" }}
+                  >
+                    Open Plugin Settings (Paperclip Secret Pickers) →
+                  </a>
+                </div>
                 <div style={muted}>
                   Layer 1: KDP Royalties & KENP CSV/TSV Sync · Layer 2: pib-browser Draft Assist (human clicks final Publish; honors 3-books/day safety cap) · Layer 3: Amazon Ads API (plugin-ads) & Market Research API.
                 </div>
@@ -803,10 +839,20 @@ export function BooksPage(_props: PluginPageProps) {
   );
 }
 
-export function BooksSidebar(_props: PluginSidebarProps) {
+export function BooksSidebar(props: PluginSidebarProps) {
+  const access = useAccess(useAccessMe(), props.context.companyId);
+  return (
+    <AccessGate state={access} kind="sidebar">
+      <BooksSidebarEntry {...props} />
+    </AccessGate>
+  );
+}
+
+function BooksSidebarEntry({ context }: PluginSidebarProps) {
+  const enabled = useModuleEnabled(context.companyId, PLUGIN_ID);
   const grouped = useGroupedNav(PLUGIN_ID);
   const navigation = useHostNavigation();
-  if (grouped !== false) return null;
+  if (enabled === false || grouped !== false) return null;
   const href = navigation.resolveHref("/books");
   const isActive = typeof window !== "undefined" && window.location.pathname === href;
   return (

@@ -1,0 +1,92 @@
+/**
+ * Access guard, native Plugin Settings schema, and UI hook hygiene for Books & KDP.
+ */
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
+import { assertPluginAccess } from "@partnersinbiz/pib-plugin-kit/access-testing";
+import manifest from "../src/manifest.js";
+import plugin from "../src/worker.js";
+import { BOOKS_ACCESS_TABLE } from "../src/access-table.js";
+import { instanceConfigSchema, mergeConnectorWithSettings } from "../src/config.js";
+
+const SRC = fileURLToPath(new URL("../src", import.meta.url));
+const files = (dir: string): string[] =>
+  readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? files(path) : /\.tsx?$/.test(name) ? [path] : [];
+  });
+
+describe("Books & KDP access guard & native settings", () => {
+  it("every action, tool and API route goes through the guard and the table; switch off passes, enforce refuses", async () => {
+    const harness = createTestHarness({ manifest });
+    await assertPluginAccess({
+      harness,
+      setup: plugin.definition.setup,
+      onApiRequest: plugin.definition.onApiRequest!,
+      manifest,
+      table: BOOKS_ACCESS_TABLE,
+      srcDir: SRC,
+    });
+  });
+
+  it("only src/ui/actions.ts imports usePluginAction; no page file calls usePluginData", () => {
+    const uiFiles = files(join(SRC, "ui"));
+    const directAction = uiFiles
+      .filter((f) => relative(SRC, f) !== join("ui", "actions.ts"))
+      .filter((f) => /\busePluginAction\b/.test(readFileSync(f, "utf8")))
+      .map((f) => relative(SRC, f));
+    const directData = uiFiles
+      .filter((f) => /\busePluginData\b/.test(readFileSync(f, "utf8")))
+      .map((f) => relative(SRC, f));
+    expect(directAction).toEqual([]);
+    expect(directData).toEqual([]);
+  });
+
+  it("declares instanceConfigSchema with secret pickers for Keepa/Rainforest and Amazon Ads LWA", () => {
+    const schema = instanceConfigSchema();
+    expect(manifest.instanceConfigSchema).toEqual(schema);
+    const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+    expect(props.kdp).toBeDefined();
+    expect(props.research).toBeDefined();
+    expect(props.amazonAds).toBeDefined();
+
+    const merged = mergeConnectorWithSettings(
+      {
+        companyId: "co-1",
+        kdpAccountLabel: "",
+        defaultMarketplace: "US",
+        researchProvider: "manual",
+        researchApiKeyRef: "",
+        amazonAdsProfileId: "",
+        amazonAdsClientId: "",
+        amazonAdsRefreshTokenRef: "",
+        amazonAdsRegion: "NA",
+        browserAssistEnabled: true,
+        autoRankSync: false,
+        dailyPublishCap: 3,
+        lastRoyaltySyncAt: null,
+        lastRankSyncAt: null,
+        updatedAt: "2026-12-09T00:00:00Z",
+      },
+      {
+        saved: true,
+        kdp: { accountLabel: "PiB KDP", defaultMarketplace: "UK", browserAssistEnabled: true, dailyPublishCap: 2 },
+        research: { provider: "keepa", apiKeyRef: "sec_keepa", autoRankSync: true },
+        amazonAds: { region: "EU", profileId: "12345", clientId: "amzn1.client", clientSecretRef: "sec_cs", refreshTokenRef: "sec_rt" },
+      },
+    );
+    expect(merged.kdpAccountLabel).toBe("PiB KDP");
+    expect(merged.defaultMarketplace).toBe("UK");
+    expect(merged.researchProvider).toBe("keepa");
+    expect(merged.researchApiKeyRef).toBe("sec_keepa");
+    expect(merged.amazonAdsRegion).toBe("EU");
+    expect(merged.amazonAdsProfileId).toBe("12345");
+    expect(merged.amazonAdsClientSecretRef).toBe("sec_cs");
+    expect(merged.amazonAdsRefreshTokenRef).toBe("sec_rt");
+    expect(merged.autoRankSync).toBe(true);
+    expect(merged.dailyPublishCap).toBe(2);
+  });
+});

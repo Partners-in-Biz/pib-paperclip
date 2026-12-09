@@ -48,7 +48,7 @@ function toolModule(key: ModuleKey): string | null {
 
 function moduleTable(): string {
   const rows = (Object.keys(MODULES) as ModuleKey[])
-    .filter((key) => key !== "memory")
+    .filter((key) => key !== "memory" && key !== "books")
     .map((key) => `| ${MODULES[key].title}${toolModule(key) ? ` (\`${toolModule(key)}\`)` : ""} | ${MODULES[key].description} | ${moduleRoles(key)} |`);
   return ["| Module | What it keeps | Agent role |", "|---|---|---|", ...rows].join("\n");
 }

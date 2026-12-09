@@ -1,6 +1,6 @@
-import { useMemo, useState, type ChangeEvent, type CSSProperties } from "react";
-import { usePluginAction, usePluginData } from "@paperclipai/plugin-sdk/ui";
+import { useEffect, useState, type ChangeEvent, type CSSProperties } from "react";
 import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@partnersinbiz/pib-plugin-ui";
+import { useBooksAction } from "./actions.js";
 import {
   BOOK_STATUSES,
   COMIC_ART_STYLES,
@@ -92,20 +92,36 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const [msg, setMsg] = useState<{ text: string; tone: "success" | "danger" } | null>(null);
   const [compiledPrompt, setCompiledPrompt] = useState<string | null>(null);
 
-  const detail = usePluginData<BookDetailData>("book-detail", useMemo(() => ({ companyId, bookId, rev }), [companyId, bookId, rev]));
-  const updateBook = usePluginAction("update-book");
-  const spawnPipeline = usePluginAction("spawn-pipeline");
-  const upsertBible = usePluginAction("upsert-bible");
-  const upsertChapter = usePluginAction("upsert-chapter");
-  const upsertPage = usePluginAction("upsert-page");
-  const comicPrompt = usePluginAction("comic-prompt");
-  const exportKit = usePluginAction("export-kit");
-  const stageDraft = usePluginAction("stage-kdp-draft");
-  const createTranslation = usePluginAction("create-translation");
-  const compileEpub = usePluginAction("compile-epub");
-  const compilePrintPdf = usePluginAction("compile-print-pdf");
-  const attachMedia = usePluginAction("attach-media");
-  const buildLaunchKit = usePluginAction("build-launch-kit");
+  const [d, setD] = useState<BookDetailData | null>(null);
+  const loadBookDetail = useBooksAction("books.book-detail");
+  const updateBook = useBooksAction("update-book");
+  const spawnPipeline = useBooksAction("spawn-pipeline");
+  const upsertBible = useBooksAction("upsert-bible");
+  const upsertChapter = useBooksAction("upsert-chapter");
+  const upsertPage = useBooksAction("upsert-page");
+  const comicPrompt = useBooksAction("comic-prompt");
+  const exportKit = useBooksAction("export-kit");
+  const stageDraft = useBooksAction("stage-kdp-draft");
+  const createTranslation = useBooksAction("create-translation");
+  const compileEpub = useBooksAction("compile-epub");
+  const compilePrintPdf = useBooksAction("compile-print-pdf");
+  const attachMedia = useBooksAction("attach-media");
+  const buildLaunchKit = useBooksAction("build-launch-kit");
+
+  useEffect(() => {
+    let alive = true;
+    void loadBookDetail({ companyId, bookId })
+      .then((data) => {
+        if (alive) setD(data as BookDetailData);
+      })
+      .catch((err) => {
+        if (alive) setMsg({ text: errorText(err), tone: "danger" });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [companyId, bookId, rev]);
+
   const [translateLang, setTranslateLang] = useState("es");
   const [draftEdition, setDraftEdition] = useState<"ebook" | "paperback" | "hardcover">("paperback");
   const [magnetUrl, setMagnetUrl] = useState("");
@@ -113,7 +129,6 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const [svgSlots, setSvgSlots] = useState<SvgTextSlot[]>([]);
   const [svgMap, setSvgMap] = useState<Record<string, string>>({});
 
-  const d = detail.data;
   const book = d?.book;
 
   // Editable metadata state (lazy-initialized from loaded book)

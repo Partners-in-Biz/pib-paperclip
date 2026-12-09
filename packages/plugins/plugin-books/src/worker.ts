@@ -1,6 +1,8 @@
 import {
   definePlugin,
   runWorker,
+  type PluginApiRequestInput,
+  type PluginApiResponse,
   type PluginContext,
   type PluginPerformActionContext,
   type ToolResult,
@@ -9,11 +11,19 @@ import {
 import {
   COCKPIT_ROUTE,
   SETUP_STATUS_ROUTE,
+  createAccessGuard,
   createSkillSyncer,
   normalizeToolResult,
+  publishSetupStatus,
   registerCanvasCards,
+  registerModuleWatch,
   syncManagedSkills,
+  type AccessGuard,
+  type SetupStatus,
 } from "@partnersinbiz/pib-plugin-kit";
+import { BOOKS_ACCESS_TABLE } from "./access-table.js";
+import { loadBooksSettings, mergeConnectorWithSettings, resolveBooksSecret } from "./config.js";
+import { booksOn } from "./modules.js";
 import {
   cloneBookForTranslation,
   countRecentDraftRuns,
@@ -126,14 +136,80 @@ const optBool = (p: Record<string, unknown>, key: string): boolean | undefined =
 const optStrArr = (p: Record<string, unknown>, key: string): string[] | undefined =>
   Array.isArray(p[key]) ? (p[key] as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
 
-async function resolveSecret(ctx: PluginContext, ref: string): Promise<string> {
-  const trimmed = ref.trim();
-  if (!trimmed) return "";
-  try {
-    return (await ctx.secrets.resolve(trimmed)) ?? "";
-  } catch {
-    return "";
-  }
+async function getEffectiveConnector(ctx: PluginContext, companyId: string) {
+  const [dbConn, settings] = await Promise.all([getConnectorConfig(ctx, companyId), loadBooksSettings(ctx, companyId)]);
+  return mergeConnectorWithSettings(dbConn, settings);
+}
+
+async function buildBooksSetupStatus(ctx: PluginContext, companyId: string): Promise<SetupStatus> {
+  const [imprints, books, connector, settings] = await Promise.all([
+    listImprints(ctx, companyId),
+    listBooks(ctx, companyId),
+    getEffectiveConnector(ctx, companyId),
+    loadBooksSettings(ctx, companyId),
+  ]);
+  const hasResearchKey = connector.researchProvider !== "manual" && Boolean(connector.researchApiKeyRef);
+  const hasAdsKeys = Boolean(connector.amazonAdsProfileId && connector.amazonAdsClientId && connector.amazonAdsRefreshTokenRef);
+  return {
+    plugin: PLUGIN_ID,
+    module: "books",
+    title: "Books & KDP",
+    version: PLUGIN_VERSION,
+    checkedAt: new Date().toISOString(),
+    items: [
+      {
+        key: "settings",
+        title: "Plugin settings saved",
+        status: settings.saved ? "done" : "missing",
+        required: true,
+        detail: settings.saved
+          ? "Company settings saved for Books & KDP."
+          : "Save Books & KDP settings once so managed skills and optional API secrets are bound to this company.",
+        href: "/settings/plugins",
+        hrefLabel: "Open plugin settings",
+      },
+      {
+        key: "imprint",
+        title: "Publishing imprint configured",
+        status: imprints.length > 0 ? "done" : "missing",
+        required: true,
+        detail: imprints.length > 0 ? `${imprints.length} imprint(s) ready.` : "Create at least one publishing imprint or pen name.",
+        href: "/books",
+        hrefLabel: "Open Books & KDP",
+      },
+      {
+        key: "catalog",
+        title: "First book or series started",
+        status: books.length > 0 ? "done" : "optional",
+        required: false,
+        detail: books.length > 0 ? `${books.length} title(s) in catalog.` : "Start a comic, illustrated book, nonfiction book, or series.",
+        href: "/books",
+        hrefLabel: "Open Books & KDP",
+      },
+      {
+        key: "research-api",
+        title: "Keepa / Rainforest live BSR tracking",
+        status: hasResearchKey ? "done" : "optional",
+        required: false,
+        detail: hasResearchKey
+          ? `Connected via ${connector.researchProvider}.`
+          : "Optional: add a Keepa or Rainforest Paperclip Secret in Plugin Settings for automated daily BSR tracking.",
+        href: "/settings/plugins",
+        hrefLabel: "Configure secret",
+      },
+      {
+        key: "amazon-ads",
+        title: "Amazon Advertising LWA API",
+        status: hasAdsKeys ? "done" : "optional",
+        required: false,
+        detail: hasAdsKeys
+          ? `Connected (${connector.amazonAdsRegion} profile ${connector.amazonAdsProfileId}).`
+          : "Optional: configure LWA credentials in Plugin Settings or upload Amazon Ads CSVs in Books & KDP.",
+        href: "/settings/plugins",
+        hrefLabel: "Configure secret",
+      },
+    ],
+  };
 }
 
 async function buildOverview(ctx: PluginContext, companyId: string) {
@@ -143,7 +219,7 @@ async function buildOverview(ctx: PluginContext, companyId: string) {
     listBooks(ctx, companyId),
     listResearch(ctx, companyId),
     listRoyalties(ctx, companyId),
-    getConnectorConfig(ctx, companyId),
+    getEffectiveConnector(ctx, companyId),
     listRankSnapshots(ctx, companyId),
     listDraftRuns(ctx, companyId),
     listAdCampaigns(ctx, companyId),
@@ -330,10 +406,10 @@ async function runTrackRank(ctx: PluginContext, companyId: string, p: Record<str
   const asin = reqStr(p, "asin").toUpperCase();
   const bookId = optStr(p, "bookId") || null;
   const marketplace = (optStr(p, "marketplace") as KdpMarketplace) ?? "US";
-  const conn = await getConnectorConfig(ctx, companyId);
+  const conn = await getEffectiveConnector(ctx, companyId);
 
   if (conn.researchProvider !== "manual" && conn.researchApiKeyRef && optNum(p, "bsr") === undefined) {
-    const apiKey = await resolveSecret(ctx, conn.researchApiKeyRef);
+    const apiKey = await resolveBooksSecret(ctx, conn.researchApiKeyRef);
     if (apiKey) {
       const live = await fetchLiveAsinMetrics({ provider: conn.researchProvider, apiKey, asin, marketplace });
       if (live) {
@@ -373,7 +449,7 @@ async function runTrackRank(ctx: PluginContext, companyId: string, p: Record<str
 async function runStageKdpDraft(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
   const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
   const edition = (optStr(p, "edition") as "ebook" | "paperback" | "hardcover") ?? "paperback";
-  const [conn, dailyCapUsed] = await Promise.all([getConnectorConfig(ctx, companyId), countRecentDraftRuns(ctx, companyId)]);
+  const [conn, dailyCapUsed] = await Promise.all([getEffectiveConnector(ctx, companyId), countRecentDraftRuns(ctx, companyId)]);
   const runbook = buildKdpBrowserRunbook({
     book: detail.book,
     edition,
@@ -403,20 +479,19 @@ async function runSyncAmazonAds(ctx: PluginContext, companyId: string, p: Record
     const res = await upsertAdCampaigns(ctx, companyId, parsed, { source: "csv_import" });
     return { mode: "csv_import", ...res };
   }
-  const conn = await getConnectorConfig(ctx, companyId);
+  const conn = await getEffectiveConnector(ctx, companyId);
   if (!conn.amazonAdsProfileId || !conn.amazonAdsClientId || !conn.amazonAdsRefreshTokenRef) {
-    throw new Error("Amazon Ads API credentials not configured yet (set Profile ID, LWA Client ID & Refresh Token secret ref in KDP settings, or import an Amazon Ads CSV).");
+    throw new Error("Amazon Ads API credentials not configured yet (set Profile ID, LWA Client ID & Refresh Token in Plugin Settings or KDP Connector, or import an Amazon Ads CSV).");
   }
-  const tokenBlob = await resolveSecret(ctx, conn.amazonAdsRefreshTokenRef);
-  if (!tokenBlob) throw new Error("Could not resolve Amazon Ads secret reference.");
-  // Secret may be JSON `{"clientSecret":"...","refreshToken":"..."}` or raw refresh token if clientSecret is omitted.
-  let clientSecret = "";
+  const tokenBlob = await resolveBooksSecret(ctx, conn.amazonAdsRefreshTokenRef);
+  if (!tokenBlob) throw new Error("Could not resolve Amazon Ads refresh token secret reference.");
+  let clientSecret = conn.amazonAdsClientSecretRef ? await resolveBooksSecret(ctx, conn.amazonAdsClientSecretRef) : "";
   let refreshToken = tokenBlob;
   try {
     const parsed = JSON.parse(tokenBlob) as { clientSecret?: string; refreshToken?: string };
     if (parsed.refreshToken) {
       refreshToken = parsed.refreshToken;
-      clientSecret = parsed.clientSecret ?? "";
+      if (!clientSecret && parsed.clientSecret) clientSecret = parsed.clientSecret;
     }
   } catch {
     // Plain string refresh token
@@ -448,27 +523,70 @@ async function runProposeAdChanges(ctx: PluginContext, companyId: string) {
 }
 
 let pluginCtx: PluginContext | null = null;
+let guard: AccessGuard | null = null;
+
+async function handleApiRoute(ctx: PluginContext, req: PluginApiRequestInput): Promise<PluginApiResponse> {
+  const companyId = req.companyId ?? "";
+  if (req.routeKey === SETUP_STATUS_ROUTE.routeKey) {
+    if (!companyId) return { status: 400, body: { error: "companyId required" } };
+    return { status: 200, body: await buildBooksSetupStatus(ctx, companyId) };
+  }
+  if (req.routeKey === COCKPIT_ROUTE.routeKey) {
+    if (!companyId) return { status: 400, body: { error: "companyId required" } };
+    const ov = await buildOverview(ctx, companyId);
+    return {
+      status: 200,
+      body: {
+        pluginKey: PLUGIN_ID,
+        metrics: {
+          booksTotal: ov.books.length,
+          booksLive: ov.byStatus.live ?? 0,
+          seriesTotal: ov.series.length,
+          revenueCents: ov.pnl.totalRevenueCents,
+          adSpendCents: ov.pnl.totalAdSpendCents,
+          netProfitCents: ov.pnl.netProfitCents,
+          realAcosPct: ov.pnl.realAcosPct,
+          unitsSold: ov.pnl.totalUnits,
+          kenpRead: ov.pnl.totalKenpRead,
+          activeAdCampaigns: ov.adCampaigns.filter((c) => c.state === "enabled").length,
+          pendingAdProposals: ov.adProposals.filter((pr) => pr.status === "in_review").length,
+        },
+        formats: BOOK_FORMATS,
+      },
+    };
+  }
+  return { status: 404, body: { error: "Not found" } };
+}
 
 const plugin = definePlugin({
   async setup(ctx: PluginContext) {
     pluginCtx = ctx;
     const syncSkills = createSkillSyncer(ctx, SKILLS);
 
+    // Every action, tool, and API route passes through the PiB per-member RBAC guard.
+    const g = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: BOOKS_ACCESS_TABLE });
+    guard = g;
+
+    // Watch Setup module switches (`modules.updated`) so companies with Books switched off are skipped.
+    registerModuleWatch(ctx);
+
     // --- Planning Canvas cards (`card-book`, `card-series`, `card-niche`) ---
     registerCanvasCards({
-      register: (key, handler) => ctx.actions.register(key, handler),
+      register: (key, handler) => g.action(key, handler),
       kinds: bookCardKinds(ctx),
     });
 
-    // --- Scheduled Job: Daily KDP BSR Rank Sync & Skill Reconciliation ---
+    // --- Scheduled Job: Daily KDP BSR Rank Sync, Setup Status & Skill Reconciliation ---
     ctx.jobs.register("sync-kdp-ranks", async () => {
       try {
         const companies = await ctx.companies.list();
         for (const co of companies) {
+          if (!(await booksOn(ctx, co.id))) continue;
           syncSkills.soon(co.id);
-          const conn = await getConnectorConfig(ctx, co.id);
+          await publishSetupStatus(ctx, co.id, await buildBooksSetupStatus(ctx, co.id)).catch(() => undefined);
+          const conn = await getEffectiveConnector(ctx, co.id);
           if (!conn.autoRankSync || conn.researchProvider === "manual" || !conn.researchApiKeyRef) continue;
-          const apiKey = await resolveSecret(ctx, conn.researchApiKeyRef);
+          const apiKey = await resolveBooksSecret(ctx, conn.researchApiKeyRef);
           if (!apiKey) continue;
           const liveBooks = (await listBooks(ctx, co.id, { status: "live" })).filter((b) => Boolean(b.asin));
           for (const b of liveBooks.slice(0, 25)) {
@@ -504,27 +622,17 @@ const plugin = definePlugin({
       }
     });
 
-    // --- UI Data handlers ---
-    ctx.data.register("overview", async (params) => {
-      const p = objParams(params);
-      const companyId = reqCompanyId(p);
-      syncSkills.soon(companyId);
-      return buildOverview(ctx, companyId);
-    });
-
-    ctx.data.register("book-detail", async (params) => {
-      const p = objParams(params);
-      return buildBookDetail(ctx, reqCompanyId(p), reqStr(p, "bookId"));
-    });
-
-    // --- Board / UI Actions ---
+    // --- Guarded Board / UI Actions ---
     const act = (key: string, fn: (companyId: string, p: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>) =>
-      ctx.actions.register(key, async (params, context) => {
+      g.action(key, async (params, context) => {
         const p = objParams(params);
         const companyId = reqCompanyId(p, context?.companyId ?? undefined);
         syncSkills.soon(companyId);
         return fn(companyId, p, context);
       });
+
+    act("books.overview", (companyId) => buildOverview(ctx, companyId));
+    act("books.book-detail", (companyId, p) => buildBookDetail(ctx, companyId, reqStr(p, "bookId")));
 
     act("create-imprint", async (companyId, p) => {
       return createImprint(ctx, companyId, {
@@ -823,12 +931,12 @@ const plugin = definePlugin({
     act("compile-print-pdf", (companyId, p) => runCompilePrintPdf(ctx, companyId, p));
     act("books.sync-skills", (companyId) => syncManagedSkills(ctx, companyId, SKILLS, { force: true }));
 
-    // --- Agent Tools ---
+    // --- Guarded Agent Tools ---
     const toolDecls = new Map(BOOKS_TOOLS.map((t) => [t.name, t]));
     const tool = (name: string, fn: (companyId: string, p: Record<string, unknown>, runCtx: ToolRunContext) => Promise<unknown>) => {
       const decl = toolDecls.get(name);
       if (!decl) throw new Error(`Missing tool declaration for ${name}`);
-      ctx.tools.register(
+      g.tool(
         name,
         { displayName: decl.displayName, description: decl.description, parametersSchema: decl.parametersSchema },
         async (params: unknown, runCtx: ToolRunContext): Promise<ToolResult> => {
@@ -1091,53 +1199,14 @@ const plugin = definePlugin({
     tool("books-launch-playbook", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
     tool("books-attach-media", (companyId, p) => runAttachMedia(ctx, companyId, p));
     tool("books-compile-print-pdf", (companyId, p) => runCompilePrintPdf(ctx, companyId, p));
+
+    // --- Guarded API Routes ---
+    g.apiRoute(SETUP_STATUS_ROUTE.routeKey, (input) => handleApiRoute(ctx, input));
+    g.apiRoute(COCKPIT_ROUTE.routeKey, (input) => handleApiRoute(ctx, input));
   },
   async onApiRequest(req) {
-    if (!pluginCtx) return { status: 503, body: { error: "Books plugin is not ready." } };
-    const companyId = req.companyId ?? "";
-    if (req.routeKey === SETUP_STATUS_ROUTE.routeKey) {
-      const [imprints, books, connector] = companyId
-        ? await Promise.all([listImprints(pluginCtx, companyId), listBooks(pluginCtx, companyId), getConnectorConfig(pluginCtx, companyId)])
-        : [[], [], null];
-      return {
-        status: 200,
-        body: {
-          pluginKey: PLUGIN_ID,
-          version: PLUGIN_VERSION,
-          ready: imprints.length > 0,
-          checks: [
-            { id: "imprint", label: "Publishing imprint configured", ok: imprints.length > 0 },
-            { id: "kdp-account", label: "Amazon KDP connector profile named", ok: Boolean(connector?.kdpAccountLabel) },
-            { id: "catalog", label: "At least one book or series started", ok: books.length > 0 },
-          ],
-        },
-      };
-    }
-    if (req.routeKey === COCKPIT_ROUTE.routeKey) {
-      if (!companyId) return { status: 400, body: { error: "companyId required" } };
-      const ov = await buildOverview(pluginCtx, companyId);
-      return {
-        status: 200,
-        body: {
-          pluginKey: PLUGIN_ID,
-          metrics: {
-            booksTotal: ov.books.length,
-            booksLive: ov.byStatus.live ?? 0,
-            seriesTotal: ov.series.length,
-            revenueCents: ov.pnl.totalRevenueCents,
-            adSpendCents: ov.pnl.totalAdSpendCents,
-            netProfitCents: ov.pnl.netProfitCents,
-            realAcosPct: ov.pnl.realAcosPct,
-            unitsSold: ov.pnl.totalUnits,
-            kenpRead: ov.pnl.totalKenpRead,
-            activeAdCampaigns: ov.adCampaigns.filter((c) => c.state === "enabled").length,
-            pendingAdProposals: ov.adProposals.filter((pr) => pr.status === "in_review").length,
-          },
-          formats: BOOK_FORMATS,
-        },
-      };
-    }
-    return { status: 404, body: { error: "Not found" } };
+    if (!pluginCtx || !guard) return { status: 503, body: { error: "Books plugin is not ready." } };
+    return guard.handleApiRequest(req, async () => ({ status: 404, body: { error: "Not found" } }));
   },
 });
 
