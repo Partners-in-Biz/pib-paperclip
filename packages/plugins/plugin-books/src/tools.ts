@@ -348,4 +348,41 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
       spawnPipeline: bool("If true, automatically create Paperclip Project issues for the translation."),
     }),
   },
+  {
+    name: "books-compile-epub",
+    displayName: "Compile real EPUB 3 (single book or Box-Set Omnibus)",
+    description: "Compile a valid binary EPUB 3 archive (application/epub+zip, base64-encoded) for a standalone book or a multi-book Box-Set Bundle, including automatic Series Back-Matter and Reader Magnet CTA.",
+    parametersSchema: obj(["bookId"], {
+      bookId: str("Book or bundle id."),
+      readerMagnetUrl: str("Optional URL for free bonus chapter / reader magnet in the back matter."),
+    }),
+  },
+  {
+    name: "books-build-aplus",
+    displayName: "Build Amazon KDP A+ Content 5-module spec",
+    description: "Generate a 5-module Amazon KDP A+ Content layout plan (hero banner, 3-column feature tiles, 3D mockup bullets, series comparison chart, imprint banner) with Nano Banana 3 prompts ready for Studio.",
+    parametersSchema: obj(["bookId"], { bookId: str("Book id.") }),
+  },
+  {
+    name: "books-localize-svg",
+    displayName: "Extract or localize layered comic SVG speech bubbles",
+    description: "Extract all editable <text> speech bubbles/captions from a Nano Banana 3 svg_layering comic SVG, or pass a translations object keyed by slot index ('0', '1', ...) to rewrite every bubble in place without re-rendering artwork.",
+    parametersSchema: obj(["svgMarkup"], {
+      svgMarkup: str("Raw SVG markup from a Nano Banana 3 svg_layering comic page."),
+      translations: {
+        type: "object",
+        description: "Optional map of slot index ('0', '1', ...) or SVG element id to localized text.",
+        additionalProperties: { type: "string" },
+      },
+    }),
+  },
+  {
+    name: "books-launch-playbook",
+    displayName: "Generate 14-day multi-channel book launch playbook",
+    description: "Generate and persist a 14-day Book Launch Kit (plugin-social BookTok/Reels/Shorts/Pinterest posts, plugin-campaigns ARC & Reader Magnet email sequence, plugin-voice 45s trailer script, and 5 A+ Content modules). Optionally spawns execution issues in Paperclip Projects.",
+    parametersSchema: obj(["bookId"], {
+      bookId: str("Book id."),
+      spawnLaunchIssues: bool("If true, creates Social, Campaigns, and Studio/Voice launch issues in Paperclip Projects."),
+    }),
+  },
 ];

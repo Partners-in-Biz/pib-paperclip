@@ -120,3 +120,39 @@ export async function spawnBookPipelineIssues(
   });
   return { projectId, issueIds };
 }
+
+export async function spawnLaunchPlaybookIssues(
+  ctx: PluginContext,
+  companyId: string,
+  book: BookRecord,
+  counts: { socialPosts: number; emails: number; aplusModules: number },
+): Promise<{ projectId: string | null; issueIds: string[] }> {
+  const projectId = (await projectForBook(ctx, companyId, book)) ?? null;
+  const tasks = [
+    {
+      title: `[Launch - Social] Schedule ${counts.socialPosts} BookTok / Reels / Pinterest Posts: ${book.title}`,
+      description: `Book ID: \`${book.id}\`. Use the saved launch playbook (\`books-launch-playbook\`) to schedule the 14-day BookTok, Reels, Shorts, Pinterest, and LinkedIn posts inside \`plugin-social\`.`,
+    },
+    {
+      title: `[Launch - Campaigns] Queue ${counts.emails}-Email ARC & Reader Magnet Sequence: ${book.title}`,
+      description: `Book ID: \`${book.id}\`. Build the ARC review team & Reader Magnet launch sequence in \`plugin-campaigns\` using the copy from \`books-launch-playbook\`.`,
+    },
+    {
+      title: `[Launch - Studio & Voice] Render ${counts.aplusModules} Amazon A+ Modules & 45s Video Trailer: ${book.title}`,
+      description: `Book ID: \`${book.id}\`. Render the 5 Amazon KDP A+ Content modules via \`plugin-studio\` (Nano Banana 3) and record the 45-second trailer voiceover script.`,
+    },
+  ];
+  const issueIds: string[] = [];
+  for (const t of tasks) {
+    const created = await ctx.issues.create({
+      companyId,
+      projectId: projectId ?? undefined,
+      title: t.title,
+      description: t.description,
+      status: "todo",
+      priority: "medium",
+    });
+    if (created?.id) issueIds.push(created.id);
+  }
+  return { projectId, issueIds };
+}

@@ -23,6 +23,7 @@ import {
   decideAdProposal,
   getBook,
   getConnectorConfig,
+  getLaunchKit,
   getResearch,
   getSeries,
   importRoyaltyRows,
@@ -41,6 +42,7 @@ import {
   listRoyalties,
   listSeries,
   saveConnectorConfig,
+  saveLaunchKit,
   updateBook,
   updateDraftRunStatus,
   upsertAdCampaigns,
@@ -85,8 +87,11 @@ import {
   type AmazonAdsRegion,
 } from "./amazon-ads.js";
 import { TRANSLATION_TARGETS, computeSeriesFunnel } from "./growth-books.js";
+import { buildAPlusContentKit, compileBookEpub, type EpubBookContent } from "./epub-compiler.js";
+import { applySvgTranslations, extractSvgTextSlots } from "./svg-localize.js";
+import { buildBookLaunchPlaybook } from "./launch-playbooks.js";
 import { bookCardKinds } from "./canvas-cards.js";
-import { spawnBookPipelineIssues } from "./projects.js";
+import { spawnBookPipelineIssues, spawnLaunchPlaybookIssues } from "./projects.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { BOOKS_TOOLS } from "./tools.js";
 import { SKILLS } from "./skills.js";
@@ -166,7 +171,7 @@ async function buildOverview(ctx: PluginContext, companyId: string) {
 async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: string) {
   const book = await getBook(ctx, companyId, bookId);
   if (!book) throw new Error("Book not found.");
-  const [bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns] = await Promise.all([
+  const [bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit] = await Promise.all([
     listBibleEntries(ctx, companyId, { bookId: book.id, seriesId: book.seriesId }),
     listChapters(ctx, companyId, book.id),
     listPages(ctx, companyId, book.id),
@@ -174,6 +179,7 @@ async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: st
     book.seriesId ? listBooks(ctx, companyId, { seriesId: book.seriesId }) : Promise.resolve([]),
     listRankSnapshots(ctx, companyId, book.id),
     listDraftRuns(ctx, companyId, book.id),
+    getLaunchKit(ctx, companyId, book.id),
   ]);
   const coverSpec = calculateKdpCoverSpec(book.trimSize, book.targetPages, book.paperStock);
   const royaltyEst = estimateKdpRoyalties({
@@ -188,7 +194,66 @@ async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: st
     renderedPages: pages.filter((p) => Boolean(p.studioAssetId)).length,
   });
   const pnl = summarizePnl(royalties);
-  return { book, bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, coverSpec, royaltyEst, preflight, pnl };
+  return { book, bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit, coverSpec, royaltyEst, preflight, pnl };
+}
+
+async function runCompileEpub(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+  let childContents: EpubBookContent[] | undefined;
+  if (detail.book.format === "bundle" && detail.book.bundleBookIds.length > 0) {
+    const loaded: EpubBookContent[] = [];
+    for (const cid of detail.book.bundleBookIds) {
+      const cb = await getBook(ctx, companyId, cid);
+      if (!cb) continue;
+      const [cChapters, cPages] = await Promise.all([listChapters(ctx, companyId, cb.id), listPages(ctx, companyId, cb.id)]);
+      loaded.push({ book: cb, chapters: cChapters, pages: cPages });
+    }
+    childContents = loaded;
+  }
+  return compileBookEpub({
+    book: detail.book,
+    chapters: detail.chapters,
+    pages: detail.pages,
+    seriesBooks: detail.seriesBooks,
+    childContents,
+    readerMagnetUrl: optStr(p, "readerMagnetUrl"),
+  });
+}
+
+async function runLaunchPlaybook(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+  const characterNames = detail.bible.filter((b) => b.entryType === "character").map((b) => b.name);
+  const playbook = buildBookLaunchPlaybook({
+    book: detail.book,
+    chapters: detail.chapters,
+    pages: detail.pages,
+    seriesBooks: detail.seriesBooks,
+    characterNames,
+  });
+  let spawned: { projectId: string | null; issueIds: string[] } | null = null;
+  if (p.spawnLaunchIssues === true) {
+    spawned = await spawnLaunchPlaybookIssues(ctx, companyId, detail.book, {
+      socialPosts: playbook.socialPosts.length,
+      emails: playbook.emailSequence.length,
+      aplusModules: playbook.aplusModules.length,
+    });
+  }
+  const saved = await saveLaunchKit(ctx, companyId, playbook, spawned?.issueIds ?? []);
+  return { launchKit: saved, spawned };
+}
+
+function runLocalizeSvg(p: Record<string, unknown>) {
+  const svgMarkup = reqStr(p, "svgMarkup");
+  const slots = extractSvgTextSlots(svgMarkup);
+  if (p.translations && typeof p.translations === "object" && !Array.isArray(p.translations)) {
+    const map: Record<string, string> = {};
+    for (const [k, v] of Object.entries(p.translations as Record<string, unknown>)) {
+      if (typeof v === "string") map[k] = v;
+    }
+    const applied = applySvgTranslations(svgMarkup, map);
+    return { mode: "applied", slots, ...applied };
+  }
+  return { mode: "extracted", slots, totalSlots: slots.length };
 }
 
 async function runTrackRank(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
@@ -670,6 +735,21 @@ const plugin = definePlugin({
       return { ...out, marketplace: target.marketplace, pipeline };
     });
 
+    // --- Phase 3 UI Actions ---
+    act("compile-epub", (companyId, p) => runCompileEpub(ctx, companyId, p));
+    act("build-aplus", async (companyId, p) => {
+      const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+      return {
+        modules: buildAPlusContentKit({
+          book: detail.book,
+          seriesBooks: detail.seriesBooks,
+          characterNames: detail.bible.filter((b) => b.entryType === "character").map((b) => b.name),
+        }),
+      };
+    });
+    act("localize-svg", async (_companyId, p) => runLocalizeSvg(p));
+    act("build-launch-kit", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
+
     // --- Agent Tools ---
     const toolDecls = new Map(BOOKS_TOOLS.map((t) => [t.name, t]));
     const tool = (name: string, fn: (companyId: string, p: Record<string, unknown>, runCtx: ToolRunContext) => Promise<unknown>) => {
@@ -921,6 +1001,21 @@ const plugin = definePlugin({
       const pipeline = p.spawnPipeline === true ? await spawnBookPipelineIssues(ctx, companyId, out.book) : null;
       return { ...out, marketplace: target.marketplace, pipeline };
     });
+
+    // --- Phase 3 Agent Tools ---
+    tool("books-compile-epub", (companyId, p) => runCompileEpub(ctx, companyId, p));
+    tool("books-build-aplus", async (companyId, p) => {
+      const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+      return {
+        modules: buildAPlusContentKit({
+          book: detail.book,
+          seriesBooks: detail.seriesBooks,
+          characterNames: detail.bible.filter((b) => b.entryType === "character").map((b) => b.name),
+        }),
+      };
+    });
+    tool("books-localize-svg", async (_companyId, p) => runLocalizeSvg(p));
+    tool("books-launch-playbook", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
   },
   async onApiRequest(req) {
     if (!pluginCtx) return { status: 503, body: { error: "Books plugin is not ready." } };

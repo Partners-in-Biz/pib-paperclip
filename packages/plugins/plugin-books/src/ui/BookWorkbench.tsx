@@ -17,6 +17,8 @@ import {
 import type { KdpCoverSpec, KdpPreflightReport, KdpRoyaltyEstimate, PnlSummary } from "../kdp-math.js";
 import { TRANSLATION_TARGETS } from "../growth-books.js";
 import type { KdpDraftRunRecord, RankSnapshotRecord } from "../domain.js";
+import type { LaunchKitRecord } from "../db.js";
+import { applySvgTranslations, extractSvgTextSlots, type SvgTextSlot } from "../svg-localize.js";
 
 interface BookDetailData {
   book: BookRecord;
@@ -25,6 +27,7 @@ interface BookDetailData {
   pages: BookPageRecord[];
   rankSnapshots: RankSnapshotRecord[];
   draftRuns: KdpDraftRunRecord[];
+  launchKit: LaunchKitRecord | null;
   coverSpec: KdpCoverSpec;
   royaltyEst: KdpRoyaltyEstimate;
   preflight: KdpPreflightReport;
@@ -65,11 +68,25 @@ function downloadFile(name: string, content: string, mime: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function downloadBase64File(name: string, base64: string, mime: string) {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const money = (cents: number, cur = "USD") => `${cur === "USD" ? "$" : `${cur} `}${(cents / 100).toFixed(2)}`;
 
 export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { companyId: string; bookId: string; onBack: () => void; onChanged: () => void }) {
   const [rev, setRev] = useState(0);
-  const [subTab, setSubTab] = useState<"meta" | "bible" | "content" | "preflight">("meta");
+  const [subTab, setSubTab] = useState<"meta" | "bible" | "content" | "preflight" | "launch">("meta");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; tone: "success" | "danger" } | null>(null);
   const [compiledPrompt, setCompiledPrompt] = useState<string | null>(null);
@@ -84,8 +101,14 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const exportKit = usePluginAction("export-kit");
   const stageDraft = usePluginAction("stage-kdp-draft");
   const createTranslation = usePluginAction("create-translation");
+  const compileEpub = usePluginAction("compile-epub");
+  const buildLaunchKit = usePluginAction("build-launch-kit");
   const [translateLang, setTranslateLang] = useState("es");
   const [draftEdition, setDraftEdition] = useState<"ebook" | "paperback" | "hardcover">("paperback");
+  const [magnetUrl, setMagnetUrl] = useState("");
+  const [svgInput, setSvgInput] = useState("");
+  const [svgSlots, setSvgSlots] = useState<SvgTextSlot[]>([]);
+  const [svgMap, setSvgMap] = useState<Record<string, string>>({});
 
   const d = detail.data;
   const book = d?.book;
@@ -384,6 +407,64 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
     }
   }
 
+  async function runCompileEpub() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await compileEpub({
+        companyId,
+        bookId: curBook.id,
+        ...(magnetUrl.trim() ? { readerMagnetUrl: magnetUrl.trim() } : {}),
+      })) as { filename: string; mime: string; base64: string; bytes: number; sectionCount: number; isBundle: boolean; childBooksIncluded: number };
+      downloadBase64File(out.filename, out.base64, out.mime);
+      setMsg({
+        text: `Compiled ${out.filename} (${Math.max(1, Math.round(out.bytes / 1024))} KB, ${out.sectionCount} sections${out.isBundle ? `, stitched ${out.childBooksIncluded} books` : ""}).`,
+        tone: "success",
+      });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runBuildLaunch(spawnLaunchIssues: boolean) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await buildLaunchKit({ companyId, bookId: curBook.id, spawnLaunchIssues })) as {
+        spawned?: { issueIds: string[] } | null;
+      };
+      refreshAll();
+      setMsg({
+        text: spawnLaunchIssues && out.spawned
+          ? `Generated 14-day Launch Kit & spawned ${out.spawned.issueIds.length} Social/Campaigns/Studio agent issues.`
+          : "Generated 14-day Launch Playbook & 5 Amazon A+ Content modules.",
+        tone: "success",
+      });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function extractSvgBubbles() {
+    const slots = extractSvgTextSlots(svgInput);
+    setSvgSlots(slots);
+    const init: Record<string, string> = {};
+    for (const s of slots) init[String(s.index)] = s.originalText;
+    setSvgMap(init);
+    if (!slots.length) setMsg({ text: "No <text> elements found in that SVG markup.", tone: "danger" });
+  }
+
+  function downloadLocalizedSvg() {
+    const out = applySvgTranslations(svgInput, svgMap);
+    const slug = curBook.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "comic";
+    downloadFile(`${slug}-localized-${curBook.language}.svg`, out.svg, "image/svg+xml");
+    setMsg({ text: `Downloaded localized SVG (${out.replacedCount}/${out.totalSlots} text layers updated, artwork untouched).`, tone: "success" });
+  }
+
   return (
     <div style={{ display: "grid", gap: 14 }}>
       <div style={{ ...row, justifyContent: "space-between" }}>
@@ -414,7 +495,8 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
           ["meta", "Brief & KDP Metadata"],
           ["bible", `Character & World Bible (${d.bible.length})`],
           ["content", isVisual ? `Comic / Illustrated Pages (${d.pages.length})` : `Chapters (${d.chapters.length})`],
-          ["preflight", `Cover Calc, Preflight & Export (${d.preflight.passCount}/${d.preflight.checks.length})`],
+          ["preflight", `Cover, EPUB & Preflight (${d.preflight.passCount}/${d.preflight.checks.length})`],
+          ["launch", `Launch & A+ Kit${d.launchKit ? " ✓" : ""}`],
         ] as const).map(([id, label]) => (
           <Button key={id} variant={subTab === id ? "primary" : "secondary"} style={{ height: 30, fontSize: 12.5 }} onClick={() => setSubTab(id)}>
             {label}
@@ -571,6 +653,20 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
               ))}
             </div>
           ))}
+          <div style={card}>
+            <strong>Instant Comic SVG Speech-Bubble Localizer (Zero Art Re-render)</strong>
+            <div style={muted}>Paste any Nano Banana 3 <code>svg_layering</code> comic SVG to extract &amp; rewrite all speech bubbles/captions into another language in place.</div>
+            <textarea rows={3} style={textareaStyle} value={svgInput} placeholder="<svg ...><text>Athens was named for me...</text></svg>" onChange={(e) => setSvgInput(e.target.value)} />
+            <div style={row}>
+              <Button variant="secondary" disabled={!svgInput.trim()} onClick={extractSvgBubbles}>Extract Speech Bubbles</Button>
+              {svgSlots.length > 0 ? <Button onClick={downloadLocalizedSvg}>Download Localized SVG ({svgSlots.length} slots)</Button> : null}
+            </div>
+            {svgSlots.map((s) => (
+              <Field key={s.index} label={`Bubble ${s.index + 1}${s.id ? ` (#${s.id})` : ""} — original: ${s.originalText.slice(0, 60)}`}>
+                <Input value={svgMap[String(s.index)] ?? ""} onChange={(e) => setSvgMap((m) => ({ ...m, [String(s.index)]: e.target.value }))} />
+              </Field>
+            ))}
+          </div>
         </div>
       ) : null}
 
@@ -620,8 +716,12 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
                 </div>
               ))}
               <div style={{ ...row, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-                <Button disabled={busy} onClick={() => void runExport("kit")}>Download KDP Submission Kit (.json)</Button>
-                <Button variant="secondary" disabled={busy} onClick={() => void runExport("html")}>Download Print Preview (.html)</Button>
+                <Input value={magnetUrl} placeholder="Optional Reader Magnet URL for EPUB back-matter" onChange={(e) => setMagnetUrl(e.target.value)} style={{ width: 290 }} />
+                <Button disabled={busy} onClick={() => void runCompileEpub()}>
+                  {book.format === "bundle" ? "Compile Box-Set Omnibus (.epub)" : "Download EPUB 3 (.epub)"}
+                </Button>
+                <Button variant="secondary" disabled={busy} onClick={() => void runExport("kit")}>KDP Submission Kit (.json)</Button>
+                <Button variant="secondary" disabled={busy} onClick={() => void runExport("html")}>Print Preview (.html)</Button>
                 <Select value={draftEdition} onChange={(e) => setDraftEdition(e.target.value as typeof draftEdition)} style={{ width: 130 }}>
                   <option value="paperback">Paperback</option>
                   <option value="ebook">Kindle eBook</option>
@@ -639,6 +739,74 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
               ) : null}
             </div>
           </Section>
+        </div>
+      ) : null}
+
+      {subTab === "launch" ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={card}>
+            <div style={{ ...row, justifyContent: "space-between" }}>
+              <div>
+                <strong>14-Day Multi-Channel Launch Playbook &amp; Amazon A+ Content</strong>
+                <div style={muted}>Generates BookTok/Reels/Shorts/Pinterest posts (plugin-social), ARC &amp; Reader Magnet emails (plugin-campaigns), 45s trailer voiceover (plugin-voice), and 5 KDP A+ Content modules (Studio Nano Banana 3).</div>
+              </div>
+              <div style={row}>
+                <Button variant="secondary" disabled={busy} onClick={() => void runBuildLaunch(false)}>
+                  {d.launchKit ? "Regenerate Playbook" : "Generate Playbook"}
+                </Button>
+                <Button disabled={busy} onClick={() => void runBuildLaunch(true)}>Generate &amp; Spawn Agent Launch Issues</Button>
+              </div>
+            </div>
+            {d.launchKit?.spawnedIssueIds.length ? (
+              <div style={muted}>Spawned {d.launchKit.spawnedIssueIds.length} Paperclip launch issue(s) for Social, Campaigns &amp; Studio agents.</div>
+            ) : null}
+          </div>
+
+          {d.launchKit ? (
+            <>
+              <Section title={`Amazon KDP A+ Content Modules (${d.launchKit.aplusModules.length})`}>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {d.launchKit.aplusModules.map((m) => (
+                    <div key={m.slot} style={card}>
+                      <strong>Slot {m.slot}: {m.kdpModuleType} ({m.dimensions})</strong>
+                      <div style={{ fontSize: 13 }}><b>{m.headline}</b> — {m.bodyCopy}</div>
+                      <div style={muted}>Studio Nano Banana 3 prompt: {m.studioNanoBanana3Prompt}</div>
+                    </div>
+                  ))}
+                </div>
+              </Section>
+
+              <Section title={`BookTok / Reels / Social Launch Calendar (${d.launchKit.socialPosts.length} posts)`}>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {d.launchKit.socialPosts.map((p, idx) => (
+                    <div key={idx} style={card}>
+                      <strong>Day {p.dayOffset >= 0 ? `+${p.dayOffset}` : p.dayOffset} · {p.channel} — {p.hook}</strong>
+                      <div style={{ fontSize: 13 }}>{p.caption}</div>
+                      <div style={muted}>Visual: {p.visualDirection} · {p.hashtags.join(" ")}</div>
+                    </div>
+                  ))}
+                </div>
+              </Section>
+
+              <Section title={`ARC & Reader Magnet Email Sequence (${d.launchKit.emailSequence.length} emails)`}>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {d.launchKit.emailSequence.map((em, idx) => (
+                    <div key={idx} style={card}>
+                      <strong>Day {em.dayOffset >= 0 ? `+${em.dayOffset}` : em.dayOffset} ({em.segment}) — {em.subject}</strong>
+                      <div style={muted}>{em.previewText}</div>
+                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", font: "inherit", fontSize: 12.5 }}>{em.body}</pre>
+                    </div>
+                  ))}
+                </div>
+              </Section>
+
+              <Section title="45-Second Book Trailer Voiceover Script (plugin-voice / Studio)">
+                <div style={card}>
+                  <pre style={{ margin: 0, whiteSpace: "pre-wrap", font: "inherit", fontSize: 12.5 }}>{d.launchKit.voiceTrailerScript}</pre>
+                </div>
+              </Section>
+            </>
+          ) : null}
         </div>
       ) : null}
 
