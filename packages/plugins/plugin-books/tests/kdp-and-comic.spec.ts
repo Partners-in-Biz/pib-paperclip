@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { NAMESPACE, NAMESPACE_SLUG, PLUGIN_ID } from "../src/namespace.js";
 import {
   calculateKdpCoverSpec,
   estimateKdpRoyalties,
@@ -193,7 +196,7 @@ describe("Nano Banana 3 Comic Engine, Canvas Cards & Pipelines", () => {
     expect(buildPipelineStages(sampleBook({ format: "bundle", bundleBookIds: ["b1", "b2"] }))).toHaveLength(3);
   });
 
-  it("documents every registered agent tool in the books skill", () => {
+  it("documents every registered agent tool in the books skill and qualifies migration schema", () => {
     expect(BOOKS_TOOLS.length).toBeGreaterThanOrEqual(15);
     const md = SKILLS[0]!.markdown;
     for (const tool of BOOKS_TOOLS) {
@@ -201,5 +204,10 @@ describe("Nano Banana 3 Comic Engine, Canvas Cards & Pipelines", () => {
         expect(md).toContain(tool.name);
       }
     }
+    const sql = readFileSync(new URL("../migrations/0001_books_init.sql", import.meta.url), "utf8");
+    const expectedNs = `plugin_${NAMESPACE_SLUG}_${createHash("sha256").update(PLUGIN_ID).digest("hex").slice(0, 10)}`;
+    expect(NAMESPACE).toBe(expectedNs);
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS ${NAMESPACE}.books`);
+    expect(sql).not.toMatch(/CREATE TABLE IF NOT EXISTS (?!plugin_books_f36bbbb46a\.)/);
   });
 });
