@@ -1,7 +1,7 @@
 -- Initial schema for PiB Books and Amazon KDP publishing empire.
 -- Keep SQL comments free of apostrophes to satisfy host migration rules.
 
-CREATE TABLE IF NOT EXISTS imprints (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.imprints (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   name text NOT NULL,
@@ -17,9 +17,9 @@ CREATE TABLE IF NOT EXISTS imprints (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS imprints_company_idx ON imprints (company_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS imprints_company_idx ON plugin_books_f36bbbb46a.imprints (company_id, created_at DESC);
 
-CREATE TABLE IF NOT EXISTS series (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.series (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   imprint_id text,
@@ -39,9 +39,9 @@ CREATE TABLE IF NOT EXISTS series (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS series_company_idx ON series (company_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS series_company_idx ON plugin_books_f36bbbb46a.series (company_id, created_at DESC);
 
-CREATE TABLE IF NOT EXISTS books (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.books (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   imprint_id text,
@@ -84,10 +84,10 @@ CREATE TABLE IF NOT EXISTS books (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS books_company_status_idx ON books (company_id, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS books_series_idx ON books (company_id, series_id, series_order);
+CREATE INDEX IF NOT EXISTS books_company_status_idx ON plugin_books_f36bbbb46a.books (company_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS books_series_idx ON plugin_books_f36bbbb46a.books (company_id, series_id, series_order);
 
-CREATE TABLE IF NOT EXISTS book_bible_entries (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.book_bible_entries (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   book_id text,
@@ -101,10 +101,10 @@ CREATE TABLE IF NOT EXISTS book_bible_entries (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS bible_book_idx ON book_bible_entries (company_id, book_id);
-CREATE INDEX IF NOT EXISTS bible_series_idx ON book_bible_entries (company_id, series_id);
+CREATE INDEX IF NOT EXISTS bible_book_idx ON plugin_books_f36bbbb46a.book_bible_entries (company_id, book_id);
+CREATE INDEX IF NOT EXISTS bible_series_idx ON plugin_books_f36bbbb46a.book_bible_entries (company_id, series_id);
 
-CREATE TABLE IF NOT EXISTS book_chapters (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.book_chapters (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   book_id text NOT NULL,
@@ -117,9 +117,9 @@ CREATE TABLE IF NOT EXISTS book_chapters (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS chapters_book_pos_idx ON book_chapters (company_id, book_id, position);
+CREATE INDEX IF NOT EXISTS chapters_book_pos_idx ON plugin_books_f36bbbb46a.book_chapters (company_id, book_id, position);
 
-CREATE TABLE IF NOT EXISTS book_pages (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.book_pages (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   book_id text NOT NULL,
@@ -137,9 +137,9 @@ CREATE TABLE IF NOT EXISTS book_pages (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS pages_book_num_idx ON book_pages (company_id, book_id, page_number);
+CREATE INDEX IF NOT EXISTS pages_book_num_idx ON plugin_books_f36bbbb46a.book_pages (company_id, book_id, page_number);
 
-CREATE TABLE IF NOT EXISTS book_research (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.book_research (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   niche text NOT NULL,
@@ -163,9 +163,9 @@ CREATE TABLE IF NOT EXISTS book_research (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS research_company_idx ON book_research (company_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS research_company_idx ON plugin_books_f36bbbb46a.book_research (company_id, updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS kdp_royalties (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.kdp_royalties (
   id text PRIMARY KEY,
   company_id text NOT NULL,
   book_id text,
@@ -183,10 +183,10 @@ CREATE TABLE IF NOT EXISTS kdp_royalties (
   source text NOT NULL DEFAULT 'csv_import',
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS royalties_company_date_idx ON kdp_royalties (company_id, period_date DESC);
-CREATE INDEX IF NOT EXISTS royalties_book_idx ON kdp_royalties (company_id, book_id);
+CREATE INDEX IF NOT EXISTS royalties_company_date_idx ON plugin_books_f36bbbb46a.kdp_royalties (company_id, period_date DESC);
+CREATE INDEX IF NOT EXISTS royalties_book_idx ON plugin_books_f36bbbb46a.kdp_royalties (company_id, book_id);
 
-CREATE TABLE IF NOT EXISTS kdp_connector_config (
+CREATE TABLE IF NOT EXISTS plugin_books_f36bbbb46a.kdp_connector_config (
   company_id text PRIMARY KEY,
   kdp_account_label text NOT NULL DEFAULT '',
   default_marketplace text NOT NULL DEFAULT 'US',
