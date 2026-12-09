@@ -175,8 +175,8 @@ describe("person-caused wake classes database support", () => {
     expect(s ? [userId, s.ownerId] : [userId]).toContain(context.pluginCallerUserId);
   }
 
-  const agentKeyActor = (s: Seed, agentId: string, runId: string): Actor => ({
-    type: "agent", companyId: s.companyId, agentId, runId, source: "agent_key",
+  const agentActor = (s: Seed, agentId: string, runId: string, source: "agent_jwt" | "agent_key"): Actor => ({
+    type: "agent", companyId: s.companyId, agentId, runId, source,
     onBehalfOfUserId: s.memberId, onBehalfOfMemberships: s.memberships,
   }) as unknown as Actor;
 
@@ -236,18 +236,32 @@ describe("person-caused wake classes database support", () => {
     expectPerson(await wokenClass(s.companyId, s.agentY, s.memberId), s.memberId, s);
   });
 
-  it("7 agent key: X's run that works for M comments on Y's task; Y's run is not agent service", async () => {
-    const s = await seed();
-    // X's run is started by M's manual wake, so the causing run carries M's class.
+  /** X's run, started by M's manual wake, so it carries M's class; and a task of Y's that names nobody. */
+  async function memberRunOfX(s: Seed) {
     const wake = await as(await boardFor(s.memberId)).post(`/api/agents/${s.agentX}/wakeup`).send(memberWakeBody);
     expect(wake.status, JSON.stringify(wake.body)).toBe(202);
     const xRunId = await runOfWake(s.agentX, s.memberId);
     const issueId = await issue(s, s.agentY, "todo", { createdByUserId: null, responsibleUserId: null });
-    const res = await as(agentKeyActor(s, s.agentX, xRunId)).post(`/api/issues/${issueId}/comments`).send({ body: "Over to Y." });
+    return { xRunId, issueId };
+  }
+
+  it("7 run token: X's run that works for M comments on Y's task; Y's run copies M's class", async () => {
+    const s = await seed();
+    const { xRunId, issueId } = await memberRunOfX(s);
+    const res = await as(agentActor(s, s.agentX, xRunId, "agent_jwt")).post(`/api/issues/${issueId}/comments`).send({ body: "Over to Y." });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     const yClass = await wokenClass(s.companyId, s.agentY, s.agentX);
     expect(yClass.pluginCallerKind).not.toBe("agent_service");
     expectPerson(yClass, s.memberId, s);
+  });
+
+  it("7 agent key with a run header: the header proves no run (PAR-17662 rule 2); Y's run is none, never agent service", async () => {
+    const s = await seed();
+    const { xRunId, issueId } = await memberRunOfX(s);
+    const res = await as(agentActor(s, s.agentX, xRunId, "agent_key")).post(`/api/issues/${issueId}/comments`).send({ body: "Over to Y." });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const yClass = await wokenClass(s.companyId, s.agentY, s.agentX);
+    expect(yClass.pluginCallerKind).toBe("none");
   });
 
   it("8 connection intent: M declines the connection Y asked for (POST /connection-intents/:id/decline)", async () => {

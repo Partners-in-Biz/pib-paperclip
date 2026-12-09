@@ -46,10 +46,15 @@ describe("wake causing actor", () => {
   });
 
   it("maps the signed-in actor of a request", () => {
-    expect(wakeCausingActorFromActor({ actorType: "user", actorId: "user-1", agentId: null, runId: null }))
+    expect(wakeCausingActorFromActor({ actorType: "user", actorId: "user-1", agentId: null, runId: null, actorSource: "session" }))
       .toEqual({ type: "user", userId: "user-1" });
-    expect(wakeCausingActorFromActor({ actorType: "agent", actorId: "agent-1", agentId: "agent-1", runId: "run-1" }))
+    expect(wakeCausingActorFromActor({ actorType: "agent", actorId: "agent-1", agentId: "agent-1", runId: "run-1", actorSource: "agent_jwt" }))
       .toEqual({ type: "agent", agentId: "agent-1", runId: "run-1" });
+  });
+
+  it("names an agent's run only when its run token proved it (PAR-17662 rule 2)", () => {
+    expect(wakeCausingActorFromActor({ actorType: "agent", actorId: "agent-1", agentId: "agent-1", runId: "run-1", actorSource: "agent_key" }))
+      .toEqual({ type: "agent", agentId: "agent-1", runId: null });
   });
 
   it("maps a generic actor reference, falling back to the caller's named origin", () => {

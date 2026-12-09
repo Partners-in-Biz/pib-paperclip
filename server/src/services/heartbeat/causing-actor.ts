@@ -112,11 +112,19 @@ export interface CausingRequestActor {
   actorId: string;
   agentId?: string | null;
   runId?: string | null;
+  /** How the actor signed in; only `agent_jwt` (the run's own token) proves `runId`. */
+  actorSource: string;
 }
 
+/**
+ * The cause of a wake a request leads to. An agent names its run only when
+ * its own run token proved it (`provenActorRunId`, PAR-17662): a long-lived
+ * key's run header is not proof, so that wake names no run.
+ */
 export function wakeCausingActorFromActor(actor: CausingRequestActor): ClassedWakeCausingActor {
   if (actor.actorType === "user") return { type: "user", userId: actor.actorId };
-  return { type: "agent", agentId: actor.agentId ?? actor.actorId, runId: actor.runId ?? null };
+  const runId = actor.actorSource === "agent_jwt" ? actor.runId?.trim() || null : null;
+  return { type: "agent", agentId: actor.agentId ?? actor.actorId, runId };
 }
 
 /**
