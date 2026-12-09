@@ -116,6 +116,17 @@ describe("deleteMail", () => {
     await expect(deleteMail(env, "co", Array.from({ length: MAX_DELETE_AT_ONCE + 1 }, (_, i) => `m${i}`))).rejects.toThrow(/at most/);
     await expect(deleteMail(env, "co", ["nope"])).resolves.toEqual({ deleted: 0, failed: [] });
   });
+  it("leaves a draft to its own Delete, so a linked one cannot skip the reason (PAR-17319)", async () => {
+    const linked = row({ id: "d1", direction: "outbound", status: "draft", gmail_message_id: null, draft: { supportCaseId: "case-1", issueId: "iss-1" } } as Partial<MessageRow>);
+    const queued = row({ id: "d2", direction: "outbound", status: "queued", gmail_message_id: null } as Partial<MessageRow>);
+    const { env, calls, removed } = fakeEnv([linked, queued, row()], () => new Response("{}", { status: 200 }));
+    const out = await deleteMail(env, "co", ["d1", "d2", "m1"]);
+    expect(out.deleted).toBe(1);
+    expect(out.failed.map((f) => f.id)).toEqual(["d1", "d2"]);
+    expect(out.failed[0]!.error).toMatch(/open it and use its Delete/);
+    expect(removed).toEqual([["m1"]]);
+    expect(calls).toHaveLength(1);
+  });
 
 });
 

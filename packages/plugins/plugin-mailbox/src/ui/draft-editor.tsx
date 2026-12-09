@@ -44,6 +44,8 @@ interface Props {
 const MAX_FILE_BYTES = 7 * 1024 * 1024;
 const MAX_FILES = 10;
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+/** The server's answer when a draft needs a reason to be deleted (`reasonOf` in draft-edit.ts). */
+const REASON_ASKED = /Say why, in a few words/;
 
 const size = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 const same = (a: Address[], b: Address[]) => a.length === b.length && a.every((row, i) => row.email.toLowerCase() === b[i]!.email.toLowerCase());
@@ -173,7 +175,10 @@ function RecipientField({ label, values, onChange, search }: { label: string; va
   );
 }
 
-export function DraftEditor({ draft, from, drafter, agentDrafted, linked = false, canSend, onClose, onChanged }: Props) {
+export function DraftEditor({ draft, from, drafter, agentDrafted, linked: linkedProp = false, canSend, onClose, onChanged }: Props) {
+  // The server knows every link (also one the page has not loaded yet): when it asks for a reason, the reason panel opens.
+  const [askedForReason, setAskedForReason] = useState(false);
+  const linked = linkedProp || askedForReason;
   const needsReason = agentDrafted || linked;
   const update = useMailboxAction("mailbox.update-draft");
   const send = useMailboxAction("mailbox.send-draft");
@@ -291,7 +296,16 @@ export function DraftEditor({ draft, from, drafter, agentDrafted, linked = false
   });
   const discard = () => act(async () => {
     if (!needsReason && !window.confirm("Delete this draft?")) return "Draft kept";
-    await remove({ messageId: draft.id, reason });
+    try {
+      await remove({ messageId: draft.id, reason });
+    } catch (err) {
+      if (!needsReason && REASON_ASKED.test(errorText(err))) {
+        setAskedForReason(true);
+        setPanel("delete");
+        throw new Error("A task or support case waits on this draft: say why you delete it.");
+      }
+      throw err;
+    }
     return agentDrafted ? "Draft deleted. The agent was told why." : linked ? "Draft deleted. The linked task was told why." : "Draft deleted";
   });
 

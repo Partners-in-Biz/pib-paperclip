@@ -895,6 +895,8 @@ export function draftView(row: RecentMessageRow) {
     use_signature: draft.useSignature === true,
     files: draft.fileList ?? [],
     rewrite_requested: draft.rewrite ? { note: draft.rewrite.note, requested_at: draft.rewrite.requestedAt } : null,
+    // An issue or a support case waits on it, so deleting it needs a reason (PAR-17319). The thread's Reply-needed issue comes from the task links.
+    linked: Boolean(draft.issueId || draft.supportCaseId || draft.sourceIssueId),
   };
 }
 
