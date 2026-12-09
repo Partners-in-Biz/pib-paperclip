@@ -1,0 +1,594 @@
+import { useMemo, useState, type CSSProperties } from "react";
+import { usePluginAction, usePluginData } from "@paperclipai/plugin-sdk/ui";
+import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@partnersinbiz/pib-plugin-ui";
+import {
+  BOOK_STATUSES,
+  COMIC_ART_STYLES,
+  COMIC_LAYOUTS,
+  KDP_PAPER_STOCKS,
+  KDP_TRIM_SIZES,
+  type BibleEntryRecord,
+  type BookPageRecord,
+  type BookRecord,
+  type ChapterRecord,
+  type ComicPanel,
+  type KdpPaperStock,
+} from "../domain.js";
+import type { KdpCoverSpec, KdpPreflightReport, KdpRoyaltyEstimate, PnlSummary } from "../kdp-math.js";
+
+interface BookDetailData {
+  book: BookRecord;
+  bible: BibleEntryRecord[];
+  chapters: ChapterRecord[];
+  pages: BookPageRecord[];
+  coverSpec: KdpCoverSpec;
+  royaltyEst: KdpRoyaltyEstimate;
+  preflight: KdpPreflightReport;
+  pnl: PnlSummary;
+}
+
+const card: CSSProperties = {
+  padding: 14,
+  borderRadius: 12,
+  border: "1px solid var(--border)",
+  background: "var(--card)",
+  display: "grid",
+  gap: 10,
+};
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
+const muted: CSSProperties = { fontSize: 12, color: "var(--muted-foreground)" };
+const textareaStyle: CSSProperties = {
+  width: "100%",
+  boxSizing: "border-box",
+  font: "inherit",
+  fontSize: 12.5,
+  padding: 8,
+  borderRadius: 8,
+  border: "1px solid var(--border)",
+  background: "transparent",
+  color: "inherit",
+  resize: "vertical",
+};
+
+function downloadFile(name: string, content: string, mime: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const money = (cents: number, cur = "USD") => `${cur === "USD" ? "$" : `${cur} `}${(cents / 100).toFixed(2)}`;
+
+export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { companyId: string; bookId: string; onBack: () => void; onChanged: () => void }) {
+  const [rev, setRev] = useState(0);
+  const [subTab, setSubTab] = useState<"meta" | "bible" | "content" | "preflight">("meta");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; tone: "success" | "danger" } | null>(null);
+  const [compiledPrompt, setCompiledPrompt] = useState<string | null>(null);
+
+  const detail = usePluginData<BookDetailData>("book-detail", useMemo(() => ({ companyId, bookId, rev }), [companyId, bookId, rev]));
+  const updateBook = usePluginAction("update-book");
+  const spawnPipeline = usePluginAction("spawn-pipeline");
+  const upsertBible = usePluginAction("upsert-bible");
+  const upsertChapter = usePluginAction("upsert-chapter");
+  const upsertPage = usePluginAction("upsert-page");
+  const comicPrompt = usePluginAction("comic-prompt");
+  const exportKit = usePluginAction("export-kit");
+
+  const d = detail.data;
+  const book = d?.book;
+
+  // Editable metadata state (lazy-initialized from loaded book)
+  const [metaDraft, setMetaDraft] = useState<{
+    title: string;
+    subtitle: string;
+    authorName: string;
+    status: string;
+    descriptionHtml: string;
+    categoriesText: string;
+    keywordsText: string;
+    trimSize: string;
+    paperStock: KdpPaperStock;
+    targetPages: string;
+    ebookPrice: string;
+    listPrice: string;
+    coverAssetId: string;
+    wrapCoverAssetId: string;
+    asin: string;
+    aiText: string;
+    aiImages: string;
+  } | null>(null);
+
+  const form = metaDraft ?? (book ? {
+    title: book.title,
+    subtitle: book.subtitle,
+    authorName: book.authorName,
+    status: book.status,
+    descriptionHtml: book.descriptionHtml,
+    categoriesText: book.categories.join("\n"),
+    keywordsText: book.keywords.join("\n"),
+    trimSize: book.trimSize,
+    paperStock: book.paperStock,
+    targetPages: String(book.targetPages),
+    ebookPrice: (book.ebookPriceCents / 100).toFixed(2),
+    listPrice: (book.listPriceCents / 100).toFixed(2),
+    coverAssetId: book.coverAssetId ?? "",
+    wrapCoverAssetId: book.wrapCoverAssetId ?? "",
+    asin: book.asin ?? "",
+    aiText: book.aiDisclosure.text ?? "",
+    aiImages: book.aiDisclosure.images ?? "",
+  } : null);
+
+  // Quick add forms for Bible, Chapter, Comic Page
+  const [bibleName, setBibleName] = useState("");
+  const [bibleType, setBibleType] = useState<"character" | "location" | "style" | "fact" | "glossary">("character");
+  const [bibleSummary, setBibleSummary] = useState("");
+  const [bibleVisual, setBibleVisual] = useState("");
+  const [bibleRefs, setBibleRefs] = useState("");
+
+  const [chTitle, setChTitle] = useState("");
+  const [chOutline, setChOutline] = useState("");
+  const [chContent, setChContent] = useState("");
+
+  const [pgLayout, setPgLayout] = useState("dynamic-3");
+  const [pgGutter, setPgGutter] = useState<"clean" | "dynamic-bolt" | "borderless" | "watercolor-bleed">("dynamic-bolt");
+  const [pgStyle, setPgStyle] = useState("watercolor-comic");
+  const [pgPanel1, setPgPanel1] = useState("");
+  const [pgCaption1, setPgCaption1] = useState("");
+  const [pgPanel2, setPgPanel2] = useState("");
+  const [pgDialogue2, setPgDialogue2] = useState("");
+
+  const refreshAll = () => {
+    setRev((n) => n + 1);
+    onChanged();
+  };
+
+  if (!d || !book || !form) {
+    return (
+      <div style={card}>
+        <div style={{ ...row, justifyContent: "space-between" }}>
+          <strong>Loading book workspace…</strong>
+          <Button variant="secondary" onClick={onBack}>Back</Button>
+        </div>
+      </div>
+    );
+  }
+
+  const curBook = book;
+  const curDetail = d;
+  const isVisual = curBook.format === "comic" || curBook.format === "illustrated";
+
+  async function saveMeta() {
+    if (!form) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await updateBook({
+        companyId,
+        bookId,
+        title: form.title,
+        subtitle: form.subtitle,
+        authorName: form.authorName,
+        status: form.status,
+        descriptionHtml: form.descriptionHtml,
+        categories: form.categoriesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 3),
+        keywords: form.keywordsText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 7),
+        trimSize: form.trimSize,
+        paperStock: form.paperStock,
+        targetPages: Math.max(24, Number.parseInt(form.targetPages, 10) || 36),
+        ebookPriceCents: Math.max(99, Math.round((Number.parseFloat(form.ebookPrice) || 4.99) * 100)),
+        listPriceCents: Math.max(99, Math.round((Number.parseFloat(form.listPrice) || 12.99) * 100)),
+        coverAssetId: form.coverAssetId.trim() || null,
+        wrapCoverAssetId: form.wrapCoverAssetId.trim() || null,
+        asin: form.asin.trim() || null,
+        aiDisclosure: {
+          ...(form.aiText ? { text: form.aiText } : {}),
+          ...(form.aiImages ? { images: form.aiImages } : {}),
+          toolsUsed: "Paperclip Studio (Nano Banana 3)",
+        },
+      });
+      setMetaDraft(null);
+      refreshAll();
+      setMsg({ text: "Book saved.", tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runSpawnPipeline() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await spawnPipeline({ companyId, bookId })) as { issueIds: string[] };
+      refreshAll();
+      setMsg({ text: `Created ${out.issueIds.length} agent pipeline issues in Paperclip Projects.`, tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addBible() {
+    if (!bibleName.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await upsertBible({
+        companyId,
+        bookId: curBook.id,
+        seriesId: curBook.seriesId,
+        entryType: bibleType,
+        name: bibleName.trim(),
+        summary: bibleSummary.trim(),
+        visualPrompt: bibleVisual.trim(),
+        referenceAssetIds: bibleRefs.split(",").map((s) => s.trim()).filter(Boolean),
+      })) as { characterSheetPrompt?: string | null };
+      setBibleName("");
+      setBibleSummary("");
+      setBibleVisual("");
+      setBibleRefs("");
+      if (out.characterSheetPrompt) setCompiledPrompt(out.characterSheetPrompt);
+      refreshAll();
+      setMsg({ text: "Added Bible entry (Nano Banana 3 turnaround prompt ready below).", tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addChapter() {
+    if (!chTitle.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await upsertChapter({
+        companyId,
+        bookId: curBook.id,
+        position: curDetail.chapters.length + 1,
+        title: chTitle.trim(),
+        outline: chOutline.trim(),
+        contentMd: chContent,
+        status: chContent.trim() ? "draft" : "outline",
+      });
+      setChTitle("");
+      setChOutline("");
+      setChContent("");
+      refreshAll();
+      setMsg({ text: "Chapter added.", tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addComicPage() {
+    if (!pgPanel1.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const panels: ComicPanel[] = [
+        { panelNumber: 1, shot: "wide establishing", visual: pgPanel1.trim(), ...(pgCaption1.trim() ? { caption: pgCaption1.trim() } : {}) },
+      ];
+      if (pgPanel2.trim()) {
+        panels.push({
+          panelNumber: 2,
+          shot: "dramatic close-up",
+          visual: pgPanel2.trim(),
+          ...(pgDialogue2.trim() ? { dialogue: [{ speaker: "Lead", text: pgDialogue2.trim(), style: "speech" }] } : {}),
+        });
+      }
+      await upsertPage({
+        companyId,
+        bookId: curBook.id,
+        pageNumber: curDetail.pages.length + 1,
+        layoutTemplate: pgLayout,
+        gutterStyle: pgGutter,
+        artStyle: pgStyle,
+        panels,
+        status: "scripted",
+      });
+      setPgPanel1("");
+      setPgCaption1("");
+      setPgPanel2("");
+      setPgDialogue2("");
+      refreshAll();
+      setMsg({ text: `Added Page ${curDetail.pages.length + 1}.`, tone: "success" });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function buildPagePrompt(pageNumber: number, editableSvg: boolean) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await comicPrompt({ companyId, bookId: curBook.id, pageNumber, editableSvg })) as { prompt: string; recommendedRatio: string; recommendedResolution: string; referenceAssetIds: string[] };
+      setCompiledPrompt(
+        `[Nano Banana 3 · ${out.recommendedRatio} · ${out.recommendedResolution}${editableSvg ? " · task: svg_layering" : ""}${out.referenceAssetIds.length ? ` · refs: ${out.referenceAssetIds.join(", ")}` : ""}]\n\n${out.prompt}`,
+      );
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runExport(kind: "kit" | "html") {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await exportKit({ companyId, bookId: curBook.id })) as { kit: unknown; printHtml: string };
+      const slug = curBook.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "book";
+      if (kind === "kit") {
+        downloadFile(`${slug}-kdp-submission-kit.json`, JSON.stringify(out.kit, null, 2), "application/json");
+      } else {
+        downloadFile(`${slug}-print-preview.html`, out.printHtml, "text/html");
+      }
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "grid", gap: 14 }}>
+      <div style={{ ...row, justifyContent: "space-between" }}>
+        <div>
+          <strong style={{ fontSize: 17 }}>{book.title}</strong>
+          <div style={muted}>
+            {book.format} · {book.status} · {book.trimSize} ({book.targetPages}p {book.paperStock}) · Preflight: {d.preflight.ready ? "READY" : `${d.preflight.failCount} blocker(s)`}
+          </div>
+        </div>
+        <div style={row}>
+          <Button variant="secondary" disabled={busy} onClick={() => void runSpawnPipeline()}>
+            {book.pipelineIssueIds.length ? `Spawn more issues (${book.pipelineIssueIds.length})` : "Spawn Agent Pipeline"}
+          </Button>
+          <Button variant="secondary" onClick={onBack}>Back to Catalog</Button>
+        </div>
+      </div>
+
+      {msg ? <PageMessage tone={msg.tone} message={msg.text} /> : null}
+
+      <div style={row}>
+        {([
+          ["meta", "Brief & KDP Metadata"],
+          ["bible", `Character & World Bible (${d.bible.length})`],
+          ["content", isVisual ? `Comic / Illustrated Pages (${d.pages.length})` : `Chapters (${d.chapters.length})`],
+          ["preflight", `Cover Calc, Preflight & Export (${d.preflight.passCount}/${d.preflight.checks.length})`],
+        ] as const).map(([id, label]) => (
+          <Button key={id} variant={subTab === id ? "primary" : "secondary"} style={{ height: 30, fontSize: 12.5 }} onClick={() => setSubTab(id)}>
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {subTab === "meta" ? (
+        <div style={card}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+            <Field label="Title"><Input value={form.title} onChange={(e) => setMetaDraft({ ...form, title: e.target.value })} /></Field>
+            <Field label="Subtitle"><Input value={form.subtitle} onChange={(e) => setMetaDraft({ ...form, subtitle: e.target.value })} /></Field>
+            <Field label="Author / Pen Name"><Input value={form.authorName} onChange={(e) => setMetaDraft({ ...form, authorName: e.target.value })} /></Field>
+            <Field label="Stage">
+              <Select value={form.status} onChange={(e) => setMetaDraft({ ...form, status: e.target.value })}>
+                {BOOK_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+              </Select>
+            </Field>
+            <Field label="KDP Trim Size">
+              <Select value={form.trimSize} onChange={(e) => setMetaDraft({ ...form, trimSize: e.target.value })}>
+                {KDP_TRIM_SIZES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Paper Stock">
+              <Select value={form.paperStock} onChange={(e) => setMetaDraft({ ...form, paperStock: e.target.value as KdpPaperStock })}>
+                {KDP_PAPER_STOCKS.map((p) => <option key={p} value={p}>{p}</option>)}
+              </Select>
+            </Field>
+            <Field label="Target Pages (24–828)"><Input type="number" value={form.targetPages} onChange={(e) => setMetaDraft({ ...form, targetPages: e.target.value })} /></Field>
+            <Field label="Kindle eBook Price ($)"><Input value={form.ebookPrice} onChange={(e) => setMetaDraft({ ...form, ebookPrice: e.target.value })} /></Field>
+            <Field label="Print List Price ($)"><Input value={form.listPrice} onChange={(e) => setMetaDraft({ ...form, listPrice: e.target.value })} /></Field>
+            <Field label="Amazon ASIN"><Input value={form.asin} placeholder="B0..." onChange={(e) => setMetaDraft({ ...form, asin: e.target.value })} /></Field>
+            <Field label="Studio Front Cover Asset ID"><Input value={form.coverAssetId} onChange={(e) => setMetaDraft({ ...form, coverAssetId: e.target.value })} /></Field>
+            <Field label="Studio Wrap Cover Asset ID"><Input value={form.wrapCoverAssetId} onChange={(e) => setMetaDraft({ ...form, wrapCoverAssetId: e.target.value })} /></Field>
+            <Field label="KDP AI Disclosure (Text)">
+              <Select value={form.aiText} onChange={(e) => setMetaDraft({ ...form, aiText: e.target.value })}>
+                <option value="">Not answered</option>
+                <option value="none">No AI</option>
+                <option value="ai_assisted">AI-assisted</option>
+                <option value="ai_generated">AI-generated</option>
+              </Select>
+            </Field>
+            <Field label="KDP AI Disclosure (Images)">
+              <Select value={form.aiImages} onChange={(e) => setMetaDraft({ ...form, aiImages: e.target.value })}>
+                <option value="">Not answered</option>
+                <option value="none">No AI</option>
+                <option value="ai_assisted">AI-assisted</option>
+                <option value="ai_generated">AI-generated</option>
+              </Select>
+            </Field>
+          </div>
+          <Field label="Amazon Book Description / Blurb (<= 4,000 chars)">
+            <textarea rows={4} style={textareaStyle} value={form.descriptionHtml} onChange={(e) => setMetaDraft({ ...form, descriptionHtml: e.target.value })} />
+          </Field>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Field label="3 KDP Browse Categories (one per line)">
+              <textarea rows={3} style={textareaStyle} value={form.categoriesText} placeholder="Juvenile Nonfiction / History / Ancient&#10;Comics & Graphic Novels / Educational" onChange={(e) => setMetaDraft({ ...form, categoriesText: e.target.value })} />
+            </Field>
+            <Field label="7 KDP Backend Keyword Slots (one per line, <= 50 chars each)">
+              <textarea rows={5} style={textareaStyle} value={form.keywordsText} placeholder="ancient greece graphic novel kids&#10;athena history comic middle school" onChange={(e) => setMetaDraft({ ...form, keywordsText: e.target.value })} />
+            </Field>
+          </div>
+          <div style={row}>
+            <Button disabled={busy} onClick={() => void saveMeta()}>Save Book Metadata</Button>
+            <span style={muted}>
+              Est. Royalties: eBook {Math.round(d.royaltyEst.ebookRoyaltyRate * 100)}% ({money(d.royaltyEst.ebookNetCents)} net) · Print ({money(d.royaltyEst.printNetCents)} net, min list {money(d.royaltyEst.minPrintListCents)})
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {subTab === "bible" ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={card}>
+            <strong>Add Character / World / Style Bible Entry</strong>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
+              <Field label="Name"><Input value={bibleName} placeholder="Athena" onChange={(e) => setBibleName(e.target.value)} /></Field>
+              <Field label="Type">
+                <Select value={bibleType} onChange={(e) => setBibleType(e.target.value as typeof bibleType)}>
+                  <option value="character">Character</option>
+                  <option value="location">Location</option>
+                  <option value="style">Style rule</option>
+                  <option value="fact">Curriculum / Fact</option>
+                  <option value="glossary">Glossary</option>
+                </Select>
+              </Field>
+              <Field label="Studio Reference Asset IDs (comma-separated)"><Input value={bibleRefs} placeholder="asset-id-1, asset-id-2" onChange={(e) => setBibleRefs(e.target.value)} /></Field>
+            </div>
+            <Field label="Summary / Lore"><Input value={bibleSummary} placeholder="Goddess of War and Wisdom, guardian of Athens" onChange={(e) => setBibleSummary(e.target.value)} /></Field>
+            <Field label="Visual Continuity Prompt (passed to Nano Banana 3 on every page)">
+              <textarea rows={2} style={textareaStyle} value={bibleVisual} placeholder="White pleated Greek chiton with gold geometric trim, bronze Corinthian helmet, round shield and wooden spear, long dark wavy hair" onChange={(e) => setBibleVisual(e.target.value)} />
+            </Field>
+            <div><Button disabled={busy || !bibleName.trim()} onClick={() => void addBible()}>Add Bible Entry</Button></div>
+          </div>
+          {d.bible.map((entry) => (
+            <div key={entry.id} style={card}>
+              <div style={{ ...row, justifyContent: "space-between" }}>
+                <strong>{entry.name} <span style={muted}>({entry.entryType})</span></strong>
+                <span style={muted}>{entry.referenceAssetIds.length} Studio ref(s)</span>
+              </div>
+              {entry.summary ? <div style={{ fontSize: 13 }}>{entry.summary}</div> : null}
+              {entry.visualPrompt ? <div style={muted}>Visual: {entry.visualPrompt}</div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {subTab === "content" && isVisual ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={card}>
+            <strong>Add Comic / Illustrated Page (Nano Banana 3 Storyboard)</strong>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
+              <Field label="Panel Layout">
+                <Select value={pgLayout} onChange={(e) => setPgLayout(e.target.value)}>
+                  {COMIC_LAYOUTS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                </Select>
+              </Field>
+              <Field label="Gutter Style">
+                <Select value={pgGutter} onChange={(e) => setPgGutter(e.target.value as typeof pgGutter)}>
+                  <option value="clean">Clean white borders</option>
+                  <option value="dynamic-bolt">Dynamic lightning split</option>
+                  <option value="borderless">Full-bleed cinematic</option>
+                  <option value="watercolor-bleed">Watercolor vignette bleed</option>
+                </Select>
+              </Field>
+              <Field label="Art Style">
+                <Select value={pgStyle} onChange={(e) => setPgStyle(e.target.value)}>
+                  {COMIC_ART_STYLES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </Select>
+              </Field>
+            </div>
+            <Field label="Panel 1 Visual (establishing scene)"><Input value={pgPanel1} placeholder="Athena standing on rocky overlook above sunlit Acropolis in 480 BCE" onChange={(e) => setPgPanel1(e.target.value)} /></Field>
+            <Field label="Panel 1 Narrative Caption"><Input value={pgCaption1} placeholder="480 B.C.E. Ancient Greece. Every city-state honored a guardian god." onChange={(e) => setPgCaption1(e.target.value)} /></Field>
+            <Field label="Panel 2 Visual (optional beat)"><Input value={pgPanel2} placeholder="Athens in flames as Persian armies march toward the temples" onChange={(e) => setPgPanel2(e.target.value)} /></Field>
+            <Field label="Panel 2 Speech Bubble (optional)"><Input value={pgDialogue2} placeholder="No... my city!" onChange={(e) => setPgDialogue2(e.target.value)} /></Field>
+            <div><Button disabled={busy || !pgPanel1.trim()} onClick={() => void addComicPage()}>Add Page {d.pages.length + 1}</Button></div>
+          </div>
+          {d.pages.map((p) => (
+            <div key={p.id} style={card}>
+              <div style={{ ...row, justifyContent: "space-between" }}>
+                <strong>Page {p.pageNumber} · {p.layoutTemplate} · {p.gutterStyle}</strong>
+                <div style={row}>
+                  <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => void buildPagePrompt(p.pageNumber, false)}>Nano Banana 3 Prompt (4K PNG)</Button>
+                  <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => void buildPagePrompt(p.pageNumber, true)}>Editable SVG Bubbles Prompt</Button>
+                </div>
+              </div>
+              <div style={muted}>Style: {p.artStyle} · Status: {p.status}{p.studioAssetId ? ` · Studio PNG: ${p.studioAssetId}` : ""}{p.svgAssetId ? ` · Editable SVG: ${p.svgAssetId}` : ""}</div>
+              {p.panels.map((pan) => (
+                <div key={pan.panelNumber} style={{ fontSize: 12.5, padding: "6px 8px", borderRadius: 6, background: "var(--background)", border: "1px solid var(--border)" }}>
+                  <strong>Panel {pan.panelNumber} ({pan.shot}):</strong> {pan.visual}
+                  {pan.caption ? <div style={muted}>Caption: &ldquo;{pan.caption}&rdquo;</div> : null}
+                  {pan.dialogue?.map((dl, idx) => <div key={idx} style={muted}>{dl.speaker}: &ldquo;{dl.text}&rdquo;</div>)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {subTab === "content" && !isVisual ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={card}>
+            <strong>Add Chapter {d.chapters.length + 1}</strong>
+            <Field label="Chapter Title"><Input value={chTitle} onChange={(e) => setChTitle(e.target.value)} /></Field>
+            <Field label="Outline / Beat Sheet"><textarea rows={2} style={textareaStyle} value={chOutline} onChange={(e) => setChOutline(e.target.value)} /></Field>
+            <Field label="Draft Manuscript (Markdown)"><textarea rows={5} style={textareaStyle} value={chContent} onChange={(e) => setChContent(e.target.value)} /></Field>
+            <div><Button disabled={busy || !chTitle.trim()} onClick={() => void addChapter()}>Save Chapter</Button></div>
+          </div>
+          {d.chapters.map((ch) => (
+            <div key={ch.id} style={card}>
+              <div style={{ ...row, justifyContent: "space-between" }}>
+                <strong>Chapter {ch.position}: {ch.title}</strong>
+                <span style={muted}>{ch.wordCount.toLocaleString()} words · {ch.status}</span>
+              </div>
+              {ch.outline ? <div style={muted}>{ch.outline}</div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {subTab === "preflight" ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <Section title="Amazon KDP Print Wrap Cover & Spine Spec">
+            <div style={card}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 8, fontSize: 13 }}>
+                <div><div style={muted}>Trim Size</div><strong>{d.coverSpec.trimWidthIn}&Prime; × {d.coverSpec.trimHeightIn}&Prime;</strong></div>
+                <div><div style={muted}>Spine Width ({d.coverSpec.paperStock})</div><strong>{d.coverSpec.spineWidthIn}&Prime;</strong></div>
+                <div><div style={muted}>Full Wrap w/ 0.125&Prime; Bleed</div><strong>{d.coverSpec.fullWidthIn}&Prime; × {d.coverSpec.fullHeightIn}&Prime;</strong></div>
+                <div><div style={muted}>300 DPI Canvas</div><strong>{d.coverSpec.fullWidthPx300} × {d.coverSpec.fullHeightPx300} px</strong></div>
+                <div><div style={muted}>Spine Text Allowed</div><strong>{d.coverSpec.spineTextAllowed ? "Yes (>= 79p)" : "No (< 79p)"}</strong></div>
+                <div><div style={muted}>Barcode Safe Box</div><strong>2.0&Prime; × 1.2&Prime; (back bottom-right)</strong></div>
+              </div>
+            </div>
+          </Section>
+          <Section title={`KDP Compliance Preflight (${d.preflight.ready ? "READY FOR KDP DRAFT" : `${d.preflight.failCount} FAIL(S)`})`}>
+            <div style={card}>
+              {d.preflight.checks.map((c) => (
+                <div key={c.code} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 13 }}>
+                  <span style={{ fontWeight: 700, color: c.severity === "pass" ? "#16a34a" : c.severity === "warn" ? "#d97706" : "#dc2626", minWidth: 42 }}>
+                    {c.severity.toUpperCase()}
+                  </span>
+                  <span>{c.message}</span>
+                </div>
+              ))}
+              <div style={{ ...row, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+                <Button disabled={busy} onClick={() => void runExport("kit")}>Download KDP Submission Kit (.json)</Button>
+                <Button variant="secondary" disabled={busy} onClick={() => void runExport("html")}>Download Print Preview (.html)</Button>
+              </div>
+            </div>
+          </Section>
+        </div>
+      ) : null}
+
+      {compiledPrompt ? (
+        <div style={card}>
+          <div style={{ ...row, justifyContent: "space-between" }}>
+            <strong>Ready for Studio (Nano Banana 3)</strong>
+            <Button variant="secondary" style={{ height: 26, fontSize: 11.5 }} onClick={() => setCompiledPrompt(null)}>Dismiss</Button>
+          </div>
+          <textarea readOnly rows={6} style={textareaStyle} value={compiledPrompt} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
