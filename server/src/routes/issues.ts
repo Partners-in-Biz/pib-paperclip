@@ -56,7 +56,7 @@ import {
 } from "../services/issue-creation-source.js";
 import { activeIssueInteractionCondition, readTaskQuestionContext } from "../services/issue-question-context.js";
 import { setIssueTitle } from "../services/issue-title.js";
-import { agentTaskWriteFromActor, type AgentTaskWrite } from "../services/issue-access-people.js";
+import { agentTaskWriteFromActor, provenActorRunId, type AgentTaskWrite } from "../services/issue-access-people.js";
 import { setIssueTitleSchema } from "@paperclipai/shared";
 import { grantReferencedResourcesForIssueMention } from "../services/referenced-entity-context.js";
 import { resolveConfirmationFromComment } from "../services/confirmation-comment-resolution.js";
@@ -13698,6 +13698,7 @@ export function issueRoutes(
           contextSource: "issue.create",
           requestedByActorType: actor.actorType,
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
         });
       }
       if (!deferInitialWakeup) {
@@ -13793,6 +13794,7 @@ export function issueRoutes(
           contextSource: "issue.create",
           requestedByActorType: actor.actorType,
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
           idempotencyKey: finalizeKey,
         });
       }
@@ -14077,6 +14079,7 @@ export function issueRoutes(
           contextSource: "issue.child_create",
           requestedByActorType: actor.actorType,
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
         });
       }
       await blockWatchdogParentOnCurrentChild({
@@ -14355,6 +14358,7 @@ export function issueRoutes(
             contextSource: "issue.accepted_plan_decomposition",
             requestedByActorType: actor.actorType,
             requestedByActorId: actor.actorId,
+            causingRunId: provenActorRunId(req.actor),
           });
         }
         await queueTaskWatchdogEvaluation(issue, actor.runId);
@@ -18796,6 +18800,7 @@ export function issueRoutes(
           contextSource: "issue.interaction.accept",
           requestedByActorType: actor.actorType,
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
         });
       }
 
