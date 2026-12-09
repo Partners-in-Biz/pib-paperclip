@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type ChangeEvent, type CSSProperties } from "react";
 import { usePluginAction, usePluginData } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@partnersinbiz/pib-plugin-ui";
 import {
@@ -17,7 +17,7 @@ import {
 import type { KdpCoverSpec, KdpPreflightReport, KdpRoyaltyEstimate, PnlSummary } from "../kdp-math.js";
 import { TRANSLATION_TARGETS } from "../growth-books.js";
 import type { KdpDraftRunRecord, RankSnapshotRecord } from "../domain.js";
-import type { LaunchKitRecord } from "../db.js";
+import type { BookMediaMeta, LaunchKitRecord } from "../db.js";
 import { applySvgTranslations, extractSvgTextSlots, type SvgTextSlot } from "../svg-localize.js";
 
 interface BookDetailData {
@@ -28,6 +28,7 @@ interface BookDetailData {
   rankSnapshots: RankSnapshotRecord[];
   draftRuns: KdpDraftRunRecord[];
   launchKit: LaunchKitRecord | null;
+  media: BookMediaMeta[];
   coverSpec: KdpCoverSpec;
   royaltyEst: KdpRoyaltyEstimate;
   preflight: KdpPreflightReport;
@@ -102,6 +103,8 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const stageDraft = usePluginAction("stage-kdp-draft");
   const createTranslation = usePluginAction("create-translation");
   const compileEpub = usePluginAction("compile-epub");
+  const compilePrintPdf = usePluginAction("compile-print-pdf");
+  const attachMedia = usePluginAction("attach-media");
   const buildLaunchKit = usePluginAction("build-launch-kit");
   const [translateLang, setTranslateLang] = useState("es");
   const [draftEdition, setDraftEdition] = useState<"ebook" | "paperback" | "hardcover">("paperback");
@@ -415,14 +418,72 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
         companyId,
         bookId: curBook.id,
         ...(magnetUrl.trim() ? { readerMagnetUrl: magnetUrl.trim() } : {}),
-      })) as { filename: string; mime: string; base64: string; bytes: number; sectionCount: number; isBundle: boolean; childBooksIncluded: number };
+      })) as { filename: string; mime: string; base64: string; bytes: number; sectionCount: number; isBundle: boolean; childBooksIncluded: number; fixedLayout: boolean; embeddedImageCount: number };
       downloadBase64File(out.filename, out.base64, out.mime);
       setMsg({
-        text: `Compiled ${out.filename} (${Math.max(1, Math.round(out.bytes / 1024))} KB, ${out.sectionCount} sections${out.isBundle ? `, stitched ${out.childBooksIncluded} books` : ""}).`,
+        text: `Compiled ${out.filename} (${Math.max(1, Math.round(out.bytes / 1024))} KB, ${out.fixedLayout ? "Fixed-Layout Comic EPUB 3" : "EPUB 3"}, ${out.embeddedImageCount} embedded image(s), ${out.sectionCount} sections).`,
         tone: "success",
       });
     } catch (e) {
       setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runCompilePrintPdf() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const out = (await compilePrintPdf({ companyId, bookId: curBook.id })) as {
+        filename: string;
+        mime: string;
+        base64: string;
+        bytes: number;
+        pageCount: number;
+        pdfWidthIn: number;
+        pdfHeightIn: number;
+        embeddedImageCount: number;
+      };
+      downloadBase64File(out.filename, out.base64, out.mime);
+      setMsg({
+        text: `Compiled ${out.filename} (${Math.max(1, Math.round(out.bytes / 1024))} KB, ${out.pageCount} pages @ ${out.pdfWidthIn}″×${out.pdfHeightIn}″ KDP trim+bleed, ${out.embeddedImageCount} full-bleed image(s)).`,
+        tone: "success",
+      });
+    } catch (e) {
+      setMsg({ text: errorText(e), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onUploadMedia(e: ChangeEvent<HTMLInputElement>, role: "cover" | "page", pageNumber?: number) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const dataUrl = await new Promise<string>((res, rej) => {
+        const reader = new FileReader();
+        reader.onload = () => res(String(reader.result ?? ""));
+        reader.onerror = () => rej(new Error("Could not read image file."));
+        reader.readAsDataURL(file);
+      });
+      const out = (await attachMedia({
+        companyId,
+        bookId: curBook.id,
+        role,
+        ...(pageNumber !== undefined ? { pageNumber } : {}),
+        base64: dataUrl,
+      })) as { media: BookMediaMeta };
+      refreshAll();
+      setMsg({
+        text: `Attached ${role === "cover" ? "Cover" : `Page ${pageNumber}`} artwork (${out.media.width}×${out.media.height} px ${out.media.mime}) for Fixed-Layout EPUB & Print PDF.`,
+        tone: "success",
+      });
+    } catch (err) {
+      setMsg({ text: errorText(err), tone: "danger" });
     } finally {
       setBusy(false);
     }
@@ -561,6 +622,10 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
           </div>
           <div style={row}>
             <Button disabled={busy} onClick={() => void saveMeta()}>Save Book Metadata</Button>
+            <label style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border)", fontSize: 12, cursor: "pointer" }}>
+              <span>{curDetail.media.some((m) => m.role === "cover") ? "Replace Cover PNG/JPG ✓" : "Upload Cover Art (PNG/JPG)"}</span>
+              <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={(e) => void onUploadMedia(e, "cover")} style={{ display: "none" }} />
+            </label>
             <span style={muted}>
               Est. Royalties: eBook {Math.round(d.royaltyEst.ebookRoyaltyRate * 100)}% ({money(d.royaltyEst.ebookNetCents)} net) · Print ({money(d.royaltyEst.printNetCents)} net, min list {money(d.royaltyEst.minPrintListCents)})
             </span>
@@ -634,11 +699,17 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
             <Field label="Panel 2 Speech Bubble (optional)"><Input value={pgDialogue2} placeholder="No... my city!" onChange={(e) => setPgDialogue2(e.target.value)} /></Field>
             <div><Button disabled={busy || !pgPanel1.trim()} onClick={() => void addComicPage()}>Add Page {d.pages.length + 1}</Button></div>
           </div>
-          {d.pages.map((p) => (
+          {d.pages.map((p) => {
+            const attached = curDetail.media.find((m) => m.role === "page" && m.pageNumber === p.pageNumber);
+            return (
             <div key={p.id} style={card}>
               <div style={{ ...row, justifyContent: "space-between" }}>
-                <strong>Page {p.pageNumber} · {p.layoutTemplate} · {p.gutterStyle}</strong>
+                <strong>Page {p.pageNumber} · {p.layoutTemplate} · {p.gutterStyle}{attached ? ` · Art ${attached.width}×${attached.height} ✓` : ""}</strong>
                 <div style={row}>
+                  <label style={{ padding: "4px 9px", borderRadius: 7, border: "1px solid var(--border)", fontSize: 11.5, cursor: "pointer" }}>
+                    <span>{attached ? "Replace Art" : "Attach PNG/JPG"}</span>
+                    <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={(e) => void onUploadMedia(e, "page", p.pageNumber)} style={{ display: "none" }} />
+                  </label>
                   <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => void buildPagePrompt(p.pageNumber, false)}>Nano Banana 3 Prompt (4K PNG)</Button>
                   <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => void buildPagePrompt(p.pageNumber, true)}>Editable SVG Bubbles Prompt</Button>
                 </div>
@@ -652,7 +723,8 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
                 </div>
               ))}
             </div>
-          ))}
+            );
+          })}
           <div style={card}>
             <strong>Instant Comic SVG Speech-Bubble Localizer (Zero Art Re-render)</strong>
             <div style={muted}>Paste any Nano Banana 3 <code>svg_layering</code> comic SVG to extract &amp; rewrite all speech bubbles/captions into another language in place.</div>
@@ -719,6 +791,9 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
                 <Input value={magnetUrl} placeholder="Optional Reader Magnet URL for EPUB back-matter" onChange={(e) => setMagnetUrl(e.target.value)} style={{ width: 290 }} />
                 <Button disabled={busy} onClick={() => void runCompileEpub()}>
                   {book.format === "bundle" ? "Compile Box-Set Omnibus (.epub)" : "Download EPUB 3 (.epub)"}
+                </Button>
+                <Button disabled={busy} onClick={() => void runCompilePrintPdf()}>
+                  Download Print-Ready KDP PDF (.pdf)
                 </Button>
                 <Button variant="secondary" disabled={busy} onClick={() => void runExport("kit")}>KDP Submission Kit (.json)</Button>
                 <Button variant="secondary" disabled={busy} onClick={() => void runExport("html")}>Print Preview (.html)</Button>

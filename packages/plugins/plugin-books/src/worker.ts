@@ -12,6 +12,7 @@ import {
   createSkillSyncer,
   normalizeToolResult,
   registerCanvasCards,
+  syncManagedSkills,
 } from "@partnersinbiz/pib-plugin-kit";
 import {
   cloneBookForTranslation,
@@ -32,6 +33,8 @@ import {
   listAdCampaigns,
   listAdProposals,
   listBibleEntries,
+  listBookMediaFull,
+  listBookMediaMeta,
   listBooks,
   listChapters,
   listDraftRuns,
@@ -47,6 +50,7 @@ import {
   updateDraftRunStatus,
   upsertAdCampaigns,
   upsertBibleEntry,
+  upsertBookMedia,
   upsertChapter,
   upsertPage,
   upsertResearch,
@@ -88,6 +92,7 @@ import {
 } from "./amazon-ads.js";
 import { TRANSLATION_TARGETS, computeSeriesFunnel } from "./growth-books.js";
 import { buildAPlusContentKit, compileBookEpub, type EpubBookContent } from "./epub-compiler.js";
+import { compileKdpPrintPdf, sniffImageMeta } from "./pdf-compiler.js";
 import { applySvgTranslations, extractSvgTextSlots } from "./svg-localize.js";
 import { buildBookLaunchPlaybook } from "./launch-playbooks.js";
 import { bookCardKinds } from "./canvas-cards.js";
@@ -171,7 +176,7 @@ async function buildOverview(ctx: PluginContext, companyId: string) {
 async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: string) {
   const book = await getBook(ctx, companyId, bookId);
   if (!book) throw new Error("Book not found.");
-  const [bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit] = await Promise.all([
+  const [bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit, media] = await Promise.all([
     listBibleEntries(ctx, companyId, { bookId: book.id, seriesId: book.seriesId }),
     listChapters(ctx, companyId, book.id),
     listPages(ctx, companyId, book.id),
@@ -180,6 +185,7 @@ async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: st
     listRankSnapshots(ctx, companyId, book.id),
     listDraftRuns(ctx, companyId, book.id),
     getLaunchKit(ctx, companyId, book.id),
+    listBookMediaMeta(ctx, companyId, book.id),
   ]);
   const coverSpec = calculateKdpCoverSpec(book.trimSize, book.targetPages, book.paperStock);
   const royaltyEst = estimateKdpRoyalties({
@@ -191,22 +197,73 @@ async function buildBookDetail(ctx: PluginContext, companyId: string, bookId: st
   const preflight = runKdpPreflight(book, {
     chapters: chapters.length,
     pages: pages.length,
-    renderedPages: pages.filter((p) => Boolean(p.studioAssetId)).length,
+    renderedPages: Math.max(
+      pages.filter((p) => Boolean(p.studioAssetId)).length,
+      media.filter((m) => m.role === "page").length,
+    ),
   });
   const pnl = summarizePnl(royalties);
-  return { book, bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit, coverSpec, royaltyEst, preflight, pnl };
+  return { book, bible, chapters, pages, royalties, seriesBooks, rankSnapshots, draftRuns, launchKit, media, coverSpec, royaltyEst, preflight, pnl };
+}
+
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+
+async function runAttachMedia(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const bookId = reqStr(p, "bookId");
+  const book = await getBook(ctx, companyId, bookId);
+  if (!book) throw new Error("Book not found.");
+  const role = (optStr(p, "role") as "cover" | "wrap_cover" | "page") ?? "page";
+  const pageNumber = role === "page" ? (optNum(p, "pageNumber") ?? 1) : null;
+
+  let buf: Buffer;
+  const rawB64 = optStr(p, "base64")?.replace(/^data:image\/[a-z+.-]+;base64,/i, "").trim();
+  const imageUrl = optStr(p, "imageUrl")?.trim();
+  if (rawB64) {
+    if (Math.floor((rawB64.length * 3) / 4) > MAX_MEDIA_BYTES) throw new Error("Image exceeds 10 MB limit.");
+    buf = Buffer.from(rawB64, "base64");
+  } else if (imageUrl && /^https:\/\//i.test(imageUrl)) {
+    const res = await fetch(imageUrl, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`Could not fetch imageUrl (HTTP ${res.status}).`);
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > MAX_MEDIA_BYTES) throw new Error("Remote image exceeds 10 MB limit.");
+    buf = Buffer.from(ab);
+  } else {
+    throw new Error("Provide either base64 image data or an https:// imageUrl.");
+  }
+
+  const meta = sniffImageMeta(buf);
+  const saved = await upsertBookMedia(ctx, companyId, {
+    bookId,
+    role,
+    pageNumber,
+    mime: meta.mime,
+    width: meta.width,
+    height: meta.height,
+    bytesLen: buf.length,
+    base64Data: buf.toString("base64"),
+    sourceStudioAssetId: optStr(p, "sourceStudioAssetId") ?? null,
+  });
+  if (role === "cover" && !book.coverAssetId) {
+    await updateBook(ctx, companyId, bookId, { coverAssetId: saved.sourceStudioAssetId ?? `media:${saved.id}` });
+  }
+  return { media: saved };
 }
 
 async function runCompileEpub(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
   const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+  const media = await listBookMediaFull(ctx, companyId, detail.book.id);
   let childContents: EpubBookContent[] | undefined;
   if (detail.book.format === "bundle" && detail.book.bundleBookIds.length > 0) {
     const loaded: EpubBookContent[] = [];
     for (const cid of detail.book.bundleBookIds) {
       const cb = await getBook(ctx, companyId, cid);
       if (!cb) continue;
-      const [cChapters, cPages] = await Promise.all([listChapters(ctx, companyId, cb.id), listPages(ctx, companyId, cb.id)]);
-      loaded.push({ book: cb, chapters: cChapters, pages: cPages });
+      const [cChapters, cPages, cMedia] = await Promise.all([
+        listChapters(ctx, companyId, cb.id),
+        listPages(ctx, companyId, cb.id),
+        listBookMediaFull(ctx, companyId, cb.id),
+      ]);
+      loaded.push({ book: cb, chapters: cChapters, pages: cPages, media: cMedia });
     }
     childContents = loaded;
   }
@@ -214,9 +271,22 @@ async function runCompileEpub(ctx: PluginContext, companyId: string, p: Record<s
     book: detail.book,
     chapters: detail.chapters,
     pages: detail.pages,
+    media,
     seriesBooks: detail.seriesBooks,
     childContents,
     readerMagnetUrl: optStr(p, "readerMagnetUrl"),
+  });
+}
+
+async function runCompilePrintPdf(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const detail = await buildBookDetail(ctx, companyId, reqStr(p, "bookId"));
+  const media = await listBookMediaFull(ctx, companyId, detail.book.id);
+  return compileKdpPrintPdf({
+    book: detail.book,
+    chapters: detail.chapters,
+    pages: detail.pages,
+    media,
+    seriesBooks: detail.seriesBooks,
   });
 }
 
@@ -749,6 +819,9 @@ const plugin = definePlugin({
     });
     act("localize-svg", async (_companyId, p) => runLocalizeSvg(p));
     act("build-launch-kit", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
+    act("attach-media", (companyId, p) => runAttachMedia(ctx, companyId, p));
+    act("compile-print-pdf", (companyId, p) => runCompilePrintPdf(ctx, companyId, p));
+    act("books.sync-skills", (companyId) => syncManagedSkills(ctx, companyId, SKILLS, { force: true }));
 
     // --- Agent Tools ---
     const toolDecls = new Map(BOOKS_TOOLS.map((t) => [t.name, t]));
@@ -1016,6 +1089,8 @@ const plugin = definePlugin({
     });
     tool("books-localize-svg", async (_companyId, p) => runLocalizeSvg(p));
     tool("books-launch-playbook", (companyId, p) => runLaunchPlaybook(ctx, companyId, p));
+    tool("books-attach-media", (companyId, p) => runAttachMedia(ctx, companyId, p));
+    tool("books-compile-print-pdf", (companyId, p) => runCompilePrintPdf(ctx, companyId, p));
   },
   async onApiRequest(req) {
     if (!pluginCtx) return { status: 503, body: { error: "Books plugin is not ready." } };

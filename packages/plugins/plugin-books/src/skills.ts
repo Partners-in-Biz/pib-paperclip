@@ -26,7 +26,9 @@ Use the \`partnersinbiz.books\` plugin tools to research, plan, author, illustra
 ### 4. Draft Prose Books, Compile Real EPUB 3 & Box-Set Bundles
 - For non-fiction, workbooks, and fiction, draft chapters with \`books-upsert-chapter\`.
 - For box sets / omnibuses, create a book with \`format: "bundle"\` and \`bundleBookIds: [book1, book2, book3]\`.
-- Call \`books-compile-epub\` to build a real, valid binary \`.epub\` (EPUB 3) for either a standalone book or a stitched multi-book Box-Set Omnibus with automatic series back-matter and Reader Magnet CTA.
+- Call \`books-attach-media\` to attach rendered Studio PNG/JPEG cover and comic page artwork directly to the book (base64 or Studio asset URL) so exports embed the real artwork.
+- Call \`books-compile-epub\` to build a real binary \`.epub\` — automatically **Fixed-Layout Comic EPUB 3** (with embedded images + cover) for illustrated/comic books, or Reflowable EPUB 3 / stitched multi-book Box-Set Omnibus with automatic series back-matter.
+- Call \`books-compile-print-pdf\` to compile a real binary **Print-Ready KDP Interior PDF 1.4** at exact Amazon KDP trim + bleed dimensions with embedded full-bleed comic spreads or paginated prose.
 
 ### 5. KDP Cover, A+ Content, Preflight, Assisted Staging & Multi-Channel Launch
 1. Call \`books-cover-spec\` for exact KDP spine width, 300 DPI wrap dimensions, royalty margins, and Nano Banana 3 cover prompts, and \`books-build-aplus\` for all 5 Amazon A+ Content module specs + Studio prompts. Attach cover/A+ IDs via \`books-update-book\`.
