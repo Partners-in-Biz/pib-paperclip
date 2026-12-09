@@ -38,7 +38,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "video-edit-template-list", "video-edit-transcript", "studio-search-stock", "studio-qa-asset", "studio-chat-get",
   ]),
   ...rows(CREATE, [
-    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "svg-export-png", "give-prepare", "give-record", "give-discard",
+    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "svg-export-png", "upload-image", "give-prepare", "give-record", "give-discard",
     "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
     "gemini-write", "video-edit-motion-card", "studio-import-stock", "studio-chat-send", "studio-chat-reset",
   ]),
