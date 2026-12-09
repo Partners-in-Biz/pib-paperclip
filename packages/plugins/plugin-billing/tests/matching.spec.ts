@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decideBankMatch, parseOpenItemKey } from "../src/bank.js";
-import { choosePopInvoice, findReferences, looksLikePop, matchByNumber, referenceKey, threadInvoiceId } from "../src/pop.js";
+import { choosePopInvoice, findReferences, hasPopAttachment, looksLikePop, matchByNumber, referenceKey, threadInvoiceId } from "../src/pop.js";
 import { namesOnlyInvoice, popSearchText } from "../src/pop-references.js";
 import { planReminders, stageToSend } from "../src/dunning.js";
 import { DEFAULT_DUNNING_STAGES } from "../src/config.js";
@@ -31,13 +31,31 @@ describe("proof of payment matching", () => {
     expect(choosePopInvoice({ text: "paid", open, senderClients: [{ kind: "contact", ref: "ct-lumen" }] })).toEqual({ invoiceId: null, basis: "none", others: [] });
   });
 
-  it("treats POP-category mail and mail quoting an open invoice as POP, not newsletters or bills", () => {
-    const mail = (category: string | null, subject: string) => ({ triage: triage(category), subject, snippet: "", attachments: [], replyTo: null });
+  it("treats POP-category mail and mail quoting an open invoice with a POP cue as POP, not ordinary replies, newsletters or bills", () => {
+    const mail = (category: string | null, subject: string, snippet = "", attachments: Array<{ attachmentId: string; filename: string; mime: string; bytes: number }> = []) => ({
+      triage: triage(category),
+      subject,
+      snippet,
+      attachments,
+      replyTo: null,
+    });
     expect(looksLikePop(mail("proof_of_payment", "Payment"), open)).toBe(true);
     expect(looksLikePop(mail(null, "Paid LUM-001"), open)).toBe(true);
-    expect(looksLikePop(mail("newsletter", "LUM-001 news"), open)).toBe(false);
+    expect(looksLikePop(mail("reply", "RE: Invoice LUM-001 from Partners in Biz", "I am concerned the invoice was issued early"), open)).toBe(false);
+    expect(looksLikePop(mail("reply", "RE: Invoice LUM-001 from Partners in Biz", "Attached the final list of changes", [
+      { attachmentId: "a1", filename: "image001.png", mime: "image/png", bytes: 271_143 },
+      { attachmentId: "a2", filename: "UNTITLED.pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes: 1_461_062 },
+    ]), open)).toBe(false);
+    expect(looksLikePop(mail("reply", "RE: Invoice LUM-001 from Partners in Biz", "See attached", [
+      { attachmentId: "a3", filename: "FNB_POP.pdf", mime: "application/pdf", bytes: 42_000 },
+    ]), open)).toBe(true);
+    expect(looksLikePop(mail("reply", "RE: Invoice LUM-001 from Partners in Biz", "Hi, we just paid this now."), open)).toBe(true);
+    expect(looksLikePop(mail("newsletter", "LUM-001 paid news"), open)).toBe(false);
     expect(looksLikePop(mail("invoice_or_bill", "Invoice LUM-001"), open)).toBe(false);
     expect(looksLikePop(mail(null, "Hello"), open)).toBe(false);
+    expect(hasPopAttachment([{ filename: "image001.png", mime: "image/png" }, { filename: "UNTITLED.pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }])).toBe(false);
+    expect(hasPopAttachment([{ filename: "Screenshot_20261209.png", mime: "image/png" }])).toBe(true);
+    expect(hasPopAttachment([{ filename: "statement.pdf", mime: "application/pdf" }])).toBe(true);
     expect(threadInvoiceId({ replyTo: { plugin: "partnersinbiz.billing", kind: "invoice", id: "i1" } })).toBe("i1");
     expect(threadInvoiceId({ replyTo: { plugin: "partnersinbiz.crm", kind: "invoice", id: "i1" } })).toBeNull();
   });

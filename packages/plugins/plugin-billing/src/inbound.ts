@@ -27,7 +27,7 @@ import { invoiceNumberLabel } from "./invoice-number.js";
 import { billingPath, companyPrefix } from "./routing.js";
 import { parseAddresses, parseMailKey, settleMailResult } from "./mail.js";
 import { onLedgerResult } from "./posting.js";
-import { choosePopInvoice, closePopIssues, confirmPop, getPop, lookupSender, looksLikePop, mailText, openInvoiceCandidates, recordPop, rejectPop, threadInvoiceId } from "./pop.js";
+import { choosePopInvoice, closePopIssues, confirmPop, getPop, hasPopAttachment, lookupSender, looksLikePop, mailText, openInvoiceCandidates, recordPop, rejectPop, threadInvoiceId } from "./pop.js";
 import { applyDecision, REQUEST_KINDS, type DecisionRow } from "./requests.js";
 import { settle } from "./settle.js";
 import { offerQuoteToPartner } from "./partner-approval.js";
@@ -156,7 +156,7 @@ export async function onMailReceived(ctx: PluginContext, event: PluginEvent): Pr
   if (!threadInvoice && category && ["spam", "newsletter", "notification", "lead", "personal", "bank_statement"].includes(category)) return;
   const settings = await billingSettings(ctx, companyId);
   const open = await openInvoiceCandidates(ctx, companyId);
-  const threadPop = Boolean(threadInvoice) && (mail.attachments?.length ?? 0) > 0 && !["spam", "newsletter", "notification", "invoice_or_bill"].includes(category ?? "");
+  const threadPop = Boolean(threadInvoice) && hasPopAttachment(mail.attachments) && !["spam", "newsletter", "notification", "invoice_or_bill"].includes(category ?? "");
   if (looksLikePop(mail, open) || threadPop) {
     await receiveOnce(ctx, companyId, MAIL_RECEIVED_EVENT, `pop:${mail.key}`, async () => {
       const sender = await lookupSender(ctx, companyId, fromEmail);

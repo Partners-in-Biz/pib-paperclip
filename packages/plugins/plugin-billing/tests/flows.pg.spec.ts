@@ -303,6 +303,64 @@ describe.skipIf(!available)("billing flows (postgres)", () => {
       expect(d.payments).toHaveLength(1);
     });
 
+    it("ignores ordinary replies to an invoice and keeps at most one pending POP check per invoice", async () => {
+      const invoice = await sentInvoice();
+      const base = {
+        accountAddress: "peet@pib.test",
+        threadId: "th-men-1",
+        from: { email: "client@lumen.test", name: "Lumen Client" },
+        to: [{ email: "peet@pib.test" }],
+        subject: `RE: Invoice ${invoice.number} from Partners in Biz`,
+        receivedAt: "2026-11-30T07:04:17.000Z",
+        replyTo: { plugin: "partnersinbiz.billing", kind: "invoice", id: invoice.id },
+      };
+      // Ordinary dispute reply and reply with signature image + pptx must NOT create POPs.
+      await h.deliver(MAIL_RECEIVED, COMPANY, {
+        ...base,
+        key: "mbx:reply-1",
+        messageId: "gm-reply-1",
+        snippet: "I am concerned that the final invoice has been issued while the app is not complete.",
+        attachments: [],
+        triage: { category: "reply", urgency: 2, needsReply: 0.95, phishing: 0, confidence: 1 },
+      });
+      await h.deliver(MAIL_RECEIVED, COMPANY, {
+        ...base,
+        key: "mbx:reply-2",
+        messageId: "gm-reply-2",
+        snippet: "Attached the final list of changes.",
+        attachments: [
+          { attachmentId: "sig-1", filename: "image001.png", mime: "image/png", bytes: 271_143 },
+          { attachmentId: "deck-1", filename: "UNTITLED.pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes: 1_461_062 },
+        ],
+        triage: { category: "reply", urgency: 1, needsReply: 0.6, phishing: 0, confidence: 1 },
+      });
+      expect(await h.call<unknown[]>("billing.pops", {})).toHaveLength(0);
+      expect((await detail(invoice.id)).invoice.status).toBe("sent");
+
+      // Two genuine POP emails for the same invoice produce ONE pending POP and ONE check issue.
+      await h.deliver(MAIL_RECEIVED, COMPANY, {
+        ...base,
+        key: "mbx:real-pop-1",
+        messageId: "gm-real-pop-1",
+        snippet: "Please find attached our proof of payment.",
+        attachments: [{ attachmentId: "pdf-1", filename: "pop-1.pdf", mime: "application/pdf", bytes: 12_000 }],
+        triage: { category: "proof_of_payment", urgency: 0.2, needsReply: 0.1, phishing: 0, confidence: 0.9 },
+      });
+      await h.deliver(MAIL_RECEIVED, COMPANY, {
+        ...base,
+        key: "mbx:real-pop-2",
+        messageId: "gm-real-pop-2",
+        from: { email: "accounts@lumen.test", name: "Lumen Accounts" },
+        snippet: "Resending proof of payment with bank confirmation.",
+        attachments: [{ attachmentId: "pdf-2", filename: "pop-2.pdf", mime: "application/pdf", bytes: 15_000 }],
+        triage: { category: "proof_of_payment", urgency: 0.2, needsReply: 0.1, phishing: 0, confidence: 0.9 },
+      });
+      const pops = await h.call<Array<{ id: string; invoiceId: string; issueId: string; attachments: Array<{ filename: string }> }>>("billing.pops", {});
+      expect(pops).toHaveLength(1);
+      expect(pops[0]!.invoiceId).toBe(invoice.id);
+      expect(pops[0]!.attachments.map((a) => a.filename)).toEqual(["pop-1.pdf", "pop-2.pdf"]);
+    });
+
     /** A proof that arrived before any invoice could match it. */
     async function unmatchedPop(messageId: string, snippet = "Attached is the PoP") {
       await h.deliver(MAIL_RECEIVED, COMPANY, {

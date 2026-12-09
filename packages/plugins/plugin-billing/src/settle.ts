@@ -188,8 +188,8 @@ export async function settle(ctx: PluginContext, input: SettleInput, settings: B
 
   if (!reconciled) await applyOwnCreditNotes(ctx, invoice.id, input.createdBy);
   let refreshed = await refreshInvoiceStatus(ctx, invoice.id, now, input.cause ?? null);
-  // Paid in full another way (recorded, approved): proofs still waiting are settled by this money.
-  if (refreshed && refreshed.balance.outstandingMinor <= 0 && !input.popId) {
+  // Paid in full (recorded, approved, or via another POP): any remaining pending proofs are settled by this money.
+  if (refreshed && refreshed.balance.outstandingMinor <= 0) {
     await claimUnmatchedPops(ctx, invoice);
     for (const popId of await pendingPopIds(ctx, invoice.id)) {
       const res = await ctx.db.execute(
