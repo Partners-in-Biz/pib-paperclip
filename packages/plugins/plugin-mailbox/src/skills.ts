@@ -49,6 +49,9 @@ A thread keeps its one "Reply needed" issue. New mail that needs a reply reopens
 
 The issue opens in the client's own project when the sender is a reliable match: an outside sender the CRM knows, a client mail mapping, or a person's correction. When a sender contact belongs to several CRM companies, the Mailbox checks all of that contact's companies and their projects (listing them on the issue if more than one company has projects). Mail from our own staff and Jev's guesses open with no project. Work beyond a reply (a fix, a build, a change list, a publish) **must** go in a child issue in the project it belongs to: \`partnersinbiz.crm:list-client-projects\` lists a client's projects (including projects across all companies linked to a contact or sibling companies of a projectless holding company), and platform work goes in the company's own platform project. Unsure which project: still open the child issue with no project, assign it to Engineering or the Operator to route, and say so — do not guess, because the project decides the repository, and never skip creating the child issue.
 
+## Drafts a task or a support case waits on
+Give \`create-draft\` the \`issueId\` it is for (if not your current task) and the \`supportCaseId\` it answers. On send, those issues and the thread's "Reply needed" issue are told and the case records its first response. On delete, the person gives a reason, the issues get it and you are woken: re-draft or close. Team mail opens no support case.
+
 ## Closing a "Reply needed" issue
 When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means:
 - The thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, OR \`correct-triage\` set \`needsReply: false\`.

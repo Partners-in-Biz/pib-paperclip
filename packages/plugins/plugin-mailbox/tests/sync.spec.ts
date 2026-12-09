@@ -291,13 +291,24 @@ describe("reply issues: follow-ups and client projects", () => {
     // Live case: a staff member's address sits on a CRM contact of one client, so every mail they send matches it.
     t.store.crm.push({ kind: "contact", id: "c-staff", name: "Staff", domain: null, emails: [staff], accountIds: ["co-1"] });
     await linkWebsite(t);
-    mail(t, "i1", staff);
+    // A client on copy: not team-only mail, so it still opens a Reply-needed issue (PAR-17319).
+    t.gmail.addMessage({ id: "i1", threadId: "th-1", headers: { From: staff, Cc: "ann@client.co.za", Subject: "Please fix the site" }, snippet: "Can you look at this" });
     await sync(t);
     // The CRM match is really there, so this proves the guard and not a missing match.
     expect(t.store.messages.get("gm_acc-1_i1")!.client_ref).toBe("co-1");
     const issue = [...t.host.issues.values()][0]!;
     expect(issue).toBeDefined();
     expect(issue.projectId).toBeUndefined();
+  });
+
+  it("opens no issue for team-only mail on a thread no agent wrote on (PAR-17319)", async () => {
+    const staff = `stean@${setup().gmail.email.split("@")[1]}`;
+    const t = await firstMail();
+    t.store.crm.push({ kind: "contact", id: "c-staff", name: "Staff", domain: null, emails: [staff], accountIds: ["co-1"] });
+    mail(t, "i2", staff);
+    await sync(t);
+    expect(t.store.messages.get("gm_acc-1_i2")).toBeDefined();
+    expect(t.host.issues.size).toBe(0);
   });
 
   it("still opens the issue when the project refuses it", async () => {

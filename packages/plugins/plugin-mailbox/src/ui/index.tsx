@@ -189,6 +189,7 @@ interface Draft {
   use_signature?: boolean;
   files?: Array<{ id: string; name: string; mime: string; bytes: number }>;
   rewrite_requested?: { note: string; requested_at: string } | null;
+  linked?: boolean;
 }
 interface Snapshot {
   viewer?: { userId: string | null; isAdmin: boolean; scoped: boolean };
@@ -1743,6 +1744,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           from={addressOf(previewDraft.account_id)}
           drafter={drafterName(previewDraft.drafted_by)}
           agentDrafted={previewDraft.drafted_by?.kind === "agent"}
+          linked={previewDraft.linked === true || Boolean(taskLinkMap[previewDraft.id])}
           canSend={canSendFrom(accounts.find((row) => row.id === previewDraft.account_id) ?? null)}
           onClose={() => setPreview(null)}
           onChanged={async (text, close) => {

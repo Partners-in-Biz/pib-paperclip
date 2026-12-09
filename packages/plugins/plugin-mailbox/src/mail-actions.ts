@@ -19,6 +19,8 @@ import { withGmail } from "./gmail/tokens.js";
 import type { DraftFile, MessageRow } from "./gmail/types.js";
 
 export const MAX_DELETE_AT_ONCE = 100;
+/** Outbound mail not sent yet: `delete-mail` leaves it to the draft's own Delete. */
+const UNSENT = new Set(["draft", "queued", "sending"]);
 const QUOTE_MAX_CHARS = 20_000;
 
 export type ReplyMode = "reply" | "reply_all" | "forward";
@@ -109,6 +111,11 @@ export async function deleteMail(env: Env, companyId: string, ids: string[]): Pr
   for (const id of unique) {
     const row = await env.store.getMessage(companyId, id);
     if (!row) continue; // already deleted, for example from another tab
+    // A draft is deleted from the draft itself: there a linked one needs a reason, and its task and case hear it (PAR-17319).
+    if (row.direction === "outbound" && UNSENT.has(row.status)) {
+      result.failed.push({ id: row.id, subject: row.subject, error: "a draft: open it and use its Delete, so the task it was for is told why" });
+      continue;
+    }
     try {
       if (row.gmail_message_id) {
         const account = await env.store.getAccount(companyId, row.account_id);

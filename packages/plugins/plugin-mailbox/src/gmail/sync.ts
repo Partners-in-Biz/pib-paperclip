@@ -31,6 +31,7 @@ import {
 import { loadMailboxConfig, type LoadedConfig } from "../config.js";
 import { GmailUnavailable } from "../domain.js";
 import { PLUGIN_ID } from "../namespace.js";
+import { isInternalMail } from "../internal-mail.js";
 import { isPrivateMail } from "../private-mail.js";
 import {
   batchModify,
@@ -180,7 +181,7 @@ export function parseGmailMessage(
 /** `mail.received` plus `bounce` for delivery failure notices (extra field; consumers may ignore it). */
 export type MailReceivedEvent = MailReceived & { bounce?: BounceInfo | null };
 
-export function mailReceivedFrom(row: MessageRow, accountAddress: string): MailReceivedEvent {
+export function mailReceivedFrom(row: MessageRow, accountAddress: string, ownAddresses: string[] = [accountAddress]): MailReceivedEvent {
   const triage = row.triage;
   const event: MailReceivedEvent = {
     key: `mail:${row.gmail_message_id}`,
@@ -191,6 +192,9 @@ export function mailReceivedFrom(row: MessageRow, accountAddress: string): MailR
     inReplyTo: row.in_reply_to,
     from: row.from_addr ?? { email: "", name: null },
     to: row.to_addrs ?? [],
+    cc: row.cc_addrs ?? [],
+    // Team mail: the CRM opens no support case for it (PAR-17319).
+    internal: isInternalMail(row, ownAddresses),
     subject: row.subject,
     snippet: row.snippet ?? "",
     receivedAt: row.received_at ?? row.created_at,
@@ -378,10 +382,11 @@ async function syncLocked(env: Env, loaded: LoadedConfig, account: AccountRow, r
   for (const row of triaged) toEmit.set(row.id, row);
   for (const row of await env.store.recentInbound(account.id, REEMIT_MINUTES, 200)) if (!toEmit.has(row.id)) toEmit.set(row.id, row);
   let emitted = 0;
+  const ownAddresses = toEmit.size ? await env.store.listAccounts(account.company_id).then((rows) => rows.map((item) => item.address), () => [account.address]) : [];
   for (const row of toEmit.values()) {
     if (!row.gmail_message_id) continue;
     try {
-      await env.ctx.events.emit(MAIL_EVENTS.received, account.company_id, mailReceivedFrom(row, account.address));
+      await env.ctx.events.emit(MAIL_EVENTS.received, account.company_id, mailReceivedFrom(row, account.address, ownAddresses));
       emitted += 1;
     } catch (error) {
       env.ctx.logger.info("mail.received emit failed", { messageId: row.id, error: errorMessage(error) });
@@ -717,9 +722,23 @@ export async function openReplyIssues(env: Env, loaded: LoadedConfig, account: A
   };
   if (mode === "owner" && (!account.owner_user_id || account.owner_user_id.startsWith("agent:"))) return 0;
   let opened = 0;
+  const wanted = rows.filter(wantsReply);
+  // Team mail (every sender and recipient is ours) opens no Reply-needed issue; it still shows in the inbox (PAR-17319).
+  // Except a staff answer on a thread an agent wrote on: the agent's task waits on it (the 0.11.2 project hand-down).
+  const own = wanted.length ? await env.store.listAccounts(account.company_id).then((list) => list.map((item) => item.address), () => [account.address]) : [];
+  const agentWaits = async (row: MessageRow) => {
+    try {
+      const thread = row.gmail_thread_id ? await env.store.replyThread(account.company_id, row.gmail_thread_id) : [];
+      return thread.some((item) => item.direction === "outbound" && item.status === "sent" && item.draft?.by?.kind === "agent");
+    } catch {
+      return false;
+    }
+  };
+  const open: MessageRow[] = [];
+  for (const row of wanted) if (!isInternalMail(row, own) || (await agentWaits(row))) open.push(row);
   // Newest first: several mails on one thread in a run act once, on the newest.
   const seen = new Set<string>();
-  for (const row of rows.filter(wantsReply).sort((a, b) => receivedMs(b) - receivedMs(a))) {
+  for (const row of open.sort((a, b) => receivedMs(b) - receivedMs(a))) {
     const threadId = row.gmail_thread_id ?? row.gmail_message_id!;
     if (seen.has(threadId)) continue;
     seen.add(threadId);

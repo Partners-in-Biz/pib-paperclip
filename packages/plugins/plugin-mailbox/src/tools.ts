@@ -39,6 +39,8 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
       purpose: str("What the mail is for. Only reply or followup with replyToMessageId (the stored message it answers), or invoice (mail the client asked for), can be sent by you to an existing client; reply or followup without replyToMessageId is held. Any other purpose (upsell, proposal, offer, outreach, referral, review-ask, promotion, newsletter, idea, other) or none at all is held: send-draft is refused when a recipient is an existing client, and a person sends it from the Mailbox drafts. A newer draft of yours with the same purpose and first recipient replaces your older open one."),
       unasked: { type: "boolean", description: "True when the client did not ask for this mail: held whatever the purpose (send-draft is refused when a recipient is an existing client)." },
       purposeKey: str("Optional: your own key (client + purpose). A newer open draft of yours with the same key replaces your older one; it never touches another agent's or a plugin's draft."),
+      issueId: str("The issue this draft is for, when it is not the task you are working on. It gets a comment when the draft is sent or deleted."),
+      supportCaseId: str("The CRM support case this draft answers (list-support-cases). Sending it records the case's first response."),
     }),
   },
   {
