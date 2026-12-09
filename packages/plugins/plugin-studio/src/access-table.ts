@@ -10,7 +10,7 @@
  * Rule of thumb: reading is `view`; making a new asset, board, edit or task is `create`; changing one is `edit`;
  * archiving or deleting is `delete`; anything that leaves Studio (Drive save, read-only share links) is `export`.
  */
-import { ANY_MEMBER, type AccessTable, type AccessTableEntry, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
+import { ANY_MEMBER, CHANGES_ACCESS, type AccessTable, type AccessTableEntry, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const work = (action: PermissionEntry["action"]): PermissionEntry => ({ resource: "studio.work", action });
 const VIEW = work("view");
@@ -52,7 +52,9 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ]),
   ...rows(DELETE, ["delete-prompt-template", "delete-canvas-template", "canvas-archive", "video-edit-delete"]),
   // Saving to Drive and read-only share links take work out of Studio; the share list carries the secret link paths.
-  ...rows(EXPORT, ["drive-save", "canvas-share-list", "canvas-share-create", "canvas-share-revoke"]),
+  ...rows(EXPORT, ["drive-save", "canvas-share-list"]),
+  // A read-only share link is access to the canvas (PAR-16697 stage 3b, D1).
+  ...rows(CHANGES_ACCESS(EXPORT), ["canvas-share-create", "canvas-share-revoke"]),
 
   // Agent tools: the person the run works for needs the same permission as the matching page action.
   ...rows(VIEW, [

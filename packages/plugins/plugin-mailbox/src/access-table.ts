@@ -16,9 +16,11 @@
  * A tool has the permission of the page action of the same work. No entry is `scoped`: the Mailbox does not filter by
  * the person's companies, and personal mailboxes are stage D. Mailbox is in no own-companies preset.
  */
-import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { CHANGES_ACCESS } from "@partnersinbiz/pib-plugin-kit";
+import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction, PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const ADMIN_ONLY: typeof KIT_ADMIN_ONLY = "ADMIN_ONLY";
+const flagged = (entry: AccessTableEntry): AccessTableEntry => CHANGES_ACCESS(entry as PermissionEntry);
 const mail = (action: PermissionAction): AccessTableEntry => ({ resource: "mailbox.mail", action, scoped: true });
 const accounts = (action: PermissionAction, scoped = false): AccessTableEntry =>
   scoped ? { resource: "mailbox.accounts", action, scoped: true } : { resource: "mailbox.accounts", action };
@@ -44,11 +46,11 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(mail("delete"), ["mailbox.delete-draft", "mailbox.delete-mail"]),
   "mailbox.create-account": accounts("create"),
   "mailbox.connect-start": accounts("create", true),
-  ...rows(accounts("edit"), [
-    "mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.set-default",
-    "mailbox.set-account-client",
-  ]),
-  ...rows(accounts("edit", true), ["mailbox.disconnect", "mailbox.set-account-sharing"]),
+  ...rows(accounts("edit"), ["mailbox.set-default", "mailbox.set-account-client"]),
+  // Change access (PAR-16697 stage 3b, D1): who may use a mailbox.
+  ...rows(flagged(accounts("edit")), ["mailbox.create-delegation", "mailbox.remove-delegation"]),
+  "mailbox.disconnect": accounts("edit", true),
+  "mailbox.set-account-sharing": flagged(accounts("edit", true)),
   "mailbox.delete-account": accounts("delete", true),
   ...rows(settings("view"), ["mailbox.sending-domains", "mailbox.client-maps", "mailbox.check-unsubscribe-proxy"]),
   ...rows(settings("edit"), [

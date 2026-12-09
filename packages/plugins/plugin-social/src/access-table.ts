@@ -21,7 +21,7 @@
  * to him: own-brand work, templates, settings (RSS feeds, approvers, cadence, the Growth Lab), connecting accounts,
  * uploads, My Social, the agent, Cockpit and setup.
  */
-import { ADMIN_ONLY, COCKPIT_ROUTE, SETUP_STATUS_ROUTE, type AccessTable, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
+import { ADMIN_ONLY, CHANGES_ACCESS, COCKPIT_ROUTE, SETUP_STATUS_ROUTE, type AccessTable, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 type Action = PermissionEntry["action"];
 const posts = (action: Action): PermissionEntry => ({ resource: "social.posts", action });
@@ -92,7 +92,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   // ── page actions: settings ──
   "social.approval-policy": settings("view"),
   "social.set-approval-policy": posts("approve"),
-  "social.set-approval-delegate": posts("approve"),
+  // Names who may approve in the approver's place: changes access (PAR-16697 stage 3b, D1).
+  "social.set-approval-delegate": CHANGES_ACCESS(posts("approve")),
   "social.create-rss-feed": settings("edit"),
   "social.set-rss-active": settings("edit"),
   "social.growth-update-program": settings("edit"),

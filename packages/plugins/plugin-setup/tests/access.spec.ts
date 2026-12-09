@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginAccessMember } from "@paperclipai/plugin-sdk";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import { ACCESS_TEST_IDS, assertPluginAccess } from "@partnersinbiz/pib-plugin-kit/access-testing";
-import { accessCompanyScope, isRefusal, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, isAccessChange, isAdminOnly, isRefusal, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
 import { SETUP_ACCESS_TABLE } from "../src/access-table.js";
 import manifest from "../src/manifest.js";
 import { NAMESPACE } from "../src/namespace.js";
@@ -109,7 +109,9 @@ describe("Setup access guard", () => {
 
   it("every access action is owner or admin only, and no row is scoped", () => {
     for (const [key, entry] of Object.entries(SETUP_ACCESS_TABLE)) {
-      if (key.startsWith("setup.access.")) expect(entry, key).toBe("ADMIN_ONLY");
+      if (key.startsWith("setup.access.")) expect(isAdminOnly(entry), key).toBe(true);
+      // Stage 3b: the mode, a grant and a cleared grant change access, so no agent run passes them.
+      if (key.startsWith("setup.access.")) expect(isAccessChange(entry), key).toBe(["set-mode", "save-grant", "clear-grant"].includes(key.slice("setup.access.".length)));
       if (typeof entry === "object" && "resource" in entry) {
         expect(entry.resource, key).toBe("setup.settings");
         expect(entry.scoped, key).toBeUndefined();

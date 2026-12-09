@@ -12,29 +12,34 @@
  * A tool has the permission of the page action that does the same. No entry is `scoped`: a link or grant belongs to
  * the whole company, not to one client, so an own-companies grant opens nothing here in stage A.
  *
- * This file is imported by tests and may be read by the page, so it takes nothing but types from the kit.
+ * `flagged` rows change access (PAR-16697 stage 3b, D1): accepting a link, grant or invite, revoking a grant or invite,
+ * creating an invite. A proposal stays pending until a person accepts it, so it is not flagged.
+ *
+ * This file takes nothing from the kit but types and `CHANGES_ACCESS`.
  */
-import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { CHANGES_ACCESS } from "@partnersinbiz/pib-plugin-kit";
+import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction, PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const ADMIN_ONLY: typeof KIT_ADMIN_ONLY = "ADMIN_ONLY";
+const flagged = (entry: AccessTableEntry): AccessTableEntry => CHANGES_ACCESS(entry as PermissionEntry);
 const grants = (action: PermissionAction): AccessTableEntry => ({ resource: "partners.grants", action });
 
 export const ACCESS_TABLE: AccessTable = Object.freeze({
   // ── page actions ──
   "partners.load": grants("view"),
   "partners.propose-link": grants("create"),
-  "partners.accept-link": grants("edit"),
+  "partners.accept-link": flagged(grants("edit")),
   "partners.propose-grant": grants("create"),
-  "partners.accept-grant": grants("edit"),
-  "partners.revoke-grant": grants("delete"),
+  "partners.accept-grant": flagged(grants("edit")),
+  "partners.revoke-grant": flagged(grants("delete")),
   "partners.propose-handoff": grants("create"),
   "partners.accept-handoff": grants("edit"),
   "partners.post-handoff-update": grants("edit"),
   "partners.cancel-handoff": grants("delete"),
-  "partners.create-invite": grants("create"),
+  "partners.create-invite": flagged(grants("create")),
   "partners.preview-invite": grants("view"),
-  "partners.accept-invite": grants("edit"),
-  "partners.revoke-invite": grants("delete"),
+  "partners.accept-invite": flagged(grants("edit")),
+  "partners.revoke-invite": flagged(grants("delete")),
   "partners.bind-crm-company": grants("edit"),
   "partners.unbind-crm-company": grants("delete"),
   "partners.sync-skills": ADMIN_ONLY,
@@ -44,14 +49,14 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:list-grants": grants("view"),
   "tool:propose-link": grants("create"),
   "tool:propose-grant": grants("create"),
-  "tool:revoke-grant": grants("delete"),
+  "tool:revoke-grant": flagged(grants("delete")),
   "tool:list-handoffs": grants("view"),
   "tool:propose-handoff": grants("create"),
   "tool:post-handoff-update": grants("edit"),
   "tool:cancel-handoff": grants("delete"),
   "tool:list-invites": grants("view"),
-  "tool:create-invite": grants("create"),
-  "tool:revoke-invite": grants("delete"),
+  "tool:create-invite": flagged(grants("create")),
+  "tool:revoke-invite": flagged(grants("delete")),
   "tool:list-crm-bindings": grants("view"),
   "tool:bind-crm-company": grants("edit"),
   "tool:unbind-crm-company": grants("delete"),
