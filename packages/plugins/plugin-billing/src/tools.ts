@@ -157,7 +157,7 @@ export const BILLING_TOOLS: PluginToolDeclaration[] = [
   {
     name: "delete-draft-invoice",
     displayName: "Delete draft invoice",
-    description: "Delete a draft invoice that was never sent or paid (drafts only; dangerous: no undo). For non-canary invoices with a number, void instead to keep the sequence gap-free.",
+    description: "Delete a draft invoice or an unnumbered cancelled draft that was never sent or paid (dangerous: no undo). For non-canary drafts with a number, voids instead to keep the sequence gap-free.",
     parametersSchema: schema(["invoiceId"], { invoiceId }),
   },
 

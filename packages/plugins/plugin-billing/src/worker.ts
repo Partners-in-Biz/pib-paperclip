@@ -565,7 +565,7 @@ export const TOOL_ACTIONS: Record<string, { action: string; message: ToolMessage
   "invoice-html": { action: "billing.invoice-html", message: "Invoice HTML generated" },
   "set-invoice-tax": { action: "billing.set-invoice-tax", message: "Invoice tax set" },
   "invoice-payments": { action: "billing.invoice-payments", message: "Payments listed" },
-  "delete-draft-invoice": { action: "billing.delete-draft-invoice", message: (d) => (d.voided ? `Draft invoice voided; number ${String(d.number)} is reserved` : `Draft invoice deleted`) },
+  "delete-draft-invoice": { action: "billing.delete-draft-invoice", message: (d) => (d.voided ? `Draft invoice voided; number ${String(d.number)} is reserved` : `Invoice deleted`) },
   "create-quote": { action: "billing.create-quote", message: "Draft quote created. Add lines, then request-quote-send." },
   "add-quote-line": { action: "billing.add-quote-line", message: "Quote line added" },
   "remove-quote-line": { action: "billing.remove-quote-line", message: "Quote line removed" },

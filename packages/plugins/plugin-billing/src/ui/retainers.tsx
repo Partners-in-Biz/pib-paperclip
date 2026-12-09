@@ -127,7 +127,7 @@ export function RetainersTab({ onOpenInvoice, part = "retainers" }: { onOpenInvo
       </>}>
         <Field label="Invoice to copy">
           <Select value={rec.templateInvoiceId} onChange={(e) => setRec({ ...rec, templateInvoiceId: e.target.value })}>
-            {snapshot.invoices.filter((i) => !i.shared).map((i) => <option key={i.id} value={i.id}>{i.status === "draft" ? documentLabel(i, money) : `${i.number} · ${i.customerName ?? i.customerRef} · ${money(i.totalMinor, i.currency)}`}</option>)}
+            {snapshot.invoices.filter((i) => !i.shared).map((i) => <option key={i.id} value={i.id}>{i.status === "draft" || !i.number ? documentLabel(i, money) : `${i.number} · ${i.customerName ?? i.customerRef} · ${money(i.totalMinor, i.currency)}`}</option>)}
           </Select>
         </Field>
         <Row>
