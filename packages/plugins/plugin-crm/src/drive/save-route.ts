@@ -64,7 +64,24 @@ export function parseActingCaller(raw: unknown): AccessCaller | null | undefined
     const onBehalfOfUserId = idOrNull(o.userId);
     if (onBehalfOfUserId === false) return null;
     caller.onBehalfOf = { userId: onBehalfOfUserId, restricted: o.restricted };
-    // The relay form has no caller class yet (PAR-16697 stage 3c). The guard judges an agent by kind and people
+    if (o.kind !== undefined) {
+      // PAR-16697 stage 3c: the run's class and people, as core sent them to the producer (kit `actingCallerNow`), so
+      // the guard judges the save as the agent's own `drive_file_save` call. Anything off-form is refused. Trusting
+      // `agent_service` widens nothing: a producer that leaves `actingCaller` out gets today's unchecked save anyway.
+      if (o.kind !== "person" && o.kind !== "agent_service" && o.kind !== "none") return null;
+      const origin = o.origin === undefined ? null : idOrNull(o.origin);
+      if (origin === false) return null;
+      caller.onBehalfOf = { ...caller.onBehalfOf, kind: o.kind, origin };
+      if (o.people !== undefined) {
+        if (!Array.isArray(o.people)) return null;
+        const people = o.people.map(idOrNull);
+        if (people.some((id) => typeof id !== "string")) return null;
+        caller.onBehalfOf.people = [...new Set(people as string[])];
+      }
+      return caller;
+    }
+    if (o.origin !== undefined || o.people !== undefined) return null;
+    // The old relay form (a producer on a kit before 3c) has no class. The guard judges an agent by kind and people
     // since stage 3a, so an agent's save keeps today's verdict: as a person's call by that one person, and with no
     // person unclassed (refused). Never system work.
     if (caller.type === "agent") {
