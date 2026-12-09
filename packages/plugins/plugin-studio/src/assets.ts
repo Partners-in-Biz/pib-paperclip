@@ -410,6 +410,47 @@ export async function importFromAttachment(ctx: PluginContext, companyId: string
   return { ...assetOut(await getAssetRow(ctx, companyId, id)), reused: false };
 }
 
+const MAX_UPLOAD_IMAGE_BYTES = 12 * 1024 * 1024;
+const UPLOAD_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/**
+ * Direct browser image upload into Studio Library (used by Sprite Sheet Studio to upload a reference photo
+ * or save a packed transparent PNG sprite sheet). Sniffs real bytes; accepts PNG, JPEG or WebP only.
+ */
+export async function uploadImageAsset(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  actor: { userId: string; restriction: ActingRestriction },
+) {
+  const raw = typeof params.base64 === "string" ? params.base64.replace(/^data:image\/[a-z+.-]+;base64,/i, "").trim() : "";
+  if (!raw) throw new StudioError("base64 image data is required.", "bad_request");
+  if (Math.floor((raw.length * 3) / 4) > MAX_UPLOAD_IMAGE_BYTES) throw new StudioError("Image is too large (max 12 MB).", "too_large");
+  const bytes = new Uint8Array(Buffer.from(raw, "base64"));
+  const mime = sniffMime(bytes);
+  if (!mime || !UPLOAD_MIMES.has(mime)) throw new StudioError("Upload a PNG, JPEG or WebP image.", "unsupported_type");
+
+  const clientParam = typeof params.client === "string" && params.client.trim() && params.client.trim() !== "own" ? params.client.trim() : undefined;
+  const target = await scopeForWork(ctx, companyId, scopeInput(clientParam ? { client: clientParam } : {}), null);
+  assertOpenToPerson(target.scope, actor.restriction);
+
+  const name = (typeof params.name === "string" && params.name.trim() ? params.name.trim() : "Uploaded image").slice(0, 200);
+  const source = params.kind === "sheet" ? "layout" : "attachment";
+  const id = await storeAsset(ctx, new StudioConfig(ctx, companyId), {
+    companyId,
+    scope: target.scope,
+    clientName: target.client?.name ?? null,
+    projectId: null,
+    issueId: null,
+    name,
+    source,
+    sourceRef: `upload:${randomUUID()}`,
+    userId: actor.userId,
+    bytes,
+    mime,
+  });
+  return { asset: assetOut(await getAssetRow(ctx, companyId, id)) };
+}
 const MAX_SVG_EDIT_BYTES = 20 * 1024 * 1024;
 const MAX_SVG_PNG_BYTES = 25 * 1024 * 1024;
 

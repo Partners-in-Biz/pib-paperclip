@@ -5,7 +5,7 @@ import { boardLibrary } from "./board-library.js";
 import { boardScopeInput, boardTarget } from "./board-scope.js";
 import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
 import { boardClientView, setBoardClient } from "./board-clients.js";
-import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets, savePngFromSvg, saveSvgVersion } from "./assets.js";
+import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets, savePngFromSvg, saveSvgVersion, uploadImageAsset } from "./assets.js";
 import { archiveCanvas, canvasScope, createCanvas, getCanvas, getCanvasForAgent, listCanvases, listCanvasesForAgent, saveCanvas, updateCanvasForAgent } from "./canvas.js";
 import { registerStudioCanvasCards } from "./canvas-cards.js";
 import { getRender } from "./video-edit/render-queue.js";
@@ -534,6 +534,11 @@ const plugin = definePlugin({
       const me = await person(context);
       if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't export assets. Ask a company owner for member access.", "forbidden");
       return savePngFromSvg(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
+    });
+    action("upload-image", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't upload images. Ask a company owner for member access.", "forbidden");
+      return uploadImageAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     // What agents wrote for Text cards, waiting for the open board to take them in.
     action("canvas-text-drafts", async (params, context) => {
