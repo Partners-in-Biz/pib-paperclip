@@ -20,6 +20,7 @@ export default defineConfig({
     name: `lifecycle-baseline-${lane}`,
     environment: "node",
     include: lanes[lane].files,
+    globalSetup: [resolve(root, "server/src/__tests__/helpers/test-run-root.global-setup.ts")],
     setupFiles: [resolve(root, "server/src/__tests__/setup-supertest.ts")],
     testTimeout: lane === "integration" ? 60_000 : 30_000,
     hookTimeout: 60_000,
