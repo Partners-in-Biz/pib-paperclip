@@ -226,4 +226,29 @@ describe("MemberRestriction", () => {
       agentIds: ["agent-ok"],
     });
   });
+
+  it("saves the personal GitHub & connectors opt-in and reflects it in the summary", async () => {
+    setRestrictionMock.mockResolvedValue({ ...member, restrictedAllowPersonalConnectors: true });
+    listPluginsMock.mockResolvedValue([{ pluginKey: "pib.crm", status: "ready", manifestJson: { displayName: "CRM" } }]);
+    const listed = { ...member, restrictedAgentIds: ["agent-ok"], restrictedAllowPersonalConnectors: false };
+    await render(<MemberRestrictionDialog companyId="company-1" member={listed} agents={[agent({})]} onClose={vi.fn()} />);
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>("[aria-label='Allow personal GitHub and connectors']")!.click(),
+    );
+    await act(async () => byText("Save access").click());
+    expect(setRestrictionMock).toHaveBeenCalledWith("company-1", "member-2", {
+      restricted: true,
+      pluginKeys: ["pib.crm"],
+      agentIds: ["agent-ok"],
+      allowPersonalConnectors: true,
+    });
+    await render(
+      <MemberRestrictionSummary
+        member={{ ...listed, restrictedAllowPersonalConnectors: true }}
+        mode="enforce"
+        forcedOff={false}
+      />,
+    );
+    expect(container.textContent).toContain("1 plugin, 1 agent, personal connectors");
+  });
 });

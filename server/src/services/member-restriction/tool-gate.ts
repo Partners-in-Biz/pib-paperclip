@@ -1,4 +1,5 @@
-import type { Db } from "@paperclipai/db";
+import { and, eq } from "drizzle-orm";
+import { connectionGrants, toolConnections, type Db } from "@paperclipai/db";
 import { MEMBER_RESTRICTED_CODE, isUuidLike, type MemberRestrictionMode } from "@paperclipai/shared";
 import { forbidden } from "../../errors.js";
 import { loadAgentRunAuthentication, refreshRunIdentityPerson } from "../../middleware/agent-run-authentication.js";
@@ -98,7 +99,7 @@ export interface ConnectorSession {
 export async function connectorRestrictionFor(
   deps: ToolGateDeps,
   session: ConnectorSession,
-): Promise<{ personId: string; mode: "report" | "enforce" } | null> {
+): Promise<{ personId: string; mode: "report" | "enforce"; allowPersonalConnectors: boolean } | null> {
   if (await modeOrUnavailable(deps.db, session.companyId) === "off") return null;
   const personId = session.runId && session.agentId
     ? await runPerson(deps.db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId })
@@ -108,12 +109,52 @@ export async function connectorRestrictionFor(
     deps.resolve ?? memberRestrictionResolver(deps.db), personId, session.companyId,
   );
   if (!restriction.restricted || restriction.mode === "off") return null;
-  return { personId, mode: restriction.mode };
+  return {
+    personId,
+    mode: restriction.mode,
+    allowPersonalConnectors: restriction.allowPersonalConnectors === true,
+  };
+}
+
+/**
+ * Returns the set of personal (`per_user`, `connectionPurpose = "tool"`)
+ * connection IDs for which `personId` holds an active `kind = "user"` grant in
+ * `companyId`.
+ */
+export async function personalConnectorIdsForPerson(
+  db: Db,
+  companyId: string,
+  personId: string,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ connectionId: toolConnections.id })
+    .from(connectionGrants)
+    .innerJoin(
+      toolConnections,
+      and(
+        eq(toolConnections.id, connectionGrants.connectionId),
+        eq(toolConnections.companyId, companyId),
+      ),
+    )
+    .where(
+      and(
+        eq(connectionGrants.companyId, companyId),
+        eq(connectionGrants.kind, "user"),
+        eq(connectionGrants.subjectUserId, personId),
+        eq(connectionGrants.status, "active"),
+        eq(toolConnections.credentialPolicy, "per_user"),
+        eq(toolConnections.connectionPurpose, "tool"),
+        eq(toolConnections.enabled, true),
+        eq(toolConnections.status, "active"),
+      ),
+    );
+  return new Set(rows.map((row) => row.connectionId));
 }
 
 /** Lists hide connector tools only under `enforce`; `report` lists stay unfiltered (4.2). */
 export async function connectorToolsClosedFor(deps: ToolGateDeps, session: ConnectorSession): Promise<boolean> {
-  return (await connectorRestrictionFor(deps, session))?.mode === "enforce";
+  const restriction = await connectorRestrictionFor(deps, session);
+  return restriction?.mode === "enforce" && !restriction.allowPersonalConnectors;
 }
 
 /** A connector tool called by name: refused under `enforce`, recorded under `report`. Checked on every call (AC-M6). */
@@ -121,9 +162,14 @@ export async function assertConnectorToolOpen(
   deps: ToolGateDeps,
   session: ConnectorSession,
   toolName: string,
+  connectionId?: string | null,
 ): Promise<void> {
   const restriction = await connectorRestrictionFor(deps, session);
   if (!restriction) return;
+  if (restriction.allowPersonalConnectors && connectionId) {
+    const allowedIds = await personalConnectorIdsForPerson(deps.db, session.companyId, restriction.personId);
+    if (allowedIds.has(connectionId)) return;
+  }
   await recordMemberRestrictionDenial(deps.db, {
     companyId: session.companyId, personId: restriction.personId, ruleId: CONNECTOR_GATE_RULE_ID,
     target: `connector:${toolName}`, mode: restriction.mode,

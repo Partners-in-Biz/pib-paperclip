@@ -22,7 +22,7 @@ function companyRelativeSegments(pathname: string, companyPrefix: string | undef
  * which the server already filters by the plugin gate (4.8).
  */
 export function MemberRestrictionGate() {
-  const { enforced, loading } = useMemberRestriction();
+  const { enforced, allowPersonalConnectors, loading } = useMemberRestriction();
   const location = useLocation();
   const navigationType = useNavigationType();
   const { companyPrefix } = useParams<{ companyPrefix?: string }>();
@@ -31,7 +31,8 @@ export function MemberRestrictionGate() {
     [companyPrefix, location.pathname],
   );
   const relativePath = `/${segments.join("/")}`;
-  const open = isPageOpenForRestrictedMember(relativePath);
+  const alwaysOpen = isPageOpenForRestrictedMember(relativePath, false);
+  const open = alwaysOpen || (!loading && isPageOpenForRestrictedMember(relativePath, allowPersonalConnectors));
   const mayBePluginPage = enforced && !open && segments.length > 0;
   const { data: contributions, isLoading: contributionsLoading } = useQuery({
     queryKey: queryKeys.plugins.uiContributions,
@@ -42,9 +43,9 @@ export function MemberRestrictionGate() {
   // An open page renders for everyone, so it never waits for the session: a
   // slow or failing session lookup must not hold a task page on a loading
   // screen (the shell already renders unverified work while it retries).
-  if (open) return <Outlet />;
+  if (alwaysOpen) return <Outlet />;
   if (loading) return <PaperclipLoading />;
-  if (!enforced) return <Outlet />;
+  if (!enforced || open) return <Outlet />;
 
   // He lands on the inbox: the company root, and the dashboard when an app
   // link sends him there (a company switch). Typing the dashboard address is a

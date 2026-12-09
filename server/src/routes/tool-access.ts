@@ -4,14 +4,16 @@ import { aiConnectionRouterPluginKey } from "@paperclipai/shared";
 import { aiConnectionRouterService } from "../services/ai-connection-router.js";
 import { composioAppSetupSchema, composioAppsRefreshSchema, composioAppsSyncSchema, composioAppAccountSchema } from "@paperclipai/shared";
 import { aggregatorAppsSyncSchema, aggregatorAppsRefreshSchema, arcadeDiscoverySetupSchema } from "@paperclipai/shared/aggregator-apps";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Db } from "@paperclipai/db";
 import { agents, companies, connectionGrants, issueThreadInteractions, toolConnectionInstalls } from "@paperclipai/db";
 import { and, eq, or } from "drizzle-orm";
 import {
   APP_STORE_DEFINITIONS,
+  getConnectableAppDefinition,
   isConnectorFeatureEnabled,
   isMemoryConnectorId,
+  MEMBER_RESTRICTED_CODE,
   GITHUB_CONNECTOR_PROFILES,
   GOOGLE_WORKSPACE_CONNECTOR_PROFILES,
   isAgentStatusAssignableToWork,
@@ -93,6 +95,13 @@ import { connectionIntentService } from "../services/connection-intents.js";
 import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 import { redactRemoteUrlCredential } from "../services/remote-url-credentials.js";
 import { connectionIntentDeliveryService } from "../services/connection-intent-delivery.js";
+import {
+  assertPersonalConnectorForBinding,
+  assertPersonalConnectorsSessionAnywhere,
+  personalConnectorGrantConnectionIds,
+  personalConnectorsBinding,
+  type PersonalConnectorsBinding,
+} from "../services/member-restriction/personal-connectors.js";
 import type { heartbeatService } from "../services/heartbeat.js";
 
 const COMPANY_INSTALL_DENIAL_REASON =
@@ -520,6 +529,57 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   const access = accessService(db);
   const managementGuard = connectionManagementGuard(db, "tool");
+  const personalConnectorBindings = new WeakMap<Request, PersonalConnectorsBinding>();
+  const personalConnectorBindingOf = (req: Request) => personalConnectorBindings.get(req) ?? null;
+
+  function assertAllowedPersonalAgents(binding: PersonalConnectorsBinding, agentIds: readonly string[]) {
+    const allowed = new Set(binding.agentIds);
+    for (const agentId of agentIds) {
+      if (!allowed.has(agentId)) {
+        throw forbidden("This agent is not available for your access level", { code: MEMBER_RESTRICTED_CODE });
+      }
+    }
+  }
+
+  function isAllowedPersonalGalleryApp(app: { tags?: readonly string[]; methods: ReadonlyArray<{ purpose?: string }> }) {
+    if (app.tags?.includes("model-provider")) return false;
+    return app.methods.some((method) => method.purpose !== "ai" && method.purpose !== "chat" && method.purpose !== "channel");
+  }
+
+  const personalCompanyGuard = async (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      const companyId = req.params.companyId as string;
+      const binding = await personalConnectorsBinding(db, req, companyId);
+      if (binding) personalConnectorBindings.set(req, binding);
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  const personalConnectionGuard = async (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      await assertPersonalConnectorsSessionAnywhere(db, req);
+      const connectionId = req.params.connectionId as string | undefined;
+      if (connectionId && req.actor.type === "board" && req.actor.source === "session" && req.actor.userId && req.actor.memberRestrictedCompanyIds?.length) {
+        const companyId = typeof req.params.companyId === "string" ? req.params.companyId : undefined;
+        let connection;
+        try {
+          connection = await svc.getConnection(connectionId, companyId);
+        } catch (err) {
+          if (err instanceof HttpError && err.status === 404) {
+            throw notFound("Tool connection not found");
+          }
+          throw err;
+        }
+        const binding = await assertPersonalConnectorForBinding(db, req, connection);
+        if (binding) personalConnectorBindings.set(req, binding);
+      }
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
 
   async function assertBoardToolPermission(req: Request, companyId: string, permissionKey: PermissionKey) {
     if (req.actor.type === "agent") {
@@ -555,6 +615,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
   async function isToolConnectionManager(req: Request, companyId: string) {
     assertBoardOrAgent(req);
     assertCompanyAccess(req, companyId);
+    if (personalConnectorBindingOf(req)) return false;
     if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) return true;
     return Boolean(connectionRequestUserId(req) && await access.hasPermission(
       companyId,
@@ -629,6 +690,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
   }
 
   async function isToolConnectionManagerQuiet(req: Request, companyId: string) {
+    if (personalConnectorBindingOf(req)) return false;
     if (req.actor.type === "agent") return (await connectionManagementService(db).capability(req.actor, "connections:configure", {
       ...connectionRequestContext(req)?.resource, type: "connection_management", companyId,
       connectionId: undefined, selfServiceUserId: undefined, readOnly: false,
@@ -650,6 +712,14 @@ function connectorEnrollmentPrincipal(req: Request): string {
     req: Request,
     companyId: string,
   ): Promise<ToolConnectionCreateCapabilities> {
+    if (personalConnectorBindingOf(req)) {
+      return {
+        canCreateOrganizationGrant: false,
+        organizationGrantReason: "Restricted members can only connect personal accounts.",
+        canSetCompanyInstall: true,
+        companyInstallReason: null,
+      };
+    }
     const canManageConnections = await isToolConnectionManagerQuiet(req, companyId);
     return {
       canCreateOrganizationGrant: canManageConnections,
@@ -687,8 +757,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
         : toolAccess.askFirstCount > 0 ? "Configured actions require approval." : "No configured actions are available.",
       requiresApproval: toolAccess.askFirstCount > 0, allowedCount: toolAccess.allowedCount, askFirstCount: toolAccess.askFirstCount } : use;
     const canConfigure = manage.allowed;
+    const personalBinding = personalConnectorBindingOf(req);
     const editableAgentIds: string[] = [];
-    if (mutationCapable) {
+    if (personalBinding) {
+      editableAgentIds.push(...personalBinding.agentIds);
+    } else if (mutationCapable) {
       const companyAgents = await db.select({ id: agents.id }).from(agents).where(eq(agents.companyId, connection.companyId));
       const capabilities = await management.describeAgentInstallCapabilities(req.actor, resource, companyAgents.map(agent => agent.id), { readContext: connectionRequestContext(req) });
       for (let i = 0; i < companyAgents.length; i++) {
@@ -699,13 +772,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
       canConfigure,
       management: manage,
       usage,
-      canCreateOrganizationGrant: canConfigure,
+      canCreateOrganizationGrant: personalBinding ? false : canConfigure,
       canSetCompanyInstall: canConfigure,
       // Personal consent belongs to the person: it needs a named board user, and
       // it is never available to a viewer or to an unauthenticated principal.
       canConnectAsCurrentUser: Boolean(connectionRequestUserId(req)) && mutationCapable,
       canManageAgentInstalls: mutationCapable && editableAgentIds.length > 0,
-      canViewOtherPersonalIdentities: req.actor.type === "board" && isManager,
+      canViewOtherPersonalIdentities: personalBinding ? false : (req.actor.type === "board" && isManager),
       editableAgentIds,
     };
   }
@@ -838,10 +911,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
     activeToolMembership(req, companyId);
   }
 
-  router.get("/companies/:companyId/tools/gallery", managementGuard("connections:read", "GET /companies/:companyId/tools/gallery", { personal: true }), async (req, res) => {
+  router.get("/companies/:companyId/tools/gallery", personalCompanyGuard, managementGuard("connections:read", "GET /companies/:companyId/tools/gallery", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    const personalBinding = personalConnectorBindingOf(req);
     const advertisedProfiles = options.paperclipCloudConnector === undefined
       ? await paperclipCloudConnectorCapabilitiesFromEnv()
       : options.paperclipCloudConnector
@@ -863,30 +937,40 @@ function connectorEnrollmentPrincipal(req: Request): string {
         : null;
       if (details?.code !== "oauth_redirect_origin_unsupported") throw error;
     }
+    const baseApps = APP_STORE_DEFINITIONS.filter((app) =>
+      (settings.enableMemoryConnectors || !isMemoryConnectorId(app.slug))
+      && isConnectorFeatureEnabled(app, settings)
+      && (!personalBinding || isAllowedPersonalGalleryApp(app)),
+    ).map((app) => appWithPaperclipCloudConnectorAvailability(app, advertisedProfiles));
     res.json({
       ...(oauthCallbackUrl ? { oauthCallbackUrl } : {}),
       capabilities: await describeConnectionCreateCapabilities(req, companyId),
       credentialSources: {
-        vercelConnect: {
-          available: vercelConnect.enabled && vercelConnect.configured,
-          enabled: vercelConnect.enabled,
-          authentication: vercelConnect.authentication,
-          manageUrl: vercelConnect.manageUrl,
-          reason: vercelConnect.enabled
-            ? vercelConnect.configured
-              ? null
-              : "Vercel Connect needs workload OIDC or PAPERCLIP_VERCEL_CONNECT_ACCESS_TOKEN."
-            : "Vercel Connect setup is disabled on this Paperclip instance.",
-        },
+        vercelConnect: personalBinding
+          ? {
+              available: false,
+              enabled: false,
+              authentication: null,
+              manageUrl: null,
+              reason: "Vercel Connect is not available for personal connections.",
+            }
+          : {
+              available: vercelConnect.enabled && vercelConnect.configured,
+              enabled: vercelConnect.enabled,
+              authentication: vercelConnect.authentication,
+              manageUrl: vercelConnect.manageUrl,
+              reason: vercelConnect.enabled
+                ? vercelConnect.configured
+                  ? null
+                  : "Vercel Connect needs workload OIDC or PAPERCLIP_VERCEL_CONNECT_ACCESS_TOKEN."
+                : "Vercel Connect setup is disabled on this Paperclip instance.",
+            },
       },
-      apps: [...APP_STORE_DEFINITIONS.filter((app) => (settings.enableMemoryConnectors || !isMemoryConnectorId(app.slug))
-        && isConnectorFeatureEnabled(app, settings)).map((app) =>
-        appWithPaperclipCloudConnectorAvailability(app, advertisedProfiles)
-      ), ...await aiConnectionRouterService(db).catalog()],
+      apps: personalBinding ? baseApps : [...baseApps, ...await aiConnectionRouterService(db).catalog()],
     });
   });
 
-  router.get("/companies/:companyId/tools/apps/:galleryKey/preflight", managementGuard("connections:read", "GET /companies/:companyId/tools/apps/:galleryKey/preflight", { personal: true }), async (req, res) => {
+  router.get("/companies/:companyId/tools/apps/:galleryKey/preflight", personalCompanyGuard, managementGuard("connections:read", "GET /companies/:companyId/tools/apps/:galleryKey/preflight", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
@@ -910,8 +994,9 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.type("application/json").json(oauthClientIdMetadataDocument({ clientId, redirectUri }));
   });
 
-  router.post("/companies/:companyId/tools/apps/connect", managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/connect", { personal: true }), validate(connectToolAppSchema), async (req, res) => {
+  router.post("/companies/:companyId/tools/apps/connect", personalCompanyGuard, managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/connect", { personal: true }), validate(connectToolAppSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
+    const personalBinding = personalConnectorBindingOf(req);
     assertToolAppMutationAccess(req, companyId);
     // An omitted grant kind is the backward-compatible organization default.
     // On resume, the persisted connection identity is authoritative: accepting
@@ -921,7 +1006,10 @@ function connectorEnrollmentPrincipal(req: Request): string {
     const resumedConnection = retainedConnectionId
       ? await svc.getConnection(retainedConnectionId, companyId)
       : null;
-    if (resumedConnection) await assertToolConnectionConfigureAccess(req, resumedConnection);
+    if (resumedConnection) {
+      await assertPersonalConnectorForBinding(db, req, resumedConnection);
+      await assertToolConnectionConfigureAccess(req, resumedConnection);
+    }
     const effectiveGrantKind = resumedConnection
       ? resumedConnection.credentialPolicy === "per_user"
         ? "user"
@@ -929,6 +1017,22 @@ function connectorEnrollmentPrincipal(req: Request): string {
           ? "agent"
           : "organization"
       : req.body.grantKind ?? "organization";
+    if (personalBinding) {
+      if (effectiveGrantKind !== "user") {
+        throw forbidden("Restricted members can only connect personal accounts", { code: MEMBER_RESTRICTED_CODE });
+      }
+      if (req.body.credentialSource && req.body.credentialSource !== "paperclip_vault") {
+        throw forbidden("Only personal vault credentials are available for your access level", { code: MEMBER_RESTRICTED_CODE });
+      }
+      const galleryApp = req.body.galleryKey ? getConnectableAppDefinition(req.body.galleryKey) : null;
+      if (galleryApp && !isAllowedPersonalGalleryApp(galleryApp)) {
+        throw forbidden("This connector type is not available for your access level", { code: MEMBER_RESTRICTED_CODE });
+      }
+      const selectedMethod = galleryApp?.methods.find((method) => method.key === req.body.methodKey);
+      if (selectedMethod?.purpose && selectedMethod.purpose !== "tool") {
+        throw forbidden("This connector type is not available for your access level", { code: MEMBER_RESTRICTED_CODE });
+      }
+    }
     // Personal connection creation remains available to ordinary active
     // members, but sharing a credential with every human is a manager
     // operation and must be enforced here, not inferred by the client.
@@ -1002,15 +1106,20 @@ function connectorEnrollmentPrincipal(req: Request): string {
   });
 
   router.post(
-    "/companies/:companyId/tools/connections/:connectionId/start-authorization", managementGuard("connections:configure", "POST /companies/:companyId/tools/connections/:connectionId/start-authorization", { personal: true }),
+    "/companies/:companyId/tools/connections/:connectionId/start-authorization", personalCompanyGuard, personalConnectionGuard, managementGuard("connections:configure", "POST /companies/:companyId/tools/connections/:connectionId/start-authorization", { personal: true }),
     validate(startConnectionAuthorizationSchema),
     async (req, res) => {
       const companyId = req.params.companyId as string;
+      const personalBinding = personalConnectorBindingOf(req);
       activeToolMembership(req, companyId);
       if (!connectionRequestUserId(req) || connectionRequestUserId(req) !== req.body.subjectUserId) {
         throw forbidden("Board users may only authorize their own connection subject");
       }
+      if (personalBinding && req.body.subjectUserId !== personalBinding.personId) {
+        throw forbidden("Restricted members may only authorize their own personal connection", { code: MEMBER_RESTRICTED_CODE });
+      }
       const existing = await svc.getConnection(req.params.connectionId as string, companyId);
+      await assertPersonalConnectorForBinding(db, req, existing);
       await assertToolConnectionAccess(req, existing);
       const result = await svc.startOAuth(companyId, existing.id, {
         redirectUri: oauthRedirectUri(req),
@@ -1023,11 +1132,17 @@ function connectorEnrollmentPrincipal(req: Request): string {
     },
   );
 
-  router.post("/tools/oauth/:connectionId/start", managementGuard("connections:configure", "POST /tools/oauth/:connectionId/start", { personal: true }), validate(startToolOAuthSchema), async (req, res) => {
+  router.post("/tools/oauth/:connectionId/start", personalConnectionGuard, managementGuard("connections:configure", "POST /tools/oauth/:connectionId/start", { personal: true }), validate(startToolOAuthSchema), async (req, res) => {
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
-    const subjectUserId = (req.actor.type === "agent" || req.body?.asCurrentUser === true) ? connectionRequestUserId(req) ?? null : null;
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, existing);
+    const subjectUserId = personalBinding
+      ? personalBinding.personId
+      : (req.actor.type === "agent" || req.body?.asCurrentUser === true) ? connectionRequestUserId(req) ?? null : null;
     const subjectAgentId = req.body?.asAgentId ?? null;
+    if (personalBinding && subjectAgentId) {
+      throw forbidden("Dedicated agent identities are not available for your access level", { code: MEMBER_RESTRICTED_CODE });
+    }
     if (req.body?.asCurrentUser === true && !subjectUserId) {
       throw forbidden("Connecting an app as yourself requires a signed-in user");
     }
@@ -1055,6 +1170,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   router.get("/tools/oauth/cloud-connector/enrollment", async (req, res) => {
     assertBoard(req);
+    await assertPersonalConnectorsSessionAnywhere(db, req);
     res.json(await reconcilePaperclipCloudConnectorEnrollmentStatus());
   });
 
@@ -1154,6 +1270,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   const handlePaperclipCloudConnectorCallback = async (req: Request, res: Response) => {
     assertBoard(req);
+    await assertPersonalConnectorsSessionAnywhere(db, req);
     const state = typeof req.query.state === "string" ? req.query.state : "";
     const claimId = typeof req.query.claim_id === "string" ? req.query.claim_id : null;
     const error = typeof req.query.error === "string" ? req.query.error : null;
@@ -1162,6 +1279,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
       throw badRequest("Invalid or expired OAuth state");
     }
     const pendingConnection = await svc.getConnection(pendingState.connectionId, pendingState.companyId);
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, pendingConnection);
+    if (personalBinding) {
+      personalConnectorBindings.set(req, personalBinding);
+      if (pendingState.subjectUserId !== personalBinding.personId) {
+        throw forbidden("Restricted members can only complete their own personal OAuth flow", { code: MEMBER_RESTRICTED_CODE });
+      }
+    }
     const pendingConnectionIntent = await isConnectionIntent(pendingState.interactionId);
     if (pendingState.subjectUserId && pendingState.subjectUserId === req.actor.userId) {
       await assertToolConnectionAccess(req, pendingConnection);
@@ -1363,6 +1487,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   router.get("/tools/oauth/callback", async (req, res) => {
     assertBoard(req);
+    await assertPersonalConnectorsSessionAnywhere(db, req);
     const state = typeof req.query.state === "string" ? req.query.state : "";
     const code = typeof req.query.code === "string" ? req.query.code : null;
     const error = typeof req.query.error === "string" ? req.query.error : null;
@@ -1375,6 +1500,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
       throw badRequest("Invalid or expired OAuth state");
     }
     const pendingConnection = await svc.getConnection(pendingState.connectionId, pendingState.companyId);
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, pendingConnection);
+    if (personalBinding) {
+      personalConnectorBindings.set(req, personalBinding);
+      if (pendingState.subjectUserId !== personalBinding.personId) {
+        throw forbidden("Restricted members can only complete their own personal OAuth flow", { code: MEMBER_RESTRICTED_CODE });
+      }
+    }
     const pendingConnectionIntent = await isConnectionIntent(pendingState.interactionId);
     if (!pendingState.subjectUserId) {
       if (!await isToolConnectionManagerQuiet(req, pendingConnection.companyId)) {
@@ -1497,11 +1629,20 @@ function connectorEnrollmentPrincipal(req: Request): string {
   });
 
   router.post(
-    "/companies/:companyId/tools/apps/:connectionId/finalize-oauth-access", managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/:connectionId/finalize-oauth-access", { personal: true }),
+    "/companies/:companyId/tools/apps/:connectionId/finalize-oauth-access", personalCompanyGuard, personalConnectionGuard, managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/:connectionId/finalize-oauth-access", { personal: true }),
     validate(finalizeOAuthAccessSchema),
     async (req, res) => {
       const companyId = req.params.companyId as string;
       const existing = await svc.getConnection(req.params.connectionId as string, companyId);
+      const personalBinding = await assertPersonalConnectorForBinding(db, req, existing);
+      if (personalBinding) {
+        if (req.body.grantKind !== "user") {
+          throw forbidden("Restricted members can only finalize personal connections", { code: MEMBER_RESTRICTED_CODE });
+        }
+        if (req.body.access && req.body.access !== "all_agents") {
+          assertAllowedPersonalAgents(personalBinding, req.body.access.agentIds);
+        }
+      }
       await assertToolConnectionConfigureAccess(req, existing);
       const result = await svc.finalizeOAuthAccess(companyId, existing.id, req.body, connectionRequestActor(req));
       await logActivity(db, {
@@ -1520,9 +1661,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
     },
   );
 
-  router.post("/companies/:companyId/tools/apps/:connectionId/finish", managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/:connectionId/finish", { personal: true }), validate(finishToolAppSchema), async (req, res) => {
+  router.post("/companies/:companyId/tools/apps/:connectionId/finish", personalCompanyGuard, personalConnectionGuard, managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/:connectionId/finish", { personal: true }), validate(finishToolAppSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     const existing = await svc.getConnection(req.params.connectionId as string, companyId);
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, existing);
+    if (personalBinding && req.body.access && req.body.access !== "all_agents") {
+      assertAllowedPersonalAgents(personalBinding, req.body.access.agentIds);
+    }
     await assertToolConnectionConfigureAccess(req, existing);
     const result = await svc.finishGalleryAppConnection(companyId, existing.id, req.body, connectionRequestActor(req));
     await logActivity(db, {
@@ -1626,11 +1771,29 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(result);
   });
 
-  router.get("/companies/:companyId/tools/applications", managementGuard("connections:read", "GET /companies/:companyId/tools/applications", { personal: true }), async (req, res) => {
+  router.get("/companies/:companyId/tools/applications", personalCompanyGuard, managementGuard("connections:read", "GET /companies/:companyId/tools/applications", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
-    res.json({ applications: await svc.listApplications(companyId) });
+    const personalBinding = personalConnectorBindingOf(req);
+    const applications = await svc.listApplications(companyId);
+    if (!personalBinding) {
+      res.json({ applications });
+      return;
+    }
+    const [connections, grantConnectionIds] = await Promise.all([
+      svc.listConnections(companyId, personalBinding.personId),
+      personalConnectorGrantConnectionIds(db, companyId, personalBinding.personId),
+    ]);
+    const ownedAppIds = new Set(
+      connections
+        .filter((connection) =>
+          connection.credentialPolicy === "per_user"
+          && connection.connectionPurpose === "tool"
+          && (connection.createdByUserId === personalBinding.personId || grantConnectionIds.has(connection.id)))
+        .map((connection) => connection.applicationId),
+    );
+    res.json({ applications: applications.filter((app) => ownedAppIds.has(app.id)) });
   });
 
   router.post("/companies/:companyId/tools/applications", managementGuard("connections:configure", "POST /companies/:companyId/tools/applications", { personal: true }), validate(createToolApplicationSchema), async (req, res) => {
@@ -1688,11 +1851,22 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(application);
   });
 
-  router.get("/companies/:companyId/tools/connections", managementGuard("connections:read", "GET /companies/:companyId/tools/connections", { personal: true }), async (req, res) => {
+  router.get("/companies/:companyId/tools/connections", personalCompanyGuard, managementGuard("connections:read", "GET /companies/:companyId/tools/connections", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    const personalBinding = personalConnectorBindingOf(req);
     const connections = await svc.listConnections(companyId, connectionRequestUserId(req) ?? undefined);
+    if (personalBinding) {
+      const grantConnectionIds = await personalConnectorGrantConnectionIds(db, companyId, personalBinding.personId);
+      const visible = connections.filter((connection) =>
+        connection.credentialPolicy === "per_user"
+        && connection.connectionPurpose === "tool"
+        && (connection.createdByUserId === personalBinding.personId || grantConnectionIds.has(connection.id)),
+      );
+      res.json({ connections: visible });
+      return;
+    }
     const canManageConnections = await isToolConnectionManagerQuiet(req, companyId);
     let visible = filterVisibleToolConnections(connections, { userId: connectionRequestUserId(req), canManageConnections });
     if (req.actor.type === "agent") {
@@ -1706,8 +1880,19 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json({ connections: visible });
   });
 
-  router.post("/companies/:companyId/tools/connections", managementGuard("connections:configure", "POST /companies/:companyId/tools/connections", { personal: true }), validate(createToolConnectionSchema), async (req, res) => {
+  router.post("/companies/:companyId/tools/connections", personalCompanyGuard, managementGuard("connections:configure", "POST /companies/:companyId/tools/connections", { personal: true }), validate(createToolConnectionSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
+    const personalBinding = personalConnectorBindingOf(req);
+    if (personalBinding) {
+      if (req.body.credentialPolicy && req.body.credentialPolicy !== "per_user") {
+        throw forbidden("Restricted members can only create personal connections", { code: MEMBER_RESTRICTED_CODE });
+      }
+      if (req.body.connectionPurpose && req.body.connectionPurpose !== "tool") {
+        throw forbidden("This connector type is not available for your access level", { code: MEMBER_RESTRICTED_CODE });
+      }
+      req.body.credentialPolicy = "per_user";
+      req.body.connectionPurpose = "tool";
+    }
     assertToolAppMutationAccess(req, companyId);
     try {
       const connection = await svc.createConnection(companyId, req.body, connectionRequestActor(req));
@@ -1731,7 +1916,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
     }
   });
 
-  router.get("/tool-connections/:connectionId", managementGuard("connections:read", "GET /tool-connections/:connectionId", { personal: true }), async (req, res) => {
+  router.get("/tool-connections/:connectionId", personalConnectionGuard, managementGuard("connections:read", "GET /tool-connections/:connectionId", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const connection = await getAccessibleResource(
       req,
@@ -1740,6 +1925,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
       "Tool connection not found",
     );
     if (!connection) return;
+    await assertPersonalConnectorForBinding(db, req, connection);
     res.json(connection);
   });
 
@@ -1756,10 +1942,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(setup);
   });
 
-  router.get("/tool-connections/:connectionId/grants", managementGuard("connections:read", "GET /tool-connections/:connectionId/grants", { personal: true }), async (req, res) => {
+  router.get("/tool-connections/:connectionId/grants", personalConnectionGuard, managementGuard("connections:read", "GET /tool-connections/:connectionId/grants", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!connection) return;
+    await assertPersonalConnectorForBinding(db, req, connection);
     const listed = await svc.listConnectionGrants(connection.id, connection.companyId);
     const capabilities = await describeConnectionCapabilities(req, connection);
     const membership = toolMembershipRole(req, connection.companyId);
@@ -1823,10 +2010,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
     },
   );
 
-  router.post("/tool-connections/:connectionId/grants/installations", managementGuard("connections:profiles", "POST /tool-connections/:connectionId/grants/installations", { personal: true }), async (req, res) => {
+  router.post("/tool-connections/:connectionId/grants/installations", personalConnectionGuard, managementGuard("connections:profiles", "POST /tool-connections/:connectionId/grants/installations", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!connection) return;
+    await assertPersonalConnectorForBinding(db, req, connection);
     await assertToolConnectionConfigureAccess(req, connection);
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     const credentialSecretRefs = Array.isArray(body.credentialSecretRefs) ? body.credentialSecretRefs : [];
@@ -1849,12 +2037,16 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.status(201).json(grant);
   });
 
-  router.delete("/tool-connections/:connectionId/grants/:grantId", managementGuard("connections:configure", "DELETE /tool-connections/:connectionId/grants/:grantId", { personal: true }), async (req, res) => {
+  router.delete("/tool-connections/:connectionId/grants/:grantId", personalConnectionGuard, managementGuard("connections:configure", "DELETE /tool-connections/:connectionId/grants/:grantId", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!connection) return;
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, connection);
     const { grants } = await svc.listConnectionGrants(connection.id, connection.companyId);
     const grantToRevoke = grants.find((grant) => grant.id === req.params.grantId);
+    if (personalBinding && (!grantToRevoke || grantToRevoke.subjectUserId !== personalBinding.personId)) {
+      throw forbidden("Restricted members may only revoke their own personal authorization", { code: MEMBER_RESTRICTED_CODE });
+    }
     const canRevokeOwnGrant = Boolean(
       connectionRequestUserId(req)
       && grantToRevoke
@@ -1943,20 +2135,22 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(await svc.getConnectionUsage(connection.id, range, connection.companyId));
   });
 
-  router.get("/tool-connections/:connectionId/installs", managementGuard("connections:profiles", "GET /tool-connections/:connectionId/installs", { personal: true }), async (req, res) => {
+  router.get("/tool-connections/:connectionId/installs", personalConnectionGuard, managementGuard("connections:profiles", "GET /tool-connections/:connectionId/installs", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!connection) return;
+    await assertPersonalConnectorForBinding(db, req, connection);
     res.json({ connectionId: connection.id, installs: connection.installs ?? [] });
   });
 
   router.put(
-    "/tool-connections/:connectionId/installs", managementGuard("connections:profiles", "PUT /tool-connections/:connectionId/installs", { personal: true }),
+    "/tool-connections/:connectionId/installs", personalConnectionGuard, managementGuard("connections:profiles", "PUT /tool-connections/:connectionId/installs", { personal: true }),
     validate(putToolConnectionInstallsSchema),
     async (req, res) => {
       assertBoardOrAgent(req);
       const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
       if (!connection) return;
+      const personalBinding = await assertPersonalConnectorForBinding(db, req, connection);
       const existingInstalls = await db
         .select()
         .from(toolConnectionInstalls)
@@ -1981,7 +2175,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
             .filter((install) => install.targetType === "agent")
             .map((install) => install.targetId),
         )];
-        await assertAgentConnectionInstallAccess(db, req.actor, connection.companyId, changedAgentIds);
+        if (personalBinding) {
+          assertAllowedPersonalAgents(personalBinding, changedAgentIds);
+        } else {
+          await assertAgentConnectionInstallAccess(db, req.actor, connection.companyId, changedAgentIds);
+        }
       }
       const snapshot = await svc.putConnectionInstalls(connection.id, req.body, connectionRequestActor(req));
       await logActivity(db, {
@@ -2168,9 +2366,13 @@ function connectorEnrollmentPrincipal(req: Request): string {
     }
   });
 
-  router.patch("/tool-connections/:connectionId", managementGuard("connections:configure", "PATCH /tool-connections/:connectionId", { personal: true }), validate(updateToolConnectionSchema), async (req, res) => {
+  router.patch("/tool-connections/:connectionId", personalConnectionGuard, managementGuard("connections:configure", "PATCH /tool-connections/:connectionId", { personal: true }), validate(updateToolConnectionSchema), async (req, res) => {
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    const personalBinding = await assertPersonalConnectorForBinding(db, req, existing);
+    if (personalBinding && req.body.credentialPolicy && req.body.credentialPolicy !== "per_user") {
+      throw forbidden("Restricted members can only manage personal connections", { code: MEMBER_RESTRICTED_CODE });
+    }
     await assertToolConnectionConfigureAccess(req, existing);
     if (aiConnectionRouterPluginKey(existing)) throw badRequest("Update this connection pool through its pool settings.");
     const connection = await svc.updateConnection(existing.id, req.body, connectionRequestContext(req));
@@ -2214,9 +2416,10 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(connection);
   });
 
-  router.delete("/tool-connections/:connectionId", managementGuard("connections:configure", "DELETE /tool-connections/:connectionId", { personal: true }), async (req, res) => {
+  router.delete("/tool-connections/:connectionId", personalConnectionGuard, managementGuard("connections:configure", "DELETE /tool-connections/:connectionId", { personal: true }), async (req, res) => {
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    await assertPersonalConnectorForBinding(db, req, existing);
     await assertToolConnectionConfigureAccess(req, existing);
     if (aiConnectionRouterPluginKey(existing)) throw badRequest("Remove this connection pool through its revision-checked pool settings.");
     const applicationBefore = await svc.getApplication(existing.applicationId);
@@ -2250,20 +2453,22 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json({ ...connection, removal });
   });
 
-  router.post("/tool-connections/:connectionId/health-check", managementGuard("connections:configure", "POST /tool-connections/:connectionId/health-check", { personal: true }), async (req, res) => {
+  router.post("/tool-connections/:connectionId/health-check", personalConnectionGuard, managementGuard("connections:configure", "POST /tool-connections/:connectionId/health-check", { personal: true }), async (req, res) => {
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    await assertPersonalConnectorForBinding(db, req, existing);
     if (existing.credentialPolicy === "per_user") await assertToolConnectionAccess(req, existing);
     else await assertToolConnectionConfigureAccess(req, existing);
     res.json(await svc.checkHealth(existing.id, connectionRequestActor(req)));
   });
 
   router.post(
-    "/tool-connections/:connectionId/reconnect", managementGuard("connections:configure", "POST /tool-connections/:connectionId/reconnect", { personal: true }),
+    "/tool-connections/:connectionId/reconnect", personalConnectionGuard, managementGuard("connections:configure", "POST /tool-connections/:connectionId/reconnect", { personal: true }),
     validate(reconnectToolAppSchema),
     async (req, res) => {
       const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
       if (!existing) return;
+      await assertPersonalConnectorForBinding(db, req, existing);
       await assertToolConnectionConfigureAccess(req, existing);
       const result = await svc.reconnectGalleryApp(
         existing.id,
@@ -2283,9 +2488,10 @@ function connectorEnrollmentPrincipal(req: Request): string {
     },
   );
 
-  router.post("/tool-connections/:connectionId/catalog/refresh", managementGuard("connections:configure", "POST /tool-connections/:connectionId/catalog/refresh", { personal: true }), async (req, res) => {
+  router.post("/tool-connections/:connectionId/catalog/refresh", personalConnectionGuard, managementGuard("connections:configure", "POST /tool-connections/:connectionId/catalog/refresh", { personal: true }), async (req, res) => {
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    await assertPersonalConnectorForBinding(db, req, existing);
     await assertToolConnectionConfigureAccess(req, existing);
     const result = await svc.refreshCatalog(existing.id, connectionRequestActor(req));
     await logActivity(db, {
@@ -2302,10 +2508,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(result);
   });
 
-  router.get("/tool-connections/:connectionId/catalog", managementGuard("connections:read", "GET /tool-connections/:connectionId/catalog", { personal: true }), async (req, res) => {
+  router.get("/tool-connections/:connectionId/catalog", personalConnectionGuard, managementGuard("connections:read", "GET /tool-connections/:connectionId/catalog", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    await assertPersonalConnectorForBinding(db, req, existing);
     res.json({ catalog: await svc.listCatalog(existing.id, existing.companyId, getActorInfo(req)) });
   });
 
@@ -2325,10 +2532,11 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json({ profiles: await filterConnectionManagementRows(db, req, "connections:profiles", await svc.listProfiles(companyId), row => ({ profileId: row.id })) });
   });
 
-  router.get("/tool-connections/:connectionId/profile-configuration", managementGuard("connections:profiles", "GET /tool-connections/:connectionId/profile-configuration", { personal: true }), async (req, res) => {
+  router.get("/tool-connections/:connectionId/profile-configuration", personalConnectionGuard, managementGuard("connections:profiles", "GET /tool-connections/:connectionId/profile-configuration", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const existing = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!existing) return;
+    await assertPersonalConnectorForBinding(db, req, existing);
     const profiles = await svc.listConnectionProfileConfiguration(existing.companyId, existing.id,
       rows => filterConnectionManagementRows(db, req, "connections:profiles", rows, row => ({ profileId: row.id })));
     res.json({ profiles });

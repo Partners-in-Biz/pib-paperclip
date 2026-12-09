@@ -35,7 +35,7 @@ export function assertRoleAllowedForRestriction(
   }
 }
 
-type StoredRestriction = { restricted: boolean; pluginKeys: string[]; agentIds: string[] };
+type StoredRestriction = { restricted: boolean; pluginKeys: string[]; agentIds: string[]; allowPersonalConnectors: boolean };
 
 export function uniqueSorted(values: readonly string[]) {
   return [...new Set(values)].sort();
@@ -78,6 +78,7 @@ export async function setMemberRestriction(
     restricted: input.restricted,
     pluginKeys: uniqueSorted(input.pluginKeys),
     agentIds: uniqueSorted(input.agentIds),
+    allowPersonalConnectors: Boolean(input.allowPersonalConnectors),
   };
   await assertRestrictionListsValid(db, companyId, next);
 
@@ -101,6 +102,7 @@ export async function setMemberRestriction(
         restricted: next.restricted,
         restrictedPluginKeys: next.pluginKeys,
         restrictedAgentIds: next.agentIds,
+        restrictedAllowPersonalConnectors: next.allowPersonalConnectors,
         updatedAt: new Date(),
       })
       .where(eq(companyMemberships.id, existing.id));
@@ -111,6 +113,7 @@ export async function setMemberRestriction(
         // Sorted like `after`, so a no-op save of an unsorted stored list writes no entry.
         pluginKeys: uniqueSorted(existing.restrictedPluginKeys),
         agentIds: uniqueSorted(existing.restrictedAgentIds),
+        allowPersonalConnectors: existing.restrictedAllowPersonalConnectors === true,
       },
       after: next,
     };

@@ -1653,8 +1653,15 @@ export function buildHostServices(
   });
 
   // The restriction flag and lists go only to callers who may manage members (PAR-12608 4.2), never to plugins.
-  const withoutRestriction = <T extends { restricted?: unknown; restrictedPluginKeys?: unknown; restrictedAgentIds?: unknown }>(
-    { restricted: _r, restrictedPluginKeys: _p, restrictedAgentIds: _a, ...member }: T,
+  const withoutRestriction = <
+    T extends {
+      restricted?: unknown;
+      restrictedPluginKeys?: unknown;
+      restrictedAgentIds?: unknown;
+      restrictedAllowPersonalConnectors?: unknown;
+    },
+  >(
+    { restricted: _r, restrictedPluginKeys: _p, restrictedAgentIds: _a, restrictedAllowPersonalConnectors: _c, ...member }: T,
   ) => member;
 
   const loadPluginMember = async (companyId: string, memberId: string) => {

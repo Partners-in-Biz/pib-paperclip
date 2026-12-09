@@ -56,7 +56,7 @@ export function Sidebar() {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { collapsed, peeking } = useSidebar();
   const rail = collapsed && !peeking;
-  const { enforced: memberRestricted } = useMemberRestriction();
+  const { enforced: memberRestricted, allowPersonalConnectors } = useMemberRestriction();
   const inboxBadge = useInboxBadge(selectedCompanyId);
   const { data: experimentalSettings } = useQuery({
     queryKey: queryKeys.instance.experimentalSettings,
@@ -231,8 +231,14 @@ export function Sidebar() {
 
         <SidebarAgents streamlined={streamlined} />
 
-        {/* Every entry of this section is closed to a restricted member (PAR-12608 4.6). */}
-        {memberRestricted ? null : <SidebarSection label="Company" collapsible={{ open: companyOpen, onOpenChange: setCompanyOpen }}>
+        {/* Every entry of this section is closed to a restricted member (PAR-12608 4.6), except Connectors when personal connectors are enabled. */}
+        {memberRestricted ? (
+          allowPersonalConnectors && showApps ? (
+            <div className="flex flex-col gap-0.5">
+              <SidebarNavItem to="/apps" label="Connectors" icon={Unplug} />
+            </div>
+          ) : null
+        ) : <SidebarSection label="Company" collapsible={{ open: companyOpen, onOpenChange: setCompanyOpen }}>
           <SidebarNavItem to="/org" label="Org" icon={Network} />
           {showApps ? <SidebarNavItem to="/apps" label="Connectors" icon={Unplug} /> : null}
           <SidebarNavItem to="/timeline" label="Timeline" icon={GanttChartSquare} />

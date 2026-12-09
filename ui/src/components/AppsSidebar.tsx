@@ -1,4 +1,5 @@
 import { useLocation } from "@/lib/router";
+import { useMemberRestriction } from "@/context/MemberRestrictionContext";
 import { ChatDetailSidebar } from "./chat/ChatDetailSidebar";
 import { ChatSetupSidebar } from "./chat/ChatSetupNavigation";
 import { Store, ShieldQuestion } from "lucide-react";
@@ -17,14 +18,17 @@ import { contextualSidebarStyles } from "./contextual-sidebar-styles";
  */
 export function AppsSidebar() {
   const { pathname } = useLocation();
+  const { enforced: memberRestricted } = useMemberRestriction();
   const reviewCount = useReviewCount();
   const { enabled: smokeLabEnabled } = useSmokeLabEnabled();
-  const developerTabs = DEVELOPER_TABS.filter((tab) => {
-    // Temporarily hide Gateways and Profiles until they are ready to ship.
-    // Keep their tab definitions and routes intact so we can bring them back later.
-    if (tab.key === "gateways" || tab.key === "profiles") return false;
-    return !isExperimentalToolTab(tab.key) || smokeLabEnabled;
-  });
+  const developerTabs = memberRestricted
+    ? []
+    : DEVELOPER_TABS.filter((tab) => {
+        // Temporarily hide Gateways and Profiles until they are ready to ship.
+        // Keep their tab definitions and routes intact so we can bring them back later.
+        if (tab.key === "gateways" || tab.key === "profiles") return false;
+        return !isExperimentalToolTab(tab.key) || smokeLabEnabled;
+      });
 
   if (pathname.endsWith("/apps/chat/connect")) return <ChatSetupSidebar />;
   const chatDetail = pathname.match(/\/apps\/chat\/([^/]+)(?:\/(?:settings|access|conversations|activity)|\/reviews(?:\/[^/]+)?)?\/?$/);
@@ -39,14 +43,16 @@ export function AppsSidebar() {
       >
         <div data-slot="contextual-sidebar-group" className={contextualSidebarStyles.group}>
           <SidebarNavItem to="/apps" label="Browse" icon={Store} end />
-          <SidebarNavItem
-            to="/apps/review"
-            label="Review"
-            icon={ShieldQuestion}
-            badge={reviewCount > 0 ? reviewCount : undefined}
-            badgeTone="warning"
-            badgeLabel="waiting for your OK"
-          />
+          {memberRestricted ? null : (
+            <SidebarNavItem
+              to="/apps/review"
+              label="Review"
+              icon={ShieldQuestion}
+              badge={reviewCount > 0 ? reviewCount : undefined}
+              badgeTone="warning"
+              badgeLabel="waiting for your OK"
+            />
+          )}
         </div>
         {developerTabs.length > 0 ? (
           <div data-slot="contextual-sidebar-section" className={contextualSidebarStyles.section}>

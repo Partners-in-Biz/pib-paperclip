@@ -14,6 +14,7 @@ export const companyMemberships = pgTable(
     restricted: boolean("restricted").notNull().default(false),
     restrictedPluginKeys: jsonb("restricted_plugin_keys").$type<string[]>().notNull().default([]),
     restrictedAgentIds: jsonb("restricted_agent_ids").$type<string[]>().notNull().default([]),
+    restrictedAllowPersonalConnectors: boolean("restricted_allow_personal_connectors").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

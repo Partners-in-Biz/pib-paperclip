@@ -1047,7 +1047,12 @@ export function accessService(db: Db) {
         // Never lowered: a mark raises the flag only on a row that is not yet
         // active and not flagged; it never clears the flag or changes the lists.
         const raise = mark && existing.status !== "active" && !existing.restricted
-          ? { restricted: true, restrictedPluginKeys: mark.pluginKeys, restrictedAgentIds: mark.agentIds }
+          ? {
+              restricted: true,
+              restrictedPluginKeys: mark.pluginKeys,
+              restrictedAgentIds: mark.agentIds,
+              restrictedAllowPersonalConnectors: mark.allowPersonalConnectors === true,
+            }
           : null;
         if (existing.status !== status || existing.membershipRole !== membershipRole || raise) {
           if (existing.membershipRole !== membershipRole || raise) {
@@ -1084,7 +1089,14 @@ export function accessService(db: Db) {
           principalId,
           status,
           membershipRole,
-          ...(mark ? { restricted: true, restrictedPluginKeys: mark.pluginKeys, restrictedAgentIds: mark.agentIds } : {}),
+          ...(mark
+            ? {
+                restricted: true,
+                restrictedPluginKeys: mark.pluginKeys,
+                restrictedAgentIds: mark.agentIds,
+                restrictedAllowPersonalConnectors: mark.allowPersonalConnectors === true,
+              }
+            : {}),
         })
         .returning()
         .then((rows) => rows[0]);

@@ -27,7 +27,12 @@ async function loadSessionMemberRestrictions(db: Db, actor: Express.Request["act
   const resolve = memberRestrictionResolver(db);
   return Promise.all((actor.memberships ?? []).map(async (membership) => {
     const restriction = await memberRestrictionForMembership(resolve, actor.userId!, membership.companyId, membership);
-    return { companyId: membership.companyId, restricted: restriction.restricted, mode: restriction.mode };
+    return {
+      companyId: membership.companyId,
+      restricted: restriction.restricted,
+      mode: restriction.mode,
+      ...(restriction.allowPersonalConnectors ? { allowPersonalConnectors: true } : {}),
+    };
   }));
 }
 

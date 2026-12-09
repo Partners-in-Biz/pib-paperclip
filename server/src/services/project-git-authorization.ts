@@ -263,10 +263,13 @@ export function projectGitAuthorizationService(db: Db) {
         throw forbidden("Project GitHub authorization does not include this repository; refresh Connector access");
       }
       // 4.6a row 5: background work does not borrow a restricted authorizer's
-      // GitHub credential either. Denied before the credential store is read.
+      // GitHub credential unless the restricted authorizer is opted in to
+      // personal connectors (`allowPersonal: true` — `selected` is already
+      // verified to be their own active `kind: "user"` personal grant).
       if (await githubCredentialsRefused(db, {
         companyId: input.companyId, personIds: [row.gitAuthorizedByUserId],
         target: "project_git_authorization", objectId: row.id,
+        allowPersonal: true,
       })) throw forbidden(PROJECT_GITHUB_CREDENTIALS_RESTRICTED_REASON);
       const resolved = await resolveManagedGitHubCredential(db, secretService(db), input.companyId, {
         responsibleUserId: row.gitAuthorizedByUserId,

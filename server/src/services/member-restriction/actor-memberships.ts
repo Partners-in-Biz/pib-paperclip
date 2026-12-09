@@ -59,12 +59,16 @@ export function actorMembershipFromRow(row: {
   status?: string;
   restrictedFlag: unknown;
   companyMode: unknown;
+  allowPersonalConnectorsFlag?: unknown;
 }): ActorCompanyMembership {
-  const { restrictedFlag, companyMode, ...membership } = row;
+  const { restrictedFlag, companyMode, allowPersonalConnectorsFlag, ...membership } = row;
   const fields = restrictionFields(restrictedFlag, companyMode);
+  const personal = fields?.restricted && allowPersonalConnectorsFlag === true
+    ? { restrictedAllowPersonalConnectors: true }
+    : {};
   // Without readable fields the membership is deliberately "unknown" (see
   // `memberRestrictionForMembership`); this is the one place that may omit them.
-  return (fields ? { ...membership, ...fields } : membership) as ActorCompanyMembership;
+  return (fields ? { ...membership, ...fields, ...personal } : membership) as ActorCompanyMembership;
 }
 
 /**
@@ -88,6 +92,7 @@ export async function loadActorMemberships(
       membershipRole: companyMemberships.membershipRole,
       status: companyMemberships.status,
       restrictedFlag: companyMemberships.restricted,
+      allowPersonalConnectorsFlag: companyMemberships.restrictedAllowPersonalConnectors,
       companyMode: membershipCompanyModeSql(),
     })
     .from(companyMemberships)

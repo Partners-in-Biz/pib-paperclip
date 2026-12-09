@@ -2065,6 +2065,24 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
       const restriction = await batchRead(memberRestrictionMemoKey(personId, companyId),
         () => memberRestrictionOfActorPerson(db, input.actor, personId, companyId));
       if (!restriction.restricted || restriction.mode === "off") continue;
+      // Opt-in personal connectors for a restricted member's own browser session:
+      // never AI/chat/company-shared connections, never another member's connection,
+      // and never for agent runs, API keys, or assistant connections.
+      if (
+        restriction.allowPersonalConnectors === true &&
+        input.actor.type === "board" &&
+        input.actor.source === "session" &&
+        input.actor.userId === personId &&
+        input.resource.type === "connection_management" &&
+        input.resource.purpose !== "ai" &&
+        input.resource.purpose !== "chat" &&
+        (
+          (input.action === "connections:read" && (!input.resource.connectionId || input.resource.selfServiceUserId === personId)) ||
+          ((input.action === "connections:configure" || input.action === "connections:profiles") && input.resource.selfServiceUserId === personId)
+        )
+      ) {
+        continue;
+      }
       const mode = restriction.mode;
       // A call refused anyway is not a refusal by the restriction: nothing to record.
       if (decision.allowed) {

@@ -69,7 +69,12 @@ export function inviteRestrictionChoice(defaultsPayload: unknown): InviteRestric
 export function inviteMemberRestrictionFromDefaults(defaultsPayload: unknown): InviteMemberRestriction | null {
   if (inviteRestrictionChoice(defaultsPayload) !== "restricted") return null;
   const stored = storedRestriction(defaultsPayload)!;
-  return { restricted: true, pluginKeys: stringList(stored.pluginKeys), agentIds: stringList(stored.agentIds) };
+  return {
+    restricted: true,
+    pluginKeys: stringList(stored.pluginKeys),
+    agentIds: stringList(stored.agentIds),
+    ...(stored.allowPersonalConnectors === true ? { allowPersonalConnectors: true } : {}),
+  };
 }
 
 export type JoinMark = { mark: InviteMemberRestriction | null; isDefault: boolean };
@@ -200,8 +205,9 @@ export async function markForNewInvite(
     restricted: true,
     pluginKeys: uniqueSorted(restriction.pluginKeys),
     agentIds: uniqueSorted(restriction.agentIds),
+    ...(restriction.allowPersonalConnectors ? { allowPersonalConnectors: true } : {}),
   };
-  if (mark.pluginKeys.length > 0 || mark.agentIds.length > 0) {
+  if (mark.pluginKeys.length > 0 || mark.agentIds.length > 0 || mark.allowPersonalConnectors) {
     await input.assertCanSetLists();
     await assertRestrictionListsValid(db, input.companyId, mark);
   }
