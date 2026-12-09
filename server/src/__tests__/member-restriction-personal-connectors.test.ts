@@ -38,6 +38,36 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 
 const THIS_FILE = "server/src/__tests__/member-restriction-personal-connectors.test.ts";
 
+const PERSONAL_CONNECTOR_ROUTES = [
+  ["GET", "/api/companies/:companyId/tools/gallery"],
+  ["GET", "/api/companies/:companyId/tools/apps/:galleryKey/preflight"],
+  ["POST", "/api/companies/:companyId/tools/apps/connect"],
+  ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finalize-oauth-access"],
+  ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finish"],
+  ["GET", "/api/companies/:companyId/tools/applications"],
+  ["GET", "/api/companies/:companyId/tools/connections"],
+  ["POST", "/api/companies/:companyId/tools/connections"],
+  ["POST", "/api/companies/:companyId/tools/connections/:connectionId/start-authorization"],
+  ["GET", "/api/tool-connections/:connectionId"],
+  ["PATCH", "/api/tool-connections/:connectionId"],
+  ["DELETE", "/api/tool-connections/:connectionId"],
+  ["GET", "/api/tool-connections/:connectionId/grants"],
+  ["POST", "/api/tool-connections/:connectionId/grants/installations"],
+  ["DELETE", "/api/tool-connections/:connectionId/grants/:grantId"],
+  ["GET", "/api/tool-connections/:connectionId/installs"],
+  ["PUT", "/api/tool-connections/:connectionId/installs"],
+  ["GET", "/api/tool-connections/:connectionId/catalog"],
+  ["GET", "/api/tool-connections/:connectionId/profile-configuration"],
+  ["POST", "/api/tool-connections/:connectionId/catalog/refresh"],
+  ["POST", "/api/tool-connections/:connectionId/health-check"],
+  ["POST", "/api/tool-connections/:connectionId/reconnect"],
+  ["POST", "/api/tools/oauth/:connectionId/start"],
+  ["GET", "/api/tools/oauth/callback"],
+  ["GET", "/api/tools/oauth/cloud-connector/enrollment"],
+  ["GET", "/api/tools/oauth/cloud-connector/callback"],
+  ["GET", "/api/tools/oauth/paperclip-id/callback"],
+] as const;
+
 const vault = vi.hoisted(() => ({
   resolveUserSecretValue: vi.fn(async (_company: string, input: { responsibleUserId: string }) => ({
     value: `ghp_personal_${input.responsibleUserId}`,
@@ -57,7 +87,7 @@ vi.mock("../services/secrets.js", async (importOriginal) => {
 
 it("every personal-connector row of this file is open in the route table", async () => {
   const rows = MEMBER_RESTRICTION_ROUTE_TABLE.filter((entry) => entry.test === THIS_FILE);
-  expect(rows.length).toBeGreaterThanOrEqual(20);
+  expect(rows.map((entry) => [entry.method, entry.path])).toEqual(PERSONAL_CONNECTOR_ROUTES);
   const classify = createRouteClassifier();
   for (const entry of rows) {
     expect(entry.class, `${entry.method} ${entry.path}`).toBe("open");
@@ -395,17 +425,26 @@ const support = await getEmbeddedPostgresTestSupport();
     const f = await seedFixture({ allowPersonalConnectors: false });
     const app = createApp(() => f.restrictedId);
 
-    for (const reqTest of [
-      request(app).get(`/api/companies/${f.companyId}/tools/gallery`),
-      request(app).get(`/api/companies/${f.companyId}/tools/connections`),
-      request(app).get(`/api/companies/${f.companyId}/tools/applications`),
-      request(app).get(`/api/tool-connections/${f.restrictedConn.id}`),
-      request(app).get(`/api/tools/oauth/cloud-connector/enrollment`),
-      request(app).post(`/api/companies/${f.companyId}/tools/apps/connect`).send({ galleryKey: "github", grantKind: "user" }),
-    ]) {
+    for (const [method, routePath] of PERSONAL_CONNECTOR_ROUTES) {
+      const concretePath = routePath
+        .replace(":companyId", f.companyId)
+        .replace(":galleryKey", "github")
+        .replace(":connectionId", f.restrictedConn.id)
+        .replace(":grantId", f.restrictedGrant.id);
+      const client = request(app);
+      const reqTest =
+        method === "GET"
+          ? client.get(concretePath)
+          : method === "POST"
+            ? client.post(concretePath).send({ galleryKey: "github", grantKind: "user" })
+            : method === "PATCH"
+              ? client.patch(concretePath).send({ name: "Renamed" })
+              : method === "PUT"
+                ? client.put(concretePath).send({ scopeType: "company", enabled: true })
+                : client.delete(concretePath);
       const res = await reqTest;
-      expect(res.status, JSON.stringify(res.body)).toBe(403);
-      expect(res.body.code).toBe(MEMBER_RESTRICTED_CODE);
+      expect(res.status, `${method} ${routePath}: ${JSON.stringify(res.body)}`).toBe(403);
+      expect(res.body.code, `${method} ${routePath}`).toBe(MEMBER_RESTRICTED_CODE);
     }
 
     await expect(
