@@ -1,5 +1,6 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 import { COCKPIT_ROUTE, SETUP_STATUS_ROUTE } from "@partnersinbiz/pib-plugin-kit";
+import { instanceConfigSchema } from "./config.js";
 import { BOOKS_PROJECT_KEY, PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { SKILLS } from "./skills.js";
 import { BOOKS_TOOLS } from "./tools.js";
@@ -13,8 +14,10 @@ const manifest: PaperclipPluginManifestV1 = {
     "Manage an agent-operated Amazon KDP publishing empire: imprints, series & read-through funnels, box-set bundles, live Amazon keyword & BSR research, Nano Banana 3 comic & illustrated storyboards, KDP cover/spine calculator, compliance preflight, pib-browser KDP draft staging, Amazon Ads optimization proposals, Planning Canvas cards, and Real ACoS P&L.",
   author: "Partners in Biz",
   categories: ["connector", "automation", "ui"],
+  instanceConfigSchema: instanceConfigSchema(),
   capabilities: [
     "companies.read",
+    "access.members.read",
     "database.namespace.migrate",
     "database.namespace.read",
     "database.namespace.write",
@@ -29,12 +32,14 @@ const manifest: PaperclipPluginManifestV1 = {
     "jobs.schedule",
     "plugin.state.read",
     "plugin.state.write",
+    "events.subscribe",
+    "events.emit",
     "api.routes.register",
     "ui.page.register",
     "ui.sidebar.register",
   ],
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
-  database: { namespaceSlug: "books", migrationsDir: "migrations" },
+  database: { namespaceSlug: "books", migrationsDir: "migrations", coreReadTables: ["heartbeat_runs"] },
   tools: BOOKS_TOOLS,
   jobs: [
     {

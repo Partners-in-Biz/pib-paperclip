@@ -39,6 +39,7 @@ export const MODULES = {
   accounting: { title: "Accounting", plugins: [PIB_PLUGINS.accounting], description: "Ledger, bank reconciliation, VAT, reports." },
   payroll: { title: "Payroll", plugins: [PIB_PLUGINS.payroll], description: "ZA payroll, payslips, EMP201/IRP5." },
   partners: { title: "Partners", plugins: [PIB_PLUGINS.partners], description: "Share records with partner companies." },
+  books: { title: "Books & KDP", plugins: ["partnersinbiz.books"], description: "Amazon KDP books, comics & series." },
 } as const;
 export type ModuleKey = keyof typeof MODULES;
 export const MODULE_KEYS = Object.keys(MODULES) as ModuleKey[];

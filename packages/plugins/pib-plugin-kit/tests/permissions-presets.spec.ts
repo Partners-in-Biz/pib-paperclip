@@ -165,6 +165,8 @@ describe("catalog additions (plan 4.7)", () => {
     ["studio.settings", ["view", "edit"], false],
     ["telephony.settings", ["view", "edit"], false],
     ["voice.settings", ["view", "edit"], false],
+    ["books.catalog", [...CRUD, "export", "approve"], false],
+    ["books.settings", ["view", "edit"], false],
   ];
   for (const [id, actions, scopable] of expected) {
     it(`${id}: ${actions.join(", ")}${scopable ? ", scopable" : ""}`, () => {
@@ -180,11 +182,11 @@ describe("catalog additions (plan 4.7)", () => {
 });
 
 describe("GUARDED_PLUGINS", () => {
-  it("is the 12 PIB_PLUGINS plus Studio, CRM telephony and Voice", () => {
-    expect(GUARDED_PLUGINS).toHaveLength(15);
-    expect(new Set(GUARDED_PLUGINS).size).toBe(15);
+  it("is the 12 PIB_PLUGINS plus Studio, CRM telephony, Voice and Books", () => {
+    expect(GUARDED_PLUGINS).toHaveLength(16);
+    expect(new Set(GUARDED_PLUGINS).size).toBe(16);
     expect([...GUARDED_PLUGINS].sort()).toEqual(
-      [...Object.values(PIB_PLUGINS), "partnersinbiz.studio", "partnersinbiz.crm-telephony", "partnersinbiz.voice"].sort(),
+      [...Object.values(PIB_PLUGINS), "partnersinbiz.studio", "partnersinbiz.crm-telephony", "partnersinbiz.voice", "partnersinbiz.books"].sort(),
     );
     expect(Object.keys(PIB_PLUGINS)).toHaveLength(12);
     expect(Object.isFrozen(GUARDED_PLUGINS)).toBe(true);
@@ -192,13 +194,14 @@ describe("GUARDED_PLUGINS", () => {
 
   it("isGuardedPlugin", () => {
     expect(isGuardedPlugin("partnersinbiz.voice")).toBe(true);
+    expect(isGuardedPlugin("partnersinbiz.books")).toBe(true);
     expect(isGuardedPlugin("partnersinbiz.llm-wiki")).toBe(false);
     expect(isGuardedPlugin(undefined)).toBe(false);
   });
 
-  it("names the plugin id each of the three extra plugins declares", () => {
+  it("names the plugin id each of the four extra plugins declares", () => {
     const PLUGINS = fileURLToPath(new URL("../..", import.meta.url));
-    for (const dir of ["plugin-studio", "plugin-crm-telephony", "plugin-voice"]) {
+    for (const dir of ["plugin-studio", "plugin-crm-telephony", "plugin-voice", "plugin-books"]) {
       const ns = readFileSync(join(PLUGINS, dir, "src", "namespace.ts"), "utf8");
       const id = /PLUGIN_ID = "([^"]+)"/.exec(ns)?.[1];
       expect(id && isGuardedPlugin(id), `${dir} id ${id}`).toBe(true);

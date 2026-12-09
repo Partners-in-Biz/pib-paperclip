@@ -26,6 +26,7 @@ import { ACCOUNTING_ACCESS_TABLE as accounting } from "../../plugin-accounting/s
 import { PAYROLL_ACCESS_TABLE as payroll } from "../../plugin-payroll/src/access-table.js";
 import { SETUP_ACCESS_TABLE as setup } from "../../plugin-setup/src/access-table.js";
 import { STUDIO_ACCESS_TABLE as studio } from "../../plugin-studio/src/access-table.js";
+import { BOOKS_ACCESS_TABLE as books } from "../../plugin-books/src/access-table.js";
 import type { AccessTable } from "../src/access/guard.js";
 import { ADMIN_ONLY, CHANGES_ACCESS, isAccessChange } from "../src/access/guard.js";
 import { GUARDED_PLUGINS } from "../src/guarded-plugins.js";
@@ -34,6 +35,7 @@ const TABLES: Readonly<Record<string, AccessTable>> = {
   "partnersinbiz.accounting": accounting,
   "partnersinbiz.ads": ads,
   "partnersinbiz.billing": billing,
+  "partnersinbiz.books": books,
   "partnersinbiz.campaigns": campaigns,
   "partnersinbiz.cockpit": cockpit,
   "partnersinbiz.crm": crm,
@@ -53,6 +55,7 @@ const FLAGGED: Readonly<Record<string, readonly string[]>> = {
   "partnersinbiz.accounting": [],
   "partnersinbiz.ads": [],
   "partnersinbiz.billing": ["api:invoice-grant"],
+  "partnersinbiz.books": [],
   "partnersinbiz.campaigns": [],
   "partnersinbiz.cockpit": ["tool:access-grant"],
   "partnersinbiz.crm": ["api:record-grant", "crm.set-managers", "crm.share-record", "tool:share-record"],
