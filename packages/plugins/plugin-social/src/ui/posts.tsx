@@ -10,7 +10,7 @@ import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
 import { PostTarget } from "./target.js";
-import type { Account, ApprovalOutcome, Post, RunAction, Snapshot } from "./types.js";
+import type { Account, ApprovalOutcome, ApprovalStatus, Post, RunAction, Snapshot } from "./types.js";
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -126,6 +126,8 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
 
 export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Post; snapshot: Snapshot; run: RunAction; onClose: () => void; onEdit: (post: Post) => void }) {
   const [problems, setProblems] = useState<string[] | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
+  const [approvalRefresh, setApprovalRefresh] = useState(0);
   const [when, setWhen] = useState(toLocalInput(new Date(Date.now() + 60 * 60_000)));
   const [approval, setApproval] = useState<ApprovalOutcome | null>(null);
   const [waiting, setWaiting] = useState<string | null>(null);
@@ -145,7 +147,29 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       })
       .catch(ignore);
   // Where the client alone approves, a team member has no Approve button: the link and the recorded approval are below.
-  const teamApproves = snapshot.approvalPolicy?.requireOwner !== false;
+  const teamApproves = (approvalStatus?.policy.requireOwner ?? snapshot.approvalPolicy?.requireOwner) !== false;
+  const needsReviewerFirst = post.status === "review" && snapshot.space !== "me" && (
+    approvalStatus
+      ? approvalStatus.policy.requireReviewer && approvalStatus.signoffs.reviewer !== "approved"
+      : Boolean(snapshot.approvalPolicy?.requireReviewer)
+  );
+  const reviewerAskedChanges = approvalStatus?.signoffs.reviewer === "changes";
+
+  useEffect(() => {
+    if (post.status !== "review" || snapshot.space === "me") {
+      setApprovalStatus(null);
+      return;
+    }
+    let cancelled = false;
+    run("social.approval-status", { postId: post.id })
+      .then((res) => {
+        if (!cancelled) setApprovalStatus(res as ApprovalStatus);
+      })
+      .catch(ignore);
+    return () => {
+      cancelled = true;
+    };
+  }, [post.id, post.updatedAt, post.status, post.destinations.length, snapshot.space, approvalRefresh]);
 
   useEffect(() => {
     if (post.status === "published") return;
@@ -206,9 +230,9 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       ) : null}
       {approval ? <Banner tone={approval.scheduled ? "info" : "warn"} title={approval.scheduled ? "Approved and scheduled" : "Approved"}>{approval.message}</Banner> : null}
       {waiting ? <Banner tone="info" title="Your approval is recorded">{waiting}</Banner> : null}
-      {snapshot.space === "me" ? null : <PostApproval post={post} snapshot={snapshot} run={run} />}
+      {snapshot.space === "me" ? null : <PostApproval post={post} snapshot={snapshot} run={run} status={approvalStatus} onRefresh={() => setApprovalRefresh((n) => n + 1)} />}
       {proposed ? (
-        <Muted>Proposed time: <strong>{fmtDate(proposed, tz)}</strong>. {post.status === "review" ? "Approving schedules it for then." : "Once approved it is scheduled for then."}</Muted>
+        <Muted>Proposed time: <strong>{fmtDate(proposed, tz)}</strong>. {post.status === "review" && !needsReviewerFirst ? "Approving schedules it for then." : "Once approved it is scheduled for then."}</Muted>
       ) : null}
       {post.experimentId ? (
         <Muted>Growth Lab: {post.experimentArm} arm of "{snapshot.experiments.find((e) => e.experimentId === post.experimentId)?.hypothesis ?? "a closed experiment"}"</Muted>
@@ -262,6 +286,13 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       ) : null}
 
       {xReply ? <Muted>X does not let us post this reply for you. Open it on X, post it there, then mark it as posted here.</Muted> : null}
+      {post.status === "review" && isUser && teamApproves && needsReviewerFirst && approvalStatus ? (
+        <Muted>
+          {reviewerAskedChanges
+            ? "The Reviewer asked for changes to this version. Send it back to draft, fix it and send it for review again."
+            : "Waiting for the Reviewer to pass this version before it can be approved."}
+        </Muted>
+      ) : null}
       <Row>
         {xReply ? <Button type="button" style={{ height: 28, fontSize: 12 }} onClick={() => window.open(xReply, "_blank", "noopener")}>Open reply on X</Button> : null}
         {xReply && post.status !== "draft" && post.status !== "review" ? (
@@ -274,7 +305,17 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
         {post.status === "draft" || post.status === "review" || (editableViaDraft(post.status) && snapshot.canPost !== false) ? <SmallButton onClick={() => onEdit(post)}>Edit</SmallButton> : null}
         {post.status === "draft" && snapshot.space !== "me" ? <SmallButton onClick={() => act("social.review", "Sent for review")}>Send for review</SmallButton> : null}
         {post.status === "draft" && snapshot.space === "me" ? <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={post.destinations.length === 0} onClick={() => void approve()}>Approve</Button> : null}
-        {post.status === "review" && isUser && teamApproves ? <Button type="button" style={{ height: 28, fontSize: 12 }} onClick={() => void approve()}>{proposed ? "Approve & schedule" : "Approve"}</Button> : null}
+        {post.status === "review" && isUser && teamApproves ? (
+          <Button
+            type="button"
+            style={{ height: 28, fontSize: 12 }}
+            disabled={needsReviewerFirst}
+            title={needsReviewerFirst ? (reviewerAskedChanges ? "The Reviewer asked for changes to this version" : "Waiting for the Reviewer to pass this version first") : undefined}
+            onClick={() => void approve()}
+          >
+            {proposed ? "Approve & schedule" : "Approve"}
+          </Button>
+        ) : null}
         {post.status === "review" || post.status === "approved" ? <SmallButton onClick={() => act("social.back-to-draft", "Moved back to draft")}>Back to draft</SmallButton> : null}
         {post.status === "scheduled" ? <SmallButton onClick={() => act("social.unschedule", "Unscheduled")}>Unschedule</SmallButton> : null}
         {(post.status === "failed" || post.status === "partially_published") && failed ? (

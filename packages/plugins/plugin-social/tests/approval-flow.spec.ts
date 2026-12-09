@@ -112,6 +112,20 @@ describe("the Reviewer's pass comes first when the policy says so", () => {
     await expect(approvePostByPerson(w.ctx, ACTOR, postRow(w))).rejects.toThrow("has not passed this version yet");
   });
 
+  it("after the Reviewer asked for changes and the post is edited and re-submitted, it waits for the Reviewer on the new version", async () => {
+    const w = approvalWorld({ reviewer: "rev-1", policy });
+    await recordReviewerVerdict(w.ctx, "co", postRow(w), { agentId: "rev-1", verdict: "changes", notes: "Fix the price." });
+    expect(w.post.status).toBe("draft");
+    // Unchanged post sent back to review still shows Reviewer asked for changes.
+    w.post.status = "review";
+    expect((await signoffState(w.ctx, "co", postRow(w))).signoffs.reviewer).toBe("changes");
+    await expect(approvePostByPerson(w.ctx, ACTOR, postRow(w))).rejects.toThrow("The Reviewer asked for changes to this post");
+    // Once edited, the earlier changes request no longer applies to this version.
+    w.post.body = "Updated copy with the right price.";
+    expect((await signoffState(w.ctx, "co", postRow(w))).signoffs.reviewer).toBe("none");
+    await expect(approvePostByPerson(w.ctx, ACTOR, postRow(w))).rejects.toThrow("The Reviewer has not passed this version yet");
+  });
+
   it("a post that is not in review has nothing to check", async () => {
     const w = approvalWorld({ reviewer: "rev-1", policy });
     w.post.status = "draft";

@@ -357,7 +357,13 @@ async function delegateApprovalCheck(ctx: PluginContext, caller: DelegateCaller,
   }
   const pass = rows.filter((row) => row.stage === "reviewer").sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
   if (!pass) return { refusal: "The Reviewer has not passed this post yet. Its pass comes first." };
-  if (pass.outcome !== "approved") return { refusal: "The Reviewer asked for changes to this post. Return it instead of approving it." };
+  if (pass.outcome !== "approved") {
+    return {
+      refusal: pass.content_hash && pass.content_hash !== hash
+        ? "The Reviewer has not passed this version yet. Its pass comes first."
+        : "The Reviewer asked for changes to this post. Return it instead of approving it.",
+    };
+  }
   if (pass.content_hash !== hash) return { refusal: "The Reviewer passed an older version of this post. It has to pass this version first." };
   if (pass.via === "unscored") return { refusal: "The Reviewer's pass scored nothing (no destination the rubric checks), so a person approves this post." };
   if (!pass.actor_agent_id) return { refusal: "The Reviewer's pass does not say which agent gave it, so a person approves this post." };

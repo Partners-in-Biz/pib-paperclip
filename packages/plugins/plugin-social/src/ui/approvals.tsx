@@ -230,36 +230,39 @@ function BackupApprover({ snapshot, delegate, candidates, run }: { snapshot: Sna
 }
 
 /** One post's sign-offs, the client's links, and the buttons a person has: make the link, record the client's answer. */
-export function PostApproval({ post, snapshot, run }: { post: Post; snapshot: Snapshot; run: RunAction }) {
-  const [status, setStatus] = useState<ApprovalStatus | null>(null);
+export function PostApproval({ post, snapshot, run, status: externalStatus, onRefresh }: { post: Post; snapshot: Snapshot; run: RunAction; status?: ApprovalStatus | null; onRefresh?: () => void }) {
+  const [internalStatus, setInternalStatus] = useState<ApprovalStatus | null>(null);
   const [link, setLink] = useState<RequestedApproval | null>(null);
   const [recording, setRecording] = useState(false);
   const [note, setNote] = useState("");
   const [by, setBy] = useState("");
   const isUser = Boolean(snapshot.viewer.userId);
+  const managed = externalStatus !== undefined;
   useEffect(() => {
-    if (post.status !== "review") return;
+    if (managed || post.status !== "review") return;
     let cancelled = false;
     run("social.approval-status", { postId: post.id })
       .then((res) => {
-        if (!cancelled) setStatus(res as ApprovalStatus);
+        if (!cancelled) setInternalStatus(res as ApprovalStatus);
       })
       .catch(ignore);
     return () => {
       cancelled = true;
     };
-  }, [post.id, post.updatedAt, post.status, link?.approvalId]);
+  }, [managed, post.id, post.updatedAt, post.status, link?.approvalId]);
+  const status = managed ? externalStatus : internalStatus;
   if (post.status !== "review" || !status) return null;
   const policy = status.policy;
   const stages = (["reviewer", "owner", "client"] as const).filter((stage) => (stage === "reviewer" ? policy.requireReviewer : stage === "owner" ? policy.requireOwner : policy.requireClient));
   // Nothing beyond the default (a team member approves) needs a card of its own.
   if (!policy.custom && !status.clientLinks.length) return null;
   const tz = snapshot.config.timezone;
-  const makeLink = () => run("social.request-client-approval", { postId: post.id }, "Link made").then((res) => setLink(res as RequestedApproval)).catch(ignore);
+  const makeLink = () => run("social.request-client-approval", { postId: post.id }, "Link made").then((res) => { setLink(res as RequestedApproval); onRefresh?.(); }).catch(ignore);
   const record = () =>
     run("social.record-client-approval", { postId: post.id, note, by: by || undefined }, "Client approval recorded").then(() => {
       setRecording(false);
       setNote("");
+      onRefresh?.();
     }).catch(ignore);
   return (
     <Card style={{ gap: 8 }}>

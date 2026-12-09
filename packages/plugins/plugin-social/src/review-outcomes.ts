@@ -142,7 +142,7 @@ export function currentSignoffs(rows: Array<Pick<OutcomeRow, "stage" | "outcome"
       .filter((row) => row.stage === stage)
       .sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
     if (!latest) continue;
-    if (latest.outcome === "changes") out[stage] = "changes";
+    if (latest.outcome === "changes") out[stage] = latest.content_hash === null || latest.content_hash === hash ? "changes" : "none";
     else out[stage] = latest.content_hash === hash ? "approved" : "stale";
   }
   return out;

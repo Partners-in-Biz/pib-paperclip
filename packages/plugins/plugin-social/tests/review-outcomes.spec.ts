@@ -54,6 +54,12 @@ describe("sign-offs belong to one version", () => {
     expect(currentSignoffs(rows, "h1").client).toBe("changes");
     expect(currentSignoffs([...rows, row("client", "approved", 3, "h1", "2026-10-03T10:00:00Z")], "h1").client).toBe("approved");
   });
+
+  it("changes requested on an older version do not stick once the post is edited", () => {
+    const rows = [row("reviewer", "changes", 1, "h1", "2026-10-03T08:00:00Z")];
+    expect(currentSignoffs(rows, "h1").reviewer).toBe("changes");
+    expect(currentSignoffs(rows, "h2").reviewer).toBe("none");
+  });
 });
 
 describe("recording a verdict", () => {
