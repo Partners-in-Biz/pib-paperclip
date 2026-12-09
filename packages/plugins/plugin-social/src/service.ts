@@ -11,7 +11,7 @@ import { wakeCauseOf } from "./wake-cause.js";
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, withClientParam } from "@partnersinbiz/pib-plugin-kit";
+import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, wakeIssue, withClientParam } from "@partnersinbiz/pib-plugin-kit";
 import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken, toProviderAccount } from "./accounts.js";
 import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
@@ -1053,6 +1053,78 @@ async function reevaluateReviewPosts(ctx: PluginContext, viewer: Viewer, scope: 
     }
   }
   return result;
+}
+
+/**
+ * Person-triggered "Do reviews now": wakes agents holding open review issues for posts in review,
+ * routes any waiting posts that don't yet have an open review issue, and completes any whose sign-offs
+ * are already in.
+ */
+export async function runReviewsNowRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  requireUser(viewer, "run reviews now");
+  const target = await readScope(ctx, viewer, params);
+  const posts = (await listPosts(ctx, viewer.companyId, { status: "review", scope: target.scope, limit: RECHECK_LIMIT })).filter((p) => postVisible(viewer, p));
+  if (posts.length === 0) {
+    return { total: 0, woken: 0, routed: 0, approved: 0, alreadyRunning: 0, waitingOnPerson: 0, failed: 0, message: "No posts are waiting in review." };
+  }
+  const OPEN_STATUSES = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
+  let woken = 0;
+  let routed = 0;
+  let approved = 0;
+  let alreadyRunning = 0;
+  let waitingOnPerson = 0;
+  let failed = 0;
+
+  for (const post of posts) {
+    try {
+      const state = await signoffState(ctx, viewer.companyId, post);
+      if (state.missing.length === 0) {
+        await completeApproval(ctx, viewer, post, "A person (run reviews now)");
+        approved += 1;
+        continue;
+      }
+      const issueId = await reviewIssueOf(ctx, viewer.companyId, post.id);
+      if (issueId) {
+        let issue: Awaited<ReturnType<typeof ctx.issues.get>> = null;
+        try {
+          issue = await ctx.issues.get(issueId, viewer.companyId);
+        } catch {
+          issue = null;
+        }
+        if (issue && OPEN_STATUSES.has(String(issue.status))) {
+          if ((issue as { executionRunId?: string | null }).executionRunId) {
+            alreadyRunning += 1;
+          } else if (issue.assigneeAgentId) {
+            const ok = await wakeIssue(ctx, issueId, viewer.companyId, "Person requested reviews now", wakeCauseOf(viewer));
+            if (ok) woken += 1;
+            else failed += 1;
+          } else {
+            waitingOnPerson += 1;
+          }
+          continue;
+        }
+      }
+      if (await routeWaitingPost(ctx, viewer, post)) routed += 1;
+      else waitingOnPerson += 1;
+    } catch (error) {
+      failed += 1;
+      ctx.logger.warn("Social run-reviews-now failed for a post", { companyId: viewer.companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const parts: string[] = [];
+  if (woken) parts.push(`${woken} woken`);
+  if (routed) parts.push(`${routed} routed`);
+  if (approved) parts.push(`${approved} approved`);
+  if (alreadyRunning) parts.push(`${alreadyRunning} already running`);
+  if (waitingOnPerson) parts.push(`${waitingOnPerson} waiting on a person`);
+  if (failed) parts.push(`${failed} failed`);
+  const message = parts.length > 0
+    ? `Checked ${posts.length} post${posts.length === 1 ? "" : "s"} in review: ${parts.join(", ")}.`
+    : `Checked ${posts.length} post${posts.length === 1 ? "" : "s"} in review.`;
+
+  ctx.logger.info("Social run-reviews-now completed", { companyId: viewer.companyId, total: posts.length, woken, routed, approved, alreadyRunning, waitingOnPerson, failed });
+  return { total: posts.length, woken, routed, approved, alreadyRunning, waitingOnPerson, failed, message };
 }
 
 /** Where a post's approval stands: the policy, each sign-off for the current version, what is missing, and the client's links (never the links themselves). */

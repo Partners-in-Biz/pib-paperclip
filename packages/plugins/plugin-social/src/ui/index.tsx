@@ -63,6 +63,7 @@ const ACTION_KEYS = [
   "social.attach",
   "social.detach",
   "social.review",
+  "social.run-reviews-now",
   "social.back-to-draft",
   "social.approve",
   "social.approval-policy",

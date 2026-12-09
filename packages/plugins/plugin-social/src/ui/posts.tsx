@@ -5,7 +5,7 @@ import { ApprovalPolicyCard, PostApproval } from "./approvals.js";
 import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
-import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, SmallButton, timeLabel, toLocalInput } from "./parts.js";
+import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
 import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
@@ -29,10 +29,24 @@ const waitsForHand = (post: Post): boolean => post.destinations.some((d) => d.st
 export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[]; snapshot: Snapshot; run: RunAction; onOpen: (post: Post) => void; onNew: () => void }) {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [runningReviews, setRunningReviews] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
   const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
+  const reviewCount = count("review");
+  const runReviewsNow = () => {
+    setRunningReviews(true);
+    setReviewNotice(null);
+    void run("social.run-reviews-now", scopeParams(snapshot))
+      .then((res) => {
+        const msg = (res as { message?: string } | null)?.message;
+        setReviewNotice(msg || "Triggered reviews for posts in review.");
+      })
+      .catch(ignore)
+      .finally(() => setRunningReviews(false));
+  };
   const rows = useMemo(() => posts.filter((post) => {
     if (filter === "problems" && post.status !== "failed" && post.status !== "partially_published") return false;
     if (filter === "published" && post.status !== "published") return false;
@@ -41,15 +55,23 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
     return !q || post.body.toLowerCase().includes(q);
   }), [posts, filter, q]);
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div style={{ display: "grid", gap: 10 }}>
       {snapshot.space === "me" ? null : <ApprovalPolicyCard snapshot={snapshot} run={run} />}
       <Toolbar search={search} onSearchChange={setSearch} searchPlaceholder="Search posts…">
         {FILTERS.map((f) => (
           <SmallButton key={f.id} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} style={{ ...chipStyle(filter === f.id), ...(f.id === "problems" && count(f.id) && filter !== f.id ? { color: tone("bad").fg, borderColor: tone("bad").border } : {}), ...(f.id === "by_hand" && count(f.id) && filter !== f.id ? { color: tone("warn").fg, borderColor: tone("warn").border } : {}) }}>{f.label}{count(f.id) ? ` (${count(f.id)})` : ""}</SmallButton>
         ))}
+        {snapshot.viewer.userId && reviewCount > 0 ? (
+          <SmallButton disabled={runningReviews} onClick={runReviewsNow} style={{ color: tone("warn").fg, borderColor: tone("warn").border }}>
+            {runningReviews ? "Starting reviews…" : "Do reviews now"}
+          </SmallButton>
+        ) : null}
         <Switch label="How posts are shown" value={view} onChange={setView} options={[{ id: "list", label: "List" }, { id: "preview", label: "Preview" }]} />
         {snapshot.canPost === false ? null : <Button type="button" onClick={onNew}>+ New post</Button>}
       </Toolbar>
+      {reviewNotice ? (
+        <Banner tone="info" title="Reviews triggered">{reviewNotice}</Banner>
+      ) : null}
       {rows.length === 0 ? (
         <EmptyState icon={FileText} title="No posts here" description="Write a post, pick destinations, and send it for review." action={snapshot.canPost === false ? undefined : <Button type="button" onClick={onNew}>+ New post</Button>} />
       ) : view === "preview" ? (
