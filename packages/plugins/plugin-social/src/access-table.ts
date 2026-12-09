@@ -59,6 +59,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.attach": ownPosts("edit"),
   "social.detach": ownPosts("edit"),
   "social.review": ownPosts("edit"),
+  "social.run-reviews-now": ownPosts("edit"),
   "social.back-to-draft": ownPosts("edit"),
   "social.request-client-approval": ownPosts("edit"),
   "social.unschedule": ownPosts("edit"),
