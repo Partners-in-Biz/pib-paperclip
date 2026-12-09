@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { PluginContext, ToolResult } from "@paperclipai/plugin-sdk";
 import { ANY_MEMBER, createAccessGuard, currentAccessCheck, type AccessCheck, type AccessTable } from "../src/access/guard.js";
 import { actingCallerNow, driveSave, DRIVE_EVENTS } from "../src/drive.js";
-import { runAsGuardedAction } from "../src/access/testing.js";
+import { driveList, DRIVE_READ_EVENTS } from "../src/drive-read.js";
+import { runAsGuardedAction, runFor } from "../src/access/testing.js";
 
 const CO = "11111111-1111-4111-8111-111111111111";
 const AGENT = "22222222-2222-4222-8222-222222222222";
@@ -78,7 +79,8 @@ describe("driveSave sends the acting person (actingCaller)", () => {
     const f = fake();
     await runAsGuardedAction(CO, { type: "agent", agentId: AGENT, runId: RUN, onBehalfOfUserId: "r-1", onBehalfOfRestricted: true }, () => save(f.ctx));
     const [req] = saveRequests(f.emitted);
-    expect(req!.payload.actingCaller).toEqual({ type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: "r-1", restricted: true } });
+    // Core sends a person's run as kind `person` with him on the list (runAsGuardedAction does the same).
+    expect(req!.payload.actingCaller).toEqual({ type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: "r-1", restricted: true, kind: "person", origin: null, people: ["r-1"] } });
   });
 
   it("a person with no host acting-person fields: no onBehalfOf", async () => {
@@ -92,6 +94,28 @@ describe("driveSave sends the acting person (actingCaller)", () => {
     expect(actingCallerNow()).toBeNull();
     await save(f.ctx);
     expect(saveRequests(f.emitted)[0]!.payload).not.toHaveProperty("actingCaller");
+  });
+
+  it("an agent run carries its kind, origin and people as core sent them (PAR-16697 3c)", async () => {
+    const f = fake();
+    await runAsGuardedAction(CO, { type: "agent", agentId: AGENT, runId: RUN, ...runFor(null) }, () => save(f.ctx));
+    await runAsGuardedAction(CO, { type: "agent", agentId: AGENT, runId: RUN, ...runFor("owner-1", { people: ["owner-1", "r-1"] }) }, () => save(f.ctx));
+    const [system, mixed] = saveRequests(f.emitted);
+    expect(system!.payload.actingCaller).toEqual({ type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: null, restricted: false, kind: "agent_service", origin: "routine_schedule", people: [] } });
+    expect(mixed!.payload.actingCaller).toEqual({ type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: "owner-1", restricted: false, kind: "person", origin: null, people: ["owner-1", "r-1"] } });
+  });
+
+  it("a kind with no list (a core before stage 1c): the kind goes, no people are made up", async () => {
+    const f = fake();
+    await runAsGuardedAction(CO, { type: "user", userId: "owner-1", onBehalfOfUserId: "owner-1", onBehalfOfRestricted: false, onBehalfOfKind: "person" }, () => save(f.ctx));
+    expect(saveRequests(f.emitted)[0]!.payload.actingCaller).toEqual({ type: "user", userId: "owner-1", agentId: null, runId: null, onBehalfOf: { userId: "owner-1", restricted: false, kind: "person", origin: null } });
+  });
+
+  it("a Drive read sends the same form as a save", async () => {
+    const f = fake();
+    await runAsGuardedAction(CO, { type: "agent", agentId: AGENT, runId: RUN, ...runFor(null) }, () => driveList(f.ctx, { companyId: CO, timeoutMs: 20 }));
+    const [req] = f.emitted.filter((e) => e.name === DRIVE_READ_EVENTS.listRequested);
+    expect(req!.payload.actingCaller).toEqual({ type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: null, restricted: false, kind: "agent_service", origin: "routine_schedule", people: [] } });
   });
 
   it("a host (system) call carries no person", async () => {
