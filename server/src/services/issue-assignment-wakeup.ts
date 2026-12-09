@@ -32,6 +32,12 @@ export function queueIssueAssignmentWakeup(input: {
   contextSource: string;
   /** Who led to the wake; defaults to the requestedBy actor (PAR-12608 4.7). */
   causingActor?: WakeCausingActor;
+  /**
+   * The requesting agent's own run, only when its run token proved it
+   * (`provenActorRunId`, PAR-17662). A long-lived key, even with a run header,
+   * passes null, so its wake names no run. Ignored for a user or system wake.
+   */
+  causingRunId?: string | null;
   /** Origin of the wake when no user or agent caused it (PAR-16697); `unattributed` when not named. */
   systemOrigin?: SystemWakeOrigin;
   requestedByActorType?: "user" | "agent" | "system";
@@ -67,6 +73,7 @@ export function queueIssueAssignmentWakeup(input: {
       causingActor: input.causingActor ?? wakeCausingActorFromActorRef({
         actorType: input.requestedByActorType ?? "system",
         actorId: input.requestedByActorId,
+        runId: input.requestedByActorType === "agent" ? input.causingRunId ?? null : null,
       }, input.systemOrigin ?? "unattributed"),
       requestedByActorType: input.requestedByActorType,
       requestedByActorId: input.requestedByActorId ?? null,

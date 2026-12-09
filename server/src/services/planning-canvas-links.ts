@@ -21,6 +21,7 @@ import {
 import { buildHandoffDescription, type HandoffBriefNode } from "./planning-canvas-handoff-brief.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
+import { provenActorRunId } from "./issue-access-people.js";
 import { issueService } from "./issues.js";
 import { restrictedAgentIdsForActor } from "./member-restriction/agent-read.js";
 import { writePlanningCanvasAgentGrant, type PlanningCanvasAccessBoard } from "./planning-canvas-access.js";
@@ -551,6 +552,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
             contextSource: "planning_canvas.handoff",
             requestedByActorType: caller.type,
             requestedByActorId: caller.id,
+            causingRunId: provenActorRunId(ctx.actor),
           });
         } catch (err) {
           logger.warn({ err, boardId: board.id, issueId: issue.id }, "planning canvas handoff wake failed");
