@@ -219,6 +219,14 @@ describe("parseActingCaller", () => {
     expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false, kind: "none", origin: null, people: [] } });
     expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u2", restricted: true } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u2", restricted: true, kind: "person", origin: null, people: ["u2"] } });
     expect(parseActingCaller({ type: "user", userId: "u1", agentId: null, runId: null, onBehalfOf: { userId: "u1", restricted: false } })).toEqual({ type: "user", userId: "u1", agentId: null, runId: null, onBehalfOf: { userId: "u1", restricted: false } });
+    // The 3c form: kind, origin and people as the kit sent them; a list is trimmed and deduplicated, never made up.
+    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false, kind: "agent_service", origin: "routine_schedule", people: [] } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false, kind: "agent_service", origin: "routine_schedule", people: [] } });
+    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u1", restricted: false, kind: "person", people: [" u1 ", "u2", "u1"] } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u1", restricted: false, kind: "person", origin: null, people: ["u1", "u2"] } });
+    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u1", restricted: false, kind: "person" } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u1", restricted: false, kind: "person", origin: null } });
+    const on = (o: Record<string, unknown>) => ({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false, ...o } });
+    for (const bad of [{ kind: "boss" }, { kind: null }, { kind: "none", origin: 5 }, { kind: "person", people: "u1" }, { kind: "person", people: ["u1", 5] }, { kind: "person", people: [" "] }, { people: [] }, { origin: "routine_schedule" }]) {
+      expect(parseActingCaller(on(bad)), JSON.stringify(bad)).toBeNull();
+    }
     for (const bad of [null, "u1", [], { type: "system", userId: null, agentId: null, runId: null }, { type: "user", userId: 5, agentId: null, runId: null }, { type: "user", userId: "", agentId: null, runId: null }, { type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: null }]) {
       expect(parseActingCaller(bad)).toBeNull();
     }

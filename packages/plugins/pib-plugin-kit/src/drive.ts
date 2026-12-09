@@ -55,16 +55,29 @@ export function knownProducerOf(event: Pick<PluginEvent, "eventType">, name: str
  * progress, in the guard's form. The CRM decides it as if he had called `drive_file_save`, so a limited person's save
  * lands only in a project of one of his companies. A save outside a guarded call (a job, a catch-up, an approval event)
  * and a host (`system`) call carry none and keep today's answer. A producer could leave it out, so it only ever narrows.
+ *
+ * PAR-16697 stage 3c: the run's class, origin and people go with it exactly as core sent them (only what core sent),
+ * so the CRM judges an agent's save as the guard judges the agent's own call: by kind and everyone on its tasks.
  */
 export function actingCallerNow(): AccessCaller | null {
   const caller = currentAccessCheck()?.caller;
   if (!caller || caller.type === "system") return null;
+  const host = caller.onBehalfOf;
   return {
     type: caller.type,
     userId: caller.userId,
     agentId: caller.agentId,
     runId: caller.runId,
-    ...(caller.onBehalfOf ? { onBehalfOf: { userId: caller.onBehalfOf.userId, restricted: caller.onBehalfOf.restricted } } : {}),
+    ...(host
+      ? {
+          onBehalfOf: {
+            userId: host.userId,
+            restricted: host.restricted,
+            ...(host.kind ? { kind: host.kind, origin: host.origin ?? null } : {}),
+            ...(host.kind && host.people ? { people: [...host.people] } : {}),
+          },
+        }
+      : {}),
   };
 }
 
