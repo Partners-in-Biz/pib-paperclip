@@ -21,6 +21,7 @@ import { useNarrow } from "./narrow.js";
 import { usePreviewUrls } from "./previews.js";
 import { SvgEditorModal } from "./SvgEditorModal.js";
 import { SpriteSheetStudio, SpriteTesterModal } from "./SpriteSheetStudio.js";
+import { ComicPageStudio } from "./ComicPageStudio.js";
 
 import { StudioCanvasPage as CanvasPageBody } from "./CanvasPage.js";
 import { StudioEditorPage as EditorPageBody } from "./editor/EditorPage.js";
@@ -728,7 +729,7 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const [template, setTemplate] = useState<PromptTemplate | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [naming, setNaming] = useState<string | null>(null);
-  const [mode, setMode] = useState<"generate" | "lipsync" | "sprites">("generate");
+  const [mode, setMode] = useState<"generate" | "lipsync" | "sprites" | "comic">("generate");
   const composerRef = useRef<HTMLElement | null>(null);
   const estimateAction = useStudioAction("estimate");
   const generateAction = useStudioAction("generate");
@@ -897,6 +898,21 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
 
   const lipsyncOptions = data.providerOptions?.lipsync ?? [];
   const hasNanoBanana3 = models.some((m) => m.id === "gemini-nano-banana-3");
+  if (mode === "comic" && hasNanoBanana3) {
+    return (
+      <>
+        <ComicPageStudio
+          companyId={companyId}
+          clients={data.clients}
+          canGenerate={!viewer}
+          onBack={() => setMode("generate")}
+          onQueued={(id) => { if (id) setGroups((g) => [id, ...g].slice(0, 10)); }}
+          onStored={onStored}
+        />
+        {groups.length > 0 ? <Progress companyId={companyId} groups={groups} onStored={onStored} /> : null}
+      </>
+    );
+  }
   if (mode === "sprites" && hasNanoBanana3) {
     return (
       <SpriteSheetStudio
@@ -937,6 +953,7 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
           <div style={{ ...row, justifyContent: "space-between", gap: 8 }}>
             <strong style={{ fontSize: 15, minWidth: 0, overflowWrap: "anywhere" }}>{heading}</strong>
             {preset || template ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={startBlank}>Start blank</Button> : null}
+            {hasNanoBanana3 ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("comic")}>Comic page</Button> : null}
             {hasNanoBanana3 ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("sprites")}>Sprite sheet</Button> : null}
             {lipsyncOptions.length ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("lipsync")}>Lip-sync</Button> : null}
           </div>
