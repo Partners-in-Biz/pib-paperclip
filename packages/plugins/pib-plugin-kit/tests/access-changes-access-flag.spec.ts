@@ -60,7 +60,7 @@ const FLAGGED: Readonly<Record<string, readonly string[]>> = {
   "partnersinbiz.cockpit": ["tool:access-grant"],
   "partnersinbiz.crm": ["api:record-grant", "crm.set-managers", "crm.share-record", "tool:share-record"],
   "partnersinbiz.crm-telephony": [],
-  "partnersinbiz.mailbox": ["mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.set-account-sharing"],
+  "partnersinbiz.mailbox": ["mailbox.copy-delegations", "mailbox.create-delegation", "mailbox.remove-delegation", "mailbox.set-account-sharing"],
   "partnersinbiz.partners": [
     "partners.accept-grant", "partners.accept-invite", "partners.accept-link", "partners.create-invite", "partners.revoke-grant",
     "partners.revoke-invite", "tool:create-invite", "tool:revoke-grant", "tool:revoke-invite",

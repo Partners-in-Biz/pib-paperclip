@@ -196,6 +196,7 @@ const plugin = definePlugin({
     // access or reads mail is for a signed-in person only; an agent uses the tools of the same names, which check its delegation.
     user("mailbox.create-account", (companyId, userId, params) => createAccount(companyId, userId, params));
     user("mailbox.create-delegation", (companyId, userId, params) => createDelegation(companyId, params, userId));
+    user("mailbox.copy-delegations", (companyId, userId, params) => copyDelegations(companyId, params, userId));
     user("mailbox.list-inbox", async (companyId, userId, params, check) =>
       listInbox(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
     );
@@ -1061,6 +1062,35 @@ async function createDelegation(companyId: string, params: Record<string, unknow
     grantedBy: userId,
   });
   return { id, canRead: defaults.canRead, canDraft, canSend };
+}
+
+/**
+ * Board action: copies every agent's read/draft/send permissions from one mailbox onto another in one step.
+ * Preserves each agent's exact flags as explicit manual grants; existing higher rights on the target stay intact.
+ */
+async function copyDelegations(companyId: string, params: Record<string, unknown>, userId: string) {
+  const fromAccountId = requiredString(params, "fromAccountId");
+  const toAccountId = requiredString(params, "toAccountId");
+  if (fromAccountId === toAccountId) throw new MailboxError("Choose two different mailboxes");
+  const s = requireStore();
+  const [fromAccount, toAccount] = await Promise.all([s.getAccount(companyId, fromAccountId), s.getAccount(companyId, toAccountId)]);
+  if (!fromAccount || !toAccount) throw new MailboxError("Mailbox not found");
+  if (isEspProvider(toAccount.provider)) throw new MailboxError("Send-only email provider addresses do not use inbox agent delegations");
+  const source = (await s.listDelegations(companyId)).filter((row) => row.account_id === fromAccountId);
+  for (const row of source) {
+    await s.grantDelegation({
+      id: randomUUID(),
+      companyId,
+      accountId: toAccountId,
+      agentId: row.agent_id,
+      canRead: row.can_read,
+      canDraft: row.can_draft,
+      canSend: row.can_send,
+      source: "manual",
+      grantedBy: userId,
+    });
+  }
+  return { fromAccountId, toAccountId, copied: source.length };
 }
 
 /** Board action: runs the check of the proxy rule now. `probeUrl` is for a person who has to run it by hand (`curl -X POST`) when the Mailbox cannot reach its own address. */

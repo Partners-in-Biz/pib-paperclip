@@ -280,6 +280,19 @@ describe("verification", () => {
     const loaded = await loadMailboxConfig(t.host.ctx, CO);
     await expect(refreshSendingDomain(t.env, loaded, CO, "nope.co.za")).rejects.toThrow(/not a sending domain of the email provider/);
   });
+
+  it("refreshing an unverified ESP domain never overwrites a Gmail account that shares its account id", async () => {
+    const t = setupWithClient();
+    await add(t);
+    const espAccount = [...t.store.accounts.values()].find((a) => a.provider === "resend")!;
+    // Simulate Gmail OAuth taking over the same address/row while esp_domains still references its id.
+    espAccount.provider = "gmail";
+    espAccount.status = "connected";
+    espAccount.token_sealed = "sealed-gmail-token";
+    const loaded = await loadMailboxConfig(t.host.ctx, CO);
+    await refreshSendingDomain(t.env, loaded, CO, DOMAIN);
+    expect(t.store.accounts.get(espAccount.id)!.status).toBe("connected");
+  });
 });
 
 describe("what the domain is judged on", () => {
