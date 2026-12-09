@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createIsolatedTestHome } from "./helpers/isolated-test-home.js";
+import { createIsolatedTestHome, removeTempTreeWritable } from "./helpers/isolated-test-home.js";
 import { createRequire } from "node:module";
 import type { AddressInfo, Server as NetServer } from "node:net";
 import os from "node:os";
@@ -42,6 +42,11 @@ if (!process.env.CODEX_HOME) {
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-vitest-codex-home-"));
   fs.writeFileSync(path.join(codexHome, "auth.json"), '{"OPENAI_API_KEY":"sk-vitest"}\n', { mode: 0o600 });
   process.env.CODEX_HOME = codexHome;
+  // Same worker-exit timing as the isolated home above; chmod-first so
+  // read-only files left by a suite cannot make the removal fail.
+  process.once("exit", () => {
+    try { removeTempTreeWritable(codexHome); } catch { /* best effort at exit */ }
+  });
 }
 
 // The automatic Tailscale HTTPS default (PAP-17158) probes for a real host
