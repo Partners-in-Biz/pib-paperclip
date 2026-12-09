@@ -29,9 +29,9 @@ export function removeTempTreeWritable(root: string) {
   rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
 }
 
-export function createIsolatedTestHome() {
+export function createIsolatedTestHome(parent: string = os.tmpdir()) {
   const { mkdtempSync, lstatSync } = fs;
-  const home = mkdtempSync(path.join(os.tmpdir(), "paperclip-vitest-home-"));
+  const home = mkdtempSync(path.join(parent, "paperclip-vitest-home-"));
   const identity = lstatSync(home);
   const cleanup = () => {
     let current;

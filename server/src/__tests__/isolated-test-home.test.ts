@@ -80,23 +80,34 @@ it("removeTempTreeWritable removes a tree with 0444 files in 0555 directories", 
   }
 });
 
-it("setup-supertest leaves no paperclip-vitest-* folders after a worker exits", () => {
+it("a real vitest run (forks pool) leaves no paperclip-vitest-* folders", () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-cleanup-scratch-"));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-cleanup-project-"));
+  const helpers = fileURLToPath(new URL("./helpers/", import.meta.url));
   const setup = fileURLToPath(new URL("./setup-supertest.ts", import.meta.url));
+  const vitestBin = path.join(path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
   try {
+    fs.writeFileSync(path.join(project, "vitest.config.mjs"), `export default { test: {
+      pool: "forks", include: ["*.probe.mjs"],
+      globalSetup: [${JSON.stringify(path.join(helpers, "test-run-root.global-setup.ts"))}],
+      setupFiles: [${JSON.stringify(setup)}],
+    } };\n`);
+    fs.writeFileSync(path.join(project, "a.probe.mjs"), `import fs from "node:fs";
+      import path from "node:path";
+      import { expect, it } from "vitest";
+      it("makes read-only state", () => {
+        const ro = path.join(process.env.CODEX_HOME, "ro");
+        fs.mkdirSync(ro);
+        fs.writeFileSync(path.join(ro, "f"), "x", { mode: 0o444 });
+        fs.chmodSync(ro, 0o555);
+        expect(process.env.PAPERCLIP_HOME).toContain("paperclip-vitest-");
+      });\n`);
     const env = { ...process.env, TMPDIR: scratch };
     delete env.CODEX_HOME;
-    execFileSync(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), "--input-type=module", "-e", `
-      import fs from 'node:fs';
-      import path from 'node:path';
-      await import(process.argv[1]);
-      const ro = path.join(process.env.CODEX_HOME, 'ro');
-      fs.mkdirSync(ro);
-      fs.writeFileSync(path.join(ro, 'f'), 'x', { mode: 0o444 });
-      fs.chmodSync(ro, 0o555);
-    `, setup], { encoding: "utf8", env });
+    execFileSync(process.execPath, [vitestBin, "run", "--root", project, "--config", path.join(project, "vitest.config.mjs")], { encoding: "utf8", env, stdio: "pipe" });
     expect(fs.readdirSync(scratch).filter((n) => n.startsWith("paperclip-vitest-"))).toEqual([]);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
   }
-});
+}, 60_000);
