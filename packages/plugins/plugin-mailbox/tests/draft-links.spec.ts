@@ -6,6 +6,10 @@ import { NAMESPACE } from "../src/namespace.js";
 import type { MessageRow } from "../src/gmail/types.js";
 import { validateParams, validateRuntimeExecute, validateRuntimeQuery } from "./helpers/sql-guard.js";
 
+// Gmail itself is faked: the send path up to and after the provider call is the real one (PAR-17319 review round 2).
+const send = vi.hoisted(() => ({ result: { status: "sent", messageId: "gm-77", threadId: "t-9", sentAt: "2026-12-08T09:01:00.000Z" } as Record<string, unknown>, calls: 0 }));
+vi.mock("../src/gmail/send.js", async (original) => ({ ...(await original<object>()), performSend: async () => { send.calls += 1; return send.result; } }));
+
 /** Drafts linked to an issue or a support case, through the page action and the agent tool (PAR-17319). */
 const CO = "co-1";
 const T = Date.parse("2026-12-08T09:00:00.000Z");
@@ -97,3 +101,68 @@ describe("delete-draft on the page", () => {
   });
 });
 
+
+describe("sending a linked draft through the real send path (PAR-17319)", () => {
+  const ACCOUNT = { id: "acc-1", company_id: CO, provider: "gmail", address: "peet@partnersinbiz.online", status: "connected", token_sealed: "sealed", visibility: "shared", shared_with_user_ids: [], owner_user_id: "user-peet", is_default: true };
+
+  async function boot(row: MessageRow) {
+    send.calls = 0;
+    send.result = { status: "sent", messageId: "gm-77", threadId: "t-9", sentAt: "2026-12-08T09:01:00.000Z" };
+    const harness = createTestHarness({ manifest, config: { publicBaseUrl: "https://paperclip.example.com", encryptionKey: "x".repeat(20) } });
+    harness.seed({ issues: [{ id: "task-1", companyId: CO, title: "SLA breached (first response): Acme", status: "in_progress", createdAt: new Date() } as never] });
+    const rows = new Map<string, MessageRow>([[row.id, row]]);
+    const db = {
+      namespace: NAMESPACE,
+      async query(sql: string, params: unknown[] = []) {
+        validateRuntimeQuery(sql, NAMESPACE);
+        validateParams(sql, params);
+        if (sql.includes(`FROM ${NAMESPACE}.messages WHERE company_id = $1 AND id = $2`)) return rows.has(String(params[1])) ? [rows.get(String(params[1]))] : [];
+        if (sql.includes(`FROM ${NAMESPACE}.accounts WHERE company_id = $1 AND id = $2`)) return [ACCOUNT];
+        if (sql.includes(`FROM ${NAMESPACE}.accounts WHERE company_id = $1`)) return [ACCOUNT];
+        if (sql.includes(".delegations WHERE account_id")) return [{ can_read: true, can_draft: true, can_send: true }];
+        return [];
+      },
+      async execute(sql: string, params: unknown[] = []) {
+        validateRuntimeExecute(sql, NAMESPACE);
+        validateParams(sql, params);
+        return { rowCount: 1 };
+      },
+    };
+    (harness.ctx as unknown as { db: typeof db }).db = db;
+    vi.spyOn(harness.ctx.issues, "createComment");
+    const emit = vi.spyOn(harness.ctx.events, "emit");
+    await plugin.definition.setup(harness.ctx);
+    const outcomes = () => emit.mock.calls.filter((call) => call[0] === "mail.draft.outcome").map((call) => call[2] as Record<string, unknown>);
+    return { harness, outcomes };
+  }
+
+  const linked = () => msg("d-1", { draft: { by: { kind: "user", id: "user-peet" }, issueId: "task-1", supportCaseId: "case-1" } });
+
+  it("a person's send from the page comments on the linked issue and announces the outcome for the case", async () => {
+    const { harness, outcomes } = await boot(linked());
+    const out = await harness.performAction<Record<string, unknown>>("mailbox.send-draft", { messageId: "d-1" }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never);
+    expect(out).toMatchObject({ status: "sent" });
+    expect(send.calls).toBe(1);
+    const [comment] = comments(harness as never, "task-1");
+    expect(comment).toContain("Sent by a person on the Mailbox page at 2026-12-08T09:01:00.000Z, message `gm-77`");
+    expect(outcomes()).toEqual([expect.objectContaining({ key: "draft:sent:d-1", status: "sent", supportCaseId: "case-1", messageId: "gm-77", by: { kind: "user", id: "user-peet" }, issueIds: ["task-1"] })]);
+  });
+
+  it("an agent's send-draft says the agent sent it", async () => {
+    const { harness, outcomes } = await boot(linked());
+    const out = await harness.executeTool<{ data?: { status: string }; error?: string }>("send-draft", { messageId: "d-1" }, { agentId: "am-1", companyId: CO });
+    expect(out.error).toBeUndefined();
+    expect(out.data).toMatchObject({ status: "sent" });
+    expect(outcomes()).toEqual([expect.objectContaining({ key: "draft:sent:d-1", status: "sent", supportCaseId: "case-1", by: { kind: "agent", id: "am-1" } })]);
+    expect(comments(harness as never, "task-1")).toHaveLength(1);
+  });
+
+  it("a send Gmail refuses announces nothing and comments nothing", async () => {
+    const { harness, outcomes } = await boot(linked());
+    send.result = { status: "failed", error: "Gmail refused the message" };
+    await expect(harness.performAction("mailbox.send-draft", { messageId: "d-1" }, { companyId: CO, actor: { type: "user", userId: "user-peet" } } as never)).rejects.toThrow(/Not sent: Gmail refused the message/);
+    expect(send.calls).toBe(1);
+    expect(outcomes()).toEqual([]);
+    expect(comments(harness as never, "task-1")).toEqual([]);
+  });
+});
