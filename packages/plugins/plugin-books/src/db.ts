@@ -24,6 +24,7 @@ import type { ParsedKdpRow } from "./kdp-math.js";
 import type { AmazonAdCampaignRecord, AmazonAdProposalRecord, GeneratedAdProposal, ParsedAdRow } from "./amazon-ads.js";
 import type { BookLaunchPlaybook, LaunchEmailStep, LaunchSocialPost } from "./launch-playbooks.js";
 import type { APlusModuleSpec } from "./epub-compiler.js";
+import type { BookMediaAsset } from "./pdf-compiler.js";
 
 export function tbl(ctx: PluginContext, name: string): string {
   if (!/^plugin_[a-z0-9_]+$/.test(ctx.db.namespace)) throw new Error("Unsafe namespace");
@@ -1280,4 +1281,104 @@ export async function saveLaunchKit(
     ],
   );
   return (await getLaunchKit(ctx, companyId, playbook.bookId))!;
+}
+
+// --- Phase 4: Book Media (Cover & Interior Page Images for Fixed-Layout EPUB & Print PDF) ---
+
+export interface BookMediaMeta {
+  id: string;
+  role: "cover" | "wrap_cover" | "page";
+  pageNumber: number | null;
+  mime: "image/png" | "image/jpeg";
+  width: number;
+  height: number;
+  bytesLen: number;
+  sourceStudioAssetId: string | null;
+  updatedAt: string;
+}
+
+export async function listBookMediaMeta(ctx: PluginContext, companyId: string, bookId: string): Promise<BookMediaMeta[]> {
+  const rows = await ctx.db.query<Row>(
+    `SELECT id, role, page_number, mime, width, height, bytes_len, source_studio_asset_id, updated_at
+     FROM ${tbl(ctx, "book_media")} WHERE company_id=$1 AND book_id=$2 ORDER BY role, page_number NULLS FIRST`,
+    [companyId, bookId],
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    role: String(r.role ?? "page") as BookMediaMeta["role"],
+    pageNumber: numOrNull(r.page_number),
+    mime: String(r.mime) as "image/png" | "image/jpeg",
+    width: num(r.width, 0),
+    height: num(r.height, 0),
+    bytesLen: num(r.bytes_len, 0),
+    sourceStudioAssetId: r.source_studio_asset_id ? String(r.source_studio_asset_id) : null,
+    updatedAt: iso(r.updated_at),
+  }));
+}
+
+export async function listBookMediaFull(ctx: PluginContext, companyId: string, bookId: string): Promise<BookMediaAsset[]> {
+  const rows = await ctx.db.query<Row>(
+    `SELECT id, role, page_number, mime, width, height, base64_data, source_studio_asset_id
+     FROM ${tbl(ctx, "book_media")} WHERE company_id=$1 AND book_id=$2 ORDER BY role, page_number NULLS FIRST`,
+    [companyId, bookId],
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    role: String(r.role ?? "page") as BookMediaAsset["role"],
+    pageNumber: numOrNull(r.page_number),
+    mime: String(r.mime) as "image/png" | "image/jpeg",
+    width: num(r.width, 0),
+    height: num(r.height, 0),
+    base64Data: String(r.base64_data ?? ""),
+    sourceStudioAssetId: r.source_studio_asset_id ? String(r.source_studio_asset_id) : null,
+  }));
+}
+
+export async function upsertBookMedia(
+  ctx: PluginContext,
+  companyId: string,
+  input: {
+    bookId: string;
+    role: "cover" | "wrap_cover" | "page";
+    pageNumber: number | null;
+    mime: "image/png" | "image/jpeg";
+    width: number;
+    height: number;
+    bytesLen: number;
+    base64Data: string;
+    sourceStudioAssetId?: string | null;
+  },
+): Promise<BookMediaMeta> {
+  const existing = input.role === "page"
+    ? await ctx.db.query<Row>(
+        `SELECT id FROM ${tbl(ctx, "book_media")} WHERE company_id=$1 AND book_id=$2 AND role='page' AND page_number=$3 LIMIT 1`,
+        [companyId, input.bookId, input.pageNumber],
+      )
+    : await ctx.db.query<Row>(
+        `SELECT id FROM ${tbl(ctx, "book_media")} WHERE company_id=$1 AND book_id=$2 AND role=$3 LIMIT 1`,
+        [companyId, input.bookId, input.role],
+      );
+  const id = existing[0] ? String(existing[0].id) : randomUUID();
+  await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "book_media")} (id, company_id, book_id, role, page_number, mime, width, height, bytes_len, base64_data, source_studio_asset_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+     ON CONFLICT (id) DO UPDATE SET
+       mime=EXCLUDED.mime, width=EXCLUDED.width, height=EXCLUDED.height, bytes_len=EXCLUDED.bytes_len,
+       base64_data=EXCLUDED.base64_data, source_studio_asset_id=COALESCE(EXCLUDED.source_studio_asset_id, ${tbl(ctx, "book_media")}.source_studio_asset_id), updated_at=now()`,
+    [
+      id,
+      companyId,
+      input.bookId,
+      input.role,
+      input.pageNumber,
+      input.mime,
+      input.width,
+      input.height,
+      input.bytesLen,
+      input.base64Data,
+      input.sourceStudioAssetId ?? null,
+    ],
+  );
+  const list = await listBookMediaMeta(ctx, companyId, input.bookId);
+  return list.find((m) => m.id === id)!;
 }

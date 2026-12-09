@@ -5,6 +5,7 @@
  */
 import { deflateRawSync } from "node:zlib";
 import type { BookPageRecord, BookRecord, ChapterRecord } from "./domain.js";
+import type { BookMediaAsset } from "./pdf-compiler.js";
 
 // --- Minimal Spec-Compliant ZIP Writer (STORE for `mimetype`, DEFLATE for everything else) ---
 
@@ -139,22 +140,26 @@ export interface CompiledEpubResult {
   sectionCount: number;
   isBundle: boolean;
   childBooksIncluded: number;
+  fixedLayout: boolean;
+  embeddedImageCount: number;
 }
 
 export interface EpubBookContent {
   book: BookRecord;
   chapters: readonly ChapterRecord[];
   pages: readonly BookPageRecord[];
+  media?: readonly BookMediaAsset[];
 }
 
 /**
- * Compiles either a standalone book (prose OR comic/illustrated storyboard) or a multi-book
- * Box-Set Omnibus into a valid EPUB 3 binary archive with automatic series back-matter.
+ * Compiles either a standalone book (Reflowable Prose OR Fixed-Layout Image-Embedded Comic EPUB 3)
+ * or a multi-book Box-Set Omnibus into a valid EPUB 3 binary archive with automatic series back-matter.
  */
 export function compileBookEpub(input: {
   book: BookRecord;
   chapters: readonly ChapterRecord[];
   pages: readonly BookPageRecord[];
+  media?: readonly BookMediaAsset[];
   seriesBooks?: readonly Pick<BookRecord, "id" | "title" | "seriesOrder" | "kdpUrl">[];
   childContents?: readonly EpubBookContent[];
   readerMagnetUrl?: string;
@@ -164,6 +169,24 @@ export function compileBookEpub(input: {
   const isBundle = input.book.format === "bundle" && (input.childContents?.length ?? 0) > 0;
 
   const spineItems: Array<{ id: string; href: string; title: string; xhtml: string }> = [];
+  const imageItems: Array<{ id: string; href: string; mime: string; data: Buffer; isCover?: boolean }> = [];
+
+  const coverAsset = (input.media ?? []).find((m) => m.role === "cover");
+  if (coverAsset) {
+    const ext = coverAsset.mime === "image/png" ? "png" : "jpg";
+    imageItems.push({
+      id: "cover-image",
+      href: `images/cover.${ext}`,
+      mime: coverAsset.mime,
+      data: Buffer.from(coverAsset.base64Data, "base64"),
+      isCover: true,
+    });
+  }
+
+  const allMedia = isBundle
+    ? (input.childContents ?? []).flatMap((c) => c.media ?? [])
+    : (input.media ?? []);
+  const fixedLayout = (input.book.format === "comic" || input.book.format === "illustrated") && allMedia.some((m) => m.role === "page");
 
   // 1. Title & Copyright page
   spineItems.push({
@@ -174,6 +197,7 @@ export function compileBookEpub(input: {
       input.book.title,
       lang,
       `<section class="title-page">
+  ${coverAsset ? `<p><img src="images/cover.${coverAsset.mime === "image/png" ? "png" : "jpg"}" alt="${escXml(input.book.title)}" style="max-width:75%;max-height:60vh;"/></p>` : ""}
   <h1>${escXml(input.book.title)}</h1>
   ${input.book.subtitle ? `<p class="subtitle">${escXml(input.book.subtitle)}</p>` : ""}
   <p class="author">By ${escXml(input.book.authorName || "Author")}</p>
@@ -185,6 +209,11 @@ export function compileBookEpub(input: {
 
   const appendBookSections = (content: EpubBookContent, prefix: string, includeDivider: boolean) => {
     const isVisual = content.book.format === "comic" || content.book.format === "illustrated";
+    const pageImgByNum = new Map<number, BookMediaAsset>();
+    for (const m of content.media ?? []) {
+      if (m.role === "page" && m.pageNumber !== null) pageImgByNum.set(m.pageNumber, m);
+    }
+
     if (includeDivider) {
       spineItems.push({
         id: `${prefix}-divider`,
@@ -203,8 +232,37 @@ export function compileBookEpub(input: {
     }
     if (isVisual) {
       const sorted = content.pages.slice().sort((a, b) => a.pageNumber - b.pageNumber);
-      for (const p of sorted) {
-        const panelsHtml = p.panels
+      const pageNums = sorted.length ? sorted.map((p) => p.pageNumber) : [...pageImgByNum.keys()].sort((a, b) => a - b);
+      for (const pageNum of pageNums) {
+        const p = sorted.find((x) => x.pageNumber === pageNum);
+        const imgAsset = pageImgByNum.get(pageNum);
+        if (imgAsset) {
+          const ext = imgAsset.mime === "image/png" ? "png" : "jpg";
+          const imgId = `${prefix}-img-${pageNum}`;
+          const imgHref = `images/${prefix}-page-${String(pageNum).padStart(3, "0")}.${ext}`;
+          imageItems.push({ id: imgId, href: imgHref, mime: imgAsset.mime, data: Buffer.from(imgAsset.base64Data, "base64") });
+          const vw = imgAsset.width || 1600;
+          const vh = imgAsset.height || 2400;
+          spineItems.push({
+            id: `${prefix}-page-${pageNum}`,
+            href: `${prefix}-page-${pageNum}.xhtml`,
+            title: `${includeDivider ? `${content.book.title} — ` : ""}Page ${pageNum}`,
+            xhtml: `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escXml(lang)}" lang="${escXml(lang)}">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=${vw}, height=${vh}"/>
+  <title>Page ${pageNum}</title>
+  <style>html,body{margin:0;padding:0;width:${vw}px;height:${vh}px;overflow:hidden;}img{display:block;width:100%;height:100%;object-fit:contain;}</style>
+</head>
+<body><img src="${escXml(imgHref)}" alt="${escXml(`${content.book.title} Page ${pageNum}`)}"/></body>
+</html>`,
+          });
+          continue;
+        }
+
+        const panelsHtml = (p?.panels ?? [])
           .map(
             (pan) => `<div class="panel">
   <p class="shot"><strong>Panel ${pan.panelNumber}</strong> (${escXml(pan.shot)})</p>
@@ -215,15 +273,15 @@ export function compileBookEpub(input: {
           )
           .join("\n");
         spineItems.push({
-          id: `${prefix}-page-${p.pageNumber}`,
-          href: `${prefix}-page-${p.pageNumber}.xhtml`,
-          title: `${includeDivider ? `${content.book.title} — ` : ""}Page ${p.pageNumber}`,
+          id: `${prefix}-page-${pageNum}`,
+          href: `${prefix}-page-${pageNum}.xhtml`,
+          title: `${includeDivider ? `${content.book.title} — ` : ""}Page ${pageNum}`,
           xhtml: xhtmlDoc(
-            `Page ${p.pageNumber}`,
+            `Page ${pageNum}`,
             lang,
             `<section class="comic-page">
-  <h2>Page ${p.pageNumber}</h2>
-  ${p.studioAssetId ? `<p class="asset-note">Studio Artwork Ref: ${escXml(p.studioAssetId)}</p>` : ""}
+  <h2>Page ${pageNum}</h2>
+  ${p?.studioAssetId ? `<p class="asset-note">Studio Artwork Ref: ${escXml(p.studioAssetId)}</p>` : ""}
   ${panelsHtml || "<p>(Illustrated spread)</p>"}
 </section>`,
           ),
@@ -252,7 +310,7 @@ export function compileBookEpub(input: {
   if (isBundle && input.childContents) {
     input.childContents.forEach((child, idx) => appendBookSections(child, `book${idx + 1}`, true));
   } else {
-    appendBookSections({ book: input.book, chapters: input.chapters, pages: input.pages }, "main", false);
+    appendBookSections({ book: input.book, chapters: input.chapters, pages: input.pages, media: input.media }, "main", false);
   }
 
   // Automatic Series Back-Matter & Reader Magnet Page
@@ -300,17 +358,18 @@ export function compileBookEpub(input: {
 
   const modified = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const contentOpf = `<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id"${fixedLayout ? ' prefix="rendition: http://www.idpf.org/vocab/rendition/#"' : ""}>
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="pub-id">urn:uuid:${escXml(input.book.id)}</dc:identifier>
     <dc:title>${escXml(input.book.title)}</dc:title>
     <dc:creator>${escXml(input.book.authorName || "Author")}</dc:creator>
     <dc:language>${escXml(lang)}</dc:language>
-    <meta property="dcterms:modified">${modified}</meta>
+    <meta property="dcterms:modified">${modified}</meta>${fixedLayout ? '\n    <meta property="rendition:layout">pre-paginated</meta>\n    <meta property="rendition:spread">auto</meta>' : ""}
   </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="css" href="styles.css" media-type="text/css"/>
+    ${imageItems.map((im) => `<item id="${escXml(im.id)}" href="${escXml(im.href)}" media-type="${escXml(im.mime)}"${im.isCover ? ' properties="cover-image"' : ""}/>`).join("\n    ")}
     ${spineItems.map((s) => `<item id="${escXml(s.id)}" href="${escXml(s.href)}" media-type="application/xhtml+xml"/>`).join("\n    ")}
   </manifest>
   <spine>
@@ -338,6 +397,7 @@ export function compileBookEpub(input: {
     { name: "OEBPS/content.opf", data: Buffer.from(contentOpf, "utf8") },
     { name: "OEBPS/nav.xhtml", data: Buffer.from(navXhtml, "utf8") },
     { name: "OEBPS/styles.css", data: Buffer.from(stylesCss, "utf8") },
+    ...imageItems.map((im) => ({ name: `OEBPS/${im.href}`, data: im.data, store: im.mime === "image/jpeg" })),
     ...spineItems.map((s) => ({ name: `OEBPS/${s.href}`, data: Buffer.from(s.xhtml, "utf8") })),
   ];
 
@@ -350,6 +410,8 @@ export function compileBookEpub(input: {
     sectionCount: spineItems.length,
     isBundle,
     childBooksIncluded: isBundle ? (input.childContents?.length ?? 0) : 0,
+    fixedLayout,
+    embeddedImageCount: imageItems.length,
   };
 }
 

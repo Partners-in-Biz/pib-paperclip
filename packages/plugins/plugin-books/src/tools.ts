@@ -385,4 +385,23 @@ export const BOOKS_TOOLS: PluginToolDeclaration[] = [
       spawnLaunchIssues: bool("If true, creates Social, Campaigns, and Studio/Voice launch issues in Paperclip Projects."),
     }),
   },
+  {
+    name: "books-attach-media",
+    displayName: "Attach cover or comic page PNG/JPEG artwork",
+    description: "Attach rendered PNG or JPEG artwork (base64 data URL or https image URL, up to 10 MB) to a book's cover, wrap_cover, or interior comic/illustrated page so Fixed-Layout EPUB 3 and Print-Ready 300 DPI KDP PDF embed the real images.",
+    parametersSchema: obj(["bookId", "role"], {
+      bookId: str("Book id."),
+      role: oneOf(["cover", "wrap_cover", "page"], "Media slot role."),
+      pageNumber: int("1-based page number (required when role='page')."),
+      base64: str("Base64-encoded PNG or JPEG image (raw or data:image/... URL)."),
+      imageUrl: str("Optional https:// image URL to fetch instead of passing base64."),
+      sourceStudioAssetId: str("Optional Studio asset id for lineage."),
+    }),
+  },
+  {
+    name: "books-compile-print-pdf",
+    displayName: "Compile Print-Ready 300 DPI KDP Interior PDF",
+    description: "Compile a real binary PDF 1.4 interior at exact Amazon KDP trim dimensions (+0.125in width / +0.25in height bleed when bleed=true), embedding attached full-bleed comic/illustrated page PNG/JPEGs or cleanly paginated prose chapters.",
+    parametersSchema: obj(["bookId"], { bookId: str("Book id.") }),
+  },
 ];
