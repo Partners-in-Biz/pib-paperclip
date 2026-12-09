@@ -64,6 +64,14 @@ export function parseActingCaller(raw: unknown): AccessCaller | null | undefined
     const onBehalfOfUserId = idOrNull(o.userId);
     if (onBehalfOfUserId === false) return null;
     caller.onBehalfOf = { userId: onBehalfOfUserId, restricted: o.restricted };
+    // The relay form has no caller class yet (PAR-16697 stage 3c). The guard judges an agent by kind and people
+    // since stage 3a, so an agent's save keeps today's verdict: as a person's call by that one person, and with no
+    // person unclassed (refused). Never system work.
+    if (caller.type === "agent") {
+      caller.onBehalfOf = onBehalfOfUserId
+        ? { ...caller.onBehalfOf, kind: "person", origin: null, people: [onBehalfOfUserId] }
+        : { ...caller.onBehalfOf, kind: "none", origin: null, people: [] };
+    }
   }
   return caller;
 }

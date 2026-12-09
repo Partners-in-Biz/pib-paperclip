@@ -34,19 +34,38 @@ export function actingRestriction(actor: PluginActingPersonContext | null | unde
   return actor.onBehalfOfRestricted === true ? "restricted" : "unrestricted";
 }
 
+/** Who a call works for, as core classed its run (PAR-16697): a person's request, system work, or unclassed. */
+export type CallerKind = "person" | "agent_service" | "none";
+
 /** The acting person as the host sent it (PAR-12608 4.10, H3). */
 export interface HostActingPerson {
   /** The person core computed: a run's, a long-lived key's or a connection's. Null: no person. */
   userId: string | null;
   /** True only when that person is flagged and the company is on `enforce`. */
   restricted: boolean;
+  /**
+   * The caller class core sent (PAR-16697 stage 1), with its system origin and (stage 1c) everyone behind the call.
+   * Absent when the host sent no known kind; `people` absent when the host sent no list. Never guessed.
+   */
+  kind?: CallerKind;
+  origin?: string | null;
+  people?: readonly string[];
 }
+
+const trimmed = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 /** The host's acting person, or null when the host sent no fields (a core older than H3). */
 export function hostActingPerson(actor: PluginActingPersonContext | null | undefined): HostActingPerson | null {
   if (!actor || typeof actor !== "object" || !("onBehalfOfUserId" in actor)) return null;
-  const v = actor.onBehalfOfUserId;
-  return { userId: typeof v === "string" && v.trim() ? v.trim() : null, restricted: actor.onBehalfOfRestricted === true };
+  const person: HostActingPerson = { userId: trimmed(actor.onBehalfOfUserId), restricted: actor.onBehalfOfRestricted === true };
+  const kind = actor.onBehalfOfKind;
+  if (kind !== "person" && kind !== "agent_service" && kind !== "none") return person;
+  person.kind = kind;
+  person.origin = trimmed(actor.onBehalfOfOrigin);
+  if (Array.isArray(actor.onBehalfOfPeople)) {
+    person.people = Object.freeze([...new Set(actor.onBehalfOfPeople.map(trimmed).filter((id): id is string => id !== null))]);
+  }
+  return person;
 }
 
 /** Run statuses that are still going (core `HEARTBEAT_RUN_STATUSES`). Any other status has ended. */

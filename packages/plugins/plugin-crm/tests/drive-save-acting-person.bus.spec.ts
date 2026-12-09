@@ -81,7 +81,8 @@ describe("producer Drive save route checks the acting person (G12)", () => {
     const { deps, billing } = await setup();
     const result = await runAsGuardedAction(CO, rsRun, () => driveSave(billing, opts()));
     expect(result).toMatchObject({ status: "saved" });
-    expect(deps.decide).toHaveBeenCalledWith(CO, { type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: R, restricted: true } });
+    // The old relay form is judged as a person's call by R alone (PAR-16697 3a): today's verdict.
+    expect(deps.decide).toHaveBeenCalledWith(CO, { type: "agent", userId: null, agentId: AGENT, runId: RUN, onBehalfOf: { userId: R, restricted: true, kind: "person", origin: null, people: [R] } });
     expect(deps.requireProject.mock.calls[0]![1]).toMatchObject({ companyId: CO, userId: R, linkedCompanyIds: ["co-r"] });
     expect(deps.save).toHaveBeenCalledTimes(1);
   });
@@ -213,7 +214,11 @@ describe("parseActingCaller", () => {
   it("reads the guard's form and refuses anything else", () => {
     expect(parseActingCaller(undefined)).toBeUndefined();
     expect(parseActingCaller({ type: "user", userId: " u1 ", agentId: null, runId: null })).toEqual({ type: "user", userId: "u1", agentId: null, runId: null });
-    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false } });
+    // An agent's old relay form keeps today's verdict under the stage 3a guard: no person is unclassed (refused),
+    // one person is a person's call by him alone; never system work.
+    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: null, restricted: false, kind: "none", origin: null, people: [] } });
+    expect(parseActingCaller({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u2", restricted: true } })).toEqual({ type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: { userId: "u2", restricted: true, kind: "person", origin: null, people: ["u2"] } });
+    expect(parseActingCaller({ type: "user", userId: "u1", agentId: null, runId: null, onBehalfOf: { userId: "u1", restricted: false } })).toEqual({ type: "user", userId: "u1", agentId: null, runId: null, onBehalfOf: { userId: "u1", restricted: false } });
     for (const bad of [null, "u1", [], { type: "system", userId: null, agentId: null, runId: null }, { type: "user", userId: 5, agentId: null, runId: null }, { type: "user", userId: "", agentId: null, runId: null }, { type: "agent", userId: null, agentId: "a", runId: "r", onBehalfOf: null }]) {
       expect(parseActingCaller(bad)).toBeNull();
     }

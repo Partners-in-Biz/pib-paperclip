@@ -33,6 +33,8 @@ describe("access test helper: behaviour, agent and API route checks", () => {
   it("item 4, no grant: a guard given a looser table than the exported one lets the operator through", async () => {
     expect((await check("table-mismatch")).problems).toEqual([
       'action "save", enforce, operator with no grant: expected the refusal form, got today\'s result (the call reached its handler)',
+      'action "save", enforce, run with an operator with no grant on its task: expected the refusal form, got today\'s result (the call reached its handler)',
+      'action "save", enforce, the owner and an operator with no grant on its tasks: expected the refusal form, got today\'s result (the call reached its handler)',
     ]);
   });
 
@@ -48,25 +50,33 @@ describe("access test helper: behaviour, agent and API route checks", () => {
     );
   });
 
-  it("item 5: a run that cannot be read refuses a run working for the owner", async () => {
-    const { problems } = await check("no-run-read");
-    expect(problems).toContain(
-      'tool "look", enforce, run working for the owner: expected today\'s result (the call reaches its handler), got the refusal form ("Access refused: the person this run works for may not do this (Cannot verify the run of this call). An owner can change it in Setup under People.")',
-    );
-    expect(problems.filter((p) => p.startsWith("action "))).toEqual([]);
+  it("item 5: agents are judged by the kind and people core sends, so a run that cannot be read changes nothing (PAR-16697 3a)", async () => {
+    expect((await check("no-run-read")).problems).toEqual([]);
+  });
+
+  it("item 5: an access-change entry given to the guard without its flag lets an agent run through (D1)", async () => {
+    expect((await check("flag-dropped")).problems).toEqual([
+      'action "grant", enforce, run with the owner on its task: expected the refusal form, got today\'s result (the call reached its handler)',
+      'action "grant", enforce, proven system work with nobody on its tasks: expected the refusal form, got today\'s result (the call reached its handler)',
+    ]);
   });
 
   it("item 6: routes answered outside the guard are not refused", async () => {
     const { problems } = await check("route-bypass");
     expect(problems.every((p) => p.startsWith("API route") || p.startsWith("unknown API route"))).toBe(true);
-    expect(problems).toHaveLength(9);
-    expect(problems.slice(4, 7)).toEqual([
+    expect(problems).toHaveLength(11);
+    expect(problems.slice(2, 6)).toEqual([
+      'API route "items", enforce, run with an operator with no grant on its task: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
+      'API route "items", enforce, run with the owner on its task: expected today\'s result (the call reaches its handler), got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
+      'API route "items", enforce, proven system work with nobody on its tasks: expected today\'s result (the call reaches its handler), got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
+      'API route "items", enforce, the owner and an operator with no grant on its tasks: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
+    ]);
+    expect(problems.slice(7, 9)).toEqual([
       'API route "items", enforce, operator with no grant: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
-      'API route "items", enforce, agent on a run working for an operator with no grant: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
       'unknown API route key, enforce, owner: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
     ]);
     // Item 7 (H3): the host's restricted mark with no row, and a key with no run.
-    expect(problems.slice(7)).toEqual([
+    expect(problems.slice(9)).toEqual([
       'API route "items", switch absent, operator marked restricted by core: expected the refusal form, got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
       'API route "items", enforce, agent key with no run working for the owner (host\'s person): expected today\'s result (the call reaches its handler), got {"status":200,"body":[]}, not through the access guard of fixture.route-bypass (is createAccessGuard given pluginKey "fixture.route-bypass"?)',
     ]);

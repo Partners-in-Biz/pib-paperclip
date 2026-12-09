@@ -9,6 +9,7 @@ import { accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/
 import { canSeeRecord, visibleSets, type Viewer } from "../src/domain.js";
 import { boot, CO, company, contact, deal, seed } from "./helpers/crm.js";
 import type { Route, Store } from "./helpers/fake-db.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const OWNER = "user-owner";
 const JAN = "user-jan";
@@ -69,7 +70,7 @@ async function world(mode: "off" | "report" | "enforce" | null) {
     harness.performAction<T>(key, params, { companyId: CO, actor: { type: "user" as const, userId: JAN, onBehalfOfUserId: JAN, onBehalfOfRestricted: false } } as never);
   /** An agent tool for the person (the host sends the acting person, H3). */
   const tool = async (name: string, params: Record<string, unknown>, userId = JAN) =>
-    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: userId, onBehalfOfRestricted: false });
+    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(userId) });
   return { ...booted, act, tool, card };
 }
 

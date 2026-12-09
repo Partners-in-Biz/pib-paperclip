@@ -10,6 +10,7 @@ import { OWN_SCOPE_RULES } from "../src/own-scope.js";
 import { embeddedAvailable, startPg, type Pg } from "./helpers/pg.js";
 import { ADS_AGENT, COMPANY, MEMBER, OWNER, world, type World } from "./helpers/world.js";
 import { CREATE, syncedAccount } from "./helpers/scenario.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const available = await embeddedAvailable();
 let pg: Pg;
@@ -43,7 +44,7 @@ type Load = { limitedTo?: { scopeKey: string; scopeKeys: string[] }; accounts: R
 type ToolOut = { data?: { accounts?: Row[]; proposalId?: string }; error?: string };
 /** An agent's run for MEMBER, as core sends it (H3: the host names the person the run works for). */
 const tool = (w: World, name: string, params: Record<string, unknown> = {}, forMember = true) =>
-  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: ADS_AGENT, runId: RUN, projectId: "proj-1", ...(forMember ? { onBehalfOfUserId: MEMBER, onBehalfOfRestricted: true } : {}) } as never);
+  w.harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: ADS_AGENT, runId: RUN, projectId: "proj-1", ...(forMember ? runFor(MEMBER, { restricted: true }) : {}) } as never);
 const act = <T = Load>(w: World, key: string, params: Record<string, unknown> = {}, userId = MEMBER) =>
   w.harness.performAction<T>(key, params, { companyId: COMPANY, actor: { type: "user", userId, agentId: null, runId: null, companyId: COMPANY } } as never);
 /** The refusal a Client manager gets on the money paths: the preset has no `ads.work` approve (B2-D7, PAR-15244). */

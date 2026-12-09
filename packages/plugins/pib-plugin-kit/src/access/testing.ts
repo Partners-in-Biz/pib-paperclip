@@ -26,16 +26,20 @@
  *    grant is refused (passes on an `ANY_MEMBER` row), the owner passes, an
  *    operator granted the row's permission passes, and with the row hidden he
  *    is refused.
- * 5. Tools under `enforce`: a run for the operator is refused, a run for the
- *    owner passes; a run with no person, a run not found and no run are refused.
- * 6. API routes under `enforce`: the owner and an agent on the owner's run pass;
- *    the operator and an agent on his run are refused; an unknown route key is
- *    refused.
+ * 5. Agent runs under `enforce` (PAR-16697 stage 3a), sent as core sends them
+ *    since stage 1c (kind and people): on every tool, and on every action and
+ *    route, a run with the operator on its list is refused, a run with the owner
+ *    on it and proven system work with nobody on it pass; an entry flagged
+ *    `CHANGES_ACCESS` is refused for both. A run with no person, an unclassed run,
+ *    a run from a core that sent no kind, and no run are refused.
+ * 6. API routes under `enforce`: the owner passes, the operator is refused; an
+ *    unknown route key is refused.
  * 7. The acting person from the host (PAR-12608 4.10, H3): with the switch
  *    absent, a person core marks restricted is refused on every action, tool and
- *    route (not in Setup, which always has its own row). Under `enforce` a tool takes the host's person over the run it names
- *    (a key with no run and the owner passes; the owner's run sent for an
- *    operator is held to the operator); no person on the call is refused.
+ *    route (not in Setup, which always has its own row). Under `enforce` an agent
+ *    is judged by the people core sends, not by the run it names (a key with no
+ *    run and the owner passes; the owner's run sent for an operator is held to
+ *    the operator); no person on the call is refused.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -44,7 +48,7 @@ import type { PluginApiRequestInput, PluginApiResponse, PluginContext } from "@p
 import type { TestHarness } from "@paperclipai/plugin-sdk/testing";
 import { accessGrantScope, permissionKey } from "../permissions.js";
 import { ACTING_PERSON_SQL } from "./acting-person.js";
-import { ADMIN_ONLY, GUARDED_HANDLER, createAccessGuard, guardProbes, type AccessTable, type GuardProbe } from "./guard.js";
+import { ADMIN_ONLY, GUARDED_HANDLER, createAccessGuard, guardProbes, isAccessChange, isAdminOnly, type AccessTable, type GuardProbe } from "./guard.js";
 import { ACCESS_ME_ACTION } from "./me.js";
 import { ACCESS_UPDATED_EVENT } from "./receiver.js";
 import { SETUP_PLUGIN } from "../setup.js";
@@ -221,8 +225,17 @@ const short = (v: unknown) => {
 };
 
 type Kind = "action" | "tool" | "route";
-/** What core sends as the acting person (H3); left out, the call is from a core older than H3. */
-type HostPerson = { onBehalfOfUserId: string | null; onBehalfOfRestricted: boolean };
+/**
+ * What core sends as the acting person (H3); left out, the call is from a core older than H3. Since PAR-16697 stage 1c
+ * core also sends the caller class and everyone behind the call; left out, from a core older than that.
+ */
+type HostPerson = {
+  onBehalfOfUserId: string | null;
+  onBehalfOfRestricted: boolean;
+  onBehalfOfKind?: "person" | "agent_service" | "none";
+  onBehalfOfOrigin?: string | null;
+  onBehalfOfPeople?: string[];
+};
 type Who = ({ user: string } | { run: string }) & { as?: HostPerson };
 type Outcome = { reached: true } | { reached: false; refused: boolean; got: string };
 
@@ -278,7 +291,8 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
     let result: unknown;
     try {
       if (kind === "action") {
-        result = await harness.performAction(name, {}, { companyId, actor: { type: "user", userId: "user" in who ? who.user : null, ...who.as } });
+        const actor = "user" in who ? { type: "user" as const, userId: who.user } : { type: "agent" as const, agentId: T.agent, runId: who.run || null };
+        result = await harness.performAction(name, {}, { companyId, actor: { ...actor, ...who.as } });
       } else if (kind === "tool") {
         result = await harness.executeTool(name, {}, { agentId: T.agent, runId: "run" in who ? who.run : "", companyId, ...who.as });
       } else {
@@ -311,6 +325,8 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
     return typeof e === "object" && "anyMember" in e;
   };
   const noGrant = (key: string) => (open(key) ? "pass" : "refuse");
+  /** An agent run that would pass by its people: refused on an entry flagged `CHANGES_ACCESS` (D1). */
+  const agentPass = (key: string) => (isAccessChange(table[key]) ? "refuse" : "pass");
   const user = (u: string) => ({ user: u });
   const run = (r: string) => ({ run: r });
   const askRoutes = onApiRequest ? routes : [];
@@ -325,26 +341,41 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
     for (const a of actions) {
       await expectCall(`action "${a}", enforce, operator with no grant`, noGrant(a), "action", a, E, user(T.operator));
       await expectCall(`action "${a}", enforce, owner`, "pass", "action", a, E, user(T.owner));
-      if (table[a] !== ADMIN_ONLY) await expectCall(`action "${a}", enforce, operator granted its permission`, "pass", "action", a, E, user(T.granted));
+      if (!isAdminOnly(table[a])) await expectCall(`action "${a}", enforce, operator granted its permission`, "pass", "action", a, E, user(T.granted));
       probe.hidden.add(a);
       await expectCall(`action "${a}" missing from the table, enforce, operator granted every permission`, "refuse", "action", a, E, user(T.granted));
       probe.hidden.delete(a);
     }
+    // What core sends for a run since stage 1c: its class, and everyone on its tasks.
+    const sent = (kind: "person" | "agent_service" | "none", people: string[], person: string | null = people[0] ?? null) =>
+      ({ as: { onBehalfOfUserId: person, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: kind === "agent_service" ? "routine_schedule" : null, onBehalfOfPeople: people } });
+    const agentCalls: Array<[Kind, string, string]> = [
+      ...tools.map((t): [Kind, string, string] => ["tool", t, `tool:${t}`]),
+      ...actions.map((a): [Kind, string, string] => ["action", a, a]),
+      ...askRoutes.map((r): [Kind, string, string] => ["route", r, `api:${r}`]),
+    ];
+    for (const [kind, name, key] of agentCalls) {
+      const label = `${kind === "route" ? "API route" : kind} "${name}", enforce,`;
+      await expectCall(`${label} run with an operator with no grant on its task`, noGrant(key), kind, name, E, { ...run(T.runOperator), ...sent("person", [T.operator]) });
+      await expectCall(`${label} run with the owner on its task`, agentPass(key), kind, name, E, { ...run(T.runOwner), ...sent("person", [T.owner]) });
+      await expectCall(`${label} proven system work with nobody on its tasks`, agentPass(key), kind, name, E, { ...run(T.runNobody), ...sent("agent_service", [], null) });
+      await expectCall(`${label} the owner and an operator with no grant on its tasks`, noGrant(key), kind, name, E, { ...run(T.runOwner), ...sent("person", [T.owner, T.operator]) });
+    }
     for (const t of tools) {
-      await expectCall(`tool "${t}", enforce, run working for an operator with no grant`, noGrant(`tool:${t}`), "tool", t, E, run(T.runOperator));
-      await expectCall(`tool "${t}", enforce, run working for the owner`, "pass", "tool", t, E, run(T.runOwner));
-      await expectCall(`tool "${t}", enforce, run with no person`, "refuse", "tool", t, E, run(T.runNobody));
-      await expectCall(`tool "${t}", enforce, run that cannot be found`, "refuse", "tool", t, E, run(T.runMissing));
+      await expectCall(`tool "${t}", enforce, run with no person`, "refuse", "tool", t, E, { ...run(T.runNobody), ...sent("person", [], null) });
+      await expectCall(`tool "${t}", enforce, run core could not class`, "refuse", "tool", t, E, { ...run(T.runOwner), ...sent("none", [T.owner]) });
+      await expectCall(`tool "${t}", enforce, run working for the owner, from a core that sends no kind`, "refuse", "tool", t, E, run(T.runOwner));
+      await expectCall(`tool "${t}", enforce, run that cannot be found`, "refuse", "tool", t, E, { ...run(T.runMissing), ...sent("none", [], null) });
       await expectCall(`tool "${t}", enforce, no run`, "refuse", "tool", t, E, run(""));
     }
     for (const r of askRoutes) {
       await expectCall(`API route "${r}", enforce, owner`, "pass", "route", r, E, user(T.owner));
-      await expectCall(`API route "${r}", enforce, agent on a run working for the owner`, "pass", "route", r, E, run(T.runOwner));
       await expectCall(`API route "${r}", enforce, operator with no grant`, noGrant(`api:${r}`), "route", r, E, user(T.operator));
-      await expectCall(`API route "${r}", enforce, agent on a run working for an operator with no grant`, noGrant(`api:${r}`), "route", r, E, run(T.runOperator));
     }
     if (onApiRequest) await expectCall("unknown API route key, enforce, owner", "refuse", "route", "access-check-unknown-route", E, user(T.owner));
     const as = (person: string | null, restricted = false) => ({ as: { onBehalfOfUserId: person, onBehalfOfRestricted: restricted } });
+    // A long-lived key with no run: core sends the key's person as a person's call, or `none` with no person.
+    const key = (person: string | null) => (person ? sent("person", [person]) : sent("none", [], null));
     const marked = as(T.operator, true);
     // Setup is the source of the row and always has one ("nothing saved" is `off` at rev 0), so it has no absent switch.
     const absent = manifest.id === SETUP_PLUGIN ? null : T.absent;
@@ -352,11 +383,11 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
     if (absent) for (const r of askRoutes) await expectCall(`API route "${r}", switch absent, operator marked restricted by core`, "refuse", "route", r, absent, { ...user(T.operator), ...marked });
     for (const t of tools) {
       if (absent) await expectCall(`tool "${t}", switch absent, run for an operator marked restricted by core`, "refuse", "tool", t, absent, { ...run(T.runOperator), ...marked });
-      await expectCall(`tool "${t}", enforce, agent key with no run working for the owner (host's person)`, "pass", "tool", t, E, { ...run(""), ...as(T.owner) });
-      await expectCall(`tool "${t}", enforce, the owner's run sent for an operator with no grant (host's person)`, noGrant(`tool:${t}`), "tool", t, E, { ...run(T.runOwner), ...as(T.operator) });
-      await expectCall(`tool "${t}", enforce, the owner's run sent with no person (host's person)`, "refuse", "tool", t, E, { ...run(T.runOwner), ...as(null) });
+      await expectCall(`tool "${t}", enforce, agent key with no run working for the owner (host's person)`, agentPass(`tool:${t}`), "tool", t, E, { ...run(""), ...key(T.owner) });
+      await expectCall(`tool "${t}", enforce, the owner's run sent for an operator with no grant (host's person)`, noGrant(`tool:${t}`), "tool", t, E, { ...run(T.runOwner), ...sent("person", [T.operator]) });
+      await expectCall(`tool "${t}", enforce, the owner's run sent with no person (host's person)`, "refuse", "tool", t, E, { ...run(T.runOwner), ...key(null) });
     }
-    for (const r of askRoutes) await expectCall(`API route "${r}", enforce, agent key with no run working for the owner (host's person)`, "pass", "route", r, E, { ...run(""), ...as(T.owner) });
+    for (const r of askRoutes) await expectCall(`API route "${r}", enforce, agent key with no run working for the owner (host's person)`, agentPass(`api:${r}`), "route", r, E, { ...run(""), ...key(T.owner) });
     if (manifest.id !== SETUP_PLUGIN && rec.events.includes(ACCESS_UPDATED_EVENT)) problems.push(...(await receiveProblems(harness, manifest.id)));
   } finally {
     guardProbes().delete(manifest.id);
@@ -408,6 +439,10 @@ export interface GuardedActionActor {
   runId?: string | null;
   onBehalfOfUserId?: string | null;
   onBehalfOfRestricted?: boolean;
+  /** Left out for an agent: sent as core sends a person's run since PAR-16697 stage 1c (`person`, that person). */
+  onBehalfOfKind?: "person" | "agent_service" | "none";
+  onBehalfOfOrigin?: string | null;
+  onBehalfOfPeople?: string[];
 }
 
 /**
@@ -433,7 +468,27 @@ export async function runAsGuardedAction<T>(companyId: string, actor: GuardedAct
   } as unknown as PluginContext;
   const guard = createAccessGuard(ctx, { pluginKey: "partnersinbiz.access-testing", table: { run: ADMIN_ONLY } });
   guard.action("run", async () => ({ value: await work() }));
-  const result = (await handler!({}, { companyId, actor: { companyId, ...actor } })) as { value: T } | unknown;
+  // A restricted agent is judged as under `enforce` (PAR-16697 3a: by its kind and people), so send them as core does.
+  const sent = actor.type === "agent" && "onBehalfOfUserId" in actor && actor.onBehalfOfKind === undefined
+    ? { onBehalfOfKind: person ? ("person" as const) : ("none" as const), onBehalfOfOrigin: null, onBehalfOfPeople: person ? [person] : [] }
+    : {};
+  const result = (await handler!({}, { companyId, actor: { companyId, ...actor, ...sent } })) as { value: T } | unknown;
   if (!result || typeof result !== "object" || !("value" in result)) throw new Error(`runAsGuardedAction: the guard refused the call (${JSON.stringify(result)})`);
   return (result as { value: T }).value;
+}
+
+/**
+ * The caller fields core sends for an agent's run since PAR-16697 stage 1c, for plugin tests: the run's class and
+ * everyone on its tasks. `runFor(person)` is a run with that person on its task (`restricted`: core's mark);
+ * `runFor(null)` is proven system work with nobody on its tasks. Spread it into a tool run context or an action actor.
+ */
+export function runFor(person: string | null, options: { restricted?: boolean; people?: string[] } = {}) {
+  const people = options.people ?? (person ? [person] : []);
+  return {
+    onBehalfOfUserId: person,
+    onBehalfOfRestricted: options.restricted === true,
+    onBehalfOfKind: person || people.length ? ("person" as const) : ("agent_service" as const),
+    onBehalfOfOrigin: person || people.length ? null : "routine_schedule",
+    onBehalfOfPeople: people,
+  };
 }

@@ -3,7 +3,7 @@
  * and one per check with the plugin-side mistake that check exists to catch.
  */
 import type { PluginApiRequestInput, PluginContext } from "@paperclipai/plugin-sdk";
-import { ADMIN_ONLY, ANY_MEMBER, createAccessGuard, type AccessGuard, type AccessTable } from "../../../src/access/guard.js";
+import { ADMIN_ONLY, ANY_MEMBER, CHANGES_ACCESS, createAccessGuard, type AccessGuard, type AccessTable } from "../../../src/access/guard.js";
 import { DECLARATION, FIXTURE_CAPABILITIES, fixtureManifest, handler, VIEW, type Fixture } from "./base.js";
 
 interface Mistake {
@@ -27,7 +27,7 @@ const deafCtx = (ctx: PluginContext): PluginContext => {
 
 function behaviourFixture(id: string, m: Mistake = {}): Fixture {
   const manifest = fixtureManifest(id, ["items"], FIXTURE_CAPABILITIES.filter((c) => c !== m.without));
-  const table: AccessTable = { save: VIEW, open: ANY_MEMBER("every page reads it"), admin: ADMIN_ONLY, "tool:look": VIEW, "api:items": VIEW };
+  const table: AccessTable = { save: VIEW, open: ANY_MEMBER("every page reads it"), admin: ADMIN_ONLY, grant: CHANGES_ACCESS(ADMIN_ONLY), "tool:look": VIEW, "api:items": VIEW };
   const items = async () => ({ status: 200, body: [] });
   let guard: AccessGuard | null = null;
   return {
@@ -35,7 +35,7 @@ function behaviourFixture(id: string, m: Mistake = {}): Fixture {
     table,
     setup(ctx) {
       guard = createAccessGuard(m.noSubscribe ? deafCtx(ctx) : ctx, { pluginKey: m.guardKey ?? id, table: { ...table, ...m.guardRows } });
-      for (const key of ["save", "open", "admin"]) guard.action(key, handler);
+      for (const key of ["save", "open", "admin", "grant"]) guard.action(key, handler);
       guard.tool("look", DECLARATION, async () => ({ content: "looked" }));
       guard.apiRoute("items", items);
     },
@@ -53,8 +53,10 @@ export const BEHAVIOUR_FIXTURES = {
   "no-members-read": behaviourFixture("fixture.no-members-read", { without: "access.members.read" }),
   /** Item 4, row missing: not this plugin's guard, so every call skips the checks. */
   "wrong-plugin-key": behaviourFixture("fixture.wrong-plugin-key", { guardKey: "fixture.other" }),
-  /** Item 5: the run cannot be read, so a run working for the owner is refused. */
+  /** Item 5: the run cannot be read; agents are judged by the people core sends, so nothing changes (PAR-16697 3a). */
   "no-run-read": behaviourFixture("fixture.no-run-read", { without: "database.namespace.read" }),
+  /** Item 5: the guard was given the access-change entry without its flag, so an agent run passes it. */
+  "flag-dropped": behaviourFixture("fixture.flag-dropped", { guardRows: { grant: ADMIN_ONLY } }),
   /** Item 6: routes answered outside the guard. */
   "route-bypass": behaviourFixture("fixture.route-bypass", { bypassRoutes: true }),
   /** Item 1.5: the guard's receiver never subscribes, so Setup's send is never received. */

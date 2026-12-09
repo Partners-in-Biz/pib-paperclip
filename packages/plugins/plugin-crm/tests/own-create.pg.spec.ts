@@ -13,6 +13,7 @@ import { ALL_MATCHES, contactsByEmail, contactsByPhone, insertContacts, insertLi
 import { createContact, linkContact } from "../src/domain.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const available = await embeddedAvailable();
 const CO = "co-1";
@@ -55,7 +56,7 @@ describe.skipIf(!available)("a limited person's contact, import and deal create 
 
   const act = <T = Out>(key: string, params: Record<string, unknown>, userId = JAN) => harness.performAction<T>(key, params, { companyId: CO, actor: { type: "user" as const, userId } });
   const tool = (name: string, params: Record<string, unknown>, userId = JAN) =>
-    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: userId, onBehalfOfRestricted: false });
+    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(userId) });
   const person = (id: string, name: string, emails: string[], owner: string | null, createdAt: string, phones: string[] = []) =>
     q(`INSERT INTO ${N}.contacts (id, company_id, name, emails, phones, owner_user_id, created_at) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7)`, [id, CO, name, JSON.stringify(emails), JSON.stringify(phones), owner, createdAt]);
   const counts = async () => ({
