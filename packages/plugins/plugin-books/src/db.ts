@@ -22,6 +22,8 @@ import {
 } from "./domain.js";
 import type { ParsedKdpRow } from "./kdp-math.js";
 import type { AmazonAdCampaignRecord, AmazonAdProposalRecord, GeneratedAdProposal, ParsedAdRow } from "./amazon-ads.js";
+import type { BookLaunchPlaybook, LaunchEmailStep, LaunchSocialPost } from "./launch-playbooks.js";
+import type { APlusModuleSpec } from "./epub-compiler.js";
 
 export function tbl(ctx: PluginContext, name: string): string {
   if (!/^plugin_[a-z0-9_]+$/.test(ctx.db.namespace)) throw new Error("Unsafe namespace");
@@ -1210,4 +1212,72 @@ export async function cloneBookForTranslation(
     });
   }
   return { book: copy, clonedPages: pages.length, clonedChapters: chapters.length, clonedBible: bible.length };
+}
+
+// --- Phase 3: Launch Playbook & A+ Content Persistence ---
+
+export interface LaunchKitRecord {
+  id: string;
+  companyId: string;
+  bookId: string;
+  socialPosts: LaunchSocialPost[];
+  emailSequence: LaunchEmailStep[];
+  voiceTrailerScript: string;
+  aplusModules: APlusModuleSpec[];
+  spawnedIssueIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+function mapLaunchKit(r: Row): LaunchKitRecord {
+  return {
+    id: String(r.id),
+    companyId: String(r.company_id),
+    bookId: String(r.book_id),
+    socialPosts: asJson<LaunchSocialPost[]>(r.social_posts, []),
+    emailSequence: asJson<LaunchEmailStep[]>(r.email_sequence, []),
+    voiceTrailerScript: String(r.voice_trailer_script ?? ""),
+    aplusModules: asJson<APlusModuleSpec[]>(r.aplus_modules, []),
+    spawnedIssueIds: asStrArr(r.spawned_issue_ids),
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+export async function getLaunchKit(ctx: PluginContext, companyId: string, bookId: string): Promise<LaunchKitRecord | null> {
+  const rows = await ctx.db.query<Row>(
+    `SELECT * FROM ${tbl(ctx, "book_launch_kits")} WHERE company_id=$1 AND book_id=$2 ORDER BY updated_at DESC LIMIT 1`,
+    [companyId, bookId],
+  );
+  return rows[0] ? mapLaunchKit(rows[0]) : null;
+}
+
+export async function saveLaunchKit(
+  ctx: PluginContext,
+  companyId: string,
+  playbook: BookLaunchPlaybook,
+  spawnedIssueIds: string[] = [],
+): Promise<LaunchKitRecord> {
+  const existing = await getLaunchKit(ctx, companyId, playbook.bookId);
+  const id = existing?.id ?? randomUUID();
+  const mergedIssues = [...new Set([...(existing?.spawnedIssueIds ?? []), ...spawnedIssueIds])];
+  await ctx.db.execute(
+    `INSERT INTO ${tbl(ctx, "book_launch_kits")} (id, company_id, book_id, social_posts, email_sequence, voice_trailer_script, aplus_modules, spawned_issue_ids)
+     VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7::jsonb,$8::jsonb)
+     ON CONFLICT (id) DO UPDATE SET
+       social_posts=EXCLUDED.social_posts, email_sequence=EXCLUDED.email_sequence,
+       voice_trailer_script=EXCLUDED.voice_trailer_script, aplus_modules=EXCLUDED.aplus_modules,
+       spawned_issue_ids=EXCLUDED.spawned_issue_ids, updated_at=now()`,
+    [
+      id,
+      companyId,
+      playbook.bookId,
+      JSON.stringify(playbook.socialPosts),
+      JSON.stringify(playbook.emailSequence),
+      playbook.voiceTrailerScript,
+      JSON.stringify(playbook.aplusModules),
+      JSON.stringify(mergedIssues),
+    ],
+  );
+  return (await getLaunchKit(ctx, companyId, playbook.bookId))!;
 }

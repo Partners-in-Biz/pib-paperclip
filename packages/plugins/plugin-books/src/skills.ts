@@ -21,17 +21,19 @@ Use the \`partnersinbiz.books\` plugin tools to research, plan, author, illustra
 2. **Generate Character Turnaround Sheets in Studio:** Call \`studio-estimate\` + \`studio-generate\` with \`model: "gemini-nano-banana-3"\`, then save Studio asset IDs into the Bible entry's \`referenceAssetIds\` (up to 14 refs).
 3. **Script pages:** Call \`books-upsert-page\` for each page with \`layoutTemplate\`, \`gutterStyle\` (\`clean\`, \`dynamic-bolt\`, \`borderless\`, \`watercolor-bleed\`), \`artStyle\`, and structured \`panels\`.
 4. **Render pages via Nano Banana 3:** Call \`books-comic-prompt\` (set \`editableSvg: true\` to generate \`svg_layering\` editable speech bubbles!), then pass the returned prompt, ratio, resolution, and \`referenceAssetIds\` to Studio. Save asset IDs back with \`books-upsert-page\`.
-5. **One-click International Editions:** Call \`books-create-translation\` (\`de\`, \`es\`, \`fr\`, \`it\`, \`ja\`) to clone a book + its comic SVG pages so speech bubbles can be localized without regenerating artwork.
+5. **One-click International Editions & Instant SVG Bubble Translation:** Call \`books-create-translation\` (\`de\`, \`es\`, \`fr\`, \`it\`, \`ja\`) to clone a book + its comic SVG pages, then use \`books-localize-svg\` to extract and rewrite every \`<text>\` speech bubble directly inside the SVG without regenerating artwork.
 
-### 4. Draft Prose Books & Compile Box-Set Bundles
+### 4. Draft Prose Books, Compile Real EPUB 3 & Box-Set Bundles
 - For non-fiction, workbooks, and fiction, draft chapters with \`books-upsert-chapter\`.
 - For box sets / omnibuses, create a book with \`format: "bundle"\` and \`bundleBookIds: [book1, book2, book3]\`.
+- Call \`books-compile-epub\` to build a real, valid binary \`.epub\` (EPUB 3) for either a standalone book or a stitched multi-book Box-Set Omnibus with automatic series back-matter and Reader Magnet CTA.
 
-### 5. KDP Cover, Preflight, Assisted Staging & Amazon Ads Flywheel
-1. Call \`books-cover-spec\` for exact KDP spine width, 300 DPI wrap dimensions, royalty margins, and Nano Banana 3 cover prompts. Attach cover/A+ IDs via \`books-update-book\`.
+### 5. KDP Cover, A+ Content, Preflight, Assisted Staging & Multi-Channel Launch
+1. Call \`books-cover-spec\` for exact KDP spine width, 300 DPI wrap dimensions, royalty margins, and Nano Banana 3 cover prompts, and \`books-build-aplus\` for all 5 Amazon A+ Content module specs + Studio prompts. Attach cover/A+ IDs via \`books-update-book\`.
 2. Run \`books-preflight\` until \`ready: true\` (0 failures, including KDP's mandatory \`aiDisclosure\`).
 3. Call \`books-export-kit\` to compile the KDP Submission Kit & print-ready HTML, then \`books-stage-kdp-draft\` to generate a \`pib-browser\` Bookshelf Draft Assist runbook. **Safety rule:** NEVER click final Publish automatically — stage as Draft (respecting Amazon's 3-titles/day cap) for human Publish approval.
-4. Import Amazon KDP Orders/Royalties/KENP via \`books-import-royalties\`, sync Amazon Ads via \`books-sync-amazon-ads\`, generate governed optimization proposals with \`books-propose-ad-changes\` (human approves every budget/campaign change), and inspect series read-through LTV via \`books-series-funnel\`.
+4. Call \`books-launch-playbook\` (\`spawnLaunchIssues: true\`) to generate the 14-day multi-channel launch kit (\`plugin-social\` BookTok/Reels/Shorts, \`plugin-campaigns\` ARC & Reader Magnet emails, \`plugin-voice\` 45s trailer script) and open execution issues for specialist agents.
+5. Import Amazon KDP Orders/Royalties/KENP via \`books-import-royalties\`, sync Amazon Ads via \`books-sync-amazon-ads\`, generate governed optimization proposals with \`books-propose-ad-changes\` (human approves every budget/campaign change), and inspect series read-through LTV via \`books-series-funnel\`.
 `;
 
 export const SKILLS = [

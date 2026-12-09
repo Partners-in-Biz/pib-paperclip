@@ -1,6 +1,6 @@
 {
   "name": "@partnersinbiz/plugin-books",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Amazon KDP publishing & book empire manager: imprints, series, box-set bundles, niche research, comic & illustrated page storyboards (Nano Banana 3), KDP cover/spine calculator, compliance preflight, royalty/KENP P&L, Planning Canvas cards, and agent-operated production pipelines.",
