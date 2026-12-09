@@ -524,7 +524,7 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
             {showAccessMembers ? <ProjectAccessMembers project={project} canManage={canManagePrivacy} /> : null}
           </div>
         </PropertyRow>
-        {hostConfigClosed && !ownConfigOpen ? null : repositories ?? <ProjectRepositories key={project.id} project={project} ownOnly={hostConfigClosed} />}
+        {hostConfigClosed && !ownConfigOpen ? null : repositories ?? <ProjectRepositories key={project.id} project={project} ownOnly={hostConfigClosed} canConnect={!hostConfigClosed || memberGate.allowPersonalConnectors} />}
         {hostConfigClosed && !ownConfigOpen ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
         {ownConfigOpen ? <PropertyRow label={<FieldLabel label="My env" state="idle" />} alignStart valueClassName="min-w-0">
           <ProjectMemberEnv key={`my-env-${project.id}`} project={project} />

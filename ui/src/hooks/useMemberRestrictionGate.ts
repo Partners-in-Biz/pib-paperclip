@@ -27,6 +27,11 @@ export interface MemberRestrictionGate {
    */
   enforced: boolean;
   /**
+   * True once the session is known and the restricted member has been granted
+   * access to connect and use their own personal connectors and GitHub.
+   */
+  allowPersonalConnectors: boolean;
+  /**
    * Wraps the closed list's fetch. A 403 `MEMBER_RESTRICTED` (a stale session:
    * the owner switched to `enforce` while the page was open) answers `empty`,
    * so no error state or toast shows, and refreshes the session so `closed`
@@ -58,7 +63,9 @@ export function useMemberRestrictionGate(companyId: string | null | undefined): 
   // restriction mode may be old (PAR-12932). A failed session read opens it: the server
   // still refuses, and `guard` catches that.
   const unknown = (isPending || hasUnverifiedSession(queryClient)) && !isError;
-  const enforced = !unknown && memberRestrictionFor(session?.memberRestrictions, companyId).enforced;
+  const state = memberRestrictionFor(session?.memberRestrictions, companyId);
+  const enforced = !unknown && state.enforced;
+  const allowPersonalConnectors = !unknown && state.allowPersonalConnectors;
   const closed = unknown || enforced;
   const guard = useCallback(
     <T>(fetch: () => Promise<T>, empty: T) => async () => {
@@ -72,5 +79,5 @@ export function useMemberRestrictionGate(companyId: string | null | undefined): 
     },
     [companyId, queryClient],
   );
-  return { closed, enforced, guard };
+  return { closed, enforced, allowPersonalConnectors, guard };
 }

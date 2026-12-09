@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 
 /** `ownOnly`: a restricted member's own configuration (PAR-17397 stage 9). */
-export function ProjectRepositories({ project, ownOnly = false }: { project: Project; ownOnly?: boolean }) {
+export function ProjectRepositories({ project, ownOnly = false, canConnect = !ownOnly }: { project: Project; ownOnly?: boolean; canConnect?: boolean }) {
   const client = useQueryClient();
   const saved: ProjectRepository[] = project.workspaces.flatMap((workspace) => {
     const id = workspace.metadata?.githubRepositoryId;
@@ -34,7 +34,7 @@ export function ProjectRepositories({ project, ownOnly = false }: { project: Pro
     },
   });
   return <section aria-label="Repositories" className="flex min-w-0 flex-col gap-4 py-4">
-    <ProjectRepositoryInput companyId={project.companyId} selected={draft ?? saved} onChange={(repos) => { setDraft(repos); save.reset(); }} onConnect={ownOnly ? undefined : () => setConnecting(true)} disabled={save.isPending} lockedIds={project.lockedRepositoryIds} />
+    <ProjectRepositoryInput companyId={project.companyId} selected={draft ?? saved} onChange={(repos) => { setDraft(repos); save.reset(); }} onConnect={canConnect ? () => setConnecting(true) : undefined} disabled={save.isPending} lockedIds={project.lockedRepositoryIds} />
     {ownOnly ? null : project.workspaces.filter((workspace) => workspace.repoUrl && !workspace.metadata?.githubRepositoryId).map((workspace) => <LegacyProjectRepository key={workspace.id} workspace={workspace} projectRef={project.urlKey} />)}
     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
       {save.status === "error" && <p role="alert" className="mr-auto text-sm text-destructive">{describeError(save.error).body}</p>}
@@ -42,7 +42,7 @@ export function ProjectRepositories({ project, ownOnly = false }: { project: Pro
       {draft && <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => { setDraft(null); save.reset(); }}>Discard changes</Button>}
       <Button type="button" disabled={!draft || save.isPending} onClick={() => save.mutate()}>{save.isPending ? "Saving…" : "Save changes"}</Button>
     </div>
-    {ownOnly ? null : <Dialog open={connecting} onOpenChange={setConnecting}><DialogContent showCloseButton={false} aria-describedby={undefined} className="max-h-(--sz-calc-18) overflow-y-auto sm:max-w-2xl">
+    {!canConnect ? null : <Dialog open={connecting} onOpenChange={setConnecting}><DialogContent showCloseButton={false} aria-describedby={undefined} className="max-h-(--sz-calc-18) overflow-y-auto sm:max-w-2xl">
       <DialogTitle className="sr-only">Connect GitHub</DialogTitle>
       <ConnectionSetupFlow host="dialog" serviceSlug="github" forceNewConnection onCancel={() => setConnecting(false)} onComplete={() => {
         void client.invalidateQueries({ queryKey: repositoryOptionsKey(project.companyId) });

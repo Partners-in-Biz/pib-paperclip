@@ -35,13 +35,28 @@ export const GRANT_GITHUB_CREDENTIALS_RESTRICTED_REASON =
  */
 export async function githubCredentialsRefused(
   db: Db,
-  input: { companyId: string; personIds: readonly (string | null | undefined)[]; target: string; objectId: string },
+  input: {
+    companyId: string;
+    personIds: readonly (string | null | undefined)[];
+    target: string;
+    objectId: string;
+    /**
+     * True only when the caller is strictly resolving the person's OWN personal
+     * (`kind: "user"`, `per_user`) GitHub grant — never company secrets, server
+     * env tokens, host GitHub, dedicated agent tokens, or standing delegations.
+     * Divergence between multiple distinct people still fails closed.
+     */
+    allowPersonal?: boolean;
+  },
 ): Promise<boolean> {
   const people = [...new Set(input.personIds.filter((id): id is string => !!id && id !== "local-board"))];
   let refused = false;
   for (const personId of people) {
     const restriction = await memberRestrictionOrUnavailable(memberRestrictionResolver(db), personId, input.companyId);
     if (!restriction.restricted || restriction.mode === "off") continue;
+    if (input.allowPersonal === true && restriction.allowPersonalConnectors === true && people.length === 1) {
+      continue;
+    }
     await recordMemberRestrictionDenial(db, {
       companyId: input.companyId, personId, ruleId: GITHUB_CREDENTIALS_RULE_ID,
       target: input.target, objectId: input.objectId, mode: restriction.mode,
@@ -49,6 +64,28 @@ export async function githubCredentialsRefused(
     if (restriction.mode === "enforce") refused = true;
   }
   return refused;
+}
+
+/**
+ * Returns the personId when `personIds` names a single restricted member under
+ * `enforce` who has `allowPersonalConnectors === true`, so the caller restricts
+ * GitHub resolution strictly to that person's own `per_user` personal grant and
+ * never falls back to dedicated agent grants, standing delegations, company
+ * secrets, or host credentials.
+ */
+export async function restrictedPersonalGitHubUserId(
+  db: Db,
+  companyId: string,
+  personIds: readonly (string | null | undefined)[],
+): Promise<string | null> {
+  const people = [...new Set(personIds.filter((id): id is string => !!id && id !== "local-board"))];
+  if (people.length !== 1) return null;
+  const personId = people[0]!;
+  const restriction = await memberRestrictionOrUnavailable(memberRestrictionResolver(db), personId, companyId);
+  if (restriction.restricted && restriction.mode === "enforce" && restriction.allowPersonalConnectors === true) {
+    return personId;
+  }
+  return null;
 }
 
 /**

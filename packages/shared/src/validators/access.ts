@@ -19,6 +19,7 @@ export const inviteMemberRestrictionSchema = z.object({
   restricted: z.boolean(),
   pluginKeys: z.array(z.string().trim().min(1)).max(200).default([]),
   agentIds: z.array(z.string().uuid()).max(500).default([]),
+  allowPersonalConnectors: z.boolean().optional(),
 }).strict();
 
 export type InviteMemberRestrictionInput = z.infer<typeof inviteMemberRestrictionSchema>;
@@ -186,6 +187,7 @@ export const updateMemberRestrictionSchema = z.object({
   restricted: z.boolean(),
   pluginKeys: z.array(z.string().trim().min(1)).max(200).default([]),
   agentIds: z.array(z.string().uuid()).max(500).default([]),
+  allowPersonalConnectors: z.boolean().optional(),
 }).strict();
 
 export type UpdateMemberRestriction = z.infer<typeof updateMemberRestrictionSchema>;
@@ -260,6 +262,7 @@ export const authSessionSchema = z.object({
     companyId: z.string().min(1),
     restricted: z.boolean(),
     mode: z.enum(MEMBER_RESTRICTION_MODES),
+    allowPersonalConnectors: z.boolean().optional(),
   })).optional(),
 });
 

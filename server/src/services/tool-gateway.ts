@@ -209,7 +209,12 @@ import {
   pluginActingPersonForUser,
   type PluginActingPerson,
 } from "./member-restriction/index.js";
-import { TOOL_RUN_NOT_FOUND_CODE, assertConnectorToolOpen, connectorToolsClosedFor } from "./member-restriction/tool-gate.js";
+import {
+  TOOL_RUN_NOT_FOUND_CODE,
+  assertConnectorToolOpen,
+  connectorRestrictionFor,
+  personalConnectorIdsForPerson,
+} from "./member-restriction/tool-gate.js";
 import {
   createPaperclipCloudConnector,
   isPaperclipCloudConnectorStrategy,
@@ -3170,7 +3175,7 @@ export function createToolGatewayService(
     // Every tool that is not core's own (built-in, plugin, the on-demand search) is a connector tool:
     // closed for a restricted person's run, checked on every call (4.9 decision 4, AC-M6).
     if (!coreTools.includes(tool) && !virtualTools.includes(tool)) {
-      await assertConnectorToolOpen({ db }, session, tool.name).catch((error) => { throw gatewayRefusal(error); });
+      await assertConnectorToolOpen({ db }, session, tool.name, tool.connectionId ?? null).catch((error) => { throw gatewayRefusal(error); });
     }
     const guestBotConnection = await githubGuestBotConnectionForSession(db, session);
     if (guestBotConnection && tool.connectionId && (tool.connectionId !== guestBotConnection || tool.providerType !== "paperclip_github_chat"))
@@ -3373,11 +3378,19 @@ export function createToolGatewayService(
 
   /** Shared connection descriptors and task restrictions; no provider calls. */
   async function connectionToolsForContext(session: ToolGatewaySession): Promise<ToolGatewayDescriptor[]> {
-    // None for a run working for a restricted person (PAR-12608 4.9 decision 4); every list reads this.
-    if (await connectorToolsClosedFor({ db }, session).catch((error) => { throw gatewayRefusal(error); })) return [];
+    // None for a run working for a restricted person (PAR-12608 4.9 decision 4)
+    // unless opted in to personal connectors, in which case only their own
+    // active `per_user` tool connections are exposed.
+    const restriction = await connectorRestrictionFor({ db }, session).catch((error) => { throw gatewayRefusal(error); });
+    if (restriction?.mode === "enforce" && !restriction.allowPersonalConnectors) return [];
+    const personalAllowedIds = restriction?.mode === "enforce" && restriction.allowPersonalConnectors
+      ? await personalConnectorIdsForPerson(db, session.companyId, restriction.personId).catch((error) => { throw gatewayRefusal(error); })
+      : null;
+    if (personalAllowedIds && personalAllowedIds.size === 0) return [];
     const guestBotConnection = await measureRunPhase("connectors.discovery.github", () => githubGuestBotConnectionForSession(db, session));
     let connectedTools = (await measureRunPhase("connectors.discovery.connections", () => connectedMcpToolsForCompany(session.companyId)))
-      .filter(tool => !guestBotConnection || !tool.connectionId || (tool.connectionId === guestBotConnection && tool.providerType === "paperclip_github_chat"));
+      .filter(tool => !guestBotConnection || !tool.connectionId || (tool.connectionId === guestBotConnection && tool.providerType === "paperclip_github_chat"))
+      .filter(tool => !personalAllowedIds || (Boolean(tool.connectionId) && personalAllowedIds.has(tool.connectionId!)));
     const connectionIds = [...new Set(connectedTools.flatMap((tool) => tool.connectionId ? [tool.connectionId] : []))];
     if (connectionIds.length) {
       const connections = await db.select().from(toolConnections).where(and(
@@ -3390,6 +3403,9 @@ export function createToolGatewayService(
         connectedTools = connectedTools.filter((tool) => tool.connectionId !== connection.id
           || isGoogleWorkspaceToolGranted(tool.upstreamToolName ?? "", scopes));
       }
+    }
+    if (personalAllowedIds) {
+      return connectedTools;
     }
     return [
       ...await measureRunPhase("connectors.discovery.github", () => githubBotToolsForSession(db, session)),

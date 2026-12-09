@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCompany } from "@/context/CompanyContext";
+import { useMemberRestriction } from "@/context/MemberRestrictionContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { toolsApi } from "@/api/tools";
 
@@ -12,10 +13,11 @@ import { toolsApi } from "@/api/tools";
  */
 export function useReviewCount(): number {
   const { selectedCompanyId } = useCompany();
+  const { enforced } = useMemberRestriction();
   const query = useQuery({
     queryKey: queryKeys.tools.actionRequests(selectedCompanyId ?? "__none__", "pending"),
     queryFn: () => toolsApi.listActionRequests(selectedCompanyId!, "pending"),
-    enabled: !!selectedCompanyId,
+    enabled: !!selectedCompanyId && !enforced,
     refetchInterval: 20_000,
   });
   return query.data?.actionRequests.length ?? 0;

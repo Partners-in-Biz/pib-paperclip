@@ -182,7 +182,18 @@ describe("member restriction on the screen (AC-G10)", () => {
 describe("member-restriction helpers", () => {
   it("reads the session entry of one company; a missing entry is not restricted", () => {
     const entries = [{ companyId: "c1", restricted: true, mode: "enforce" as const }];
-    expect(memberRestrictionFor(entries, "c1")).toEqual({ restricted: true, mode: "enforce", enforced: true });
+    expect(memberRestrictionFor(entries, "c1")).toEqual({
+      restricted: true,
+      mode: "enforce",
+      enforced: true,
+      allowPersonalConnectors: false,
+    });
+    expect(memberRestrictionFor([{ companyId: "c1", restricted: true, mode: "enforce", allowPersonalConnectors: true }], "c1")).toEqual({
+      restricted: true,
+      mode: "enforce",
+      enforced: true,
+      allowPersonalConnectors: true,
+    });
     expect(memberRestrictionFor(entries, "c2").enforced).toBe(false);
     expect(memberRestrictionFor(undefined, "c1").enforced).toBe(false);
   });
@@ -196,8 +207,19 @@ describe("member-restriction helpers", () => {
     expect(isPageOpenForRestrictedMember("/projects/p1/configuration")).toBe(true);
     expect(isPageOpenForRestrictedMember("/projects/p1/budget")).toBe(false);
     expect(isPageOpenForRestrictedMember("/u/someone")).toBe(false);
+    expect(isPageOpenForRestrictedMember("/apps", false)).toBe(false);
+    expect(isPageOpenForRestrictedMember("/apps", true)).toBe(true);
+    expect(isPageOpenForRestrictedMember("/apps/connect", true)).toBe(true);
+    expect(isPageOpenForRestrictedMember("/apps/conn-1/permissions", true)).toBe(true);
+    expect(isPageOpenForRestrictedMember("/apps/review", true)).toBe(false);
+    expect(isPageOpenForRestrictedMember("/apps/advanced/profiles", true)).toBe(false);
+    expect(isPageOpenForRestrictedMember("/apps/assistant-connection", true)).toBe(false);
+    expect(isPageOpenForRestrictedMember("/costs", true)).toBe(false);
     const enforced = memberRestrictionFor([{ companyId: "c1", restricted: true, mode: "enforce" }], "c1");
     expect(isPageHiddenForMember(enforced, "/dashboard")).toBe(true);
+    expect(isPageHiddenForMember(enforced, "/apps")).toBe(true);
+    expect(isPageHiddenForMember({ ...enforced, allowPersonalConnectors: true }, "/apps")).toBe(false);
+    expect(isPageHiddenForMember({ ...enforced, allowPersonalConnectors: true }, "/costs")).toBe(true);
     expect(isPageHiddenForMember({ ...enforced, enforced: false }, "/dashboard")).toBe(false);
   });
 });

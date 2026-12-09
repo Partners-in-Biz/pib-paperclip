@@ -60,6 +60,7 @@ const PLANNING_CANVAS_TEST = "server/src/__tests__/planning-canvas-access-routes
 const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-notes.test.ts";
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
+const PERSONAL_CONNECTORS_TEST = "server/src/__tests__/member-restriction-personal-connectors.test.ts";
 const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
 const GIT_AUTHORIZATION_TEST = "server/src/__tests__/member-restriction-git-authorization.test.ts";
 const MEMBER_ENV_TEST = "server/src/__tests__/member-restriction-member-env.test.ts";
@@ -537,6 +538,41 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/tool-gateway/tools", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/tool-gateway/tools/call", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/mcp/project-tools", class: "run", test: TOOL_ROUTES_TEST },
+  // Opt-in personal connectors for a restricted member's own browser session
+  // (`restricted_allow_personal_connectors = true`). Every handler calls
+  // `personalConnectorsBinding` / `assertPersonalConnectorForBinding` first,
+  // so restricted members without the opt-in and all runs/keys get 403
+  // `MEMBER_RESTRICTED`, while opted-in sessions see and manage only their own
+  // `per_user` tool connections.
+  ...([
+    ["GET", "/api/companies/:companyId/tools/gallery"],
+    ["GET", "/api/companies/:companyId/tools/apps/:galleryKey/preflight"],
+    ["POST", "/api/companies/:companyId/tools/apps/connect"],
+    ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finalize-oauth-access"],
+    ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finish"],
+    ["GET", "/api/companies/:companyId/tools/applications"],
+    ["GET", "/api/companies/:companyId/tools/connections"],
+    ["POST", "/api/companies/:companyId/tools/connections"],
+    ["POST", "/api/companies/:companyId/tools/connections/:connectionId/start-authorization"],
+    ["GET", "/api/tool-connections/:connectionId"],
+    ["PATCH", "/api/tool-connections/:connectionId"],
+    ["DELETE", "/api/tool-connections/:connectionId"],
+    ["GET", "/api/tool-connections/:connectionId/grants"],
+    ["POST", "/api/tool-connections/:connectionId/grants/installations"],
+    ["DELETE", "/api/tool-connections/:connectionId/grants/:grantId"],
+    ["GET", "/api/tool-connections/:connectionId/installs"],
+    ["PUT", "/api/tool-connections/:connectionId/installs"],
+    ["GET", "/api/tool-connections/:connectionId/catalog"],
+    ["GET", "/api/tool-connections/:connectionId/profile-configuration"],
+    ["POST", "/api/tool-connections/:connectionId/catalog/refresh"],
+    ["POST", "/api/tool-connections/:connectionId/health-check"],
+    ["POST", "/api/tool-connections/:connectionId/reconnect"],
+    ["POST", "/api/tools/oauth/:connectionId/start"],
+    ["GET", "/api/tools/oauth/callback"],
+    ["GET", "/api/tools/oauth/cloud-connector/enrollment"],
+    ["GET", "/api/tools/oauth/cloud-connector/callback"],
+    ["GET", "/api/tools/oauth/paperclip-id/callback"],
+  ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PERSONAL_CONNECTORS_TEST })),
   // PAR-13932 (Planning Canvas C3): every board route asks the canvas access
   // resolver (`services/planning-canvas-access.ts`), which gives a restricted
   // person his own personal boards and a project board he passes

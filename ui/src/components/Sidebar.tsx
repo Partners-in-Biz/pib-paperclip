@@ -74,7 +74,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { collapsed, peeking } = useSidebar();
   const { enabled: streamlinedUiEnabled } = useStreamlinedUiEnabled();
-  const { enforced: memberRestricted } = useMemberRestriction();
+  const { enforced: memberRestricted, allowPersonalConnectors } = useMemberRestriction();
   const rail = collapsed && !peeking;
   const inboxBadge = useInboxBadge(selectedCompanyId);
   const { data: experimentalSettings } = useQuery({
@@ -297,8 +297,14 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
           <>
             <SidebarProjects />
             <SidebarAgents />
-            {/* Every entry of this section is closed to a restricted member (PAR-12608 4.6). */}
-            {memberRestricted ? null : <SidebarSection
+            {/* Every entry of this section is closed to a restricted member (PAR-12608 4.6), except Connectors when personal connectors are enabled. */}
+            {memberRestricted ? (
+              allowPersonalConnectors ? (
+                <div className="flex flex-col gap-0.5">
+                  <SidebarNavItem to="/apps" label="Connectors" icon={Unplug} />
+                </div>
+              ) : null
+            ) : <SidebarSection
               label="Organization"
               collapsible={{ open: organizationOpen, onOpenChange: setOrganizationOpen }}
             >
