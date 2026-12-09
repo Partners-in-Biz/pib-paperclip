@@ -14,18 +14,19 @@
  *   `setup.load` (4.4, "Calls from another plugin's page"). Neither returns a
  *   secret; `tests/access.spec.ts` holds that.
  */
-import { ADMIN_ONLY, ANY_MEMBER, type AccessTable, type PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { ADMIN_ONLY, ANY_MEMBER, CHANGES_ACCESS, type AccessTable, type PermissionAction } from "@partnersinbiz/pib-plugin-kit";
 
 const settings = (action: PermissionAction) => ({ resource: "setup.settings", action });
 
 export const SETUP_ACCESS_TABLE: AccessTable = Object.freeze({
   // People tab, the switch and its status, Send again.
   "setup.access.send-again": ADMIN_ONLY,
-  "setup.access.set-mode": ADMIN_ONLY,
+  // The mode, a grant and a cleared grant change access (PAR-16697 stage 3b, D1).
+  "setup.access.set-mode": CHANGES_ACCESS(ADMIN_ONLY),
   "setup.access.status": ADMIN_ONLY,
   "setup.access.people": ADMIN_ONLY,
-  "setup.access.save-grant": ADMIN_ONLY,
-  "setup.access.clear-grant": ADMIN_ONLY,
+  "setup.access.save-grant": CHANGES_ACCESS(ADMIN_ONLY),
+  "setup.access.clear-grant": CHANGES_ACCESS(ADMIN_ONLY),
 
   "setup.load": ANY_MEMBER("The Cockpit page and every Setup surface read the module switches and the setup count; no secret in it"),
   // The handler also checks owner or admin (of this company or of ours).

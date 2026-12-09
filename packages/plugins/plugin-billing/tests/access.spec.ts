@@ -91,7 +91,8 @@ describe("Billing access guard", () => {
     }
     expect(ACCESS_TABLE["billing.preferences-save"]).toBe(ADMIN_ONLY);
     expect(ACCESS_TABLE["api:client-summary"]).toEqual({ resource: "billing.invoices", action: "view", scoped: true });
-    expect(ACCESS_TABLE["api:invoice-grant"]).toEqual({ resource: "billing.invoices", action: "approve" });
+    // Stage 3b: sharing an invoice with a partner changes access, so no agent run passes it.
+    expect(ACCESS_TABLE["api:invoice-grant"]).toEqual({ resource: "billing.invoices", action: "approve", changesAccess: true });
   });
 
   it("each agent tool has the permission of the action it runs", () => {

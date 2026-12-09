@@ -14,7 +14,7 @@
  * the owner's digest, granting access) is `ADMIN_ONLY`. A tool has the permission of the matching page action.
  * `ANY_MEMBER` rows are a person's own push devices and the steps every agent takes inside its own task; each says why.
  */
-import { ADMIN_ONLY, ANY_MEMBER, type AccessTable, type AccessTableEntry, type PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { ADMIN_ONLY, ANY_MEMBER, CHANGES_ACCESS, type AccessTable, type AccessTableEntry, type PermissionAction } from "@partnersinbiz/pib-plugin-kit";
 
 const dashboards = (action: PermissionAction, scoped = false): AccessTableEntry =>
   scoped ? { resource: "cockpit.dashboards", action, scoped: true } : { resource: "cockpit.dashboards", action };
@@ -73,7 +73,8 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:ledger-upsert", "tool:acceptance-run", "tool:propose-skill-change",
   ]),
   // Carries out a decision on access: only for a run working for an owner or admin.
-  "tool:access-grant": ADMIN_ONLY,
+  // Writes the seat's tool grant, so it changes access (PAR-16697 stage 3b, D1): no agent run passes it, the deciding seat included.
+  "tool:access-grant": CHANGES_ACCESS(ADMIN_ONLY),
   ...rows(OWN_TASK_STEP, [
     "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
   ]),

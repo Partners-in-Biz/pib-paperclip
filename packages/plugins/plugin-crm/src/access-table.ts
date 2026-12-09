@@ -26,11 +26,17 @@
  * agent, reports (attribution and site events too), settings, sequences, consent and Drive trash. The Drive page reads
  * are the actions `crm.drive-folder` and `crm.drive-files`; the CRM has no data handler.
  *
- * This file takes nothing but types from the kit.
+ * `flagged` marks the rows that change access (PAR-16697 stage 3b, D1): sharing a record, the Partners share route and
+ * the managers of a company. No agent run passes them, whoever is on its list. Lead and event keys are not flagged:
+ * they are write-only ingestion keys that the growth agents create and rotate for a site.
+ *
+ * This file takes nothing from the kit but types and `CHANGES_ACCESS`.
  */
-import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { CHANGES_ACCESS } from "@partnersinbiz/pib-plugin-kit";
+import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction, PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const ADMIN_ONLY: typeof KIT_ADMIN_ONLY = "ADMIN_ONLY";
+const flagged = (entry: AccessTableEntry): AccessTableEntry => (entry === ADMIN_ONLY ? CHANGES_ACCESS(ADMIN_ONLY) : CHANGES_ACCESS(entry as PermissionEntry));
 const p = (resource: string) => (action: PermissionAction): AccessTableEntry => ({ resource, action });
 const companies = p("crm.companies");
 const contacts = p("crm.contacts");
@@ -60,7 +66,8 @@ export const SHARED_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.fr
   ...rows(scoped(companies("edit")), ["update-company", "update-client-profile", "log-activity"]),
   // Stage B-3: the client's profile, sensitivity and channel costs follow the client (a cost with no client is refused).
   ...rows(scoped(companies("edit")), ["extract-brand-from-site", "set-client-sensitivity", "record-channel-cost"]),
-  ...rows(companies("edit"), ["start-new-client", "share-record"]),
+  "start-new-client": companies("edit"),
+  "share-record": flagged(companies("edit")),
   "create-contact": scoped(contacts("create")),
   ...rows(scoped(contacts("edit")), ["update-contact", "link-contact", "set-email-status", "score-contact"]),
   "record-consent": contacts("edit"),
@@ -128,9 +135,9 @@ const ACTION_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
   ...rows(ADMIN_ONLY, [
     "crm.reports-drive-catchup", "crm.resync", "crm.sync-skills", "crm.run-services-check", "crm.normalize-services",
     "crm.hire-options", "crm.start-hire", "crm.link-agent", "crm.unlink-agent", "crm.resync-agent",
-    // "Managed by" decides a limited person's own companies (stage B, PAR-12581); the handler checks the role too.
-    "crm.set-managers",
   ]),
+  // "Managed by" decides a limited person's own companies (stage B, PAR-12581); the handler checks the role too.
+  "crm.set-managers": CHANGES_ACCESS(ADMIN_ONLY),
 });
 
 /** Agent tools with no page action of the same name. */
@@ -168,7 +175,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   ...prefixed("tool:", TOOL_ROWS),
 
   // ── API routes ──
-  "api:record-grant": ADMIN_ONLY,
+  "api:record-grant": CHANGES_ACCESS(ADMIN_ONLY),
   "api:setup-status": settings("view"),
   "api:cockpit": reports("view"),
 });

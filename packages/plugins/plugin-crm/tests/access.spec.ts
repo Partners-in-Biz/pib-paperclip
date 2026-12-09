@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope, ADMIN_ONLY, isRefusal, PERMISSION_CATALOG, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, ADMIN_ONLY, isAccessChange, isAdminOnly, isRefusal, PERMISSION_CATALOG, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
 import { assertPluginAccess, ACCESS_TEST_IDS, NAMED_DATA_HANDLERS } from "@partnersinbiz/pib-plugin-kit/access-testing";
 import { AccessRefused, checkAccess, unwrapRefusal } from "@partnersinbiz/pib-plugin-ui";
 import manifest from "../src/manifest.js";
@@ -95,8 +95,11 @@ describe("CRM access guard", () => {
   it("names the rows the spec fixes: client-workspace is companies view; hiring, maintenance and the partner share are ADMIN_ONLY", () => {
     expect(ACCESS_TABLE["crm.client-workspace"]).toEqual({ resource: "crm.companies", action: "view", scoped: true });
     for (const key of ["crm.hire-options", "crm.start-hire", "crm.link-agent", "crm.unlink-agent", "crm.resync-agent", "crm.sync-skills", "crm.resync", "api:record-grant", "tool:cleanup-canary"]) {
-      expect(ACCESS_TABLE[key], key).toBe(ADMIN_ONLY);
+      expect(isAdminOnly(ACCESS_TABLE[key]), key).toBe(true);
+      // Stage 3b: the partner share route changes access, so no agent run passes it.
+      expect(isAccessChange(ACCESS_TABLE[key]), key).toBe(key === "api:record-grant");
     }
+    expect(isAccessChange(ACCESS_TABLE["crm.set-managers"])).toBe(true);
   });
 
   it("a tool and the page action of the same name have the same row", () => {

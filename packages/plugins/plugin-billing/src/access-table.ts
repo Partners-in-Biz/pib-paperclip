@@ -25,9 +25,11 @@
  * `api:invoice-grant` is named on purpose: it is Billing's old fall-through route (the Partners page shares an
  * invoice through it) and is now registered by name, so an unknown route key is refused under `report` and `enforce`.
  */
-import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction } from "@partnersinbiz/pib-plugin-kit";
+import { CHANGES_ACCESS } from "@partnersinbiz/pib-plugin-kit";
+import type { AccessTable, AccessTableEntry, ADMIN_ONLY as KIT_ADMIN_ONLY, PermissionAction, PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const ADMIN_ONLY: typeof KIT_ADMIN_ONLY = "ADMIN_ONLY";
+const flagged = (entry: AccessTableEntry): AccessTableEntry => CHANGES_ACCESS(entry as PermissionEntry);
 const on = (resource: string) => (action: PermissionAction): AccessTableEntry => ({ resource, action });
 const invoices = on("billing.invoices");
 const quotes = on("billing.quotes");
@@ -157,7 +159,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   ...TOOL_ROWS,
 
   // ── API routes ──
-  "api:invoice-grant": invoices("approve"),
+  // Changes access (PAR-16697 stage 3b, D1): it shares an invoice with a partner company.
+  "api:invoice-grant": flagged(invoices("approve")),
   "api:client-summary": { resource: "billing.invoices", action: "view", scoped: true } satisfies AccessTableEntry,
   "api:setup-status": settings("view"),
   "api:cockpit": reports("view"),
