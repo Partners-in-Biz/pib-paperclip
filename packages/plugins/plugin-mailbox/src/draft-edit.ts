@@ -18,7 +18,7 @@ import { loadMailboxConfig } from "./config.js";
 import type { AccountRow, DraftExtras, DraftFile, MessageRow } from "./gmail/types.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { announceDraftClosed, announceDraftKept } from "./draft-purpose.js";
-import { draftLinks, isLinked, onDraftDeleted } from "./draft-outcome.js";
+import { draftLinks, fence, isLinked, onDraftDeleted } from "./draft-outcome.js";
 
 export const MAX_DRAFT_FILES = 10;
 /** One file travels in one page request, and the server takes 10 MB of JSON: 7 MB is 9.4 MB once encoded. */
@@ -181,8 +181,8 @@ export async function deleteDraftWithReason(env: Env, companyId: string, params:
       [
         "A person deleted a draft you wrote and gave a reason.",
         "",
-        `- Subject: ${row.subject || "(no subject)"}`,
-        `- To: ${(row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient"}`,
+        `- Subject: ${fence(row.subject || "(no subject)")}`,
+        `- To: ${fence((row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient", 300)}`,
         "",
         "**Reason**",
         quote(reason, NOTE_MAX),
@@ -219,8 +219,8 @@ export async function requestRewrite(env: Env, companyId: string, params: Record
       "A person read your draft and wants a new version.",
       "",
       `- Draft id: \`${row.id}\``,
-      `- Subject: ${row.subject || "(no subject)"}`,
-      `- To: ${(row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient"}`,
+      `- Subject: ${fence(row.subject || "(no subject)")}`,
+      `- To: ${fence((row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient", 300)}`,
       "",
       "**What to change**",
       quote(note, NOTE_MAX),

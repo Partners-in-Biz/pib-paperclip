@@ -14,6 +14,7 @@
  * The mail is already sent (or the draft deleted) when this runs: nothing here throws.
  */
 import { MAIL_EVENTS, type MailDraftOutcome } from "@partnersinbiz/pib-plugin-kit";
+import { inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
 import { unansweredMessage } from "./done-checks.js";
 import { errorMessage, type Env } from "./gmail/env.js";
 import type { DraftExtras, MessageRow } from "./gmail/types.js";
@@ -73,7 +74,13 @@ async function emitOutcome(env: Env, companyId: string, outcome: MailDraftOutcom
   }
 }
 
-const recipients = (row: Pick<MessageRow, "to_addrs">) => (row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient";
+/**
+ * Mail text in a comment that wakes an agent is data, not an instruction (PAR-8137): the subject is the client's ("Re: <theirs>"),
+ * so each value goes in one inline code span, on one line, with no backtick of its own and a length cap.
+ */
+export const fence = (value: string | null | undefined, max = 160) => inlineData(String(value ?? "").replace(/`/g, "'"), max);
+
+const recipients = (row: Pick<MessageRow, "to_addrs">) => fence((row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient", 300);
 
 /** After a successful send. `sent` is what the provider answered. */
 export async function onDraftSent(
@@ -96,7 +103,7 @@ export async function onDraftSent(
           issueId === links.replyIssueId && !CLOSED.has(issue.status) && (await threadAnswered(env, companyId, row.account_id, links.threadId)) && !(await hasOpenSubtask(env, companyId, issueId));
         await env.ctx.issues.createComment(
           issueId,
-          [`**Draft sent.** Sent by ${label} at ${at}, message \`${sent.messageId ?? "unknown"}\`.`, "", `- Subject: ${row.subject || "(no subject)"}`, `- From: ${accountAddress}`, `- To: ${recipients(row)}`, ...(close ? ["", "The thread is answered and nothing else is open here, so this Reply-needed issue is closed."] : [])].join("\n"),
+          [`**Draft sent.** Sent by ${label} at ${at}, message ${fence(sent.messageId ?? "unknown", 64)}.`, "", `- Subject: ${fence(row.subject || "(no subject)")}`, `- From: ${fence(accountAddress)}`, `- To: ${recipients(row)}`, ...(close ? ["", "The thread is answered and nothing else is open here, so this Reply-needed issue is closed."] : [])].join("\n"),
           companyId,
         );
         if (close) await env.ctx.issues.update(issueId, { status: "done" }, companyId);
@@ -136,7 +143,7 @@ export async function onDraftDeleted(env: Env, companyId: string, row: MessageRo
         const reopen = issueId === links.replyIssueId && CLOSED.has(issue.status) && Boolean(links.threadId) && !(await threadAnswered(env, companyId, row.account_id, links.threadId));
         await env.ctx.issues.createComment(
           issueId,
-          [`**Draft deleted** by ${label}: ${reason || "(no reason given)"}`, "", `- Subject: ${row.subject || "(no subject)"}`, `- To: ${recipients(row)}`, "", reopen ? "The thread has no answer now, so this issue is open again: write a new draft, or close it if no reply is needed." : "Write a new draft, or close this issue if no reply is needed."].join("\n"),
+          [`**Draft deleted** by ${label}: ${fence(reason || "(no reason given)", 500)}`, "", `- Subject: ${fence(row.subject || "(no subject)")}`, `- To: ${recipients(row)}`, "", reopen ? "The thread has no answer now, so this issue is open again: write a new draft, or close it if no reply is needed." : "Write a new draft, or close this issue if no reply is needed."].join("\n"),
           companyId,
         );
         if (reopen) await env.ctx.issues.update(issueId, { status: "todo" }, companyId);

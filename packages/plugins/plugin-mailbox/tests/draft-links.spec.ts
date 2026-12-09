@@ -65,7 +65,7 @@ describe("delete-draft on the page", () => {
     expect(rows.has("d-1")).toBe(true);
     await act({ messageId: "d-1", reason: "Answered by phone" });
     expect(rows.has("d-1")).toBe(false);
-    expect(comments(harness as never, "task-1")[0]).toContain("**Draft deleted** by a person on the Mailbox page: Answered by phone");
+    expect(comments(harness as never, "task-1")[0]).toContain("**Draft deleted** by a person on the Mailbox page: `Answered by phone`");
   });
 
   it("create-draft stores the issue and support case it is for, and refuses an issue of another company", async () => {

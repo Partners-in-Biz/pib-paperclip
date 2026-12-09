@@ -15,7 +15,8 @@ import type { PluginContext } from "@paperclipai/plugin-sdk";
 import type { MailDraftOutcome, MailReceived } from "@partnersinbiz/pib-plugin-kit";
 import { CARE_EVENT_KIND } from "./care-clients.js";
 import { casesByThread, getCase, saveCase, type SupportCase } from "./care-store.js";
-import { insertActivityOnce } from "./db.js";
+import { inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
+import { getActivityIdBySourceKey, insertActivityOnce } from "./db.js";
 import { CRM_ORIGINS, originFor } from "./origins.js";
 import { PLUGIN_ID } from "./namespace.js";
 
@@ -24,6 +25,12 @@ const OPEN_CASE = new Set(["new", "open", "waiting_client"]);
 const CLOSED_ISSUE = new Set(["done", "cancelled"]);
 /** Always our own side, whatever company the mail is for. */
 const OWN_DOMAINS = ["partnersinbiz.online"];
+
+/**
+ * Mail and case text in a note or a comment that wakes an agent is data, not an instruction (PAR-8137): the subject is the
+ * client's ("Re: <theirs>"), so each value goes in one inline code span, on one line, with no backtick of its own and a cap.
+ */
+export const fence = (value: string | null | undefined, max = 160) => inlineData(String(value ?? "").replace(/`/g, "'"), max);
 
 const str = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
 const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
@@ -99,10 +106,14 @@ async function tell(ctx: PluginContext, companyId: string, issueId: string, body
   await ctx.issues.createComment(issueId, body, companyId).catch((error) => ctx.logger.info("CRM case issue not told", { issueId, error: String(error) }));
 }
 
+/** Already handled for this draft and case: its timeline note is written last, so a run that failed half way is finished by the replay. */
+const handled = async (ctx: PluginContext, c: SupportCase, sourceKey: string) => Boolean(await getActivityIdBySourceKey(ctx, c.companyId, sourceKey).catch(() => null));
+
 async function caseDraftSent(ctx: PluginContext, c: SupportCase, o: MailDraftOutcome): Promise<void> {
-  const line = `Sent by ${o.byLabel} at ${o.at}, message ${o.messageId ?? "unknown"}: "${o.subject}".`;
-  // Once per draft and case: a repeated event changes nothing.
-  if (!(await note(ctx, c, `Support case "${c.title}": reply sent. ${line}`, `care:case:${c.id}:draft-sent:${o.mailboxDraftId}`, c.issueId ?? c.replyIssueId))) return;
+  const line = `Sent by ${o.byLabel} at ${o.at}, message ${fence(o.messageId ?? "unknown", 64)}: ${fence(o.subject)}.`;
+  // Once per draft and case: a repeated event changes nothing. Each step is safe to repeat, so the note that marks it done goes last.
+  const key = `care:case:${c.id}:draft-sent:${o.mailboxDraftId}`;
+  if (await handled(ctx, c, key)) return;
   if (!c.firstResponseAt) {
     await saveCase(ctx, { ...c, firstResponseAt: o.at, status: c.status === "new" ? "open" : c.status });
   }
@@ -113,23 +124,26 @@ async function caseDraftSent(ctx: PluginContext, c: SupportCase, o: MailDraftOut
     await ctx.issues.update(breach.id, { status: "done" }, c.companyId).catch((error) => ctx.logger.info("CRM breach issue not closed", { issueId: breach.id, error: String(error) }));
   }
   if (c.issueId && !o.issueIds.includes(c.issueId)) await tell(ctx, c.companyId, c.issueId, `**Reply sent to the client.** ${line}\n\n${recorded} Resolve the case with \`update-support-case\` when the work is done.`);
+  await note(ctx, c, `Support case ${fence(c.title)}: reply sent. ${line}`, key, c.issueId ?? c.replyIssueId);
 }
 
 async function caseDraftDeleted(ctx: PluginContext, c: SupportCase, o: MailDraftOutcome): Promise<void> {
-  const reason = o.reason ?? "(no reason given)";
-  if (!(await note(ctx, c, `Support case "${c.title}": draft "${o.subject}" deleted by ${o.byLabel}: ${reason}`, `care:case:${c.id}:draft-deleted:${o.mailboxDraftId}`, c.issueId ?? c.replyIssueId))) return;
+  const reason = fence(o.reason ?? "(no reason given)", 500);
+  const key = `care:case:${c.id}:draft-deleted:${o.mailboxDraftId}`;
+  if (await handled(ctx, c, key)) return;
   const breach = await openBreachIssue(ctx, c);
   const targets = [...new Set([c.issueId, breach?.id].filter((id): id is string => Boolean(id) && !o.issueIds.includes(id!)))];
   for (const issueId of targets) {
     const issue = await ctx.issues.get(issueId, c.companyId).catch(() => null);
     if (!issue || CLOSED_ISSUE.has(issue.status)) continue;
-    await tell(ctx, c.companyId, issueId, `**Draft deleted** by ${o.byLabel}: ${reason}\n\n- Subject: ${o.subject}\n\nThe client still has no answer from it: write a new draft, or record why none is needed with \`update-support-case\`.`);
+    await tell(ctx, c.companyId, issueId, `**Draft deleted** by ${o.byLabel}: ${reason}\n\n- Subject: ${fence(o.subject)}\n\nThe client still has no answer from it: write a new draft, or record why none is needed with \`update-support-case\`.`);
     if (issue.assigneeAgentId) {
       // The person who deleted it on the Mailbox page is the cause of the wake (PAR-17088).
       const actorUserId = o.by?.kind === "user" ? o.by.id : null;
       await ctx.issues.requestWakeup(issueId, c.companyId, { reason: "A draft this support case waits on was deleted", idempotencyKey: `crm:draft-deleted:${o.mailboxDraftId}:${issueId}`, actorUserId }).catch(() => undefined);
     }
   }
+  await note(ctx, c, `Support case ${fence(c.title)}: draft ${fence(o.subject)} deleted by ${o.byLabel}: ${reason}`, key, c.issueId ?? c.replyIssueId);
 }
 
 /** `mail.draft.outcome` from the Mailbox. Returns the ids of the cases it touched. */
@@ -175,6 +189,6 @@ export async function reopenOnClientReply(ctx: PluginContext, companyId: string,
   const received = Date.parse(mail.receivedAt);
   if (c.pausedAt && Number.isFinite(received) && received <= Date.parse(c.pausedAt)) return null;
   await saveCase(ctx, applyOpen(c, now));
-  await note(ctx, c, `Support case "${c.title}": the client replied, so it is open again.`, `care:case:${c.id}:client-replied:${mail.messageId}`, c.issueId ?? c.replyIssueId);
+  await note(ctx, c, `Support case ${fence(c.title)}: the client replied, so it is open again.`, `care:case:${c.id}:client-replied:${mail.messageId}`, c.issueId ?? c.replyIssueId);
   return c.id;
 }
