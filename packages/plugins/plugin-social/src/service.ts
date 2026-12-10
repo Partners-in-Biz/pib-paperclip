@@ -100,6 +100,7 @@ import {
   setPostOutcome,
   resolvePostId,
   setPostArchived,
+  countNotScheduledDue72h,
 } from "./db.js";
 import {
   aggregateMetrics,
@@ -1720,7 +1721,7 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
   const target = await scopeFromParams(ctx, viewer.companyId, me ? { ...params, client: null } : params);
   assertOwnTarget(viewer, target.scope);
   const scope: ClientScope = target.scope;
-  const [config, accounts, posts, destinations, templates, media, feeds, inbox, agent, pickers, experiments, stats, policy] = await Promise.all([
+  const [config, accounts, posts, destinations, templates, media, feeds, inbox, agent, pickers, experiments, stats, policy, notScheduledDue72h] = await Promise.all([
     loadSocialConfig(ctx, viewer.companyId),
     me ? listPersonalAccounts(ctx, viewer.companyId, me) : listAccounts(ctx, viewer.companyId, scope),
     me ? listPersonalPosts(ctx, viewer.companyId, me, { limit: 300 }) : listPosts(ctx, viewer.companyId, { limit: 300, scope }),
@@ -1738,6 +1739,8 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
     me ? Promise.resolve(emptyStats()) : scopeStats(ctx, viewer.companyId, scope),
     // Who approves posts in this scope (the page shows it and a person can change it).
     getPolicy(ctx, viewer.companyId, scope),
+    // Not-scheduled posts due in 72 h: counted in SQL, because the posts above are capped at 300 by created_at.
+    countNotScheduledDue72h(ctx, viewer.companyId, scope, me),
   ]);
   const accountMap = await accountsFor(ctx, viewer.companyId, accounts, destinations);
   const byPost = groupByPost(destinations);
@@ -1785,6 +1788,7 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
     }),
     accounts: accounts.filter((a) => accountVisible(viewer, a)).map(publicAccount),
     posts: posts.filter((p) => postVisible(viewer, p)).map((p) => postOut(p, byPost.get(p.id) ?? [], accountMap)),
+    notScheduledDue72h,
     templates: templates.map((t) => ({ id: t.id, name: t.name, body: t.body, platform: t.platform })),
     media: media.map(assetOut),
     feeds: feeds.map(feedOut),

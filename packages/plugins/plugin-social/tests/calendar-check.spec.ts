@@ -60,7 +60,7 @@ describe("localDayHour", () => {
 describe("calendarState (the calendar card)", () => {
   it("a scheduled post is solid; a draft is a dashed proposal; a passed proposal is missed", () => {
     expect(calendarState({ status: "scheduled", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: false });
-    expect(calendarState({ status: "draft", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: true, label: "draft · not scheduled" });
+    expect(calendarState({ status: "draft", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: true, label: "Not scheduled: send for review" });
     expect(calendarState({ status: "review", scheduledAt: new Date(NOW - H).toISOString() }, NOW)).toMatchObject({ proposal: true, tone: "bad", label: "missed: in review, never approved" });
   });
 });

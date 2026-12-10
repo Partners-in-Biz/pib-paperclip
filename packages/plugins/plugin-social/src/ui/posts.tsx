@@ -6,6 +6,7 @@ import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
 import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
+import { NOT_SCHEDULED } from "../readiness.js";
 import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
@@ -17,6 +18,7 @@ const FILTERS = [
   { id: "draft", label: "Drafts" },
   { id: "review", label: "In review" },
   { id: "approved", label: "Approved" },
+  { id: "not_scheduled", label: "Not scheduled" },
   { id: "scheduled", label: "Scheduled" },
   { id: "published", label: "Published" },
   { id: "by_hand", label: "Post by hand" },
@@ -34,7 +36,7 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
-  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
+  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter((p) => NOT_SCHEDULED.has(p.status)).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
   const reviewCount = count("review");
   const runReviewsNow = () => {
     setRunningReviews(true);
@@ -51,7 +53,8 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
     if (filter === "problems" && post.status !== "failed" && post.status !== "partially_published") return false;
     if (filter === "published" && post.status !== "published") return false;
     if (filter === "by_hand" && !waitsForHand(post)) return false;
-    if (!["all", "problems", "published", "by_hand"].includes(filter) && post.status !== filter) return false;
+    if (filter === "not_scheduled" && !NOT_SCHEDULED.has(post.status)) return false;
+    if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && post.status !== filter) return false;
     return !q || post.body.toLowerCase().includes(q);
   }), [posts, filter, q]);
   return (
@@ -378,7 +381,7 @@ export function CalendarView({ posts, snapshot, onOpen }: { posts: Post[]; snaps
         <Muted>{fmtDate(days[0]!.toISOString(), tz, false)} – {fmtDate(days[13]!.toISOString(), tz, false)} ({tz})</Muted>
         <SmallButton onClick={() => setOffset((o) => o + 1)}>Later →</SmallButton>
       </Row>
-      <ChartLegend items={[{ label: "Scheduled", tone: "info" }, { label: "Published", tone: "ok" }, { label: "Failed or missed", tone: "bad" }, { label: "Not scheduled (proposed time only)", tone: "neutral" }]} />
+      <ChartLegend items={[{ label: "Scheduled", tone: "info" }, { label: "Published", tone: "ok" }, { label: "Failed or missed", tone: "bad" }, { label: "Not scheduled (dashed: proposed time only)", tone: "neutral" }]} />
       <div style={{ display: "grid", gap: 8, gridTemplateColumns: fluidColumns(150, "auto-fill") }}>
         {days.map((day) => {
           const key = dayKey(day.toISOString());
@@ -392,8 +395,9 @@ export function CalendarView({ posts, snapshot, onOpen }: { posts: Post[]; snaps
               {list.map((post) => {
                 const state = calendarState(post, now);
                 return (
-                  <button key={post.id} type="button" onClick={() => onOpen(post)} title={state.proposal ? "Not scheduled: only a proposed time. Nothing is posted until it is approved and scheduled." : undefined} style={{ appearance: "none", textAlign: "left", fontSize: 11, lineHeight: 1.35, padding: "5px 7px", borderRadius: 8, border: "none", borderLeft: `3px ${state.proposal ? "dashed" : "solid"} ${tone(state.tone).solid}`, background: tone(state.tone).soft, color: tokens.fg, opacity: state.proposal ? 0.85 : 1, cursor: "pointer", fontFamily: "inherit", overflowWrap: "anywhere", minWidth: 0 }}>
-                    <strong>{post.scheduledAt ? new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" }) : ""}</strong>{" "}
+                  <button key={post.id} type="button" data-chip={state.badge ? "scheduled" : state.proposal ? (state.tone === "bad" ? "missed" : "not-scheduled") : "other"} onClick={() => onOpen(post)} title={state.proposal ? "Not scheduled: only a proposed time. Nothing is posted until it is approved and scheduled." : undefined} style={{ appearance: "none", textAlign: "left", fontSize: 11, lineHeight: 1.35, padding: "5px 7px", borderRadius: 8, border: `1px ${state.proposal ? "dashed" : "solid"} ${tone(state.tone).solid}`, background: state.proposal ? "transparent" : tone(state.tone).soft, color: state.proposal ? tokens.muted : tokens.fg, cursor: "pointer", fontFamily: "inherit", overflowWrap: "anywhere", minWidth: 0 }}>
+                    {state.badge ? <Pill size="sm" tone={state.tone}>{state.badge}</Pill> : null}
+                    {post.scheduledAt ? (state.proposal ? <span>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</span> : <strong>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</strong>) : null}{" "}
                     {post.body.slice(0, 60)}
                     <div style={{ color: state.tone === "bad" && state.proposal ? tone("bad").fg : tokens.muted }}>{state.label} · {post.destinations.map((d) => platformLabel(d.platform)).join(", ")}</div>
                   </button>

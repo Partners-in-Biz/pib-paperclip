@@ -298,7 +298,6 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
   const newItems = snapshot?.inbox.filter((i) => i.status === "new").length ?? 0;
   const problems = (snapshot?.accounts ?? []).filter((a) => a.status === "needs_reconnect").length;
   const failedPosts = posts.filter((p) => p.status === "failed" || p.status === "partially_published").length;
-  const inReview = posts.filter((p) => p.status === "review").length;
   const tabLink = (id: string) => navigation.linkProps(pagePath(id === "overview" ? "" : `tab=${id}`));
 
   if (!context.companyId) return <Page title={me ? "My Social" : "Social"} description="Pick a company first." accent="social">{null}</Page>;
@@ -321,7 +320,7 @@ function SocialWorkspace({ context, space }: PluginPageProps & { space: "company
       <Tabs
         tabs={[
           { id: "overview", label: "Overview", icon: LayoutDashboard },
-          { id: "posts", label: "Posts", icon: Megaphone, count: posts.length, countTone: failedPosts ? "bad" : inReview ? "warn" : undefined },
+          { id: "posts", label: "Posts", icon: Megaphone, count: snapshot.notScheduledDue72h || null, countTone: failedPosts ? "bad" : snapshot.notScheduledDue72h ? "warn" : undefined },
           { id: "calendar", label: "Calendar", icon: Calendar },
           { id: "accounts", label: "Accounts", icon: Plug, count: snapshot.accounts.length, countTone: problems ? "bad" : undefined },
           { id: "inbox", label: "Inbox", icon: Inbox, count: newItems || null, countTone: newItems ? "warn" : undefined },
