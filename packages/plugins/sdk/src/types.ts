@@ -1656,6 +1656,16 @@ export interface PluginIssuesClient {
     priority?: Issue["priority"];
     assigneeAgentId?: string;
     assigneeUserId?: string | null;
+    /**
+     * The person the task works for. Honoured only with `systemOpened: true`; otherwise the host derives it.
+     */
+    responsibleUserId?: string | null;
+    /**
+     * The plugin opened this task by itself (a plan, a needs-you card), not as the choice of the person whose
+     * click triggered it. The host then lets `responsibleUserId` stand when it names a person not bound by
+     * member restriction, instead of making the restricted acting person responsible (H6).
+     */
+    systemOpened?: boolean;
     requestDepth?: number;
     billingCode?: string | null;
     assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;

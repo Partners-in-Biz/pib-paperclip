@@ -2005,6 +2005,8 @@ export interface WorkerToHostMethods {
       priority?: string;
       assigneeAgentId?: string;
       assigneeUserId?: string | null;
+      responsibleUserId?: string | null;
+      systemOpened?: boolean;
       requestDepth?: number;
       billingCode?: string | null;
       assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;

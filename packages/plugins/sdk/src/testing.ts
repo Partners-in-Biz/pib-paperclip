@@ -1732,7 +1732,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           executionLockedAt: null,
           createdByAgentId: null,
           createdByUserId: null,
-          responsibleUserId: null,
+          responsibleUserId: input.systemOpened ? input.responsibleUserId ?? null : null,
           issueNumber: null,
           identifier: null,
           originKind,

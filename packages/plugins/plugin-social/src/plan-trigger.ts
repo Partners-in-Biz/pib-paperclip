@@ -24,7 +24,7 @@ import { clientWhere, parseClientParam, type ClientScope } from "@partnersinbiz/
 import { OWN, rowScope, scopeColumns, scopeLabel, type ResolvedScope } from "./clients.js";
 import { table } from "./db.js";
 import { clip } from "./domain.js";
-import { createIssueSafely, ORIGIN_KIND, projectIdFor, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
+import { createIssueSafely, fallbackPerson, ORIGIN_KIND, projectIdFor, scopeLine, SOCIAL_ORIGINS, socialAssignee } from "./issues.js";
 import { socialOn } from "./modules.js";
 import { isSocialPlatform, PLATFORM_LABELS } from "./platforms.js";
 
@@ -169,6 +169,10 @@ export async function ensurePlanForScope(ctx: PluginContext, companyId: string, 
     originId: `${SOCIAL_ORIGINS.plan}${planScopeKey(scope)}`,
     assigneeAgentId: assignee.assigneeAgentId,
     assigneeUserId: assignee.assigneeUserId,
+    // PAR-18098: the plan is the plugin's own, not the connecting person's. That person may be a restricted client member
+    // with no access to the Social project, so the plan is responsible to an internal person.
+    systemOpened: true,
+    responsibleUserId: await fallbackPerson(ctx, companyId),
     wakeReason: "First social plan for a connected scope",
     wakeActor: cause,
   });
