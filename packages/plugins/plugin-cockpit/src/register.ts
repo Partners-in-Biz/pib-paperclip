@@ -70,6 +70,7 @@ import { HIRE_MATCH_ROLES, HIRE_ROLES } from "./hire.js";
 import { activeAgentIdsOf, parseSnapshot, teamSignature } from "./merge.js";
 import { NAMESPACE } from "./namespace.js";
 import { onDealWon, onInvoicePaid } from "./onboarding.js";
+import { onSocialPostsAtRisk } from "./social-at-risk.js";
 import { ownSetupStatus, ownSnapshot } from "./own.js";
 import { loadMaintenance } from "./maintenance.js";
 import { readProfile, saveProfileEdit } from "./profile.js";
@@ -296,6 +297,14 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       await onInvoicePaid(env, event);
     } catch (error) {
       ctx.logger.info("Cockpit invoice.paid handling failed", { error: message(error) });
+    }
+  });
+  // Social's posts 12 h or less from their time and still not scheduled: one owner card per scope, no effect (PAR-17962).
+  ctx.events.on(pluginEvent(PIB_PLUGINS.social, HANDOFF_EVENTS.socialPostsAtRisk), async (event) => {
+    try {
+      await onSocialPostsAtRisk(env, event);
+    } catch (error) {
+      ctx.logger.info("Cockpit social.posts.at-risk handling failed", { companyId: event.companyId ?? null, error: message(error) });
     }
   });
 
