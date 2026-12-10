@@ -599,7 +599,7 @@ async function probeEmbeddedPostgresSupport(): Promise<EmbeddedPostgresTestSuppo
     const failure = formatEmbeddedPostgresError(error, {
       fallbackMessage: "embedded Postgres startup failed",
     });
-    if (/Unsupported (?:arch|platform) "/.test(failure.message)) {
+    if (/Unsupported (?:arch|platform) "/.test(failure.message) || /EACCES/.test(failure.message)) {
       return { supported: false, reason: failure.message };
     }
     throw failure;
@@ -616,6 +616,12 @@ export async function getEmbeddedPostgresTestSupport(): Promise<EmbeddedPostgres
   if (adminUrl) {
     await checkTestPostgresAdmin(adminUrl);
     return { supported: true };
+  }
+  // initdb refuses to run as root and embedded-postgres then drops to the
+  // `postgres` user, which gets EACCES under a 0700 home such as /root and
+  // hangs the run. Report unsupported so suites skip instead (PAR-18055).
+  if (process.getuid?.() === 0) {
+    return { supported: false, reason: "embedded Postgres cannot run as root" };
   }
   if (!embeddedPostgresSupportPromise) {
     embeddedPostgresSupportPromise = probeEmbeddedPostgresSupport();
