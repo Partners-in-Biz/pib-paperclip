@@ -14,6 +14,7 @@
  *   a person's click on the Social page, the client's answer on the approval page.
  *   Closing the issue never approves anything.
  */
+import { validatePostRow } from "./validate.js";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { reviewerAgentId, wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { wakeCauseOf } from "./wake-cause.js";
@@ -91,6 +92,8 @@ export function postReviewDescription(input: {
   pagePath: string | null;
   handTo: HandTo;
   policy?: ApprovalPolicy;
+  /** `validate-post` warnings (destinations); they never block, but a person must see them. */
+  warnings?: string[];
   /** The Reviewer's brief; defaults to `reviewerVerdictBrief`. */
   brief?: string;
 }): string {
@@ -105,6 +108,7 @@ export function postReviewDescription(input: {
     "",
     "> " + clip(input.post.body, 2000).replace(/\n/g, "\n> "),
   ];
+  if (input.warnings?.length) lines.push("", "**Warnings (check before approving; this post is not auto-approved):**", ...input.warnings.map((w) => `- ${w}`));
   const target = summarizeTarget(input.post);
   if (target) lines.push("", `**${target.label}:** ${target.url}`);
   if (input.post.first_comment) lines.push("", `First comment: ${clip(input.post.first_comment, 500)}`);
@@ -417,7 +421,7 @@ export async function routePostReview(ctx: PluginContext, actor: ReviewActor, po
       projectId: await projectIdForRow(ctx, companyId, post),
       title: `${clientPrefix(post)}${reviewer ? "Review" : "Get client approval for"} social post: ${clip(post.body.replace(/\s+/g, " ").trim(), 60)}`,
       description: reviewer
-        ? postReviewDescription({ post, destinations: names, pagePath, handTo, policy, brief: reviewerVerdictBrief(policy, handTo) })
+        ? postReviewDescription({ post, destinations: names, pagePath, handTo, policy, warnings: (await validatePostRow(ctx, companyId, post)).warnings, brief: reviewerVerdictBrief(policy, handTo) })
         : clientApprovalTaskDescription({ post, destinations: names, pagePath, policy }),
       priority: "medium",
       originKind: ORIGIN_KIND,

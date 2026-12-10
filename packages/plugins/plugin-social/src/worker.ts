@@ -1,5 +1,6 @@
 import { runCalendarCheck } from "./calendar-check.js";
 import { runReadinessEscalation } from "./readiness-escalation.js";
+import { setDefaultDestinationsRecord } from "./default-destinations.js";
 import { getCadenceRecord, setCadenceRecord } from "./cadence-record.js";
 import {
   createAccessGuard,
@@ -357,6 +358,8 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return hookBoardRecord(growthEnv(ctx), viewer, p);
     case "get-cadence":
       return getCadenceRecord(ctx, viewer, p);
+    case "set-default-destinations":
+      return setDefaultDestinationsRecord(ctx, viewer, p);
     // Reddit Watch & Opportunity Queue (0.21.0)
     case "get-reddit-watch":
       return getRedditWatchRecord(ctx, viewer, p);
@@ -544,6 +547,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.hook-give-prepare": growthAction((ctx, v, p) => hookGivePrepareRecord(growthEnv(ctx), v, p)),
   "social.get-cadence": (ctx, v, p) => getCadenceRecord(ctx, v, p),
   "social.set-cadence": (ctx, v, p) => setCadenceRecord(ctx, v, p),
+  "social.set-default-destinations": (ctx, v, p) => setDefaultDestinationsRecord(ctx, v, p),
   "social.reddit-watch-load": (ctx, v, p) => getRedditWatchRecord(ctx, v, p),
   "social.reddit-watch-save": (ctx, v, p) => saveRedditWatchRecord(ctx, v, p),
   "social.reddit-opportunities-list": (ctx, v, p) => listRedditOpportunitiesRecord(ctx, v, p),

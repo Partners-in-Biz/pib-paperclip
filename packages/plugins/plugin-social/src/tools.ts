@@ -197,8 +197,14 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "validate-post",
     displayName: "Validate post",
-    description: "Check a post against every destination's platform rules (length, media, subreddit, board, account connected). Returns the problems to fix.",
+    description: "Check a post against every destination's platform rules (length, media, subreddit, board, account connected). Returns the problems to fix, and warnings (an account outside the scope's default set, a personal account on an org post): warnings never block, but a warned post is not auto-approved, so check them.",
     parametersSchema: schema(["postId"], { postId: POST_ID }),
+  },
+  {
+    name: "set-default-destinations",
+    displayName: "Set default destinations",
+    description: `Save the accounts this scope's posts normally go to (org accounts of this scope only; never a personal account). validate-post then warns, without blocking, when a post names any other account. An empty list clears the set. Returns the saved set.${OWN}`,
+    parametersSchema: schema(["accountIds"], { ...scope, accountIds: ids("Account ids (from list-connected-accounts)") }),
   },
   {
     name: "attach-destination",

@@ -167,7 +167,7 @@ export async function tryAutoApprove(ctx: PluginContext, actor: ReviewActor, pos
     if (!quick.eligible) return null;
     const check = await validatePostRow(ctx, companyId, post);
     const streak = ownerStreak(summariseOutcomes(ladderRows(await statRows(ctx, companyId, scopeOfRow(post), 90))), type.type);
-    const decision = autoApprovalDecision({ kind: type.kind, format: type.format, requireClient: state.policy.requireClient, missing: state.missing, validateOk: check.ok, streak });
+    const decision = autoApprovalDecision({ kind: type.kind, format: type.format, requireClient: state.policy.requireClient, missing: state.missing, validateOk: check.ok && check.warnings.length === 0, streak });
     if (!decision.eligible) return null;
     const note = `Auto-approved: low-risk ${type.type} post, ${streak} team approvals in a row for this type in this scope.`;
     // Complete first: if it throws, no "auto" sign-off row is left behind for a post that stays in review.
