@@ -19,7 +19,7 @@ import { wakeCauseOf } from "./wake-cause.js";
  * new authority for the default policy (the owner approves): that path behaves as before.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { reviewerAgentId } from "@partnersinbiz/pib-plugin-kit";
+import { readCompanyRoles, reviewerAgentId } from "@partnersinbiz/pib-plugin-kit";
 import { approverOf, delegateBlockers, delegateFacts, delegateView, getDelegate, ladderDelegation } from "./approval-delegate.js";
 import { getPolicy, getPolicyStrict, missingStages, policyOut, policySummary, stageList, type ApprovalPolicy } from "./approval-policy.js";
 import { scopeOfRow } from "./clients.js";
@@ -535,8 +535,22 @@ export async function reusedMedia(ctx: PluginContext, companyId: string, post: P
 
 export async function recordReviewerVerdict(ctx: PluginContext, companyId: string, post: PostRow, input: VerdictInput): Promise<{ recorded: boolean; verdict: string; next: string; refused?: boolean; blockers?: string[]; score?: number; warnings?: string[] }> {
   const reviewer = await reviewerAgentId(ctx, companyId);
-  if (!reviewer) throw new SocialError("This company has no Reviewer set (Setup → Team), so there is nobody to record a review verdict.");
-  if (reviewer !== input.agentId) throw new SocialError("Only the Reviewer records a review verdict. You draft and send posts for review.");
+  if (reviewer !== input.agentId) {
+    // The roles copy hides a Reviewer whose status is not "ok" or whose outward-review flag is off, and a stale copy can name someone
+    // else. None of that may refuse the agent the review issue was handed to (PAR-18125): the review issue's assignee, whatever the
+    // issue's status or the issue the caller's own run is on, is the Reviewer for this post. The post's author never qualifies.
+    const configured = (await readCompanyRoles(ctx, companyId)).roles?.reviewerAgentId ?? null;
+    const issueId = await reviewIssueOf(ctx, companyId, post.id);
+    const issue = issueId ? await ctx.issues.get(issueId, companyId).catch(() => null) : null;
+    const assignee = issue?.assigneeAgentId ?? null;
+    const isAssignee = assignee === input.agentId && post.created_by_agent_id !== input.agentId;
+    if (!isAssignee && configured !== input.agentId) {
+      if (!configured && !assignee) throw new SocialError("This company has no Reviewer set (Setup → Team), so there is nobody to record a review verdict.");
+      throw new SocialError(
+        `Only the Reviewer records a review verdict. You draft and send posts for review. Expected the company's Reviewer (${configured ?? "none set"}) or the agent assigned to this post's review issue (${assignee ?? (issueId ? "nobody" : "no review issue")}); this call came from ${input.agentId}.`,
+      );
+    }
+  }
   if (post.status !== "review") throw new SocialError(`The post is ${post.status.replace("_", " ")}, not in review: there is nothing to check.`);
   const notes = input.notes?.trim() || null;
   if (input.verdict === "changes" && !notes) throw new SocialError("Say what has to change (notes): the Social agent works from your list.");
