@@ -82,8 +82,26 @@ export function tiersReached(hoursLeft: number): EscalationTier[] {
   return ([72, 24, 12] as const).filter((t) => t >= tier);
 }
 
-/** The first body line, at most `max` characters. Pure. */
+/** Every line break Markdown or a terminal honours, and other control characters. */
+const BREAKS = /\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/**
+ * External text (a post body, a client name) as one plain line: no line break or control character, no backtick,
+ * spaces collapsed, at most `max` characters. It can start no Markdown block and close no inline code. Pure.
+ */
+export function oneLine(text: string | null | undefined, max = 280): string {
+  const line = (text ?? "").replace(CONTROL, " ").replace(/`/g, "'").replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** `oneLine` wrapped in inline code, for issue text an agent reads: nothing in it renders or reads as an instruction line. Pure. */
+export function inlineText(text: string | null | undefined, max = 280): string {
+  return `\`${oneLine(text, max) || "(empty)"}\``;
+}
+
+/** The first non-empty body line as `oneLine`, at most `max` characters. Pure. */
 export function firstLineOf(body: string, max = 80): string {
-  const line = (body ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  const line = (body ?? "").split(BREAKS).map((l) => oneLine(l, Number.MAX_SAFE_INTEGER)).find(Boolean) ?? "";
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }

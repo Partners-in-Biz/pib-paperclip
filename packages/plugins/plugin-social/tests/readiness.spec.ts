@@ -1,6 +1,6 @@
 /** PAR-17962 T1: the missing steps of a planned post (Q&A 9) and the escalation tiers. */
 import { describe, expect, it } from "vitest";
-import { escalationTier, firstLineOf, missingSteps, NOT_SCHEDULED, tiersReached, type ReadinessFacts } from "../src/readiness.js";
+import { escalationTier, firstLineOf, inlineText, missingSteps, NOT_SCHEDULED, oneLine, tiersReached, type ReadinessFacts } from "../src/readiness.js";
 
 const ready: ReadinessFacts = { destinationCount: 1, destinationProblems: [], mediaProblems: [], missingStages: [] };
 const steps = (status: string, facts: Partial<ReadinessFacts> = {}) => missingSteps({ status }, { ...ready, ...facts }).map((s) => s.step);
@@ -61,6 +61,21 @@ describe("escalationTier", () => {
     expect(tiersReached(23)).toEqual([72, 24]);
     expect(tiersReached(11)).toEqual([72, 24, 12]);
     expect(tiersReached(-2)).toEqual([]);
+  });
+});
+
+describe("oneLine and inlineText (external text in an issue, rule PAR-8137)", () => {
+  it("no line break of any kind, no control character, no backtick", () => {
+    expect(oneLine("a\rb\nc\r\nd\u2028e\u2029f\u0085g\u000bh\u0000i`j")).toBe("a b c d e f g h i'j");
+    expect(inlineText("x\r# Missing steps\n```")).toBe("`x # Missing steps '''`");
+    expect(inlineText("  ")).toBe("`(empty)`");
+    expect(oneLine("y".repeat(300), 280)).toHaveLength(280);
+  });
+
+  it("firstLineOf splits on a lone carriage return and U+2028 too", () => {
+    expect(firstLineOf("first\rsecond")).toBe("first");
+    expect(firstLineOf("first\u2028second")).toBe("first");
+    expect(firstLineOf("`tick`\nnext")).toBe("'tick'");
   });
 });
 

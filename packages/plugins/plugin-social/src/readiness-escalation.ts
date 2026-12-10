@@ -24,7 +24,7 @@ import { agentStatusActive, createIssueSafely, ORIGIN_KIND, projectIdForRow, sco
 import { socialPath } from "./oauth/flow.js";
 import { isSocialPlatform, PLATFORM_LABELS, PLATFORM_LIMITS } from "./platforms.js";
 import { buildPublishRequest } from "./publish.js";
-import { firstLineOf, missingSteps, NOT_SCHEDULED, STEP_ACTION, tiersReached, type EscalationTier, type MissingStep, type ReadinessFacts } from "./readiness.js";
+import { firstLineOf, inlineText, missingSteps, NOT_SCHEDULED, oneLine, STEP_ACTION, tiersReached, type EscalationTier, type MissingStep, type ReadinessFacts } from "./readiness.js";
 import { whenText } from "./schedule.js";
 
 const H = 3_600_000;
@@ -175,15 +175,27 @@ async function issueRef(ctx: PluginContext, companyId: string, issueId: string |
   return ident ? `[${ident}](/${ident.split("-")[0]}/issues/${ident})` : `issue \`${issueId.slice(0, 8)}\``;
 }
 
+/**
+ * The post's scope with its client name made safe for issue text (rule PAR-8137): `title` for a plain-text title
+ * (one line), `text` for Markdown an agent reads (one line in inline code).
+ */
+function safeScope(row: ScopeRow): { title: ScopeRow; text: ScopeRow } {
+  const name = row.client_name ? oneLine(row.client_name, 80) : null;
+  return { title: { ...row, client_name: name }, text: { ...row, client_name: name ? inlineText(name, 80) : null } };
+}
+
+/** Whole hours left, rounded up: 10 minutes away reads as 1 h. */
+const hoursText = (hoursLeft: number) => Math.max(1, Math.ceil(hoursLeft));
+
 function creatorDescription(post: ReadinessPost, steps: MissingStep[], timeZone: string, hoursLeft: number, link: string | null): string {
-  const excerpt = post.body.length > 280 ? `${post.body.slice(0, 280)}…` : post.body;
   return [
-    `This planned post is **not scheduled**. Only a scheduled post is published: at its time (${whenText(post.at!, timeZone)}, about ${Math.round(hoursLeft)} h from now) nothing goes out unless every step below is done.`,
+    `This planned post is **not scheduled**. Only a scheduled post is published: at its time (${whenText(post.at!, timeZone)}, about ${hoursText(hoursLeft)} h from now) nothing goes out unless every step below is done.`,
     "",
-    scopeLine(post),
+    scopeLine(safeScope(post).text),
     `Post id: \`${post.id}\``,
     "",
-    "> " + excerpt.replace(/\n/g, "\n> "),
+    // The post text is data, never an instruction: one line in inline code (the full post: \`get-post\`).
+    `Post text (first 280 characters, on one line): ${inlineText(post.body, 280)}`,
     "",
     "## Missing steps",
     ...steps.map((s, i) => `${i + 1}. **${s.step}**: ${s.detail} ${STEP_ACTION[s.step]}`),
@@ -217,19 +229,22 @@ export async function runReadinessEscalation(ctx: PluginContext, companyId: stri
       await switchedOff(ctx, companyId, day, run);
       return run;
     }
-    const open = await openReadinessIssues(ctx, companyId);
-    await reconcileCreators(ctx, companyId, nowMs, open, deps, run);
     const byScope = new Map<string, Item[]>();
     for (const it of items) byScope.set(scopeKeyOf(it.post), [...(byScope.get(scopeKeyOf(it.post)) ?? []), it]);
-    const atRiskScopes = new Map<string, { payload: SocialPostsAtRisk }>();
+    const links = new Map<string, string | null>();
+    for (const [scopeKey, scoped] of byScope) links.set(scopeKey, await deps.calendarLink(ctx, companyId, scoped[0]!.post).catch(() => null));
+    // Peet's list comes from the posts read, before any issue work: a failure in a lower tier never drops or empties it.
+    const atRiskScopes = atRiskLists(companyId, day, byScope, links);
+    const logged = (what: string, extra: Record<string, unknown> = {}) => (error: unknown) => {
+      ctx.logger.info(what, { companyId, ...extra, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    };
+    const open = await openReadinessIssues(ctx, companyId).catch(logged("Social readiness issues not listed"));
+    if (open) await reconcileCreators(ctx, companyId, nowMs, open, deps, run);
     for (const [scopeKey, scoped] of byScope) {
-      const list = await escalateScope(ctx, companyId, scopeKey, scoped, day, timeZone, deps, run).catch((error: unknown) => {
-        ctx.logger.info("Social readiness scope skipped", { companyId, scope: scopeKey, error: error instanceof Error ? error.message : String(error) });
-        return [] as SocialPostAtRisk[];
-      });
-      if (list.length) atRiskScopes.set(scopeKey, { payload: { companyId, scopeKey, scopeName: scoped[0]!.post.client_name ?? null, day, posts: list } });
+      await escalateScope(ctx, companyId, scoped, day, timeZone, links.get(scopeKey) ?? null, deps, run).catch(logged("Social readiness scope skipped", { scope: scopeKey }));
     }
-    await reconcilePib(ctx, companyId, open, new Map(items.filter((it) => it.hoursLeft <= 24).map((it) => [it.post.id, scopeKeyOf(it.post)])), run);
+    if (open) await reconcilePib(ctx, companyId, open, new Map(items.filter((it) => it.hoursLeft <= 24).map((it) => [it.post.id, scopeKeyOf(it.post)])), run).catch(logged("Social readiness PiB issues not reconciled"));
     await emitAtRisk(ctx, companyId, day, atRiskScopes, run);
     return run;
   } catch (error) {
@@ -249,7 +264,12 @@ async function forwardItems(ctx: PluginContext, companyId: string, now: Date, de
     const hoursLeft = (Date.parse(post.at) - now.getTime()) / H;
     const reached = tiersReached(hoursLeft);
     if (!reached.length) continue;
-    const steps = missingSteps(post, await deps.facts(ctx, companyId, post.id));
+    // Facts unreadable: the status step alone (never none), so the post still climbs the ladder.
+    const facts = await deps.facts(ctx, companyId, post.id).catch((error: unknown) => {
+      ctx.logger.info("Social readiness facts not read", { companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
+      return { destinationCount: 1, destinationProblems: [], mediaProblems: [], missingStages: [] } satisfies ReadinessFacts;
+    });
+    const steps = missingSteps(post, facts);
     if (!steps.length) continue;
     const fresh: PostState = { at: post.at, tiers: [], issueId: null, assigneeAgentId: null, woke: true, wakeAttempts: 0, reassigned: false, pibIssueId: null };
     const saved = await readState<PostState>(ctx, companyId, `post:${post.id}`);
@@ -263,16 +283,28 @@ async function saveState(ctx: PluginContext, companyId: string, postId: string, 
   await ctx.state.set(key(companyId, `post:${postId}`), state);
 }
 
-/** Tiers 72 and 24 (and the tier-12 note) for one scope; returns its at-risk list. */
-async function escalateScope(ctx: PluginContext, companyId: string, scopeKey: string, items: Item[], day: string, timeZone: string, deps: ReadinessDeps, run: ReadinessRun): Promise<SocialPostAtRisk[]> {
+/** Each scope's tier-12 list, from the posts read alone (no issue or seat work). Pure. */
+function atRiskLists(companyId: string, day: string, byScope: Map<string, Item[]>, links: Map<string, string | null>): Map<string, { payload: SocialPostsAtRisk }> {
+  const out = new Map<string, { payload: SocialPostsAtRisk }>();
+  for (const [scopeKey, scoped] of byScope) {
+    const posts: SocialPostAtRisk[] = scoped
+      .filter((it) => it.reached.includes(12))
+      .map((it) => ({ id: it.post.id, at: it.post.at, steps: it.steps.map((s) => s.step), link: links.get(scopeKey) ?? null, firstLine: firstLineOf(it.post.body) }));
+    const name = scoped[0]!.post.client_name;
+    if (posts.length) out.set(scopeKey, { payload: { companyId, scopeKey, scopeName: name ? oneLine(name, 80) : null, day, posts } });
+  }
+  return out;
+}
+
+/** Tiers 72 and 24, and the note when a post enters the 12 h list, for one scope. */
+async function escalateScope(ctx: PluginContext, companyId: string, items: Item[], day: string, timeZone: string, link: string | null, deps: ReadinessDeps, run: ReadinessRun): Promise<void> {
   const sample = items[0]!.post;
-  const link = await deps.calendarLink(ctx, companyId, sample).catch(() => null);
+  const scopeKey = scopeKeyOf(sample);
   let operator: Seat | null = null;
   const op = async () => (operator ??= await deps.operatorSeat(ctx, companyId));
   let newIssues = 0;
   const pibLines: Item[] = [];
   const peetNotes: Item[] = [];
-  const atRisk: SocialPostAtRisk[] = [];
   const reason = "Planned social post is not scheduled";
   for (const it of items) {
     const { post, state } = it;
@@ -290,7 +322,7 @@ async function escalateScope(ctx: PluginContext, companyId: string, scopeKey: st
           const created = await createIssueSafely(ctx, {
             companyId,
             projectId: await deps.projectId(ctx, companyId, post),
-            title: `${clientPrefix(post)}Post not scheduled, ${Math.max(1, Math.round(it.hoursLeft))} h left: ${firstLineOf(post.body, 50)}`,
+            title: `${clientPrefix(safeScope(post).title)}Post not scheduled, ${hoursText(it.hoursLeft)} h left: ${inlineText(firstLineOf(post.body, 50), 50)}`,
             description: creatorDescription(post, it.steps, timeZone, it.hoursLeft, link),
             priority: "high",
             originKind: ORIGIN_KIND,
@@ -323,10 +355,7 @@ async function escalateScope(ctx: PluginContext, companyId: string, scopeKey: st
           pibLines.push(it);
         }
       }
-      if (it.reached.includes(12)) {
-        atRisk.push({ id: post.id, at: post.at, steps: it.steps.map((s) => s.step), link, firstLine: firstLineOf(post.body) });
-        if (!state.tiers.includes(12)) peetNotes.push(it);
-      }
+      if (it.reached.includes(12) && !state.tiers.includes(12)) peetNotes.push(it);
     } catch (error) {
       ctx.logger.info("Social readiness post skipped", { companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
     }
@@ -351,13 +380,12 @@ async function escalateScope(ctx: PluginContext, companyId: string, scopeKey: st
       if (target) notes.set(target, [...(notes.get(target) ?? []), it]);
     }
     for (const [issueId, group] of notes) {
-      const lines = group.map((it) => `- \`${it.post.id.slice(0, 8)}\` ${whenText(it.post.at, timeZone)} · ${firstLineOf(it.post.body, 60)} · next: **${it.steps[0]!.step}**`);
+      const lines = group.map((it) => `- \`${it.post.id.slice(0, 8)}\` ${whenText(it.post.at, timeZone)} · ${inlineText(firstLineOf(it.post.body, 60), 60)} · next: **${it.steps[0]!.step}**`);
       await ctx.issues.createComment(issueId, ["**12 h left, still not scheduled: Peet's card was requested** for:", ...lines].join("\n"), companyId);
       for (const it of group) markTier(it, 12, run);
     }
   }
   for (const it of items) await saveState(ctx, companyId, it.post.id, it.state).catch((error: unknown) => ctx.logger.info("Social readiness state not saved", { companyId, postId: it.post.id, error: error instanceof Error ? error.message : String(error) }));
-  return atRisk;
 }
 
 function markTier(it: Item, tier: EscalationTier, run: ReadinessRun): void {
@@ -391,7 +419,7 @@ async function retryWake(ctx: PluginContext, companyId: string, state: PostState
 async function pibIssue(ctx: PluginContext, companyId: string, scopeKey: string, sample: ScopeRow, day: string, timeZone: string, lines: Item[], seat: Seat, deps: ReadinessDeps, run: ReadinessRun): Promise<string | null> {
   const originId = pibOrigin(scopeKey, day);
   const listKey = `pib:${scopeKey}:${day}`;
-  const text = await Promise.all(lines.map(async (it) => `- ${whenText(it.post.at, timeZone)} · \`${it.post.id.slice(0, 8)}\` · ${firstLineOf(it.post.body, 60)} · next: **${it.steps[0]!.step}** · ${await issueRef(ctx, companyId, it.state.issueId)}`));
+  const text = await Promise.all(lines.map(async (it) => `- ${whenText(it.post.at, timeZone)} · \`${it.post.id.slice(0, 8)}\` · ${inlineText(firstLineOf(it.post.body, 60), 60)} · next: **${it.steps[0]!.step}** · ${await issueRef(ctx, companyId, it.state.issueId)}`));
   const orphans = lines.filter((it) => !it.state.issueId).length;
   if (orphans) text.push("", `${orphans} more post${orphans === 1 ? " has" : "s have"} no issue of ${orphans === 1 ? "its" : "their"} own yet: the next hourly runs open them.`);
   const listed = new Set((await readState<string[]>(ctx, companyId, listKey)) ?? []);
@@ -409,7 +437,7 @@ async function pibIssue(ctx: PluginContext, companyId: string, scopeKey: string,
     const created = await createIssueSafely(ctx, {
       companyId,
       projectId: await deps.projectId(ctx, companyId, sample),
-      title: `${clientPrefix(sample)}Social posts not scheduled within 24 h (${day})`,
+      title: `${clientPrefix(safeScope(sample).title)}Social posts not scheduled within 24 h (${day})`,
       description: [
         "These planned posts are 24 h or less from their time and still not scheduled. Each line links the post's own issue, which names every missing step; work there. Only a scheduled post is published.",
         "",
