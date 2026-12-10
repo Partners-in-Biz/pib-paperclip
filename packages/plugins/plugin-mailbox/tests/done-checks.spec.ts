@@ -98,10 +98,14 @@ describe("reply done-check", () => {
         labels: [],
       },
     });
-    const fakeCtx = (children: Array<{ id: string; status: string; createdAt: string }>) =>
+    const fakeCtx = (
+      children: Array<{ id: string; identifier?: string; status: string; createdAt: string; assigneeAgentId?: string | null; assigneeUserId?: string | null }>,
+      attachmentsByIssue: Record<string, Array<{ id: string }>> = {},
+    ) =>
       ({
         issues: {
           getSubtree: vi.fn(async () => ({ issues: children })),
+          listAttachments: vi.fn(async (issueId: string) => attachmentsByIssue[issueId] ?? []),
         },
       }) as never;
 
@@ -115,12 +119,35 @@ describe("reply done-check", () => {
     expect(staleChild.done).toBe(false);
 
     // Cancelled child issue -> still blocked.
-    const cancelledChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-cancel", status: "cancelled", createdAt: ago(5) }]));
+    const cancelledChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-cancel", status: "cancelled", createdAt: ago(5), assigneeAgentId: "agent-eng" }]));
     expect(cancelledChild.done).toBe(false);
 
-    // Active child issue created after the work mail arrived -> passes.
-    const okChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-new", status: "todo", createdAt: ago(5) }]));
+    // Active child issue with NO assignee -> blocked (prevents orphaned todo work like PAR-18335).
+    const unassignedChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-unassigned", identifier: "PAR-18335", status: "todo", createdAt: ago(5) }]));
+    expect(unassignedChild.done).toBe(false);
+    expect(unassignedChild.missing?.[0]).toContain("Child work issue PAR-18335 has no assignee");
+
+    // Active assigned child issue created after the work mail arrived -> passes.
+    const okChild = await checkReplyThread(store([workMsg, draft("d1", 5)]), issue(), fakeCtx([{ id: "ch-new", status: "todo", createdAt: ago(5), assigneeAgentId: "agent-eng" }]));
     expect(okChild).toEqual({ done: true });
+
+    // Work mail with attachments: child issue with 0 attachments -> blocked with attach-to-issue hint.
+    const workWithAtts = { ...workMsg, attachments: [{ attachmentId: "a1", filename: "mockup.png", mime: "image/png", bytes: 1234 }] };
+    const missingAtts = await checkReplyThread(
+      store([workWithAtts, draft("d1", 5)]),
+      issue(),
+      fakeCtx([{ id: "ch-att", identifier: "PAR-18335", status: "todo", createdAt: ago(5), assigneeAgentId: "agent-eng" }], { "ch-att": [] }),
+    );
+    expect(missingAtts.done).toBe(false);
+    expect(missingAtts.missing?.[0]).toContain("partnersinbiz.mailbox:attach-to-issue");
+
+    // Work mail with attachments: child issue has attachments -> passes.
+    const withAttsOk = await checkReplyThread(
+      store([workWithAtts, draft("d1", 5)]),
+      issue(),
+      fakeCtx([{ id: "ch-att", identifier: "PAR-18335", status: "todo", createdAt: ago(5), assigneeAgentId: "agent-eng" }], { "ch-att": [{ id: "att-1" }] }),
+    );
+    expect(withAttsOk).toEqual({ done: true });
 
     // Agent explicitly cleared asksForWork via correct-triage -> passes without child issue.
     const clearedMsg = { ...workMsg, triage: { ...workMsg.triage!, asksForWork: 0 } };

@@ -15,8 +15,10 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { RISK_THRESHOLDS, type DoneCheckIssue, type DoneCheckResult, type DoneCheckRule } from "@partnersinbiz/pib-plugin-kit";
 import type { GmailStore } from "./db.js";
+import { isPhishingMessage } from "./gmail/attachments.js";
 import { opensReplyTask } from "./gmail/triage.js";
 import type { MessageRow } from "./gmail/types.js";
+import { isPrivateMail } from "./private-mail.js";
 
 export const REPLY_ORIGIN_PREFIX = "mailbox:reply:";
 
@@ -110,30 +112,72 @@ export async function checkReplyThread(
 
   const workMsg = newestWorkRequest(rows, ref.accountId);
   if (workMsg && ctx?.issues) {
-    let children: Array<{ id: string; status?: string | null; createdAt?: unknown }> | null = null;
+    type ChildSummary = {
+      id: string;
+      identifier?: string | null;
+      status?: string | null;
+      createdAt?: unknown;
+      assigneeAgentId?: string | null;
+      assigneeUserId?: string | null;
+    };
+    let children: ChildSummary[] | null = null;
     if (typeof ctx.issues.getSubtree === "function") {
       const subtree = await ctx.issues.getSubtree(issue.id, issue.companyId, { includeRoot: false }).catch(() => null);
-      if (subtree && Array.isArray(subtree.issues)) children = subtree.issues;
+      if (subtree && Array.isArray(subtree.issues)) children = subtree.issues as ChildSummary[];
     }
     if (children === null && typeof ctx.issues.list === "function") {
       const listed = await ctx.issues.list({ companyId: issue.companyId, limit: 200 }).catch(() => null);
       if (Array.isArray(listed)) {
-        children = listed.filter((item) => (item as { parentId?: string | null }).parentId === issue.id);
+        children = listed.filter((item) => (item as { parentId?: string | null }).parentId === issue.id) as ChildSummary[];
       }
     }
     if (children !== null) {
       const since = timeOf(workMsg) - 60_000;
-      const hasChild = children.some((child) => {
+      const activeChildren = children.filter((child) => {
         if (child.id === issue.id) return false;
         if (child.status === "cancelled") return false;
         const created = timestampMs(child.createdAt);
         // If the host omitted createdAt, accept any active child issue; otherwise require one created after the mail arrived.
         return created === 0 || created >= since;
       });
-      if (!hasChild) {
+      if (activeChildren.length === 0) {
         missing.push(
-          `"${workMsg.subject}" from ${formatFrom(workMsg)} asks for changes or work, but no child issue was opened after it arrived: open a child issue for the work (if unsure which project, leave project unset and assign it to Engineering or the Operator to route — never skip it), or call \`correct-triage\` on \`${workMsg.id}\` with \`asksForWork: false\` if no work ticket is needed.`,
+          `"${workMsg.subject}" from ${formatFrom(workMsg)} asks for changes or work, but no child issue was opened after it arrived: open a child issue for the work and assign it to the project lead (or Engineering / the Operator to route — never leave it unassigned or skip it), or call \`correct-triage\` on \`${workMsg.id}\` with \`asksForWork: false\` if no work ticket is needed.`,
         );
+      } else {
+        const unassigned = activeChildren.filter(
+          (child) => child.status !== "done" && !child.assigneeAgentId && !child.assigneeUserId,
+        );
+        if (unassigned.length > 0) {
+          const labels = unassigned.map((child) => child.identifier ?? child.id).join(", ");
+          missing.push(
+            `Child work issue ${labels} has no assignee: assign it to the project lead (or Engineering / the Operator to route) so someone owns the work — never leave a work ticket unassigned.`,
+          );
+        }
+
+        const expectedAttachments =
+          (workMsg.attachments ?? []).length > 0 && !isPrivateMail(workMsg.sent_context) && !isPhishingMessage(workMsg);
+        if (expectedAttachments && typeof ctx.issues.listAttachments === "function") {
+          let anyChildHasAttachments = false;
+          let checked = false;
+          for (const child of activeChildren) {
+            const atts = await ctx.issues.listAttachments(child.id, issue.companyId).catch(() => null);
+            if (Array.isArray(atts)) {
+              checked = true;
+              if (atts.length > 0) {
+                anyChildHasAttachments = true;
+                break;
+              }
+            }
+          }
+          if (checked && !anyChildHasAttachments) {
+            const first = activeChildren[0]!;
+            const targetLabel = first.identifier ?? first.id;
+            missing.push(
+              `"${workMsg.subject}" has ${(workMsg.attachments ?? []).length} attachment(s), but none were copied to child work issue ${targetLabel}: call \`partnersinbiz.mailbox:attach-to-issue\` (messageId \`${workMsg.id}\`, issueId \`${first.id}\`) so the assigned agent has the files directly on the ticket.`,
+            );
+          }
+        }
       }
     }
   }

@@ -84,6 +84,7 @@ import { SKILLS } from "./skills.js";
 import { COCKPIT_TOOLS, TOOL_NAMES } from "./tools.js";
 import { devices, mute, publicKey, subscribe, test, unsubscribe } from "./push/actions.js";
 import { onIssueNeedsYou } from "./push/triggers-needs-you.js";
+import { routeUnassignedAgentTodo } from "./unassigned-todo.js";
 import { handleOwnerPush } from "./push/owner-push-route.js";
 import { dismissInfoCard } from "./outward-sends.js";
 import { runPushDigest } from "./push/digest.js";
@@ -741,11 +742,17 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
 
   // "Needs you" push trigger fires when an issue is assigned to the owner.
+  // Also auto-route agent-created unassigned `todo` issues to project lead / Operator / CEO.
   ctx.events.on("issue.created", async (event) => {
     try {
       await onIssueNeedsYou(env, event);
     } catch (error) {
       ctx.logger.info("Push: needs-you trigger failed", { issueId: event.entityId, error: message(error) });
+    }
+    try {
+      await routeUnassignedAgentTodo(env, event);
+    } catch (error) {
+      ctx.logger.info("Unassigned todo auto-router failed", { issueId: event.entityId, error: message(error) });
     }
   });
 
