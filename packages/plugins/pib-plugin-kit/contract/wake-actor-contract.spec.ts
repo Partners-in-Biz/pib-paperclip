@@ -66,7 +66,6 @@ const UNATTRIBUTED: ReadonlyArray<{ file: string; fn: string; call: string; kind
   { file: "plugin-seo/src/service/tasks.ts", fn: "reclaimPersonHandOffs", call: "wakeIssue", kind: "job", reason: "hand-off reclaim sweep" },
   { file: "plugin-seo/src/service/upgrade.ts", fn: "upgradeSprintPlan", call: "requestWakeup", kind: "job", reason: "plan-upgrade job" },
   { file: "plugin-setup/src/drift-job.ts", fn: "<top>", call: "createWorkIssue", kind: "job", reason: "drift job" },
-  { file: "plugin-social/src/calendar-check.ts", fn: "<top>", call: "wakeIssue", kind: "job", reason: "daily calendar check" },
   { file: "plugin-social/src/readiness-escalation.ts", fn: "escalateScope", call: "wakeIssue", kind: "job", reason: "hourly readiness escalation: 24 h note on the Operator's own creator issue" },
   { file: "plugin-social/src/readiness-escalation.ts", fn: "pibIssue", call: "wakeIssue", kind: "job", reason: "hourly readiness escalation: new posts added to PiB's scope-day issue" },
   { file: "plugin-social/src/readiness-escalation.ts", fn: "retryWake", call: "wakeIssue", kind: "job", reason: "hourly readiness escalation: retry of a failed wake, then the Operator" },
