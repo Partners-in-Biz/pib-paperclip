@@ -141,12 +141,24 @@ export function wakeCausingActorFromActorRef(
   return systemCausingActor(systemOrigin);
 }
 
+function matchesNonSystemActor(
+  candidate: ClassedWakeCausingActor | null,
+  fromColumns: ClassedWakeCausingActor,
+): candidate is Exclude<ClassedWakeCausingActor, SystemCausingActor> {
+  if (!candidate || candidate.type === "system" || fromColumns.type === "system") return false;
+  if (candidate.type !== fromColumns.type) return false;
+  return (candidate.type === "user" ? candidate.userId : candidate.agentId) ===
+    (fromColumns.type === "user" ? fromColumns.userId : fromColumns.agentId);
+}
+
 /**
  * The causing actor of a stored wake request that is replayed. A wake stored
  * by the previous version carries only the optional requestedBy columns; when
  * they are empty the wake runs as system work, which is never restricted. The
- * stored wake context (server-written) may carry the stamp of H1; when it names
- * the same actor as the columns it is kept, so a causing run survives replay.
+ * stored wake context (server-written) may carry the H1 stamp (`wakeCausingActor`)
+ * and/or the server-written `wakeCause`; whichever matches the requestedBy
+ * columns (with `wakeCausingActor` taking precedence) is kept, so a causing run
+ * survives deferred-wake replay even when rule H does not bind a member.
  * A system wake keeps the origin of its stored wake cause, else `unattributed`.
  */
 export function wakeCausingActorFromStoredWake(
@@ -162,11 +174,8 @@ export function wakeCausingActorFromStoredWake(
     actorId: wake.requestedByActorId,
   }, storedCause?.type === "system" ? storedCause.origin : "unattributed");
   const stamped = readStampedWakeCausingActor(storedContext);
-  if (stamped && stamped.type !== "system" && fromColumns.type !== "system" && stamped.type === fromColumns.type &&
-      (stamped.type === "user" ? stamped.userId : stamped.agentId) ===
-      (fromColumns.type === "user" ? fromColumns.userId : fromColumns.agentId)) {
-    return stamped;
-  }
+  if (matchesNonSystemActor(stamped, fromColumns)) return stamped;
+  if (matchesNonSystemActor(storedCause, fromColumns)) return storedCause;
   return fromColumns;
 }
 
