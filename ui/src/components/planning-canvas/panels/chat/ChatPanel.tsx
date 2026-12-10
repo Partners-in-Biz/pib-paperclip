@@ -156,20 +156,31 @@ export function ChatPanel({ c }: { c: CanvasController }) {
           <p className="text-xs text-muted-foreground">No messages yet.</p>
         ) : (
           <ul className="flex flex-col gap-3">
-            {chat.comments.map((cm) => (
-              <li key={cm.id} className="min-w-0">
-                <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                  <span className="min-w-0 font-medium break-all text-foreground">
-                    {cm.authorAgentId ? (agentName.get(cm.authorAgentId) ?? "Agent") : cm.authorUserId === chat.userId ? "You" : "Member"}
-                  </span>
-                  <span className="text-muted-foreground">{timeAgo(cm.createdAt)}</span>
-                </div>
-                <MarkdownBody className="text-sm wrap-break-word">{cm.body}</MarkdownBody>
-                {personalRefusalIn(cm.body) ? (
-                  <p role="note" data-testid="canvas-chat-personal-refused" className="mt-1 text-xs text-muted-foreground">{personalRefusalIn(cm.body)}</p>
-                ) : null}
-              </li>
-            ))}
+            {chat.comments.map((cm) => {
+              const isSelf = !cm.authorAgentId && cm.authorUserId === chat.userId;
+              const authorRole = cm.authorAgentId ? "agent" : isSelf ? "self" : "member";
+              return (
+                <li
+                  key={cm.id}
+                  data-author-role={authorRole}
+                  className={cn(
+                    "min-w-0",
+                    isSelf && "rounded-r-md border-l-2 border-blue-500 bg-blue-500/5 py-1.5 pl-2.5 pr-2",
+                  )}
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                    <span className={cn("min-w-0 font-medium break-all", isSelf ? "text-blue-600 dark:text-blue-400" : "text-foreground")}>
+                      {cm.authorAgentId ? (agentName.get(cm.authorAgentId) ?? "Agent") : isSelf ? "You" : "Member"}
+                    </span>
+                    <span className="text-muted-foreground">{timeAgo(cm.createdAt)}</span>
+                  </div>
+                  <MarkdownBody className="text-sm wrap-break-word">{cm.body}</MarkdownBody>
+                  {personalRefusalIn(cm.body) ? (
+                    <p role="note" data-testid="canvas-chat-personal-refused" className="mt-1 text-xs text-muted-foreground">{personalRefusalIn(cm.body)}</p>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
         {chat.liveRun ? (
