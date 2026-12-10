@@ -204,6 +204,12 @@ export function buildInstanceConfigSchema(): JsonSchema {
         description: "On for the one company that runs this instance. It keeps the old \"PiB\" wording for its own work in Growth Lab titles; every other company is named after itself. Company owners edit time zone, agent replies and the name on the Social page.",
         default: false,
       },
+      readinessEscalation: {
+        type: "boolean",
+        title: "Escalate posts that are not scheduled",
+        description: "On: every hour, a planned org post that is not scheduled within 72 h of its time gets an issue for its creator, then PiB at 24 h, then a card for the owner at 12 h. Off: nothing is opened; the daily calendar check lists what it would do, and readiness issues still open are closed.",
+        default: false,
+      },
       allowAgentReplies: {
         type: "boolean",
         title: "Agents may send inbox replies",
@@ -271,6 +277,8 @@ export interface SocialConfig {
   publicBaseUrlError: string | null;
   timezone: string;
   allowAgentReplies: boolean;
+  /** The readiness escalation (72 h creator, 24 h PiB, 12 h owner card). Host settings form only; off unless saved as true. */
+  readinessEscalation: boolean;
   /** Scope keys that may have a delegated approver. Host settings form only (an instance admin saves it); never a preference. Empty = none. */
   delegatableScopes: string[];
   /** The client approval page's base address (settings, else the default), no trailing slash. */
@@ -403,6 +411,7 @@ export function socialConfigFrom(ctx: PluginContext, companyId: string, raw: Rec
     publicBaseUrlError,
     timezone: str(raw.timezone) ?? DEFAULT_TIMEZONE,
     allowAgentReplies: raw.allowAgentReplies === true,
+    readinessEscalation: raw.readinessEscalation === true,
     delegatableScopes: parseDelegatableScopes(raw.delegatableScopes),
     approvalBaseUrl: (str(raw.approvalBaseUrl) ?? DEFAULT_APPROVAL_BASE).replace(/\/+$/, ""),
     approvalBaseUrlSet: Boolean(str(raw.approvalBaseUrl)),

@@ -4,6 +4,7 @@
  */
 import type { ChartSeries, ColumnDatum, Segment, ToneName } from "@partnersinbiz/pib-plugin-ui";
 import { ALL_PLATFORMS, PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
+import { NOT_SCHEDULED } from "../readiness.js";
 import type { ScopeStats } from "../stats.js";
 import type { GrowthExperiment, Post } from "./types.js";
 
@@ -258,8 +259,6 @@ export const PLATFORM_MONOGRAM: Record<string, string> = {
   dribbble: "Dr",
 };
 
-/** Statuses that sit on the calendar at a proposed time only: nothing publishes them until they are approved and scheduled. */
-const NOT_SCHEDULED = new Set(["draft", "review", "approved"]);
 
 /**
  * How a post shows on the calendar. A draft, a post in review or an approved post without a schedule is only a proposal: it is
