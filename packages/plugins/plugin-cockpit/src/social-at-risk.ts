@@ -15,10 +15,17 @@
  * - no owner: skipped with a log line; Social re-sends hourly, so the card opens once an owner is set.
  *
  * The handler runs on a plugin event: there is no agent run and no person behind it.
+ *
+ * Every text a post author or client controls (`firstLine`, `scopeName`) reaches the card, and through the
+ * hand-back the Operator agent, only inside inline code (`fenced`); `steps` must be one of the known step names,
+ * `id` keeps only id characters and `link` must be a plain Paperclip path or https address (PAR-8137).
+ * Events for one scope are handled one at a time (`serial`), so a re-send that arrives during a run never
+ * opens a second card.
  */
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import type { SocialPostAtRisk, SocialPostsAtRisk } from "@partnersinbiz/pib-plugin-kit";
 import { getAsk } from "./asks.js";
+import { safeHref } from "./ask-model.js";
 import { ORIGIN_ID } from "./constants.js";
 import { findCockpitDecision, openCockpitDecision, resolveCockpitAsk, updateCockpitDecision, type CockpitDecisionCard } from "./effects.js";
 import { message, type Env } from "./env.js";
@@ -37,6 +44,27 @@ const MAX_POSTS = 200;
 const LISTED = 20;
 const LINKED = 10;
 
+/** The missing-step names Social sends (kit `SocialPostAtRisk.steps`); anything else is dropped. */
+export const KNOWN_STEPS: ReadonlySet<string> = new Set(["destination", "media", "review", "approval", "schedule"]);
+
+/** Untrusted text as one line of inline code: backticks and line breaks cannot leave the span. */
+export function fenced(value: string, empty = "(no text)"): string {
+  const inner = value.replace(/`/g, "'").replace(/\s+/g, " ").trim();
+  return `\`${inner || empty}\``;
+}
+
+/** One scope's events run one after another in this worker (find-then-create is not atomic). */
+const chains = new Map<string, Promise<unknown>>();
+function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (chains.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
+  const tail = run.catch(() => undefined);
+  chains.set(key, tail);
+  void tail.then(() => {
+    if (chains.get(key) === tail) chains.delete(key);
+  });
+  return run;
+}
+
 /** The fixed origin id of a scope's card (no date: one open card per scope at a time). */
 export function atRiskOriginId(scopeKey: string, companyId: string): string {
   return `${ORIGIN_ID.ask}social-at-risk:${scopeKey}:${companyId}`;
@@ -47,7 +75,9 @@ function text(value: unknown, max: number): string {
 }
 
 function safeLink(value: unknown): string | null {
-  return typeof value === "string" && (/^\/[^/\\]/.test(value) || value.startsWith("https://")) && value.length <= 500 ? value : null;
+  if (typeof value !== "string" || value.length > 500 || /[\s()<>`"'\\[\]]/.test(value)) return null;
+  if (!/^\/[^/]/.test(value) && !value.startsWith("https://")) return null;
+  return safeHref(value);
 }
 
 /** The payload, checked; null when it is not a usable list. */
@@ -61,12 +91,12 @@ export function parseAtRisk(raw: unknown): SocialPostsAtRisk | null {
   for (const item of p.posts.slice(0, MAX_POSTS)) {
     if (!item || typeof item !== "object") continue;
     const post = item as Record<string, unknown>;
-    const id = text(post.id, 80);
+    const id = text(post.id, 80).replace(/[^A-Za-z0-9_-]/g, "");
     if (!id || posts.some((x) => x.id === id)) continue;
     posts.push({
       id,
       at: text(post.at, 40),
-      steps: Array.isArray(post.steps) ? post.steps.filter((s): s is string => typeof s === "string").map((s) => text(s, 40)).filter(Boolean).slice(0, 8) : [],
+      steps: Array.isArray(post.steps) ? post.steps.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter((s) => KNOWN_STEPS.has(s)).slice(0, 8) : [],
       link: safeLink(post.link),
       firstLine: text(post.firstLine, 80),
     });
@@ -87,15 +117,16 @@ function hoursLeft(at: string, now: Date): string {
 }
 
 function postLine(p: SocialPostAtRisk, now: Date): string {
-  return `- ${hoursLeft(p.at, now)} · \`${p.id.slice(0, 8)}\` · ${p.firstLine.replace(/[`*_[\]]/g, "") || "(no text)"} · next: **${p.steps[0] ?? "schedule"}**`;
+  return `- ${hoursLeft(p.at, now)} · \`${p.id.slice(0, 8)}\` · ${fenced(p.firstLine)} · next: **${p.steps[0] ?? "schedule"}**`;
 }
 
 /** The card for one scope's list. Pure. */
 export function atRiskCard(list: SocialPostsAtRisk, now: Date): { title: string; description: string; card: CockpitDecisionCard } {
   const n = list.posts.length;
   const test = isTestList(list.posts);
-  const where = list.scopeName ? ` for ${list.scopeName}` : "";
-  const title = `${test ? "Test: " : ""}${n} planned ${n === 1 ? "post" : "posts"}${where} not scheduled, 12 h or less to go`;
+  // The client's name is fenced in the text and left out of the title (a title is not rendered as markdown).
+  const where = list.scopeName ? ` (client ${fenced(list.scopeName)})` : "";
+  const title = `${test ? "Test: " : ""}${n} planned ${n === 1 ? "post" : "posts"}${list.scopeName ? " for a client" : ""} not scheduled, 12 h or less to go`;
   const question = `${test ? `${TEST_LINE} ` : ""}${n === 1 ? "This planned post is" : `These ${n} planned posts are`}${where} 12 h or less from ${n === 1 ? "its" : "their"} time and still not scheduled, so ${n === 1 ? "it will" : "they will"} not go out. What should happen?`;
   const lines = list.posts.slice(0, LISTED).map((p) => postLine(p, now));
   if (n > LISTED) lines.push(`- and ${n - LISTED} more on the calendar`);
@@ -103,7 +134,7 @@ export function atRiskCard(list: SocialPostsAtRisk, now: Date): { title: string;
   const calendar = list.posts.find((p) => p.link)?.link ?? null;
   const links = [
     ...(calendar ? [{ label: "Social calendar", href: calendar }] : []),
-    ...list.posts.filter((p) => p.link).slice(0, LINKED).map((p) => ({ label: `Post ${p.id.slice(0, 8)}: ${p.firstLine.slice(0, 40) || "(no text)"}`, href: p.link! })),
+    ...list.posts.filter((p) => p.link).slice(0, LINKED).map((p) => ({ label: `Post ${p.id.slice(0, 8)}`, href: p.link! })),
   ];
   const steps = ["Open the Social calendar and look at the posts listed.", `Reply with one option: "${AT_RISK_OPTIONS[0]}" and PiB gets every step done today; "${AT_RISK_OPTIONS[1]}" and PiB archives them.`];
   const description = [...(test ? [TEST_LINE, ""] : []), question, "", why].join("\n");
@@ -158,6 +189,10 @@ export async function onSocialPostsAtRisk(env: Env, event: Pick<PluginEvent, "co
     env.ctx.logger.info("Social at-risk card: event dropped, the payload is not a usable list", { companyId });
     return "dropped";
   }
+  return serial(`${companyId}:${list.scopeKey}`, () => handleList(env, companyId, list));
+}
+
+async function handleList(env: Env, companyId: string, list: SocialPostsAtRisk): Promise<AtRiskOutcome> {
   const now = env.now();
   const originId = atRiskOriginId(list.scopeKey, companyId);
   const found = await findCockpitDecision(env, companyId, originId);

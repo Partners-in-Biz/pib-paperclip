@@ -57,11 +57,24 @@ d("social.posts.at-risk card (Postgres)", () => {
     const all = await rows(w);
     expect(all).toHaveLength(1);
     expect(all[0]).toMatchObject({ issue_id: issues[0]!.id, kind: "decision", effect: null, status: "open", source: "cockpit", return_agent_id: OP, agent_id: null, run_id: null, options: [...AT_RISK_OPTIONS] });
-    expect((all[0]!.links as Array<{ label: string }>).map((l) => l.label)).toEqual(["Social calendar", "Post p1: Launch post p1", "Post p2: Launch post p2"]);
+    expect((all[0]!.links as Array<{ label: string }>).map((l) => l.label)).toEqual(["Social calendar", "Post p1", "Post p2"]);
     // Another scope is its own card.
     await send(w, list([post("c1")], "2026-12-10", "company:northwind"));
     expect(cards(w, "company:northwind")).toHaveLength(1);
     expect(await rows(w)).toHaveLength(2);
+  });
+
+  it("5 events for one scope delivered at once → still one card (events of a scope run one at a time)", async () => {
+    const w = await make();
+    await Promise.all([1, 2, 3, 4, 5].map((n) => send(w, list(Array.from({ length: n }, (_, i) => post(`p${i + 1}`))))));
+    expect(cards(w)).toHaveLength(1);
+    expect(await rows(w)).toHaveLength(1);
+    // The last list is the one on the card.
+    expect((await rows(w))[0]!.question).toContain("These 5 planned posts are");
+    // Two scopes at once still get one card each.
+    await Promise.all([send(w, list([post("c1")], "2026-12-10", "company:a1")), send(w, list([post("c1")], "2026-12-10", "company:a1")), send(w, list([post("d1")], "2026-12-10", "contact:b2"))]);
+    expect(cards(w, "company:a1")).toHaveLength(1);
+    expect(cards(w, "contact:b2")).toHaveLength(1);
   });
 
   it("a changed list → the ask row and issue are rewritten, with one comment", async () => {
