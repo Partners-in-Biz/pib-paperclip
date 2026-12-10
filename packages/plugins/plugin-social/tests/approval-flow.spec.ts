@@ -63,6 +63,36 @@ describe("the Reviewer's pass comes first when the policy says so", () => {
     expect(w.outcomes).toEqual([]);
   });
 
+  it("the agent the review issue is assigned to is never refused, whatever the issue status or the roles copy says (PAR-18125)", async () => {
+    const GRACE = { ...REVIEWER_AGENT, agentId: "grace" };
+    // The roles copy names someone else (stale) and the review issue is blocked: Grace holds the issue, so she records.
+    const w = approvalWorld({ reviewer: "rev-1", policy, reviewIssue: "iss-9", reviewIssueAssignee: "grace" });
+    w.setIssueStatus("iss-9", "blocked");
+    await expect(recordReviewVerdictRecord(w.ctx, GRACE, { postId: "p1", verdict: "pass" })).resolves.toMatchObject({ recorded: true, verdict: "pass" });
+    // The configured Reviewer's status is paused in the copy (reviewerAgentId hides it): still not refused.
+    const paused = approvalWorld({ reviewer: "grace", reviewerStatus: "paused", policy, reviewIssue: "iss-9" });
+    await expect(recordReviewVerdictRecord(paused.ctx, GRACE, { postId: "p1", verdict: "pass" })).resolves.toMatchObject({ recorded: true });
+  });
+
+  it("an approver or Social agent holding the review issue after the Reviewer's pass cannot record a verdict (PAR-18125)", async () => {
+    const w = approvalWorld({ reviewer: "rev-1", policy, reviewIssue: "iss-9", reviewIssueAssignee: "delegate-1" });
+    const DELEGATE = { ...REVIEWER_AGENT, agentId: "delegate-1" };
+    // Before the pass the holder is the Reviewer's stand-in; once rev-1 has passed, the issue belongs to the approver.
+    await recordReviewerVerdict(w.ctx, "co", postRow(w), { agentId: "rev-1", verdict: "pass", notes: null });
+    await expect(recordReviewVerdictRecord(w.ctx, DELEGATE, { postId: "p1", verdict: "pass" })).rejects.toThrow("Only the Reviewer records a review verdict");
+    await expect(recordReviewVerdictRecord(w.ctx, DELEGATE, { postId: "p1", verdict: "changes", notes: "x" })).rejects.toThrow("Only the Reviewer records a review verdict");
+    // No Reviewer configured: an issue holder is not accepted either.
+    const none = approvalWorld({ reviewer: null, policy, reviewIssue: "iss-9", reviewIssueAssignee: "delegate-1" });
+    await expect(recordReviewVerdictRecord(none.ctx, DELEGATE, { postId: "p1", verdict: "pass" })).rejects.toThrow();
+  });
+
+  it("a refusal names the expected role and what was found", async () => {
+    const w = approvalWorld({ reviewer: "rev-1", policy, reviewIssue: "iss-9", reviewIssueAssignee: "someone-else" });
+    await expect(recordReviewVerdictRecord(w.ctx, { ...REVIEWER_AGENT, agentId: "grace" }, { postId: "p1", verdict: "pass" })).rejects.toThrow(
+      /Expected the company's Reviewer \(rev-1\) or the agent assigned to this post's review issue \(someone-else\); this call came from grace/,
+    );
+  });
+
   it("a pass is a check, never an approval: the post stays in review and the issue goes to the person who approves", async () => {
     const w = approvalWorld({ reviewer: "rev-1", policy, reviewIssue: "iss-9" });
     const result = await recordReviewVerdictRecord(w.ctx, REVIEWER_AGENT, { postId: "p1", verdict: "pass", notes: "Reads well." });
