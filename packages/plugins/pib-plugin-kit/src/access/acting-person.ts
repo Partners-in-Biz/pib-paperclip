@@ -1,15 +1,12 @@
 /**
- * The person an agent's run works for (PAR-12578 plan, 4.4 and section 7).
+ * Who a call works for, as the host sent it (PAR-12608 4.10, H3; PAR-16697).
  *
- * The CRM's run query, moved into the kit so every guarded plugin uses the same
- * one. It is the only query a guarded plugin makes on `heartbeat_runs` (plan,
- * section 9): it selects the run's person and status by run id, filtered by
- * run, company and agent. A run of another agent or another company gives
- * nothing, and a run that has ended is refused.
- *
- * Needs `heartbeat_runs` in the plugin's `database.coreReadTables`.
+ * `hostActingPerson` takes the fields off a call; `soleActingPersonId`, `actingPersonOf` and `callerPersonId` are the
+ * one reader every plugin asks for the person (stage 5). The kit no longer looks a run up in core's run table: the
+ * lookup it fell back to for a core older than H3 is gone (stage 5); core decides the person and sends it.
  */
-import type { PluginActingPersonContext, PluginContext } from "@paperclipai/plugin-sdk";
+import type { PluginActingPersonContext } from "@paperclipai/plugin-sdk";
+import type { AccessCaller } from "./guard.js";
 
 /**
  * Whether the person a call works for is a restricted member of this company,
@@ -68,45 +65,41 @@ export function hostActingPerson(actor: PluginActingPersonContext | null | undef
   return person;
 }
 
-/** Run statuses that are still going (core `HEARTBEAT_RUN_STATUSES`). Any other status has ended. */
-export const LIVE_RUN_STATUSES: readonly string[] = Object.freeze(["queued", "scheduled_retry", "running"]);
-
-export type ActingPerson =
-  | { ok: true; userId: string; status: string }
-  | { ok: false; reason: "not-found" | "ended" | "no-person" | "read-failed"; status?: string };
-
-export interface RunRef {
-  companyId: string;
-  agentId: string;
-  runId: string;
+/**
+ * The one reader of who a call works for (PAR-16697 stage 5). Plugins ask this, never `onBehalfOfUserId` itself:
+ * core keeps sending the run's person there for older kits, also for a run it classed as system work or could not class.
+ *
+ * The one person behind the call, or null:
+ * - kind `person` and core's person is everyone on the list (a person's own call; a run for that one person): him;
+ * - kind `agent_service` (system work) and `none` (unclassed): null, whoever core still sends as the person;
+ * - several people on the list, or a kind with no list: null. No one person stands behind it; the guard judges each.
+ * - no kind (a core older than the class): core's person, as before.
+ */
+export function soleActingPersonId(host: HostActingPerson | null | undefined): string | null {
+  if (!host?.userId) return null;
+  if (host.kind === undefined) return host.userId;
+  if (host.kind !== "person" || !host.people) return null;
+  return host.people.length === 1 && host.people[0] === host.userId ? host.userId : null;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
-
-export const ACTING_PERSON_SQL = `SELECT responsible_user_id, status
-  FROM public.heartbeat_runs
- WHERE id = $1 AND company_id = $2 AND agent_id = $3
- LIMIT 1`;
+/**
+ * The one person a host context (an action, data, route or tool call) works for, with core's restriction mark for
+ * him; null when there is none (`soleActingPersonId`). A host that sent no restriction answer gives null: never read
+ * a missing answer as "not restricted".
+ */
+export function actingPersonOf(actor: PluginActingPersonContext | null | undefined): { userId: string; restricted: boolean } | null {
+  if (!actor || typeof actor !== "object" || typeof actor.onBehalfOfRestricted !== "boolean") return null;
+  const host = hostActingPerson(actor);
+  const userId = soleActingPersonId(host);
+  return userId ? { userId, restricted: host!.restricted } : null;
+}
 
 /**
- * Looks the run up. Never throws: a failed read is `read-failed`, which the
- * guard refuses and the cache does not store. Ids that are not UUIDs cannot
- * name a run and give `not-found` without a query.
+ * The same answer for a caller in the guard's form (`AccessCaller`, also the Drive relay's): a signed-in person is
+ * himself; an agent is his one person (`soleActingPersonId`); the host itself has none.
  */
-export async function actingPersonForRun(ctx: Pick<PluginContext, "db">, run: RunRef): Promise<ActingPerson> {
-  if (!isUuid(run.runId) || !isUuid(run.companyId) || !isUuid(run.agentId)) return { ok: false, reason: "not-found" };
-  let rows: Array<{ responsible_user_id: string | null; status: string | null }>;
-  try {
-    rows = await ctx.db.query(ACTING_PERSON_SQL, [run.runId, run.companyId, run.agentId]);
-  } catch {
-    return { ok: false, reason: "read-failed" };
-  }
-  const row = rows[0];
-  if (!row) return { ok: false, reason: "not-found" };
-  const status = typeof row.status === "string" ? row.status : "";
-  if (!LIVE_RUN_STATUSES.includes(status)) return { ok: false, reason: "ended", status };
-  const userId = typeof row.responsible_user_id === "string" ? row.responsible_user_id.trim() : "";
-  if (!userId) return { ok: false, reason: "no-person", status };
-  return { ok: true, userId, status };
+export function callerPersonId(caller: Pick<AccessCaller, "type" | "userId" | "onBehalfOf">): string | null {
+  if (caller.type === "user") return caller.userId;
+  if (caller.type !== "agent") return null;
+  return soleActingPersonId(caller.onBehalfOf);
 }

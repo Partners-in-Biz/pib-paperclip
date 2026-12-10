@@ -1,13 +1,12 @@
 /**
- * PAR-12578 plan, section 9: the plugins that gain `heartbeat_runs` for the guard
- * (stage A3) may read it only through the kit's `actingPersonForRun`, which
- * selects the person and status by run id. This fails when such a plugin gets
- * any other query on the table.
+ * PAR-12578 plan, section 9: the plugins that gained `heartbeat_runs` for the guard
+ * (stage A3) make no query on it of their own. The kit's run lookup they read it
+ * through (`actingPersonForRun`) is gone since PAR-16697 stage 5 (PAR-17089): core
+ * sends the person, and the kit queries the table nowhere.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ACTING_PERSON_SQL } from "../src/access/acting-person.js";
 import { PLUGIN_KIT_ROOT } from "./helpers/pg.js";
 
 const PLUGINS = join(PLUGIN_KIT_ROOT, "..");
@@ -61,11 +60,8 @@ describe("heartbeat_runs in guarded plugins", () => {
     }
   });
 
-  it("the kit queries it in one place, selecting only the person and the status", () => {
+  it("the kit queries it nowhere (stage 5: no fallback run lookup)", () => {
     const kit = sources(join(PLUGIN_KIT_ROOT, "src")).filter(mentions).map((f) => f.slice(PLUGIN_KIT_ROOT.length + 1));
-    expect(kit).toEqual(["src/access/acting-person.ts"]);
-    expect(ACTING_PERSON_SQL.replace(/\s+/g, " ")).toBe(
-      "SELECT responsible_user_id, status FROM public.heartbeat_runs WHERE id = $1 AND company_id = $2 AND agent_id = $3 LIMIT 1",
-    );
+    expect(kit).toEqual([]);
   });
 });

@@ -396,6 +396,13 @@ describe("taskBrowserState and browser.live.task / browser.live.tab-visible (PAR
     expect(await ask({})).toEqual({ visible: false });
     expect(await ask(undefined)).toEqual({ visible: false });
     expect(Object.keys(await ask({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false }))).toEqual(["visible"]);
+    // Stage 5 (PAR-17089): the kit's one reader. Core still sends the owner for a run it classed as system work or
+    // could not class, and for a run with a member on its tasks too: none of them is the owner's own call.
+    const sent = (kind: string, people: string[]) => ({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: people });
+    expect(await ask(sent("agent_service", []))).toEqual({ visible: false });
+    expect(await ask(sent("none", [OWNER]))).toEqual({ visible: false });
+    expect(await ask(sent("person", [OWNER, MEMBER]))).toEqual({ visible: false });
+    expect(await ask(sent("person", [OWNER]))).toEqual({ visible: true });
   });
 
   it("the action's visible and the data handler's answer agree on every input row", async () => {

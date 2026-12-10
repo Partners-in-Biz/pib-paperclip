@@ -5,7 +5,7 @@
  * The company comes from the event, never from the payload.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_PRODUCER_PLUGINS, DRIVE_READ_EVENTS, type AccessCaller, type AccessCheck, DRIVE_THUMB_SIZES, DRIVE_THUMBS_MAX, DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, type DriveThumbSize } from "@partnersinbiz/pib-plugin-kit";
+import { callerPersonId, DRIVE_PRODUCER_PLUGINS, DRIVE_READ_EVENTS, type AccessCaller, type AccessCheck, DRIVE_THUMB_SIZES, DRIVE_THUMBS_MAX, DRIVE_TRANSFER_MAX_BYTES, isR2ObjectUrl, type DriveThumbSize } from "@partnersinbiz/pib-plugin-kit";
 import { registerProducerRoute } from "./producer-route.js";
 import { putToR2 } from "./r2-put.js";
 import { R2StreamError, type R2Fetch } from "./r2-stream.js";
@@ -276,7 +276,7 @@ export function registerDriveReadRoutes(
     if ("refused" in r) return refuse(r.refused);
     const { decision } = r.check;
     if (decision.scope !== "linked") return null;
-    const userId = caller.onBehalfOf?.userId ?? caller.userId;
+    const userId = callerPersonId(caller);
     const viewer: Viewer = { companyId, userId, agentId: caller.agentId, role: null, runId: caller.runId, linkedCompanyIds: decision.companyIds };
     const client = clientOf(payload);
     const projectId = await resolveProducerSaveProject(ctx, companyId, { kind: "marketing", clientKind: client.clientKind, clientRef: client.clientRef });

@@ -2,7 +2,6 @@
  * The guard's cache (PAR-12578 plan, 4.4 "The cache").
  *
  * - Per company and person: role, member status and grant, 30 seconds.
- * - Per run: the acting person, 30 seconds.
  * - Each company has a counter that goes up on every receive. An entry keeps the
  *   counter's value from when its read started and is dropped once the counter
  *   has moved, so a read under way during a receive cannot put old data back.
@@ -15,7 +14,6 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { LOCAL_BOARD_USER_ID } from "../cockpit.js";
 import { BYPASS, loadGrant, type Access, type AccessGrant } from "../permissions.js";
-import { actingPersonForRun, type ActingPerson, type RunRef } from "./acting-person.js";
 
 export const ACCESS_CACHE_TTL_MS = 30_000;
 export const ACCESS_CACHE_MAX = 2_000;
@@ -137,14 +135,4 @@ export async function cachedAccessFor(ctx: PluginContext, companyId: string, use
   } catch {
     return { userId, bypass: false, grant: null, reason: CANNOT_VERIFY_ACCESS };
   }
-}
-
-/** `actingPersonForRun` through the cache. A failed read is not stored. */
-export function cachedActingPerson(ctx: PluginContext, run: RunRef): Promise<ActingPerson> {
-  return accessCacheFor(ctx).read(
-    run.companyId,
-    `run:${run.runId}|${run.agentId}`,
-    () => actingPersonForRun(ctx, run),
-    (v) => v.ok || v.reason !== "read-failed",
-  );
 }

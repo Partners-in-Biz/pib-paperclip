@@ -10,6 +10,7 @@ import { assertPluginAccess } from "@partnersinbiz/pib-plugin-kit/access-testing
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { BOOKS_ACCESS_TABLE } from "../src/access-table.js";
+import { NAMESPACE } from "../src/namespace.js";
 import { instanceConfigSchema, mergeConnectorWithSettings } from "../src/config.js";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
@@ -30,6 +31,30 @@ describe("Books & KDP access guard & native settings", () => {
       table: BOOKS_ACCESS_TABLE,
       srcDir: SRC,
     });
+  });
+
+  it("decide-ad-proposal records the decider from the kit's one reader: never the person core still sends for a none or agent_service run (PAR-17089)", async () => {
+    const CO = "b0000000-0000-4000-8000-000000000001";
+    const OWNER = "b0000000-0000-4000-8000-000000000011";
+    const harness = createTestHarness({ manifest });
+    await plugin.definition.setup(harness.ctx);
+    const deciders: unknown[] = [];
+    // The proposal update is the one write; no row comes back, so the action ends "Proposal not found." after it.
+    (harness.ctx as { db: unknown }).db = {
+      namespace: NAMESPACE,
+      execute: async (sql: string, params?: unknown[]) => {
+        if (/amazon_ad_proposals/.test(sql)) deciders.push(params?.[3]);
+        return { rowCount: 0 };
+      },
+      query: async () => [],
+    };
+    const decide = (actor: Record<string, unknown>) =>
+      harness.performAction("decide-ad-proposal", { companyId: CO, proposalId: "p-1", decision: "approved" }, { companyId: CO, actor: actor as never }).catch(() => undefined);
+    const sent = (kind: string, people: string[]) => ({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: people });
+    await decide({ type: "agent", agentId: "a-1", runId: "r-1", ...sent("none", [OWNER]) });
+    await decide({ type: "agent", agentId: "a-1", runId: "r-1", ...sent("agent_service", []) });
+    await decide({ type: "user", userId: OWNER, ...sent("person", [OWNER]) });
+    expect(deciders).toEqual(["board", "board", OWNER]);
   });
 
   it("only src/ui/actions.ts imports usePluginAction; no page file calls usePluginData", () => {

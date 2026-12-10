@@ -13,7 +13,7 @@
  * no `actingCaller` (a job, a catch-up) keeps today's answer; a malformed one is refused.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { DRIVE_EVENTS, DRIVE_PRODUCER_PLUGINS, type AccessCaller, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
+import { callerPersonId, DRIVE_EVENTS, DRIVE_PRODUCER_PLUGINS, type AccessCaller, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
 import type { Viewer } from "../domain.js";
 import { requireDriveEntity, resolveProducerSaveProject } from "./tools.js";
 import { saveDriveFile } from "./save.js";
@@ -110,8 +110,10 @@ export function registerDriveSaveRoute(ctx: RouteCtx, partialDeps: Partial<Drive
     if ("refused" in r) return r;
     const { decision } = r.check;
     if (decision.scope !== "linked") return { viewer: undefined };
-    // As the tool's viewer judges him (`actingUserIdNow`). No role: a `linked` decision is never an owner's or admin's.
-    const userId = caller.onBehalfOf?.userId ?? caller.userId;
+    // The kit's one reader (PAR-16697 stage 5): a run with several people on its tasks, or system work, has no one
+    // person, so the limit is not widened by records core's person owns. No role: a `linked` decision is never an
+    // owner's or admin's.
+    const userId = callerPersonId(caller);
     return { viewer: { companyId, userId, agentId: caller.agentId, role: null, runId: caller.runId, linkedCompanyIds: decision.companyIds } };
   };
   const handle = async ({ producer, companyId, requestId, payload, reply: send }: ProducerRequest) => {

@@ -170,6 +170,16 @@ The guard judges an agent's call (tool, action, API route) by the kind core clas
 * A person's own call, and the modes `off` and `report`, are unchanged; `report` records what `enforce` would refuse.
 * Plugin-to-plugin relays (`actingCaller` to the CRM Drive routes) carry the run's kind, origin and people as core sent them (kit 0.37.0, stage 3c), and the CRM's `parseActingCaller` hands them to its guard, so a relayed save or read is judged as the agent's own `drive_file_save` call: proven system work passes, everyone on the list must pass. A malformed kind or list is refused. The old form (a producer on a kit before 0.37.0, no kind) keeps today's verdict: one person is judged as a person's call by him alone; no person is unclassed and refused. An old relay is never system work.
 
+## One reader of the acting person (0.40.0, PAR-16697 stage 5)
+
+Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also for a run it classed as system work (`agent_service`) or could not class (`none`). Plugins never read that field themselves; they ask the kit:
+
+* **`actingPersonOf(actor)`** (a host context: action, data, route, tool) gives `{ userId, restricted }` or null. A person only when the call is classed `person` and core's person is everyone on the list. `agent_service`, `none`, several people, a kind with no list, and a missing restriction answer give null. No kind sent (a core older than stage 1) keeps core's person.
+* **`callerPersonId(caller)`** is the same for the guard's form (`AccessCaller`, also the Drive relay's): a signed-in person is himself, an agent his one person, the host none.
+* **`soleActingPersonId(host)`** is the rule both use.
+* A spec (`tests/access-one-reader.spec.ts`) fails when a plugin's `src` reads `onBehalfOfUserId` outside `src/access/acting-person.ts`.
+* **No run lookup.** The guard's fallback for a core older than H3 (`actingPersonForRun`, `ACTING_PERSON_SQL`, `cachedActingPerson`) is removed. An agent the host sent no person for has none: refused, and `access.me` is closed. The kit no longer queries `heartbeat_runs`; plugins that list it in `coreReadTables` only for the guard can drop it in a later release.
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).

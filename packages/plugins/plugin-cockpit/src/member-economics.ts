@@ -3,8 +3,8 @@
  * 30 days, the calendar month and 90 days (each with its prior window), the deal closer
  * beside it, and the owner gate every read passes first. The sums are in the pure model.
  */
-import type { PluginContext, PluginCostsByUserReport as CostByUserReport } from "@paperclipai/plugin-sdk";
-import { actingRestriction } from "@partnersinbiz/pib-plugin-kit";
+import type { PluginActingPersonContext, PluginContext, PluginCostsByUserReport as CostByUserReport } from "@paperclipai/plugin-sdk";
+import { actingPersonOf } from "@partnersinbiz/pib-plugin-kit";
 import { isCanaryClientRef } from "./acceptance-model.js";
 import { effortSettings } from "./client-cost.js";
 import { buildMemberEconomics, revenueWindows, type ClientInfo, type MemberInfo, type PaidAggregate, type WindowKey } from "./member-economics-model.js";
@@ -24,17 +24,20 @@ export class OwnerOnlyError extends Error {
   }
 }
 
-type Actor = { onBehalfOfUserId?: string | null; onBehalfOfRestricted?: boolean } | null | undefined;
+type Actor = PluginActingPersonContext | null | undefined;
 
 /**
  * The owner gate. Runs before any db read. Passes an active `owner` whose restriction is
  * `unrestricted`, or the local board. An admin, operator, member, viewer, restricted owner,
- * an agent with no person and an actor the host did not describe are refused.
+ * an agent with no person and an actor the host did not describe are refused. The person is
+ * the kit's one reader's (PAR-16697 stage 5): system work and an unclassed run have none, even
+ * when core still sends the owner for them, and neither does a run with several people.
  */
 export async function assertOwner(ctx: PluginContext, companyId: string, actor: Actor): Promise<void> {
   if (!companyId) throw new OwnerOnlyError();
-  const userId = typeof actor?.onBehalfOfUserId === "string" ? actor.onBehalfOfUserId.trim() : "";
-  if (actingRestriction(actor) !== "unrestricted" || !userId) throw new OwnerOnlyError();
+  const person = actingPersonOf(actor);
+  if (!person || person.restricted) throw new OwnerOnlyError();
+  const userId = person.userId;
   // Today the host sends a null person for the local board (plugin-acting-person.ts), so a local_trusted
   // install is refused above ("owner only"). This branch passes only if the host ever sends this id.
   if (userId === LOCAL_BOARD) return;

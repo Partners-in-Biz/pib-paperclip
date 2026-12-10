@@ -23,13 +23,13 @@ const MANAGED: Route = [/manager_user_ids @> jsonb_build_array/, (p, s) =>
 
 const link = (projectId: string, clientRef: string) => ({ id: `cp-${projectId}`, company_id: CO, project_id: projectId, client_kind: "company", client_ref: clientRef, kind: null, created_at: at });
 
-/** Acme is Jan's (p-acme); Globex is not (p-globex). p-own is our own-work project: no client link. */
+/** Acme is Jan's (p-acme); Globex is not (p-globex); Initech is the owner's own record (p-initech). p-own is our own-work project: no client link. */
 function store(): Store {
   const base = seed();
   return {
     ...base,
-    companies: [company("acme", "Acme Plumbing", { owner_user_id: JAN }), company("globex", "Globex")],
-    client_projects: [link("p-acme", "acme"), link("p-globex", "globex")],
+    companies: [company("acme", "Acme Plumbing", { owner_user_id: JAN }), company("globex", "Globex"), company("initech", "Initech", { owner_user_id: OWNER })],
+    client_projects: [link("p-acme", "acme"), link("p-globex", "globex"), link("p-initech", "initech")],
   };
 }
 
@@ -120,8 +120,8 @@ describe("the relay carries the run's kind and people (PAR-16697 3c)", () => {
     expect(reply, `no reply to ${requestId}`).toBeDefined();
     return { name: reply![0] as string, ...(reply![2] as { reason?: string }) };
   };
-  const saveFromSocial = (w: Awaited<ReturnType<typeof world>>, actingCaller: Record<string, unknown>) =>
-    fromSocial(w, DRIVE_EVENTS.saveRequested, { kind: "client", name: "2026-12-01 Post v01.png", mimeType: "image/png", contentBase64: "iVBORw==", subfolder: "02 Assets", ...forCompany("globex"), actingCaller });
+  const saveFromSocial = (w: Awaited<ReturnType<typeof world>>, actingCaller: Record<string, unknown>, client = "globex") =>
+    fromSocial(w, DRIVE_EVENTS.saveRequested, { kind: "client", name: "2026-12-01 Post v01.png", mimeType: "image/png", contentBase64: "iVBORw==", subfolder: "02 Assets", ...forCompany(client), actingCaller });
 
   it("a Drive save from Social for a system run passes", async () => {
     const w = await relayWorld();
@@ -141,6 +141,24 @@ describe("the relay carries the run's kind and people (PAR-16697 3c)", () => {
   it("a member with the key is limited to his companies, as for his own call", async () => {
     const w = await relayWorld();
     expect(await saveFromSocial(w, await relayOf(runFor(OWNER, { people: [OWNER, JAN] })))).toMatchObject({ name: DRIVE_EVENTS.failed, reason: "no_project" });
+  });
+
+  it("stage 5: a run with the owner and Jan is held to Jan's companies, not widened by the owner's own records", async () => {
+    const w = await relayWorld();
+    // Core still sends the owner as the run's one person (`onBehalfOf.userId`); the limit is Jan's.
+    const both = await relayOf(runFor(OWNER, { people: [OWNER, JAN] }));
+    expect(await saveFromSocial(w, both, "initech")).toMatchObject({ name: DRIVE_EVENTS.failed, reason: "no_project" });
+    expect(pastAccess(await saveFromSocial(w, both, "acme"))).toBe(true);
+    // Positive control: the owner alone has scope all.
+    expect(pastAccess(await saveFromSocial(w, await relayOf(runFor(OWNER)), "initech"))).toBe(true);
+  });
+
+  it("stage 5: a run core classed none or agent_service is judged by its class, whoever core still sends as its person", async () => {
+    const w = await relayWorld();
+    const sentForOwner = (kind: "none" | "agent_service", people: string[]) =>
+      relayOf({ onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: kind === "none" ? null : "routine_schedule", onBehalfOfPeople: people });
+    expect(await saveFromSocial(w, await sentForOwner("none", [OWNER]), "initech")).toMatchObject({ name: DRIVE_EVENTS.failed, reason: "access_refused" });
+    expect(pastAccess(await saveFromSocial(w, await sentForOwner("agent_service", []), "initech"))).toBe(true);
   });
 
   it("the old form (no kind): today's verdict; with no person it is refused, never system work", async () => {
