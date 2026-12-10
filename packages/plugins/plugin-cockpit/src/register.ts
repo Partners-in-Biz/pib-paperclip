@@ -3,6 +3,7 @@ import {
   COCKPIT_EVENTS,
   configSaved,
   createAccessGuard,
+  listManagedCrmCompanyIds,
   createSkillSyncer,
   HANDOFF_EVENTS,
   hireTaskDraft,
@@ -212,7 +213,11 @@ const GUARDS = new WeakMap<PluginContext, AccessGuard>();
 /** Registers everything; exported for tests. */
 export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): Env {
   // Every action, tool and API route goes through the access guard (PAR-12700). With the switch off it passes every call on.
-  const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_KEY, table: COCKPIT_ACCESS_TABLE });
+  const guard = createAccessGuard(ctx, {
+    pluginKey: PLUGIN_KEY,
+    table: COCKPIT_ACCESS_TABLE,
+    linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, NAMESPACE, companyId, userId),
+  });
   GUARDS.set(ctx, guard);
   for (const { routeKey } of manifest.apiRoutes ?? []) guard.apiRoute(routeKey, (input) => handleApiRoute(env, input));
   registerModuleWatch(ctx);
