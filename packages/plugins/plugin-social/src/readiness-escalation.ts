@@ -1,5 +1,5 @@
 /**
- * The readiness escalation (PAR-17962 T1, plan Approach step 2). Runs in every hourly upkeep, after the calendar check.
+ * The readiness escalation (PAR-17962 T1, plan Approach step 2). Runs in every hourly upkeep, before the calendar check (its actions are the digest's dry run).
  *
  * A planned org post (draft, review or approved) with its time in the next 72 h is not going out. Each run:
  * - 72 h: one issue per post and time for its creator seat (creator agent, else the Social seat, else the Operator),

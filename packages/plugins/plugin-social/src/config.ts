@@ -207,7 +207,7 @@ export function buildInstanceConfigSchema(): JsonSchema {
       readinessEscalation: {
         type: "boolean",
         title: "Escalate posts that are not scheduled",
-        description: "On: every hour, a planned org post that is not scheduled within 72 h of its time gets an issue for its creator, then PiB at 24 h, then a card for the owner at 12 h. Off: nothing is opened; the daily calendar check lists what it would do, and readiness issues still open are closed.",
+        description: "On: every hour, a planned org post that is not scheduled within 72 h of its time gets an issue for its creator, then PiB at 24 h, then a card for the owner at 12 h. Off: nothing is opened; the calendar digest (06:00 and 14:00) lists what it would do, and readiness issues still open are closed.",
         default: false,
       },
       allowAgentReplies: {
