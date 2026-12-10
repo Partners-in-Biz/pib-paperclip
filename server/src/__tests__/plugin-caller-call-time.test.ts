@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
+  activityLog,
   agentApiKeys,
   agentWakeupRequests,
   agents,
@@ -23,10 +24,12 @@ import type { PluginContext, ToolResult, ToolRunContext } from "@paperclipai/plu
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { issueAccessTakeOverRoutes } from "../routes/issue-access-take-over.js";
 import { issueRoutes } from "../routes/issues.js";
 import { pluginRoutes } from "../routes/plugins.js";
 import { toolGatewayRoutes } from "../routes/tool-gateway.js";
 import { WAKE_CAUSE_CONTEXT_KEY, type WakeCausingActor } from "../services/heartbeat/causing-actor.js";
+import { listTaskPeople } from "../services/issue-access-people.js";
 import { pluginCallerForRun } from "../services/member-restriction/plugin-acting-person.js";
 import type { PluginToolDispatcher } from "../services/plugin-tool-dispatcher.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
@@ -133,6 +136,7 @@ describe("plugin caller at call time database support", () => {
         return userId ? ({ session: { id: `s-${userId}`, userId }, user: { id: userId, name: userId, email: null } } as never) : null;
       },
     }));
+    app.use("/api", issueAccessTakeOverRoutes(db));
     app.use("/api", issueRoutes(db, storage));
     app.use("/api", pluginRoutes(db, {} as never, undefined, undefined, { toolDispatcher: dispatcher() }, undefined, { toolGateway }));
     app.use("/api", toolGatewayRoutes(db, toolGateway));
@@ -444,6 +448,107 @@ describe("plugin caller at call time database support", () => {
       const { runId } = await systemRun();
       await viaGateway(asKey(runId));
       expect(await verdicts()).toEqual({ view: "refused", admin: "refused", grant: "refused" });
+    });
+
+    /**
+     * PAR-18224 (PAR-16718 check 5): the owner's take-over holds on the next wake of the task. The next run
+     * inherits the task's identity context (continuation, else origin) as the heartbeat dispatches it; that
+     * context was the member's, so classing it put him back though he did nothing.
+     */
+    describe("owner take-over holds on the next wake (PAR-18224)", () => {
+      const asOwner = { "x-test-session": OWNER };
+      const people = async (issueId: string) =>
+        (await listTaskPeople(db, { companyId, issueId })).map((row) => row.userId ?? `<${row.kind}>`).sort();
+      const identityOf = async (issueId: string) => (await db.select({
+        continuation: issues.continuationIdentityContextId, origin: issues.originIdentityContextId,
+      }).from(issues).where(eq(issues.id, issueId)))[0]!;
+
+      /** A wake on `taskId` as the heartbeat dispatches it (`heartbeat.ts`, run identity). */
+      async function wakeOn(taskId: string, by: string | null, options: { commentId?: string; cause: string }) {
+        const inherited = await identityOf(taskId);
+        const [wake] = by
+          ? await db.insert(agentWakeupRequests).values({
+              companyId, agentId, source: "on_demand", reason: options.cause, status: "claimed",
+              requestedByActorType: "user", requestedByActorId: by, payload: { issueId: taskId },
+            }).returning()
+          : [];
+        const [run] = await db.insert(heartbeatRuns).values({
+          companyId, agentId, invocationSource: by ? "on_demand" : "timer", status: "running", startedAt: new Date(),
+          wakeupRequestId: wake?.id ?? null,
+          contextSnapshot: {
+            issueId: taskId, ...(options.commentId ? { wakeCommentId: options.commentId } : {}),
+            [WAKE_CAUSE_CONTEXT_KEY]: by ? { type: "user", userId: by } : { type: "system", origin: "routine_schedule" },
+          },
+        }).returning();
+        await initializeRunIdentity(db, {
+          companyId, runId: run!.id, issueId: taskId, responsibleUserId: by ?? OWNER, cause: options.cause,
+          messageIds: options.commentId ? [options.commentId] : [],
+          parentContextId: inherited.continuation ?? inherited.origin,
+        });
+        return run!.id;
+      }
+
+      /** The member creates a task for the agent, and the agent's run on it works for him. */
+      async function membersTask() {
+        const created = await request(app).post(`/api/companies/${companyId}/issues`).set(asMember)
+          .send({ title: `Member's task ${randomUUID()}`, projectId, status: "todo", assigneeAgentId: agentId });
+        expect(created.status, JSON.stringify(created.body)).toBe(201);
+        const taskId = created.body.id as string;
+        const runId = await wakeOn(taskId, MEMBER, { cause: "issue_assigned" });
+        await viaGateway(asRun(runId));
+        expect(await verdicts()).toMatchObject({ view: "refused" });
+        await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
+        expect(await people(taskId)).toEqual([MEMBER]);
+        return taskId;
+      }
+
+      async function ownerComments(taskId: string) {
+        const comment = await request(app).post(`/api/issues/${taskId}/comments`).set(asOwner).send({ body: "I take this over" });
+        expect(comment.status, JSON.stringify(comment.body)).toBe(201);
+        return comment.body.id as string;
+      }
+
+      it("the owner takes over and comments: the woken run passes and the member is not back on the task", async () => {
+        const taskId = await membersTask();
+        const takeOver = await request(app).post(`/api/issues/${taskId}/access-people/take-over`).set(asOwner).send({});
+        expect(takeOver.status, JSON.stringify(takeOver.body)).toBe(200);
+        expect(await people(taskId)).toEqual([]);
+
+        const runId = await wakeOn(taskId, OWNER, { commentId: await ownerComments(taskId), cause: "issue_commented" });
+        expect(await people(taskId)).toEqual([OWNER]);
+        expect(await viaGateway(asRun(runId))).toEqual({ kind: "person", people: [OWNER] });
+        expect(await verdicts()).toMatchObject({ view: "pass" });
+      });
+
+      it("a wake with no message after the take-over does not inherit the member's context", async () => {
+        const taskId = await membersTask();
+        const memberContext = (await identityOf(taskId)).continuation;
+        expect(memberContext).toBeTruthy();
+        expect((await request(app).post(`/api/issues/${taskId}/access-people/take-over`).set(asOwner).send({})).status).toBe(200);
+        expect(await identityOf(taskId)).toEqual({ continuation: null, origin: null });
+        const [entry] = await db.select().from(activityLog).where(and(
+          eq(activityLog.entityId, taskId), eq(activityLog.action, "issue.access_taken_over")));
+        expect(entry!.details).toMatchObject({ clearedIdentityContexts: { continuation: memberContext, origin: null } });
+
+        const runId = await wakeOn(taskId, null, { cause: "heartbeat_timer" });
+        expect(await people(taskId)).toEqual([OWNER]);
+        await viaGateway(asRun(runId));
+        expect(await verdicts()).toMatchObject({ view: "pass" });
+
+        // The owner's own context is not a removed person's: a second take-over keeps it.
+        const ownerContext = (await identityOf(taskId)).continuation;
+        expect(ownerContext).toBeTruthy();
+        expect((await request(app).post(`/api/issues/${taskId}/access-people/take-over`).set(asOwner).send({})).status).toBe(200);
+        expect((await identityOf(taskId)).continuation).toBe(ownerContext);
+      });
+
+      it("without a take-over the same owner comment keeps the member on the task (no loosening)", async () => {
+        const taskId = await membersTask();
+        const runId = await wakeOn(taskId, OWNER, { commentId: await ownerComments(taskId), cause: "issue_commented" });
+        expect(await people(taskId)).toEqual([MEMBER, OWNER].sort());
+        await viaGateway(asRun(runId));
+        expect(await verdicts()).toMatchObject({ view: "refused" });
+      });
     });
   });
 });

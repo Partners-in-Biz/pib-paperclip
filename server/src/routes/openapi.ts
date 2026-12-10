@@ -8668,7 +8668,7 @@ registry.registerPath({
   tags: ["issues"],
   summary: "Take a task over as owner",
   description:
-    "Signed-in company owner only (an instance admin counts as owner); agents, agent keys, run tokens and board keys are refused. Marks the non-owner people and the unproven write rows of the task and its open subtasks as removed, and writes one activity entry per task. A member who acts on the task afterwards is on its list again.",
+    "Signed-in company owner only (an instance admin counts as owner); agents, agent keys, run tokens and board keys are refused. Marks the non-owner people and the unproven write rows of the task and its open subtasks as removed, and clears the inherited identity context of a non-owner on those tasks, so the next wake does not put him back. Writes one activity entry per task. A member who acts on the task afterwards is on its list again.",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });

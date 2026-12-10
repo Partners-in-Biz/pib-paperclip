@@ -357,6 +357,8 @@ export interface TaskTakeOverResult {
   issueId: string;
   removedUserIds: string[];
   removedUnprovenWrites: number;
+  /** The task's inherited identity contexts the take-over cleared (PAR-18224); null where it kept or had none. */
+  clearedIdentityContexts: { continuation: string | null; origin: string | null };
 }
 
 /**
@@ -368,6 +370,17 @@ export interface TaskTakeOverResult {
  * are never deleted, so a take-over is undone by clearing `removed_at` on the
  * rows it stamped. A member who acts afterwards is added again by
  * `addTaskPeople` (the live unique index ignores removed rows).
+ *
+ * PAR-18224: the next wake of a task inherits its continuation identity
+ * context (else its origin one), and classing that context would put its
+ * person back on the task though he did nothing. So on the same tasks the
+ * take-over also clears each of the two whose person (responsible or class
+ * person) is not an active owner. An owner's context, and a context with no
+ * person, stay. The cleared ids are returned for the activity entry, so an
+ * undo can write them back.
+ *
+ * Lock order: the task rows first (ordered by id), then the people rows, as
+ * run classing does (`lockIdentityTask`, then `linkRunAtClassing`).
  *
  * The caller checks that `removedByUserId` is a signed-in owner (D2) and runs
  * this in the transaction that writes the activity entries.
@@ -393,6 +406,15 @@ export async function takeOverTaskPeople(
     .map((row) => row.id);
   if (!issueIds.includes(input.issueId)) return [];
 
+  const tasks = await tx.select({
+    id: issues.id,
+    continuation: issues.continuationIdentityContextId,
+    origin: issues.originIdentityContextId,
+  }).from(issues)
+    .where(and(eq(issues.companyId, input.companyId), inArray(issues.id, issueIds)))
+    .orderBy(issues.id)
+    .for("no key update");
+
   const owners = await tx.select({ userId: companyMemberships.principalId }).from(companyMemberships)
     .where(and(
       eq(companyMemberships.companyId, input.companyId),
@@ -414,6 +436,8 @@ export async function takeOverTaskPeople(
     ))
     .returning({ issueId: issueAccessPeople.issueId, userId: issueAccessPeople.userId, kind: issueAccessPeople.kind });
 
+  const cleared = await clearInheritedIdentityContexts(tx, input.companyId, tasks, new Set(ownerIds));
+
   // Root first, then the subtasks in a stable order.
   const ordered = [input.issueId, ...issueIds.filter((id) => id !== input.issueId).sort()];
   return ordered.map((issueId) => {
@@ -422,8 +446,46 @@ export async function takeOverTaskPeople(
       issueId,
       removedUserIds: rows.filter((row) => row.kind === "person" && row.userId).map((row) => row.userId!).sort(),
       removedUnprovenWrites: rows.filter((row) => row.kind === "unproven_write").length,
+      clearedIdentityContexts: cleared.get(issueId) ?? { continuation: null, origin: null },
     };
   });
+}
+
+/** PAR-18224: see `takeOverTaskPeople`. The caller holds the task rows. */
+async function clearInheritedIdentityContexts(
+  tx: Pick<Db, "select" | "update">,
+  companyId: string,
+  tasks: ReadonlyArray<{ id: string; continuation: string | null; origin: string | null }>,
+  ownerIds: ReadonlySet<string>,
+): Promise<Map<string, TaskTakeOverResult["clearedIdentityContexts"]>> {
+  const contextIds = distinctIds(tasks.flatMap((task) => [task.continuation, task.origin]));
+  const contexts = contextIds.length > 0
+    ? await tx.select({
+        id: runIdentityContexts.id,
+        responsibleUserId: runIdentityContexts.responsibleUserId,
+        classUserId: runIdentityContexts.pluginCallerUserId,
+      }).from(runIdentityContexts)
+        .where(and(eq(runIdentityContexts.companyId, companyId), inArray(runIdentityContexts.id, contextIds)))
+    : [];
+  const removedPerson = new Set(contexts
+    .filter((context) => [context.responsibleUserId, context.classUserId].some((userId) => userId && !ownerIds.has(userId)))
+    .map((context) => context.id));
+
+  const cleared = new Map<string, TaskTakeOverResult["clearedIdentityContexts"]>();
+  for (const task of tasks) {
+    const continuation = task.continuation && removedPerson.has(task.continuation) ? task.continuation : null;
+    const origin = task.origin && removedPerson.has(task.origin) ? task.origin : null;
+    if (!continuation && !origin) continue;
+    // The row is locked: writing back the kept value changes nothing.
+    await tx.update(issues)
+      .set({
+        continuationIdentityContextId: continuation ? null : task.continuation,
+        originIdentityContextId: origin ? null : task.origin,
+      })
+      .where(and(eq(issues.id, task.id), eq(issues.companyId, companyId)));
+    cleared.set(task.id, { continuation, origin });
+  }
+  return cleared;
 }
 
 type IssuePeopleRow = {
