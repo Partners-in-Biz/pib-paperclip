@@ -10,6 +10,7 @@ import {
   REFUSED_WAKE_ORIGINS,
   SYSTEM_WAKE_ORIGINS,
   WAKE_CAUSE_CONTEXT_KEY,
+  WAKE_CAUSING_ACTOR_CONTEXT_KEY,
   readWakeCause,
   systemCausingActor,
   wakeCausingActorFromActor,
@@ -80,9 +81,56 @@ describe("wake causing actor", () => {
     const context = { [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "blocked_issue_sweeper" } };
     expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system", requestedByActorId: "blocked_issue_sweeper" }, context))
       .toEqual({ type: "system", origin: "blocked_issue_sweeper" });
+    expect(wakeCausingActorFromStoredWake({ requestedByActorType: "system", requestedByActorId: "blocked_issue_sweeper" }, {}))
+      .toEqual({ type: "system", origin: "unattributed" });
     // An origin outside the union is not read back.
     expect(readWakeCause({ [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "made_up" } })).toBeNull();
     expect(readWakeCause({ [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: "u-1" } })).toEqual({ type: "user", userId: "u-1" });
+  });
+
+  it("keeps storedCause.runId on replay when wakeCausingActor is absent and actor columns match (PAR-18292)", () => {
+    const storedContext = {
+      [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: "agent-1", runId: "run-1" },
+    };
+    expect(
+      wakeCausingActorFromStoredWake(
+        { requestedByActorType: "agent", requestedByActorId: "agent-1" },
+        storedContext,
+      ),
+    ).toEqual({ type: "agent", agentId: "agent-1", runId: "run-1" });
+  });
+
+  it("ignores mismatched storedCause and preserves H1 wakeCausingActor stamp precedence (PAR-18292)", () => {
+    const mismatchedAgent = {
+      [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: "agent-other", runId: "run-1" },
+    };
+    expect(
+      wakeCausingActorFromStoredWake(
+        { requestedByActorType: "agent", requestedByActorId: "agent-1" },
+        mismatchedAgent,
+      ),
+    ).toEqual({ type: "agent", agentId: "agent-1", runId: null });
+
+    const mismatchedType = {
+      [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: "agent-1" },
+    };
+    expect(
+      wakeCausingActorFromStoredWake(
+        { requestedByActorType: "agent", requestedByActorId: "agent-1" },
+        mismatchedType,
+      ),
+    ).toEqual({ type: "agent", agentId: "agent-1", runId: null });
+
+    const bothPresent = {
+      [WAKE_CAUSING_ACTOR_CONTEXT_KEY]: { type: "agent", agentId: "agent-1", runId: "run-stamped" },
+      [WAKE_CAUSE_CONTEXT_KEY]: { type: "agent", agentId: "agent-1", runId: "run-stored-cause" },
+    };
+    expect(
+      wakeCausingActorFromStoredWake(
+        { requestedByActorType: "agent", requestedByActorId: "agent-1" },
+        bothPresent,
+      ),
+    ).toEqual({ type: "agent", agentId: "agent-1", runId: "run-stamped" });
   });
 });
 

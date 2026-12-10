@@ -26,7 +26,7 @@ import { requestTaskRetry } from "../services/task-retry.js";
 import { issueService } from "../services/issues.js";
 import { environmentService } from "../services/environments.js";
 import { idleWorkSnapshot } from "../services/task-admission.js";
-import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
+import { systemCausingActor, WAKE_CAUSE_CONTEXT_KEY } from "../services/heartbeat/causing-actor.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 // Vitest's waitFor advances fake time on every poll. Keep PostgreSQL leases
@@ -1186,6 +1186,42 @@ describe("deferred receipt durable dispatch", () => {
     await finish(f.issue.id);
     await quiet();
     expect(await f.assignedRuns()).toHaveLength(1);
+  });
+
+  it("retains wakeCause.runId across owner-exit-redelivery when wakeCausingActor H1 stamp is absent (PAR-18292)", async () => {
+    const f = await exitingOwner();
+    await db.delete(environmentLeases).where(eq(environmentLeases.id, f.lease.id));
+    const [lease] = await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: f.source.id,
+      issueId: f.issue.id, provider: "daytona", providerLeaseId: "owner-exiting-agent-cause", status: "active",
+      leasePolicy: "reuse_by_environment" }).returning();
+    await heartbeat.registerDeferredReceiptWork(coordinator, () => !drain).ready;
+    expect(await heartbeat.wakeup(f.agent.id, {
+      causingActor: { type: "agent", agentId: f.agent.id, runId: f.source.id },
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_assigned",
+      payload: { issueId: f.issue.id, mutation: "update" },
+      requestedByActorType: "agent",
+      requestedByActorId: f.agent.id,
+      contextSnapshot: { issueId: f.issue.id, handoffMarker: "owner-exit" },
+    })).toBeNull();
+    const [receipt] = await f.receipts();
+    expect((receipt?.payload as Record<string, Record<string, unknown>> | null)?._paperclipWakeContext?.[WAKE_CAUSE_CONTEXT_KEY])
+      .toEqual({ type: "agent", agentId: f.agent.id, runId: f.source.id });
+
+    await environmentService(db).releaseLease(lease.id, "released", { cleanupStatus: "success" });
+    await waitForReal(async () => {
+      await Promise.allSettled([...passes]);
+      expect(await f.assignedRuns()).toHaveLength(1);
+    }, { timeout: 5_000 });
+    const [replayedRun] = await f.assignedRuns();
+    expect(replayedRun!.contextSnapshot?.[WAKE_CAUSE_CONTEXT_KEY]).toEqual({
+      type: "agent",
+      agentId: f.agent.id,
+      runId: f.source.id,
+    });
+    await finish(f.issue.id);
+    await quiet();
   });
 
   it("escalates a lease that stays held once, stops retrying, and still runs the wake on release", async () => {
