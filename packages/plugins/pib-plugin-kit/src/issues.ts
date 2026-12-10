@@ -27,13 +27,27 @@ export function creatorActor(actingUserId: string | null | undefined): CreateInp
   return userId ? { actorUserId: userId } : undefined;
 }
 
+/**
+ * `systemOpened`: the plugin opens this task by itself (a plan, a needs-you card), not as the choice of the person
+ * whose click triggered it (PAR-18098). The task's responsible person is then an internal one, `responsibleUserId`
+ * or else the company owner, and never the acting person, who may be a restricted client member without access to
+ * the task's project. Do not set it for a task that person asked for.
+ */
 export async function createWorkIssue(
   ctx: PluginContext,
-  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null; wakeActor?: WakeActor | null },
+  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null; wakeActor?: WakeActor | null; systemOpened?: boolean },
 ): Promise<{ id: string; woke: boolean }> {
-  const { wake = true, wakeReason, actingUserId, wakeActor, ...create } = input;
+  const { wake = true, wakeReason, actingUserId, wakeActor, systemOpened, ...create } = input;
   const actor = create.actor ?? creatorActor(actingUserId);
-  const issue = await ctx.issues.create({ status: "todo", ...create, ...(actor ? { actor } : {}) });
+  const responsible = systemOpened
+    ? create.responsibleUserId ?? (await ownerUserFor(ctx, create.companyId).catch(() => ({ userId: null }))).userId
+    : null;
+  const issue = await ctx.issues.create({
+    status: "todo",
+    ...create,
+    ...(responsible ? { responsibleUserId: responsible, systemOpened: true } : {}),
+    ...(actor ? { actor } : {}),
+  });
   let woke = false;
   if (wake && create.assigneeAgentId) {
     try {

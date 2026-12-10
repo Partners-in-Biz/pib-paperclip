@@ -190,6 +190,15 @@ describe("the first plan of a scope", () => {
     expect(w.claimInserts[0]![0]).toBe("plan:co:company:c1");
   });
 
+  it("opens the plan responsible to an internal person, never the connecting client member (PAR-18098)", async () => {
+    const w = world({ accounts: [{ platform: "linkedin", display_name: "Acme", client_kind: "company", client_ref: "c1", client_name: "Acme" }] });
+    // The restricted member who connected the account causes the plan.
+    await ensurePlanForScope(w.ctx, "co", ACME, { actorUserId: "restricted-member" });
+    expect(w.created[0]).toMatchObject({ responsibleUserId: "boss-1", systemOpened: true });
+    expect(w.created[0]!.responsibleUserId).not.toBe("restricted-member");
+    expect(JSON.stringify(w.created[0])).not.toContain("restricted-member");
+  });
+
   it("never opens a second plan for the same scope", async () => {
     const w = world();
     expect(await ensurePlanForScope(w.ctx, "co", OWN)).toMatchObject({ status: "opened" });

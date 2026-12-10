@@ -306,6 +306,24 @@ type Actor = Express.Request["actor"];
       expect(await ignoredLogged(issue.id)).toEqual([f.users.O]);
     });
 
+    it("a task the plugin opened by itself keeps the internal person it names, not the restricted acting person (PAR-18098)", async () => {
+      const f = await fixture();
+      const issue = await buildHostServices(db, `plugin-${randomUUID()}`, "pib.test", eventBus).issues.create(
+        { companyId: f.companyId, title: "Plan", responsibleUserId: f.users.O, systemOpened: true } as never,
+        { invocationScope: { companyId: f.companyId, actingPersonId: f.users.U } },
+      );
+      expect((await stored(issue.id)).responsibleUserId).toBe(f.users.O);
+    });
+
+    it("systemOpened cannot name another restricted person", async () => {
+      const f = await fixture();
+      const issue = await buildHostServices(db, `plugin-${randomUUID()}`, "pib.test", eventBus).issues.create(
+        { companyId: f.companyId, title: "Plan", responsibleUserId: f.users.R, systemOpened: true } as never,
+        { invocationScope: { companyId: f.companyId, actingPersonId: f.users.U } },
+      );
+      expect((await stored(issue.id)).responsibleUserId).toBe(f.users.U);
+    });
+
     it("a plugin update for U cannot re-point a task to O", async () => {
       const f = await fixture();
       const created = await createTask(f, await board(f.users.U), {});

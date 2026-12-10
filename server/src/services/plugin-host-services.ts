@@ -2369,14 +2369,22 @@ export function buildHostServices(
       async create(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        const { actorAgentId, actorRunId, originKind, surfaceVisibility, ...issueInput } = params;
+        const { actorAgentId, actorRunId, originKind, surfaceVisibility, systemOpened, ...issueInput } = params as typeof params & { systemOpened?: boolean };
         let actorUserId = params.actorUserId;
         // H6 (PAR-12608 4.10): when core knows the acting person and rule group H
         // binds him, he is the creator and the responsible person; a person the
         // plugin names is ignored (`enforce`) or recorded (`report`).
         const actingPersonId = context?.invocationScope?.actingPersonId ?? null;
-        const acting = actingPersonId ? await pluginActingPersonBoundByH(db, actingPersonId, companyId) : null;
+        let acting = actingPersonId ? await pluginActingPersonBoundByH(db, actingPersonId, companyId) : null;
         const suppliedResponsible = (issueInput as Record<string, unknown>).responsibleUserId;
+        // PAR-18098: a task the plugin opened by itself (a plan, a needs-you card) may name an internal person
+        // as responsible, so a restricted member whose click caused it does not own work outside his projects.
+        // Only a person rule group H does not bind may be named; otherwise H6 below applies as before.
+        if (acting && systemOpened === true && typeof suppliedResponsible === "string" && suppliedResponsible.trim() !== ""
+          && suppliedResponsible !== acting.personId
+          && !(await pluginActingPersonBoundByH(db, suppliedResponsible, companyId))) {
+          acting = null;
+        }
         const ignored = acting
           ? [suppliedResponsible, actorUserId].find((value): value is string =>
               typeof value === "string" && value.trim() !== "" && value !== acting.personId) ?? null
