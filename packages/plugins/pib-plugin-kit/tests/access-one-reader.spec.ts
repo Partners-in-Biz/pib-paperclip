@@ -72,15 +72,51 @@ describe("callerPersonId: the guard's form (and the Drive relay's)", () => {
 
 describe("no plugin reads onBehalfOfUserId itself", () => {
   const PLUGINS = join(PLUGIN_KIT_ROOT, "..");
-  /** The kit's reader; the kit's test helper builds core's fields for tests, it does not read a host call. */
-  const ALLOWED = new Set(["pib-plugin-kit/src/access/acting-person.ts", "pib-plugin-kit/src/access/testing.ts"]);
+  /**
+   * Files that may read core's person directly:
+   * - `acting-person.ts`: the one reader;
+   * - `guard.ts`: the kit guard judges the host's person itself (`accessOf`, the restricted-person check), by design;
+   * - `drive.ts`: forwards the host's fields to the CRM as they came (the Drive relay), never deciding with them;
+   * - `testing.ts`: builds core's fields for tests; it does not read a host call.
+   */
+  const ALLOWED = new Set([
+    "pib-plugin-kit/src/access/acting-person.ts",
+    "pib-plugin-kit/src/access/guard.ts",
+    "pib-plugin-kit/src/drive.ts",
+    "pib-plugin-kit/src/access/testing.ts",
+  ]);
   const sources = (dir: string): string[] =>
     readdirSync(dir).flatMap((name) => {
       const p = join(dir, name);
       if (statSync(p).isDirectory()) return name === "node_modules" || name === "dist" ? [] : sources(p);
       return /\.(ts|tsx|js|mjs)$/.test(name) ? [p] : [];
     });
-  const READ = /\.onBehalfOfUserId\b|\[\s*["']onBehalfOfUserId["']\s*\]|["']onBehalfOfUserId["']\s+in\b|\{[^}]*\bonBehalfOfUserId\b[^}]*\}\s*=[^=>]/;
+  /**
+   * A read of core's person: the host field (`onBehalfOfUserId`), or the guard's caller form of it
+   * (`caller.onBehalfOf.userId`, also `?.` and `!.`, or `onBehalfOf` copied into a variable and read later).
+   */
+  const READ = [
+    /\.onBehalfOfUserId\b|\[\s*["']onBehalfOfUserId["']\s*\]|["']onBehalfOfUserId["']\s+in\b|\{[^}]*\bonBehalfOfUserId\b[^}]*\}\s*=[^=>]/,
+    /\bonBehalfOf[?!]?\.userId\b|\bonBehalfOf\s*\?\.\s*\[\s*["']userId["']\s*\]/,
+    /=\s*[\w.?!]*\bonBehalfOf\s*[;,)\n]|\{[^}]*\buserId\b[^}]*\}\s*=\s*[\w.?!]*\bonBehalfOf\b/,
+  ];
+  const reads = (text: string) => READ.some((re) => re.test(text));
+
+  it("the scan catches each way to read core's person", () => {
+    for (const line of [
+      "const a = actor.onBehalfOfUserId;",
+      "const a = actor[\"onBehalfOfUserId\"];",
+      "const { onBehalfOfUserId } = actor;",
+      "const a = caller.onBehalfOf?.userId ?? null;",
+      "const a = caller.onBehalfOf!.userId;",
+      "const a = check.caller.onBehalfOf.userId;",
+      "const host = caller.onBehalfOf;",
+      "const { userId } = caller.onBehalfOf ?? {};",
+    ]) expect(reads(line), line).toBe(true);
+    for (const line of ["caller.onBehalfOf = { userId: id, restricted };", "caller.onBehalfOf.people = [...ids];", "const userId = callerPersonId(caller);"]) {
+      expect(reads(line), line).toBe(false);
+    }
+  });
 
   it("outside the kit reader, no source file reads the field", () => {
     const dirs = readdirSync(PLUGINS).filter((d) => (d.startsWith("plugin-") || d === "pib-plugin-kit") && statSync(join(PLUGINS, d, "src"), { throwIfNoEntry: false })?.isDirectory());
@@ -88,7 +124,7 @@ describe("no plugin reads onBehalfOfUserId itself", () => {
     const offenders = dirs.flatMap((d) =>
       sources(join(PLUGINS, d, "src"))
         .map((f) => f.slice(PLUGINS.length + 1).replace(/\\/g, "/"))
-        .filter((f) => !ALLOWED.has(f) && READ.test(readFileSync(join(PLUGINS, f), "utf8"))),
+        .filter((f) => !ALLOWED.has(f) && reads(readFileSync(join(PLUGINS, f), "utf8"))),
     );
     expect(offenders).toEqual([]);
   });

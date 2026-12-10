@@ -8,7 +8,7 @@
  * nothing here changes an answer.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { AccessCheck } from "@partnersinbiz/pib-plugin-kit";
+import { callerPersonId, type AccessCheck } from "@partnersinbiz/pib-plugin-kit";
 
 const current = new AsyncLocalStorage<AccessCheck>();
 
@@ -16,11 +16,14 @@ export function withAccessCheck<T>(check: AccessCheck | undefined, run: () => T)
   return check ? current.run(check, run) : run();
 }
 
-/** The person the guard decided for (the host's acting person, else the signed-in person), or null. */
+/**
+ * The one person the call works for, from the kit's one reader (PAR-16697 stage 5): the signed-in person, or an
+ * agent run's one person. A run classed `none` or `agent_service`, or with several people on its tasks, has none, so
+ * a `linked` viewer is never widened by records core's person owns or was granted. Null outside a guarded call.
+ */
 export function actingUserIdNow(): string | null {
   const caller = current.getStore()?.caller;
-  if (!caller) return null;
-  return caller.onBehalfOf?.userId ?? (caller.type === "user" ? caller.userId : null);
+  return caller ? callerPersonId(caller) : null;
 }
 
 /** The CRM companies of the call's `linked` decision, or null (scope `all`, or no guarded call). */

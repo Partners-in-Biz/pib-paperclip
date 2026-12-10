@@ -177,7 +177,7 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 * **`actingPersonOf(actor)`** (a host context: action, data, route, tool) gives `{ userId, restricted }` or null. A person only when the call is classed `person` and core's person is everyone on the list. `agent_service`, `none`, several people, a kind with no list, and a missing restriction answer give null. No kind sent (a core older than stage 1) keeps core's person.
 * **`callerPersonId(caller)`** is the same for the guard's form (`AccessCaller`, also the Drive relay's): a signed-in person is himself, an agent his one person, the host none.
 * **`soleActingPersonId(host)`** is the rule both use.
-* A spec (`tests/access-one-reader.spec.ts`) fails when a plugin's `src` reads `onBehalfOfUserId` outside `src/access/acting-person.ts`.
+* A spec (`tests/access-one-reader.spec.ts`) fails when a plugin's `src` reads core's person itself: `onBehalfOfUserId`, or the guard's caller form `onBehalfOf.userId` (also through a copy of `onBehalfOf`). Allowed: the reader, the kit guard (`guard.ts`, which judges the host's person by design), the Drive relay (`drive.ts`, which forwards the fields unread) and the test helper.
 * **No run lookup.** The guard's fallback for a core older than H3 (`actingPersonForRun`, `ACTING_PERSON_SQL`, `cachedActingPerson`) is removed. An agent the host sent no person for has none: refused, and `access.me` is closed. The kit no longer queries `heartbeat_runs`; plugins that list it in `coreReadTables` only for the guard can drop it in a later release.
 
 ## Budgets and rules to keep
