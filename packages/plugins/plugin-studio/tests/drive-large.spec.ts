@@ -64,11 +64,13 @@ const { importFromDrive } = await import("../src/drive-import.js");
 const { getTransfer, resetTransfers, startTransfer, TRANSFER_STALE_MS } = await import("../src/drive-jobs.js");
 const { awaitTransfer, percent } = await import("../src/ui/drive-transfer.js");
 
+let sha256Rows: Array<{ sha256: string | null }> = [{ sha256: SHA }];
+
 const ctx = {
   db: {
     namespace: "plugin_studio_test",
     query: vi.fn(async (sql: string, args: unknown[]) => {
-      if (sql.includes("asset_versions")) return [{ sha256: SHA }];
+      if (sql.includes("asset_versions")) return sha256Rows;
       const id = assetRows.get(String(args[1]));
       return id ? [{ id }] : [];
     }),
@@ -94,6 +96,8 @@ beforeEach(() => {
   recorded.length = 0;
   deleted.length = 0;
   assetRows.clear();
+  sha256Rows = [{ sha256: SHA }];
+  row.mime = "video/mp4";
   row.bytes = 48 * MiB;
   head = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
 });
@@ -122,12 +126,64 @@ describe("Save to Drive over 5 MiB", () => {
     expect(links).toEqual(["drive_file:1AbCdEfGhIjKlMnOp"]);
   });
 
-  it("files of 5 MiB or less still go as bytes and answer inside the action", async () => {
-    row.bytes = 5 * MiB;
+  it("small non-video files (up to 2 MiB) still go as bytes and answer inside the action", async () => {
+    row.mime = "image/png";
+    row.bytes = 2 * MiB;
     const save = vi.fn(async (_c: unknown, _o: Record<string, unknown>) => ({ status: "saved" as const, requestId: "r", driveFileId: "1AbCdEfGhIjKlMnOp", url: "x" }));
     const out = await saveAssetToDrive(ctx, "co-1", row.id, save as never);
     expect(out).toMatchObject({ fileId: "1AbCdEfGhIjKlMnOp" });
     expect(save.mock.calls[0]![1]).toMatchObject({ bytes: new Uint8Array([1, 2, 3]), timeoutMs: 8_000 });
+  });
+
+  it("PAR-18254: a 2+ MB MP4 under 5 MiB returns a running transfer at once instead of hitting the 8 s inline timeout, and completes with Drive URL and drive_file link", async () => {
+    row.mime = "video/mp4";
+    row.bytes = Math.round(2.98 * MiB);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const save = vi.fn(async (_c: unknown, opts: Record<string, unknown>) => {
+      await gate;
+      expect(opts.timeoutMs).toBe(60_000);
+      return { status: "saved" as const, requestId: "r", driveFileId: "1AbCdEfGhIjKlMnOp", url: "x" };
+    });
+    const started = await saveAssetToDrive(ctx, "co-1", row.id, save as never);
+    expect(started).toMatchObject({ transferId: expect.any(String), kind: "save", status: "running", bytesTotal: row.bytes });
+    expect(save.mock.calls[0]![1]).toMatchObject({ r2Url: SIGNED, size: row.bytes, sha256: SHA, timeoutMs: 60_000 });
+    expect(save.mock.calls[0]![1].bytes).toBeUndefined();
+    release();
+    const done = await settle((started as { transferId: string }).transferId);
+    expect(done).toMatchObject({
+      status: "done",
+      result: { fileId: "1AbCdEfGhIjKlMnOp", url: "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view" },
+    });
+    expect(links).toEqual(["drive_file:1AbCdEfGhIjKlMnOp"]);
+  });
+
+  it("routes sub-2 MiB videos and > 2 MiB non-videos via async transfer, and falls back to inline when sha256 is absent under 5 MiB", async () => {
+    row.mime = "video/mp4";
+    row.bytes = Math.round(1.75 * MiB);
+    const saveTransfer = vi.fn(async () => ({ status: "saved" as const, requestId: "r", driveFileId: "1AbCdEfGhIjKlMnOp", url: "x" }));
+    const smallVideo = await saveAssetToDrive(ctx, "co-1", row.id, saveTransfer as never);
+    expect(smallVideo).toMatchObject({ kind: "save", status: "running", bytesTotal: row.bytes });
+    expect((await settle((smallVideo as { transferId: string }).transferId)).status).toBe("done");
+
+    resetTransfers();
+    row.mime = "image/png";
+    row.bytes = 3 * MiB;
+    const bigImage = await saveAssetToDrive(ctx, "co-1", row.id, saveTransfer as never);
+    expect(bigImage).toMatchObject({ kind: "save", status: "running", bytesTotal: 3 * MiB });
+    expect((await settle((bigImage as { transferId: string }).transferId)).status).toBe("done");
+
+    // Absent sha256 under 5 MiB falls back to inline bytes; over 5 MiB still refuses cleanly.
+    sha256Rows = [{ sha256: null }];
+    row.mime = "video/mp4";
+    row.bytes = Math.round(2.98 * MiB);
+    const saveInline = vi.fn(async (_c: unknown, _o: Record<string, unknown>) => ({ status: "saved" as const, requestId: "r", driveFileId: "1AbCdEfGhIjKlMnOp", url: "x" }));
+    const fallbackOut = await saveAssetToDrive(ctx, "co-1", row.id, saveInline as never);
+    expect(fallbackOut).toMatchObject({ fileId: "1AbCdEfGhIjKlMnOp" });
+    expect(saveInline.mock.calls[0]![1]).toMatchObject({ bytes: new Uint8Array([1, 2, 3]), timeoutMs: 8_000 });
+
+    row.bytes = 6 * MiB;
+    await expect(saveAssetToDrive(ctx, "co-1", row.id, vi.fn() as never)).rejects.toThrow(/no checksum for this file/);
   });
 
   it("refuses over 200 MB in plain words, and a double click joins the running transfer", async () => {

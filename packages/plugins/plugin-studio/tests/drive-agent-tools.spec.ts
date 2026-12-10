@@ -94,22 +94,46 @@ async function settleTransfer(transferId: string) {
 beforeEach(() => {
   resetTransfers();
   links.length = 0;
+  row.mime = "video/mp4";
   row.bytes = 50 * MiB;
 });
 
 describe("studio-drive tools", () => {
-  it("names 5 MB, 200 MB and the status tool in the descriptions", () => {
+  it("names 2 MB, 200 MB and the status tool in the descriptions", () => {
     const save = STUDIO_TOOLS.find((t) => t.name === "studio-drive-save")!;
-    expect(save.description).toMatch(/5 MB/);
+    expect(save.description).toMatch(/2 MB/);
     expect(save.description).toMatch(/200 MB/);
     expect(save.description).toMatch(/studio-drive-transfer/);
-    expect(STUDIO_TOOLS.find((t) => t.name === "studio-drive-transfer")).toBeTruthy();
+    const transfer = STUDIO_TOOLS.find((t) => t.name === "studio-drive-transfer")!;
+    expect(transfer).toBeTruthy();
+    expect(transfer.description).toMatch(/2 MB/);
   });
 
-  it("an inline save (5 MiB) returns the url", async () => {
-    row.bytes = 5 * MiB;
+  it("a small non-video inline save (<= 2 MiB) returns the url", async () => {
+    row.mime = "image/png";
+    row.bytes = 1_500_000;
     const save = vi.fn(async () => ({ status: "saved" as const, requestId: "r", driveFileId: "1AbCdEfGhIjKlMnOp", url: "x" }));
     expect(await saveAssetToDrive(ctx, "co-1", ID, save as never)).toMatchObject({ url: "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view" });
+  });
+
+  it("PAR-18254: a 2+ MB MP4 under 5 MiB runs via async transfer over the event bus and completes with Drive URL and drive_file link", async () => {
+    row.mime = "video/mp4";
+    row.bytes = Math.round(2.98 * MiB);
+    const bus = await newBus();
+    const crm = pluginCtx(bus, "partnersinbiz.crm");
+    const seen: CrmRequest[] = [];
+    fakeCrmRoute(crm, async (input) => {
+      seen.push(input);
+      await input.onProgress(row.bytes, row.bytes);
+      return { driveFileId: "1AbCdEfGhIjKlMnOp", url: "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view" };
+    });
+    const studio = pluginCtx(bus, "partnersinbiz.studio");
+    const started = (await saveAssetToDrive(ctx, "co-1", ID, (_c, o) => realDriveSave(studio as never, o as never) as never)) as { transferId: string; status: string };
+    expect(started).toMatchObject({ transferId: expect.any(String), status: "running" });
+    const view = await settleTransfer(started.transferId);
+    expect(view).toMatchObject({ status: "done", result: { fileId: "1AbCdEfGhIjKlMnOp", url: "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view" } });
+    expect(seen[0]).toMatchObject({ r2Url: SIGNED, size: row.bytes, sha256: SHA });
+    expect(links).toEqual(["drive_file:1AbCdEfGhIjKlMnOp"]);
   });
 
   it("a 50 MiB asset becomes a transfer that reaches done with the url, over the event bus and the CRM save route", async () => {
