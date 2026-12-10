@@ -17,6 +17,8 @@ import { DRIVE_INLINE_MAX_BYTES, DRIVE_MAX_BYTES } from "./drive-limits.js";
 
 // The limit is checked here first, before reading from R2, for a clear message.
 export { DRIVE_INLINE_MAX_BYTES, DRIVE_MAX_BYTES };
+/** Non-video files up to 2 MiB go inline; videos and larger files stream asynchronously to avoid the 8 s CRM timeout. */
+export const DRIVE_SAVE_INLINE_MAX_BYTES = 2 * 1024 * 1024;
 export const DRIVE_LINK_TYPE = "drive_file";
 // Under the tool gateway's ~10 s cut (PAR-10208), so people and agents get the plain message instead of a bare 504.
 export const DRIVE_TIMEOUT_MS = DRIVE_ACK_TIMEOUT_MS;
@@ -127,23 +129,32 @@ export async function saveAssetToDrive(
     return { fileId: result.driveFileId, url, savedAt: new Date().toISOString() };
   };
 
-  // Up to 5 MiB: the same event path as before, answered within this action.
-  if (size <= DRIVE_INLINE_MAX_BYTES) {
-    const bytes = await getObject(bucket, companyId, row.r2_key);
-    return record(await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS }));
+  const mustStream = size > DRIVE_INLINE_MAX_BYTES;
+  const preferTransfer =
+    mustStream ||
+    (Number.isInteger(size) && size > 0 && (row.mime.trim().toLowerCase().startsWith("video/") || size > DRIVE_SAVE_INLINE_MAX_BYTES));
+
+  if (preferTransfer) {
+    // Background transfer (PAR-8125, PAR-18254): the CRM streams the object from a signed R2 GET link to Google, checking
+    // it against the stored sha256. The link goes only into the CRM event: never into the result, an error or a log.
+    const versions = await ctx.db.query<{ sha256: string | null }>(
+      `SELECT sha256 FROM ${table(ctx, "asset_versions")} WHERE company_id = $1 AND asset_id = $2 AND r2_key = $3`,
+      [companyId, row.id, row.r2_key],
+    );
+    const sha256 = versions[0]?.sha256;
+    if (sha256) {
+      return startTransfer(companyId, "save", `save:${row.id}:${row.r2_key}`, size, async (progress) => {
+        const r2Url = objectUrl(bucket, companyId, "GET", row.r2_key, TRANSFER_LINK_SEC);
+        const result = await save(ctx, { ...base, r2Url, size, sha256, timeoutMs: TRANSFER_IDLE_MS, onProgress: (p: DriveTransferProgress) => progress(p.bytesDone, p.bytesTotal) });
+        return record(result);
+      });
+    }
+    if (mustStream) {
+      throw new StudioError("Studio has no checksum for this file, so it can't check the Drive copy. Download it and add it to Drive by hand.", "drive_refused");
+    }
   }
 
-  // Bigger (PAR-8125): a background transfer. The CRM streams the object from a signed R2 GET link to Google, checking
-  // it against the stored sha256. The link goes only into the CRM event: never into the result, an error or a log.
-  const versions = await ctx.db.query<{ sha256: string | null }>(
-    `SELECT sha256 FROM ${table(ctx, "asset_versions")} WHERE company_id = $1 AND asset_id = $2 AND r2_key = $3`,
-    [companyId, row.id, row.r2_key],
-  );
-  const sha256 = versions[0]?.sha256;
-  if (!sha256) throw new StudioError("Studio has no checksum for this file, so it can't check the Drive copy. Download it and add it to Drive by hand.", "drive_refused");
-  return startTransfer(companyId, "save", `save:${row.id}:${row.r2_key}`, size, async (progress) => {
-    const r2Url = objectUrl(bucket, companyId, "GET", row.r2_key, TRANSFER_LINK_SEC);
-    const result = await save(ctx, { ...base, r2Url, size, sha256, timeoutMs: TRANSFER_IDLE_MS, onProgress: (p: DriveTransferProgress) => progress(p.bytesDone, p.bytesTotal) });
-    return record(result);
-  });
+  // Small non-video files (or <= 5 MiB without a stored sha256): the inline event path, answered within this action.
+  const bytes = await getObject(bucket, companyId, row.r2_key);
+  return record(await save(ctx, { ...base, bytes, timeoutMs: DRIVE_TIMEOUT_MS }));
 }

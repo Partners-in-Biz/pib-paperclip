@@ -65,7 +65,7 @@ Models:
 - The Studio asset is the master copy. For a person to find it, also save finished files in the company's configured Shared Drive:
   - client work: `<Company Drive Root> / Clients / <Company> (<Contact>) / Assets / Images` or `Assets / Video`
   - own products: `<Company Drive Root> / Products / <Product> / Marketing assets / Images` or `Video`
-- To save a Studio asset to Drive, call `studio-drive-save`. A file over 5 MB comes back as a transfer: poll `studio-drive-transfer` until it is done.
+- To save a Studio asset to Drive, call `studio-drive-save`. If it returns a `transferId` (videos and files over 2 MB), poll `studio-drive-transfer` until it is done.
 - Never save to the Drive root, never into a personal drive folder, and never turn on "Anyone with the link".
 - Human-readable file names only: `YYYY-MM-DD <Client or product> <what it is> v01.png`. No issue keys, UUIDs or Drive IDs in names.
 - If the client folder doesn't exist, create it with the standard subfolders (see `pib-drive-saving`). If you can't reach Drive, say so; the Studio asset stays.
