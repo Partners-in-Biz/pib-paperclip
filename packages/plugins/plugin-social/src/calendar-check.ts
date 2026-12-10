@@ -23,6 +23,7 @@ import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { cadenceGaps, cadenceSection, getCadence } from "./cadence.js";
 import { PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
 import { whenText } from "./schedule.js";
+import { NOT_SCHEDULED } from "./readiness.js";
 
 const DAY_MS = 86_400_000;
 /** How far back a missed post is still listed. */
@@ -35,7 +36,6 @@ export const CHECK_HOUR = 6;
 export const OPENING_CHARS = 40;
 const MAX_LINES = 40;
 
-const NOT_SCHEDULED = new Set(["draft", "review", "approved"]);
 const GOING_OUT = new Set(["scheduled", "publishing"]);
 const WENT_OUT = new Set(["published", "partially_published"]);
 

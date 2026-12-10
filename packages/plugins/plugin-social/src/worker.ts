@@ -1,4 +1,5 @@
 import { runCalendarCheck } from "./calendar-check.js";
+import { runReadinessEscalation } from "./readiness-escalation.js";
 import { getCadenceRecord, setCadenceRecord } from "./cadence-record.js";
 import {
   createAccessGuard,
@@ -697,6 +698,10 @@ async function hourlyUpkeep(ctx: PluginContext, companyId: string): Promise<void
   if (plans.opened) ctx.logger.info("Social plan sweep opened first plans", { companyId, ...plans });
   const calendar = await runCalendarCheck(ctx, companyId);
   if (calendar.ran) ctx.logger.info("Social calendar check ran", { companyId, ...calendar });
+  const readiness = await runReadinessEscalation(ctx, companyId);
+  if (readiness.enabled && (readiness.created || readiness.pibIssues || readiness.closed || readiness.missed || readiness.events)) {
+    ctx.logger.info("Social readiness escalation ran", { companyId, ...readiness, actions: readiness.actions.length });
+  }
 }
 
 function registerJob(ctx: PluginContext, key: string, run: () => Promise<unknown>) {

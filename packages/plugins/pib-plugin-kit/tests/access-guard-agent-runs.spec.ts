@@ -314,3 +314,58 @@ describe("mixed versions", () => {
 });
 
 const refused = (r: unknown) => isRefusal(r) && (r as { code: string }).code === "PERMISSION_DENIED";
+
+describe("a run woken by a plugin job's issue (PAR-17962 Q&A 11)", () => {
+  // Social's rows for the fixes the readiness issue asks for (plugin-social/src/access-table.ts), copied: the kit
+  // cannot import a plugin. The host classes a wake with no actor as `agent_service`, origin `plugin_job`, and a
+  // plugin-created issue with no creator carries no people (server test plugin-job-wake-access.test.ts).
+  const SOCIAL: AccessTable = {
+    "tool:update-post": { resource: "social.posts", action: "edit", scoped: true },
+    "tool:request-review": { resource: "social.posts", action: "edit", scoped: true },
+    "tool:schedule-post": { resource: "social.posts", action: "approve", scoped: true },
+  };
+  const job = () => sent("agent_service", [], null, "plugin_job");
+
+  function socialGuard(mode: Mode) {
+    const state = new Map<string, unknown>([["company", { mode, rev: 1, userIds: [], receivedAt: new Date().toISOString() }]]);
+    const emitted: Array<{ name: string; payload: unknown }> = [];
+    const logs: Array<{ message: string; meta: unknown }> = [];
+    const tools = new Map<string, (p: unknown, r: unknown) => Promise<ToolResult>>();
+    const ctx = {
+      state: { get: async (s: { stateKey: string }) => state.get(s.stateKey) ?? null },
+      access: { members: { list: async () => [] } },
+      db: { query: async () => [] },
+      events: { on: () => undefined, emit: async (name: string, _c: string, payload: unknown) => void emitted.push({ name, payload }) },
+      actions: { register: () => undefined },
+      tools: { register: (k: string, _d: unknown, h: (p: unknown, r: unknown) => Promise<ToolResult>) => void tools.set(k, h) },
+      logger: { info: (message: string, meta: unknown) => void logs.push({ message, meta }) },
+    } as unknown as PluginContext;
+    const guard = createAccessGuard(ctx, { pluginKey: "partnersinbiz.social", table: SOCIAL });
+    const seen: AccessCheck[] = [];
+    for (const key of Object.keys(SOCIAL)) {
+      const name = key.slice("tool:".length);
+      guard.tool(name, { displayName: name, description: name, parametersSchema: { type: "object" } }, async (_p, _r, check) => (seen.push(check), { content: name }));
+    }
+    const call = (name: string) => tools.get(name)!({}, { agentId: AGENT, runId: RUN, companyId: CO, projectId: "", ...job() });
+    return { call, emitted, logs, seen };
+  }
+
+  for (const mode of ["enforce", "report"] as const) {
+    it(`${mode}: update-post, request-review and schedule-post pass with scope all`, async () => {
+      const g = socialGuard(mode);
+      for (const name of ["update-post", "request-review", "schedule-post"]) {
+        const result = await g.call(name);
+        expect(result.error, name).toBeUndefined();
+        expect(result.content).toBe(name);
+      }
+      expect(g.seen.map((c) => c.decision.scope)).toEqual(["all", "all", "all"]);
+      expect(g.emitted.filter((e) => e.name === "access.refusal")).toEqual([]);
+      if (mode === "enforce") {
+        expect(g.logs).toContainEqual({
+          message: "Access: system work passed",
+          meta: { pluginKey: "partnersinbiz.social", companyId: CO, agentId: AGENT, runId: RUN, origin: "plugin_job", key: "tool:schedule-post", mode },
+        });
+      }
+    });
+  }
+});
