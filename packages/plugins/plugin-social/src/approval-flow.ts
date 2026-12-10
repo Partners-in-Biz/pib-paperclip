@@ -537,14 +537,15 @@ export async function recordReviewerVerdict(ctx: PluginContext, companyId: strin
   const reviewer = await reviewerAgentId(ctx, companyId);
   if (reviewer !== input.agentId) {
     // The roles copy hides a Reviewer whose status is not "ok" or whose outward-review flag is off, and a stale copy can name someone
-    // else. None of that may refuse the agent the review issue was handed to (PAR-18125): the review issue's assignee, whatever the
-    // issue's status or the issue the caller's own run is on, is the Reviewer for this post. The post's author never qualifies.
+    // else. None of that may refuse the Reviewer holding the review issue (PAR-18125): the configured Reviewer always passes; the review
+    // issue's assignee passes only while a Reviewer is configured and the reviewer stage is not yet signed for this version. After the
+    // pass the same issue goes to the delegated approver or the Social agent, who must never record a Reviewer verdict.
     const configured = (await readCompanyRoles(ctx, companyId)).roles?.reviewerAgentId ?? null;
     const issueId = await reviewIssueOf(ctx, companyId, post.id);
     const issue = issueId ? await ctx.issues.get(issueId, companyId).catch(() => null) : null;
     const assignee = issue?.assigneeAgentId ?? null;
-    const isAssignee = assignee === input.agentId && post.created_by_agent_id !== input.agentId;
-    if (!isAssignee && configured !== input.agentId) {
+    const holdsPendingReview = Boolean(configured) && assignee === input.agentId && post.created_by_agent_id !== input.agentId && (await signoffState(ctx, companyId, post)).signoffs.reviewer !== "approved";
+    if (!holdsPendingReview && configured !== input.agentId) {
       if (!configured && !assignee) throw new SocialError("This company has no Reviewer set (Setup → Team), so there is nobody to record a review verdict.");
       throw new SocialError(
         `Only the Reviewer records a review verdict. You draft and send posts for review. Expected the company's Reviewer (${configured ?? "none set"}) or the agent assigned to this post's review issue (${assignee ?? (issueId ? "nobody" : "no review issue")}); this call came from ${input.agentId}.`,
