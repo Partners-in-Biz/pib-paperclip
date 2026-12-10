@@ -578,6 +578,12 @@ export const HANDOFF_EVENTS = {
   contactEraseCompleted: "contact.erase.completed",
   /** CRM / Mailbox / Campaigns / Social → each other: consent given, withdrawn or a lawful basis noted. */
   consentRecorded: "consent.recorded",
+  /**
+   * Social → Cockpit: the scope's org posts that are 12 h or less from their time and still not scheduled
+   * (PAR-17962). Payload: `SocialPostsAtRisk`. Level-triggered: re-sent every hourly run while the list is not
+   * empty, and once with an empty list when it empties (the Cockpit then resolves its card).
+   */
+  socialPostsAtRisk: "social.posts.at-risk",
 } as const;
 
 /** Plugins that send `lead.captured` (the CRM listens to each). */
@@ -595,6 +601,31 @@ export interface ContentPublished {
   clientKind?: ClientKind | null;
   clientRef?: string | null;
   publishedAt: string;
+}
+
+/** One post in `SocialPostsAtRisk`. */
+export interface SocialPostAtRisk {
+  id: string;
+  /** The proposed time (ISO). */
+  at: string;
+  /** Missing steps, first one first: `destination`, `media`, `review`, `approval`, `schedule`. */
+  steps: string[];
+  /** The post's page (Social calendar), or null when the company has no issue prefix yet. */
+  link: string | null;
+  /** The first line of the post body, at most 80 characters. */
+  firstLine: string;
+}
+
+/** `social.posts.at-risk`: one scope's at-risk list. `posts: []` means the scope has none left. */
+export interface SocialPostsAtRisk {
+  companyId: string;
+  /** `own`, `company:<id>` or `contact:<id>`. */
+  scopeKey: string;
+  /** The client's name for a client scope; null for own work. */
+  scopeName?: string | null;
+  /** The company's local date of this run (YYYY-MM-DD). */
+  day: string;
+  posts: SocialPostAtRisk[];
 }
 
 export interface LeadCaptured {
