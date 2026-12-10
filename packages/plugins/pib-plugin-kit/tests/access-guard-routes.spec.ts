@@ -207,12 +207,15 @@ describe("access.me", () => {
     expect(await f.me({ type: "user", userId: "stranger" })).toEqual({ mode: "enforce", open: false, permissions: [] });
   });
 
-  it("enforce: an agent is answered for its run's person; no run is closed", async () => {
+  it("enforce: an agent is answered for the person the host sent; none sent, or no run, is closed (no run lookup, stage 5)", async () => {
     const f = fake("enforce");
     f.member("op", "operator", ADS_VIEW);
     f.setRun({ responsible_user_id: "op", status: "running" });
-    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN })).toEqual({ mode: "enforce", open: true, permissions: ["ads.work:view"] });
+    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN, onBehalfOfUserId: "op", onBehalfOfRestricted: false })).toEqual({ mode: "enforce", open: true, permissions: ["ads.work:view"] });
+    // PAR-17089: the run row names op, but the kit no longer reads it.
+    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN })).toEqual({ mode: "enforce", open: false, permissions: [] });
     expect(await f.me({ type: "agent", agentId: AGENT, runId: null })).toEqual({ mode: "enforce", open: false, permissions: [] });
+    expect(f.n.runs).toBe(0);
   });
 
   it("enforce: a failed members read keeps the page open with no keys (the guard still refuses behind it)", async () => {

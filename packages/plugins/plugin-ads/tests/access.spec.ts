@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import { assertPluginAccess, ACCESS_TEST_IDS, runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
-import { ACTING_PERSON_SQL, PERMISSION_DENIED, accessCompanyScope, accessGrantScope, guardProbes, isRefusal } from "@partnersinbiz/pib-plugin-kit";
+import { PERMISSION_DENIED, accessCompanyScope, accessGrantScope, guardProbes, isRefusal } from "@partnersinbiz/pib-plugin-kit";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { ACCESS_TABLE } from "../src/access-table.js";
@@ -93,13 +93,7 @@ describe("Paid ads access guard", () => {
     });
     await plugin.definition.setup(harness.ctx);
     const { get } = harness.ctx.state;
-    const { query } = harness.ctx.db;
     harness.ctx.state.get = async (scope) => (rows.has(key(scope)) ? rows.get(key(scope)) : get.call(harness.ctx.state, scope));
-    harness.ctx.db.query = (async (sql: string, params?: unknown[]) => {
-      if (sql !== ACTING_PERSON_SQL) return query.call(harness.ctx.db, sql, params);
-      const user = runs.get(params?.[0] as string);
-      return user && params?.[1] === company && params?.[2] === agent ? [{ responsible_user_id: user, status: "running" }] : [];
-    }) as typeof harness.ctx.db.query;
     const reached: string[] = [];
     guardProbes().set(manifest.id, { hidden: new Set(), reached: (k) => (reached.push(k), { content: "reached", status: 200, body: null }) });
     const outcome = async (k: (typeof MONEY_KEYS)[number], userId: string, runId: string) => {

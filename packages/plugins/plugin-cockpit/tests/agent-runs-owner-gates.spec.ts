@@ -22,6 +22,21 @@ const RUN = "c1700000-0000-4000-8000-000000000031";
 const SYSTEM_RUN = { onBehalfOfUserId: null, onBehalfOfRestricted: false, onBehalfOfKind: "agent_service" as const, onBehalfOfOrigin: "routine_schedule", onBehalfOfPeople: [] };
 const MEMBER_RUN = { onBehalfOfUserId: MEMBER, onBehalfOfRestricted: false, onBehalfOfKind: "person" as const, onBehalfOfOrigin: null, onBehalfOfPeople: [MEMBER] };
 const RUNS = [["system run", SYSTEM_RUN], ["member's run", MEMBER_RUN]] as const;
+/**
+ * Stage 5 (PAR-17089): core keeps sending the run's person in `onBehalfOfUserId` for older kits, also for a run it
+ * classed as system work or could not class. Here that person is the owner. The kit's one reader gives such a run
+ * no person, so neither gate takes it for the owner; nor a run with the owner and a member on its tasks.
+ */
+const SYSTEM_RUN_SENT_FOR_OWNER = { ...SYSTEM_RUN, onBehalfOfUserId: OWNER };
+const UNCLASSED_RUN_SENT_FOR_OWNER = { onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: "none" as const, onBehalfOfOrigin: null, onBehalfOfPeople: [OWNER] };
+const OWNER_AND_MEMBER_RUN = { onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: "person" as const, onBehalfOfOrigin: null, onBehalfOfPeople: [OWNER, MEMBER] };
+const OWNER_SENT_RUNS = [
+  ["agent_service run core still sends the owner for", SYSTEM_RUN_SENT_FOR_OWNER],
+  ["none run core still sends the owner for", UNCLASSED_RUN_SENT_FOR_OWNER],
+  ["run with the owner and a member on its tasks", OWNER_AND_MEMBER_RUN],
+] as const;
+/** The owner's own call, as core sends it since stage 1c: the positive control. */
+const OWNER_OWN = { onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: "person" as const, onBehalfOfOrigin: null, onBehalfOfPeople: [OWNER] };
 
 async function cockpit() {
   const harness = createTestHarness({ manifest, config: { browserLive: "view" } });
@@ -45,6 +60,18 @@ describe("Member Economics under enforce: refused to agent runs", () => {
   it.each(RUNS)("%s: { allowed: false }, nothing read", async (_label, run) => {
     const { harness } = await cockpit();
     expect(await harness.getData("member-economics", { companyId: OWNER_CO }, { actor: run })).toEqual({ allowed: false });
+  });
+});
+
+describe("Member Economics, stage 5: the one reader, not onBehalfOfUserId", () => {
+  it.each(OWNER_SENT_RUNS)("%s: { allowed: false }", async (_label, run) => {
+    const { harness } = await cockpit();
+    expect(await harness.getData("member-economics", { companyId: OWNER_CO }, { actor: run })).toEqual({ allowed: false });
+  });
+
+  it("the owner's own call still gets the report", async () => {
+    const { harness } = await cockpit();
+    expect(await harness.getData("member-economics", { companyId: OWNER_CO }, { actor: OWNER_OWN })).toMatchObject({ allowed: true });
   });
 });
 

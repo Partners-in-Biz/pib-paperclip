@@ -40,6 +40,7 @@ import {
   SETUP_PLUGIN,
   SETUP_STATUS_ROUTE,
   TAX_CODES,
+  callerPersonId,
   toolFail,
   toolOk,
   jobCompanyIds,
@@ -1031,8 +1032,8 @@ async function quoteHtml(ctx: PluginContext, context: PluginPerformActionContext
  * at all (`requirePerson`), and with the switch off or in `report` nothing changes.
  */
 async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, check: AccessCheck, key = ""): Promise<string | null> {
-  // The person the call works for: the host's acting person when it sent one (an agent asked by a restricted member), else the signed-in user.
-  const personId = check.caller.onBehalfOf?.userId ?? (check.caller.type === "user" ? check.caller.userId : null);
+  // The person the call works for, from the kit's one reader (PAR-16697 stage 5): the signed-in user, or an agent run's one person.
+  const personId = callerPersonId(check.caller);
   if (check.mode !== "enforce" || !personId) return null;
   const turnsOn = params.autoSend === true || params.autoSend === "true";
   const turnsOff = params.autoSend === false || params.autoSend === "false";

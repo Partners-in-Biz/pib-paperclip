@@ -27,7 +27,8 @@
  * | `linked` grant, resource not scopable             | refused, code `access_scope_not_scopable` |
  *
  * Without the fields (a core older than H3) everything stays as in the first table,
- * except for agents (below).
+ * except for agents (below). The run lookup the guard made for such an agent is gone
+ * (PAR-16697 stage 5): an agent the host sent no person for has none.
  *
  * Agent runs under `report` and `enforce` (PAR-16697 plan rev 4, "Target design" 4,
  * stage 3a): core sends the class of the run (`onBehalfOfKind`) and everyone on
@@ -66,7 +67,7 @@ import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPer
 import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
 import { hostActingPerson, type HostActingPerson } from "./acting-person.js";
-import { CANNOT_VERIFY_ACCESS, cachedAccessFor, cachedActingPerson, noteAccessReceived } from "./cache.js";
+import { CANNOT_VERIFY_ACCESS, cachedAccessFor, noteAccessReceived } from "./cache.js";
 import { ACCESS_ME_ACTION, allowedKeys, areaKeys, areasOf, type AccessMe } from "./me.js";
 import { SETUP_PLUGIN } from "../setup.js";
 import { onAccessReceived, registerAccessReceiver } from "./receiver.js";
@@ -194,12 +195,7 @@ export interface AccessGuardOptions {
   linkedCompanies?: (companyId: string, userId: string) => Promise<string[]>;
 }
 
-const RUN_REASONS = {
-  "not-found": "The run of this call was not found",
-  ended: "The run of this call has ended",
-  "no-person": "The run of this call names no person",
-  "read-failed": "Cannot verify the run of this call",
-} as const;
+const NO_PERSON = "The run of this call names no person";
 const NO_RUN = "This agent call has no run, so the person it works for is unknown";
 const NOT_OPEN = "This is not open to limited members";
 const UNKNOWN_ROUTE = "This route is not in the plugin's access table";
@@ -312,13 +308,10 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     if (host?.userId) {
       // H3: core computed the person (and checked a run a long-lived key names, H5); no run lookup.
       userId = host.userId;
-    } else if (host && caller.type === "agent") {
-      return { reason: caller.runId ? RUN_REASONS["no-person"] : NO_RUN, userId: null, unverified: false };
     } else if (caller.type === "agent") {
-      if (!caller.agentId || !caller.runId) return { reason: NO_RUN, userId: null, unverified: false };
-      const run = await cachedActingPerson(ctx, { companyId, agentId: caller.agentId, runId: caller.runId });
-      if (!run.ok) return { reason: RUN_REASONS[run.reason], userId: null, unverified: run.reason === "read-failed" };
-      userId = run.userId;
+      // No person from the host. Stage 5 (PAR-16697): the kit no longer looks the run up in core's run table for a
+      // core older than H3; such a call has no person and is refused.
+      return { reason: caller.runId ? NO_PERSON : NO_RUN, userId: null, unverified: false };
     }
     if (!userId) return { reason: "Sign in to continue", userId: null, unverified: false };
     return { access: await cachedAccessFor(ctx, companyId, userId) };

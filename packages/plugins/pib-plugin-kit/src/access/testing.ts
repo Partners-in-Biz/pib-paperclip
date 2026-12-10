@@ -47,7 +47,6 @@ import { fileURLToPath } from "node:url";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext } from "@paperclipai/plugin-sdk";
 import type { TestHarness } from "@paperclipai/plugin-sdk/testing";
 import { accessGrantScope, permissionKey } from "../permissions.js";
-import { ACTING_PERSON_SQL } from "./acting-person.js";
 import { ADMIN_ONLY, GUARDED_HANDLER, createAccessGuard, guardProbes, isAccessChange, isAdminOnly, type AccessTable, type GuardProbe } from "./guard.js";
 import { ACCESS_ME_ACTION } from "./me.js";
 import { ACCESS_UPDATED_EVENT } from "./receiver.js";
@@ -263,7 +262,6 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
     [scopeKey(accessCompanyScope(T.enforce)), { mode: "enforce", rev: 1, userIds: [], receivedAt: at }],
     [scopeKey(accessGrantScope(T.enforce, T.granted)), { allow, scopeOverrides }],
   ]);
-  const runs = new Map<string, string | null>([[T.runOwner, T.owner], [T.runOperator, T.operator], [T.runNobody, null]]);
   const companies = [T.absent, T.off, T.enforce];
   const member = (companyId: string, userId: string, role: string) => ({ id: `m-${companyId}-${userId}`, companyId, principalType: "user" as const, principalId: userId, status: "active" as const, membershipRole: role, grants: [], createdAt: at, updatedAt: at });
   harness.seed({ accessMembers: companies.flatMap((co) => [member(co, T.owner, "owner"), member(co, T.operator, "member"), member(co, T.granted, "member")]) });
@@ -271,20 +269,12 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
   let seen = 0;
   const probe: GuardProbe & { hidden: Set<string> } = { hidden: new Set(), reached: () => (seen++, { content: "access check", status: 200, body: null }) };
   const get = ctx.state.get;
-  const query = ctx.db.query;
   // The harness keeps its capability checks: the plugin's own call goes first.
   ctx.state.get = async (scope) => {
     const v = await get.call(ctx.state, scope);
     const k = scopeKey(scope);
     return rows.has(k) ? rows.get(k) : v;
   };
-  ctx.db.query = (async (sql: string, params?: unknown[]) => {
-    const out = await query.call(ctx.db, sql, params);
-    if (sql !== ACTING_PERSON_SQL) return out;
-    const [runId, companyId, agentId] = params ?? [];
-    const found = typeof runId === "string" && runs.has(runId) && companies.includes(companyId as string) && agentId === T.agent;
-    return found ? [{ responsible_user_id: runs.get(runId), status: "running" }] : [];
-  }) as typeof ctx.db.query;
 
   async function call(kind: Kind, name: string, companyId: string, who: Who): Promise<Outcome> {
     seen = 0;
@@ -392,7 +382,6 @@ export async function behaviourProblems(input: PluginAccessCheckInput & { harnes
   } finally {
     guardProbes().delete(manifest.id);
     ctx.state.get = get;
-    ctx.db.query = query;
   }
   return problems;
 }

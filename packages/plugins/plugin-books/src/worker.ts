@@ -11,6 +11,7 @@ import {
 import {
   COCKPIT_ROUTE,
   SETUP_STATUS_ROUTE,
+  actingPersonOf,
   createAccessGuard,
   createSkillSyncer,
   normalizeToolResult,
@@ -899,7 +900,9 @@ const plugin = definePlugin({
     act("propose-ad-changes", (companyId) => runProposeAdChanges(ctx, companyId));
     act("decide-ad-proposal", async (companyId, p, context) => {
       const decision = optStr(p, "decision") === "approved" ? "approved" : "rejected";
-      const decidedBy = context?.actor?.onBehalfOfUserId ?? "board";
+      // Who decided, from the kit's one reader (PAR-16697 stage 5): a person, else "board". System work and an
+      // unclassed run are never recorded as the person core still sends for them.
+      const decidedBy = actingPersonOf(context?.actor)?.userId ?? "board";
       const updated = await decideAdProposal(ctx, companyId, reqStr(p, "proposalId"), decision, decidedBy);
       if (!updated) throw new Error("Proposal not found.");
       return updated;

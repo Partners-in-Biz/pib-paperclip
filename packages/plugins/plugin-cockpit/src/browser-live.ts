@@ -16,8 +16,8 @@
  * a member who is not owner or admin. The core action route has no person-only mode, so these checks live here.
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { Issue, PluginApiRequestInput, PluginApiResponse, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import { isOwnerCompany, LOCAL_BOARD_USER_ID, roleOf, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
+import type { Issue, PluginActingPersonContext, PluginApiRequestInput, PluginApiResponse, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
+import { actingPersonOf, isOwnerCompany, LOCAL_BOARD_USER_ID, roleOf, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
 import { recordActivity } from "./activity.js";
 import { BrowserDaemonError, browserLiveSocket, parseWaiting, readBrowserDaemonStatus } from "./browser-daemon-client.js";
 import { splitWaiting } from "./browser-takeover.js";
@@ -403,12 +403,15 @@ export async function taskBrowserState(env: Env, input: { companyId: string; use
   }
 }
 
-/** The tab-visibility answer: the person is positively a signed-in, unrestricted person, then the same state function. */
-export async function browserTabVisible(env: Env, params: Record<string, unknown>, context: { actor?: { onBehalfOfUserId?: string | null; onBehalfOfRestricted?: boolean } | null }): Promise<{ visible: boolean }> {
+/**
+ * The tab-visibility answer: the person is positively a signed-in, unrestricted person, then the same state function.
+ * The person is the kit's one reader's (PAR-16697 stage 5): system work and an unclassed run have none.
+ */
+export async function browserTabVisible(env: Env, params: Record<string, unknown>, context: { actor?: PluginActingPersonContext | null }): Promise<{ visible: boolean }> {
   try {
-    const actor = context?.actor;
-    const userId = typeof actor?.onBehalfOfUserId === "string" ? actor.onBehalfOfUserId.trim() : "";
-    if (actor?.onBehalfOfRestricted !== false || !userId || userId === LOCAL_BOARD_USER_ID) return { visible: false };
+    const person = actingPersonOf(context?.actor);
+    const userId = person?.userId ?? "";
+    if (!person || person.restricted || userId === LOCAL_BOARD_USER_ID) return { visible: false };
     const companyId = typeof params.companyId === "string" ? params.companyId : "";
     const issueId = typeof params.issueId === "string" ? params.issueId : "";
     return { visible: (await taskBrowserState(env, { companyId, userId, issueId })).visible };

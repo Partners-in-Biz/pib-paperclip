@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { AccessCache, accessCacheFor, cachedAccessFor, cachedActingPerson, noteAccessReceived } from "../src/access/cache.js";
+import { AccessCache, accessCacheFor, cachedAccessFor, noteAccessReceived } from "../src/access/cache.js";
 
 const CO = "co-1";
 
@@ -141,23 +141,7 @@ describe("cachedAccessFor", () => {
   });
 });
 
-describe("cachedActingPerson", () => {
-  const RUN = { companyId: "11111111-1111-4111-8111-111111111111", agentId: "33333333-3333-4333-8333-333333333333", runId: "00000000-0000-4000-8000-000000000001" };
-
-  it("keeps a run's person per run and does not store a failed read", async () => {
-    const f = fake();
-    f.runs.push({ responsible_user_id: "u1", status: "running" });
-    f.fail.runs = true;
-    expect(await cachedActingPerson(f.ctx, RUN)).toEqual({ ok: false, reason: "read-failed" });
-    f.fail.runs = false;
-    expect(await cachedActingPerson(f.ctx, RUN)).toMatchObject({ ok: true, userId: "u1" });
-    expect(await cachedActingPerson(f.ctx, RUN)).toMatchObject({ ok: true, userId: "u1" });
-    expect(f.n.runs).toBe(2);
-    // Another agent naming the same run is a separate entry, read on its own.
-    await cachedActingPerson(f.ctx, { ...RUN, agentId: "44444444-4444-4444-8444-444444444444" });
-    expect(f.n.runs).toBe(3);
-  });
-
+describe("accessCacheFor", () => {
   it("uses one cache per plugin context", () => {
     const a = fake();
     const b = fake();

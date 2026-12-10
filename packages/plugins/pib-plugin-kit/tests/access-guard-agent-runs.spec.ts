@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginApiRequestInput, PluginContext, ToolResult } from "@paperclipai/plugin-sdk";
 import { ADMIN_ONLY, ANY_MEMBER, CHANGES_ACCESS, createAccessGuard, isAccessChange, permissionOf, type AccessCheck, type AccessTable } from "../src/access/guard.js";
 import { CANNOT_VERIFY_ACCESS } from "../src/access/cache.js";
+import { ACCESS_ME_ACTION } from "../src/access/me.js";
 import { isRefusal } from "../src/access/refusal.js";
 
 const CO = "11111111-1111-4111-8111-111111111111";
@@ -210,6 +211,16 @@ describe("agent runs under enforce, on tool, action and route", () => {
     expect(refusedWith(await everyPath(f, "view", sent(undefined, undefined, "own")), NO_CLASS)).toBe(true);
     expect(refusedWith(await everyPath(f, "view", {}), NO_CLASS)).toBe(true);
     expect(refusedWith(await everyPath(f, "view", sent("unknown-kind", [], null)), NO_CLASS)).toBe(true);
+    expect(f.n.runs).toBe(0);
+  });
+
+  it("stage 5: no run lookup for an agent the host sent no person for; access.me is closed, nothing read", async () => {
+    const f = fake("enforce");
+    f.member("own", "owner");
+    // The fake database answers any run read with a running run of the owner: the fallback used to open the page.
+    for (const fields of [{}, { runId: null }]) {
+      expect(await f.act(ACCESS_ME_ACTION, agentActor(fields))).toEqual({ mode: "enforce", open: false, permissions: [] });
+    }
     expect(f.n.runs).toBe(0);
   });
 
