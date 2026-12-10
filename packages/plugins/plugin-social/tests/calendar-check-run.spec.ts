@@ -1,0 +1,268 @@
+/**
+ * PAR-17962 T5: the calendar digest twice a day (06:00 and 14:00 local), one new issue per scope and slot, older open
+ * digests of the scope closed, the slot marker written after the work, and the readiness dry-run section.
+ * Run hour by hour against an in-memory host (issues, state, comments, wakes); posts come from a fake `ctx.db.query`.
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+
+const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false }));
+vi.mock("../src/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/config.js")>()),
+  loadSocialConfig: async () => ({ timezone: "Africa/Johannesburg", readinessEscalation: cfg.readinessEscalation }),
+}));
+vi.mock("../src/cadence.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/cadence.js")>()),
+  getCadence: async () => {
+    if (cfg.cadenceThrows) throw new Error("cadence read failed");
+    return null;
+  },
+}));
+vi.mock("../src/oauth/flow.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/oauth/flow.js")>()),
+  socialPath: async () => "/PAR/social?tab=calendar",
+}));
+vi.mock("../src/issues.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/issues.js")>()),
+  socialAssignee: async () => ({ assigneeAgentId: "agent-social", via: "social" }),
+  projectIdForRow: async () => "project-social",
+}));
+
+const { digestOrigin, digestScopeOf, runCalendarCheck, slotOf } = await import("../src/calendar-check.js");
+const { ORIGIN_KIND } = await import("../src/issues.js");
+type ReadinessAction = import("../src/readiness-escalation.js").ReadinessAction;
+
+const CO = "co-1";
+const H = 3_600_000;
+// 2026-12-10 00:07 in Johannesburg (UTC+2).
+const T0 = Date.parse("2026-12-09T22:07:00Z");
+const at = (h: number) => new Date(T0 + h * H);
+
+interface FakeIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  description: string;
+  status: string;
+  originKind?: string;
+  originId?: string | null;
+  assigneeAgentId: string | null;
+}
+
+interface PostRow {
+  id: string;
+  status: string;
+  scheduled_at: string;
+  published_at: string | null;
+  body: string;
+  client_kind: string | null;
+  client_ref: string | null;
+  client_name: string | null;
+  accounts: string | null;
+}
+
+function world() {
+  cfg.readinessEscalation = false;
+  cfg.cadenceThrows = false;
+  const issues: FakeIssue[] = [];
+  const comments: Array<{ issueId: string; body: string }> = [];
+  const wakes: string[] = [];
+  const state = new Map<string, unknown>();
+  const posts: PostRow[] = [];
+  const accounts: Array<Record<string, string | null>> = [];
+  const w = { failMarkerWrites: 0 };
+  const ctx = {
+    db: {
+      namespace: "plugin_social",
+      query: async (sql: string) => structuredClone(sql.includes(".posts p") ? posts : accounts),
+    },
+    state: {
+      get: async (k: { stateKey: string }) => structuredClone(state.get(k.stateKey) ?? null),
+      set: async (k: { stateKey: string }, value: unknown) => {
+        if (k.stateKey === "last-slot" && w.failMarkerWrites > 0) {
+          w.failMarkerWrites -= 1;
+          throw new Error("state write failed");
+        }
+        state.set(k.stateKey, structuredClone(value));
+      },
+    },
+    issues: {
+      list: async (q: { originKind?: string; originId?: string; status?: string; limit?: number; offset?: number }) =>
+        issues
+          .filter((i) => (!q.originKind || i.originKind === q.originKind) && (!q.originId || i.originId === q.originId) && (!q.status || i.status === q.status))
+          .reverse()
+          .slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 50)),
+      get: async (id: string) => issues.find((i) => i.id === id) ?? null,
+      create: async (input: Partial<FakeIssue> & { title: string }) => {
+        const n = issues.length + 1;
+        const issue: FakeIssue = { id: `iss-${n}`, identifier: `PAR-${n}`, description: "", status: "todo", assigneeAgentId: null, ...input } as FakeIssue;
+        issues.push(issue);
+        return issue;
+      },
+      update: async (id: string, patch: Partial<FakeIssue>) => Object.assign(issues.find((i) => i.id === id)!, patch),
+      createComment: async (issueId: string, body: string) => void comments.push({ issueId, body }),
+      requestWakeup: async (issueId: string) => {
+        wakes.push(issueId);
+        return { queued: true };
+      },
+    },
+    logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+  } as unknown as PluginContext;
+  const addPost = (id: string, status: string, hoursFromT0: number, body: string, scope: Partial<PostRow> = {}) =>
+    posts.push({ id: `${id}-0000-post`, status, scheduled_at: at(hoursFromT0).toISOString(), published_at: null, body, client_kind: null, client_ref: null, client_name: null, accounts: "acc-fb", ...scope });
+  const digests = () => issues.filter((i) => i.originId?.startsWith("calendar-check:"));
+  const run = (hoursFromT0: number, actions: ReadinessAction[] | null = []) => runCalendarCheck(ctx, CO, at(hoursFromT0), { readiness: actions ? { actions } : null });
+  return { w, ctx, issues, comments, wakes, state, posts, accounts, addPost, digests, run };
+}
+
+const action = (postId: string, hoursLeft: number): ReadinessAction => ({
+  postId,
+  scopeKey: "own",
+  at: at(hoursLeft + 6).toISOString(),
+  hoursLeft,
+  tiers: [72, 24, 12],
+  steps: [{ step: "media", detail: "Instagram needs an image" }, { step: "review", detail: "Still a draft." }],
+  firstLine: "Launch day for the new site.",
+});
+
+describe("slots", () => {
+  it("06:00 and 14:00 local, nothing before 06:00", () => {
+    expect([0, 5, 6, 13, 14, 23].map(slotOf)).toEqual([null, null, "06", "06", "14", "14"]);
+  });
+
+  it("reads the scope of slot ids and of the older daily ids, colons in the scope included", () => {
+    expect(digestOrigin("own", "2026-12-10", "06")).toBe("calendar-check:own:2026-12-10:06");
+    expect(digestScopeOf("calendar-check:own:2026-12-10:06")).toBe("own");
+    expect(digestScopeOf("calendar-check:own:2026-12-05")).toBe("own");
+    expect(digestScopeOf("calendar-check:company:abc:2026-12-10:14")).toBe("company:abc");
+    expect(digestScopeOf("readiness-pib:own:2026-12-10")).toBeNull();
+  });
+});
+
+describe("the digest twice a day", () => {
+  it("runs at the first hourly run at or after 06:00 and 14:00 local, never twice in one slot", async () => {
+    const t = world();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    expect((await t.run(5)).ran).toBe(false); // 05:07
+    expect(await t.run(6)).toMatchObject({ ran: true, slot: "06", opened: 1, closed: 0 }); // 06:07
+    for (const h of [7, 8, 13]) expect((await t.run(h)).ran).toBe(false);
+    expect(await t.run(14)).toMatchObject({ ran: true, slot: "14", opened: 1, closed: 1 }); // 14:07
+    for (const h of [15, 20, 23]) expect((await t.run(h)).ran).toBe(false);
+    expect(t.digests().map((i) => i.originId)).toEqual(["calendar-check:own:2026-12-10:06", "calendar-check:own:2026-12-10:14"]);
+    expect(t.digests()[1]).toMatchObject({ originKind: ORIGIN_KIND, assigneeAgentId: "agent-social", status: "todo" });
+    expect(t.digests()[1]!.title).toContain("Social calendar check 2026-12-10 14:00: 1 missed");
+    expect(t.wakes).toEqual(["iss-1", "iss-2"]);
+    // Next day 06:00 opens a new one and closes the 14:00 one.
+    expect(await t.run(30)).toMatchObject({ ran: true, slot: "06", opened: 1, closed: 1 });
+    expect(t.digests().map((i) => i.status)).toEqual(["done", "done", "todo"]);
+  });
+
+  it("14:00 closes the same day's 06:00 issue with a link to the new one, and never adds a report to an older issue", async () => {
+    const t = world();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    await t.run(6);
+    const morning = t.digests()[0]!;
+    await t.run(14);
+    const afternoon = t.digests()[1]!;
+    expect(morning.status).toBe("done");
+    expect(afternoon.status).toBe("todo");
+    const onMorning = t.comments.filter((c) => c.issueId === morning.id);
+    expect(onMorning).toEqual([{ issueId: morning.id, body: "Replaced by [PAR-2](/PAR/issues/PAR-2), the 2026-12-10 14:00 calendar check. Closing this issue." }]);
+    expect(t.comments.filter((c) => c.issueId === afternoon.id)).toEqual([]);
+  });
+
+  it("closes an older open daily digest of the scope (the PAR-16533 case), and one of a scope with nothing to report", async () => {
+    const t = world();
+    t.issues.push({ id: "old-own", identifier: "PAR-16533", title: "Social calendar check 2026-12-05", description: "", status: "blocked", originKind: ORIGIN_KIND, originId: "calendar-check:own:2026-12-05", assigneeAgentId: "agent-rhea" });
+    t.issues.push({ id: "old-client", identifier: "PAR-900", title: "Acme: Social calendar check", description: "", status: "todo", originKind: ORIGIN_KIND, originId: "calendar-check:company:acme:2026-12-09", assigneeAgentId: "agent-rhea" });
+    t.issues.push({ id: "other", identifier: "PAR-901", title: "Readiness", description: "", status: "todo", originKind: ORIGIN_KIND, originId: "readiness-pib:own:2026-12-10", assigneeAgentId: null });
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    expect(await t.run(6)).toMatchObject({ opened: 1, closed: 2 });
+    expect(t.issues.find((i) => i.id === "old-own")!.status).toBe("done");
+    expect(t.comments.filter((c) => c.issueId === "old-own").map((c) => c.body)).toEqual([expect.stringMatching(/^Replaced by \[PAR-4\]/)]);
+    expect(t.issues.find((i) => i.id === "old-client")!.status).toBe("done");
+    expect(t.comments.find((c) => c.issueId === "old-client")!.body).toBe("The 2026-12-10 06:00 calendar check found nothing to report for this scope. Closing this issue.");
+    expect(t.issues.find((i) => i.id === "other")!.status).toBe("todo");
+  });
+
+  it("a scope whose run failed keeps its older digest open", async () => {
+    const t = world();
+    t.issues.push({ id: "old-own", identifier: "PAR-16533", title: "old", description: "", status: "todo", originKind: ORIGIN_KIND, originId: "calendar-check:own:2026-12-09:14", assigneeAgentId: null });
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    // The cadence is read for a scope with accounts; that read throws.
+    t.accounts.push({ id: "acc-fb", platform: "facebook", display_name: "PIB", client_kind: null, client_ref: null, client_name: null });
+    cfg.cadenceThrows = true;
+    expect(await t.run(6)).toMatchObject({ ran: true, opened: 0, closed: 0 });
+    expect(t.issues.find((i) => i.id === "old-own")!.status).toBe("todo");
+  });
+
+  it("writes the slot marker after the work: a crash after the create opens no second issue on the next run", async () => {
+    const t = world();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    t.w.failMarkerWrites = 1;
+    expect((await t.run(6)).ran).toBe(false); // the marker write threw after the issue was created
+    expect(t.digests()).toHaveLength(1);
+    expect(t.state.get("last-slot")).toBeUndefined();
+    expect(await t.run(7)).toMatchObject({ ran: true, slot: "06", opened: 0, closed: 0 });
+    expect(t.digests()).toHaveLength(1);
+    expect(t.wakes).toEqual(["iss-1"]);
+    expect(t.state.get("last-slot")).toBe("2026-12-10:06");
+    expect((await t.run(8)).ran).toBe(false);
+  });
+
+  it("a slot's issue a person already closed is not opened again", async () => {
+    const t = world();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    t.w.failMarkerWrites = 1;
+    await t.run(6);
+    t.digests()[0]!.status = "done";
+    expect(await t.run(7)).toMatchObject({ ran: true, opened: 0 });
+    expect(t.digests()).toHaveLength(1);
+  });
+});
+
+describe("the digest text", () => {
+  it("has no upcoming section: a draft due in 20 h alone opens nothing", async () => {
+    const t = world();
+    t.addPost("c", "review", 26, "Your app should work with no signal at all.");
+    expect(await t.run(6, [])).toMatchObject({ ran: true, opened: 0 });
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    await t.run(14, []);
+    const text = t.digests()[0]!.description;
+    expect(text).not.toContain("Next 48 hours");
+    expect(text).not.toContain("c-0000-p");
+    expect(text).toContain("## Missed");
+  });
+
+  it("lists the readiness dry run while the switch is off, and opens a digest for it alone", async () => {
+    const t = world();
+    t.addPost("d", "draft", 17, "Launch day for the new site.");
+    expect(await t.run(6, [action("d-0000-post", 11)])).toMatchObject({ opened: 1 });
+    const issue = t.digests()[0]!;
+    expect(issue.title).toContain("1 to escalate (dry run)");
+    expect(issue.description).toContain("## Readiness (dry run)");
+    expect(issue.description).toContain("`d-0000-p`");
+    expect(issue.description).toContain("would open: creator issue, PiB line, Peet's card");
+    expect(issue.description).toContain("missing: media, review");
+  });
+
+  it("the dry-run section says so when there is nothing to escalate, or the dry run did not run", async () => {
+    const t = world();
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    await t.run(6, []);
+    expect(t.digests()[0]!.description).toContain("## Readiness (dry run)");
+    expect(t.digests()[0]!.description).toContain("- Nothing: no post in this scope");
+    await t.run(14, null);
+    expect(t.digests()[1]!.description).toContain("- The dry run did not run this time");
+  });
+
+  it("has no dry-run section while the switch is on, even when actions are passed", async () => {
+    const t = world();
+    cfg.readinessEscalation = true;
+    t.addPost("a", "draft", -30, "Zetamac or Velox? Different jobs for different minds.");
+    await t.run(6, [action("a-0000-post", 11)]);
+    const issue = t.digests()[0]!;
+    expect(issue.description).not.toContain("Readiness (dry run)");
+    expect(issue.title).not.toContain("dry run");
+  });
+});

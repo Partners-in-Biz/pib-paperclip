@@ -1,14 +1,18 @@
 /**
- * The daily calendar check (Peet, 17 Nov 2026: "how can things get scheduled that are not ready to go out?").
+ * The calendar check (Peet, 17 Nov 2026: "how can things get scheduled that are not ready to go out?"), twice a day
+ * since PAR-17962 T5.
  *
  * Only a `scheduled` post is ever published. A draft, a post in review or an approved post without a schedule keeps a
  * proposed time and sits on the calendar at that slot, so nobody noticed when the slot passed, and copies of one post piled
- * up next to the copy that went out. Once a day (first hourly upkeep after 06:00 in the company's time zone) this lists, per
- * scope, on one issue for the Social agent:
+ * up next to the copy that went out. Twice a day (the first hourly upkeep at or after 06:00 and at or after 14:00 in the
+ * company's time zone) this lists, per scope, on a new issue for the Social agent:
  * - missed: proposed time passed, never approved (last 14 days);
- * - next 48 hours: proposed, not approved yet (it will not go out unless it is approved in time);
  * - same opening: posts in the same scope with the same first words (a stale copy of a post that went out, or two
- *   scheduled copies that would both publish to one account).
+ *   scheduled copies that would both publish to one account);
+ * - free cadence slots;
+ * - while the readiness escalation is switched off, what it would do (dry run). Posts not approved yet for the coming
+ *   days are the escalation's job (`readiness-escalation.ts`), so the digest no longer lists them.
+ * Each run opens one issue per scope (never a comment on an older one) and closes the scope's older open digests.
  * It changes no post: a proposed time is part of the content hash, so clearing it would void the Reviewer's pass. The
  * agent archives copies (`archive-post`) and moves or chases the rest.
  */
@@ -19,19 +23,17 @@ import { iso, table } from "./db.js";
 import { clip } from "./domain.js";
 import { createIssueSafely, ORIGIN_KIND, projectIdForRow, socialAssignee } from "./issues.js";
 import { socialPath } from "./oauth/flow.js";
-import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { cadenceGaps, cadenceSection, getCadence } from "./cadence.js";
 import { PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
 import { whenText } from "./schedule.js";
-import { NOT_SCHEDULED } from "./readiness.js";
+import { inlineText, NOT_SCHEDULED, type EscalationTier } from "./readiness.js";
+import type { ReadinessAction } from "./readiness-escalation.js";
 
 const DAY_MS = 86_400_000;
 /** How far back a missed post is still listed. */
 export const MISSED_WINDOW_MS = 14 * DAY_MS;
-/** How far ahead a post that is not approved yet is listed. */
-export const UPCOMING_WINDOW_MS = 2 * DAY_MS;
-/** Hour of the company's day from which the check runs (it runs once a day). */
-export const CHECK_HOUR = 6;
+/** Hours of the company's day from which the check runs: one digest per slot, at the first hourly run at or after it. */
+export const CHECK_SLOTS = [6, 14] as const;
 /** Characters of the normalised opening that make two posts "the same opening". */
 export const OPENING_CHARS = 40;
 const MAX_LINES = 40;
@@ -58,7 +60,6 @@ export interface DuplicateGroup {
 
 export interface CalendarFindings {
   missed: CalendarRow[];
-  upcoming: CalendarRow[];
   duplicates: DuplicateGroup[];
 }
 
@@ -71,15 +72,11 @@ export function openingOf(body: string): string | null {
 /** What the check reports for one scope's rows. Pure. */
 export function calendarFindings(rows: CalendarRow[], now: number): CalendarFindings {
   const missed: CalendarRow[] = [];
-  const upcoming: CalendarRow[] = [];
   const byOpening = new Map<string, CalendarRow[]>();
   for (const row of rows) {
     const at = Date.parse(row.at);
     if (!Number.isFinite(at)) continue;
-    if (NOT_SCHEDULED.has(row.status)) {
-      if (at < now && at >= now - MISSED_WINDOW_MS) missed.push(row);
-      else if (at >= now && at <= now + UPCOMING_WINDOW_MS) upcoming.push(row);
-    }
+    if (NOT_SCHEDULED.has(row.status) && at < now && at >= now - MISSED_WINDOW_MS) missed.push(row);
     const opening = openingOf(row.body);
     if (opening) byOpening.set(`${row.scopeKey}|${opening}`, [...(byOpening.get(`${row.scopeKey}|${opening}`) ?? []), row]);
   }
@@ -95,12 +92,12 @@ export function calendarFindings(rows: CalendarRow[], now: number): CalendarFind
   }
   const byTime = (a: CalendarRow, b: CalendarRow) => a.at.localeCompare(b.at);
   duplicates.sort((a, b) => Number(b.doublePublish) - Number(a.doublePublish) || a.rows[0]!.at.localeCompare(b.rows[0]!.at));
-  return { missed: missed.sort(byTime), upcoming: upcoming.sort(byTime), duplicates };
+  return { missed: missed.sort(byTime), duplicates };
 }
 
 /** True when there is nothing to report. Pure. */
 export function findingsEmpty(f: CalendarFindings): boolean {
-  return f.missed.length === 0 && f.upcoming.length === 0 && f.duplicates.length === 0;
+  return f.missed.length === 0 && f.duplicates.length === 0;
 }
 
 function statusText(status: string): string {
@@ -115,8 +112,26 @@ function capped(lines: string[]): string[] {
   return lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES), `- … and ${lines.length - MAX_LINES} more (list-posts shows them all).`] : lines;
 }
 
-/** The issue text for one scope. Pure. */
-export function calendarCheckDescription(f: CalendarFindings, timeZone: string, pagePath: string | null, fill: string[] = []): string {
+const TIER_WORDS: Record<EscalationTier, string> = { 72: "creator issue", 24: "PiB line", 12: "Peet's card" };
+
+/**
+ * The "Readiness (dry run)" lines for one scope: what the escalation would do in this run while it is switched off.
+ * `actions` null: the dry run did not run. Pure.
+ */
+export function readinessDryRunSection(actions: ReadinessAction[] | null, timeZone: string): string[] {
+  const out = ["## Readiness (dry run)", "The readiness escalation is switched off (`readinessEscalation`), so nobody was told about these posts. Switched on, this run would have done:", ""];
+  if (!actions) return [...out, "- The dry run did not run this time; the next check tries again.", ""];
+  if (!actions.length) return [...out, "- Nothing: no post in this scope is within 72 h of its time and still not scheduled.", ""];
+  const lines = actions.map((a) => {
+    const would = a.tiers.length ? a.tiers.map((t) => TIER_WORDS[t]).join(", ") : "nothing new (already told)";
+    const steps = a.steps.map((s) => s.step).join(", ");
+    return `- ${whenText(a.at, timeZone)} · ${a.hoursLeft} h left · \`${a.postId.slice(0, 8)}\` · would open: ${would} · missing: ${steps} · ${inlineText(a.firstLine, 80)}`;
+  });
+  return [...out, ...capped(lines), ""];
+}
+
+/** The issue text for one scope. `readiness` is the dry-run section (`readinessDryRunSection`), empty when the switch is on. Pure. */
+export function calendarCheckDescription(f: CalendarFindings, timeZone: string, pagePath: string | null, fill: string[] = [], readiness: string[] = []): string {
   const out: string[] = [
     "Only a **scheduled** post is published. Drafts, posts in review and approved posts without a schedule only *propose* a time: the calendar shows them at that slot (dashed), but nothing goes out until the post is approved and scheduled.",
     "",
@@ -131,20 +146,36 @@ export function calendarCheckDescription(f: CalendarFindings, timeZone: string, 
     out.push("## Missed: the proposed time passed, never approved", "Each one either gets a new time (`update-post`, then `request-review` again) or, when it is a stale copy or no longer wanted, `archive-post` (reversible).", "");
     out.push(...capped(f.missed.map((row) => line(row, timeZone))), "");
   }
-  if (f.upcoming.length) {
-    out.push("## Next 48 hours, not approved yet", "These go out only if they are approved before their time. Get each through review and approval, or move it.", "");
-    out.push(...capped(f.upcoming.map((row) => line(row, timeZone))), "");
-  }
   const copies = f.duplicates.filter((g) => !g.doublePublish);
   if (copies.length) {
     out.push("## Same opening on the calendar", "Posts in this scope that start with the same words. Keep the one that is going out (or went out) and `archive-post` the stale copies; rewrite the opening if both should stay.", "");
     for (const group of copies.slice(0, 15)) out.push(...group.rows.map((row) => line(row, timeZone)), "");
   }
-  out.push(pagePath ? `Open the calendar: [Social → Posts](${pagePath})` : "Open the calendar on the Social page → Posts.", "Close this issue when each line is dealt with. A new check runs tomorrow.");
+  out.push(...readiness);
+  out.push(
+    pagePath ? `Open the calendar: [Social → Posts](${pagePath})` : "Open the calendar on the Social page → Posts.",
+    "Close this issue when each line is dealt with. The next check (06:00 and 14:00) opens a new issue and closes this one.",
+  );
   return out.join("\n");
 }
 
-const STATE = (companyId: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "social-calendar-check", stateKey: "last-day" });
+/** The last slot reported, `<day>:<HH>`; written after the slot's work. */
+const STATE = (companyId: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "social-calendar-check", stateKey: "last-slot" });
+
+/** The slot the local hour falls in (`"06"` or `"14"`), null before the first. Pure. */
+export function slotOf(hour: number): string | null {
+  const slot = [...CHECK_SLOTS].reverse().find((h) => hour >= h);
+  return slot === undefined ? null : String(slot).padStart(2, "0");
+}
+
+export const DIGEST_ORIGIN = "calendar-check:";
+export const digestOrigin = (scopeKey: string, day: string, slot: string) => `${DIGEST_ORIGIN}${scopeKey}:${day}:${slot}`;
+
+/** The scope of a digest issue's `originId`, slot ids (`...:<day>:<HH>`) and the older daily ones (`...:<day>`). Pure. */
+export function digestScopeOf(originId: string): string | null {
+  const m = /^calendar-check:(.+):\d{4}-\d{2}-\d{2}(?::\d{2})?$/.exec(originId);
+  return m ? m[1]! : null;
+}
 
 /** The company's calendar day and hour. Pure. */
 export function localDayHour(now: Date, timeZone: string): { day: string; hour: number } {
@@ -180,25 +211,63 @@ interface AccountQueryRow {
 
 type ScopeRow = Pick<QueryRow, "client_kind" | "client_ref" | "client_name">;
 
-const OPEN_ISSUE = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
-const ISSUE_STATE = (companyId: string, scopeKey: string) => ({ scopeKind: "company" as const, scopeId: companyId, namespace: "social-calendar-check", stateKey: `issue:${scopeKey}` });
+const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked"] as const;
+const PAGE = 200;
+
+interface DigestIssue {
+  id: string;
+  originId: string;
+  scopeKey: string;
+}
+
+/** Open Social digest issues of the company, every open status, paged. */
+async function openDigestIssues(ctx: PluginContext, companyId: string): Promise<DigestIssue[]> {
+  const out: DigestIssue[] = [];
+  for (const status of OPEN_STATUSES) {
+    for (let offset = 0; offset < PAGE * 20; offset += PAGE) {
+      const page = await ctx.issues.list({ companyId, originKind: ORIGIN_KIND, status, limit: PAGE, offset });
+      for (const issue of page) {
+        const originId = (issue as { originId?: string | null }).originId ?? "";
+        const scopeKey = digestScopeOf(originId);
+        if (scopeKey) out.push({ id: issue.id, originId, scopeKey });
+      }
+      if (page.length < PAGE) break;
+    }
+  }
+  return out;
+}
+
+function issueLink(issue: { id: string; identifier?: string | null }): string {
+  const ident = issue.identifier;
+  return ident ? `[${ident}](/${ident.split("-")[0]}/issues/${ident})` : `issue \`${issue.id.slice(0, 8)}\``;
+}
+
+export interface CalendarCheckRun {
+  ran: boolean;
+  slot: string | null;
+  opened: number;
+  closed: number;
+}
 
 /**
- * Runs the check once a day per company: the first call at or after CHECK_HOUR local time reports, per scope with
- * findings or cadence gaps, to the Social agent. A scope whose check issue from an earlier day is still open gets the
- * new report as a comment there (and a wake-up) instead of a second issue. Never throws.
+ * Runs the check twice a day per company: the first call at or after each slot (06:00, 14:00 local) reports, per scope
+ * with findings, cadence gaps or (switch off) readiness dry-run lines, on a new issue for the Social agent, and closes
+ * every older open digest issue of that scope. The slot is marked done after the work; before creating, the issue is
+ * looked up by `originId` in every status, so a run after a crash never opens a second one. `readiness` is this hour's
+ * escalation run (its actions are the dry run). Never throws.
  */
-export async function runCalendarCheck(ctx: PluginContext, companyId: string, now: Date = new Date()): Promise<{ ran: boolean; opened: number; commented: number }> {
-  const none = { ran: false, opened: 0, commented: 0 };
+export async function runCalendarCheck(ctx: PluginContext, companyId: string, now: Date = new Date(), opts: { readiness?: { actions: ReadinessAction[] } | null } = {}): Promise<CalendarCheckRun> {
+  const none: CalendarCheckRun = { ran: false, slot: null, opened: 0, closed: 0 };
   try {
     const config = await loadSocialConfig(ctx, companyId);
     const timeZone = config.timezone || "UTC";
     const { day, hour } = localDayHour(now, timeZone);
-    if (hour < CHECK_HOUR) return none;
+    const slot = slotOf(hour);
+    if (!slot) return none;
+    const slotKey = `${day}:${slot}`;
     const last = await ctx.state.get(STATE(companyId)).catch(() => null);
-    if (last === day) return none;
-    // Mark the day first: a failure below must not report every hour.
-    await ctx.state.set(STATE(companyId), day);
+    if (last === slotKey) return none;
+    const dryRun = config.readinessEscalation ? null : (opts.readiness?.actions ?? null);
     const [rows, accountRows] = await Promise.all([
       ctx.db.query<QueryRow>(
         `SELECT p.id, p.status, p.scheduled_at, p.published_at, p.body, p.client_kind, p.client_ref, p.client_name,
@@ -233,54 +302,83 @@ export async function runCalendarCheck(ctx: PluginContext, companyId: string, no
       entry.rows.push({ id: row.id, status: row.status, at, body: row.body ?? "", scopeKey: key, accounts: row.accounts ? row.accounts.split(",") : [] });
     }
     for (const account of accountRows) entryFor(account).entry.accounts.push(account);
+    const label = `${day} ${slot}:00`;
     let opened = 0;
-    let commented = 0;
+    // Per scope: the digest of this slot (when it reported), or why it did not; a failed scope keeps its older digest open.
+    const current = new Map<string, { originId: string; link: string }>();
+    const failed = new Set<string>();
     for (const [scopeKey, { rows: scoped, sample, accounts }] of byScope) {
-      const scope = scopeOfRow(sample);
-      // The 14-day look-back belongs to the findings; the cadence counts every row it is given.
-      const findings = calendarFindings(scoped.filter((r) => Date.parse(r.at) <= now.getTime() + 3 * DAY_MS), now.getTime());
-      const cadence = accounts.length ? await getCadence(ctx, companyId, scope) : null;
-      const names = new Map(accounts.map((a) => [a.id, `${PLATFORM_LABELS[a.platform as SocialPlatform] ?? a.platform} (${a.display_name})`]));
-      const gaps = cadence ? cadenceGaps(cadence, accounts.map((a) => ({ id: a.id, platform: a.platform, name: names.get(a.id)! })), scoped.map((r) => ({ at: r.at, accounts: r.accounts })), now, timeZone) : [];
-      const fill = cadence ? cadenceSection(cadence, gaps, names) : [];
-      const freeSlots = gaps.reduce((n, d) => n + d.free.length, 0);
-      if (findingsEmpty(findings) && freeSlots === 0) continue;
       try {
-        const pagePath = await socialPath(ctx, companyId, { tab: "calendar" }, scope).catch(() => null);
-        const counts = [freeSlots ? `${freeSlots} free slots to fill` : "", findings.missed.length ? `${findings.missed.length} missed` : "", findings.upcoming.length ? `${findings.upcoming.length} not approved for the next 48 h` : "", findings.duplicates.length ? `${findings.duplicates.length} same-opening groups` : ""].filter(Boolean).join(", ");
-        const description = calendarCheckDescription(findings, timeZone, pagePath, fill);
-        const existing = await ctx.state.get(ISSUE_STATE(companyId, scopeKey)).catch(() => null);
-        if (typeof existing === "string" && existing) {
-          const issue = (await ctx.issues.get(existing, companyId).catch(() => null)) as { status?: string; assigneeAgentId?: string | null } | null;
-          if (issue && OPEN_ISSUE.has(String(issue.status))) {
-            await ctx.issues.createComment(existing, `**Calendar check ${day}: ${counts}**\n\n${description}`, companyId);
-            if (issue.assigneeAgentId) await wakeIssue(ctx, existing, companyId, "Daily social calendar check");
-            commented += 1;
-            continue;
-          }
+        const scope = scopeOfRow(sample);
+        // The 14-day look-back belongs to the findings; the cadence counts every row it is given.
+        const findings = calendarFindings(scoped.filter((r) => Date.parse(r.at) <= now.getTime() + 3 * DAY_MS), now.getTime());
+        const cadence = accounts.length ? await getCadence(ctx, companyId, scope) : null;
+        const names = new Map(accounts.map((a) => [a.id, `${PLATFORM_LABELS[a.platform as SocialPlatform] ?? a.platform} (${a.display_name})`]));
+        const gaps = cadence ? cadenceGaps(cadence, accounts.map((a) => ({ id: a.id, platform: a.platform, name: names.get(a.id)! })), scoped.map((r) => ({ at: r.at, accounts: r.accounts })), now, timeZone) : [];
+        const fill = cadence ? cadenceSection(cadence, gaps, names) : [];
+        const freeSlots = gaps.reduce((n, d) => n + d.free.length, 0);
+        const wouldEscalate = dryRun ? dryRun.filter((a) => a.scopeKey === scopeKey) : [];
+        if (findingsEmpty(findings) && freeSlots === 0 && wouldEscalate.length === 0) continue;
+        const originId = digestOrigin(scopeKey, day, slot);
+        // Every status: a crash after the create, or a person who already closed this slot's issue, opens nothing new.
+        const existing = (await ctx.issues.list({ companyId, originKind: ORIGIN_KIND, originId, limit: 5 }))[0] ?? null;
+        if (existing) {
+          current.set(scopeKey, { originId, link: issueLink(existing) });
+          continue;
         }
+        const pagePath = await socialPath(ctx, companyId, { tab: "calendar" }, scope).catch(() => null);
+        const counts = [freeSlots ? `${freeSlots} free slots to fill` : "", findings.missed.length ? `${findings.missed.length} missed` : "", findings.duplicates.length ? `${findings.duplicates.length} same-opening groups` : "", wouldEscalate.length ? `${wouldEscalate.length} to escalate (dry run)` : ""].filter(Boolean).join(", ");
+        const readiness = config.readinessEscalation ? [] : readinessDryRunSection(dryRun ? wouldEscalate : null, timeZone);
+        const description = calendarCheckDescription(findings, timeZone, pagePath, fill, readiness);
         const assignee = await socialAssignee(ctx, companyId);
         const created = await createIssueSafely(ctx, {
           companyId,
           projectId: await projectIdForRow(ctx, companyId, sample),
-          title: `${clientPrefix(sample)}Social calendar check ${day}: ${counts}`,
+          title: `${clientPrefix(sample)}Social calendar check ${label}: ${counts}`,
           description,
           priority: findings.duplicates.some((g) => g.doublePublish) ? "high" : "medium",
           originKind: ORIGIN_KIND,
-          originId: `calendar-check:${scopeKey}:${day}`,
+          originId,
           assigneeAgentId: assignee.assigneeAgentId,
           assigneeUserId: assignee.assigneeUserId,
-          wakeReason: "Daily social calendar check",
+          wakeReason: `Social calendar check (${slot}:00)`,
         });
-        await ctx.state.set(ISSUE_STATE(companyId, scopeKey), created.id).catch(() => undefined);
+        const issue = (await ctx.issues.get(created.id, companyId).catch(() => null)) as { identifier?: string | null } | null;
+        current.set(scopeKey, { originId, link: issueLink({ id: created.id, identifier: issue?.identifier }) });
         opened += 1;
       } catch (error) {
+        failed.add(scopeKey);
         ctx.logger.info("Social calendar check issue not opened", { companyId, scope: scopeKey, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return { ran: true, opened, commented };
+    const closed = await closeOlderDigests(ctx, companyId, label, current, failed);
+    await ctx.state.set(STATE(companyId), slotKey);
+    return { ran: true, slot, opened, closed };
   } catch (error) {
     ctx.logger.info("Social calendar check skipped", { companyId, error: error instanceof Error ? error.message : String(error) });
     return none;
   }
+}
+
+/** Closes every open digest issue that is not this slot's, scope by scope. A scope whose run failed is left as it is. */
+async function closeOlderDigests(ctx: PluginContext, companyId: string, label: string, current: Map<string, { originId: string; link: string }>, failed: Set<string>): Promise<number> {
+  let closed = 0;
+  const open = await openDigestIssues(ctx, companyId).catch((error: unknown) => {
+    ctx.logger.info("Social calendar check: open digests not listed", { companyId, error: error instanceof Error ? error.message : String(error) });
+    return [] as DigestIssue[];
+  });
+  for (const issue of open) {
+    if (failed.has(issue.scopeKey)) continue;
+    const now = current.get(issue.scopeKey);
+    if (now?.originId === issue.originId) continue;
+    const why = now ? `Replaced by ${now.link}, the ${label} calendar check.` : `The ${label} calendar check found nothing to report for this scope.`;
+    try {
+      await ctx.issues.createComment(issue.id, `${why} Closing this issue.`, companyId);
+      await ctx.issues.update(issue.id, { status: "done" }, companyId);
+      closed += 1;
+    } catch (error) {
+      ctx.logger.info("Social calendar check: older digest not closed", { companyId, issueId: issue.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return closed;
 }

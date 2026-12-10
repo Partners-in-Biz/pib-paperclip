@@ -696,12 +696,13 @@ async function hourlyUpkeep(ctx: PluginContext, companyId: string): Promise<void
   await tryLinkSocialHire(ctx, companyId);
   const plans = await planSweep(ctx, companyId);
   if (plans.opened) ctx.logger.info("Social plan sweep opened first plans", { companyId, ...plans });
-  const calendar = await runCalendarCheck(ctx, companyId);
-  if (calendar.ran) ctx.logger.info("Social calendar check ran", { companyId, ...calendar });
+  // The escalation runs first: while it is switched off, its actions are the calendar digest's dry-run section.
   const readiness = await runReadinessEscalation(ctx, companyId);
   if (readiness.enabled && (readiness.created || readiness.pibIssues || readiness.closed || readiness.missed || readiness.events)) {
     ctx.logger.info("Social readiness escalation ran", { companyId, ...readiness, actions: readiness.actions.length });
   }
+  const calendar = await runCalendarCheck(ctx, companyId, new Date(), { readiness });
+  if (calendar.ran) ctx.logger.info("Social calendar check ran", { companyId, ...calendar });
 }
 
 function registerJob(ctx: PluginContext, key: string, run: () => Promise<unknown>) {
