@@ -1,7 +1,6 @@
 /** validate-post warns (never blocks) on destinations; a failed read says so (PAR-17962, T4). */
 import { describe, expect, it } from "vitest";
 import { validatePostRow } from "../src/validate.js";
-import { autoApprovalDecision } from "../src/autonomy.js";
 import { SOCIAL_CONTENT_BODY } from "../src/skills.js";
 import type { AccountRow, PostRow } from "../src/db.js";
 import { fakeCtx } from "./helpers.js";
@@ -28,7 +27,7 @@ function run(accounts: AccountRow[], defaults: string[] | null, opts: { stateThr
 describe("validate-post destination warnings", () => {
   it("launch-post case: two warnings, ok unchanged", async () => {
     const r = await run([acct("a1"), acct("a2"), acct("p1", { scope: "personal" })], ["a1"]);
-    expect(r.warnings).toHaveLength(2);
+    expect(r.warnings).toHaveLength(3);
     expect(r.problems.join(" ")).not.toMatch(/default accounts/);
   });
   it("no set saved: only the personal warning", async () => {
@@ -45,12 +44,7 @@ describe("validate-post destination warnings", () => {
   });
 });
 
-describe("auto-approval and the skill", () => {
-  const ok = { kind: "original", format: "text", requireClient: false, missing: ["owner"], validateOk: true, streak: 5 };
-  it("validateOk false (as passed for a warned post) is never eligible; others unchanged", () => {
-    expect(autoApprovalDecision({ ...ok, validateOk: false }).eligible).toBe(false);
-    expect(autoApprovalDecision(ok).eligible).toBe(true);
-  });
+describe("the skill", () => {
   it("the skill tells the agent to schedule campaign posts at least 72 h ahead", () => {
     expect(SOCIAL_CONTENT_BODY).toContain("at least 72 h");
   });

@@ -1,6 +1,6 @@
 /** Default destination set: the pure warnings and `set-default-destinations` (PAR-17962, T4). */
 import { describe, expect, it } from "vitest";
-import { destinationWarnings, getDefaultDestinations, setDefaultDestinationsRecord } from "../src/default-destinations.js";
+import { destinationWarnings, isPersonalAccount, getDefaultDestinations, setDefaultDestinationsRecord } from "../src/default-destinations.js";
 import type { AccountRow } from "../src/db.js";
 import { ACCESS_TABLE } from "../src/access-table.js";
 import { SOCIAL_TOOLS } from "../src/tools.js";
@@ -20,15 +20,19 @@ function setup(accounts: AccountRow[]) {
 }
 
 describe("destinationWarnings", () => {
-  it("launch-post case: an account outside the set and a personal account give two warnings", () => {
-    const w = destinationWarnings([acct("a1"), acct("a2"), acct("p1", { scope: "personal" })], ["a1"], true);
+  it("launch-post case: a personal account outside the set gives two warnings (one each way)", () => {
+    const w = destinationWarnings([acct("a1"), acct("p1", { meta: { kind: "person" } })], ["a1"], true);
     expect(w).toHaveLength(2);
-    expect(w[0]).toContain("outside this scope's default accounts");
-    expect(w[1]).toContain("personal account");
+    expect(w.some((x) => x.includes("outside this scope's default accounts"))).toBe(true);
+    expect(w.some((x) => x.includes("personal account"))).toBe(true);
   });
   it("no set saved: only the personal warning", () => {
     expect(destinationWarnings([acct("a1"), acct("p1", { scope: "personal" })], null, true)).toHaveLength(1);
     expect(destinationWarnings([acct("a1")], null, true)).toEqual([]);
+  });
+  it("an org account with meta.kind=person counts as personal; a plain org account does not", () => {
+    expect(isPersonalAccount(acct("p", { meta: { kind: "person" } }))).toBe(true);
+    expect(isPersonalAccount(acct("o", { meta: { kind: "organization" } }))).toBe(false);
   });
   it("a personal post to a personal account is not warned", () => {
     expect(destinationWarnings([acct("p1", { scope: "personal" })], null, false)).toEqual([]);
@@ -45,9 +49,10 @@ describe("set-default-destinations", () => {
     expect(await getDefaultDestinations(ctx, "co", null)).toBeNull();
   });
   it("refuses another scope's account and a personal account", async () => {
-    const { ctx } = setup([acct("other", { client_kind: "company", client_ref: "c1", client_name: "Acme" }), acct("p1", { scope: "personal" })]);
+    const { ctx } = setup([acct("other", { client_kind: "company", client_ref: "c1", client_name: "Acme" }), acct("p1", { scope: "personal" }), acct("m", { meta: { kind: "person" } })]);
     await expect(setDefaultDestinationsRecord(ctx, VIEWER, { accountIds: ["other"] })).rejects.toThrow(/another scope/);
     await expect(setDefaultDestinationsRecord(ctx, VIEWER, { accountIds: ["p1"] })).rejects.toThrow(/personal account/);
+    await expect(setDefaultDestinationsRecord(ctx, VIEWER, { accountIds: ["m"] })).rejects.toThrow(/personal account/);
     await expect(setDefaultDestinationsRecord(ctx, VIEWER, { accountIds: ["missing"] })).rejects.toThrow(/not found/);
   });
   it("is a registered tool with access-table rows", () => {

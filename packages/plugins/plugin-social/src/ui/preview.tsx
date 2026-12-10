@@ -263,7 +263,7 @@ export function previewAccounts(accounts: Account[], destinations: Array<{ accou
 export const NO_ACCOUNT: PreviewAccount = { id: "", platform: null, name: "Your account" };
 
 /** The preview with a chip per account the post goes to. */
-export function PostPreview({ source, accounts, empty, warnings }: { source: PreviewSource; accounts: PreviewAccount[]; empty?: string; warnings?: string[] }) {
+export function PostPreview({ source, accounts, empty }: { source: PreviewSource; accounts: PreviewAccount[]; empty?: string }) {
   const [activeId, setActiveId] = useState("");
   const active = accounts.find((a) => a.id === activeId) ?? accounts[0] ?? NO_ACCOUNT;
   return (
@@ -279,7 +279,6 @@ export function PostPreview({ source, accounts, empty, warnings }: { source: Pre
       ) : null}
       {accounts.length === 0 && empty ? <Muted style={{ color: tokens.muted }}>{empty}</Muted> : null}
       <PlatformPreview source={source} account={active} />
-      {warnings?.map((warning) => <Muted key={warning} style={{ color: tone("warn").fg }}>⚠ {warning}</Muted>)}
     </div>
   );
 }

@@ -8,7 +8,7 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { cadenceKey } from "./cadence.js";
 import { inScope, scopeLabel, type ClientScope } from "./clients.js";
-import { getAccountsByIds, type AccountRow } from "./db.js";
+import { accountMeta, getAccountsByIds, type AccountRow } from "./db.js";
 import { SocialError } from "./domain.js";
 import { PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
 import { readScope, type Viewer } from "./service.js";
@@ -32,9 +32,9 @@ export async function getDefaultDestinations(ctx: PluginContext, companyId: stri
   return accountIds.length ? { accountIds, setBy: typeof value.setBy === "string" ? value.setBy : "", setAt: typeof value.setAt === "string" ? value.setAt : "" } : null;
 }
 
-/** A person's own account (scope `personal`), as opposed to an organisation account. */
-export function isPersonalAccount(account: Pick<AccountRow, "scope">): boolean {
-  return account.scope === "personal";
+/** A person's own account: scope `personal`, or a member account connected in the company space (`meta.kind = person`, LinkedIn). */
+export function isPersonalAccount(account: AccountRow): boolean {
+  return account.scope === "personal" || accountMeta(account).kind === "person";
 }
 
 const labelOf = (a: Pick<AccountRow, "platform" | "display_name">) => `${PLATFORM_LABELS[a.platform as SocialPlatform] ?? a.platform} (${a.display_name})`;
@@ -44,7 +44,7 @@ export function destinationWarnings(accounts: AccountRow[], defaults: string[] |
   const warnings: string[] = [];
   for (const a of accounts) {
     if (orgPost && isPersonalAccount(a)) warnings.push(`${labelOf(a)} is a personal account on an organisation post. Check this is meant to go out under a person's name.`);
-    else if (defaults && !defaults.includes(a.id)) warnings.push(`${labelOf(a)} is outside this scope's default accounts. Check it is the right destination.`);
+    if (defaults && !defaults.includes(a.id)) warnings.push(`${labelOf(a)} is outside this scope's default accounts. Check it is the right destination.`);
   }
   return warnings;
 }

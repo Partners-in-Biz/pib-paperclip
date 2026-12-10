@@ -225,7 +225,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
         <Switch label="How the post is shown" value={look} onChange={setLook} options={[{ id: "preview", label: "Preview" }, { id: "text", label: "Text" }]} />
       </Row>
       {look === "preview" ? (
-        <PostPreview source={post} accounts={previewAccounts(snapshot.accounts, post.destinations)} empty="No account picked yet: this is a general look. Pick accounts below." warnings={warnings} />
+        <PostPreview source={post} accounts={previewAccounts(snapshot.accounts, post.destinations)} empty="No account picked yet: this is a general look. Pick accounts below." />
       ) : (
         <>
           <div style={{ fontSize: 13, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{post.body}</div>

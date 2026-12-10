@@ -14,7 +14,6 @@
  *   a person's click on the Social page, the client's answer on the approval page.
  *   Closing the issue never approves anything.
  */
-import { validatePostRow } from "./validate.js";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { reviewerAgentId, wakeIssue, type WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { wakeCauseOf } from "./wake-cause.js";
@@ -28,6 +27,7 @@ import { socialPath } from "./oauth/flow.js";
 import { isSocialPlatform, PLATFORM_LABELS, type PostStatus } from "./platforms.js";
 import { summarizeTarget } from "./post-target.js";
 import { addWeeklyReviewItem, closeWeeklyReviewItem } from "./weekly-review.js";
+import { validatePostRow } from "./validate.js";
 
 export const POST_REVIEW_CHECKS = [
   "Platform limits: length, hashtags, media format and count fit every destination (run `validate-post`).",
