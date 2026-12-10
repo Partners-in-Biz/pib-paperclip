@@ -272,7 +272,7 @@ export async function reviewStats(ctx: PluginContext, companyId: string, scope: 
       reason: delegation === "delegated" ? ("delegated" as const) : delegation === "unreadable" ? ("delegate-unreadable" as const) : null,
       streakRequired: AUTO_APPROVE_STREAK,
       types: ladder,
-      note: `Only a low-risk post (original or repurpose, text or one image, scope without client approval, validate-post passing) whose owner streak is ${AUTO_APPROVE_STREAK} approvals in a row skips the team member's click. Every other type is approved by a person.${off}`,
+      note: `Only a low-risk post (original or repurpose, text or one image, scope without client approval, validate-post passing) whose owner streak is ${AUTO_APPROVE_STREAK} approvals in a row skips the team member's click. Every other type is approved by a person. Posts with destination warnings are never auto-approved.${off}`,
     },
   };
 }

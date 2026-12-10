@@ -129,6 +129,7 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
 
 export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Post; snapshot: Snapshot; run: RunAction; onClose: () => void; onEdit: (post: Post) => void }) {
   const [problems, setProblems] = useState<string[] | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
   const [approvalRefresh, setApprovalRefresh] = useState(0);
   const [when, setWhen] = useState(toLocalInput(new Date(Date.now() + 60 * 60_000)));
@@ -179,7 +180,10 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
     let cancelled = false;
     run("social.validate-post", { postId: post.id })
       .then((res) => {
-        if (!cancelled) setProblems((res as { problems?: string[] })?.problems ?? []);
+        if (cancelled) return;
+        const check = res as { problems?: string[]; warnings?: string[] } | null;
+        setProblems(check?.problems ?? []);
+        setWarnings(check?.warnings ?? []);
       })
       .catch(ignore);
     return () => {
@@ -287,6 +291,7 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       {problems && problems.length ? (
         <Banner tone="warn" title="Fix before scheduling">{problems.map((p) => <div key={p}>• {p}</div>)}</Banner>
       ) : null}
+      {warnings.length ? <Banner tone="warn" title="Check the destinations (this does not block scheduling)">{warnings.map((w) => <div key={w}>• {w}</div>)}</Banner> : null}
 
       {xReply ? <Muted>X does not let us post this reply for you. Open it on X, post it there, then mark it as posted here.</Muted> : null}
       {post.status === "review" && isUser && teamApproves && needsReviewerFirst && approvalStatus ? (

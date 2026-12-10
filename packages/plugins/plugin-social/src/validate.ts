@@ -4,8 +4,9 @@
  * post) and the client-answer job can validate without a viewer.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { DEFAULTS_UNCHECKED_WARNING, destinationWarnings, getDefaultDestinations } from "./default-destinations.js";
 import { inScope, scopeLabel, scopeOfRow } from "./clients.js";
-import { accountMeta, destinationsForPost, getAccount, iso, isManual, table, type PostRow, postMedia } from "./db.js";
+import { accountMeta, destinationsForPost, getAccount, iso, isManual, table, type AccountRow, type PostRow, postMedia } from "./db.js";
 import { OPENING_CHARS, openingOf } from "./calendar-check.js";
 import { foreignMedia } from "./media.js";
 import { isSocialPlatform, PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
@@ -15,6 +16,8 @@ export interface PostCheck {
   postId: string;
   ok: boolean;
   problems: string[];
+  /** Never block: `ok` ignores them, but a post with any warning is not auto-approved. */
+  warnings: string[];
   destinations: Array<{ accountId: string; platform: string; accountName: string; problems: string[]; published: boolean }>;
 }
 
@@ -22,6 +25,7 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
   const destinations = await destinationsForPost(ctx, post.id);
   const results: PostCheck["destinations"] = [];
   const problems: string[] = [];
+  const pending: AccountRow[] = [];
   if (destinations.length === 0) problems.push("Attach at least one destination account");
   for (const asset of await foreignMedia(ctx, companyId, postMedia(post), scopeOfRow(post))) {
     problems.push(`Media "${asset.name}" belongs to ${scopeLabel(asset)}; this post is for ${scopeLabel(post)}. Replace it.`);
@@ -33,6 +37,7 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
       results.push({ accountId: account.id, platform: account.platform, accountName: account.display_name, problems: [], published: true });
       continue;
     }
+    pending.push(account);
     const list = validateDestination(account.platform, buildPublishRequest(post, account.platform), { ...accountMeta(account), manual: isManual(account) });
     if (!inScope(account, scopeOfRow(post))) list.unshift(`${account.display_name} belongs to ${scopeLabel(account)}, not ${scopeLabel(post)}. Remove it from this post`);
     if (account.status === "disabled" || (!isManual(account) && !account.token_enc)) list.push(`${account.display_name} is disconnected`);
@@ -41,7 +46,21 @@ export async function validatePostRow(ctx: PluginContext, companyId: string, pos
     problems.push(...list.map((p) => `${PLATFORM_LABELS[account.platform as SocialPlatform]} (${account.display_name}): ${p}`));
   }
   problems.push(...(await samePostOnAccounts(ctx, companyId, post)));
-  return { postId: post.id, ok: problems.length === 0, problems, destinations: results };
+  return { postId: post.id, ok: problems.length === 0, problems, warnings: await destinationChecks(ctx, companyId, post, pending), destinations: results };
+}
+
+/**
+ * Destination warnings (PAR-17962): an account outside the scope's default set (when one is saved) and a personal account
+ * on an org post. A failed read of the set or an account adds one "could not be checked" warning (fail closed).
+ */
+async function destinationChecks(ctx: PluginContext, companyId: string, post: PostRow, accounts: AccountRow[]): Promise<string[]> {
+  try {
+    const defaults = await getDefaultDestinations(ctx, companyId, scopeOfRow(post));
+    return destinationWarnings(accounts, defaults?.accountIds ?? null, post.scope !== "personal");
+  } catch (error) {
+    ctx.logger.info("Social destination check failed", { postId: post.id, error: error instanceof Error ? error.message : String(error) });
+    return [DEFAULTS_UNCHECKED_WARNING];
+  }
 }
 
 /** How close two copies may be before the second is refused. */

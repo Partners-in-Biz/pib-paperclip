@@ -95,7 +95,7 @@ Each scope (own work, each client) has a Growth program: a goal ("engagement rat
 
 ## Tool list
 
-list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question, get-reddit-watch, list-reddit-opportunities, upsert-reddit-opportunity, dismiss-reddit-opportunity, link-reddit-reply.
+list-clients, list-connected-accounts, connect-account, refresh-account, create-post, create-personal-draft, update-post, get-post, list-posts, validate-post, attach-destination, detach-destination, request-review, get-approval-policy, get-approval-status, request-client-approval, record-review-verdict, approve-post-as-delegate, return-post-as-delegate, review-outcomes, media-compliance, request-creative, schedule-post, unschedule-post, archive-post, unarchive-post, bulk-schedule, retry-post, create-template, list-templates, list-media-assets, create-media-asset, import-media-from-url, list-issue-attachments, import-media-from-attachment, store-rendered-asset, create-rss-feed, list-rss-feeds, pause-rss-feed, resume-rss-feed, list-inbox, mark-inbox-read, reply-inbox, record-inbox-item, post-analytics, account-analytics, record-post-metrics, recollect-post-metrics, performance-review, hook-board, get-cadence, set-default-destinations, get-playbook, set-focus, propose-playbook-change, decide-playbook-change, list-experiments, propose-experiment, approve-experiment, reject-experiment, propose-feature-question, get-reddit-watch, list-reddit-opportunities, upsert-reddit-opportunity, dismiss-reddit-opportunity, link-reddit-reply.
 `;
 
 const CONTENT_DESCRIPTION =
@@ -113,6 +113,10 @@ Use this with \`social-publish\` whenever you write or rewrite post copy.
 4. Put links in the platform's link field (\`overrides.<platform>.link\`) where it has one. Instagram and TikTok captions do not make links clickable; say "link in bio" there.
 5. Use the first comment (\`firstComment\`) for extra hashtags or a link on Instagram, Facebook and LinkedIn when it keeps the caption clean.
 6. To draft an X reply or quote post, pass \`replyToUrl\` or \`quoteUrl\` (the x.com link of the post, not both) on \`create-post\` or \`create-personal-draft\`, with only X accounts as destinations; do not paste the link into the text. Put a hold or context line in \`note\` (for example "HOLD until PAR-1234"): it is internal and never published.
+
+## When to schedule
+
+Schedule campaign posts at least 72 h before their time: the calendar check escalates a post that is still not scheduled as it gets closer.
 
 ## Quick limits
 
