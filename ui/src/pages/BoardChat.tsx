@@ -658,7 +658,7 @@ export function BoardChat() {
   }
 
   return (
-    <div className="flex h-(--sz-calc-29) flex-col -m-6">
+    <div className="flex h-full min-h-0 flex-col">
       <div
         ref={splitContainerRef}
         className="flex min-h-0 min-w-0 flex-1 flex-row"
@@ -672,7 +672,7 @@ export function BoardChat() {
           )}
           style={innerWidth > 0 && containerWidth >= 2 * SPLIT_MIN_PANE_PX + SPLIT_DIVIDER_PX ? { width: leftPaneWidth } : undefined}
         >
-          <div className="relative flex shrink-0 items-center justify-between gap-2 px-4 py-3">
+          <div className="relative flex shrink-0 items-center justify-between gap-2 px-3 py-2">
             <div
               className="pointer-events-none absolute bottom-0 left-0 right-0 h-px bg-border"
               aria-hidden

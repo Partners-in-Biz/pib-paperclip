@@ -17,9 +17,9 @@ export function ShareControls({ c }: { c: CanvasController }) {
   return (
     <>
       {activeBoard ? (
-        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} title="Share" onClick={() => setShared(activeBoard as PlanningCanvasListItem)}>
           <Share2 className="size-3.5" />
-          Share
+          <span className="max-lg:sr-only">Share</span>
         </Button>
       ) : null}
       <ArchivedBoards companyId={selectedCompanyId} onOpenShare={setShared} />

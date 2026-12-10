@@ -33,9 +33,10 @@ export function SharedWithUsList({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Shared with us">
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Shared with us" title={`Shared with us (${boards.length})`}>
           <Users className="size-3.5" />
-          Shared with us ({boards.length})
+          <span className="max-xl:sr-only">Shared with us ({boards.length})</span>
+          {boards.length > 0 ? <span className="text-[10px] font-medium xl:hidden">{boards.length}</span> : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="flex w-72 flex-col gap-1 p-2" data-testid="planning-canvas-shared-with-us">

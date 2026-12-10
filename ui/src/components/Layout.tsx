@@ -137,8 +137,14 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   // Chat keeps its header beside the agent sidebar, including before an agent is selected.
   const useStreamlinedTaskDetailShell = streamlinedUiEnabled && (isTaskDetailRoute || isAgentChatRoute);
   const useInsetTaskDetailHeader = useStreamlinedTaskDetailShell && !isAgentChatRoute;
-  const isToolsRoute = companyPathSegments[0]?.toLowerCase() === "tools";
-  const isAppsRoute = companyPathSegments[0]?.toLowerCase() === "apps";
+  const firstCompanySegment = companyPathSegments[0]?.toLowerCase() ?? null;
+  const isToolsRoute = firstCompanySegment === "tools";
+  const isAppsRoute = firstCompanySegment === "apps";
+  const isPlanningCanvasRoute = firstCompanySegment === "planning-canvas";
+  const isNotesRoute = firstCompanySegment === "notes";
+  const isBoardChatRoute = firstCompanySegment === "board-chat";
+  const isOrgRoute = firstCompanySegment === "org";
+  const isFullBleedWorkspaceRoute = isPlanningCanvasRoute || isNotesRoute || isBoardChatRoute || isOrgRoute;
   const appDetailConnectionId =
     isAppsRoute && companyPathSegments[1] && !RESERVED_APP_SUBPATHS.has(companyPathSegments[1].toLowerCase())
       ? companyPathSegments[1]
@@ -177,6 +183,12 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
     () => resolveRouteSidebarSlot(routeSidebarSlots, pluginRoutePath),
     [pluginRoutePath, routeSidebarSlots],
   );
+  const isPluginWorkspaceRoute =
+    firstCompanySegment === "plugins"
+    || routeSidebarSlot != null
+    || routeSidebarSlots.some(
+      (slot) => slot.type === "page" && slot.routePath?.toLowerCase() === pluginRoutePath,
+    );
   const sidebarContext = useMemo(
     () => ({
       companyId: routeSidebarCompanyId,
@@ -682,7 +694,13 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
           <div
             className={cn(
               "app-breadcrumb",
-              !isMobile && useInsetTaskDetailHeader && "hidden",
+              (
+                (!isMobile && useInsetTaskDetailHeader)
+                || isPlanningCanvasRoute
+                || isNotesRoute
+                || (!isMobile && (isBoardChatRoute || isOrgRoute))
+                || (!isMobile && isPluginWorkspaceRoute && routeSidebarSlot != null)
+              ) && "hidden",
               isMobile && "sticky top-0 z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85",
             )}
           >
@@ -736,7 +754,11 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                   : undefined
               }
               className={cn(
-                "flex-1 p-4 outline-none md:p-6",
+                isFullBleedWorkspaceRoute
+                  ? "flex-1 p-0 outline-none"
+                  : isPluginWorkspaceRoute
+                    ? "flex-1 p-2 outline-none md:p-3"
+                    : "flex-1 p-3 outline-none md:p-4",
                 // The task thread owns its scrollable top spacing. Leaving the
                 // page shell's top padding in place creates a stationary dark
                 // strip below the breadcrumb while messages scroll behind it.
@@ -745,10 +767,14 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                 // changes (e.g. switching skill-detail tabs) don't widen/shift
                 // when the vertical scrollbar appears or disappears (PAP-10907).
                 isMobile
-                  ? isTaskDetailRoute
-                    ? "overflow-visible pb-(--tc-composer-visible-nav-offset)"
-                    : "overflow-visible pb-(--sz-calc-14)"
-                  : "overflow-auto [scrollbar-gutter:stable]",
+                  ? isFullBleedWorkspaceRoute
+                    ? "overflow-hidden"
+                    : isTaskDetailRoute
+                      ? "overflow-visible pb-(--tc-composer-visible-nav-offset)"
+                      : "overflow-visible pb-(--sz-calc-14)"
+                  : isFullBleedWorkspaceRoute
+                    ? "overflow-hidden"
+                    : "overflow-auto [scrollbar-gutter:stable]",
               )}
             >
               {hasUnknownCompanyPrefix ? (

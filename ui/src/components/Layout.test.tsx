@@ -430,10 +430,10 @@ describe("Layout", () => {
       container.querySelector("#main-content")?.classList.contains("md:pt-0"),
     ).toBe(true);
     expect(
-      container.querySelector("#main-content")?.classList.contains("p-4"),
+      container.querySelector("#main-content")?.classList.contains("p-3"),
     ).toBe(true);
     expect(
-      container.querySelector("#main-content")?.classList.contains("md:p-6"),
+      container.querySelector("#main-content")?.classList.contains("md:p-4"),
     ).toBe(true);
     expect(
       container.querySelector("#main-content")?.classList.contains("pr-0"),
