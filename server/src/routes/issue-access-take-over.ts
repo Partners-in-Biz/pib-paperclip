@@ -26,6 +26,8 @@ function assertSignedInPerson(req: Request): string {
  * and the unproven write rows, from the task and its open subtasks, and one
  * `issue.access_taken_over` activity entry is written per task, in the same
  * transaction. A member who acts on the task afterwards is on the list again.
+ * The task's inherited identity context of a removed person is cleared too
+ * (PAR-18224), so the next wake does not put him back.
  */
 export function issueAccessTakeOverRoutes(db: Db) {
   const router = Router();
@@ -59,6 +61,7 @@ export function issueAccessTakeOverRoutes(db: Db) {
             rootIssueId: issue.id,
             removedUserIds: result.removedUserIds,
             removedUnprovenWrites: result.removedUnprovenWrites,
+            clearedIdentityContexts: result.clearedIdentityContexts,
           },
         }, publications);
       }

@@ -1131,6 +1131,16 @@ rows it stamped (a row whose person has acted again since has a newer live
 row; leave that one removed). A member who acts after the take-over gets a new
 live row through the normal person actions.
 
+On the same tasks the take-over also clears `continuation_identity_context_id`
+and `origin_identity_context_id` when the context names a person (responsible
+or class person) who is not an active owner (PAR-18224). The next wake of a
+task inherits that context, and classing it would put the removed person back
+though he did nothing. The activity entry records the cleared ids under
+`clearedIdentityContexts`; an undo writes them back. Run classing links the run
+to its task once, for the context the run ends up working under, so an
+inherited context that a later revision replaces (for example by the owner's
+comment) never puts its person on the task.
+
 ### The reader at call time
 
 Migration 0469 (PAR-16697 stage 1c) adds `run_identity_contexts.plugin_caller_version`.

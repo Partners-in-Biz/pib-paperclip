@@ -18,6 +18,7 @@ import {
   issues,
   principalPermissionGrants,
   projects,
+  runIdentityContexts,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
@@ -196,10 +197,10 @@ describe("issue access take-over database support", () => {
       .map((row) => row.removedByUserId))).toEqual(new Set([OWNER]));
 
     expect(res.body.tasks).toEqual([
-      { issueId: t.root.id, removedUserIds: [ADMIN, MEMBER].sort(), removedUnprovenWrites: 1 },
+      { issueId: t.root.id, removedUserIds: [ADMIN, MEMBER].sort(), removedUnprovenWrites: 1, clearedIdentityContexts: { continuation: null, origin: null } },
       ...[
-        { issueId: t.open.id, removedUserIds: [MEMBER], removedUnprovenWrites: 0 },
-        { issueId: t.grandchild.id, removedUserIds: [MEMBER], removedUnprovenWrites: 1 },
+        { issueId: t.open.id, removedUserIds: [MEMBER], removedUnprovenWrites: 0, clearedIdentityContexts: { continuation: null, origin: null } },
+        { issueId: t.grandchild.id, removedUserIds: [MEMBER], removedUnprovenWrites: 1, clearedIdentityContexts: { continuation: null, origin: null } },
       ].sort((a, b) => a.issueId.localeCompare(b.issueId)),
     ]);
 
@@ -254,6 +255,49 @@ describe("issue access take-over database support", () => {
     // The removed row stays as history next to the new live one.
     const rows = await db.select().from(issueAccessPeople).where(eq(issueAccessPeople.issueId, issueId));
     expect(rows.filter((row) => row.userId === MEMBER)).toHaveLength(2);
+  });
+
+  it("clears a non-owner's inherited identity context on the task and its open subtasks, keeps an owner's (PAR-18224)", async () => {
+    const t = await tree();
+    async function context(responsibleUserId: string | null, pluginCallerUserId: string | null = responsibleUserId) {
+      const [row] = await db.insert(runIdentityContexts).values({
+        companyId, runId: randomUUID(), revision: 1, responsibleUserId, cause: "dispatch", correlationId: "dispatch",
+        pluginCallerKind: pluginCallerUserId ? "person" : "agent_service", pluginCallerUserId,
+      }).returning();
+      return row!.id;
+    }
+    const member = await context(MEMBER);
+    const owner = await context(OWNER);
+    // An owner run classed as the member (creator rule) still names the member.
+    const classedMember = await context(OWNER, MEMBER);
+    const system = await context(null);
+    const set = (id: string, values: Partial<typeof issues.$inferInsert>) => db.update(issues).set(values).where(eq(issues.id, id));
+    await set(t.root.id, { continuationIdentityContextId: member, originIdentityContextId: owner });
+    await set(t.open.id, { continuationIdentityContextId: classedMember, originIdentityContextId: member });
+    await set(t.grandchild.id, { continuationIdentityContextId: system });
+    await set(t.done.id, { continuationIdentityContextId: member });
+    await set(t.outside.id, { continuationIdentityContextId: member });
+
+    const res = await takeOver(t.root.id).set(asUser(OWNER)).send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const identity = async (id: string) => (await db.select({
+      continuation: issues.continuationIdentityContextId, origin: issues.originIdentityContextId,
+    }).from(issues).where(eq(issues.id, id)))[0];
+    expect(await identity(t.root.id)).toEqual({ continuation: null, origin: owner });
+    expect(await identity(t.open.id)).toEqual({ continuation: null, origin: null });
+    expect(await identity(t.grandchild.id)).toEqual({ continuation: system, origin: null });
+    expect(await identity(t.done.id)).toEqual({ continuation: member, origin: null });
+    expect(await identity(t.outside.id)).toEqual({ continuation: member, origin: null });
+
+    const cleared = Object.fromEntries((res.body.tasks as Array<{ issueId: string; clearedIdentityContexts: unknown }>)
+      .map((row) => [row.issueId, row.clearedIdentityContexts]));
+    expect(cleared).toEqual({
+      [t.root.id]: { continuation: member, origin: null },
+      [t.open.id]: { continuation: classedMember, origin: member },
+      [t.grandchild.id]: { continuation: null, origin: null },
+    });
+    expect((await takeOverEntries(t.open.id))[0]!.details).toMatchObject({
+      clearedIdentityContexts: { continuation: classedMember, origin: member } });
   });
 
   it("rollback: clearing removed_at on the stamped rows restores the list", async () => {

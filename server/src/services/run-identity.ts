@@ -16,7 +16,7 @@ import { boundRunIssueId, boundRunIssueIdSql, runTaskContextColumn } from "./run
 import { isUuidLike } from "@paperclipai/shared";
 import { queuedCommentIdsFromRunContext, queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat/task-person.js";
-import { classifyPluginCaller, PLUGIN_CALLER_VERSION } from "./run-plugin-caller.js";
+import { classifyPluginCaller, PLUGIN_CALLER_VERSION, type PluginCallerClass } from "./run-plugin-caller.js";
 import { linkRunAtClassing } from "./issue-access-people.js";
 import { runPluginCallerShadowCheck } from "./plugin-caller-shadow-check.js";
 
@@ -130,6 +130,13 @@ async function append(
     correlationId: string;
     status?: "accepted" | "pending";
   },
+  /**
+   * PAR-18224: `initializeRunIdentity` appends several revisions in one
+   * transaction and links the run once, for the last one (`finishClassing`).
+   * An intermediate revision (an inherited context a later one replaces) never
+   * puts its person on the task.
+   */
+  options: { deferClassing?: boolean } = {},
 ) {
   const [existing] = await executor
     .select()
@@ -168,13 +175,29 @@ async function append(
     .returning();
   if (!created) throw new Error("Failed to persist run identity");
   if (created.status === "accepted") await activate(executor, created);
-  // F21 (PAR-16697 stage 1b): the classed run is linked to its wake's task and
-  // inherits the links of the run it continues or that caused its wake.
-  await linkRunAtClassing(executor, { companyId: input.companyId, runId: input.runId });
-  // PAR-17369 (stage 1d): shadow check of an `agent_service` run with an empty
-  // list against the old answer. Additive and isolated: never fails classing.
-  await runPluginCallerShadowCheck(executor, { companyId: input.companyId, runId: input.runId, caller });
+  if (!options.deferClassing) await finishClassing(executor, created);
   return created;
+}
+
+const DEFER_CLASSING = { deferClassing: true } as const;
+
+/**
+ * F21 (PAR-16697 stage 1b): the classed run is linked to its wake's task and
+ * inherits the links of the run it continues or that caused its wake. Then
+ * PAR-17369 (stage 1d): shadow check of an `agent_service` run with an empty
+ * list against the old answer; additive and isolated, it never fails classing.
+ */
+async function finishClassing(executor: Executor, context: RunIdentityContext) {
+  await linkRunAtClassing(executor, { companyId: context.companyId, runId: context.runId });
+  await runPluginCallerShadowCheck(executor, {
+    companyId: context.companyId,
+    runId: context.runId,
+    caller: {
+      kind: context.pluginCallerKind ?? "none",
+      userId: context.pluginCallerUserId,
+      origin: context.pluginCallerOrigin as PluginCallerClass["origin"],
+    },
+  });
 }
 
 async function activate(executor: Executor, context: RunIdentityContext) {
@@ -346,7 +369,7 @@ export async function initializeRunIdentity(
       cause:
         operatorIdentity ? operatorIdentity.cause : origin?.cause === "company_default" ? "company_default" : input.cause,
       correlationId: "dispatch",
-    });
+    }, DEFER_CLASSING);
     if (input.causingPersonId && !operatorIdentity && !retryOrigin &&
         current.responsibleUserId !== input.causingPersonId) {
       current = await append(tx, {
@@ -356,7 +379,7 @@ export async function initializeRunIdentity(
         parentContextId: current.id,
         cause: "causing_actor",
         correlationId: "causing_actor",
-      });
+      }, DEFER_CLASSING);
     }
     const ids = [...new Set(input.messageIds ?? [])];
     const comments =
@@ -383,7 +406,7 @@ export async function initializeRunIdentity(
         parentContextId: current.id,
         cause: operatorIdentity?.cause ?? "instruction",
         correlationId: `message:${id}`,
-      });
+      }, DEFER_CLASSING);
     }
     if (input.taskPersonId && current.responsibleUserId !== input.taskPersonId) {
       current = await append(tx, {
@@ -393,8 +416,12 @@ export async function initializeRunIdentity(
         parentContextId: current.id,
         cause: TASK_PERSON_IDENTITY_CAUSE,
         correlationId: TASK_PERSON_IDENTITY_CAUSE,
-      });
+      }, DEFER_CLASSING);
     }
+    // PAR-18224: link the run once, for the context it works under. An
+    // inherited context a later revision replaced (the task's last run, a
+    // parent run) never puts its person on the task.
+    await finishClassing(tx, current);
     return current;
   });
 }
