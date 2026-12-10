@@ -48,7 +48,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "mailbox.connect-start": accounts("create", true),
   ...rows(accounts("edit"), ["mailbox.set-default", "mailbox.set-account-client"]),
   // Change access (PAR-16697 stage 3b, D1): who may use a mailbox.
-  ...rows(flagged(accounts("edit")), ["mailbox.create-delegation", "mailbox.copy-delegations", "mailbox.remove-delegation"]),
+  // Scoped per mailbox (`canManageAccount` in worker.ts): members may manage agent access on mailboxes they own.
+  ...rows(flagged(accounts("edit", true)), ["mailbox.create-delegation", "mailbox.copy-delegations", "mailbox.remove-delegation"]),
   "mailbox.disconnect": accounts("edit", true),
   "mailbox.set-account-sharing": flagged(accounts("edit", true)),
   "mailbox.delete-account": accounts("delete", true),

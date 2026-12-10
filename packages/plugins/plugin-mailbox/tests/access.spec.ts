@@ -50,8 +50,11 @@ describe("Mailbox access guard", () => {
       if (entry.resource === "mailbox.mail") expect(entry.scoped, key).toBe(true);
       if (entry.resource === "mailbox.settings") expect(entry.scoped, key).toBeUndefined();
     }
-    // Stage 3b: sharing an account changes access, so no agent run passes it.
+    // Stage 3b: sharing and delegating an account change access, so no agent run passes them; both are scoped per mailbox.
     expect(ACCESS_TABLE["mailbox.set-account-sharing"]).toEqual({ resource: "mailbox.accounts", action: "edit", scoped: true, changesAccess: true });
+    expect(ACCESS_TABLE["mailbox.create-delegation"]).toEqual({ resource: "mailbox.accounts", action: "edit", scoped: true, changesAccess: true });
+    expect(ACCESS_TABLE["mailbox.copy-delegations"]).toEqual({ resource: "mailbox.accounts", action: "edit", scoped: true, changesAccess: true });
+    expect(ACCESS_TABLE["mailbox.remove-delegation"]).toEqual({ resource: "mailbox.accounts", action: "edit", scoped: true, changesAccess: true });
     expect(ACCESS_TABLE["mailbox.set-default"]).toEqual({ resource: "mailbox.accounts", action: "edit" });
     expect(ACCESS_TABLE["mailbox.preferences-save"]).toBe(ADMIN_ONLY);
     expect(Object.values(ACCESS_TABLE).some((e) => typeof e === "object" && "anyMember" in e)).toBe(false);

@@ -195,8 +195,12 @@ const plugin = definePlugin({
     // The host lets any agent with company access call an action, and an action has no delegation check. So what hands out
     // access or reads mail is for a signed-in person only; an agent uses the tools of the same names, which check its delegation.
     user("mailbox.create-account", (companyId, userId, params) => createAccount(companyId, userId, params));
-    user("mailbox.create-delegation", (companyId, userId, params) => createDelegation(companyId, params, userId));
-    user("mailbox.copy-delegations", (companyId, userId, params) => copyDelegations(companyId, params, userId));
+    user("mailbox.create-delegation", async (companyId, userId, params, check) =>
+      createDelegation(companyId, params, userId, await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.copy-delegations", async (companyId, userId, params, check) =>
+      copyDelegations(companyId, params, userId, await resolveViewer(ctx, companyId, userId, check)),
+    );
     user("mailbox.list-inbox", async (companyId, userId, params, check) =>
       listInbox(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
     );
@@ -235,10 +239,11 @@ const plugin = definePlugin({
       return { id: account.id, isDefault: true };
     });
     // A person takes an agent's access away. The defaults never give it back; only a new grant does.
-    user("mailbox.remove-delegation", async (companyId, userId, params) => {
+    user("mailbox.remove-delegation", async (companyId, userId, params, check) => {
       const accountId = requiredString(params, "accountId");
       const agentId = requiredString(params, "agentId");
-      if (!(await requireStore().getAccount(companyId, accountId))) throw new MailboxError("Mailbox not found");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertAccountManageable(companyId, accountId, viewer);
       return removeDelegation(requireStore(), companyId, accountId, agentId, userId);
     });
     // A mailbox belongs to a client (or back to the company): it then sends only that client's mail, with its own opt-out list.
@@ -1044,13 +1049,13 @@ async function createAccount(companyId: string, ownerUserId: string | null, para
  * Board action (the Mailboxes tab and the Setup items): read, draft unless canDraft is false, send only when canSend.
  * A person's grant is explicit: it also ends an earlier removal, so the default access can come back for that agent.
  */
-async function createDelegation(companyId: string, params: Record<string, unknown>, userId: string) {
+async function createDelegation(companyId: string, params: Record<string, unknown>, userId: string, viewer: MailboxViewer) {
   const defaults = defaultDelegation();
   const canSend = params.canSend === true;
   const canDraft = params.canDraft === false ? false : defaults.canDraft;
   const id = randomUUID();
   const accountId = requiredString(params, "accountId");
-  if (!(await requireStore().getAccount(companyId, accountId))) throw new MailboxError("Mailbox not found");
+  await assertAccountManageable(companyId, accountId, viewer);
   await requireStore().insertDelegation({
     id,
     companyId,
@@ -1068,13 +1073,15 @@ async function createDelegation(companyId: string, params: Record<string, unknow
  * Board action: copies every agent's read/draft/send permissions from one mailbox onto another in one step.
  * Preserves each agent's exact flags as explicit manual grants; existing higher rights on the target stay intact.
  */
-async function copyDelegations(companyId: string, params: Record<string, unknown>, userId: string) {
+async function copyDelegations(companyId: string, params: Record<string, unknown>, userId: string, viewer: MailboxViewer) {
   const fromAccountId = requiredString(params, "fromAccountId");
   const toAccountId = requiredString(params, "toAccountId");
   if (fromAccountId === toAccountId) throw new MailboxError("Choose two different mailboxes");
   const s = requireStore();
-  const [fromAccount, toAccount] = await Promise.all([s.getAccount(companyId, fromAccountId), s.getAccount(companyId, toAccountId)]);
-  if (!fromAccount || !toAccount) throw new MailboxError("Mailbox not found");
+  const [, toAccount] = await Promise.all([
+    assertAccountVisible(companyId, fromAccountId, viewer),
+    assertAccountManageable(companyId, toAccountId, viewer),
+  ]);
   if (isEspProvider(toAccount.provider)) throw new MailboxError("Send-only email provider addresses do not use inbox agent delegations");
   const source = (await s.listDelegations(companyId)).filter((row) => row.account_id === fromAccountId);
   for (const row of source) {
