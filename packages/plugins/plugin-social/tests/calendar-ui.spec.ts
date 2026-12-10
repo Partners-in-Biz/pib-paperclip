@@ -1,0 +1,30 @@
+/** Calendar chip states and the Posts list filter (PAR-18001). */
+import { describe, expect, it } from "vitest";
+import { calendarState } from "../src/ui/series.js";
+
+const NOW = Date.parse("2026-12-10T10:00:00Z");
+const H = 3_600_000;
+const at = (h: number) => new Date(NOW + h * H).toISOString();
+
+describe("calendarState", () => {
+  it("only a scheduled post carries the Scheduled badge and is solid", () => {
+    expect(calendarState({ status: "scheduled", scheduledAt: at(5) }, NOW)).toMatchObject({ proposal: false, badge: "Scheduled", label: "scheduled" });
+    expect(calendarState({ status: "published", scheduledAt: at(-5) }, NOW)).toMatchObject({ proposal: false, badge: null });
+    expect(calendarState({ status: "failed", scheduledAt: at(-5) }, NOW)).toMatchObject({ proposal: false, badge: null });
+  });
+
+  it("every not-scheduled status says Not scheduled and names the first step", () => {
+    expect(calendarState({ status: "draft", scheduledAt: at(5), destinations: [{}] }, NOW)).toMatchObject({ proposal: true, badge: null, tone: "neutral", label: "Not scheduled: send for review" });
+    expect(calendarState({ status: "draft", scheduledAt: at(5), destinations: [] }, NOW).label).toBe("Not scheduled: add a destination");
+    expect(calendarState({ status: "review", scheduledAt: at(5), destinations: [{}] }, NOW).label).toBe("Not scheduled: waiting for approval");
+    expect(calendarState({ status: "approved", scheduledAt: at(5), destinations: [{}] }, NOW).label).toBe("Not scheduled: needs a schedule");
+  });
+
+  it("a passed proposal stays red and says missed", () => {
+    for (const status of ["draft", "review", "approved"]) {
+      const s = calendarState({ status, scheduledAt: at(-1) }, NOW);
+      expect(s).toMatchObject({ proposal: true, tone: "bad", badge: null });
+      expect(s.label).toMatch(/^missed:/);
+    }
+  });
+});
