@@ -464,7 +464,9 @@ describe("plugin caller at call time database support", () => {
       }).from(issues).where(eq(issues.id, issueId)))[0]!;
 
       /** A wake on `taskId` as the heartbeat dispatches it (`heartbeat.ts`, run identity). */
-      async function wakeOn(taskId: string, by: string | null, options: { commentId?: string; cause: string }) {
+      async function wakeOn(
+        taskId: string, by: string | null, options: { commentId?: string; cause: string; parentContextId?: string },
+      ) {
         const inherited = await identityOf(taskId);
         const [wake] = by
           ? await db.insert(agentWakeupRequests).values({
@@ -483,7 +485,7 @@ describe("plugin caller at call time database support", () => {
         await initializeRunIdentity(db, {
           companyId, runId: run!.id, issueId: taskId, responsibleUserId: by ?? OWNER, cause: options.cause,
           messageIds: options.commentId ? [options.commentId] : [],
-          parentContextId: inherited.continuation ?? inherited.origin,
+          parentContextId: options.parentContextId ?? inherited.continuation ?? inherited.origin,
         });
         return run!.id;
       }
@@ -540,6 +542,21 @@ describe("plugin caller at call time database support", () => {
         expect(ownerContext).toBeTruthy();
         expect((await request(app).post(`/api/issues/${taskId}/access-people/take-over`).set(asOwner).send({})).status).toBe(200);
         expect((await identityOf(taskId)).continuation).toBe(ownerContext);
+      });
+
+      it("an inherited member context that the owner's comment replaces does not put the member on the task", async () => {
+        // The member's context reaches the run from another source than the task (a parent run, a wake context).
+        const memberContext = (await identityOf(await membersTask())).continuation!;
+        const created = await request(app).post(`/api/companies/${companyId}/issues`).set(asOwner)
+          .send({ title: `Owner's task ${randomUUID()}`, projectId, status: "todo", assigneeAgentId: agentId });
+        expect(created.status, JSON.stringify(created.body)).toBe(201);
+        const taskId = created.body.id as string;
+        const runId = await wakeOn(taskId, OWNER, {
+          commentId: await ownerComments(taskId), cause: "issue_commented", parentContextId: memberContext,
+        });
+        expect(await people(taskId)).toEqual([OWNER]);
+        await viaGateway(asRun(runId));
+        expect(await verdicts()).toMatchObject({ view: "pass" });
       });
 
       it("without a take-over the same owner comment keeps the member on the task (no loosening)", async () => {
