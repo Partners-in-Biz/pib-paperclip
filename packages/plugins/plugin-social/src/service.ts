@@ -15,6 +15,7 @@ import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, wakeIssue, w
 import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken, toProviderAccount } from "./accounts.js";
 import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
+import { reviewGateRefusal } from "./review-gate.js";
 import { approvalView, approvePostByDelegate, changeNotesFor, requestChangesByPerson, handBackFromDelegate, approvePostByPerson, returnPostByDelegate, completeApproval, tryAutoApprove, recordClientApprovalByPerson, recordReviewerVerdict, recordSignoff, routeWaitingPost, signoffState, supersedePendingLinks } from "./approval-flow.js";
 import { getPolicy, policyOut, savePolicy, scopeKeyOf } from "./approval-policy.js";
 import { assertDelegateNotEditing, clearDelegate, delegateBlockers, delegateCandidates, delegateFacts, delegateView, getDelegateStrict, setDelegate, setDelegateBackup, type DelegateScope } from "./approval-delegate.js";
@@ -774,7 +775,8 @@ export async function unschedulePostRecord(ctx: PluginContext, viewer: Viewer, p
   if (post.status !== "scheduled") {
     throw new SocialError(`Only a scheduled post can be unscheduled; this one is ${post.status.replace("_", " ")}.`);
   }
-  await assertDelegateNotEditing(ctx, viewer, post, [postDelegateScope(post)]);
+  // No Q10 no-edit check (PAR-18014): pulling a post back to draft changes none of its content, and the scope's delegated approver
+  // (or its backup) must be able to stop a post it approved. Editing the draft afterwards is still refused to it (update-post).
   if (!(await setPostStatus(ctx, viewer.companyId, post.id, ["scheduled"], "draft", null))) {
     throw new SocialError("The post changed while you were unscheduling it (it may be publishing now). Reload and try again.");
   }
@@ -842,6 +844,9 @@ export async function schedulePost(ctx: PluginContext, viewer: Viewer, params: R
   const scheduledAt = isoTime(requiredString(params, "scheduledAt"), "scheduledAt");
   const check = await validatePostRecord(ctx, viewer, post.id);
   if (!check.ok) throw new SocialError(`Fix these before scheduling: ${check.problems.join("; ")}`);
+  // PAR-18527: the Reviewer's pass of this content version, with no return after it, still stands.
+  const refusal = await reviewGateRefusal(ctx, viewer.companyId, post);
+  if (refusal) throw new SocialError(`Not scheduled: ${refusal.message}${refusal.unreadable ? "" : " Move the post back to draft and send it for review again."}`);
   if (!(await setPostStatus(ctx, viewer.companyId, post.id, ["approved"], "scheduled", scheduledAt))) {
     throw new SocialError("Only an approved post can be scheduled");
   }
@@ -869,6 +874,8 @@ export async function retryPostRecord(ctx: PluginContext, viewer: Viewer, postId
   if (viewer.isAgent && post.scope === "personal" && post.created_by_agent_id !== viewer.agentId) {
     throw new SocialError("Agents can only retry personal posts they created");
   }
+  const refusal = await reviewGateRefusal(ctx, viewer.companyId, post);
+  if (refusal) throw new SocialError(`Not retried: ${refusal.message}`);
   const result = await retryPost(ctx, viewer.companyId, post);
   return { ...result, message: `${result.reset} destination(s) will be retried within 5 minutes.`, post: await getPostDetail(ctx, viewer, post.id) };
 }

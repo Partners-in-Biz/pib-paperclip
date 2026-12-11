@@ -64,6 +64,8 @@ export interface RecordOutcomeInput {
   stage: Stage;
   outcome: Outcome;
   contentHash: string | null;
+  /** The content version (the hash without the time, `contentVersionOf`); null when unknown. */
+  contentVersion?: string | null;
   /** How it was recorded: `tool` (an agent), `ui` (a person on the page), `link` (the client's approval page), `recorded` (a person on the client's behalf). */
   via: "tool" | "ui" | "link" | "recorded" | "auto" | "delegate" | "unscored";
   actor?: OutcomeActor;
@@ -93,13 +95,14 @@ export async function recordOutcome(ctx: PluginContext, input: RecordOutcomeInpu
     const result = await ctx.db.execute(
       `INSERT INTO ${outcomes}
         (id, company_id, post_id, stage, outcome, round, content_hash, post_type, format, source, platforms, client_kind, client_ref, via,
-         actor_user_id, actor_agent_id, actor_name, note)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18)
+         actor_user_id, actor_agent_id, actor_name, note, content_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19)
        ON CONFLICT (post_id, stage, round) DO NOTHING`,
       [
         randomUUID(), input.companyId, input.post.id, input.stage, input.outcome, round, input.contentHash, type, format, input.post.source ?? null,
         JSON.stringify(Array.from(new Set(input.platforms)).sort()), input.post.client_ref ? input.post.client_kind ?? "company" : null, input.post.client_ref ?? null,
         input.via, input.actor?.userId ?? null, input.actor?.agentId ?? null, input.actor?.name ? input.actor.name.slice(0, 120) : null, clipNote(input.note),
+        input.contentVersion ?? null,
       ],
     );
     if (result.rowCount === 1) return { recorded: true, round };
@@ -112,6 +115,8 @@ export interface OutcomeRow {
   outcome: Outcome;
   round: number;
   content_hash: string | null;
+  /** Null on rows written before PAR-18527: the checks then compare `content_hash`. */
+  content_version?: string | null;
   note: string | null;
   via: string;
   actor_agent_id: string | null;
@@ -122,7 +127,7 @@ export interface OutcomeRow {
 /** A post's verdicts, newest first. */
 export async function outcomesForPost(ctx: PluginContext, companyId: string, postId: string): Promise<OutcomeRow[]> {
   return ctx.db.query<OutcomeRow>(
-    `SELECT stage, outcome, round, content_hash, note, via, actor_agent_id, actor_name, created_at FROM ${table(ctx, "review_outcomes")}
+    `SELECT stage, outcome, round, content_hash, content_version, note, via, actor_agent_id, actor_name, created_at FROM ${table(ctx, "review_outcomes")}
       WHERE post_id = $1 AND company_id = $2 ORDER BY created_at DESC, round DESC LIMIT 60`,
     [postId, companyId],
   );
@@ -131,21 +136,91 @@ export async function outcomesForPost(ctx: PluginContext, companyId: string, pos
 /** `approved`: the latest verdict at the stage approved THIS version; `changes`: it asked for changes; `stale`: it approved an older version; `none`: no verdict yet. */
 export type StageState = "approved" | "changes" | "stale" | "none";
 
+type LedgerRow = Pick<OutcomeRow, "stage" | "outcome" | "round" | "content_hash" | "created_at"> & Partial<Pick<OutcomeRow, "content_version" | "via" | "actor_agent_id">>;
+
+/** Milliseconds of a ledger time (a Date from the database, an ISO string elsewhere); NaN when unreadable. */
+export function stampOf(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  return typeof value === "string" && value ? Date.parse(value) : Number.NaN;
+}
+
+/** The latest verdict at one stage: the highest round, then the newest. */
+export function latestAt<R extends LedgerRow>(rows: R[], stage: Stage): R | undefined {
+  return rows.filter((row) => row.stage === stage).sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
+}
+
+/**
+ * The newest "changes" verdict, at any stage, given after `approval` (PAR-18527): a pass or approval it follows no longer counts,
+ * even on the same version (a return, then an unchanged resubmit). An unreadable time counts as later (fail closed).
+ */
+export function laterReturn<R extends LedgerRow>(rows: R[], approval: LedgerRow): R | undefined {
+  const at = stampOf(approval.created_at);
+  return rows
+    .filter((row) => row.outcome === "changes" && row !== approval && (row.stage !== approval.stage || row.round > approval.round))
+    .filter((row) => {
+      const when = stampOf(row.created_at);
+      return !Number.isFinite(at) || !Number.isFinite(when) || when > at;
+    })
+    .sort((a, b) => stampOf(b.created_at) - stampOf(a.created_at))[0];
+}
+
 /**
  * Where each sign-off stands for the content with `hash`. The latest verdict at a
- * stage wins; an approval counts only for the version it was given on. Pure.
+ * stage wins; an approval counts only for the version it was given on, and only while
+ * no stage asked for changes after it (PAR-18527). Pure.
  */
-export function currentSignoffs(rows: Array<Pick<OutcomeRow, "stage" | "outcome" | "round" | "content_hash" | "created_at">>, hash: string): Record<Stage, StageState> {
+export function currentSignoffs(rows: LedgerRow[], hash: string): Record<Stage, StageState> {
   const out: Record<Stage, StageState> = { reviewer: "none", owner: "none", client: "none" };
   for (const stage of STAGES) {
-    const latest = rows
-      .filter((row) => row.stage === stage)
-      .sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
+    const latest = latestAt(rows, stage);
     if (!latest) continue;
     if (latest.outcome === "changes") out[stage] = latest.content_hash === null || latest.content_hash === hash ? "changes" : "none";
-    else out[stage] = latest.content_hash === hash ? "approved" : "stale";
+    else if (latest.content_hash !== hash) out[stage] = "stale";
+    else out[stage] = laterReturn(rows, latest) ? "changes" : "approved";
   }
   return out;
+}
+
+/** Why the review gate refused: no pass, the Reviewer asked for changes, a pass of another version, a later return, an unscored pass. */
+export type GateReason = "none" | "changes" | "stale" | "superseded" | "unscored";
+
+export type GateResult<R extends LedgerRow = LedgerRow> = { ok: true; pass: R | null } | { ok: false; reason: GateReason; message: string };
+
+/** The version a gate checks: `version` is compared with rows that carry one; older rows are compared by `hashes` (any matches). */
+export interface GateVersion {
+  hashes: string[];
+  version?: string | null;
+}
+
+function sameVersion(row: LedgerRow, current: GateVersion): boolean {
+  if (row.content_version && current.version) return row.content_version === current.version;
+  return row.content_hash !== null && current.hashes.includes(row.content_hash);
+}
+
+const RETURNED_BY: Record<Stage, string> = { reviewer: "the Reviewer", owner: "a team member", client: "the client" };
+
+/**
+ * The review gate (PAR-18527): the latest Reviewer verdict is a pass of THIS content version, scored when `scored`, and no stage
+ * asked for changes after it. Approving as delegate, scheduling, retrying and publishing all check it. Each refusal is one sentence. Pure.
+ */
+export function reviewGate<R extends LedgerRow>(rows: R[], current: GateVersion, opts: { scored?: boolean } = {}): GateResult<R> {
+  const pass = latestAt(rows, "reviewer");
+  if (!pass) return { ok: false, reason: "none", message: "The Reviewer has not passed this post yet. Its pass comes first." };
+  if (pass.outcome !== "approved") {
+    return pass.content_hash && !sameVersion(pass, current)
+      ? { ok: false, reason: "stale", message: "The Reviewer has not passed this version yet. Its pass comes first." }
+      : { ok: false, reason: "changes", message: "The Reviewer asked for changes to this post." };
+  }
+  if (!sameVersion(pass, current)) return { ok: false, reason: "stale", message: "The Reviewer passed an older version of this post. It has to pass this version first." };
+  const later = laterReturn(rows, pass);
+  if (later) {
+    const who = later.stage === "owner" && later.via === "delegate" ? "the delegated approver" : RETURNED_BY[later.stage];
+    return { ok: false, reason: "superseded", message: `After the Reviewer's pass, ${who} asked for changes, so that pass no longer counts. The Reviewer has to pass the post again.` };
+  }
+  if (opts.scored && pass.via === "unscored") {
+    return { ok: false, reason: "unscored", message: "The Reviewer's pass scored nothing (no destination the rubric checks), so a person approves this post." };
+  }
+  return { ok: true, pass };
 }
 
 // ── autonomy inputs ─────────────────────────────────────────────────────────

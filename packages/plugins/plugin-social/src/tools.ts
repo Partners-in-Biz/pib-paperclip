@@ -265,7 +265,7 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
     name: "approve-post-as-delegate",
     displayName: "Approve post as delegate",
     description:
-      "Delegated approver only: the agent a person named for this post's scope (Social page, Approvals, Who approves), or its backup approver for the posts the delegate created. Your yes is the owner's approval. Before you call it, read the post (get-post) and get-approval-status, and check: the Reviewer passed THIS version; the text, media and alt text match the brand and the playbook; facts, prices and dates are right; nothing promises what the client has not agreed; the time is right. Anything wrong: do not approve, return it with return-post-as-delegate and one line per problem. Refused when the post is not in review, personal, yours, created before you were named, the Reviewer's pass is missing, stale, unscored or yours, the scope asks for the client, you are the Reviewer, or anything cannot be read: then a person approves. Approving schedules the post at its proposed time and closes the review issue. Never use set-post-status to approve.",
+      "Delegated approver only: the agent a person named for this post's scope (Social page, Approvals, Who approves), or its backup approver for the posts the delegate created. Your yes is the owner's approval. Before you call it, read the post (get-post) and get-approval-status, and check: the Reviewer passed THIS version; the text, media and alt text match the brand and the playbook; facts, prices and dates are right; nothing promises what the client has not agreed; the time is right. Anything wrong: do not approve, return it with return-post-as-delegate and one line per problem. Refused when the post is not in review, personal, yours, created before you were named, the Reviewer's pass is missing, stale, unscored or yours, any stage asked for changes after that pass (a returned post needs a new pass, even unchanged), the scope asks for the client, you are the Reviewer, or anything cannot be read: then a person approves. Approving schedules the post at its proposed time and closes the review issue. Never use set-post-status to approve.",
     parametersSchema: schema(["postId"], { postId: POST_ID }),
   },
   {
@@ -302,13 +302,13 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "schedule-post",
     displayName: "Schedule post",
-    description: "Schedule an approved post that has no time yet. Fails if a destination would certainly fail (see validate-post).",
+    description: "Schedule an approved post that has no time yet. Fails if a destination would certainly fail (see validate-post), and, in a scope that asks for the Reviewer, unless the Reviewer's latest verdict is a pass of this content with no request for changes after it. The publish job checks the same and puts a post that fails it back in draft, unpublished.",
     parametersSchema: schema(["postId", "scheduledAt"], { postId: POST_ID, scheduledAt: text(`Publish time, ${ISO_TIME}; now or earlier publishes within 5 minutes`) }),
   },
   {
     name: "unschedule-post",
     displayName: "Unschedule post",
-    description: "Take a scheduled post back to draft so update-post works on it: body, media and accounts stay, the publish time is cleared. A reason is required; who and why are logged on the post's note. Only a scheduled post qualifies.",
+    description: "Take a scheduled post back to draft so update-post works on it: body, media and accounts stay, the publish time is cleared. A reason is required; who and why are logged on the post's note. Only a scheduled post qualifies. The scope's delegated approver and its backup may unschedule any post there (they still cannot edit it).",
     parametersSchema: schema(["postId", "reason"], { postId: POST_ID, reason: text("Why the post is taken off the schedule") }),
   },
   {
@@ -326,13 +326,13 @@ export const SOCIAL_TOOLS: PluginToolDeclaration[] = [
   {
     name: "bulk-schedule",
     displayName: "Bulk schedule posts",
-    description: "Schedule several approved posts at the same time. Returns one result per post.",
+    description: "Schedule several approved posts at the same time. Returns one result per post; each is checked as in schedule-post (the Reviewer's pass must still stand).",
     parametersSchema: schema(["postIds", "scheduledAt"], { postIds: ids("Approved post ids"), scheduledAt: text(`Publish time for all of them, ${ISO_TIME}`) }),
   },
   {
     name: "retry-post",
     displayName: "Retry post",
-    description: "Retry the failed destinations of a failed or partially published post. Published destinations are never published again.",
+    description: "Retry the failed destinations of a failed or partially published post. Published destinations are never published again. Refused, in a scope that asks for the Reviewer, when its latest pass of this content no longer stands.",
     parametersSchema: schema(["postId"], { postId: POST_ID }),
   },
   {
