@@ -5,6 +5,7 @@ import {
   parseServerMessage,
   type LocalPresence,
   type ServerMessage,
+  type VoiceSignalKind,
 } from "@/components/planning-canvas/realtime/realtime-protocol";
 
 export type RealtimeStatus = "connecting" | "live" | "reconnecting" | "revoked" | "closed";
@@ -47,10 +48,13 @@ export function presenceFrame(presence: LocalPresence) {
     ? { ...presence.viewport, x: round(presence.viewport.x), y: round(presence.viewport.y) }
     : null;
   let selection = presence.selection.filter((key) => key.length > 0 && key.length <= 100).slice(0, MAX_SELECTION);
-  let frame = JSON.stringify({ type: "presence", cursor, selection, viewport });
+  const extras: Record<string, unknown> = {};
+  if (presence.voice !== undefined) extras.voice = presence.voice;
+  if (presence.recording !== undefined) extras.recording = presence.recording;
+  let frame = JSON.stringify({ type: "presence", cursor, selection, viewport, ...extras });
   while (frame.length > MAX_PRESENCE_BYTES && selection.length > 0) {
     selection = selection.slice(0, Math.floor(selection.length / 2));
-    frame = JSON.stringify({ type: "presence", cursor, selection, viewport });
+    frame = JSON.stringify({ type: "presence", cursor, selection, viewport, ...extras });
   }
   return frame;
 }
@@ -101,6 +105,13 @@ export class CanvasRealtimeClient {
     this.presence = { ...this.presence, ...patch };
     this.presenceDirty = true;
     this.schedulePresence();
+  }
+
+  /** Send a targeted WebRTC signaling frame to one peer on the same board. */
+  sendSignal(toClientId: string, kind: VoiceSignalKind, payload: unknown) {
+    if (this.socket?.readyState !== OPEN) return false;
+    this.socket.send(JSON.stringify({ type: "voice.signal", toClientId, kind, payload }));
+    return true;
   }
 
   /** The browser came back online: skip the rest of the backoff wait. */

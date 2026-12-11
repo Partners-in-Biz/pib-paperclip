@@ -550,7 +550,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
             reason: "issue_assigned",
             mutation: "create",
             contextSource: "planning_canvas.handoff",
-            requestedByActorType: caller.type,
+            requestedByActorType: caller.type === "guest" ? "system" : caller.type,
             requestedByActorId: caller.id,
             causingRunId: provenActorRunId(ctx.actor),
           });

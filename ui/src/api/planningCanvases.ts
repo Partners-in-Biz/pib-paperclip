@@ -24,6 +24,19 @@ import type {
   PlanningCanvasReadAction,
   PlanningCanvasSourceRefreshResult,
   PlanningCanvasUnfurlResult,
+  CreatePlanningCanvasInviteLink,
+  EndPlanningCanvasSession,
+  JoinPlanningCanvasGuest,
+  LinkPlanningCanvasAttendeeCrm,
+  PlanningCanvasGuestInvitePreview,
+  PlanningCanvasGuestJoinResult,
+  PlanningCanvasIceServer,
+  PlanningCanvasInviteLink,
+  PlanningCanvasInviteLinkCreated,
+  PlanningCanvasSession,
+  PlanningCanvasSessionAttendee,
+  PlanningCanvasSessionRecording,
+  StartPlanningCanvasSession,
 } from "@paperclipai/shared";
 import { api, requestResponse } from "./client";
 import type { QueriedIssue } from "@/components/planning-canvas/nodes/issue-board";
@@ -213,4 +226,131 @@ export const planningCanvasesApi = {
 
   remove: (companyId: string, boardId: string) =>
     api.delete<{ deleted: true }>(boardPath(companyId, boardId)),
+
+  // --- Live Sessions, Voice ICE config, Invite Links & Screen Recordings ---
+
+  iceServers: (companyId: string, boardId: string) =>
+    api.get<{ iceServers: PlanningCanvasIceServer[] }>(`${boardPath(companyId, boardId)}/ice-servers`, { cache: "no-store" }),
+
+  listInviteLinks: (companyId: string, boardId: string) =>
+    api.get<{ links: PlanningCanvasInviteLink[] }>(`${boardPath(companyId, boardId)}/invite-links`, { cache: "no-store" }),
+
+  createInviteLink: (companyId: string, boardId: string, body: CreatePlanningCanvasInviteLink) =>
+    api.post<PlanningCanvasInviteLinkCreated>(`${boardPath(companyId, boardId)}/invite-links`, body),
+
+  revokeInviteLink: (companyId: string, boardId: string, linkId: string) =>
+    api.delete<PlanningCanvasInviteLink>(`${boardPath(companyId, boardId)}/invite-links/${linkId}`),
+
+  listSessions: (companyId: string, boardId: string) =>
+    api.get<{ sessions: PlanningCanvasSession[] }>(`${boardPath(companyId, boardId)}/sessions`, { cache: "no-store" }),
+
+  startSession: (companyId: string, boardId: string, body: StartPlanningCanvasSession = {}) =>
+    api.post<PlanningCanvasSession>(`${boardPath(companyId, boardId)}/sessions`, body),
+
+  endSession: (companyId: string, boardId: string, sessionId: string, body: EndPlanningCanvasSession = {}) =>
+    api.post<PlanningCanvasSession>(`${boardPath(companyId, boardId)}/sessions/${sessionId}/end`, body),
+
+  linkAttendeeCrm: (
+    companyId: string,
+    boardId: string,
+    sessionId: string,
+    attendeeId: string,
+    body: LinkPlanningCanvasAttendeeCrm,
+  ) =>
+    api.patch<PlanningCanvasSessionAttendee>(
+      `${boardPath(companyId, boardId)}/sessions/${sessionId}/attendees/${attendeeId}/crm-link`,
+      body,
+    ),
+
+  uploadRecording: async (
+    companyId: string,
+    boardId: string,
+    sessionId: string,
+    input: { blob: Blob; filename: string; title?: string; durationMs?: number | null },
+  ): Promise<PlanningCanvasSessionRecording> => {
+    const form = new FormData();
+    form.append("file", input.blob, input.filename);
+    if (input.title) form.append("title", input.title);
+    if (typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
+      form.append("durationMs", String(Math.round(input.durationMs)));
+    }
+    const res = await fetch(
+      `/api${boardPath(companyId, boardId)}/sessions/${encodeURIComponent(sessionId)}/recordings`,
+      {
+        method: "POST",
+        credentials: "include",
+        body: form,
+      },
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(text || `Upload failed (${res.status})`);
+    }
+    return (await res.json()) as PlanningCanvasSessionRecording;
+  },
+};
+
+export interface GuestCanvasBoardResponse extends PlanningCanvasBoardRead {
+  companyName: string;
+  access: PlanningCanvasPartnerAccess;
+  allowVoice: boolean;
+  sessionId: string;
+  attendeeId: string;
+  guestName: string | null;
+  iceServers: PlanningCanvasIceServer[];
+}
+
+export const planningCanvasGuestApi = {
+  inspectInvite: async (token: string): Promise<PlanningCanvasGuestInvitePreview> => {
+    const res = await fetch(`/api/canvas-guest/invites/${encodeURIComponent(token)}`, { cache: "no-store" });
+    if (!res.ok) return { valid: false, reason: "not_found" };
+    return (await res.json()) as PlanningCanvasGuestInvitePreview;
+  },
+
+  join: async (token: string, body: JoinPlanningCanvasGuest): Promise<PlanningCanvasGuestJoinResult> => {
+    const res = await fetch(`/api/canvas-guest/invites/${encodeURIComponent(token)}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error((data as { error?: string } | null)?.error || `Could not join session (${res.status})`);
+    }
+    return (await res.json()) as PlanningCanvasGuestJoinResult;
+  },
+
+  getBoard: async (guestToken: string, since?: number): Promise<GuestCanvasBoardResponse> => {
+    const qs = typeof since === "number" ? `?since=${since}` : "";
+    const res = await fetch(`/api/canvas-guest/board${qs}`, {
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${guestToken}` },
+    });
+    if (!res.ok) throw new Error(`Could not load board (${res.status})`);
+    return (await res.json()) as GuestCanvasBoardResponse;
+  },
+
+  applyOps: async (guestToken: string, batch: PlanningCanvasOpBatch): Promise<PlanningCanvasOpBatchResponse> => {
+    const res = await fetch("/api/canvas-guest/ops", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${guestToken}`,
+      },
+      body: JSON.stringify(batch),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error((data as { error?: string } | null)?.error || `Could not save changes (${res.status})`);
+    }
+    return (await res.json()) as PlanningCanvasOpBatchResponse;
+  },
+
+  leave: async (guestToken: string): Promise<void> => {
+    await fetch("/api/canvas-guest/leave", {
+      method: "POST",
+      keepalive: true,
+      headers: { Authorization: `Bearer ${guestToken}` },
+    }).catch(() => undefined);
+  },
 };

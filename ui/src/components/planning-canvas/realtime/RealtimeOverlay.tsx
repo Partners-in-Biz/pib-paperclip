@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { MousePointer2 } from "lucide-react";
+import { Mic, MicOff, MousePointer2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { peerColor } from "@/components/planning-canvas/realtime/realtime-view";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
@@ -58,6 +58,9 @@ export function RealtimeOverlay({ c }: { c: CanvasController }) {
       {peers.map((peer) => {
         if (!peer.cursor) return null;
         const color = peerColor(peer.actor);
+        const inVoice = Boolean(peer.voice?.joined);
+        const speaking = inVoice && Boolean(peer.voice?.speaking) && !peer.voice?.muted;
+        const muted = inVoice && Boolean(peer.voice?.muted);
         return (
           <div
             key={`cursor:${peer.clientId}`}
@@ -66,7 +69,19 @@ export function RealtimeOverlay({ c }: { c: CanvasController }) {
             style={{ transform: `translate3d(${peer.cursor.x}px, ${peer.cursor.y}px, 0) scale(${inverse})` }}
           >
             <MousePointer2 aria-hidden className={cn("size-4 fill-current", color.text)} />
-            <span className={cn(LABEL_CLASS, "ml-3", color.solid)}>{labelFor(peer.actor)}</span>
+            <span
+              className={cn(
+                LABEL_CLASS,
+                "ml-3 inline-flex items-center gap-1",
+                color.solid,
+                speaking && "ring-2 ring-emerald-300",
+              )}
+            >
+              {inVoice ? (
+                muted ? <MicOff className="size-3 shrink-0 opacity-80" /> : <Mic className="size-3 shrink-0" />
+              ) : null}
+              <span className="truncate">{labelFor(peer.actor)}</span>
+            </span>
           </div>
         );
       })}

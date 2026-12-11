@@ -173,6 +173,8 @@ import { planningCanvasSourceRoutes } from "./routes/planning-canvas-sources.js"
 import { planningCanvasUnfurlRoutes } from "./routes/planning-canvas-unfurl.js";
 import { planningCanvasLinkRoutes } from "./routes/planning-canvas-links.js";
 import { planningCanvasBlueprintRoutes } from "./routes/planning-canvas-blueprints.js";
+import { planningCanvasSessionRoutes } from "./routes/planning-canvas-sessions.js";
+import { planningCanvasGuestRoutes } from "./routes/planning-canvas-guest.js";
 import { primaryAgentRoutes } from "./routes/primary-agent.js";
 import { resourceMembershipRoutes } from "./routes/resource-memberships.js";
 import { inboxDismissalRoutes } from "./routes/inbox-dismissals.js";
@@ -620,6 +622,9 @@ export async function createApp(
   // board/agent bearer authentication. Mount before actorMiddleware so its
   // per-session Bearer cannot be mistaken for an agent API key.
   app.use(voiceWebhookRoutes(db, chatChannels.voice));
+  // External canvas guest routes authenticate via a per-session guest Bearer
+  // token, never board/agent keys. Mount before actorMiddleware.
+  app.use("/api/canvas-guest", planningCanvasGuestRoutes(db));
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,
@@ -893,6 +898,7 @@ export async function createApp(
   api.use(planningCanvasUnfurlRoutes(db));
   api.use(planningCanvasLinkRoutes(db));
   api.use(planningCanvasBlueprintRoutes(db));
+  api.use(planningCanvasSessionRoutes(db, opts.storageService));
   api.use(inboxDismissalRoutes(db));
   api.use(instanceSettingsRoutes(db, workerManager, opts.prepareIdleDatabaseBackup, opts.idleDeadlineOwners,
     input => resourceLifecycleDelivery.prepareForIdleSleep(input)));

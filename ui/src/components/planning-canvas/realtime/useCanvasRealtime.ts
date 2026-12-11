@@ -6,7 +6,12 @@ import { buildCompanyUserProfileMap } from "@/lib/company-members";
 import { queryKeys } from "@/lib/queryKeys";
 import { buildSameOriginWebSocketUrl } from "@/lib/websocket-url";
 import { CanvasRealtimeClient, type RealtimeStatus } from "@/components/planning-canvas/realtime/canvas-realtime-client";
-import type { RealtimeActor } from "@/components/planning-canvas/realtime/realtime-protocol";
+import type {
+  RealtimeActor,
+  ServerMessage,
+  VoicePresenceState,
+  VoiceSignalKind,
+} from "@/components/planning-canvas/realtime/realtime-protocol";
 import { RealtimeView } from "@/components/planning-canvas/realtime/realtime-view";
 import type { CanvasBoard } from "@/components/planning-canvas/state/useCanvasBoard";
 import type { CanvasData } from "@/components/planning-canvas/state/useCanvasData";
@@ -27,7 +32,9 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
   const latest = useRef(ctx);
   latest.current = ctx;
   const clientRef = useRef<CanvasRealtimeClient | null>(null);
+  const signalListenersRef = useRef(new Set<(msg: Extract<ServerMessage, { type: "voice.signal" }>) => void>());
   const [status, setStatus] = useState<RealtimeStatus>("connecting");
+  const [clientId, setClientId] = useState<string | null>(null);
   const [revokedBoardId, setRevokedBoardId] = useState<string | null>(null);
   const view = useMemo(() => new RealtimeView(), [boardId]);
   useEffect(() => () => view.dispose(), [view]);
@@ -35,11 +42,15 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
   useEffect(() => {
     if (!companyId || !boardId) return;
     setStatus("connecting");
+    setClientId(null);
     const client = new CanvasRealtimeClient({
       url: buildSameOriginWebSocketUrl(planningCanvasSocketPath(companyId, boardId)),
       onStatus: (next) => {
         setStatus(next);
-        if (next !== "live") view.clearPeers();
+        if (next !== "live") {
+          setClientId(null);
+          view.clearPeers();
+        }
       },
       onMessage: (message) => {
         const { opStore } = latest.current;
@@ -56,7 +67,10 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
           if (opStore.loaded) opStore.applyRemote(message.revision);
         } else if (message.type === "access.revoked") {
           setRevokedBoardId(boardId);
+        } else if (message.type === "voice.signal") {
+          for (const listener of signalListenersRef.current) listener(message);
         } else {
+          if (message.type === "presence.snapshot") setClientId(message.clientId);
           view.applyPresence(message);
         }
       },
@@ -115,10 +129,32 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
   const profiles = useMemo(() => buildCompanyUserProfileMap(directory?.users), [directory?.users]);
   const agentNames = useMemo(() => new Map(ctx.agents.map((agent) => [agent.id, agent.name])), [ctx.agents]);
   const labelFor = useCallback(
-    (actor: RealtimeActor) =>
-      actor.type === "agent" ? agentNames.get(actor.id) ?? "An agent" : profiles.get(actor.id)?.label ?? "Someone",
+    (actor: RealtimeActor) => {
+      if (actor.type === "guest") return actor.label ? `${actor.label} (Guest)` : "Guest";
+      if (actor.type === "agent") return agentNames.get(actor.id) ?? actor.label ?? "An agent";
+      return profiles.get(actor.id)?.label ?? actor.label ?? "Someone";
+    },
     [agentNames, profiles],
   );
+
+  const sendSignal = useCallback((toClientId: string, kind: VoiceSignalKind, payload: unknown) => {
+    return clientRef.current?.sendSignal(toClientId, kind, payload) ?? false;
+  }, []);
+
+  const subscribeSignal = useCallback((listener: (msg: Extract<ServerMessage, { type: "voice.signal" }>) => void) => {
+    signalListenersRef.current.add(listener);
+    return () => {
+      signalListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const setVoicePresence = useCallback((voice: VoicePresenceState | undefined) => {
+    clientRef.current?.setPresence({ voice });
+  }, []);
+
+  const setRecordingPresence = useCallback((recording: boolean) => {
+    clientRef.current?.setPresence({ recording });
+  }, []);
 
   const revoked = revokedBoardId !== null && revokedBoardId === boardId;
   /** Leave the revoked board: drop it from the list and open another. */
@@ -133,7 +169,18 @@ export function useCanvasRealtime(ctx: CanvasData & CanvasState & CanvasBoard) {
     setRevokedBoardId(null);
   }, [companyId, revokedBoardId]);
 
-  return { status, revoked, view, labelFor, leaveRevokedBoard };
+  return {
+    status,
+    clientId,
+    revoked,
+    view,
+    labelFor,
+    leaveRevokedBoard,
+    sendSignal,
+    subscribeSignal,
+    setVoicePresence,
+    setRecordingPresence,
+  };
 }
 
 export type CanvasRealtime = ReturnType<typeof useCanvasRealtime>;

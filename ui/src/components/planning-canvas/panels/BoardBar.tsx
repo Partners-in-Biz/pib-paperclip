@@ -2,6 +2,7 @@ import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canv
 import { cardTitle } from "@/components/planning-canvas/nodes/typed-meta";
 import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, Menu, NotebookPen, Plus, Redo2, Search, TriangleAlert, Undo2 } from "lucide-react";
 import { PresenceAvatars } from "@/components/planning-canvas/realtime/PresenceAvatars";
+import { BoardVoiceSessionControls } from "@/components/planning-canvas/voice/BoardVoiceSessionControls";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { useOptionalSidebar } from "@/context/SidebarContext";
 import { Button } from "@/components/ui/button";
@@ -269,6 +270,8 @@ export function BoardBar({ c }: { c: CanvasController }) {
         </Button>
 
         <SaveStatus state={opStore.saveState} titlePending={dirty || saveTitleMutation.isPending} />
+        <div className="mx-0.5 h-4 w-px bg-border" />
+        <BoardVoiceSessionControls c={c} />
         <PresenceAvatars c={c} />
       </div>
     </div>

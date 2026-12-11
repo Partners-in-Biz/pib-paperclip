@@ -1,10 +1,11 @@
 import { and, eq } from "drizzle-orm";
-import { assets, caseAttachments, companyLogos, heartbeatRuns, issues, issueAttachments, runnerApiResponseReservations, type Db } from "@paperclipai/db";
+import { assets, caseAttachments, companyLogos, heartbeatRuns, issues, issueAttachments, planningCanvases, runnerApiResponseReservations, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { authorizationService, type AuthorizationActor } from "./authorization.js";
 import { refusedOnlyByMemberRestriction } from "./member-restriction/action-list.js";
 import { canActorReadHeartbeatRun } from "./heartbeat-run-privacy.js";
 import { canActorReadCase } from "./case-access.js";
+import { planningCanvasAccessAtLeast, planningCanvasAccessResolver } from "./planning-canvas-access.js";
 
 type Asset = Pick<typeof assets.$inferSelect, "id" | "companyId" | "objectKey" | "createdByAgentId" | "createdByUserId">;
 
@@ -66,6 +67,15 @@ export async function canActorReadAssetContent(db: Db, actor: AuthorizationActor
     ? actor.source === "local_implicit" || actor.isInstanceAdmin || actor.userId === asset.createdByUserId
     : actor.type === "agent" && actor.agentId === asset.createdByAgentId
       && (!asset.createdByUserId || actingPersonId === asset.createdByUserId))) return false;
+  if (namespace(asset) === "canvas-recordings") {
+    const boardId = parts[1] === "assets" ? parts[3] : parts[2];
+    if (!boardId || !isUuidLike(boardId)) return false;
+    const [board] = await db.select().from(planningCanvases)
+      .where(and(eq(planningCanvases.id, boardId), eq(planningCanvases.companyId, asset.companyId))).limit(1);
+    if (!board) return false;
+    const level = await planningCanvasAccessResolver(db, actor)(board);
+    return planningCanvasAccessAtLeast(level, "view");
+  }
   if (restrictedMember && !(namespace(asset) === "issues" && !isDraft) && !captures.length && !attachments.length
     && !(isDraft && actor.type === "board" && actor.userId === asset.createdByUserId)) return false;
   for (const attachment of attachments) {
