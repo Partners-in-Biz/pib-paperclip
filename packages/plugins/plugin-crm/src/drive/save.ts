@@ -260,13 +260,18 @@ async function saveDriveFileInner(ctx: PluginContext, viewer: Viewer, input: Sav
       // A folder with no standard sub-folders (a book, company or marketing folder): the sub-folder is ignored and the file goes into the folder itself.
       // It is stored with no sub-folder, which is where it is.
     } else {
-      const subfolderEntry = tree.find((entry) => entry.path === `${folderPath}/${subfolder}`);
+      let wanted = subfolder;
+      // A product project has no Assets/Social: the producers' legacy "02 Assets" goes to its Marketing assets by file type (PAR-18721).
+      if (input.subfolder === "02 Assets" && !tree.some((entry) => entry.path === `${folderPath}/${wanted}`)) {
+        wanted = (mimeType ?? "").toLowerCase().startsWith("video/") ? "Marketing assets/Video" : "Marketing assets/Images";
+      }
+      const subfolderEntry = tree.find((entry) => entry.path === `${folderPath}/${wanted}`);
       if (!subfolderEntry?.folderId) {
         const options = tree.filter((entry) => entry.path?.startsWith(`${folderPath}/`)).map((entry) => entry.path!.slice(folderPath.length + 1));
         return { status: "invalid_subfolder", hint: `This project's Drive folder has no "${subfolder}" sub-folder. Its sub-folders are: ${options.join(", ")}` };
       }
       resolvedSubfolderId = subfolderEntry.folderId;
-      savedSubfolder = subfolder;
+      savedSubfolder = wanted;
     }
   }
 
