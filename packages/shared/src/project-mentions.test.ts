@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAgentMentionHref,
+  buildArtifactMentionHref,
   buildCanvasMentionHref,
+  buildDocMentionHref,
   buildEntityMentionHref,
   buildNoteMentionHref,
   buildProjectMentionHref,
@@ -9,7 +11,10 @@ import {
   buildSkillMentionHref,
   buildUserMentionHref,
   extractAgentMentionIds,
+  extractArtifactMentions,
   extractCanvasMentionIds,
+  extractDocMentionIds,
+  extractDocMentions,
   extractEntityMentions,
   extractNoteMentionIds,
   extractProjectMentionIds,
@@ -18,7 +23,9 @@ import {
   extractUserMentionIds,
   normalizeEntityMentionPrefix,
   parseAgentMentionHref,
+  parseArtifactMentionHref,
   parseCanvasMentionHref,
+  parseDocMentionHref,
   parseEntityMentionHref,
   parseNoteMentionHref,
   parseProjectMentionHref,
@@ -120,5 +127,54 @@ describe("project-mentions", () => {
     expect(parseEntityMentionHref("entity://partnersinbiz.studio/asset/asset-1?href=//evil.example")?.href).toBeNull();
     expect(normalizeEntityMentionPrefix("card-post")).toBe("post");
     expect(normalizeEntityMentionPrefix("company")).toBe("company");
+  });
+
+  it("round-trips doc mentions and rejects unsafe app hrefs", () => {
+    const href = buildDocMentionHref({
+      documentId: "doc-123",
+      href: "/PAP/issues/PAP-42#document-partner-model-plan.md",
+    });
+    expect(parseDocMentionHref(href)).toEqual({
+      documentId: "doc-123",
+      href: "/PAP/issues/PAP-42#document-partner-model-plan.md",
+    });
+    expect(extractDocMentions(`Review [@doc:Growth Partner model plan](${href})`)).toEqual([
+      {
+        documentId: "doc-123",
+        href: "/PAP/issues/PAP-42#document-partner-model-plan.md",
+        label: "@doc:Growth Partner model plan",
+      },
+    ]);
+    expect(extractDocMentionIds(`Review [@doc:Plan](${href})`)).toEqual(["doc-123"]);
+
+    const unsafe = buildDocMentionHref({
+      documentId: "doc-123",
+      href: "https://evil.example/phish",
+    });
+    expect(parseDocMentionHref(unsafe)?.href).toBeNull();
+    expect(parseDocMentionHref("doc://doc-123?href=//evil.example")?.href).toBeNull();
+  });
+
+  it("round-trips artifact mentions for all sources and rejects invalid sources", () => {
+    const href = buildArtifactMentionHref({
+      source: "work_product",
+      artifactId: "wp-99",
+      href: "/PAP/issues/PAP-42#work-product-wp-99",
+    });
+    expect(parseArtifactMentionHref(href)).toEqual({
+      source: "work_product",
+      artifactId: "wp-99",
+      href: "/PAP/issues/PAP-42#work-product-wp-99",
+    });
+    expect(extractArtifactMentions(`See [@artifact:Hero Banner](${href})`)).toEqual([
+      {
+        source: "work_product",
+        artifactId: "wp-99",
+        href: "/PAP/issues/PAP-42#work-product-wp-99",
+        label: "@artifact:Hero Banner",
+      },
+    ]);
+    expect(parseArtifactMentionHref("artifact://unknown/wp-99")).toBeNull();
+    expect(parseArtifactMentionHref("artifact://attachment/att-1?href=javascript:alert(1)")?.href).toBeNull();
   });
 });

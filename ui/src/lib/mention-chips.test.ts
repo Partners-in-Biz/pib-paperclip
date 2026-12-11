@@ -53,5 +53,28 @@ describe("agent mention avatars", () => {
     clearMentionChipDecoration(anchor);
     expect(anchor.dataset.mentionKind).toBeUndefined();
     expect(anchor.dataset.mentionEntityPrefix).toBeUndefined();
+
+    const doc = parseMentionChipHref("doc://doc-9?href=%2FPAP%2Fissues%2FPAP-1%23document-plan");
+    expect(doc).toEqual({
+      kind: "doc",
+      documentId: "doc-9",
+      href: "/PAP/issues/PAP-1#document-plan",
+    });
+    applyMentionChipDecoration(anchor, doc!);
+    expect(anchor.dataset.mentionKind).toBe("doc");
+    expect(anchor.classList.contains("paperclip-mention-chip--doc")).toBe(true);
+
+    const artifact = parseMentionChipHref("artifact://attachment/att-7?href=%2FPAP%2Fissues%2FPAP-1%23attachment-att-7");
+    expect(artifact).toEqual({
+      kind: "artifact",
+      source: "attachment",
+      artifactId: "att-7",
+      href: "/PAP/issues/PAP-1#attachment-att-7",
+    });
+    applyMentionChipDecoration(anchor, artifact!);
+    expect(anchor.dataset.mentionKind).toBe("artifact");
+    expect(anchor.classList.contains("paperclip-mention-chip--artifact")).toBe(true);
+    clearMentionChipDecoration(anchor);
+    expect(anchor.classList.contains("paperclip-mention-chip--artifact")).toBe(false);
   });
 });

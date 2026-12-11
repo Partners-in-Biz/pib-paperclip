@@ -637,7 +637,13 @@ function slashCommandMarkdown(option: SlashCommandOption): string {
 }
 
 function isReferenceItemOption(option: AutocompleteOption): option is ReferenceItemOption {
-  return option.kind === "canvas" || option.kind === "note" || option.kind === "entity";
+  return (
+    option.kind === "canvas"
+    || option.kind === "note"
+    || option.kind === "doc"
+    || option.kind === "artifact"
+    || option.kind === "entity"
+  );
 }
 
 function autocompleteMarkdown(option: AutocompleteOption): string {
@@ -686,6 +692,16 @@ function autocompleteOptionMatchesLink(option: AutocompleteOption, href: string)
     }
     if (option.kind === "note" && option.noteId) {
       return parsed.kind === "note" && parsed.noteId === option.noteId;
+    }
+    if (option.kind === "doc" && option.documentId) {
+      return parsed.kind === "doc" && parsed.documentId === option.documentId;
+    }
+    if (option.kind === "artifact" && option.artifactSource && option.artifactId) {
+      return (
+        parsed.kind === "artifact"
+        && parsed.source === option.artifactSource
+        && parsed.artifactId === option.artifactId
+      );
     }
     if (option.kind === "entity" && option.pluginKey && option.entityKind && option.entityId) {
       return (
@@ -1191,7 +1207,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
         continue;
       }
 
-      if (parsed.kind === "user" || parsed.kind === "issue" || parsed.kind === "canvas" || parsed.kind === "note" || parsed.kind === "entity") {
+      if (
+        parsed.kind === "user"
+        || parsed.kind === "issue"
+        || parsed.kind === "canvas"
+        || parsed.kind === "note"
+        || parsed.kind === "doc"
+        || parsed.kind === "artifact"
+        || parsed.kind === "entity"
+      ) {
         applyMentionChipDecoration(link, parsed);
         continue;
       }
@@ -1832,7 +1856,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
             ) : null}
             {filteredMentions.map((option, i) => {
               const RefIcon =
-                option.kind === "ref-category" || option.kind === "canvas" || option.kind === "note" || option.kind === "entity"
+                option.kind === "ref-category" || isReferenceItemOption(option)
                   ? iconForReferencePrefix(option.prefix)
                   : null;
               return (
@@ -1926,7 +1950,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                 {option.kind === "ref-category" && (
                   <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
                 )}
-                {(option.kind === "canvas" || option.kind === "note" || option.kind === "entity") && (
+                {isReferenceItemOption(option) && (
                   <span className="ml-auto shrink-0 text-(length:--text-nano) uppercase tracking-wide text-muted-foreground">
                     {option.prefix}
                   </span>

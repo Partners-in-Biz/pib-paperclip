@@ -920,7 +920,13 @@ function MarkdownBodyImpl({
             </MarkdownAgentMention>
           );
         }
-        if (parsed.kind === "canvas" || parsed.kind === "note" || parsed.kind === "entity") {
+        if (
+          parsed.kind === "canvas"
+          || parsed.kind === "note"
+          || parsed.kind === "doc"
+          || parsed.kind === "artifact"
+          || parsed.kind === "entity"
+        ) {
           const rawPath = parsed.kind === "canvas"
             ? `/planning-canvas?board=${encodeURIComponent(parsed.canvasId)}`
             : parsed.kind === "note"

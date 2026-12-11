@@ -3,15 +3,20 @@ import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import {
   CANVAS_CARDS_LIMITS,
   CANVAS_CARDS_SEARCH_ACTION,
+  buildArtifactMentionHref,
   buildCanvasMentionHref,
+  buildDocMentionHref,
   buildEntityMentionHref,
   buildNoteMentionHref,
   canvasCardsSearchResultSchema,
   normalizeEntityMentionPrefix,
+  type ArtifactMentionSource,
+  type CompanyArtifactMediaKind,
 } from "@paperclipai/shared";
 import {
   Building2,
   Clapperboard,
+  FileText,
   Film,
   Image as ImageIcon,
   Layers,
@@ -19,11 +24,13 @@ import {
   Mail,
   Megaphone,
   MessageSquare,
+  Package,
   Receipt,
   StickyNote,
   User,
   type LucideIcon,
 } from "lucide-react";
+import { artifactsApi } from "@/api/artifacts";
 import { personalNotesApi } from "@/api/personalNotes";
 import { planningCanvasesApi } from "@/api/planningCanvases";
 import { pluginsApi } from "@/api/plugins";
@@ -43,18 +50,23 @@ export interface ReferenceCategory {
   source:
     | { kind: "canvas" }
     | { kind: "note" }
+    | { kind: "doc" }
+    | { kind: "artifact" }
     | { kind: "plugin"; pluginId: string; pluginKey: string; slotId: string; entityKind: string };
 }
 
 export interface ReferenceItemOption {
   id: string;
-  kind: "canvas" | "note" | "entity";
+  kind: "canvas" | "note" | "doc" | "artifact" | "entity";
   prefix: string;
   title: string;
   subtitle?: string | null;
   status?: string | null;
   canvasId?: string;
   noteId?: string;
+  documentId?: string;
+  artifactSource?: ArtifactMentionSource;
+  artifactId?: string;
   pluginKey?: string;
   entityKind?: string;
   entityId?: string;
@@ -64,6 +76,8 @@ export interface ReferenceItemOption {
 const KNOWN_CATEGORY_META: Record<string, { label: string; singular: string; aliases: string[] }> = {
   canvas: { label: "Canvases", singular: "Canvas", aliases: ["canvas", "canvases", "board", "boards"] },
   note: { label: "Notes", singular: "Note", aliases: ["note", "notes"] },
+  doc: { label: "Documents", singular: "Document", aliases: ["doc", "docs", "document", "documents", "plan", "plans"] },
+  artifact: { label: "Artifacts", singular: "Artifact", aliases: ["artifact", "artifacts", "file", "files", "deliverable", "deliverables"] },
   asset: { label: "Studio assets", singular: "Asset", aliases: ["asset", "assets", "media"] },
   studio: { label: "Studios", singular: "Studio", aliases: ["studio", "studios", "studio-canvas"] },
   edit: { label: "Video edits", singular: "Video edit", aliases: ["edit", "edits", "video", "video-edit"] },
@@ -78,6 +92,8 @@ const KNOWN_CATEGORY_META: Record<string, { label: string; singular: string; ali
 const REFERENCE_ICONS: Record<string, LucideIcon> = {
   canvas: LayoutGrid,
   note: StickyNote,
+  doc: FileText,
+  artifact: Package,
   asset: ImageIcon,
   studio: Clapperboard,
   edit: Film,
@@ -105,6 +121,12 @@ export function referenceItemToMarkdown(item: ReferenceItemOption): string {
   }
   if (item.kind === "note" && item.noteId) {
     return `[@note:${safeTitle}](${buildNoteMentionHref(item.noteId)}) `;
+  }
+  if (item.kind === "doc" && item.documentId) {
+    return `[@doc:${safeTitle}](${buildDocMentionHref({ documentId: item.documentId, href: item.href ?? null })}) `;
+  }
+  if (item.kind === "artifact" && item.artifactSource && item.artifactId) {
+    return `[@artifact:${safeTitle}](${buildArtifactMentionHref({ source: item.artifactSource, artifactId: item.artifactId, href: item.href ?? null })}) `;
   }
   if (item.kind === "entity" && item.pluginKey && item.entityKind && item.entityId) {
     const href = buildEntityMentionHref({
@@ -136,6 +158,28 @@ export function parseScopedReferenceQuery(
 function titleCase(value: string): string {
   if (!value) return "";
   return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function stripArtifactIdPrefix(id: string, source: ArtifactMentionSource): string {
+  const prefix = `${source}:`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+}
+
+function artifactMediaKindLabel(kind: CompanyArtifactMediaKind): string {
+  switch (kind) {
+    case "image":
+      return "Image";
+    case "video":
+      return "Video";
+    case "document":
+      return "Document";
+    case "text":
+      return "Text";
+    case "file":
+      return "File";
+    default:
+      return "Artifact";
+  }
 }
 
 function useDebouncedValue(value: string, ms: number): string {
@@ -210,8 +254,18 @@ function useEntityReferenceSearchWithQuery(options: {
         ...KNOWN_CATEGORY_META.note!,
         source: { kind: "note" },
       },
+      {
+        prefix: "doc",
+        ...KNOWN_CATEGORY_META.doc!,
+        source: { kind: "doc" },
+      },
+      {
+        prefix: "artifact",
+        ...KNOWN_CATEGORY_META.artifact!,
+        source: { kind: "artifact" },
+      },
     ];
-    const seen = new Set<string>(["canvas", "note"]);
+    const seen = new Set<string>(["canvas", "note", "doc", "artifact"]);
     for (const slot of slots) {
       if (!slot.entityCard?.search) continue;
       const prefix = normalizeEntityMentionPrefix(slot.entityCard.kind);
@@ -255,6 +309,27 @@ function useEntityReferenceSearchWithQuery(options: {
     queryFn: () => personalNotesApi.list(companyId!),
     enabled: active && activeCategory?.source.kind === "note",
     staleTime: 30_000,
+  });
+
+  const isDocOrArtifact =
+    activeCategory?.source.kind === "doc" || activeCategory?.source.kind === "artifact";
+  const artifactSearchKind = activeCategory?.source.kind === "doc" ? "document" : "all";
+  const artifactsQuery = useQuery({
+    queryKey: [
+      "company-artifacts",
+      companyId ?? "__none__",
+      "reference-search",
+      artifactSearchKind,
+      debouncedQuery,
+    ],
+    queryFn: () =>
+      artifactsApi.list(companyId!, {
+        kind: artifactSearchKind,
+        q: debouncedQuery || undefined,
+        limit: 30,
+      }),
+    enabled: active && isDocOrArtifact,
+    staleTime: 15_000,
   });
 
   const pluginSource = activeCategory?.source.kind === "plugin" ? activeCategory.source : null;
@@ -336,15 +411,57 @@ function useEntityReferenceSearchWithQuery(options: {
           noteId: note.id,
         }));
     }
+    if (activeCategory.source.kind === "doc") {
+      return (artifactsQuery.data?.artifacts ?? [])
+        .filter((artifact) => artifact.source === "document")
+        .slice(0, 30)
+        .map((artifact) => {
+          const documentId = stripArtifactIdPrefix(artifact.id, "document");
+          return {
+            id: `doc:${documentId}`,
+            kind: "doc" as const,
+            prefix: "doc",
+            title: artifact.title || "Untitled document",
+            subtitle: [artifact.issue.identifier, artifact.issue.title].filter(Boolean).join(" · ") || null,
+            documentId,
+            href: artifact.href,
+          };
+        });
+    }
+    if (activeCategory.source.kind === "artifact") {
+      return (artifactsQuery.data?.artifacts ?? [])
+        .slice(0, 30)
+        .map((artifact) => {
+          const rawId = stripArtifactIdPrefix(artifact.id, artifact.source);
+          return {
+            id: `artifact:${artifact.source}:${rawId}`,
+            kind: "artifact" as const,
+            prefix: "artifact",
+            title: artifact.title || "Untitled artifact",
+            subtitle: [
+              artifactMediaKindLabel(artifact.mediaKind),
+              artifact.issue.identifier,
+              artifact.issue.title,
+            ]
+              .filter(Boolean)
+              .join(" · ") || null,
+            artifactSource: artifact.source,
+            artifactId: rawId,
+            href: artifact.href,
+          };
+        });
+    }
     return pluginSearchQuery.data ?? [];
-  }, [activeCategory, canvasesQuery.data, needle, notesQuery.data, pluginSearchQuery.data]);
+  }, [activeCategory, artifactsQuery.data, canvasesQuery.data, needle, notesQuery.data, pluginSearchQuery.data]);
 
   const loading =
     activeCategory?.source.kind === "canvas"
       ? canvasesQuery.isLoading
       : activeCategory?.source.kind === "note"
         ? notesQuery.isLoading
-        : pluginSearchQuery.isFetching;
+        : activeCategory?.source.kind === "doc" || activeCategory?.source.kind === "artifact"
+          ? artifactsQuery.isFetching
+          : pluginSearchQuery.isFetching;
 
   return {
     categories,

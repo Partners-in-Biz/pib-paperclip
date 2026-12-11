@@ -2,7 +2,9 @@ import type { CSSProperties } from "react";
 import {
   normalizeEntityMentionPrefix,
   parseAgentMentionHref,
+  parseArtifactMentionHref,
   parseCanvasMentionHref,
+  parseDocMentionHref,
   parseEntityMentionHref,
   parseIssueReferenceHref,
   parseNoteMentionHref,
@@ -12,6 +14,7 @@ import {
   parseUserMentionHref,
   resolveAgentAppearance,
   type AgentAppearance,
+  type ArtifactMentionSource,
 } from "@paperclipai/shared";
 import { agentAvatarUrl } from "@/lib/agent-avatar-url";
 import { hexToRgb, pickTextColorForPillBg } from "./color-contrast";
@@ -52,6 +55,17 @@ export type ParsedMentionChip =
   | {
       kind: "note";
       noteId: string;
+    }
+  | {
+      kind: "doc";
+      documentId: string;
+      href: string | null;
+    }
+  | {
+      kind: "artifact";
+      source: ArtifactMentionSource;
+      artifactId: string;
+      href: string | null;
     }
   | {
       kind: "entity";
@@ -133,6 +147,25 @@ export function parseMentionChipHref(href: string): ParsedMentionChip | null {
     };
   }
 
+  const doc = parseDocMentionHref(href);
+  if (doc) {
+    return {
+      kind: "doc",
+      documentId: doc.documentId,
+      href: doc.href,
+    };
+  }
+
+  const artifact = parseArtifactMentionHref(href);
+  if (artifact) {
+    return {
+      kind: "artifact",
+      source: artifact.source,
+      artifactId: artifact.artifactId,
+      href: artifact.href,
+    };
+  }
+
   const entity = parseEntityMentionHref(href);
   if (entity) {
     return {
@@ -202,6 +235,8 @@ export function clearMentionChipDecoration(element: HTMLElement) {
     "paperclip-mention-chip--skill",
     "paperclip-mention-chip--canvas",
     "paperclip-mention-chip--note",
+    "paperclip-mention-chip--doc",
+    "paperclip-mention-chip--artifact",
     "paperclip-mention-chip--entity",
     "paperclip-project-mention-chip",
   );

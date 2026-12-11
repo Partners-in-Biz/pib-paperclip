@@ -5,7 +5,12 @@ export const SKILL_MENTION_SCHEME = "skill://";
 export const ROUTINE_MENTION_SCHEME = "routine://";
 export const CANVAS_MENTION_SCHEME = "canvas://";
 export const NOTE_MENTION_SCHEME = "note://";
+export const DOC_MENTION_SCHEME = "doc://";
+export const ARTIFACT_MENTION_SCHEME = "artifact://";
 export const ENTITY_MENTION_SCHEME = "entity://";
+
+export type ArtifactMentionSource = "document" | "attachment" | "work_product";
+const ARTIFACT_MENTION_SOURCES = new Set<string>(["document", "attachment", "work_product"]);
 
 const HEX_COLOR_RE = /^[0-9a-f]{6}$/i;
 const HEX_COLOR_SHORT_RE = /^[0-9a-f]{3}$/i;
@@ -18,6 +23,8 @@ const SKILL_MENTION_LINK_RE = /\[[^\]]*]\((skill:\/\/[^)\s]+)\)/gi;
 const ROUTINE_MENTION_LINK_RE = /\[[^\]]*]\((routine:\/\/[^)\s]+)\)/gi;
 const CANVAS_MENTION_LINK_RE = /\[[^\]]*]\((canvas:\/\/[^)\s]+)\)/gi;
 const NOTE_MENTION_LINK_RE = /\[[^\]]*]\((note:\/\/[^)\s]+)\)/gi;
+const DOC_MENTION_LINK_RE = /\[([^\]]*)]\((doc:\/\/[^)\s]+)\)/gi;
+const ARTIFACT_MENTION_LINK_RE = /\[([^\]]*)]\((artifact:\/\/[^)\s]+)\)/gi;
 const ENTITY_MENTION_LINK_RE = /\[([^\]]*)]\((entity:\/\/[^)\s]+)\)/gi;
 const AGENT_ICON_NAME_RE = /^[a-z0-9-]+$/i;
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]*$/i;
@@ -52,6 +59,25 @@ export interface ParsedCanvasMention {
 
 export interface ParsedNoteMention {
   noteId: string;
+}
+
+export interface ParsedDocMention {
+  documentId: string;
+  href: string | null;
+}
+
+export interface ExtractedDocMention extends ParsedDocMention {
+  label: string;
+}
+
+export interface ParsedArtifactMention {
+  source: ArtifactMentionSource;
+  artifactId: string;
+  href: string | null;
+}
+
+export interface ExtractedArtifactMention extends ParsedArtifactMention {
+  label: string;
 }
 
 export interface ParsedEntityMention {
@@ -274,6 +300,87 @@ function normalizeSafeAppHref(input: string | null | undefined): string | null {
   return SAFE_RELATIVE_APP_HREF_RE.test(trimmed) ? trimmed : null;
 }
 
+export function buildDocMentionHref(input: {
+  documentId: string;
+  href?: string | null;
+}): string {
+  const documentId = encodeURIComponent(input.documentId.trim());
+  const safeHref = normalizeSafeAppHref(input.href ?? null);
+  const base = `${DOC_MENTION_SCHEME}${documentId}`;
+  return safeHref ? `${base}?href=${encodeURIComponent(safeHref)}` : base;
+}
+
+export function parseDocMentionHref(href: string): ParsedDocMention | null {
+  if (!href.startsWith(DOC_MENTION_SCHEME)) return null;
+
+  const rest = href.slice(DOC_MENTION_SCHEME.length);
+  const queryIdx = rest.indexOf("?");
+  const pathPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx);
+  const queryPart = queryIdx === -1 ? "" : rest.slice(queryIdx + 1);
+  if (!pathPart || pathPart.includes("/")) return null;
+
+  let documentId: string;
+  try {
+    documentId = decodeURIComponent(pathPart).trim();
+  } catch {
+    return null;
+  }
+  if (!documentId) return null;
+
+  let appHref: string | null = null;
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    appHref = normalizeSafeAppHref(params.get("href"));
+  }
+
+  return { documentId, href: appHref };
+}
+
+export function buildArtifactMentionHref(input: {
+  source: ArtifactMentionSource;
+  artifactId: string;
+  href?: string | null;
+}): string {
+  const source = encodeURIComponent(input.source);
+  const artifactId = encodeURIComponent(input.artifactId.trim());
+  const safeHref = normalizeSafeAppHref(input.href ?? null);
+  const base = `${ARTIFACT_MENTION_SCHEME}${source}/${artifactId}`;
+  return safeHref ? `${base}?href=${encodeURIComponent(safeHref)}` : base;
+}
+
+export function parseArtifactMentionHref(href: string): ParsedArtifactMention | null {
+  if (!href.startsWith(ARTIFACT_MENTION_SCHEME)) return null;
+
+  const rest = href.slice(ARTIFACT_MENTION_SCHEME.length);
+  const queryIdx = rest.indexOf("?");
+  const pathPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx);
+  const queryPart = queryIdx === -1 ? "" : rest.slice(queryIdx + 1);
+  const segments = pathPart.split("/");
+  if (segments.length !== 2) return null;
+
+  let source: string;
+  let artifactId: string;
+  try {
+    source = decodeURIComponent(segments[0] ?? "").trim();
+    artifactId = decodeURIComponent(segments[1] ?? "").trim();
+  } catch {
+    return null;
+  }
+  if (!ARTIFACT_MENTION_SOURCES.has(source) || !artifactId) return null;
+
+  let appHref: string | null = null;
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    appHref = normalizeSafeAppHref(params.get("href"));
+  }
+
+  return {
+    source: source as ArtifactMentionSource,
+    artifactId,
+    href: appHref,
+  };
+}
+
 export function buildEntityMentionHref(input: {
   pluginKey: string;
   entityKind: string;
@@ -408,6 +515,43 @@ export function extractNoteMentionIds(markdown: string): string[] {
     if (parsed) ids.add(parsed.noteId);
   }
   return [...ids];
+}
+
+export function extractDocMentions(markdown: string): ExtractedDocMention[] {
+  if (!markdown) return [];
+  const seen = new Set<string>();
+  const results: ExtractedDocMention[] = [];
+  const re = new RegExp(DOC_MENTION_LINK_RE);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown)) !== null) {
+    const parsed = parseDocMentionHref(match[2]);
+    if (!parsed) continue;
+    if (seen.has(parsed.documentId)) continue;
+    seen.add(parsed.documentId);
+    results.push({ ...parsed, label: (match[1] ?? "").trim() });
+  }
+  return results;
+}
+
+export function extractDocMentionIds(markdown: string): string[] {
+  return extractDocMentions(markdown).map((m) => m.documentId);
+}
+
+export function extractArtifactMentions(markdown: string): ExtractedArtifactMention[] {
+  if (!markdown) return [];
+  const seen = new Set<string>();
+  const results: ExtractedArtifactMention[] = [];
+  const re = new RegExp(ARTIFACT_MENTION_LINK_RE);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(markdown)) !== null) {
+    const parsed = parseArtifactMentionHref(match[2]);
+    if (!parsed) continue;
+    const dedupeKey = `${parsed.source}:${parsed.artifactId}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    results.push({ ...parsed, label: (match[1] ?? "").trim() });
+  }
+  return results;
 }
 
 export function extractEntityMentions(markdown: string): ExtractedEntityMention[] {

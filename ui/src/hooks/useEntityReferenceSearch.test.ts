@@ -75,5 +75,28 @@ describe("useEntityReferenceSearch helpers", () => {
         href: "/studio-canvas?canvas=s1",
       }),
     ).toBe("[@studio:Product Shoot](entity://partnersinbiz.studio/card-studio/s1?href=%2Fstudio-canvas%3Fcanvas%3Ds1) ");
+
+    expect(
+      referenceItemToMarkdown({
+        id: "doc:d1",
+        kind: "doc",
+        prefix: "doc",
+        title: "Growth Partner model plan",
+        documentId: "d1",
+        href: "/PAP/issues/PAP-90#document-partner-model-plan.md",
+      }),
+    ).toBe("[@doc:Growth Partner model plan](doc://d1?href=%2FPAP%2Fissues%2FPAP-90%23document-partner-model-plan.md) ");
+
+    expect(
+      referenceItemToMarkdown({
+        id: "artifact:attachment:a1",
+        kind: "artifact",
+        prefix: "artifact",
+        title: "hero.png",
+        artifactSource: "attachment",
+        artifactId: "a1",
+        href: "/PAP/issues/PAP-90#attachment-a1",
+      }),
+    ).toBe("[@artifact:hero.png](artifact://attachment/a1?href=%2FPAP%2Fissues%2FPAP-90%23attachment-a1) ");
   });
 });
