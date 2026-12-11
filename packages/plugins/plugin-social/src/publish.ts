@@ -26,6 +26,7 @@ import {
   toProviderAccount,
 } from "./accounts.js";
 import { saveToDrive } from "./drive.js";
+import { reviewGateRefusal } from "./review-gate.js";
 import { inScope, scopeLabel, scopeOfRow } from "./clients.js";
 import { loadSocialConfig, type SocialConfig } from "./config.js";
 import {
@@ -50,6 +51,7 @@ import {
   setPostFailureIssue,
   setPostOutcome,
   setPostStatus,
+  updatePostContent,
   type AccountRow,
   type DestinationRow,
   type PostRow,
@@ -271,6 +273,14 @@ export async function publishPost(ctx: PluginContext, config: SocialConfig, post
   const post = await getPost(ctx, companyId, postId);
   if (!post) return { attempted: 0, published: 0 };
   if (post.status === "scheduled") {
+    // PAR-18527: the last check before the platform call. A post whose Reviewer pass no longer stands goes back to draft unpublished;
+    // when the sign-offs cannot be read it stays scheduled and the next run checks again.
+    const refusal = await reviewGateRefusal(ctx, companyId, post);
+    if (refusal) {
+      if (!refusal.unreadable) await holdBack(ctx, companyId, post, refusal.message);
+      else ctx.logger.warn("Social publish deferred: the review gate could not be read", { companyId, postId, reason: refusal.message });
+      return { attempted: 0, published: 0 };
+    }
     if (!(await setPostStatus(ctx, companyId, postId, ["scheduled"], "publishing"))) return { attempted: 0, published: 0 };
   } else if (post.status !== "publishing") {
     return { attempted: 0, published: 0 };
@@ -308,6 +318,26 @@ export async function publishPost(ctx: PluginContext, config: SocialConfig, post
   if (byHand.length) await ensureManualIssue(ctx, companyId, post, byHand);
   await settlePost(ctx, companyId, postId, accounts);
   return { attempted: claimed.length, published };
+}
+
+/** A scheduled post failed the review gate at its publish time: back to draft with the reason, and the Social agent is told. Never throws. */
+async function holdBack(ctx: PluginContext, companyId: string, post: PostRow, reason: string): Promise<void> {
+  try {
+    if (!(await setPostStatus(ctx, companyId, post.id, ["scheduled"], "draft", null))) return;
+    const line = `Not published: ${reason}`;
+    const note = [post.note, line].filter(Boolean).join("\n");
+    await updatePostContent(ctx, companyId, post.id, { note: note.length > 500 ? note.slice(note.length - 500) : note });
+    ctx.logger.warn("Social post held back at publish time", { companyId, postId: post.id, reason });
+    // Loaded here: review.js reaches back to this module through validate.js.
+    const { handToSocialAgent } = await import("./review.js");
+    await handToSocialAgent(ctx, companyId, { ...post, status: "draft" }, {
+      task: "changes",
+      note: `This post was due to publish but was not published: ${reason}\n\nIt is back in draft. Fix what the last review asked for, then send it for review again (\`request-review\`).`,
+      wakeReason: "Social post held back at publish time",
+    });
+  } catch (error) {
+    ctx.logger.error("Social post hold-back incomplete", { companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 /**

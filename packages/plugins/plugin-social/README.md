@@ -166,6 +166,13 @@ The social-content skill gets a **Media studio (pib-media-studio)** section and 
 3. Sync the skills for every company (Setup → Team → Fix skills, or the hourly sweep).
 4. A person sets a client's policy on Social → Posts → **Who approves** when that client should approve their own posts. Nothing changes for any scope until then.
 
+## 0.26.0: the Reviewer's pass must still stand to approve, schedule or publish (PAR-18527)
+
+- A pass counts only for the content version it was given on, and only while no stage (the Reviewer, a team member, the delegated approver, the client) asked for changes after it. A post sent back and resubmitted unchanged needs a new pass: the Reviewer gets the review issue again.
+- `approve-post-as-delegate`, every approval (`completeApproval`), `schedule-post`, `bulk-schedule`, `retry-post` and the publish job check it in scopes whose policy asks for the Reviewer. The publish job puts a post that fails it back in draft with the reason on its note and tells the Social agent; when the sign-offs cannot be read it leaves the post scheduled and checks again on the next run.
+- Migration 024 adds `review_outcomes.content_version` (the content hash without the time), so a pass still counts after the time is picked or changed. Older rows are compared by `content_hash`. Rollback: leave the column.
+- `unschedule-post` no longer applies the delegate's no-edit rule: the scope's delegated approver and its backup can pull a post back to draft (PAR-18014). They still cannot edit it.
+
 ## 0.13.4: the skill sweep skips companies with no saved settings
 
 src-only (kit 0.14.0): the daily skill sweep skips a company with no saved settings without calling the host for it (needs_settings), when the host lists the companies a job may act for. No migration, no capability change.

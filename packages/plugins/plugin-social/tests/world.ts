@@ -281,7 +281,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return 1;
         }
         if (sql.startsWith(`INSERT INTO ${T("review_outcomes")}`)) {
-          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], created_at: new Date(Date.now() + outcomes.length).toISOString() };
+          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], content_version: params[18] ?? null, created_at: new Date(Date.now() + outcomes.length).toISOString() };
           if (outcomes.some((o) => o.post_id === row.post_id && o.stage === row.stage && o.round === row.round)) return 0;
           outcomes.push(row);
           return 1;
