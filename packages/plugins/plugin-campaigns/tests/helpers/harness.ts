@@ -172,7 +172,7 @@ export function enrollment(id: string, campaignId: string, contactId: string, ex
 
 export function seed(): Store {
   return {
-    crm_companies: [{ id: "acme", company_id: CO, name: "Acme Plumbing", domain: null, lifecycle: null, updated_at: "2026-01-01T00:00:00Z", deleted: false }],
+    crm_companies: [{ id: "acme", company_id: CO, name: "Acme Plumbing", domain: null, lifecycle: null, services: ["campaigns"], updated_at: "2026-01-01T00:00:00Z", deleted: false }],
     crm_contacts: [
       contact("ada", "Ada Lovelace", ["ada@acme.test"], { account_ids: ["acme"], tags: ["vip"] }),
       contact("bob", "Bob Builder", ["bob@beta.test"], { tags: ["vip"] }),

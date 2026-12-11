@@ -103,7 +103,7 @@ function limit(w: World, mode: "enforce" | "off" = "enforce") {
 }
 
 const crmCompany = (w: World, id: string, name: string, managers: { ownerUserId: string | null; managerUserIds: string[] }) =>
-  w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id, name, domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z", managers }, { companyId: COMPANY });
+  w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id, name, domain: null, lifecycle: null, services: ["social"], updatedAt: "2026-10-01T00:00:00Z", managers }, { companyId: COMPANY });
 const crmContact = (w: World, id: string, name: string, accountIds: string[]) =>
   w.harness.emit("plugin.partnersinbiz.crm.contact.upserted", { id, name, emails: [], phones: [], lifecycle: null, tags: [], accountIds, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
 

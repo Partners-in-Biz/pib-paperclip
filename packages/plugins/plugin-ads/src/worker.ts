@@ -603,7 +603,7 @@ const plugin = definePlugin({
     registerCompanyBootstrap(ctx, { syncer: skillSync, ensureResources: (companyId) => ensureAdsProject(ctx, companyId) });
     // The CRM's clients (names for scopes) and their linked projects (a client's ads issues open in the client's own project).
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true });
     registerClientProjectWatch(ctx);
     // Shared monthly focus replies from Social over the event bus (PAR-15466).
     registerMonthlyFocusReplies(ctx);

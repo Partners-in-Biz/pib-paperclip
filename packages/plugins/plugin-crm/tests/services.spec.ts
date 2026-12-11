@@ -180,19 +180,20 @@ describe("a customer's service is added", () => {
     expect(store.service_onboarding).toHaveLength(0);
   });
 
-  it("while the Cockpit's first-win onboarding is open the services are covered by it, not given steps of their own", async () => {
+  it("opens per-service onboarding steps even while the Cockpit's first-win onboarding is open (PAR-18735)", async () => {
     const store = customerStore();
     cockpitOnboarding(store, "todo");
     const { harness } = await boot({ store });
     const result = await tool<Record<string, any>>(harness, "update-client-profile", { client: "company:acme", services: ["seo", "social"] });
-    expect(result.serviceSteps).toMatchObject({ opened: [], covered: ["seo", "social"] });
-    expect(steps(store)).toEqual(["seo:covered", "social:covered"]);
-    expect((await crmIssues(harness))).toHaveLength(0);
-    // Once that onboarding is done, a service added later is a step of its own.
+    expect(result.serviceSteps.covered).toEqual([]);
+    expect(result.serviceSteps.opened.map((step: { service: string }) => step.service)).toEqual(["seo", "social"]);
+    expect(steps(store)).toEqual(["seo:open", "social:open"]);
+    expect((await crmIssues(harness))).toHaveLength(2);
+    // A service added later opens its own step too.
     store.issues![0]!.status = "done";
     const later = await tool<Record<string, any>>(harness, "update-client-profile", { client: "company:acme", services: ["seo", "social", "campaigns"] });
     expect(later.serviceSteps.opened.map((step: { service: string }) => step.service)).toEqual(["campaigns"]);
-    expect(steps(store)).toEqual(["campaigns:open", "seo:covered", "social:covered"]);
+    expect(steps(store)).toEqual(["campaigns:open", "seo:open", "social:open"]);
   });
 
   it("a service a person locked cannot be changed by an agent, so nothing is sent and nothing opens", async () => {

@@ -838,7 +838,7 @@ const plugin = definePlugin({
     // The one company.created wiring (kit): remembers the company, syncs the skills, checks the weekly routine's stored template.
     registerCompanyBootstrap(ctx, { ensureResources: (companyId) => bootstrap!.ensure(companyId, { waitForSkills: true }) });
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true });
     // The CRM's client-to-project links: a client's Social issues open in the client's own project (Q1a-12).
     registerClientProjectWatch(ctx);
     // Studio's hand-off: an approved Studio asset is imported into the client's media library.

@@ -53,7 +53,7 @@ describe.skipIf(!available)("the agent's tool surface", () => {
   });
 
   it("works on PiB's own ads unless a client is named, and shows every scope only for 'all' on the read-only overviews", async () => {
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     await syncedAccount(w, { scope: "company:acme", externalId: "ext-acme", signoffs: "owner_client" });
     const own = await tool(w, "list-ad-accounts");
     expect(own.data!.accounts.map((a: any) => a.scopeKey)).toEqual(["own"]);
@@ -199,7 +199,7 @@ describe.skipIf(!available)("page actions: a person, not an agent", () => {
   it("a person records the client's yes and runs an approved change from the page", async () => {
     await pg.reset();
     const c = await world(pg);
-    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     const acct = await syncedAccount(c, { scope: "company:acme", externalId: "ext-acme", signoffs: "owner_client" });
     const proposed = await tool(c, "propose-ad-change", { client: "company:acme", kind: "resume_campaign", targets: [{ accountId: acct.accountId, campaignExternalId: "c2" }], reason: "Sale" });
     const id = proposed.data!.proposalId;

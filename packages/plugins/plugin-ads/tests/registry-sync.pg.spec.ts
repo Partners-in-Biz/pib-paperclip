@@ -69,14 +69,14 @@ describe.skipIf(!available)("registering ad accounts", () => {
   it("a client's scope needs a client the CRM knows, and asks for the client's own yes by default", async () => {
     const { connectionId } = await w.account({ scope: "own", externalId: "placeholder" });
     await expect(registerAccount(w.rt(), { agentId: "a1" }, { connectionId, externalId: "ext-1", scopeKey: "company:acme" })).rejects.toThrow(/CRM has no client company:acme/);
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: "customer", updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: "customer", services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     const res = await registerAccount(w.rt(), { agentId: "a1" }, { connectionId, externalId: "ext-1", scopeKey: "company:acme" });
     expect(res.scope).toMatchObject({ scope_key: "company:acme", client_kind: "company", client_ref: "acme", signoffs: "owner_client" });
   });
 
   it("an account belongs to one scope, and a scope has one currency so its cap adds up", async () => {
     const { connectionId } = await w.account({ scope: "own", externalId: "placeholder" });
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     await registerAccount(w.rt(), { userId: OWNER }, { connectionId, externalId: "ext-1", scopeKey: "own" });
     await expect(registerAccount(w.rt(), { userId: OWNER }, { connectionId, externalId: "ext-1", scopeKey: "company:acme" })).rejects.toThrow(/already registered under PiB/);
     await expect(registerAccount(w.rt(), { userId: OWNER }, { connectionId, externalId: "ext-2", scopeKey: "own" })).rejects.toThrow(/budgets in ZAR, and this account is in USD/);
@@ -107,7 +107,7 @@ describe.skipIf(!available)("registering ad accounts", () => {
   it("a refused registration changes nothing (not even the currency step)", async () => {
     const { connectionId, accountId } = await w.account({ scope: "own", externalId: "placeholder", cap: 500_000 });
     await updateAccount(w.ctx, COMPANY, accountId, { status: "disabled" });
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     // ext-2 is in USD: had the registration under PiB's own ads gone ahead, it would have turned that scope's ZAR cap into USD.
     await registerAccount(w.rt(), { userId: OWNER }, { connectionId, externalId: "ext-2", scopeKey: "company:acme" });
     await expect(registerAccount(w.rt(), { userId: OWNER }, { connectionId, externalId: "ext-2", scopeKey: "own" })).rejects.toThrow(/already registered under/);
@@ -394,7 +394,7 @@ describe.skipIf(!available)("summaries", () => {
     w.mock.insightRows["ext-1"] = [row("c1", "2026-10-13", 10_000, { clicks: 100, conversions: 4, valueMinor: 40_000 }), row("c1", "2026-10-14", 5000, { clicks: 50, conversions: 1, valueMinor: 10_000 })];
     await syncAccount(w.rt(), (await getAccount(w.ctx, COMPANY, a.accountId))!);
     // A second scope in dollars.
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "usa", name: "US Client", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "usa", name: "US Client", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     const b = await w.account({ scope: "company:usa", currency: "USD", externalId: "ext-us" });
     w.mock.campaigns["ext-us"] = [campaign("u1")];
     w.mock.insightRows["ext-us"] = [row("u1", "2026-10-14", 7000, { clicks: 70, conversions: 2, valueMinor: 14_000 })];

@@ -56,11 +56,13 @@ export function onboardingContent(input: OnboardingInput): { title: string; desc
   const at = (path: string, tab?: string) => link(`${path}?client=${ref}${tab ? `&tab=${tab}` : ""}`);
   const who = (role: TeamRoleKey, title: string) => (input.staff[role] ? `**${title}** (${input.staff[role]})` : `**${title}** (not staffed: do it yourself, or put the hire on the daily brief)`);
   const lines: string[] = [
-    `${input.clientName} (\`${ref}\`) just became a customer: deal **${input.dealTitle}**${input.dealValue ? ` (${input.dealValue})` : ""} was won on ${input.wonAt.slice(0, 10)}. Onboard them so every module can work for them.`,
+    `${input.clientName} (\`${ref}\`) just became a customer: deal **${input.dealTitle}**${input.dealValue ? ` (${input.dealValue})` : ""} was won on ${input.wonAt.slice(0, 10)}.`,
     "",
     "You (the Operator) hand off and track; the other agents do the work. Create one `Hand-off: <what> (" + ref + ")` issue per role below as a child of this issue (set its parentId), assigned to that role's agent.",
     "",
-    "**Done when** every module shows the client in its client workspace and the first work is scheduled.",
+    "**Paid services stay OFF by default.** Do **not** start SEO, Social media, Paid ads, Email campaigns, or Monthly reporting here, and do **not** ask for Social logins or Search Console access unless the client bought those services. When a service is ticked in the client's CRM profile (`Services they buy`), the CRM opens that service's own onboarding step automatically.",
+    "",
+    `**Done when** the client profile (with only the services they bought)${input.modules.billing ? " and Billing setup are" : " is"} done.`,
     "",
     "## Checklist",
   ];
@@ -68,7 +70,7 @@ export function onboardingContent(input: OnboardingInput): { title: string; desc
     const work: string[] = [];
     const links: string[] = [];
     if (input.modules.crm) {
-      work.push("fill the client profile (`partnersinbiz.crm:update-client-profile`: contacts, what they bought, brand voice)");
+      work.push("fill the client profile (`partnersinbiz.crm:update-client-profile`: contacts, brand voice, and **only** the services they bought — leave paid services like SEO, Social, Ads, Campaigns and Reporting unticked unless explicitly sold)");
       links.push(`[Client workspace](${at("/crm")})`);
     }
     if (input.modules.billing) {
@@ -77,18 +79,8 @@ export function onboardingContent(input: OnboardingInput): { title: string; desc
     }
     lines.push(`- [ ] ${who("account-manager", "Account Manager")}: ${work.join(", then ")}. ${links.join(" · ")}`);
   }
-  const grants: string[] = [];
-  if (input.modules.social) grants.push(`log in to their social accounts [Social accounts](${at("/social", "accounts")})`);
-  if (input.modules.seo) grants.push(`give Search Console and site repo access [SEO](${at("/seo", "integrations")})`);
-  if (grants.length) {
-    lines.push(`- [ ] **One ask for every grant**: send ONE \`partnersinbiz.cockpit:ask-owner\` (kind \`grant\`, client \`${ref}\`) on this issue with every link and step: ${grants.join("; ")}. Not one ask per item.`);
-  }
-  if (input.modules.seo) lines.push(`- [ ] ${who("seo-specialist", "SEO Specialist")}: the first 90-day sprint (\`partnersinbiz.seo:create-sprint\` with \`client: ${ref}\` and the \`businessType\` that fits: local, professional, ecommerce or saas). [SEO](${at("/seo")})`);
-  if (input.modules.social) lines.push(`- [ ] ${who("social", "Social agent")}: plan the first month once their accounts are connected. [Social](${at("/social")})`);
   lines.push(
-    "- [ ] Close this issue with links to each module's client workspace as evidence, and **Learned:** lines for what you learned about the client.",
-    "",
-    `Every month after this, the Account Manager sends the client a report built from each module's client workspace.`,
+    `- [ ] Close this issue with links to the client's CRM profile${input.modules.billing ? " and Billing workspace" : ""} as evidence, and **Learned:** lines for what you learned about the client.`,
   );
   return { title: `Onboard new client: ${input.clientName} (${ref})`, description: lines.join("\n") };
 }

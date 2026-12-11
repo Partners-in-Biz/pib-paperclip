@@ -172,7 +172,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return outcomes.filter((o) => o.post_id === params[0]).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.round) - Number(a.round));
         }
         if (sql.includes(`FROM ${T("crm_contacts")}`)) return (opts.contacts ?? []).filter((c) => (sql.includes("= ANY(account_ids)") ? c.account_ids.includes(String(params[1])) : sql.includes("id = ANY") ? params[1] != null && String(params[1]).includes(c.id) : true));
-        if (sql.includes(`FROM ${T("crm_companies")}`)) return client?.kind === "company" ? [{ id: client.id, name: client.name, domain: "acme.test", lifecycle: "customer" }] : [];
+        if (sql.includes(`FROM ${T("crm_companies")}`)) return client?.kind === "company" ? [{ id: client.id, name: client.name, domain: "acme.test", lifecycle: "customer", services: ["social"] }] : [];
         if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("status = 'pending' AND content_hash = $3")) {
           return [{ n: String(links.filter((l) => l.post_id === params[0] && l.status === "pending" && l.content_hash === params[2] && Date.parse(String(l.expires_at)) > Date.now()).length) }];
         }

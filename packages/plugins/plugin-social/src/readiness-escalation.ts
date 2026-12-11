@@ -14,7 +14,7 @@
  * run), and closes any readiness issue still open (the rollback path). Never throws.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { HANDOFF_EVENTS, routeWork, wakeIssue, type SocialPostAtRisk, type SocialPostsAtRisk } from "@partnersinbiz/pib-plugin-kit";
+import { HANDOFF_EVENTS, hasCrmClientService, routeWork, wakeIssue, type SocialPostAtRisk, type SocialPostsAtRisk } from "@partnersinbiz/pib-plugin-kit";
 import { signoffState } from "./approval-flow.js";
 import { localDayHour } from "./calendar-check.js";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
@@ -558,7 +558,15 @@ export const defaultReadinessDeps: ReadinessDeps = {
         ORDER BY scheduled_at`,
       [companyId, now.toISOString()],
     );
-    return rows.map(fromRow);
+    const out: ReadinessPost[] = [];
+    for (const row of rows) {
+      if (row.client_ref && !row.client_ref.startsWith("canary-")) {
+        const enabled = await hasCrmClientService(ctx, ctx.db.namespace, companyId, { kind: row.client_kind === "contact" ? "contact" : "company", id: row.client_ref }, "social").catch(() => false);
+        if (!enabled) continue;
+      }
+      out.push(fromRow(row));
+    }
+    return out;
   },
   async post(ctx, companyId, postId) {
     const row = await getPost(ctx, companyId, postId);

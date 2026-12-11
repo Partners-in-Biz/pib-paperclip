@@ -11,7 +11,7 @@ import { wakeCauseOf } from "./wake-cause.js";
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, wakeIssue, withClientParam } from "@partnersinbiz/pib-plugin-kit";
+import { ASK_OWNER_TOOL, clientServiceRefusal, hasCrmClientService, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, wakeIssue, withClientParam, type ClientRef } from "@partnersinbiz/pib-plugin-kit";
 import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken, toProviderAccount } from "./accounts.js";
 import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
@@ -469,6 +469,13 @@ export async function requireHandoff(ctx: PluginContext, companyId: string, key:
   return { key: rows[0].key, scope, title: payload.title ?? payload.url ?? key };
 }
 
+/** Paid client service gate: own-org posts and canary rehearsals are allowed; real clients need "social" enabled in CRM. */
+async function assertSocialServiceEnabled(ctx: PluginContext, companyId: string, scope: ClientRef | null, clientName?: string | null): Promise<void> {
+  if (!scope || scope.id.startsWith("canary-")) return;
+  if (await hasCrmClientService(ctx, ctx.db.namespace, companyId, scope, "social")) return;
+  throw new SocialError(clientServiceRefusal(clientName, scope, "social", "Social media"));
+}
+
 export async function createPostRecord(ctx: PluginContext, viewer: Viewer, input: Record<string, unknown>) {
   const params = postParams(input);
   const body = requiredString(params, "body");
@@ -482,6 +489,7 @@ export async function createPostRecord(ctx: PluginContext, viewer: Viewer, input
   // Omitting the client means own work (or the page's scope for a hand-off draft).
   const target = await scopeFromParams(ctx, viewer.companyId, params, handoff?.scope ?? null);
   assertOwnTarget(viewer, target.scope);
+  await assertSocialServiceEnabled(ctx, viewer.companyId, target.scope, target.client?.name);
   if (handoff && !sameClient(target.scope, handoff.scope)) {
     throw new SocialError(
       `The page "${handoff.title}" belongs to ${handoff.scope ? formatClientParam(handoff.scope) : "own work"}; its drafts stay in that scope. ${handoff.scope ? `Pass client: "${formatClientParam(handoff.scope)}"` : "Leave the client out"} (or leave it out with handoffKey).`,
@@ -719,6 +727,9 @@ export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId:
   }
   if (viewer.isAgent) assertAgentTransition(post.status, to);
   else assertTransition(post.status, to);
+  if (to === "review" || to === "approved" || to === "scheduled") {
+    await assertSocialServiceEnabled(ctx, viewer.companyId, scopeOfRow(post), post.client_name);
+  }
   if (to === "approved") requireUser(viewer, "approve a post");
   if (to === "review" && viewer.isAgent) {
     const untagged = await missingHookTag(growthEnv(ctx), viewer.companyId, post).catch(() => null);
@@ -840,6 +851,7 @@ export async function schedulePost(ctx: PluginContext, viewer: Viewer, params: R
     throw new SocialError("Agents can only create personal drafts. The queue owner must schedule.");
   }
   requireCanActOnPost(viewer, post, "schedule");
+  await assertSocialServiceEnabled(ctx, viewer.companyId, scopeOfRow(post), post.client_name);
   assertTransition(post.status, "scheduled");
   const scheduledAt = isoTime(requiredString(params, "scheduledAt"), "scheduledAt");
   const check = await validatePostRecord(ctx, viewer, post.id);

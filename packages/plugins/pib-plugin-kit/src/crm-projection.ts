@@ -72,6 +72,8 @@ export interface CrmCompanyEvent {
   billing?: CrmCompanyBilling | null;
   hosted?: CrmCompanyHosted | null;
   managers?: CrmCompanyManagers | null;
+  /** Paid services explicitly enabled on the client's CRM profile (e.g. ["seo", "social"]). Opt-in through `companyServices`. */
+  services?: string[] | null;
 }
 
 export interface CrmContactEvent {
@@ -92,6 +94,7 @@ export interface CrmCompanyRow {
   lifecycle: string | null;
   billing?: CrmCompanyBilling | null;
   hosted?: CrmCompanyHosted | null;
+  services?: string[] | null;
 }
 
 export interface CrmContactRow {
@@ -119,6 +122,11 @@ export function registerCrmProjection(
      * Needed by a plugin that scopes records to a limited person's own companies (`listManagedCrmCompanyIds`).
      */
     companyManagers?: boolean;
+    /**
+     * Also keep `services` on crm_companies; the consumer adds a `services jsonb` column itself.
+     * Needed by paid-service plugins (Social, SEO, Ads, Campaigns) to gate client work on explicit opt-in.
+     */
+    companyServices?: boolean;
   } ={ companies: true, contacts: true },
 ): void {
   const guard = (label: string, fn: (event: PluginEvent) => Promise<void>) => async (event: PluginEvent) => {
@@ -143,6 +151,8 @@ export function registerCrmProjection(
       // An event without `managers` (a CRM older than stage B) leaves the stored value as it is; a new row
       // starts null, which manages nothing (fail closed).
       if (options.companyManagers === true && p.managers !== undefined) optional.push(["managers", cleanManagers(p.managers)]);
+      // An event without `services` (an older CRM) leaves the stored value as it is; a new row starts [] (fail closed).
+      if (options.companyServices === true && p.services !== undefined) optional.push(["services", cleanServices(p.services)]);
       for (const [column, value] of optional) {
         params.push(JSON.stringify(value));
         columns.push(column);
@@ -162,6 +172,20 @@ export function registerCrmProjection(
       if (!p?.id) return;
       await ctx.db.execute(`UPDATE ${namespace}.crm_companies SET deleted = true, updated_at = now() WHERE id = $1`, [p.id]);
     }));
+    if (options.companyServices === true) {
+      ctx.events.on(`plugin.${CRM_PLUGIN_ID}.client.services.changed`, guard("client.services.changed", async (event) => {
+        const p = event.payload as { clientKind?: string; clientRef?: string; services?: unknown; changedAt?: string };
+        if (!event.companyId || p?.clientKind !== "company" || !p?.clientRef) return;
+        const services = cleanServices(p.services);
+        const updatedAt = typeof p.changedAt === "string" && p.changedAt.trim() ? p.changedAt : new Date().toISOString();
+        await ctx.db.execute(
+          `UPDATE ${namespace}.crm_companies
+              SET services = $3::jsonb, updated_at = GREATEST(updated_at, $4::timestamptz)
+            WHERE company_id = $1 AND id = $2`,
+          [event.companyId, p.clientRef, JSON.stringify(services), updatedAt],
+        );
+      }));
+    }
   }
   if (options.contacts !== false) {
     ctx.events.on(`plugin.${CRM_PLUGIN_ID}.contact.upserted`, guard("contact.upserted", async (event) => {
@@ -194,6 +218,67 @@ export function cleanManagers(value: unknown): CrmCompanyManagers | null {
   return { ownerUserId: str(v.ownerUserId), managerUserIds: [...new Set(ids)] };
 }
 
+/** Normalized lowercase service keys from a CRM event or stored jsonb array. Empty array when unset (fail closed). */
+export function cleanServices(value: unknown): string[] {
+  let raw: unknown = value;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const key = item.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Whether a client has a specific paid service explicitly enabled on its CRM profile
+ * (from the local `crm_companies` projection with `companyServices: true`).
+ * Contacts inherit enabled services from any non-deleted CRM company they are linked to.
+ * Fails closed (returns false) when the client has no services or is unknown.
+ */
+export async function hasCrmClientService(
+  ctx: PluginContext,
+  namespace: string,
+  companyId: string,
+  ref: ClientRef,
+  service: string,
+): Promise<boolean> {
+  const key = service.trim().toLowerCase();
+  if (!key) return false;
+  if (ref.kind === "company") {
+    const rows = await ctx.db.query<{ services: unknown }>(
+      `SELECT services FROM ${namespace}.crm_companies WHERE company_id = $1 AND id = $2 AND deleted = false LIMIT 1`,
+      [companyId, ref.id],
+    );
+    return cleanServices(rows[0]?.services).includes(key);
+  }
+  const contact = await getCrmContact(ctx, namespace, companyId, ref.id);
+  if (!contact || contact.account_ids.length === 0) return false;
+  const rows = await ctx.db.query<{ services: unknown }>(
+    `SELECT services FROM ${namespace}.crm_companies
+      WHERE company_id = $1 AND deleted = false AND id = ANY(${textArrayParam(2)})`,
+    [companyId, jsonList(contact.account_ids)],
+  );
+  return rows.some((row) => cleanServices(row.services).includes(key));
+}
+
+/** Standard plain-language refusal when an agent or user tries to run a paid service that is not enabled on a client. */
+export function clientServiceRefusal(clientName: string | null | undefined, ref: ClientRef, service: string, label: string): string {
+  const name = clientName?.trim() || `${ref.kind}:${ref.id}`;
+  return `${label} is not enabled for ${name} (${ref.kind}:${ref.id}). Paid client services are off by default — turn on "${label}" (${service}) in CRM → Client workspace → Services they buy before creating ${label} work for this client.`;
+}
+
 /**
  * The CRM companies one person manages (owner or on "Managed by"), from the local
  * copy. The copy must keep `managers` (`companyManagers: true`). Deleted companies
@@ -223,11 +308,13 @@ export async function getCrmCompany(
   namespace: string,
   companyId: string,
   id: string,
-  options: { billing?: boolean } = {},
+  options: { billing?: boolean; services?: boolean } = {},
 ): Promise<CrmCompanyRow | null> {
-  const columns = options.billing === true ? "id, name, domain, lifecycle, billing" : "id, name, domain, lifecycle";
+  const cols = ["id", "name", "domain", "lifecycle"];
+  if (options.billing === true) cols.push("billing");
+  if (options.services === true) cols.push("services");
   const rows = await ctx.db.query<CrmCompanyRow>(
-    `SELECT ${columns} FROM ${namespace}.crm_companies WHERE company_id = $1 AND id = $2 AND deleted = false`,
+    `SELECT ${cols.join(", ")} FROM ${namespace}.crm_companies WHERE company_id = $1 AND id = $2 AND deleted = false`,
     [companyId, id],
   );
   return rows[0] ?? null;

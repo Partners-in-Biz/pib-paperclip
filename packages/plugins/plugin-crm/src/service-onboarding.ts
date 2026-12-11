@@ -366,9 +366,9 @@ export async function onServicesChanged(
   const client = await clientInfo(ctx, companyId, input.client.kind, input.client.id);
   // Only a customer has bought anything: a prospect's services are what the proposal covers.
   if (!client || client.lifecycle !== "customer" || input.diff.added.length === 0) return result;
-  const onboarding = await cockpitOnboarding(ctx, companyId, client.kind, client.id);
+  // First-win onboarding only sets up CRM + Billing; each explicitly enabled service gets its own step.
   for (const service of input.diff.added) {
-    const outcome = await ensureServiceStep(ctx, { companyId, client, service, covered: onboarding?.open === true, now, cause: input.cause });
+    const outcome = await ensureServiceStep(ctx, { companyId, client, service, covered: false, now, cause: input.cause });
     if (outcome.status === "opened") result.opened.push({ service, issueId: outcome.issueId ?? null });
     else if (outcome.status === "covered") result.covered.push(service);
   }

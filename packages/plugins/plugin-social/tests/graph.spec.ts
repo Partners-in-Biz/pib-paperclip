@@ -391,7 +391,7 @@ describe("drafts linked to a repurposed page (create-post handoffKey)", () => {
       {
         queryResult: (sql, params) => {
           if (sql.includes(`FROM ${T("handoffs")}`)) return params[1] === HANDOFF.key ? [HANDOFF] : [];
-          if (sql.includes(T("crm_companies"))) return params[1] === "c1" ? [{ id: "c1", name: "Acme", domain: "acme.co.za", lifecycle: "customer" }] : [];
+          if (sql.includes(T("crm_companies"))) return params[1] === "c1" ? [{ id: "c1", name: "Acme", domain: "acme.co.za", lifecycle: "customer", services: ["social"] }] : [];
           if (sql.includes(`FROM ${T("posts")} WHERE id = $1`)) return posts.has(String(params[0])) ? [posts.get(String(params[0]))] : [];
           return [];
         },
