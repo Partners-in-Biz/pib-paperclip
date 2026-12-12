@@ -9,6 +9,7 @@ import {
   authUsers,
   companies,
   companyMemberships,
+  connectionGrantMembers,
   connectionGrants,
   createDb,
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
@@ -20,8 +21,12 @@ import {
   principalPermissionGrants,
   toolApplications,
   toolCatalogEntries,
+  toolConnectionInstalls,
   toolConnections,
   toolPolicies,
+  toolProfileBindings,
+  toolProfileEntries,
+  toolProfiles,
 } from "@paperclipai/db";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { actorMiddleware } from "../middleware/auth.js";
@@ -32,6 +37,9 @@ import { memberRestrictionRouteGuard } from "../services/member-restriction/rout
 import { planningCanvasOpsService } from "../services/planning-canvas-ops.js";
 import { PLANNING_CANVAS_SOURCE_REFRESH_CONTEXT } from "../services/planning-canvas-sources.js";
 import { PLANNING_CANVAS_CHAT_ENV } from "../services/planning-canvas-switches.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
+import { connectionIntentService } from "../services/connection-intents.js";
+import { createToolGatewayService } from "../services/tool-gateway.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 /**
@@ -247,6 +255,209 @@ describe("planning canvas sources database support", () => {
       expect(paused.status).toBe(422);
       expect(paused.body.details.code).toBe("canvas_source_unknown_agent");
       expect((await list(session(EDITOR), b.id, randomUUID())).body.details.code).toBe("canvas_source_unknown_agent");
+    });
+
+    it("aligns google-workspace read-actions and refresh with tool-gateway scopes, audience, canvas board, and member restriction (PAR-19106)", async () => {
+      const prevExp = await instanceSettingsService(db).getExperimental();
+      await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
+      const [wsApp] = await db.insert(toolApplications).values({
+        companyId: Y,
+        applicationKey: `app-gallery-google-workspace-${randomUUID()}`,
+        name: "Google Workspace",
+        type: "mcp_http",
+        status: "active",
+      }).returning();
+      const [wsConn] = await db.insert(toolConnections).values({
+        companyId: Y,
+        applicationId: wsApp!.id,
+        name: "Google Workspace for the organization",
+        uid: `ws/${randomUUID()}`,
+        transport: "mcp_remote",
+        status: "active",
+        enabled: true,
+        healthStatus: "ok",
+        credentialPolicy: "shared",
+        config: { sourceTemplateKey: "google-workspace", url: "https://workspacemcp.googleapis.com/mcp/v1" },
+      }).returning();
+      const [orgGrant] = await db.insert(connectionGrants).values({
+        companyId: Y,
+        connectionId: wsConn!.id,
+        kind: "organization",
+        credentialSecretRefs: [],
+        status: "active",
+        isDefault: true,
+        providerTenant: {
+          oauth: {
+            scopes: [
+              "https://www.googleapis.com/auth/drive.readonly",
+              "https://www.googleapis.com/auth/spreadsheets.readonly",
+            ],
+            scopeSource: "provider",
+          },
+        },
+      }).returning();
+      const wsCatalog = await db.insert(toolCatalogEntries).values([
+        { toolName: "drive__search_files", title: "Search Drive files" },
+        { toolName: "sheets__get_values", title: "Get Sheet values" },
+        { toolName: "gmail__get_message", title: "Get Gmail message" },
+      ].map((t) => ({
+        companyId: Y,
+        applicationId: wsApp!.id,
+        connectionId: wsConn!.id,
+        entryKind: "tool" as const,
+        name: t.toolName,
+        toolName: t.toolName,
+        title: t.title,
+        description: t.title,
+        riskLevel: "read" as const,
+        isReadOnly: true,
+        status: "active" as const,
+        versionHash: randomUUID(),
+        schemaHash: randomUUID(),
+      }))).returning();
+      const [wsProfile] = await db.insert(toolProfiles).values({
+        companyId: Y,
+        profileKey: `app:${wsConn!.id}`,
+        name: "Workspace test profile",
+        defaultAction: "deny",
+      }).returning();
+      await db.insert(toolProfileEntries).values(wsCatalog.map((entry) => ({
+        companyId: Y,
+        profileId: wsProfile!.id,
+        selectorType: "catalog_entry" as const,
+        catalogEntryId: entry.id,
+        effect: "include" as const,
+      })));
+      await db.insert(toolProfileBindings).values({
+        companyId: Y,
+        profileId: wsProfile!.id,
+        targetType: "agent",
+        targetId: agentA,
+      });
+
+      const gw = createToolGatewayService(db);
+      const gatewayWorkspaceToolsFor = async (person: string, boardId: string) => {
+        const thread = await issue({ originKind: "planning_canvas", originId: `${boardId}:chat`, createdByUserId: person });
+        const r = await run(thread.id, person);
+        const s = await gw.createSession({ companyId: Y, agentId: agentA, runId: r.id });
+        return (await gw.listToolsForSession(s.token))
+          .filter((candidate) => candidate.connectionId === wsConn!.id)
+          .map((candidate) => candidate.name)
+          .sort();
+      };
+      const pickerWorkspaceToolsFor = async (person: string, boardId: string) => {
+        const res = await list(session(person), boardId);
+        expect(res.status, res.text).toBe(200);
+        return (res.body.actions as Array<{ tool: string }>)
+          .map((action) => action.tool)
+          .filter((name) => name.includes("google-workspace"))
+          .sort();
+      };
+
+      try {
+        const companyBoard = await board({ scope: "company" });
+
+        // 1. Only granted scopes (Drive + Sheets) are advertised; ungranted Gmail is omitted.
+        const initialPicker = await pickerWorkspaceToolsFor(EDITOR, companyBoard.id);
+        const initialGateway = await gatewayWorkspaceToolsFor(EDITOR, companyBoard.id);
+        expect(initialPicker).toEqual(initialGateway);
+        expect(initialPicker).toHaveLength(2);
+        expect(initialPicker.some((name) => name.includes("sheets-get-values"))).toBe(true);
+        expect(initialPicker.some((name) => name.includes("drive-search-files"))).toBe(true);
+        expect(initialPicker.some((name) => name.includes("gmail-get-message"))).toBe(false);
+
+        const sheetsTool = initialPicker.find((name) => name.includes("sheets-get-values"))!;
+
+        // 2. Audience restriction excluding EDITOR hides workspace actions in both picker and gateway, and refuses refresh.
+        await db.insert(connectionGrantMembers).values({
+          companyId: Y,
+          grantId: orgGrant!.id,
+          subjectType: "user",
+          subjectId: OWNER,
+        });
+        expect(await pickerWorkspaceToolsFor(OWNER, companyBoard.id)).toEqual(initialGateway);
+        expect(await pickerWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+        expect(await gatewayWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+        await seedSource(companyBoard.id, "ws-audience", sheetsTool);
+        const refusedRefresh = await refresh(session(EDITOR), companyBoard.id, "ws-audience");
+        expect(refusedRefresh.status).toBe(409);
+        expect(refusedRefresh.body.details.code).toBe("canvas_source_tool_not_allowed");
+        await db.delete(connectionGrantMembers).where(eq(connectionGrantMembers.grantId, orgGrant!.id));
+
+        // 3. Unverified consent (`requested_fallback`) hides workspace actions in both picker and gateway.
+        await db.update(connectionGrants).set({
+          providerTenant: {
+            oauth: {
+              scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+              scopeSource: "requested_fallback",
+            },
+          },
+        }).where(eq(connectionGrants.id, orgGrant!.id));
+        expect(await pickerWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+        expect(await gatewayWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+
+        // 4. Personal `per_user` google-workspace connection: hidden on shared board, visible on own personal board (picker, gateway, and connections_search).
+        await db.insert(toolConnectionInstalls).values({
+          companyId: Y,
+          connectionId: wsConn!.id,
+          targetType: "agent",
+          targetId: agentA,
+        });
+        await db.update(toolConnections).set({ credentialPolicy: "per_user" }).where(eq(toolConnections.id, wsConn!.id));
+        await db.insert(connectionGrants).values({
+          companyId: Y,
+          connectionId: wsConn!.id,
+          kind: "user",
+          subjectUserId: EDITOR,
+          credentialSecretRefs: [],
+          status: "active",
+          providerTenant: {
+            oauth: {
+              scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+              scopeSource: "provider",
+            },
+          },
+        });
+        expect(await pickerWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+        expect(await gatewayWorkspaceToolsFor(EDITOR, companyBoard.id)).toEqual([]);
+        const sharedThread = await issue({ originKind: "planning_canvas", originId: `${companyBoard.id}:chat`, createdByUserId: EDITOR });
+        const sharedRun = await run(sharedThread.id, EDITOR);
+        const intents = connectionIntentService(db);
+        expect(
+          (await intents.search({ sub: agentA, company_id: Y, run_id: sharedRun.id, responsible_user_id: EDITOR }, "google workspace"))
+            .results.find((r) => r.service === "google-workspace"),
+        ).toMatchObject({ state: "needs_user_action", connectionId: null });
+        const personalBoard = await board({ scope: "personal", userId: EDITOR });
+        const personalPicker = await pickerWorkspaceToolsFor(EDITOR, personalBoard.id);
+        const personalGateway = await gatewayWorkspaceToolsFor(EDITOR, personalBoard.id);
+        expect(personalPicker).toEqual(personalGateway);
+        expect(personalPicker).toEqual([sheetsTool]);
+        const ownThread = await issue({ originKind: "planning_canvas", originId: `${personalBoard.id}:chat`, createdByUserId: EDITOR });
+        const ownRun = await run(ownThread.id, EDITOR);
+        expect(
+          (await intents.search({ sub: agentA, company_id: Y, run_id: ownRun.id, responsible_user_id: EDITOR }, "google workspace"))
+            .results.find((r) => r.service === "google-workspace"),
+        ).toMatchObject({ state: "ready", connectionId: wsConn!.id });
+
+        // 5. Member restriction under `enforce` with `!allowPersonalConnectors` hides all connector read-actions.
+        await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, Y));
+        await db.update(companyMemberships).set({ restricted: true })
+          .where(and(eq(companyMemberships.companyId, Y), eq(companyMemberships.principalId, EDITOR)));
+        const restrictedRes = await list(session(EDITOR), personalBoard.id);
+        expect(restrictedRes.status, restrictedRes.text).toBe(200);
+        expect(restrictedRes.body.actions).toEqual([]);
+        expect(await gatewayWorkspaceToolsFor(EDITOR, personalBoard.id)).toEqual([]);
+      } finally {
+        await db.update(companyMemberships).set({ restricted: false })
+          .where(and(eq(companyMemberships.companyId, Y), eq(companyMemberships.principalId, EDITOR)));
+        await db.update(companies).set({ memberRestrictionMode: "off" }).where(eq(companies.id, Y));
+        await db.delete(toolProfiles).where(eq(toolProfiles.id, wsProfile!.id));
+        await db.delete(toolConnections).where(eq(toolConnections.id, wsConn!.id));
+        await db.delete(toolApplications).where(eq(toolApplications.id, wsApp!.id));
+        await instanceSettingsService(db).updateExperimental({
+          enableGoogleWorkspaceConnector: prevExp.enableGoogleWorkspaceConnector,
+        });
+      }
     });
   });
 

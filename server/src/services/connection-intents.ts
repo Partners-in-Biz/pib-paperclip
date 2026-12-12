@@ -35,6 +35,8 @@ import {
   isUuidLike,
   isConnectorFeatureEnabled,
   getAppDefinitionForApplicationKey,
+  googleWorkspaceGrantedScopes,
+  isGoogleWorkspaceToolGranted,
   AGGREGATOR_PRIORITY, AGGREGATOR_NAMES, AGGREGATOR_CATALOG_SOURCES,
   findAggregatorService, searchAggregatorServices, prepareConnectionSearch, scoreConnectionSearch, explicitAggregatorQuery, normalizeConnectionQuery, parseAggregatorRoute, aggregatorProviderQuestion, aggregatorProviderQuestionSet,
   aggregatorContinuationInstruction, isRemoteMcpConnectorId, askUserQuestionsPayloadSchema, askUserQuestionsResultSchema,
@@ -64,6 +66,9 @@ import { toolAccessPolicyService } from "./tool-access-policy.js";
 import { captureRunIdentity } from "./run-identity.js";
 import { resolveManagedGitHubIdentitySelection } from "./git-credentials.js";
 import { restConnectorFor } from "./connectors/rest-registry.js";
+import { isConnectionGrantAudienceAllowed } from "./tool-gateway.js";
+import { connectorRestrictionFor, personalConnectorIdsForPerson } from "./member-restriction/tool-gate.js";
+import { canvasPersonalSourceVerdict } from "./planning-canvas-source-rule.js";
 
 type ConnectionRunClaims = Pick<RuntimeToolsTokenClaims, "sub" | "company_id" | "run_id" | "responsible_user_id">;
 type SavedChatSetup = NonNullable<ConnectionIntentInteraction["payload"]["savedSetup"]>;
@@ -303,6 +308,40 @@ export function connectionIntentService(db: Db) {
     return binding?.provider === serviceSlug ? { agent, binding, adapterConfig: agent.adapterConfig, requiresAdoption: !saved } : null;
   }
 
+  type ListedGrant = Awaited<ReturnType<typeof access.listConnectionGrants>>["grants"][number];
+
+  function organizationGrantAllowsUser(
+    grant: ListedGrant,
+    userId: string,
+    options: { requireDefault?: boolean } = {},
+  ): boolean {
+    if (grant.kind !== "organization" || grant.status !== "active") return false;
+    if (options.requireDefault && !grant.isDefault) return false;
+    const memberIds = (grant.members ?? [])
+      .filter((member) => member.subjectType === "user")
+      .map((member) => member.subjectId);
+    return isConnectionGrantAudienceAllowed(memberIds, userId, true);
+  }
+
+  async function googleWorkspaceGrantUsable(
+    connection: ToolConnection,
+    grant: ListedGrant,
+    companyId: string,
+    agentId: string,
+    requiredToolNames?: readonly string[],
+  ): Promise<boolean> {
+    if (connection.config?.sourceTemplateKey !== "google-workspace") return true;
+    const scopes = googleWorkspaceGrantedScopes(grant);
+    if (scopes.length === 0) return false;
+    if (requiredToolNames && requiredToolNames.length > 0) {
+      return requiredToolNames.every((name) => isGoogleWorkspaceToolGranted(name, scopes));
+    }
+    const effective = await access.getEffectiveToolAssignmentsForAgent(companyId, agentId);
+    return effective.allowedTools.some(
+      (tool) => tool.connectionId === connection.id && isGoogleWorkspaceToolGranted(tool.toolName, scopes),
+    );
+  }
+
   async function usableConnectionForAgent(input: {
     companyId: string;
     agentId: string;
@@ -310,6 +349,7 @@ export function connectionIntentService(db: Db) {
     serviceSlug: string;
     purpose?: "ai" | "channel";
     sourceRunId?: string | null;
+    requiredToolNames?: readonly string[];
     inventory?: Awaited<ReturnType<typeof connectionInventory>>;
   }) {
     const managed = input.purpose === "ai" ? await managedAgent(input.companyId, input.agentId, input.serviceSlug, { sourceRunId: input.sourceRunId }) : null;
@@ -325,10 +365,20 @@ export function connectionIntentService(db: Db) {
       const inboxes = await assignedAgentmailInboxes(db, input.companyId, input.agentId);
       return inboxes[0] ? access.getConnection(inboxes[0].connectionId, input.companyId) : null;
     }
+    const restriction = await connectorRestrictionFor(
+      { db },
+      { companyId: input.companyId, agentId: input.agentId, runId: null, responsibleUserId: input.responsibleUserId },
+    );
+    if (restriction?.mode === "enforce" && !restriction.allowPersonalConnectors) return null;
+    const personalAllowedIds = restriction?.mode === "enforce" && restriction.allowPersonalConnectors
+      ? await personalConnectorIdsForPerson(db, input.companyId, restriction.personId)
+      : null;
+    if (personalAllowedIds && personalAllowedIds.size === 0) return null;
     const inventory = input.inventory ?? await connectionInventory(input.companyId);
     const matching = inventory.connections.filter((connection) =>
       sourceSlugForConnection(connection, inventory.applicationsById) === input.serviceSlug
       && connection.status !== "archived" && connection.connectionPurpose !== "ai"
+      && (!personalAllowedIds || personalAllowedIds.has(connection.id))
     );
     if (matching.length === 0) return null;
     const effective = await access.getConnectionAssignmentsForAgent(input.companyId, input.agentId, matching.map(connection => connection.id));
@@ -351,30 +401,58 @@ export function connectionIntentService(db: Db) {
       grants: (await access.listConnectionGrants(connection.id, input.companyId)).grants,
     })));
 
-    // Keep readiness aligned with runtime identity resolution. A dedicated
-    // agent identity wins over the responsible person's personal identity,
-    // while an inactive or ambiguous higher-priority identity fails closed.
-    const dedicated = grantsByConnection.flatMap(({ connection, grants }) => grants
-      .filter((grant) => grant.kind === "agent" && grant.subjectAgentId === input.agentId)
-      .map((grant) => ({ connection, grant })));
+    // Keep readiness aligned with runtime identity resolution (`resolveConnectionGrant`
+    // and Google Workspace scope gating in tool-gateway). A dedicated agent identity
+    // wins over the responsible person's personal identity, while an inactive,
+    // ambiguous, audience-denied, canvas-refused, or under-scoped grant fails closed.
+    const dedicated = grantsByConnection
+      .filter(({ connection }) => connection.credentialPolicy === "per_agent")
+      .flatMap(({ connection, grants }) => grants
+        .filter((grant) => grant.kind === "agent" && grant.subjectAgentId === input.agentId)
+        .map((grant) => ({ connection, grant })));
     if (dedicated.length > 0) {
       const active = dedicated.filter(({ grant }) => grant.status === "active");
-      return active.length === 1 ? usable(active[0]!.connection) : null;
+      if (active.length !== 1) return null;
+      const candidate = usable(active[0]!.connection);
+      if (!candidate) return null;
+      return (await googleWorkspaceGrantUsable(candidate, active[0]!.grant, input.companyId, input.agentId, input.requiredToolNames))
+        ? candidate : null;
     }
 
-    const personal = grantsByConnection.flatMap(({ connection, grants }) => grants
-      .filter((grant) => grant.kind === "user" && grant.subjectUserId === input.responsibleUserId)
-      .map((grant) => ({ connection, grant })));
+    const personal = grantsByConnection
+      .filter(({ connection }) => connection.credentialPolicy === "per_user" || connection.credentialPolicy === "per_user_with_fallback")
+      .flatMap(({ connection, grants }) => grants
+        .filter((grant) => grant.kind === "user" && grant.subjectUserId === input.responsibleUserId)
+        .map((grant) => ({ connection, grant })));
     if (personal.length > 0) {
       const active = personal.filter(({ grant }) => grant.status === "active");
-      return active.length === 1 ? usable(active[0]!.connection) : null;
+      if (active.length !== 1) return null;
+      if (input.sourceRunId) {
+        const verdict = await canvasPersonalSourceVerdict(db, {
+          companyId: input.companyId,
+          runId: input.sourceRunId,
+          sessionIssueId: null,
+          actingUserId: input.responsibleUserId,
+        });
+        if (verdict.refused) return null;
+      }
+      const candidate = usable(active[0]!.connection);
+      if (!candidate) return null;
+      return (await googleWorkspaceGrantUsable(candidate, active[0]!.grant, input.companyId, input.agentId, input.requiredToolNames))
+        ? candidate : null;
     }
 
-    const organization = grantsByConnection.flatMap(({ connection, grants }) => grants
-      .filter((grant) => grant.kind === "organization")
-      .map((grant) => ({ connection, grant })));
-    const activeOrganization = organization.filter(({ grant }) => grant.status === "active");
-    return activeOrganization.length === 1 ? usable(activeOrganization[0]!.connection) : null;
+    const organization = grantsByConnection
+      .filter(({ connection }) => connection.credentialPolicy === "shared" || connection.credentialPolicy === "per_user_with_fallback")
+      .flatMap(({ connection, grants }) => grants
+        .filter((grant) => grant.kind === "organization" && (connection.config?.sourceTemplateKey !== "google-workspace" || grant.isDefault))
+        .map((grant) => ({ connection, grant })));
+    const activeOrganization = organization.filter(({ grant }) => organizationGrantAllowsUser(grant, input.responsibleUserId));
+    if (activeOrganization.length !== 1) return null;
+    const candidate = usable(activeOrganization[0]!.connection);
+    if (!candidate) return null;
+    return (await googleWorkspaceGrantUsable(candidate, activeOrganization[0]!.grant, input.companyId, input.agentId, input.requiredToolNames))
+      ? candidate : null;
   }
 
   async function administrativeDenial(companyId: string, agentId: string, serviceSlug: string, inventory: Awaited<ReturnType<typeof connectionInventory>>) {
@@ -431,7 +509,7 @@ export function connectionIntentService(db: Db) {
     if (connection.connectionPurpose === "ai" && purpose !== "ai") throw notFound("AI authentication is not a tool connection");
     const { grants } = await access.listConnectionGrants(id, companyId);
     if (connection.status === "archived" || !grants.some((grant) => grant.status === "active" && (
-      grant.kind === "organization" || (grant.kind === "user" && grant.subjectUserId === userId)
+      organizationGrantAllowsUser(grant, userId) || (grant.kind === "user" && grant.subjectUserId === userId)
       || (grant.kind === "agent" && grant.subjectAgentId === agentId)
     ))) throw notFound("Configured connection was not found");
     const application = await access.getApplication(connection.applicationId, companyId);
@@ -500,7 +578,7 @@ export function connectionIntentService(db: Db) {
       const catalogs = await Promise.all(matching.map(async (connection) => {
         const { grants } = await access.listConnectionGrants(connection.id, run.companyId);
         const authorized = grants.some((grant) => grant.status === "active" && (
-          grant.kind === "organization" || (grant.kind === "user" && grant.subjectUserId === run.responsibleUserId)
+          organizationGrantAllowsUser(grant, run.responsibleUserId!) || (grant.kind === "user" && grant.subjectUserId === run.responsibleUserId)
           || (grant.kind === "agent" && grant.subjectAgentId === agent.id)
         ));
         const entries = authorized ? await indexedCatalog(connection.id, run.companyId) : [];
@@ -513,7 +591,7 @@ export function connectionIntentService(db: Db) {
       if (!score) continue;
       if (definition && !matching.length && yieldsToAggregators(definition)) yieldingServices.add(service);
       const ready = await usableConnectionForAgent({ companyId: run.companyId, agentId: agent.id,
-        responsibleUserId: run.responsibleUserId!, serviceSlug: service, purpose: aiOnly ? "ai" : service === "agentmail" ? "channel" : undefined, inventory });
+        responsibleUserId: run.responsibleUserId!, serviceSlug: service, purpose: aiOnly ? "ai" : service === "agentmail" ? "channel" : undefined, sourceRunId: run.id, inventory });
       const denied = !aiOnly && !ready && matching.length > 0 && await administrativeDenial(run.companyId, agent.id, service, inventory);
       const methods = await Promise.all(app.methods.map(async method => {
         const declaredPurpose = definition ? discoveryMethods(definition).find(candidate => candidate.key === method.key)?.purpose : undefined;
@@ -818,17 +896,60 @@ export function connectionIntentService(db: Db) {
     }
     let accessRequest: ConnectionIntentInteraction["payload"]["accessRequest"];
     if (!options.purpose) {
+      const restriction = await connectorRestrictionFor(
+        { db },
+        { companyId: context.run.companyId, agentId: context.agent.id, runId: null, responsibleUserId: context.run.responsibleUserId! },
+      );
+      const personalAllowedIds = restriction?.mode === "enforce" && restriction.allowPersonalConnectors
+        ? await personalConnectorIdsForPerson(db, context.run.companyId, restriction.personId)
+        : null;
+      const connectorsClosed = (restriction?.mode === "enforce" && !restriction.allowPersonalConnectors)
+        || (personalAllowedIds !== null && personalAllowedIds.size === 0);
       const inventory = await connectionInventory(context.run.companyId);
-      const matching = inventory.connections.filter(connection =>
-        sourceSlugForConnection(connection, inventory.applicationsById) === app.slug
-        && (!options.connectionId || connection.id === options.connectionId)
-        && connection.connectionPurpose !== "ai" && connection.status === "active" && connection.enabled
-        && !isToolConnectionAttentionHealth(connection.healthStatus));
+      const matching = connectorsClosed
+        ? []
+        : inventory.connections.filter(connection =>
+          sourceSlugForConnection(connection, inventory.applicationsById) === app.slug
+          && (!options.connectionId || connection.id === options.connectionId)
+          && (!personalAllowedIds || personalAllowedIds.has(connection.id))
+          && connection.connectionPurpose !== "ai" && connection.status === "active" && connection.enabled
+          && !isToolConnectionAttentionHealth(connection.healthStatus));
       const eligible = (await Promise.all(matching.map(async connection => {
         const { grants } = await access.listConnectionGrants(connection.id, context.run.companyId);
-        return grants.some(grant => grant.status === "active" && (
-          grant.kind === "organization" || grant.subjectUserId === context.run.responsibleUserId
-          || (grant.kind === "agent" && grant.subjectAgentId === context.agent.id))) ? connection : null;
+        const isWorkspace = connection.config?.sourceTemplateKey === "google-workspace";
+        const matchingGrant = isWorkspace
+          ? (connection.credentialPolicy === "per_agent"
+              ? grants.find((grant) => grant.status === "active" && grant.kind === "agent" && grant.subjectAgentId === context.agent.id)
+              : connection.credentialPolicy === "shared"
+                ? grants.find((grant) => organizationGrantAllowsUser(grant, context.run.responsibleUserId!, { requireDefault: true }))
+                : connection.credentialPolicy === "per_user"
+                  ? grants.find((grant) => grant.status === "active" && grant.kind === "user" && grant.subjectUserId === context.run.responsibleUserId)
+                  : grants.find((grant) => grant.status === "active" && grant.kind === "user" && grant.subjectUserId === context.run.responsibleUserId)
+                    ?? grants.find((grant) => organizationGrantAllowsUser(grant, context.run.responsibleUserId!, { requireDefault: true })))
+          : grants.find((grant) => {
+              if (grant.status !== "active") return false;
+              if (grant.kind === "agent") return grant.subjectAgentId === context.agent.id;
+              if (grant.kind === "user") return grant.subjectUserId === context.run.responsibleUserId;
+              return organizationGrantAllowsUser(grant, context.run.responsibleUserId!);
+            });
+        if (!matchingGrant) return null;
+        if (isWorkspace) {
+          if (matchingGrant.kind === "user") {
+            const verdict = await canvasPersonalSourceVerdict(db, {
+              companyId: context.run.companyId,
+              runId: context.run.id,
+              sessionIssueId: null,
+              actingUserId: context.run.responsibleUserId!,
+            });
+            if (verdict.refused) return null;
+          }
+          const scopes = googleWorkspaceGrantedScopes(matchingGrant);
+          if (scopes.length === 0) return null;
+          if (options.toolNames?.length && !options.toolNames.every((name) => isGoogleWorkspaceToolGranted(name, scopes))) {
+            return null;
+          }
+        }
+        return connection;
       }))).filter((connection): connection is ToolConnection => Boolean(connection));
       if (options.connectionId && !eligible.length) throw notFound("The saved connection is not eligible for this request");
       if (eligible.length === 1) {
@@ -869,6 +990,7 @@ export function connectionIntentService(db: Db) {
       serviceSlug: app.slug,
       purpose: options.purpose,
       sourceRunId: context.run.id,
+      requiredToolNames: options.toolNames,
     });
     if (ready && !accessRequest && (!options.connectionId || ready.id === options.connectionId)) {
       return {

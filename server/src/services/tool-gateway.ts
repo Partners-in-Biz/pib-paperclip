@@ -44,7 +44,7 @@ import { resolveSlackTaskAuthority } from "./connectors/slack-authority.js";
 import { SLACK_TOOLS } from "@paperclipai/shared";
 import { slackToolsForSession } from "./connectors/slack-catalog.js";
 import { boundRunIssueIdSql } from "./run-task-binding.js";
-import { canvasPersonalSourceVerdict } from "./planning-canvas-source-rule.js";
+import { canvasPersonalSourceVerdict, isOwnPersonalCanvasBoard } from "./planning-canvas-source-rule.js";
 import { PLANNING_CANVAS_SOURCE_ERROR_CODES, type PlanningCanvasReadAction } from "@paperclipai/shared";
 import { executeSlackTool } from "./connectors/slack.js";
 import { githubGuestBotConnectionForSession, githubBotToolsForSession } from "./chat-github-tools.js";
@@ -3376,6 +3376,34 @@ export function createToolGatewayService(
     }
   }
 
+  /**
+   * Filters Google Workspace tools down to actions granted by the session's
+   * resolved grant and verified OAuth scopes. Shared by `connectionToolsForContext`
+   * (runtime `/api/tool-gateway/tools`) and `listCanvasReadActionsForAgent`
+   * (Board Chat Connector Picker / refresh) so the picker never advertises
+   * Google Workspace actions that the tool gateway will hide.
+   */
+  async function filterGoogleWorkspaceToolsForSession(
+    session: ToolGatewaySession,
+    connectedTools: ToolGatewayDescriptor[],
+    canvasBoard?: { scope: string | null; userId: string | null } | null,
+  ): Promise<ToolGatewayDescriptor[]> {
+    const connectionIds = [...new Set(connectedTools.flatMap((tool) => tool.connectionId ? [tool.connectionId] : []))];
+    if (connectionIds.length === 0) return connectedTools;
+    const connections = await db.select().from(toolConnections).where(and(
+      eq(toolConnections.companyId, session.companyId), inArray(toolConnections.id, connectionIds),
+    ));
+    let filtered = connectedTools;
+    for (const connection of connections.filter((item) => item.config.sourceTemplateKey === "google-workspace")) {
+      let scopes: string[] = [];
+      try { scopes = googleWorkspaceGrantedScopes(await resolveConnectionGrant(session, connection, false, canvasBoard)); }
+      catch { /* Missing identity or consent never contributes tools. */ }
+      filtered = filtered.filter((tool) => tool.connectionId !== connection.id
+        || isGoogleWorkspaceToolGranted(tool.upstreamToolName ?? "", scopes));
+    }
+    return filtered;
+  }
+
   /** Shared connection descriptors and task restrictions; no provider calls. */
   async function connectionToolsForContext(session: ToolGatewaySession): Promise<ToolGatewayDescriptor[]> {
     // None for a run working for a restricted person (PAR-12608 4.9 decision 4)
@@ -3391,19 +3419,7 @@ export function createToolGatewayService(
     let connectedTools = (await measureRunPhase("connectors.discovery.connections", () => connectedMcpToolsForCompany(session.companyId)))
       .filter(tool => !guestBotConnection || !tool.connectionId || (tool.connectionId === guestBotConnection && tool.providerType === "paperclip_github_chat"))
       .filter(tool => !personalAllowedIds || (Boolean(tool.connectionId) && personalAllowedIds.has(tool.connectionId!)));
-    const connectionIds = [...new Set(connectedTools.flatMap((tool) => tool.connectionId ? [tool.connectionId] : []))];
-    if (connectionIds.length) {
-      const connections = await db.select().from(toolConnections).where(and(
-        eq(toolConnections.companyId, session.companyId), inArray(toolConnections.id, connectionIds),
-      ));
-      for (const connection of connections.filter((item) => item.config.sourceTemplateKey === "google-workspace")) {
-        let scopes: string[] = [];
-        try { scopes = googleWorkspaceGrantedScopes(await resolveConnectionGrant(session, connection, false)); }
-        catch { /* Missing identity or consent never contributes tools. */ }
-        connectedTools = connectedTools.filter((tool) => tool.connectionId !== connection.id
-          || isGoogleWorkspaceToolGranted(tool.upstreamToolName ?? "", scopes));
-      }
-    }
+    connectedTools = await filterGoogleWorkspaceToolsForSession(session, connectedTools);
     if (personalAllowedIds) {
       return connectedTools;
     }
@@ -4882,6 +4898,7 @@ export function createToolGatewayService(
     session: ToolGatewaySession,
     connection: typeof toolConnections.$inferSelect,
     allowInteraction = true,
+    canvasBoard?: { scope: string | null; userId: string | null } | null,
   ): Promise<typeof connectionGrants.$inferSelect> {
     const [run] =
       session.runId && !session.identityContextId
@@ -4904,8 +4921,18 @@ export function createToolGatewayService(
       : (run?.responsibleUserId ?? session.responsibleUserId ?? null);
     // PAR-14282: a run started from a board that is not the acting person's own
     // personal board may not use a personal credential. Read only on the
-    // personal path, from the run's bound issue; any failure refuses.
+    // personal path, from the run's bound issue (or explicit canvas board when
+    // pre-filtering picker/refresh read actions); any failure refuses.
     const assertCanvasAllowsPersonalGrant = async () => {
+      if (canvasBoard) {
+        if (isOwnPersonalCanvasBoard(canvasBoard, actingUserId)) return;
+        throw new ToolGatewayHttpError(
+          403,
+          "A run started from a shared board cannot use a personal credential; use a shared credential",
+          PLANNING_CANVAS_SOURCE_ERROR_CODES.personalSourceRefused,
+          { connectionId: connection.id, reason: "not_own_personal_board" },
+        );
+      }
       const verdict = await canvasPersonalSourceVerdict(db, {
         companyId: session.companyId,
         runId: session.runId,
@@ -9866,12 +9893,38 @@ export function createToolGatewayService(
      * refresh route asks the same function, so a tool that stops being read-only
      * or allowed stops refreshing.
      */
-    async listCanvasReadActionsForAgent(input: { companyId: string; agentId: string }): Promise<PlanningCanvasReadAction[]> {
+    async listCanvasReadActionsForAgent(input: {
+      companyId: string;
+      agentId: string;
+      actingUserId?: string | null;
+      board?: { scope: string | null; userId: string | null } | null;
+    }): Promise<PlanningCanvasReadAction[]> {
       await assertAgentInCompany(input.companyId, input.agentId);
-      const tools = (await connectedMcpToolsForCompany(input.companyId)).filter((tool) => {
-        const risk = (tool.providerMetadata as ConnectedMcpGatewayMetadata | undefined)?.risk;
-        return tool.risk === "read" && risk?.isReadOnly === true && !risk.isWrite && !risk.isDestructive;
-      });
+      const listingSession: ToolGatewaySession = {
+        id: "",
+        token: "",
+        companyId: input.companyId,
+        agentId: input.agentId,
+        runId: null,
+        issueId: null,
+        projectId: null,
+        responsibleUserId: input.actingUserId ?? null,
+        createdAt: new Date(0),
+        expiresAt: new Date(0),
+      };
+      const restriction = await connectorRestrictionFor({ db }, listingSession).catch((error) => { throw gatewayRefusal(error); });
+      if (restriction?.mode === "enforce" && !restriction.allowPersonalConnectors) return [];
+      const personalAllowedIds = restriction?.mode === "enforce" && restriction.allowPersonalConnectors
+        ? await personalConnectorIdsForPerson(db, input.companyId, restriction.personId).catch((error) => { throw gatewayRefusal(error); })
+        : null;
+      if (personalAllowedIds && personalAllowedIds.size === 0) return [];
+      let tools = (await connectedMcpToolsForCompany(input.companyId))
+        .filter((tool) => !personalAllowedIds || (Boolean(tool.connectionId) && personalAllowedIds.has(tool.connectionId!)))
+        .filter((tool) => {
+          const risk = (tool.providerMetadata as ConnectedMcpGatewayMetadata | undefined)?.risk;
+          return tool.risk === "read" && risk?.isReadOnly === true && !risk.isWrite && !risk.isDestructive;
+        });
+      tools = await filterGoogleWorkspaceToolsForSession(listingSession, tools, input.board ?? null);
       const decisions = await decideToolsForListing(tools, (tool) =>
         policyInputForAgentTool({ companyId: input.companyId, agentId: input.agentId, tool }),
       );
