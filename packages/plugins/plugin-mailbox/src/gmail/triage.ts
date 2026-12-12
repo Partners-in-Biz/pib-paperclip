@@ -6,6 +6,7 @@
  * the call fails) keyword rules pick the category.
  */
 import {
+  clientProjectIds,
   confidenceOf,
   decide,
   MAIL_CATEGORIES,
@@ -151,6 +152,22 @@ export function ruleNeedsReply(category: MailCategory, facts: TriageFacts): numb
   return 0.2;
 }
 
+/**
+ * Rough asks-for-work probability for the rules fallback when Jev is not
+ * configured or did not answer `asks_for_work`. Flags client/support/reply
+ * mail that asks for changes, fixes, builds, removals, or a numbered change list.
+ */
+export function ruleAsksForWork(category: MailCategory, facts: TriageFacts): number {
+  if (facts.bulk || facts.bounce) return 0;
+  if (!["client", "support", "reply"].includes(category)) return 0.05;
+  const text = `${facts.subject} ${facts.snippet}`.toLowerCase();
+  const workRe =
+    /\b(change|changes|update|fix|fixes|bug|broken|not working|error|issue with|problem with|add |remove |delete |replace |redo|rename|move |build|implement|deploy|publish|staging|dashboard|logo|feature|mandatory|coming soon|verandering|veranderinge|regmaak|insit|verwyder|opdateer|aanpas|toetswerf)\b/i;
+  const numberedListRe = /\b1\.\s+\S+.*\b2\.\s+\S+/s;
+  if (workRe.test(text) || numberedListRe.test(text)) return 0.85;
+  return 0.1;
+}
+
 // ---------------------------------------------------------------------------
 // Client candidates
 // ---------------------------------------------------------------------------
@@ -242,6 +259,14 @@ export function triageQuestions(options: ClientOptions | null): JevQuestions {
         false: "Automated, bulk or informational mail, or only a thank-you with nothing asked or reported.",
       },
     },
+    asks_for_work: {
+      type: "noul",
+      instructions: "Does this email ask us to make a change, fix a bug, update/build a feature, publish/deploy something, or do project work beyond simply answering a question?",
+      criteria: {
+        true: "Requests website, app, design, copy, or config changes, reports a bug or broken behaviour to fix, sends a list of edits/revisions, or asks for a new feature, page, integration, or deliverable.",
+        false: "Only asks a question, gives a status update or thank-you, discusses scheduling/billing/admin, or is automated/bulk mail with no deliverable or code/content change requested.",
+      },
+    },
     phishing: {
       type: "noul",
       instructions: "Is this email likely phishing or a scam?",
@@ -296,9 +321,11 @@ export function combineTriage(input: {
   deterministic: Deterministic;
   result: DecisionResult | null;
   options: ClientOptions | null;
+  /** True when `options` was narrowed to the sender CRM contact's own linked companies. */
+  contactScopedOptions?: boolean;
   labelPrefix: string;
 }): StoredTriage {
-  const { facts, deterministic, result, options } = input;
+  const { facts, deterministic, result, options, contactScopedOptions } = input;
   const answers = result?.answers ?? {};
   const rules = ruleCategory(facts);
   let category: MailCategory = rules;
@@ -318,23 +345,28 @@ export function combineTriage(input: {
   let clientName = deterministic.client?.name ?? null;
   let clientSource: StoredTriage["clientSource"] = deterministic.client?.source ?? null;
   const clientAnswer = answers.client;
-  if (!clientRef && options && clientAnswer?.type === "choice" && clientAnswer.choice !== NONE_OPTION && shouldAct(clientAnswer, "update")) {
+  const canPickFromOptions = !clientRef || (contactScopedOptions && client === "contact");
+  const actLevel = contactScopedOptions ? "read" : "update";
+  if (canPickFromOptions && options && clientAnswer?.type === "choice" && clientAnswer.choice !== NONE_OPTION && shouldAct(clientAnswer, actLevel)) {
     const picked = options.byOption.get(clientAnswer.choice);
     if (picked) {
       client = picked.kind;
       clientRef = picked.id;
       clientName = picked.name;
-      clientSource = "jev";
+      clientSource = contactScopedOptions ? "email" : "jev";
     }
   }
 
   const needsReply = result ? numberOf(answers.needs_reply, "noul") : ruleNeedsReply(category, facts);
+  const jevAsksForWork = result ? numberOf(answers.asks_for_work, "noul") : null;
+  const asksForWork = jevAsksForWork ?? ruleAsksForWork(category, facts);
   const urgency = result ? numberOf(answers.urgency, "score") : null;
   const phishing = result ? numberOf(answers.phishing, "noul") : null;
   const triage: StoredTriage = {
     category,
     urgency,
     needsReply,
+    asksForWork,
     phishing,
     confidence,
     clientKind: client,
@@ -373,22 +405,78 @@ export function allTriageLabels(prefix: string): string[] {
 // Deterministic lookups
 // ---------------------------------------------------------------------------
 
-export async function clientFromSender(store: GmailStore, companyId: string, fromEmail: string | null): Promise<Deterministic["client"]> {
-  if (!fromEmail) return null;
+export interface SenderContactLookup {
+  contact: CrmClientRow | null;
+  /** All non-deleted CRM companies linked to `contact` (in order). */
+  companies: CrmClientRow[];
+  /** Non-free-mail domain match when no contact matched. */
+  domainCompany: CrmClientRow | null;
+}
+
+/**
+ * Strong company match for deterministic disambiguation among a single contact's
+ * linked companies: requires the full normalised company name or its domain root
+ * to appear in the email (never a single generic word like "auctions" that could
+ * confuse two sibling businesses such as "SA Gun Auctions" and "Exclusive Auctions").
+ */
+function strongCompanyMatches(companies: CrmClientRow[], facts: { subject: string; snippet: string }): CrmClientRow[] {
+  const text = ` ${normaliseText(`${facts.subject} ${facts.snippet}`)} `;
+  const out: CrmClientRow[] = [];
+  for (const company of companies) {
+    const full = normaliseText(company.name);
+    const domain = cleanDomain(company.domain);
+    const root = domainRoot(company.domain);
+    const nameHit = full.length >= 3 && text.includes(` ${full} `);
+    const domainHit = Boolean(domain && text.includes(domain)) || Boolean(root && root.length >= 4 && text.includes(` ${root} `));
+    if (nameHit || domainHit) out.push(company);
+  }
+  return out;
+}
+
+/** Looks up the sender email in CRM contacts and resolves all companies linked to that contact. */
+export async function senderContactLookup(store: GmailStore, companyId: string, fromEmail: string | null): Promise<SenderContactLookup> {
+  if (!fromEmail || typeof store.crmContactsByEmail !== "function") return { contact: null, companies: [], domainCompany: null };
   const contacts = await store.crmContactsByEmail(companyId, fromEmail);
-  const contact = contacts[0];
+  const contact = contacts[0] ?? null;
   if (contact) {
+    const companies: CrmClientRow[] = [];
+    const seen = new Set<string>();
     for (const accountId of contact.accountIds) {
-      const company = await store.crmCompany(companyId, accountId);
-      if (company) return { ...company, source: "email" };
+      if (seen.has(accountId)) continue;
+      seen.add(accountId);
+      const company = typeof store.crmCompany === "function" ? await store.crmCompany(companyId, accountId) : null;
+      if (company) companies.push(company);
     }
-    return { ...contact, source: "email" };
+    return { contact, companies, domainCompany: null };
   }
   const domain = emailDomain(fromEmail);
-  if (!isFreeMailDomain(domain)) {
+  if (!isFreeMailDomain(domain) && typeof store.crmCompaniesByDomain === "function") {
     const companies = await store.crmCompaniesByDomain(companyId, domain!);
-    if (companies[0]) return { ...companies[0], source: "domain" };
+    if (companies[0]) return { contact: null, companies: [], domainCompany: companies[0] };
   }
+  return { contact: null, companies: [], domainCompany: null };
+}
+
+export async function clientFromSender(
+  store: GmailStore,
+  companyId: string,
+  fromEmail: string | null,
+  hint?: { subject?: string; snippet?: string },
+): Promise<Deterministic["client"]> {
+  const lookup = await senderContactLookup(store, companyId, fromEmail);
+  if (lookup.contact) {
+    if (lookup.companies.length === 1) return { ...lookup.companies[0]!, source: "email" };
+    if (lookup.companies.length > 1) {
+      if (hint && (hint.subject || hint.snippet)) {
+        const matched = strongCompanyMatches(lookup.companies, { subject: hint.subject ?? "", snippet: hint.snippet ?? "" });
+        if (matched.length === 1) return { ...matched[0]!, source: "email" };
+      }
+      // Ambiguous multi-company contact: keep the contact so triage can disambiguate across all linked companies instead of blindly locking onto companies[0].
+      return { ...lookup.contact, source: "email" };
+    }
+    return { ...lookup.contact, source: "email" };
+  }
+  if (lookup.domainCompany) return { ...lookup.domainCompany, source: "domain" };
   return null;
 }
 
@@ -435,12 +523,33 @@ export async function triageMessage(env: Env, run: TriageRunContext, row: Messag
   const companyId = row.company_id;
   const fromEmail = row.from_addr?.email ?? null;
   const replyTo = await replyContextFor(env.store, companyId, row);
-  let client = await clientFromSender(env.store, companyId, fromEmail);
+  const senderLookup = await senderContactLookup(env.store, companyId, fromEmail);
+  let client: Deterministic["client"] = null;
+  let ambiguousContactCompanies: CrmClientRow[] = [];
+  if (senderLookup.contact) {
+    if (senderLookup.companies.length === 1) {
+      client = { ...senderLookup.companies[0]!, source: "email" };
+    } else if (senderLookup.companies.length > 1) {
+      const byText = strongCompanyMatches(senderLookup.companies, { subject: row.subject ?? "", snippet: row.snippet ?? "" });
+      if (byText.length === 1) {
+        client = { ...byText[0]!, source: "email" };
+      } else {
+        // Keep the contact deterministically; let Jev or linked-project disambiguation narrow among the contact's own companies.
+        client = { ...senderLookup.contact, source: "email" };
+        ambiguousContactCompanies = senderLookup.companies;
+      }
+    } else {
+      client = { ...senderLookup.contact, source: "email" };
+    }
+  } else if (senderLookup.domainCompany) {
+    client = { ...senderLookup.domainCompany, source: "domain" };
+  }
   // A mapping says whose mail this is (forwarded or BCC'd client mail); it beats a guess from the CRM.
   const mapped = run.maps ? matchClientMap(await run.maps(), factsOf(row), run.ownAddresses ? await run.ownAddresses() : new Set()) : null;
   if (mapped) {
     const picked = mappedClient(mapped);
     client = { kind: picked.kind, id: picked.id, name: picked.name, domain: null, emails: [], accountIds: [], source: "mapping" };
+    ambiguousContactCompanies = [];
   }
   const relay = Boolean(mapped && bySender(mapped.match_type) && relayedPerson(row) && !row.bounce);
   if (!client && replyTo?.clientRef) {
@@ -467,7 +576,12 @@ export async function triageMessage(env: Env, run: TriageRunContext, row: Messag
     relay,
   };
   let options: ClientOptions | null = null;
-  if (!client && run.jev) {
+  let contactScopedOptions = false;
+  if (ambiguousContactCompanies.length > 1 && run.jev) {
+    // Disambiguate only among the companies this contact actually belongs to.
+    options = clientOptions(ambiguousContactCompanies, ambiguousContactCompanies);
+    contactScopedOptions = Boolean(options);
+  } else if (!client && run.jev) {
     try {
       const clients = await run.clients();
       options = clientOptions(clients, plausibleClients(clients, { subject: facts.subject, snippet: facts.snippet, fromDomain: emailDomain(fromEmail) }));
@@ -486,7 +600,22 @@ export async function triageMessage(env: Env, run: TriageRunContext, row: Messag
         fetchImpl: env.jevFetch,
       })
     : null;
-  const triage = combineTriage({ facts, deterministic: { client, replyTo }, result, options, labelPrefix: run.labelPrefix });
+  const triage = combineTriage({ facts, deterministic: { client, replyTo }, result, options, contactScopedOptions, labelPrefix: run.labelPrefix });
+  // If a multi-company contact was still ambiguous after text + Jev, check if exactly one of their companies has linked Paperclip projects.
+  if (ambiguousContactCompanies.length > 1 && triage.clientKind === "contact") {
+    const withProjects: CrmClientRow[] = [];
+    for (const co of ambiguousContactCompanies) {
+      const projectIds = await clientProjectIds(env.ctx, companyId, { kind: "company", id: co.id });
+      if (projectIds.length > 0) withProjects.push(co);
+    }
+    if (withProjects.length === 1) {
+      const chosen = withProjects[0]!;
+      triage.clientKind = "company";
+      triage.clientRef = chosen.id;
+      triage.clientName = chosen.name;
+      triage.clientSource = "email";
+    }
+  }
   if (triage.clientRef && !triage.clientName && triage.clientKind === "company") {
     triage.clientName = (await env.store.crmCompany(companyId, triage.clientRef))?.name ?? null;
   }

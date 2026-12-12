@@ -39,7 +39,8 @@ import { recordFailedSkillPreparation, type NativeRunHistoricalSpan } from "../n
 import { collectRunFailureSecretValues } from "../run-failure-diagnostics.js";
 import { skillVersionSelectionMap } from "../runtime-skill-selections.js";
 import { environmentSkillConfig } from "../environment-skills.js";
-import { reconcileVoiceSkills, reusableVoiceSkills, voiceSkillFingerprints, voiceSkillReuseKey, secretFreeResolutionInputs, type LightPreparation } from "./voice-preparation.js";
+import { reconcileVoiceSkills, reusableVoiceSkills, voiceSkillFingerprints, voiceSkillReuseKey, secretFreeResolutionInputs, withoutSecretEnvBindings, type LightPreparation } from "./voice-preparation.js";
+import { memberEnvForRun } from "../project-member-env.js";
 import type { selectHeartbeatEnvironment } from "./environment-selection.js";
 import type { createHeartbeatRetries } from "./retries.js";
 import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
@@ -233,6 +234,13 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
       companyId: agent.companyId, personIds: [responsibleUserId, run.responsibleUserId], target: "github_host_credentials", objectId: run.id,
     }));
 
+  // PAR-17397 4.5 / 5.5: the My env of the person this run works for, on its project.
+  const memberEnvRow = await memberEnvForRun(db, {
+    companyId: agent.companyId, projectId: taskProjectContext?.id ?? null, personId: responsibleUserId,
+  });
+  // The same AI-auth strip as the other layers; a voice turn (`secrets: "none"`) gets his plain keys only.
+  const memberEnvWithoutAiAuth = memberEnvRow && (aiBinding ? stripAiAuthBindings(memberEnvRow.env) : memberEnvRow.env);
+  const memberEnvBindings = light?.secrets === "none" ? withoutSecretEnvBindings(memberEnvWithoutAiAuth) : memberEnvWithoutAiAuth;
   const { resolvedConfig, configuredTaskEnvironment, secretKeys, secretManifest } =
     await time("configuration_secrets", () => resolveExecutionRunAdapterConfig({
       managedAiCredentials: Boolean(aiBinding),
@@ -253,6 +261,7 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
         routineEnv: aiBinding ? stripAiAuthBindings(routineEnvContext.env) : routineEnvContext.env,
         executionRunConfig: aiBinding ? { ...executionRunConfig, env: stripAiAuthBindings(executionRunConfig.env) } : executionRunConfig,
       }),
+      memberEnv: memberEnvRow && memberEnvBindings ? { pathPrefix: memberEnvRow.pathPrefix, env: memberEnvBindings } : null,
       secretsSvc,
       trustPreset,
     }));

@@ -28,7 +28,7 @@ export function BoardSelect({
       value={activeId}
       onChange={onSelect}
       placeholder="Select a board"
-      className="max-w-48"
+      className="max-w-36 lg:max-w-44"
       triggerClassName={`h-7 px-2 text-xs font-medium ${MOBILE_TAP_H}`}
     />
   );
@@ -49,9 +49,10 @@ export function ArchivedBoards({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Archived boards">
+        <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Archived boards" title={`Archived (${data.length})`}>
           <Archive className="size-3.5" />
-          Archived ({data.length})
+          <span className="max-xl:sr-only">Archived ({data.length})</span>
+          {data.length > 0 ? <span className="text-[10px] font-medium xl:hidden">{data.length}</span> : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="flex w-64 flex-col gap-1 p-2" data-testid="planning-canvas-archived-section">

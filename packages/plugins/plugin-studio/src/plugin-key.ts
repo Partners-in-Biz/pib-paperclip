@@ -7,3 +7,7 @@ export const STUDIO_PLUGIN_KEY = "partnersinbiz.studio";
 export const STUDIO_MEDIA_CARD = "studio-media";
 /** The generate card (PAR-14281): `{ plugin: PLUGIN_ID, type: STUDIO_GENERATE_CARD, props: { prompt, model, kind, inputKeys } }`. */
 export const STUDIO_GENERATE_CARD = "studio-generate";
+/** Entity card slot ids for referencing Studio assets, canvases, and video edits. */
+export const STUDIO_ASSET_CARD = "card-asset";
+export const STUDIO_CANVAS_CARD = "card-studio";
+export const STUDIO_EDIT_CARD = "card-edit";

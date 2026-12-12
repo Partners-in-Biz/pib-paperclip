@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTranscribeStep, type TranscribeDeps } from "../src/transcribe.js";
+import { makeR2AudioSource } from "../src/audio-source.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { startHostDb } from "./helpers/host-db.js";
 import { embeddedAvailable } from "./helpers/pg.js";
@@ -86,7 +87,7 @@ describe.skipIf(!available)("transcribe step", () => {
     const ctx = makeMockCtx(fetchMock);
     const deps: TranscribeDeps = { audioUrl: vi.fn(async () => "https://r2.ex.com/audio.wav") };
     const step = makeTranscribeStep(deps);
-    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     expect(result.state).toBe("transcribed");
     expect(capturedOpts.headers.Authorization).toBe("Token dg_test_key");
@@ -100,6 +101,31 @@ describe.skipIf(!available)("transcribe step", () => {
     );
     expect(transcripts).toHaveLength(1);
     expect(transcripts[0].language).toBe("en");
+  });
+
+  it("Deepgram request carries a presigned R2 GET for the recording (worker audio source)", async () => {
+    const callId = randomUUID(), recordingId = randomUUID();
+    const { callSid, companyId } = await seedCall(callId);
+    await seedRecording(recordingId, callSid, { companyId });
+
+    let body: { url: string } | undefined;
+    const ctx = makeMockCtx(vi.fn(async (_url: string, opts: any) => {
+      body = JSON.parse(opts.body);
+      return { ok: true, json: async () => deepgramFixture };
+    }));
+    const r2Config = vi.fn(async () => ({ accountId: "acct9", bucket: "rec-bucket", accessKeyId: "AKID9", secretAccessKey: "s3cr3t", prefix: "crm-telephony" }));
+    const step = makeTranscribeStep({ audioUrl: makeR2AudioSource({ r2Config }) });
+    const r2Key = `crm-telephony/recordings/${callSid}/RE1.wav`;
+    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId, r2_key: r2Key } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
+
+    expect(result.state).toBe("transcribed");
+    expect(r2Config).toHaveBeenCalledWith(ctx.ctx, companyId);
+    const url = new URL(body!.url);
+    expect(url.origin).toBe("https://acct9.r2.cloudflarestorage.com");
+    expect(url.pathname).toBe(`/rec-bucket/${r2Key}`);
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
+    expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+    expect(body!.url).not.toContain("s3cr3t");
   });
 
   it("(b) af language preference => language=af in request", async () => {
@@ -116,7 +142,7 @@ describe.skipIf(!available)("transcribe step", () => {
 
     const deps: TranscribeDeps = { audioUrl: vi.fn(async () => "https://r2.ex.com/audio.wav") };
     const step = makeTranscribeStep(deps);
-    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     expect(capturedUrl).toContain("language=af");
     const transcripts = await db.db.query<{ language: string }>(`SELECT language FROM ${NAMESPACE}.tel_transcripts WHERE recording_id = $1::uuid`, [recordingId]);
@@ -133,7 +159,7 @@ describe.skipIf(!available)("transcribe step", () => {
     const step = makeTranscribeStep(deps);
 
     try {
-      await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+      await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
       expect.fail("should throw");
     } catch (e: any) {
       expect(e.message).toContain("deepgram http 500");
@@ -151,7 +177,7 @@ describe.skipIf(!available)("transcribe step", () => {
     const deps: TranscribeDeps = { audioUrl: vi.fn() };
     const step = makeTranscribeStep(deps);
 
-    await expect(step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false }))
+    await expect(step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false }))
       .rejects.toThrow("DEEPGRAM_API_KEY not set");
   });
 
@@ -164,7 +190,7 @@ describe.skipIf(!available)("transcribe step", () => {
     const ctx = makeMockCtx(fetchMock);
     const deps: TranscribeDeps = { audioUrl: vi.fn() };
     const step = makeTranscribeStep(deps);
-    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     expect(result.state).toBe("erased");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -180,8 +206,8 @@ describe.skipIf(!available)("transcribe step", () => {
     const step = makeTranscribeStep(deps);
     const row = { id: recordingId, call_sid: callSid, company_id: companyId } as any;
 
-    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row, extendLease: vi.fn(), isErased: async () => false });
-    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row, extendLease: vi.fn(), isErased: async () => false });
+    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
+    await step({ ctx: ctx.ctx, namespace: NAMESPACE, row, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     const transcripts = await db.db.query<{ id: string }>(`SELECT id FROM ${NAMESPACE}.tel_transcripts WHERE recording_id = $1::uuid`, [recordingId]);
     expect(transcripts).toHaveLength(1);
@@ -195,7 +221,7 @@ describe.skipIf(!available)("transcribe step", () => {
     const ctx = makeMockCtx(vi.fn(async () => ({ ok: true, json: async () => ({ results: {} }) })));
     const deps: TranscribeDeps = { audioUrl: vi.fn(async () => "https://r2.ex.com/audio.wav") };
     const step = makeTranscribeStep(deps);
-    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx: ctx.ctx, namespace: NAMESPACE, row: { id: recordingId, call_sid: callSid, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     expect(result.state).toBe("transcribed");
     const transcripts = await db.db.query<{ text: string; segments: string }>(`SELECT text, segments FROM ${NAMESPACE}.tel_transcripts WHERE recording_id = $1::uuid`, [recordingId]);

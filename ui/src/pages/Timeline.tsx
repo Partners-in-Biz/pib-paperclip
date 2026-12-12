@@ -369,8 +369,8 @@ export function Timeline({ embedded = false }: { embedded?: boolean } = {}) {
 
   const header = (
     <div className="flex items-center gap-2">
-      <GanttChartSquare className="h-6 w-6 text-muted-foreground" />
-      <h1 className="text-3xl font-semibold tracking-tight">
+      <GanttChartSquare className="h-4 w-4 text-muted-foreground" />
+      <h1 className="text-lg font-semibold tracking-tight">
         {scopedProjectId ? "Project Timeline" : "Work Timeline"}
       </h1>
     </div>
@@ -436,9 +436,9 @@ export function Timeline({ embedded = false }: { embedded?: boolean } = {}) {
   );
 
   const toolbar = (
-    <div className="flex flex-wrap items-start gap-3">
+    <div className="flex flex-wrap items-center gap-2">
       {summary && <TimelineSummaryStats summary={summary} />}
-      <div data-canonical-toolbar="timeline-zoom" role="toolbar" className="ml-auto flex items-center gap-1 pt-3" aria-label="Timeline zoom controls">
+      <div data-canonical-toolbar="timeline-zoom" role="toolbar" className="ml-auto flex items-center gap-1" aria-label="Timeline zoom controls">
         <Button
           type="button"
           variant="outline"
@@ -474,7 +474,7 @@ export function Timeline({ embedded = false }: { embedded?: boolean } = {}) {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       {!embedded && <RequestCollapsedSidebar />}
       {header}
       {toolbar}

@@ -637,6 +637,9 @@ export const queryKeys = {
     grants: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "agent-grants"] as const,
     partnerShares: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "partner-shares"] as const,
     sharedWithUs: (companyId: string) => ["planning-canvases", companyId, "shared-with-us"] as const,
+    inviteLinks: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "invite-links"] as const,
+    sessions: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "sessions"] as const,
+    iceServers: (companyId: string, boardId: string) => ["planning-canvases", companyId, boardId, "ice-servers"] as const,
   },
   /** Live link summaries of a board; its own root so a status event never refetches the board itself. */
   planningCanvasRefs: {

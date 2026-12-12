@@ -12,7 +12,7 @@ Make an image or video with Studio, then place it on a board as an `embed` card.
 ## Steps
 
 1. Read the board (`?format=markdown`) and find where the card goes. Look for an existing `[embed] partnersinbiz.studio/studio-media id=<assetId>` line first; do not add a second card for the same asset.
-2. `studio-estimate`, then `studio-generate` (`prompt`, `model`, optional `batchSize`; no `client`). It queues the job and returns a generation id. Do not poll. The result is saved as a Studio asset and a comment on your issue wakes you with the asset id. Set an issue monitor (about 15 minutes) before you end the run, as the `paperclip` skill says for any machine wait.
+2. `studio-estimate`, then `studio-generate` (`prompt`, `model`, optional `params`, `referenceAssetIds`, `batchSize`; no `client`). Prefer `model: "gemini-nano-banana-3"` for stills — it supports `1K`/`2K`/`4K`/`8K`, `params.background: "transparent"` (RGBA PNG cutouts), `params.task: "svg_layering"` (editable SVG + PNG preview), `params.task: "upscale"`, and `params.task: "decompose"` (3–6 registered RGBA layers). It queues the job and returns a generation id. Do not poll. The result is saved as Studio asset(s) and a comment on your issue wakes you with the asset id(s). Set an issue monitor (about 15 minutes) before you end the run, as the `paperclip` skill says for any machine wait.
 3. When woken, confirm the asset with `studio-get-asset` (`assetId`). Failed or missing: report it, do not place a card.
 4. Place the card with `POST .../{boardId}/ops` (needs `edit`):
 

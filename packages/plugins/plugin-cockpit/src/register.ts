@@ -3,6 +3,7 @@ import {
   COCKPIT_EVENTS,
   configSaved,
   createAccessGuard,
+  listManagedCrmCompanyIds,
   createSkillSyncer,
   HANDOFF_EVENTS,
   hireTaskDraft,
@@ -34,6 +35,7 @@ import { buildSkillPolicy, isReflectionCoach } from "./skill-policy.js";
 import { ACCESS_TOOL_SET, handleAccessInventory, runAccessTool } from "./access.js";
 import { AGENT_TOOL_NAMES, runAgentTool } from "./agent-tools.js";
 import { REVIEW_FINDING_TOOL_SET, runReviewFindingTool } from "./review-findings.js";
+import { HARNESS_TOOL_SET, runHarnessTool } from "./harness-audit.js";
 import { AGENT_READ_TOOL_NAMES, runAgentReadTool } from "./agent-read-tools.js";
 import { onAskComment, onAskIssueUpdated, onEffectResult, openAskViews } from "./asks.js";
 import { ensureSetupIssue } from "./bootstrap.js";
@@ -70,6 +72,7 @@ import { HIRE_MATCH_ROLES, HIRE_ROLES } from "./hire.js";
 import { activeAgentIdsOf, parseSnapshot, teamSignature } from "./merge.js";
 import { NAMESPACE } from "./namespace.js";
 import { onDealWon, onInvoicePaid } from "./onboarding.js";
+import { onSocialPostsAtRisk } from "./social-at-risk.js";
 import { ownSetupStatus, ownSnapshot } from "./own.js";
 import { loadMaintenance } from "./maintenance.js";
 import { readProfile, saveProfileEdit } from "./profile.js";
@@ -82,6 +85,7 @@ import { SKILLS } from "./skills.js";
 import { COCKPIT_TOOLS, TOOL_NAMES } from "./tools.js";
 import { devices, mute, publicKey, subscribe, test, unsubscribe } from "./push/actions.js";
 import { onIssueNeedsYou } from "./push/triggers-needs-you.js";
+import { routeUnassignedAgentTodo } from "./unassigned-todo.js";
 import { handleOwnerPush } from "./push/owner-push-route.js";
 import { dismissInfoCard } from "./outward-sends.js";
 import { runPushDigest } from "./push/digest.js";
@@ -211,7 +215,11 @@ const GUARDS = new WeakMap<PluginContext, AccessGuard>();
 /** Registers everything; exported for tests. */
 export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): Env {
   // Every action, tool and API route goes through the access guard (PAR-12700). With the switch off it passes every call on.
-  const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_KEY, table: COCKPIT_ACCESS_TABLE });
+  const guard = createAccessGuard(ctx, {
+    pluginKey: PLUGIN_KEY,
+    table: COCKPIT_ACCESS_TABLE,
+    linkedCompanies: (companyId, userId) => listManagedCrmCompanyIds(ctx, NAMESPACE, companyId, userId),
+  });
   GUARDS.set(ctx, guard);
   for (const { routeKey } of manifest.apiRoutes ?? []) guard.apiRoute(routeKey, (input) => handleApiRoute(env, input));
   registerModuleWatch(ctx);
@@ -296,6 +304,14 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
       await onInvoicePaid(env, event);
     } catch (error) {
       ctx.logger.info("Cockpit invoice.paid handling failed", { error: message(error) });
+    }
+  });
+  // Social's posts 12 h or less from their time and still not scheduled: one owner card per scope, no effect (PAR-17962).
+  ctx.events.on(pluginEvent(PIB_PLUGINS.social, HANDOFF_EVENTS.socialPostsAtRisk), async (event) => {
+    try {
+      await onSocialPostsAtRisk(env, event);
+    } catch (error) {
+      ctx.logger.info("Cockpit social.posts.at-risk handling failed", { companyId: event.companyId ?? null, error: message(error) });
     }
   });
 
@@ -727,11 +743,17 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   });
 
   // "Needs you" push trigger fires when an issue is assigned to the owner.
+  // Also auto-route agent-created unassigned `todo` issues to project lead / Operator / CEO.
   ctx.events.on("issue.created", async (event) => {
     try {
       await onIssueNeedsYou(env, event);
     } catch (error) {
       ctx.logger.info("Push: needs-you trigger failed", { issueId: event.entityId, error: message(error) });
+    }
+    try {
+      await routeUnassignedAgentTodo(env, event);
+    } catch (error) {
+      ctx.logger.info("Unassigned todo auto-router failed", { issueId: event.entityId, error: message(error) });
     }
   });
 
@@ -768,7 +790,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
                     ? await runEvalTool(env, tool.name, params, run)
                     : REVIEW_FINDING_TOOL_SET.has(tool.name)
                       ? await runReviewFindingTool(env, tool.name, params, run)
-                      : await runTool(env, tool.name, params, run);
+                      : HARNESS_TOOL_SET.has(tool.name)
+                        ? await runHarnessTool(env, tool.name, params, run)
+                        : await runTool(env, tool.name, params, run);
       // A daily brief posted the old way is the morning paper too (Cockpit → Paper), so the owner has one whatever the Operator's instructions say.
       if (tool.name === TOOL_NAMES.postBrief && !(result as { error?: unknown }).error) {
         try {

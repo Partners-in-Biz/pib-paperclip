@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
-import { accessCompanyScope, ADMIN_ONLY, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
+import { accessCompanyScope, ADMIN_ONLY, isAccessChange, isAdminOnly, PERMISSION_DENIED } from "@partnersinbiz/pib-plugin-kit";
 import { assertPluginAccess, NAMED_DATA_HANDLERS } from "@partnersinbiz/pib-plugin-kit/access-testing";
 import { AccessRefused, checkAccess, unwrapRefusal } from "@partnersinbiz/pib-plugin-ui";
 import { describe, expect, it } from "vitest";
@@ -55,7 +55,9 @@ describe("Cockpit access guard (PAR-12700, PAR-12701)", () => {
       }
     }
     for (const key of ["cockpit.attest", "goals.confirm", "ownerDefaults.save", "ownerDigest.post", "tool:access-grant", "api:access-inventory", "api:owner-push"]) {
-      expect(COCKPIT_ACCESS_TABLE[key]).toBe(ADMIN_ONLY);
+      expect(isAdminOnly(COCKPIT_ACCESS_TABLE[key]), key).toBe(true);
+      // Stage 3b: the grant changes access, so no agent run passes it.
+      expect(isAccessChange(COCKPIT_ACCESS_TABLE[key]), key).toBe(key === "tool:access-grant");
     }
     expect(COCKPIT_ACCESS_TABLE["paper.save"]).toEqual({ resource: "cockpit.paper", action: "edit", scoped: true });
   });

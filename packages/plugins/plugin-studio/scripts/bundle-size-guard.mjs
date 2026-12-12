@@ -13,7 +13,8 @@ import { checkMlDist, ML_BUDGET, mlBytes } from "./ml-dist-check.mjs";
 // 2026-11-25: raised to 1,200,000 for Studio 0.1.71 (PAR-14281: the board generate card and its model list grew the
 // unminified UI to 1,162,774 bytes; no font or sticker is inlined, the checks below still guard that).
 // 2026-12-07: raised to 1,450,000 for Studio 0.1.100 (Style Lab, motion-card generator, SFX picker, smart-cut & caption styling).
-const BUDGET = 1_450_000; // bytes; was 1,250,000 (slice 6 brand kit + template UI: 1,203,800)
+// 2026-12-09: raised to 1,540,000 for Studio 0.1.107-0.1.109 (SVG Layer Editor, Sprite Sheet Studio & Comic Page Studio).
+const BUDGET = 1_540_000; // bytes; was 1,450,000 (0.1.100)
 const bundle = new URL("../dist/ui/index.js", import.meta.url);
 const fontsDir = new URL("../dist/ui/fonts/", import.meta.url);
 const size = statSync(bundle).size;

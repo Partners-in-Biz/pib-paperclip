@@ -154,12 +154,15 @@ describe("plugin caller real path database support", () => {
     return received[0]!;
   }
 
-  async function viaGateway(f: Fixture, runId: string, parameters: Record<string, unknown> = {}) {
+  /** A session as the route opens it: `runProven` only for a run token of that run (PAR-16697 stage 1c). */
+  async function viaGateway(f: Fixture, runId: string, parameters: Record<string, unknown> = {},
+    auth: "agent_key" | "agent_jwt" = "agent_jwt") {
     const received: ToolRunContext[] = [];
     const gateway = createToolGatewayService(db, {
       pluginToolDispatcher: dispatcher(received), toolActionSigningSecret: "plugin-caller-real-path",
     });
-    const session = await gateway.createSession({ companyId: f.companyId, agentId: f.agentId, runId });
+    const session = await gateway.createSession({ companyId: f.companyId, agentId: f.agentId, runId,
+      runProven: auth === "agent_jwt" });
     await gateway.executeTool({ sessionToken: session.token, tool: TOOL, parameters });
     expect(received).toHaveLength(1);
     return received[0]!;
@@ -169,14 +172,16 @@ describe("plugin caller real path database support", () => {
 
   it.each(["agent_key", "agent_jwt"] as const)("gateway and route return the same kind for one run (%s)", async (auth) => {
     const f = await fixture();
+    // PAR-16697 stage 1c: a long-lived key never proves the run, so its kind is `none`.
+    const proven = auth === "agent_jwt";
     const expected = {
-      person: { kind: "person", origin: null },
-      service: { kind: "agent_service", origin: "routine_schedule" },
+      person: { kind: proven ? "person" : "none", origin: null },
+      service: { kind: proven ? "agent_service" : "none", origin: "routine_schedule" },
       none: { kind: "none", origin: "approval_decided" },
     } as const;
     for (const name of ["person", "service", "none"] as const) {
       const route = await viaRoute(f, f.runs[name], auth);
-      const gateway = await viaGateway(f, f.runs[name]);
+      const gateway = await viaGateway(f, f.runs[name], {}, auth);
       expect(classOf(route), `${auth} ${name} route`).toEqual(expected[name]);
       expect(classOf(gateway), `${auth} ${name} gateway`).toEqual(expected[name]);
     }

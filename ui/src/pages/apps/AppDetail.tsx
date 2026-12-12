@@ -26,6 +26,7 @@ import {
 } from "@paperclipai/shared";
 import { Navigate, useParams, useNavigate, useSearchParams } from "@/lib/router";
 import { useCompany } from "@/context/CompanyContext";
+import { useMemberRestriction } from "@/context/MemberRestrictionContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useToast } from "@/context/ToastContext";
 import { queryKeys } from "@/lib/queryKeys";
@@ -108,6 +109,7 @@ function StandardAppDetail({ renderActions, renderAgentSettings, renderConnectio
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const { selectedCompanyId } = useCompany();
+  const { enforced: memberRestricted } = useMemberRestriction();
   const { setBreadcrumbs } = useBreadcrumbs();
 
   const activeTab: AppTabKey | null = isAppTabKey(tab) ? tab : null;
@@ -146,7 +148,7 @@ function StandardAppDetail({ renderActions, renderAgentSettings, renderConnectio
   const policiesQuery = useQuery({
     queryKey: queryKeys.tools.policies(selectedCompanyId ?? "__none__"),
     queryFn: () => toolsApi.listPolicies(selectedCompanyId!),
-    enabled: !!selectedCompanyId && (activeTab === "review" || activeTab === "permissions"),
+    enabled: !!selectedCompanyId && !memberRestricted && (activeTab === "review" || activeTab === "permissions"),
   });
   const agentsQuery = useQuery({
     queryKey: queryKeys.agents.list(selectedCompanyId ?? "__none__"),
@@ -156,7 +158,7 @@ function StandardAppDetail({ renderActions, renderAgentSettings, renderConnectio
   const userDirectoryQuery = useQuery({
     queryKey: queryKeys.access.companyUserDirectory(selectedCompanyId ?? "__none__"),
     queryFn: () => accessApi.listUserDirectory(selectedCompanyId!),
-    enabled: !!selectedCompanyId && !!activeTab,
+    enabled: !!selectedCompanyId && !memberRestricted && !!activeTab,
   });
   // Identity grants drive reconnect authorization on every tab as well as the
   // Permissions controls. A personal reconnect belongs to one fixed user, so

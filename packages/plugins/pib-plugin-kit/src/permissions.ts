@@ -96,6 +96,8 @@ export const PERMISSION_CATALOG: readonly PermissionResource[] = [
   r("telephony.settings", "Telephony settings", ["view", "edit"]),
   r("voice.use", "Voice assistant", ["view", "create"]),
   r("voice.settings", "Voice settings", ["view", "edit"]),
+  r("books.catalog", "Books, series, comics and KDP publishing", [...CRUD, "export", "approve"]),
+  r("books.settings", "Books & KDP settings", ["view", "edit"]),
 ];
 
 const RESOURCES = new Map(PERMISSION_CATALOG.map((x) => [x.id, x]));

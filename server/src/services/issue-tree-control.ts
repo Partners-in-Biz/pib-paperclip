@@ -36,6 +36,7 @@ import { conflict, notFound, unprocessable } from "../errors.js";
 import type { IssuePostCommitAction } from "./issues.js";
 import { notifyTerminalWorkspaceWork } from "./terminal-workspace-work.js";
 import { readRunCancellation } from "./run-cancellation.js";
+import { addTaskPersonForAction } from "./issue-access-people.js";
 
 type IssueRow = typeof issues.$inferSelect;
 type HoldRow = typeof issueTreeHolds.$inferSelect;
@@ -1072,6 +1073,12 @@ export function issueTreeControlService(db: Db) {
           status: coerceIssueStatus(issue.status),
           assigneeAgentId: issue.assigneeAgentId,
         })));
+        // F17 (D3): a person's restore reopens each task of the tree.
+        if (input.actor.actorType === "user") {
+          for (const row of rows) {
+            await addTaskPersonForAction(tx, { companyId, issueId: row.id, userId: input.actor.userId ?? input.actor.actorId });
+          }
+        }
       }
 
       if (releasedCancelHoldIds.length > 0) {

@@ -12,11 +12,7 @@
  * | system (the host itself)                          | pass                              |
  * | person: owner, admin, local board                 | pass                              |
  * | person: limited                                   | grant + table entry + scope rule  |
- * | agent, run found, its person owner or admin       | pass                              |
- * | agent, run found, its person limited              | as if he had called himself       |
- * | agent, run found, no person on it                 | refused                           |
- * | agent, run not found / ended / read fails         | refused                           |
- * | agent with no `runId`                             | refused                           |
+ * | agent                                             | by kind and people (table below)  |
  *
  * The acting person from the host (PAR-12608 4.10, H3). A core that sends
  * `onBehalfOfUserId` on the caller has already decided who the call works for
@@ -25,14 +21,34 @@
  *
  * | caller, host sent the fields                      | decision                          |
  * |---------------------------------------------------|-----------------------------------|
- * | agent, `onBehalfOfUserId` set (with or without run) | as if that person had called    |
- * | agent, `onBehalfOfUserId` null                    | refused (no run / no person)      |
  * | person                                            | as above (his own id)             |
  * | `onBehalfOfRestricted` and no company row          | refused, even with the switch absent |
  * | `onBehalfOfRestricted`, any row (PAR-15255 3.4)    | decided as under `enforce`, whatever Setup's switch says |
  * | `linked` grant, resource not scopable             | refused, code `access_scope_not_scopable` |
  *
- * Without the fields (a core older than H3) everything stays as in the first table.
+ * Without the fields (a core older than H3) everything stays as in the first table,
+ * except for agents (below). The run lookup the guard made for such an agent is gone
+ * (PAR-16697 stage 5): an agent the host sent no person for has none.
+ *
+ * Agent runs under `report` and `enforce` (PAR-16697 plan rev 4, "Target design" 4,
+ * stage 3a): core sends the class of the run (`onBehalfOfKind`) and everyone on
+ * the tasks it works on (`onBehalfOfPeople`), read at call time. These replace the
+ * agent rows of both tables above, on tools, actions and routes alike:
+ *
+ * | agent call                                        | decision                          |
+ * |---------------------------------------------------|-----------------------------------|
+ * | entry flagged `CHANGES_ACCESS` (D1)               | refused, whatever the list        |
+ * | kind `none`, or no kind sent (an older core)      | refused                           |
+ * | a kind but no list sent                           | refused                           |
+ * | empty list, kind `agent_service`                  | pass, scope `all`, logged (agent, origin, key) |
+ * | empty list, kind `person`                         | refused                           |
+ * | people on the list                                | each judged as his own call; all must pass |
+ * | two of them limited (scope not `all`) on the key  | refused; one: his scope           |
+ * | a members read fails                              | refused, `CANNOT_VERIFY_ACCESS`   |
+ *
+ * `onBehalfOfUserId` is not read for an agent any more; a person's own call is
+ * judged as before and the flag does not apply to it. `off` is untouched; `report`
+ * passes every call and reports what `enforce` would refuse.
  *
  * `enforce` answers a refusal (an action: the 200 refusal form; a tool: a tool
  * `error`; an API route: a 403 with the refusal form). `report` lets the call
@@ -51,7 +67,7 @@ import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginPer
 import { BYPASS, decideAccess, permissionKey, type Access, type Decision, type PermissionAction } from "../permissions.js";
 import { normalizeToolResult } from "../tool-result.js";
 import { hostActingPerson, type HostActingPerson } from "./acting-person.js";
-import { CANNOT_VERIFY_ACCESS, cachedAccessFor, cachedActingPerson, noteAccessReceived } from "./cache.js";
+import { CANNOT_VERIFY_ACCESS, cachedAccessFor, noteAccessReceived } from "./cache.js";
 import { ACCESS_ME_ACTION, allowedKeys, areaKeys, areasOf, type AccessMe } from "./me.js";
 import { SETUP_PLUGIN } from "../setup.js";
 import { onAccessReceived, registerAccessReceiver } from "./receiver.js";
@@ -65,13 +81,43 @@ export interface AnyMemberEntry {
   anyMember: string;
 }
 export const ANY_MEMBER = (reason: string): AnyMemberEntry => ({ anyMember: reason });
-/** `scoped: true` only once the handler filters its records by the decision's companies (stages B, B2). */
+/**
+ * `scoped: true` only once the handler filters its records by the decision's companies (stages B, B2).
+ * `changesAccess: true`: see `CHANGES_ACCESS`.
+ */
 export interface PermissionEntry {
   resource: string;
   action: PermissionAction;
   scoped?: true;
+  changesAccess?: true;
 }
-export type AccessTableEntry = PermissionEntry | typeof ADMIN_ONLY | AnyMemberEntry;
+/** `ADMIN_ONLY` with the access-change flag; written `CHANGES_ACCESS(ADMIN_ONLY)`. Judged as `ADMIN_ONLY`. */
+export interface AdminOnlyEntry {
+  adminOnly: true;
+  changesAccess: true;
+}
+export type AccessTableEntry = PermissionEntry | typeof ADMIN_ONLY | AdminOnlyEntry | AnyMemberEntry;
+
+/**
+ * Flags an entry that changes access: grants, members, the mode, keys (PAR-16697 D1). No agent run passes a
+ * flagged entry, whoever is on its list and whatever its kind; only a person's own call can. A person's own call is
+ * judged as without the flag.
+ */
+export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY): AdminOnlyEntry;
+export function CHANGES_ACCESS(entry: PermissionEntry): PermissionEntry;
+export function CHANGES_ACCESS(entry: typeof ADMIN_ONLY | PermissionEntry): AdminOnlyEntry | PermissionEntry {
+  return Object.freeze(entry === ADMIN_ONLY ? { adminOnly: true as const, changesAccess: true as const } : { ...entry, changesAccess: true as const });
+}
+
+/** True for an entry flagged with `CHANGES_ACCESS`. */
+export function isAccessChange(entry: AccessTableEntry | undefined): boolean {
+  return typeof entry === "object" && "changesAccess" in entry && entry.changesAccess === true;
+}
+
+/** `ADMIN_ONLY`, flagged or not. */
+export function isAdminOnly(entry: AccessTableEntry | undefined): entry is typeof ADMIN_ONLY | AdminOnlyEntry {
+  return entry === ADMIN_ONLY || (typeof entry === "object" && "adminOnly" in entry && entry.adminOnly === true);
+}
 /** Keyed by action key, `api:<routeKey>` or `tool:<name>`. */
 export type AccessTable = Readonly<Record<string, AccessTableEntry>>;
 
@@ -149,16 +195,16 @@ export interface AccessGuardOptions {
   linkedCompanies?: (companyId: string, userId: string) => Promise<string[]>;
 }
 
-const RUN_REASONS = {
-  "not-found": "The run of this call was not found",
-  ended: "The run of this call has ended",
-  "no-person": "The run of this call names no person",
-  "read-failed": "Cannot verify the run of this call",
-} as const;
+const NO_PERSON = "The run of this call names no person";
 const NO_RUN = "This agent call has no run, so the person it works for is unknown";
 const NOT_OPEN = "This is not open to limited members";
 const UNKNOWN_ROUTE = "This route is not in the plugin's access table";
 const NO_ROW = "Your access is restricted, and this app has no access settings for this company yet";
+const NO_CLASS = "This run could not be classed as system work or as a person's work";
+const AGENT_CHANGES_ACCESS = "Only a person can change access, in his own session; an agent run cannot";
+const PERSON_RUN_NO_PEOPLE = "This run works for a person, but names nobody";
+const PEOPLE_NOT_SENT = "Cannot verify the people this run works for";
+const TWO_LIMITS = "This run works for more than one person whose access to this is limited";
 const OWN_COMPANIES = "Your access is limited to your own companies, and this is not yet limited that way";
 
 /**
@@ -187,7 +233,7 @@ export function guardProbes(): Map<string, GuardProbe> {
 
 export function permissionOf(entry: AccessTableEntry | undefined): string | null {
   if (entry === undefined) return null;
-  if (entry === ADMIN_ONLY) return ADMIN_ONLY;
+  if (isAdminOnly(entry)) return ADMIN_ONLY;
   return "anyMember" in entry ? "ANY_MEMBER" : permissionKey(entry.resource, entry.action);
 }
 
@@ -195,7 +241,9 @@ export function permissionOf(entry: AccessTableEntry | undefined): string | null
 export function judgeAccess(access: Access, entry: AccessTableEntry | undefined): Verdict {
   if (access.bypass) return { ok: true, decision: ALL };
   if (access.reason) return { ok: false, reason: access.reason, userId: access.userId };
-  if (entry === undefined || entry === ADMIN_ONLY) return { ok: false, reason: entry ? "Only an owner or admin can do this" : NOT_OPEN, userId: access.userId };
+  if (entry === undefined || isAdminOnly(entry)) {
+    return { ok: false, reason: entry ? "Only an owner or admin can do this" : NOT_OPEN, userId: access.userId };
+  }
   if ("anyMember" in entry) return { ok: true, decision: ALL };
   const d = decideAccess(access, entry.resource, entry.action);
   if (!d.allowed) return { ok: false, reason: d.reason, userId: access.userId, ...(d.code ? { code: d.code } : {}) };
@@ -260,19 +308,43 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     if (host?.userId) {
       // H3: core computed the person (and checked a run a long-lived key names, H5); no run lookup.
       userId = host.userId;
-    } else if (host && caller.type === "agent") {
-      return { reason: caller.runId ? RUN_REASONS["no-person"] : NO_RUN, userId: null, unverified: false };
     } else if (caller.type === "agent") {
-      if (!caller.agentId || !caller.runId) return { reason: NO_RUN, userId: null, unverified: false };
-      const run = await cachedActingPerson(ctx, { companyId, agentId: caller.agentId, runId: caller.runId });
-      if (!run.ok) return { reason: RUN_REASONS[run.reason], userId: null, unverified: run.reason === "read-failed" };
-      userId = run.userId;
+      // No person from the host. Stage 5 (PAR-16697): the kit no longer looks the run up in core's run table for a
+      // core older than H3; such a call has no person and is refused.
+      return { reason: caller.runId ? NO_PERSON : NO_RUN, userId: null, unverified: false };
     }
     if (!userId) return { reason: "Sign in to continue", userId: null, unverified: false };
     return { access: await cachedAccessFor(ctx, companyId, userId) };
   }
 
-  async function verdictFor(companyId: string, entry: AccessTableEntry | undefined, caller: AccessCaller): Promise<Verdict> {
+  /**
+   * An agent run (PAR-16697 plan rev 4, "Target design" 4): judged by the kind core classed it as and by everyone
+   * on its tasks, never by one person alone. A flagged entry is refused whatever the list (D1). Every person must pass;
+   * two people limited to their own companies on this key are refused; one carries his scope, as for his own call.
+   */
+  async function agentVerdict(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode): Promise<Verdict> {
+    if (isAccessChange(entry)) return { ok: false, reason: AGENT_CHANGES_ACCESS, userId: null };
+    const host = caller.onBehalfOf;
+    if (host?.kind !== "person" && host?.kind !== "agent_service") return { ok: false, reason: NO_CLASS, userId: null };
+    if (!host.people) return { ok: false, reason: PEOPLE_NOT_SENT, userId: null };
+    if (host.people.length === 0) {
+      if (host.kind === "person") return { ok: false, reason: PERSON_RUN_NO_PEOPLE, userId: null };
+      ctx.logger?.info("Access: system work passed", { pluginKey, companyId, agentId: caller.agentId, runId: caller.runId, origin: host.origin ?? null, key, mode });
+      return { ok: true, decision: ALL, userId: null };
+    }
+    let limited: Extract<Verdict, { ok: true }> | null = null;
+    for (const userId of host.people) {
+      const verdict = judgeAccess(await cachedAccessFor(ctx, companyId, userId), entry);
+      if (!verdict.ok) return verdict;
+      if (verdict.decision.scope === "all") continue;
+      if (limited) return { ok: false, reason: TWO_LIMITS, userId };
+      limited = { ...verdict, userId };
+    }
+    return limited ?? { ok: true, decision: ALL, userId: null };
+  }
+
+  async function verdictFor(companyId: string, key: string, entry: AccessTableEntry | undefined, caller: AccessCaller, mode: AccessMode): Promise<Verdict> {
+    if (caller.type === "agent") return agentVerdict(companyId, key, entry, caller, mode);
     const a = await accessOf(companyId, caller);
     if (!("access" in a)) return { ok: false, reason: a.reason, userId: a.userId };
     const verdict = judgeAccess(a.access, entry);
@@ -323,7 +395,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     }
     let verdict: Verdict;
     try {
-      verdict = await verdictFor(companyId, entry, caller);
+      verdict = await verdictFor(companyId, key, entry, caller, mode);
     } catch {
       verdict = { ok: false, reason: CANNOT_VERIFY_ACCESS, userId: caller.userId };
     }

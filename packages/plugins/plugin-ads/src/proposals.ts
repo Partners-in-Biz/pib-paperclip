@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { approvalReviewerBrief, openApprovalIssue, readCompanyRoles, reopenApprovalForPerson, resolveApprover, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
+import { approvalReviewerBrief, clientServiceRefusal, hasCrmClientService, openApprovalIssue, parseClientParam, readCompanyRoles, reopenApprovalForPerson, resolveApprover, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { capImpact } from "./budgets.js";
 import { checkCreative } from "./creative.js";
 import {
@@ -161,6 +161,13 @@ export async function createProposal(rt: AdsRuntime, actor: ProposalActor, input
   if (!validScopeKey(scopeKey)) throw new AdsError('scopeKey must be "own" or a CRM client like "company:<id>" or "contact:<id>".');
   const scope = (await getScope(rt.ctx, rt.companyId, scopeKey)) ?? (input.kind === "creative_check" ? await ensureScope(rt.ctx, rt.companyId, scopeKey, "ZAR") : null);
   if (!scope) throw new AdsError(`${scopeLabelOf(scopeKey)} has no ad account registered yet, so there is nothing to change. Register one (register-ad-account) first.`);
+  if (scopeKey !== "own") {
+    const ref = parseClientParam(scopeKey);
+    if (ref && !ref.id.startsWith("canary-")) {
+      const enabled = await hasCrmClientService(rt.ctx, rt.ctx.db.namespace, rt.companyId, ref, "ads");
+      if (!enabled) throw new AdsError(clientServiceRefusal(await clientName(rt.ctx, rt.companyId, scopeKey).catch(() => null), ref, "ads", "Paid ads"));
+    }
+  }
   const n = await normalizeProposal(rt, scope, input);
   const id = randomUUID();
   const impact = await computeImpact(rt, scope, n.kind, n.addition, n.payload);

@@ -132,6 +132,7 @@ export const MODULE_NAME: Record<ModuleKey, string> = {
   accounting: "Accounting",
   payroll: "Payroll",
   partners: "Partners",
+  books: "Books & KDP",
 };
 
 /** Setup's checklist, opened at one module. */

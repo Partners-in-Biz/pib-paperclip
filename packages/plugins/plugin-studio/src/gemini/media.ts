@@ -16,11 +16,11 @@
  *   base64 data.
  */
 import { StudioError } from "../errors.js";
-import { findModel, NB21_RATIOS, NB21_SIZES, OMNI_RATIOS, OMNI_RESOLUTIONS } from "../models.js";
-import { ProviderError, type GenerationProvider, type InlineImage, type JobState } from "../provider.js";
-import { MAX_ASSET_BYTES, sniffMime } from "../storage.js";
+import { findModel, NB21_RATIOS, NB21_SIZES, NB3_BACKGROUNDS, NB3_RATIOS, NB3_SIZES, NB3_TASKS, NB3_THINKING_LEVELS, OMNI_RATIOS, OMNI_RESOLUTIONS } from "../models.js";
+import { ProviderError, type FetchedOutput, type GenerationProvider, type InlineImage, type JobState } from "../provider.js";
+import { MAX_ASSET_BYTES, sanitizeSvg, sniffMime } from "../storage.js";
 import { backgroundState, GeminiReadError, type GeminiClient, type GeminiCreateBody, type GeminiOutput } from "./client.js";
-import { estimateCredits, imageUsd, omniUsd, usageCost, type ImageSize, type OmniResolution } from "./price.js";
+import { estimateCredits, GEMINI_MODELS, imageUsd, omniUsd, usageCost, type ImageSize, type OmniResolution } from "./price.js";
 
 export const GEMINI_PROVIDER_KEY = "gemini";
 /** The cap lock shared by every Gemini spend path (music.ts uses the same key). */
@@ -30,14 +30,27 @@ export const GEMINI_MARKER_PREFIX = "gemini:interaction/";
 export const MAX_REFERENCE_BYTES = 14 * 1024 * 1024;
 export const REFERENCE_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
 
+export type NB3Background = (typeof NB3_BACKGROUNDS)[number];
+export type NB3ThinkingLevel = (typeof NB3_THINKING_LEVELS)[number];
+export type NB3Task = (typeof NB3_TASKS)[number];
+
+export const DEFAULT_DECOMPOSE_PROMPT =
+  "Decompose this image into 4 separate full-canvas registered layers, keeping every element at its EXACT original pixel coordinates and scale (do not re-center, enlarge, or crop any layer): (1) the clean, fully inpainted background with all foreground subjects and text removed, and (2-4) each distinct foreground subject, prop, or graphic/text element isolated on its own transparent RGBA layer.";
+
 /**
  * The fields a Nano Banana 2.1 request takes in Studio. Anything else (a URL field included) is refused. `licence` and
  * `synthid` are Studio's own record on the row (README "Gemini API terms"); they are never sent to Google.
  */
-const IMAGE_FIELDS = new Set(["prompt", "aspect_ratio", "resolution", "licence", "synthid"]);
+const NB21_IMAGE_FIELDS = new Set(["prompt", "aspect_ratio", "resolution", "licence", "synthid"]);
+/** Nano Banana 3 adds native alpha transparency (`background`), `thinking_level`, and `task` (`upscale` | `svg_layering` | `decompose`). */
+const NB3_IMAGE_FIELDS = new Set([...NB21_IMAGE_FIELDS, "background", "thinking_level", "task"]);
 /** Omni video adds `duration` (whole seconds; sent as "<n>s"). */
-const VIDEO_FIELDS = new Set([...IMAGE_FIELDS, "duration"]);
+const VIDEO_FIELDS = new Set([...NB21_IMAGE_FIELDS, "duration"]);
 export const GEMINI_LICENCE = { licence: "gemini-api-terms", synthid: true } as const;
+
+export const isNanoBanana3 = (model: string): boolean => model === GEMINI_MODELS.imageV3;
+export const nb3TaskOf = (body: Record<string, unknown>): NB3Task | null =>
+  typeof body.task === "string" && (NB3_TASKS as readonly string[]).includes(body.task) ? (body.task as NB3Task) : null;
 
 export const markerFor = (jobId: string): string => `${GEMINI_MARKER_PREFIX}${jobId}`;
 /** A provider marker in `output_url` (any `gemini:` value): never a URL to download. */
@@ -52,18 +65,75 @@ function label(model: string): string {
   return findModel(model)?.label ?? model;
 }
 
+const UPSCALE_SIZES: readonly ImageSize[] = ["2K", "4K", "8K"];
+const LAYERED_SIZES: readonly ImageSize[] = ["1K", "2K", "4K"];
+
 function imageSizeOf(model: string, body: Record<string, unknown>): ImageSize {
-  const size = body.resolution === undefined || body.resolution === null || body.resolution === "" ? "1K" : body.resolution;
-  if (typeof size !== "string" || !NB21_SIZES.includes(size)) throw new StudioError(`${label(model)} takes the resolution 1K or 2K.`, "bad_request");
+  const nb3 = isNanoBanana3(model);
+  const task = nb3 ? nb3TaskOf(body) : null;
+  const fallback: ImageSize = task === "upscale" || task === "svg_layering" || task === "decompose" ? "2K" : "1K";
+  const size = body.resolution === undefined || body.resolution === null || body.resolution === "" ? fallback : body.resolution;
+  const allowed: readonly string[] = !nb3
+    ? NB21_SIZES
+    : task === "upscale"
+      ? UPSCALE_SIZES
+      : task === "svg_layering" || task === "decompose"
+        ? LAYERED_SIZES
+        : NB3_SIZES;
+  if (typeof size !== "string" || !allowed.includes(size)) {
+    throw new StudioError(`${label(model)}${task ? ` (${task})` : ""} takes the resolution ${allowed.join(", ")}.`, "bad_request");
+  }
   return size as ImageSize;
+}
+
+function backgroundOf(model: string, body: Record<string, unknown>): NB3Background | null {
+  const raw = body.background;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string" || !(NB3_BACKGROUNDS as readonly string[]).includes(raw)) {
+    throw new StudioError(`${label(model)} takes background auto, opaque or transparent.`, "bad_request");
+  }
+  return raw as NB3Background;
+}
+
+function thinkingLevelOf(model: string, body: Record<string, unknown>): NB3ThinkingLevel | null {
+  const raw = body.thinking_level;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string" || !(NB3_THINKING_LEVELS as readonly string[]).includes(raw)) {
+    throw new StudioError(`${label(model)} takes thinking_level minimal, medium or high.`, "bad_request");
+  }
+  return raw as NB3ThinkingLevel;
+}
+
+function taskOf(model: string, body: Record<string, unknown>): NB3Task | null {
+  const raw = body.task;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string" || !(NB3_TASKS as readonly string[]).includes(raw)) {
+    throw new StudioError(`${label(model)} takes task upscale, svg_layering or decompose.`, "bad_request");
+  }
+  return raw as NB3Task;
 }
 
 /** Refuses fields the Gemini image body has no place for, and ratios or sizes Google does not list. */
 export function assertGeminiImageParams(model: string, body: Record<string, unknown>): void {
-  const extra = Object.keys(body).filter((key) => !IMAGE_FIELDS.has(key));
-  if (extra.length > 0) throw new StudioError(`${label(model)} takes only aspect_ratio and resolution (1K or 2K) in params, not ${extra.slice(0, 3).join(", ")}. Pass reference images as referenceAssetIds.`, "bad_request");
-  if (body.aspect_ratio !== undefined && (typeof body.aspect_ratio !== "string" || !NB21_RATIOS.includes(body.aspect_ratio))) {
-    throw new StudioError(`${label(model)} takes one of these ratios: ${NB21_RATIOS.join(", ")}.`, "bad_request");
+  const nb3 = isNanoBanana3(model);
+  const allowedFields = nb3 ? NB3_IMAGE_FIELDS : NB21_IMAGE_FIELDS;
+  const extra = Object.keys(body).filter((key) => !allowedFields.has(key));
+  if (extra.length > 0) {
+    const desc = nb3 ? "aspect_ratio, resolution (1K/2K/4K/8K), background, thinking_level and task" : "aspect_ratio and resolution (1K or 2K)";
+    throw new StudioError(`${label(model)} takes only ${desc} in params, not ${extra.slice(0, 3).join(", ")}. Pass reference images as referenceAssetIds.`, "bad_request");
+  }
+  const ratios = nb3 ? NB3_RATIOS : NB21_RATIOS;
+  if (body.aspect_ratio !== undefined && (typeof body.aspect_ratio !== "string" || !ratios.includes(body.aspect_ratio))) {
+    throw new StudioError(`${label(model)} takes one of these ratios: ${ratios.join(", ")}.`, "bad_request");
+  }
+  if (nb3) {
+    const task = taskOf(model, body);
+    const bg = backgroundOf(model, body);
+    thinkingLevelOf(model, body);
+    if (task === "upscale" && bg) throw new StudioError(`${label(model)} upscale keeps the original background; omit background.`, "bad_request");
+    if (task === "decompose" && bg === "transparent") {
+      throw new StudioError(`${label(model)} layer decomposition keeps Layer 0 opaque and foreground layers transparent; omit background or set auto.`, "bad_request");
+    }
   }
   imageSizeOf(model, body);
 }
@@ -103,7 +173,13 @@ export function assertGeminiParams(model: string, body: Record<string, unknown>)
 /** Credits for one image or video: the size's output price plus the input (prompt and reference images). */
 export function geminiImageCredits(model: string, body: Record<string, unknown>, references: number, at: Date = new Date()): number {
   if (isVideo(model)) return estimateCredits(model, omniUsd(omniSecondsOf(model, body), omniResolutionOf(model, body)), String(body.prompt ?? "").length, references, at);
-  return estimateCredits(model, imageUsd(imageSizeOf(model, body)), String(body.prompt ?? "").length, references, at);
+  const size = imageSizeOf(model, body);
+  const task = isNanoBanana3(model) ? nb3TaskOf(body) : null;
+  let outputUsd = imageUsd(size);
+  if (task === "upscale") outputUsd = imageUsd(size) * Math.max(1, references);
+  else if (task === "svg_layering") outputUsd = imageUsd(size) * 1.5;
+  else if (task === "decompose") outputUsd = imageUsd(size) * 4;
+  return estimateCredits(model, outputUsd, String(body.prompt ?? "").length, references, at);
 }
 
 /** What a model returns: a video for Omni, else an image. */
@@ -113,18 +189,70 @@ const outputKind = (model: string | undefined): "image" | "video" => (model && i
 export function geminiImageBody(model: string, body: Record<string, unknown>, images: InlineImage[] = []): GeminiCreateBody {
   assertGeminiParams(model, body);
   const ratio = typeof body.aspect_ratio === "string" ? { aspect_ratio: body.aspect_ratio } : {};
+  const imageParts = images.map((image) => ({ type: "image", mime_type: image.mime_type, data: image.data }));
   if (isVideo(model)) {
     return {
       model,
-      input: [{ type: "text", text: String(body.prompt ?? "") }, ...images.map((image) => ({ type: "image", mime_type: image.mime_type, data: image.data }))],
+      input: [{ type: "text", text: String(body.prompt ?? "") }, ...imageParts],
       response_format: { type: "video", ...ratio, duration: `${omniSecondsOf(model, body)}s`, resolution: omniResolutionOf(model, body) },
       background: true,
     };
   }
+  const size = imageSizeOf(model, body);
+  if (!isNanoBanana3(model)) {
+    return {
+      model,
+      input: [{ type: "text", text: String(body.prompt ?? "") }, ...imageParts],
+      response_format: { type: "image", ...ratio, image_size: size },
+      background: true,
+    };
+  }
+  const task = taskOf(model, body);
+  const bg = backgroundOf(model, body);
+  const thinking = thinkingLevelOf(model, body);
+  if (task === "upscale") {
+    if (images.length === 0) throw new StudioError(`${label(model)} upscale requires at least 1 reference image.`, "bad_request");
+    return {
+      model,
+      input: imageParts,
+      generation_config: { image_config: { task: "upscale" } },
+      response_format: { type: "image", image_size: size },
+      background: true,
+    };
+  }
+  if (task === "svg_layering") {
+    return {
+      model,
+      input: [{ type: "text", text: String(body.prompt ?? "") }, ...imageParts],
+      response_modalities: ["text", "image"],
+      generation_config: { image_config: { task: "svg_layering" }, thinking_level: thinking ?? "medium" },
+      response_format: { type: "image", ...ratio, image_size: size },
+      background: true,
+    };
+  }
+  if (task === "decompose") {
+    if (images.length === 0) throw new StudioError(`${label(model)} layer decomposition requires a reference image to split.`, "bad_request");
+    const promptText = String(body.prompt ?? "").trim() || DEFAULT_DECOMPOSE_PROMPT;
+    return {
+      model,
+      input: [...imageParts, { type: "text", text: promptText }],
+      generation_config: { thinking_level: thinking ?? "high" },
+      response_format: { type: "image", ...ratio, mime_type: "image/png", image_size: size },
+      background: true,
+    };
+  }
+  const format: { type: string; [key: string]: unknown } = {
+    type: "image",
+    ...ratio,
+    image_size: size,
+    ...(bg ? { background: bg } : {}),
+    ...(bg === "transparent" ? { mime_type: "image/png" } : {}),
+  };
   return {
     model,
-    input: [{ type: "text", text: String(body.prompt ?? "") }, ...images.map((image) => ({ type: "image", mime_type: image.mime_type, data: image.data }))],
-    response_format: { type: "image", ...ratio, image_size: imageSizeOf(model, body) },
+    input: [{ type: "text", text: String(body.prompt ?? "") }, ...imageParts],
+    ...(thinking ? { generation_config: { thinking_level: thinking } } : {}),
+    response_format: format,
     background: true,
   };
 }
@@ -180,9 +308,10 @@ export const decodedLength = (base64: string): number => Math.floor((base64.leng
 export function decodeMedia(output: GeminiOutput, kind: "image" | "video" | "audio", maxBytes = MAX_ASSET_BYTES): { bytes: Uint8Array<ArrayBuffer>; mime: string } {
   const data = output.data ?? "";
   if (decodedLength(data) > maxBytes) throw new StudioError("Gemini's result is larger than Studio stores.", "too_large");
-  const bytes = new Uint8Array(Buffer.from(data, "base64"));
-  const mime = sniffMime(bytes);
+  const rawBytes = new Uint8Array(Buffer.from(data, "base64"));
+  const mime = sniffMime(rawBytes);
   if (!mime || !mime.startsWith(`${kind}/`)) throw new StudioError(`Gemini's result is not ${kind === "image" ? "an image" : `a ${kind}`} file Studio stores.`, "unsupported_type");
+  const bytes = mime === "image/svg+xml" ? sanitizeSvg(rawBytes) : rawBytes;
   return { bytes, mime };
 }
 
@@ -237,6 +366,21 @@ export function geminiProvider(client: GeminiClient, options: GeminiProviderOpti
       const state = backgroundState(await read(jobId), outputKind(model));
       if (state.state !== "done") throw new StudioError("Gemini's result is no longer there to save.", "no_output");
       return decodeMedia(state.output, outputKind(model), options.maxBytes).bytes;
+    },
+    async fetchOutputs(jobId, model): Promise<FetchedOutput[]> {
+      const kind = outputKind(model);
+      const state = backgroundState(await read(jobId), kind);
+      if (state.state !== "done") throw new StudioError("Gemini's result is no longer there to save.", "no_output");
+      const decoded = state.outputs.map((item) => decodeMedia(item, kind, options.maxBytes));
+      if (decoded.length <= 1) return decoded;
+      const hasSvg = decoded.some((d) => d.mime === "image/svg+xml");
+      if (hasSvg) {
+        // Put the editable SVG first as the primary asset, followed by its flattened PNG preview.
+        const svgs = decoded.filter((d) => d.mime === "image/svg+xml").map((d) => ({ ...d, label: "Editable SVG" }));
+        const rest = decoded.filter((d) => d.mime !== "image/svg+xml").map((d, i) => ({ ...d, label: i === 0 ? "Preview PNG" : `Preview ${i + 1}` }));
+        return [...svgs, ...rest];
+      }
+      return decoded.map((d, i) => ({ ...d, label: i === 0 ? "Layer 0 - Background" : `Layer ${i}` }));
     },
     async cleanup(jobId) {
       const result = await client.remove(jobId);

@@ -30,6 +30,8 @@ interface CompanyEventRow {
   /** Both selected, or neither: an event without them leaves the other plugins' copy as it is. */
   owner_user_id?: string | null;
   manager_user_ids?: unknown;
+  /** Paid services from client_profiles; when present, projected to crm_companies.services in other plugins. */
+  services?: unknown;
   updated_at: unknown;
 }
 
@@ -69,6 +71,7 @@ export function companyEvent(row: CompanyEventRow): CrmCompanyEvent {
       plan: row.hosted_plan ?? null,
     },
     ...("manager_user_ids" in row ? { managers: managersEvent(row) } : {}),
+    ...("services" in row ? { services: asStringList(row.services) } : {}),
   };
 }
 
@@ -103,6 +106,33 @@ export async function emitChanges(
       ORDER BY updated_at`,
     [companyId, since],
   );
+  // Load client_profiles.services in a separate query so single-table test doubles and Postgres both work cleanly.
+  const profiles = await ctx.db.query<{ client_ref: string; services: unknown; updated_at: unknown }>(
+    `SELECT client_ref, services, updated_at
+       FROM ${table(ctx, "client_profiles")}
+      WHERE company_id = $1 AND client_kind = 'company'`,
+    [companyId],
+  ).catch(() => [] as Array<{ client_ref: string; services: unknown; updated_at: unknown }>);
+  const profileByCompany = new Map(profiles.map((p) => [p.client_ref, p]));
+  // When doing an incremental sync, also include companies whose client_profile changed recently.
+  if (since != null && profiles.length > 0) {
+    const cutoff = Date.now() - since * 1000;
+    const seen = new Set(companies.map((c) => c.id));
+    const recentlyUpdatedRefs = profiles
+      .filter((p) => !seen.has(p.client_ref) && Date.parse(iso(p.updated_at)) > cutoff)
+      .map((p) => p.client_ref);
+    for (const ref of recentlyUpdatedRefs) {
+      const extra = await ctx.db.query<CompanyEventRow>(
+        `SELECT id, name, domain, lifecycle, billing_email, phone, address, vat_number, registration_number, hosted_company_id, hosted_plan,
+                owner_user_id, manager_user_ids, updated_at
+           FROM ${table(ctx, "companies")}
+          WHERE company_id = $1 AND id = $2
+          LIMIT 1`,
+        [companyId, ref],
+      ).catch(() => [] as CompanyEventRow[]);
+      if (extra[0]) companies.push(extra[0]);
+    }
+  }
   const contacts = await ctx.db.query<ContactEventRow>(
     `SELECT c.id, c.name, c.emails, c.phones, c.lifecycle, c.tags, c.updated_at,
             COALESCE(jsonb_agg(l.account_id) FILTER (WHERE l.account_id IS NOT NULL), '[]'::jsonb) AS account_ids
@@ -113,7 +143,17 @@ export async function emitChanges(
       ORDER BY c.updated_at`,
     [companyId, since],
   );
-  for (const row of companies) await ctx.events.emit("company.upserted", companyId, companyEvent(row));
+  for (const row of companies) {
+    const prof = profileByCompany.get(row.id);
+    const profAt = prof ? iso(prof.updated_at) : null;
+    const compAt = iso(row.updated_at);
+    const merged: CompanyEventRow = {
+      ...row,
+      services: prof ? prof.services : [],
+      updated_at: profAt && Date.parse(profAt) > Date.parse(compAt) ? profAt : compAt,
+    };
+    await ctx.events.emit("company.upserted", companyId, companyEvent(merged));
+  }
   for (const row of contacts) await ctx.events.emit("contact.upserted", companyId, contactEvent(row));
   return { companies: companies.length, contacts: contacts.length };
 }
@@ -177,6 +217,9 @@ export const CRM_MUTATIONS = new Set([
   "crm.delete-company",
   // Who manages a company travels in `company.upserted` (stage B).
   "crm.set-managers",
+  // Client profile services travel in `company.upserted` so paid-service plugins gate immediately.
+  "update-client-profile",
+  "crm.update-client-profile",
   // The canary client is a real record while it exists: share it, and its removal, with the other modules.
   "create-canary-client",
   "crm.create-canary-client",

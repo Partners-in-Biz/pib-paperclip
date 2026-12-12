@@ -112,6 +112,7 @@ describe("ChatPanel", () => {
     expect(container.querySelector('[data-testid="canvas-connector-picker"]')).toBeNull();
     await pickAndType("");
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(container.querySelector('[data-testid="canvas-connector-picker"]')).not.toBeNull();
     act(() => root.unmount());
     root = createRoot(container);
@@ -224,5 +225,27 @@ describe("ChatPanel", () => {
     expect(container.querySelector('[data-testid="task-chat-composer-actions"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="task-chat-composer-add"]')).not.toBeNull();
     expect(container.querySelector('[data-pib-voice-agent-id="a1"]')).not.toBeNull();
+  });
+
+  it("highlights the current user's messages with a left color border and leaves agent replies unbordered", async () => {
+    const { issuesApi } = await import("@/api/issues");
+    vi.mocked(issuesApi.list).mockResolvedValueOnce([
+      { id: "t1", originKind: "planning_canvas_chat", originId: "b1:chat", assigneeAgentId: "a1", createdByUserId: "u1", status: "todo" } as never,
+    ]);
+    vi.mocked(issuesApi.listComments).mockResolvedValueOnce([
+      { id: "c-agent", authorAgentId: "a1", authorUserId: null, body: "Here is the update.", createdAt: new Date().toISOString() } as never,
+      { id: "c-self", authorAgentId: null, authorUserId: "u1", body: "how are the posts coming along?", createdAt: new Date().toISOString() } as never,
+    ]);
+    await mount("edit");
+    await pickSearchableOption(container, "Agent", "Ada");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const selfItem = container.querySelector('li[data-author-role="self"]');
+    const agentItem = container.querySelector('li[data-author-role="agent"]');
+    expect(selfItem).not.toBeNull();
+    expect(agentItem).not.toBeNull();
+    expect(selfItem!.className).toContain("border-l-2");
+    expect(selfItem!.className).toContain("border-blue-500");
+    expect(agentItem!.className).not.toContain("border-l-2");
   });
 });

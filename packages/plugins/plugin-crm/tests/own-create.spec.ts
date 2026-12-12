@@ -11,6 +11,7 @@ import { CRM_TOOLS } from "../src/tools.js";
 import { OWN_ALLOWED_FIELDS, OWN_IMPORT_COLUMNS, isRefusedOwnField } from "../src/own-fields.js";
 import { boot, CO, company, contact, deal, seed } from "./helpers/crm.js";
 import type { Route, Row, Store } from "./helpers/fake-db.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 type Out = { id: string; name: string; matched?: boolean; custom: Record<string, unknown>; accountId: string | null; contacts: Array<{ id: string }>; deals: Array<{ id: string }> };
 const OWNER = "user-owner";
@@ -62,7 +63,7 @@ async function world(mode: "off" | "report" | "enforce" | null) {
   const act = <T = Out>(key: string, params: Record<string, unknown>, userId = JAN) =>
     harness.performAction<T>(key, params, { companyId: CO, actor: { type: "user" as const, userId } });
   const tool = (name: string, params: Record<string, unknown>, userId = JAN) =>
-    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: userId, onBehalfOfRestricted: false });
+    harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, { companyId: CO, agentId: "agent-1", runId: "run-1", ...runFor(userId) });
   const rows = booted.store as Record<string, Array<Row>>;
   const snap = () => JSON.stringify({ contacts: rows.contacts, links: rows.contact_companies, deals: rows.deals, activities: rows.activities ?? [], handoffs: rows.handoffs ?? [] });
   return { ...booted, rows, act, tool, snap };

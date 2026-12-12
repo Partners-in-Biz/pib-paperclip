@@ -19,6 +19,7 @@ import {
   publishActivity,
   type ActivityPublication,
 } from "./activity-log.js";
+import { resolveTaskInteraction } from "./issue-access-people.js";
 
 /** The shared transaction for both task and Connections review decisions. */
 export async function commitToolActionReview(
@@ -210,7 +211,10 @@ export async function commitToolActionReview(
                 }
               : { version: 1, outcome: "rejected", reason: input.reason },
         })
-        .where(eq(issueThreadInteractions.id, interaction.id));
+        .where(eq(issueThreadInteractions.id, interaction.id))
+        // F13: the reviewing person answered the interaction.
+        .returning()
+        .then((rows) => resolveTaskInteraction(tx, rows));
       await notifyDeliveryWork(tx, DELIVERY_QUEUES.toolAction);
       await tx
         .insert(toolActionDeliveries)

@@ -126,6 +126,26 @@ describe.skipIf(!available)("canvas post cards (postgres)", () => {
     expect((await resolve(["ann-private"], actor(ANN))).cards).toMatchObject([{ id: "ann-private" }]);
   });
 
+  it("stage 5: the viewer comes from the kit's one reader; an agent run classed none or agent_service is never Ann", async () => {
+    const agentRun = (kind: "none" | "agent_service", people: string[]) =>
+      ({ companyId: CO, actor: { type: "agent", userId: null, agentId: "agent-1", runId: "run-1", companyId: CO, onBehalfOfUserId: ANN, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: people } }) as unknown as PluginPerformActionContext;
+    // An agent never gets this far: the kit answers canvas cards for people only.
+    for (const who of [agentRun("none", [ANN]), agentRun("agent_service", [])]) {
+      expect(await resolve(["ann-private"], who)).toMatchObject({ refused: true, code: "CANVAS_CARDS_PERSON_ONLY" });
+    }
+    // Bob's call that still carries Ann in `onBehalfOfUserId` under a class that names no one person is Bob's, not Ann's
+    // (the raw field gave Ann's private post).
+    for (const [kind, people] of [["none", [ANN]], ["agent_service", []], ["person", [ANN, BOB]]] as const) {
+      const bob = actor(BOB);
+      const who = { ...bob, actor: { ...bob.actor, onBehalfOfUserId: ANN, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: [...people] } } as PluginPerformActionContext;
+      expect((await resolve(["ann-private"], who)).cards, kind).toMatchObject([{ hidden: true }]);
+    }
+    // Ann's own call as core sends it since stage 1c (class `person`, Ann alone) is Ann.
+    const ann = actor(ANN);
+    const own = { ...ann, actor: { ...ann.actor, onBehalfOfKind: "person", onBehalfOfOrigin: null, onBehalfOfPeople: [ANN] } } as PluginPerformActionContext;
+    expect((await resolve(["ann-private"], own)).cards).toMatchObject([{ id: "ann-private" }]);
+  });
+
   it("resolve agrees with the page's detail action record by record (admin, plain member, refused member)", async () => {
     const ids = ["own1", "acme1", "ann-private", "bob-private", "other-co", "gone1", "nope"];
     for (const userId of [ANN, BOB]) {

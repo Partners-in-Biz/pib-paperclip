@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { createIsolatedTestHome } from "./helpers/isolated-test-home.js";
+import { createIsolatedTestHome, removeTempTreeWritable } from "./helpers/isolated-test-home.js";
 import { createRequire } from "node:module";
 import type { AddressInfo, Server as NetServer } from "node:net";
 import os from "node:os";
@@ -26,8 +26,12 @@ type SupertestTestConstructor = {
 // Keep the original home available only for read-only host port-lease checks.
 process.env.PAPERCLIP_TEST_HOST_HOME ??= process.env.PAPERCLIP_HOME?.trim() || path.join(os.homedir(), ".paperclip");
 
+// A vitest globalSetup run root (removed by the main process) holds our temp
+// dirs when set; otherwise fall back to the OS temp dir.
+const testRunRoot = process.env.PAPERCLIP_VITEST_RUN_ROOT || os.tmpdir();
+
 // Receipt-spool recovery must never scan a developer's instance during tests.
-const { home: paperclipTestHome, cleanup: cleanupPaperclipTestHome } = createIsolatedTestHome();
+const { home: paperclipTestHome, cleanup: cleanupPaperclipTestHome } = createIsolatedTestHome(testRunRoot);
 process.env.PAPERCLIP_HOME = paperclipTestHome;
 process.env.PAPERCLIP_CONFIG = path.join(paperclipTestHome, "config.json");
 process.env.PAPERCLIP_INSTANCE_ID = `vt-${process.pid}`;
@@ -39,9 +43,14 @@ const require = createRequire(import.meta.url);
 const SupertestTest = require("supertest/lib/test.js") as SupertestTestConstructor;
 
 if (!process.env.CODEX_HOME) {
-  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-vitest-codex-home-"));
+  const codexHome = fs.mkdtempSync(path.join(testRunRoot, "paperclip-vitest-codex-home-"));
   fs.writeFileSync(path.join(codexHome, "auth.json"), '{"OPENAI_API_KEY":"sk-vitest"}\n', { mode: 0o600 });
   process.env.CODEX_HOME = codexHome;
+  // Same worker-exit timing as the isolated home above; chmod-first so
+  // read-only files left by a suite cannot make the removal fail.
+  process.once("exit", () => {
+    try { removeTempTreeWritable(codexHome); } catch { /* best effort at exit */ }
+  });
 }
 
 // The automatic Tailscale HTTPS default (PAP-17158) probes for a real host

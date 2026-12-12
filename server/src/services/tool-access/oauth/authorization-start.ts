@@ -27,6 +27,7 @@ import {
 } from "../../connection-authorization-target.js";
 import { assertOAuthRedirectConstraints, randomOauthToken, base64UrlSha256 } from "./authorization-constraints.js";
 import type { createPersonalConnectionIdentity } from "../connections/personal-identity.js";
+import { recordAgentTaskWrite, type AgentTaskWrite } from "../../issue-access-people.js";
 
 type Dependencies = {
   now: () => Date;
@@ -56,6 +57,8 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
       returnTo?: string;
       issueId?: string;
       interactionId?: string;
+      /** PAR-16697 stage 1b (F12): the agent write of an agent's authorization card. */
+      agentWrite?: AgentTaskWrite | null;
     },
   ): Promise<ToolOAuthStartResult> {
     await input.actor.managementContext?.reauthorize();
@@ -676,6 +679,9 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
             .update(toolOauthStates)
             .set({ interactionId: interaction.id })
             .where(eq(toolOauthStates.state, state));
+          if (binding.actorType === "agent") {
+            await recordAgentTaskWrite(tx, { companyId, issueId, write: input.agentWrite ?? { runId: null, proven: false } });
+          }
         }
       });
     }

@@ -34,6 +34,12 @@ const instanceConfigSchema: JsonSchema = {
       description: "On: a manual journal, bank reconciliation or VAT201 goes to the Reviewer before the owner, who sees the Reviewer's pass and approves last (needs a Reviewer in Setup → Team and 'Review work before a person approves' on). Off: they go straight to the owner.",
       default: true,
     },
+    pdfPreRead: {
+      type: "boolean",
+      title: "Gemini pre-reads PDF bank statements",
+      description: "On: an uploaded PDF statement (up to 12 pages) is read by Gemini first and the Bookkeeper gets a checked draft to import. The PDF goes to Google Gemini for the read and is deleted straight after. Needs a paid Gemini key in the Smart sorting field. Off: the Bookkeeper reads every PDF itself.",
+      default: false,
+    },
     jev: jevConfigSchema() as unknown as JsonSchema,
     r2: {
       type: "object",
@@ -54,7 +60,7 @@ const instanceConfigSchema: JsonSchema = {
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.5.5",
+  version: "0.6.1",
   displayName: "Accounting",
   description: "Partners in Biz's books: chart of accounts, journals every plugin posts to, bank reconciliation, VAT201, reports, assets and the accountant pack.",
   author: "Partners in Biz",
@@ -111,6 +117,18 @@ const manifest: PaperclipPluginManifestV1 = {
       displayName: "Fetch FX rates",
       description: "Stores the day's reference rates to ZAR from frankfurter.app.",
       schedule: "30 16 * * *",
+    },
+    {
+      jobKey: "pdf-read",
+      displayName: "Pre-read PDF statements",
+      description: "Reads one queued PDF bank statement with Gemini (when the company turned pdfPreRead on) and stores a checked draft CSV for the Bookkeeper.",
+      schedule: "*/2 * * * *",
+    },
+    {
+      jobKey: "gemini-sweep",
+      displayName: "Gemini cleanup",
+      description: "Deletes this plugin's Gemini uploads older than 10 minutes, per company with its own key.",
+      schedule: "*/10 * * * *",
     },
     { ...SKILL_SYNC_JOB },
   ],

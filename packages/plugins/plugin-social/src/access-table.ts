@@ -21,7 +21,7 @@
  * to him: own-brand work, templates, settings (RSS feeds, approvers, cadence, the Growth Lab), connecting accounts,
  * uploads, My Social, the agent, Cockpit and setup.
  */
-import { ADMIN_ONLY, COCKPIT_ROUTE, SETUP_STATUS_ROUTE, type AccessTable, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
+import { ADMIN_ONLY, CHANGES_ACCESS, COCKPIT_ROUTE, SETUP_STATUS_ROUTE, type AccessTable, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 type Action = PermissionEntry["action"];
 const posts = (action: Action): PermissionEntry => ({ resource: "social.posts", action });
@@ -59,6 +59,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.attach": ownPosts("edit"),
   "social.detach": ownPosts("edit"),
   "social.review": ownPosts("edit"),
+  "social.run-reviews-now": ownPosts("edit"),
   "social.back-to-draft": ownPosts("edit"),
   "social.request-client-approval": ownPosts("edit"),
   "social.unschedule": ownPosts("edit"),
@@ -92,7 +93,8 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   // ── page actions: settings ──
   "social.approval-policy": settings("view"),
   "social.set-approval-policy": posts("approve"),
-  "social.set-approval-delegate": posts("approve"),
+  // Names who may approve in the approver's place: changes access (PAR-16697 stage 3b, D1).
+  "social.set-approval-delegate": CHANGES_ACCESS(posts("approve")),
   "social.create-rss-feed": settings("edit"),
   "social.set-rss-active": settings("edit"),
   "social.growth-update-program": settings("edit"),
@@ -101,6 +103,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "social.growth-decide-change": settings("edit"),
   "social.growth-retire-question": settings("edit"),
   "social.set-cadence": settings("edit"),
+  "social.set-default-destinations": settings("edit"),
   "social.routine-report": settings("edit"),
   "social.reddit-watch-load": settings("view"),
   "social.reddit-watch-save": settings("edit"),
@@ -185,6 +188,7 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:pause-rss-feed": settings("edit"),
   "tool:resume-rss-feed": settings("edit"),
   "tool:set-focus": settings("edit"),
+  "tool:set-default-destinations": settings("edit"),
   "tool:decide-playbook-change": settings("edit"),
   "tool:get-reddit-watch": posts("view"),
   "tool:list-reddit-opportunities": posts("view"),

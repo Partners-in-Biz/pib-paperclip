@@ -37,6 +37,7 @@ export const PLUGIN_AREAS: Readonly<Record<GuardedPluginKey, readonly string[]>>
   "partnersinbiz.studio": ["studio"],
   "partnersinbiz.crm-telephony": ["telephony"],
   "partnersinbiz.voice": ["voice"],
+  "partnersinbiz.books": ["books"],
 });
 
 /** Areas of a plugin; none for a plugin outside the guarded list. */

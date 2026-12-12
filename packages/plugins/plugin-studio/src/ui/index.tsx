@@ -19,6 +19,9 @@ import { LipsyncForm } from "./LipsyncForm.js";
 import type { LipsyncOption } from "./lipsync-form.js";
 import { useNarrow } from "./narrow.js";
 import { usePreviewUrls } from "./previews.js";
+import { SvgEditorModal } from "./SvgEditorModal.js";
+import { SpriteSheetStudio, SpriteTesterModal } from "./SpriteSheetStudio.js";
+import { ComicPageStudio } from "./ComicPageStudio.js";
 
 import { StudioCanvasPage as CanvasPageBody } from "./CanvasPage.js";
 import { StudioEditorPage as EditorPageBody } from "./editor/EditorPage.js";
@@ -43,6 +46,8 @@ interface Model {
   minRefs?: number;
   durations?: number[];
   defaultDuration?: number | null;
+  backgrounds?: string[];
+  tasks?: string[];
 }
 
 interface Asset {
@@ -457,6 +462,8 @@ function AssetDetail({
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editingSvg, setEditingSvg] = useState(false);
+  const [testingSprite, setTestingSprite] = useState(false);
 
   async function review(decision: "approved" | "rejected") {
     setBusy(true);
@@ -572,6 +579,16 @@ function AssetDetail({
               </Button>
             ) : null}
             <Button onClick={() => void download()}>Download</Button>
+            {d?.asset.mime === "image/svg+xml" ? (
+              <Button variant="secondary" disabled={busy} onClick={() => setEditingSvg(true)}>
+                Edit SVG layers
+              </Button>
+            ) : null}
+            {d?.asset.mime === "image/png" ? (
+              <Button variant="secondary" disabled={busy} onClick={() => setTestingSprite(true)}>
+                Test as sprite sheet
+              </Button>
+            ) : null}
             {canReview && kind === "video" ? (
               <Button variant="secondary" disabled={busy} onClick={() => void editVideo()}>
                 Edit video
@@ -662,6 +679,27 @@ function AssetDetail({
           </div>
         ) : null}
       </Section>
+      {editingSvg && d ? (
+        <SvgEditorModal
+          companyId={companyId}
+          assetId={assetId}
+          assetName={d.asset.name}
+          canSave={canReview}
+          onClose={() => setEditingSvg(false)}
+          onSaved={() => {
+            setV((n) => n + 1);
+            onReviewed();
+          }}
+        />
+      ) : null}
+      {testingSprite && d ? (
+        <SpriteTesterModal
+          companyId={companyId}
+          assetId={assetId}
+          assetName={d.asset.name}
+          onClose={() => setTestingSprite(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -677,6 +715,8 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const preset = getPhotoPreset(presetId);
   const [ratio, setRatio] = useState(model?.ratios[0] ?? "");
   const [resolution, setResolution] = useState(model?.resolutions[0] ?? "");
+  const [background, setBackground] = useState("auto");
+  const [task, setTask] = useState("");
   const [duration, setDuration] = useState(String(model?.defaultDuration ?? ""));
   const [batchSize, setBatchSize] = useState("1");
   const [client, setClient] = useState("own");
@@ -689,7 +729,7 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const [template, setTemplate] = useState<PromptTemplate | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [naming, setNaming] = useState<string | null>(null);
-  const [mode, setMode] = useState<"generate" | "lipsync">("generate");
+  const [mode, setMode] = useState<"generate" | "lipsync" | "sprites" | "comic">("generate");
   const composerRef = useRef<HTMLElement | null>(null);
   const estimateAction = useStudioAction("estimate");
   const generateAction = useStudioAction("generate");
@@ -723,12 +763,14 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
     if (!model.ratios.includes(ratio)) setRatio(model.ratios[0] ?? "");
     if (!model.resolutions.includes(resolution)) setResolution(model.resolutions[0] ?? "");
     if (!(model.durations ?? []).includes(Number(duration))) setDuration(String(model.defaultDuration ?? ""));
+    if (!model.backgrounds?.includes(background)) setBackground("auto");
+    if (task && !model.tasks?.includes(task)) setTask("");
   }, [model?.id]);
   const finalPrompt = preset ? prompt : fillPrompt(prompt, fields);
   const blanks = preset ? [] : missingFields(prompt, fields);
   const fieldNames = preset ? [] : placeholdersOf(prompt);
   // Any change to the request makes the shown price stale.
-  useEffect(() => setEstimate(null), [modelId, finalPrompt, presetId, ratio, resolution, duration, batchSize, client]);
+  useEffect(() => setEstimate(null), [modelId, finalPrompt, presetId, ratio, resolution, background, task, duration, batchSize, client]);
 
   /** Bring the composer into view when picking wrapped it out of sight (a phone or a narrow window). */
   const showComposer = () => composerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -806,7 +848,21 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
     }
   }
 
-  const request = () => ({ companyId, model: model?.id, prompt: finalPrompt, preset: presetId || undefined, ratio, resolution, ...(model?.durations?.length ? { duration: Number(duration) } : {}), batchSize: Number(batchSize), client });
+  const effectiveResolutions = (model?.resolutions ?? []).filter((r) => !(task === "svg_layering" && r === "8K"));
+  const effectiveResolution = effectiveResolutions.includes(resolution) ? resolution : (effectiveResolutions[0] ?? resolution);
+  const request = () => ({
+    companyId,
+    model: model?.id,
+    prompt: finalPrompt,
+    preset: presetId || undefined,
+    ratio,
+    resolution: effectiveResolution,
+    ...(model?.backgrounds?.length && background !== "auto" ? { background } : {}),
+    ...(model?.tasks?.length && task ? { task } : {}),
+    ...(model?.durations?.length ? { duration: Number(duration) } : {}),
+    batchSize: Number(batchSize),
+    client,
+  });
 
   async function runEstimate() {
     setBusy(true);
@@ -841,6 +897,33 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
   const heading = preset ? preset.label : template ? template.title : "Your own prompt";
 
   const lipsyncOptions = data.providerOptions?.lipsync ?? [];
+  const hasNanoBanana3 = models.some((m) => m.id === "gemini-nano-banana-3");
+  if (mode === "comic" && hasNanoBanana3) {
+    return (
+      <>
+        <ComicPageStudio
+          companyId={companyId}
+          clients={data.clients}
+          canGenerate={!viewer}
+          onBack={() => setMode("generate")}
+          onQueued={(id) => { if (id) setGroups((g) => [id, ...g].slice(0, 10)); }}
+          onStored={onStored}
+        />
+        {groups.length > 0 ? <Progress companyId={companyId} groups={groups} onStored={onStored} /> : null}
+      </>
+    );
+  }
+  if (mode === "sprites" && hasNanoBanana3) {
+    return (
+      <SpriteSheetStudio
+        companyId={companyId}
+        clients={data.clients}
+        canGenerate={!viewer}
+        onBack={() => setMode("generate")}
+        onStored={onStored}
+      />
+    );
+  }
   if (mode === "lipsync" && lipsyncOptions.length) {
     return (
       <>
@@ -870,6 +953,8 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
           <div style={{ ...row, justifyContent: "space-between", gap: 8 }}>
             <strong style={{ fontSize: 15, minWidth: 0, overflowWrap: "anywhere" }}>{heading}</strong>
             {preset || template ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={startBlank}>Start blank</Button> : null}
+            {hasNanoBanana3 ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("comic")}>Comic page</Button> : null}
+            {hasNanoBanana3 ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("sprites")}>Sprite sheet</Button> : null}
             {lipsyncOptions.length ? <Button variant="secondary" style={{ height: 28, fontSize: 12 }} onClick={() => setMode("lipsync")}>Lip-sync</Button> : null}
           </div>
           {cap ? <ProgressBar done={roundCredits(data.companyUsed)} total={cap.monthlyCredits} tone="budget" label="Credits this month" size="sm" /> : null}
@@ -928,14 +1013,33 @@ function Generate({ companyId, data, me, onStored }: { companyId: string; data: 
               </Select>
             </Field>
             <Field label="Resolution">
-              <Select aria-label="Resolution" value={resolution} onChange={(e) => setResolution(e.target.value)}>
-                {(model?.resolutions ?? []).map((r) => (
+              <Select aria-label="Resolution" value={effectiveResolution} onChange={(e) => setResolution(e.target.value)}>
+                {effectiveResolutions.map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
                 ))}
               </Select>
             </Field>
+            {model?.backgrounds?.length ? (
+              <Field label="Background">
+                <Select aria-label="Background" value={background} onChange={(e) => setBackground(e.target.value)}>
+                  {model.backgrounds.map((b) => (
+                    <option key={b} value={b}>
+                      {b === "transparent" ? "Transparent PNG" : b === "opaque" ? "Opaque" : "Auto"}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : null}
+            {model?.tasks?.includes("svg_layering") ? (
+              <Field label="Output mode">
+                <Select aria-label="Output mode" value={task} onChange={(e) => setTask(e.target.value)}>
+                  <option value="">Standard image</option>
+                  <option value="svg_layering">Editable SVG + PNG preview</option>
+                </Select>
+              </Field>
+            ) : null}
             {model?.kind === "video" ? (
               <Field label="Duration (seconds)">
                 <div role="group" aria-label="Duration" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
@@ -1387,3 +1491,7 @@ export const StudioSidebar = withStudioAccess(StudioSidebarBody, "sidebar");
 export { StudioCanvasCard } from "./BoardCard.js";
 export { StudioGenerateCard } from "./BoardGenerateCard.js";
 export { StudioBoardLibrary } from "./BoardLibrary.js";
+export { StudioAssetCard } from "./BoardEntityCards.js";
+export { StudioBoardCard } from "./BoardEntityCards.js";
+export { StudioVideoEditCard } from "./BoardEntityCards.js";
+export { StudioTaskLibrary } from "./BoardTaskLibrary.js";

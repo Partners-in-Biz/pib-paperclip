@@ -20,6 +20,7 @@ import { badRequest, forbidden, unauthorized, unsupportedMediaType } from "../er
 import { getTelemetryClient } from "../telemetry.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { assertNamesOnlyHimself, assertRoutineWorksForCaller } from "../services/member-restriction/acting-person.js";
+import { agentTaskWriteFromActor } from "../services/issue-access-people.js";
 
 // The create contract has no responsible person; the field is read only so H6
 // can refuse a member bound by rule group H who names somebody else.
@@ -698,6 +699,7 @@ export function routineRoutes(
       agentId: req.actor.type === "agent" ? req.actor.agentId : null,
       userId: req.actor.type === "board" ? req.actor.userId ?? null : null,
       runId: req.actor.runId ?? null,
+      agentWrite: agentTaskWriteFromActor(req.actor),
     });
     const actor = getActorInfo(req);
     await logActivity(db, {

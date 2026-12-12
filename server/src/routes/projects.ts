@@ -1,4 +1,5 @@
 import { projectGitAuthorizationService } from "../services/project-git-authorization.js";
+import { projectMemberEnvService } from "../services/project-member-env.js";
 import { skillAccessRequestContext } from "../services/skill-access.js";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -8,9 +9,9 @@ import { museExternalAgents, withExternalExecutionAdmission } from "../modules/e
 import { parseNativeExecutionInput } from "../vendor/paperclip-runner/index.js";
 import { persistActivity, publishActivity } from "../services/activity-log.js";
 import { z } from "zod";
-import { normalizeProjectRepositoryUrl, resolveProjectRepositorySelection } from "../services/project-repositories.js";
+import { lockedProjectRepositoryIds, normalizeProjectRepositoryUrl, resolveProjectRepositorySelection } from "../services/project-repositories.js";
 import { toolAccessService } from "../services/tool-access.js";
-import { Router, type Request, type Response } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Db } from "@paperclipai/db";
 import { agents, authUsers, companyMemberships, instanceUserRoles, projectAccessMembers } from "@paperclipai/db";
 import { inArray } from "drizzle-orm";
@@ -25,6 +26,7 @@ import {
   isUuidLike,
   matchWorkspaceRuntimeServiceToCommand,
   normalizeProjectUrlKey,
+  updateProjectMemberEnvSchema,
   updateProjectSchema,
   updateProjectWorkspaceSchema,
   workspaceRuntimeControlTargetSchema,
@@ -40,6 +42,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
 import { ensureProjectAccessMember } from "../services/projects.js";
 import { assertRestrictedBodyAllowed } from "../services/member-restriction/body-allowlist.js";
+import { ownProjectConfigBinding, ownProjectConfigPerson, ownProjectMemberConfig } from "../services/member-restriction/own-project-config.js";
 import { projectReadSqlCondition } from "../services/authorization.js";
 import {
   memberRestrictionForActor,
@@ -81,11 +84,17 @@ export function projectRoutes(db: Db) {
     return context;
   }
 
-  async function selectedRepositories(req: Request, companyId: string, ids: string[], existing: import("@paperclipai/shared").ProjectWorkspace[] = []) {
+  async function selectedCatalogue(req: Request, companyId: string) {
     const viewer = await repositoryViewer(req);
-    if (!ids.length) return [];
-    const available = await toolAccessService(db).listProjectRepositories(companyId, viewer.userId, viewer.localTrusted);
-    return resolveProjectRepositorySelection(ids, available.repositories, existing);
+    return toolAccessService(db).listProjectRepositories(companyId, viewer.userId, viewer.localTrusted);
+  }
+
+  async function selectedRepositories(req: Request, companyId: string, ids: string[], existing: import("@paperclipai/shared").ProjectWorkspace[] = []) {
+    if (!ids.length) {
+      await repositoryViewer(req);
+      return [];
+    }
+    return resolveProjectRepositorySelection(ids, (await selectedCatalogue(req, companyId)).repositories, existing);
   }
   const access = accessService(db);
   const secretsSvc = secretService(db);
@@ -316,41 +325,118 @@ export function projectRoutes(db: Db) {
   router.get("/companies/:companyId/project-repositories", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    // PAR-17397 4.1 / 5.6: his own session (his grants only, 5.1); a run or key working for him: 403.
+    await ownProjectConfigPerson(db, req, companyId);
     const viewer = await repositoryViewer(req);
     res.json(await toolAccessService(db).listProjectRepositories(companyId, viewer.userId, viewer.localTrusted));
   });
 
   router.get("/projects/:id/git-authorization", async (req, res) => {
-    assertBoard(req);
-    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
-    if (!project || !(await assertProjectReadAllowed(req, res, project))) return;
-    if (!req.actor.userId) throw forbidden("A signed-in user is required");
-    res.json(await projectGitAuthorizationService(db).read(project.companyId, project.id, req.actor.userId));
-  });
-
-  router.put("/projects/:id/git-authorization", validate(z.object({ grantId: z.string().uuid().nullable() }).strict()), async (req, res) => {
-    assertBoard(req);
-    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
-    if (!project || !(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
-    if (!req.actor.userId) throw forbidden("A signed-in user is required");
-    res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId));
-  });
-
-  router.put("/projects/:id/repositories", validate(z.object({ repositoryIds: z.array(z.string().regex(/^\d+$/)) })), async (req, res) => {
+    // PAR-17397 5.6: a run or key working for a restricted person gets 403 `MEMBER_RESTRICTED`.
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
     assertBoard(req);
     const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
     if (!project) return;
+    // PAR-17397 4.3: his own session never sees whose authorization it is when it is another person's.
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    if (!(await assertProjectReadAllowed(req, res, project))) return;
+    if (!req.actor.userId) throw forbidden("A signed-in user is required");
+    res.json(await projectGitAuthorizationService(db).read(project.companyId, project.id, req.actor.userId, personId ? { personId } : null));
+  });
+
+  router.put("/projects/:id/git-authorization", validate(z.object({ grantId: z.string().uuid().nullable() }).strict()), async (req, res) => {
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
+    assertBoard(req);
+    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    if (!project) return;
+    // PAR-17397 4.3: he sets his own and clears it when it is his; another person's stays.
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    if (!(await assertProjectReadAllowed(req, res, project)) || !(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
+    if (!req.actor.userId) throw forbidden("A signed-in user is required");
+    res.json(await projectGitAuthorizationService(db).set(project.companyId, project.id, req.actor.userId, req.body.grantId, personId ? { personId } : null));
+  });
+
+  /**
+   * PAR-17397 4.5 (PAR-17410): his private env on a project he can read and edit.
+   * Only his own session under `enforce` with the release switch on reaches it.
+   * A run or key working for him gets 403 `MEMBER_RESTRICTED`; for every other
+   * caller, and for a project he cannot read, in another company or unknown,
+   * the route does not exist (`next()`: today's "API route not found").
+   */
+  async function memberEnvCaller(req: Request, res: Response, next: NextFunction) {
+    if (req.actor.type === "agent") {
+      if (req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
+      next();
+      return null;
+    }
+    const id = req.params.id as string;
+    const project = req.actor.type === "board" && isUuidLike(id) ? await svc.getById(id) : null;
+    if (!project) { next(); return null; }
+    const personId = await ownProjectConfigPerson(db, req, project.companyId);
+    const readable = personId !== null && (await access.decide({
+      actor: req.actor, action: "project:read", resource: { type: "project", companyId: project.companyId, projectId: project.id },
+    })).allowed;
+    if (!personId || !readable) { next(); return null; }
+    if (!(await assertProjectWorkspaceWriteAllowed(req, res, project))) return null;
+    return { project, personId };
+  }
+
+  router.get("/projects/:id/member-env", async (req, res, next) => {
+    const caller = await memberEnvCaller(req, res, next);
+    if (!caller) return;
+    res.json({ bindings: await projectMemberEnvService(db).read(caller.project.id, caller.personId) });
+  });
+
+  router.put("/projects/:id/member-env", async (req, res, next) => {
+    const caller = await memberEnvCaller(req, res, next);
+    if (!caller) return;
+    const parsed = updateProjectMemberEnvSchema.safeParse(req.body);
+    if (!parsed.success) throw unprocessable("Body must be { bindings: { NAME: binding } }");
+    const { project, personId } = caller;
+    const bindings = await projectMemberEnvService(db).replace(
+      { companyId: project.companyId, projectId: project.id, userId: personId, bindings: parsed.data.bindings },
+      { strictMode: strictSecretsMode },
+    );
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: project.companyId, actorType: actor.actorType, actorId: actor.actorId,
+      action: "project.member_env_updated", entityType: "project", entityId: project.id,
+      details: { envKeys: Object.keys(bindings).sort() },
+    });
+    res.json({ bindings });
+  });
+
+  router.put("/projects/:id/repositories", validate(z.object({ repositoryIds: z.array(z.string().regex(/^\d+$/)) })), async (req, res) => {
+    // PAR-17397 5.6: a run or key working for a restricted person gets 403 `MEMBER_RESTRICTED`.
+    if (req.actor.type === "agent" && req.actor.companyId) await ownProjectConfigBinding(db, req, req.actor.companyId);
+    assertBoard(req);
+    const project = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Project not found");
+    if (!project) return;
+    // PAR-17397 4.2: his own session attaches and detaches his own; company-owned stay.
+    const ownerId = await ownProjectConfigPerson(db, req, project.companyId);
     if (!(await assertProjectReadAllowed(req, res, project))) return;
     if (!(await assertProjectWorkspaceWriteAllowed(req, res, project))) return;
-    const repositories = await selectedRepositories(req, project.companyId, req.body.repositoryIds, project.workspaces);
-    const updated = await svc.replaceRepositories(project.id, repositories);
+    const ids: string[] = req.body.repositoryIds;
+    let repositoryIds: string[];
+    let updated: Awaited<ReturnType<typeof svc.replaceRepositories>>;
+    if (ownerId) {
+      // His catalogue is read outside the lock; the selection resolves against the workspaces read under it (5.2, F26).
+      const catalogue = ids.length ? (await selectedCatalogue(req, project.companyId)).repositories : [];
+      updated = await svc.replaceRepositories(project.id, (existing) => resolveProjectRepositorySelection(ids, catalogue, existing),
+        { protectForUserId: ownerId });
+      repositoryIds = [...new Set(ids)];
+    } else {
+      const repositories = await selectedRepositories(req, project.companyId, ids, project.workspaces);
+      updated = await svc.replaceRepositories(project.id, repositories);
+      repositoryIds = repositories.map((repo) => repo.id);
+    }
     const actor = getActorInfo(req);
     await logActivity(db, {
       companyId: project.companyId, actorType: actor.actorType, actorId: actor.actorId,
       action: "project.repositories_updated", entityType: "project", entityId: project.id,
-      details: { repositoryIds: repositories.map((repo) => repo.id) },
+      details: { repositoryIds },
     });
-    res.json(updated);
+    res.json(updated && ownerId ? { ...updated, lockedRepositoryIds: lockedProjectRepositoryIds(updated.workspaces, ownerId) } : updated);
   });
 
   router.get("/companies/:companyId/projects", async (req, res) => {
@@ -388,7 +474,12 @@ export function projectRoutes(db: Db) {
     const project = await getAccessibleResource(req, res, svc.getById(id), "Project not found");
     if (!project) return;
     if (!(await assertProjectReadAllowed(req, res, project))) return;
-    res.json(project);
+    // PAR-17397 5.0: a bound caller learns whether his own project doors are open,
+    // and (4.2) which repositories on it are company-owned, so locked for him.
+    const memberConfig = await ownProjectMemberConfig(db, req, project.companyId);
+    res.json(!memberConfig ? project : memberConfig.open && req.actor.userId
+      ? { ...project, memberConfig, lockedRepositoryIds: lockedProjectRepositoryIds(project.workspaces, req.actor.userId) }
+      : { ...project, memberConfig });
   });
 
   router.get("/projects/:id/external-object-summary", async (req, res) => {
@@ -446,6 +537,8 @@ export function projectRoutes(db: Db) {
     if (workspace && (repositoryIds || repositoryUrls)) throw unprocessable("Use either workspace or repositoryIds/repositoryUrls when creating a project");
     const urlRepositories = (repositoryUrls ?? []).map(normalizeProjectRepositoryUrl);
     const repositories = repositoryIds ? await selectedRepositories(req, companyId, repositoryIds) : null;
+    // PAR-17397 4.2: his own session's attach is stamped his (the body allowlist let only his session send ids).
+    const attachedByUserId = repositories?.length ? await ownProjectConfigPerson(db, req, companyId) : null;
     const actor = getActorInfo(req);
     const fingerprint = createHash("sha256").update(JSON.stringify({ projectData, workspace, repositoryIds, repositoryUrls })).digest("hex");
     const receiptKey = idempotencyKey ? `project:${companyId}:${actor.actorId}:${runContext?.issue.id ?? "board"}:${idempotencyKey}` : null;
@@ -492,7 +585,9 @@ export function projectRoutes(db: Db) {
       if (receiptOnly) return null;
       if (runContext && !museActor) await projectToolContext(tx as unknown as Db, req.actor, true);
       const service = projectService(tx as unknown as Db);
-      const project = repositories ? await service.createWithRepositories(companyId, projectData, repositories) : await service.create(companyId, projectData);
+      const project = repositories
+        ? await service.createWithRepositories(companyId, projectData, repositories, attachedByUserId ? { attachedByUserId } : {})
+        : await service.create(companyId, projectData);
       if (project.visibility === "private" || creatorRestricted) await addActorAsPrivateProjectPrincipal(req, project, tx as unknown as Db);
       const attachedUrls = new Set((repositories ?? []).map(repo => repo.url.toLowerCase()));
       const registeredUrls: typeof urlRepositories = [];

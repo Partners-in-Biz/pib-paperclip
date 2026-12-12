@@ -64,6 +64,20 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.13.0: sent and deleted drafts update their task and support case (PAR-17319)
+
+- `create-draft` takes `issueId` (the issue it is for; must be this company's) and `supportCaseId`. A draft is linked to those, the drafting run's task (`sourceIssueId`) and its thread's Reply-needed issue (`src/draft-outcome.ts`).
+- On send (page or `send-draft`): each linked issue gets "Sent by <who> at <time>, message <id>"; the thread's Reply-needed issue closes when the thread is answered and it has no open subtask.
+- On delete: a linked draft needs a one-line reason (the page asks, the action refuses without it); each linked issue gets "Draft deleted by <who>: <reason>", a Reply-needed issue closed on that draft opens again when the thread has no answer, and the assignee is woken with the person as the cause.
+- Both emit `mail.draft.outcome` (kit 0.38.0 `MailDraftOutcome`) for the CRM. No agent run is needed.
+- Team mail (every sender, To and Cc on partnersinbiz.online, the company's mailbox addresses or their own non-free-mail domains, `src/internal-mail.ts`) opens no Reply-needed issue and carries `internal: true` on `mail.received`. It still shows in the inbox. Exception: a staff answer on a thread an agent sent mail on still opens one, because the agent's task waits on it (0.11.2 project hand-down). The CRM never opens a support case for team mail.
+
+## 0.12.0: auto-attach inbound email files to Reply-needed tasks and `attach-to-issue` tool
+
+- Inbound emails that open a "Reply needed" issue (or arrive as a follow-up on that thread) now automatically download their attachments from Gmail and upload them as native Paperclip issue attachments before waking the assignee (up to 10 files / 10 MB per file / 25 MB total; private client messages and suspected phishing are skipped; duplicates are skipped on follow-ups).
+- New agent tool `attach-to-issue` (`messageId`, `issueId`, optional `attachmentId`, optional `account`) copies one or all email attachments straight onto any Paperclip issue, avoiding presigned R2 links and letting downstream seats without mailbox read access inspect the files via Paperclip's normal attachment API.
+- **Deploy: stop-first** (adds `issue.attachments.read` and `issue.attachments.write` capabilities; no DB migration).
+
 ## 0.10.1: rebuilt on kit 0.24.2 (PAR-15197)
 
 Src-only (kit 0.24.2, PAR-15008 / PAR-15197): a rebuild on the current kit, whose access guard subscribes to Setup's `access.updated`, so this plugin stores its copy of the access switch and grants and confirms with `access.synced`. With the switch off nothing changes for a call. No migration, no capability change.

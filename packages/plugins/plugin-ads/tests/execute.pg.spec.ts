@@ -175,7 +175,7 @@ describe.skipIf(!available)("every way a change is refused, and the approval is 
   it("a sign-off that is still missing, and a Reviewer check that does not stand", async () => {
     await pg.reset();
     const c = await world(pg);
-    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     const acct = await syncedAccount(c, { scope: "company:acme", externalId: "ext-acme", signoffs: "owner_client" });
     const p = await propose(c, CREATE(acct.accountId, { scopeKey: "company:acme" }));
     await recordReview(c.rt(), { agentId: REVIEWER }, { proposalId: p.id, verdict: "pass" });
@@ -307,7 +307,7 @@ describe.skipIf(!available)("running an approved ad set", () => {
     expect(await refusal(executeProposal(w.rt(), agent, { proposalId: p.id, approvalId: "whatever" }))).toMatchObject({ code: "not_approved" });
     await pg.reset();
     const c = await world(pg);
-    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await c.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: null, services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     const acct = await syncedAccount(c, { scope: "company:acme", externalId: "ext-acme", signoffs: "owner_client", platform: "meta", connectionPlatform: "mock" });
     const q = await propose(c, CREATE_AD_SET(acct.accountId, { scopeKey: "company:acme" }));
     await recordReview(c.rt(), { agentId: REVIEWER }, { proposalId: q.id, verdict: "pass" });

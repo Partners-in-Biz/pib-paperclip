@@ -26,7 +26,7 @@ import { sprintLabel } from "../engine/copy.js";
 import { isRehearsalSprint } from "../engine/rehearsal.js";
 import { isFrozenSprint, TERMINAL_TASK_STATUSES } from "../engine/sprint.js";
 import { verificationKindOf, verifyInstruction } from "../engine/verify-route.js";
-import { resolveAgent } from "./agent.js";
+import { ensureProject, resolveAgent } from "./agent.js";
 import { crawlHoldReason } from "./crawl-hold.js";
 import { crawlHoldLine } from "../engine/crawl-gate.js";
 import { assertPreviewLinksChecked } from "./preview.js";
@@ -926,7 +926,7 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
 
   let createdIssueId: string | null = null;
   if (loose.length > 0) {
-    const projectId = sprint.clientProjectId ?? (await findSeoClientProject(env, sprint).catch(() => null));
+    const projectId = await needsYouTargetProjectId(env, companyId, sprint);
     const title = loose.length === 1 ? `Do it yourself: ${clip(loose[0]!.item.title, 180)}` : `Needs you items given back to you: ${sprintLabel(sprint)} (${loose.length})`;
     const description = [
       `A person gave ${loose.length === 1 ? "this item" : `these ${loose.length} items`} from ${sprintLabel(sprint)}'s Needs you list back to you (sprintId ${sprint.id}): you can do ${loose.length === 1 ? "it" : "them"} yourself.`,
@@ -957,6 +957,15 @@ export async function giveNeedsYouToAgent(env: Env, companyId: string, actor: Ac
   return { sprintId: sprint.id, given: picked.length, tasksResumed, issueId: createdIssueId, issueIds: issues, stillNeedYou: left };
 }
 
+async function needsYouTargetProjectId(env: Env, companyId: string, sprint: db.Sprint): Promise<string | null> {
+  return (
+    sprint.clientProjectId ??
+    (await findSeoClientProject(env, sprint).catch(() => null)) ??
+    sprint.projectId ??
+    (await ensureProject(env, companyId).catch(() => null))
+  );
+}
+
 /**
  * Prefill for the host's New Task popup when a person clicks "Give to agent" on any open Needs you item.
  * Read-only: the host creates the task if the person submits the popup, and the Needs you item stays open.
@@ -970,7 +979,7 @@ export async function prepareNeedsYouGive(env: Env, companyId: string, actor: Ac
   const key = reqStr(params, "key", { max: 200 });
   const item = (digest ? openItems(digest.items) : []).find((i) => i.key === key) ?? null;
   if (!item) throw new SeoError(`No open Needs you item ${key} on this sprint.`);
-  const projectId = sprint.clientProjectId ?? (await findSeoClientProject(env, sprint).catch(() => null));
+  const projectId = await needsYouTargetProjectId(env, companyId, sprint);
   const base = info.prefix ? `/${info.prefix}/seo` : "/seo";
   const pagePath = sprintPagePath(base, sprint.id, sprintScope(sprint), { tab: "integrations" });
   return prepareNeedsYouHandoff({

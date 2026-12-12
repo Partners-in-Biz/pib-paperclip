@@ -213,9 +213,11 @@ jobs:
 
       - name: Test
         if: steps.scope.outputs.scope != 'none'
-        # Campaigns' merge-values.pg.spec.ts fails instead of skipping when embedded Postgres is missing here (PAR-15830).
+        # Campaigns' merge-values.pg.spec.ts (PAR-15830) and the Cockpit's social-at-risk.pg.spec.ts (PAR-17999) fail
+        # instead of skipping when embedded Postgres is missing here.
         env:
           CAMPAIGNS_REQUIRE_PG: "1"
+          COCKPIT_REQUIRE_PG: "1"
         run: |
           read -ra f <<< "$PIB_FILTERS"
           pnpm -r --workspace-concurrency=3 "${f[@]}" --if-present run test

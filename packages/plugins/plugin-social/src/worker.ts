@@ -1,4 +1,6 @@
 import { runCalendarCheck } from "./calendar-check.js";
+import { runReadinessEscalation } from "./readiness-escalation.js";
+import { setDefaultDestinationsRecord } from "./default-destinations.js";
 import { getCadenceRecord, setCadenceRecord } from "./cadence-record.js";
 import {
   createAccessGuard,
@@ -138,6 +140,7 @@ import {
   loadSnapshot,
   markInboxReadRecord,
   markInboxRepliedRecord,
+  runReviewsNowRecord,
   markPostPostedRecord,
   requestInboxDraftRecord,
   objectParams,
@@ -355,6 +358,8 @@ async function dispatchTool(ctx: PluginContext, viewer: Viewer, name: string, p:
       return hookBoardRecord(growthEnv(ctx), viewer, p);
     case "get-cadence":
       return getCadenceRecord(ctx, viewer, p);
+    case "set-default-destinations":
+      return setDefaultDestinationsRecord(ctx, viewer, p);
     // Reddit Watch & Opportunity Queue (0.21.0)
     case "get-reddit-watch":
       return getRedditWatchRecord(ctx, viewer, p);
@@ -459,6 +464,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.attach": (ctx, v, p) => attachDestination(ctx, v, p),
   "social.detach": (ctx, v, p) => detachDestination(ctx, v, p),
   "social.review": (ctx, v, p) => transitionPost(ctx, v, requiredString(p, "postId"), "review"),
+  "social.run-reviews-now": (ctx, v, p) => runReviewsNowRecord(ctx, v, p),
   "social.back-to-draft": (ctx, v, p) => transitionPost(ctx, v, requiredString(p, "postId"), "draft"),
   "social.request-changes": (ctx, v, p) => requestChangesRecord(ctx, v, p),
   "social.change-notes": (ctx, v, p) => changeNotesRecord(ctx, v, p),
@@ -541,6 +547,7 @@ const ACTIONS: Record<string, ActionHandler> = {
   "social.hook-give-prepare": growthAction((ctx, v, p) => hookGivePrepareRecord(growthEnv(ctx), v, p)),
   "social.get-cadence": (ctx, v, p) => getCadenceRecord(ctx, v, p),
   "social.set-cadence": (ctx, v, p) => setCadenceRecord(ctx, v, p),
+  "social.set-default-destinations": (ctx, v, p) => setDefaultDestinationsRecord(ctx, v, p),
   "social.reddit-watch-load": (ctx, v, p) => getRedditWatchRecord(ctx, v, p),
   "social.reddit-watch-save": (ctx, v, p) => saveRedditWatchRecord(ctx, v, p),
   "social.reddit-opportunities-list": (ctx, v, p) => listRedditOpportunitiesRecord(ctx, v, p),
@@ -693,7 +700,12 @@ async function hourlyUpkeep(ctx: PluginContext, companyId: string): Promise<void
   await tryLinkSocialHire(ctx, companyId);
   const plans = await planSweep(ctx, companyId);
   if (plans.opened) ctx.logger.info("Social plan sweep opened first plans", { companyId, ...plans });
-  const calendar = await runCalendarCheck(ctx, companyId);
+  // The escalation runs first: while it is switched off, its actions are the calendar digest's dry-run section.
+  const readiness = await runReadinessEscalation(ctx, companyId);
+  if (readiness.enabled && (readiness.created || readiness.pibIssues || readiness.closed || readiness.missed || readiness.events)) {
+    ctx.logger.info("Social readiness escalation ran", { companyId, ...readiness, actions: readiness.actions.length });
+  }
+  const calendar = await runCalendarCheck(ctx, companyId, new Date(), { readiness });
   if (calendar.ran) ctx.logger.info("Social calendar check ran", { companyId, ...calendar });
 }
 
@@ -826,7 +838,7 @@ const plugin = definePlugin({
     // The one company.created wiring (kit): remembers the company, syncs the skills, checks the weekly routine's stored template.
     registerCompanyBootstrap(ctx, { ensureResources: (companyId) => bootstrap!.ensure(companyId, { waitForSkills: true }) });
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true });
     // The CRM's client-to-project links: a client's Social issues open in the client's own project (Q1a-12).
     registerClientProjectWatch(ctx);
     // Studio's hand-off: an approved Studio asset is imported into the client's media library.

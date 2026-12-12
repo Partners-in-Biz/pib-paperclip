@@ -2274,6 +2274,8 @@ export function heartbeatService(
             agent.id,
             [...resolvedInteractionCheckoutExpectedStatuses(), ...(startsUnstartedTask ? ["todo"] : [])],
             run.id,
+            // F3 (PAR-16697 stage 1b): core checks out for the run it executes.
+            null, { runId: run.id, proven: true },
           );
           context[PAPERCLIP_HARNESS_CHECKOUT_KEY] = true;
         } catch (error) {
@@ -2311,6 +2313,8 @@ export function heartbeatService(
             agent.id,
             typeof context.workspaceReconstructionActionId === "string" ? ["todo"] : ["todo", "backlog", "blocked"],
             run.id,
+            // F3 (PAR-16697 stage 1b): core checks out for the run it executes.
+            null, { runId: run.id, proven: true },
           );
           context[PAPERCLIP_HARNESS_CHECKOUT_KEY] = true;
         } catch (error) {

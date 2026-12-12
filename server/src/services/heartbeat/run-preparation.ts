@@ -131,6 +131,7 @@ import {
   writePaperclipSkillSyncPreference,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
+  extractCanvasMentionIds,
   extractSkillMentionIds,
   isUuidLike,
 } from "@paperclipai/shared";
@@ -252,7 +253,8 @@ const LOW_TRUST_SENSITIVE_ENV_KEY_RE =
 //    binding; adapters enforce this at env-merge time.
 // 3. Any other PAPERCLIP_*-named binding is user data and flows through to
 //    the run env like any non-prefixed binding.
-const FORBIDDEN_ENV_BINDING_KEYS = new Set([
+// Exported for the member env refusal list (PAR-17397 4.5): the same names, matched upper-cased.
+export const FORBIDDEN_ENV_BINDING_KEYS: ReadonlySet<string> = new Set([
   "BASH_ENV", "ZDOTDIR", "GH_CONFIG_DIR",
   CONFIGURED_ENVIRONMENT_KEYS,
   "PAPERCLIP_AGENT_KEY_ID", "PAPERCLIP_AGENT_PUBLIC_KEY", "PAPERCLIP_AGENT_PRIVATE_KEY",
@@ -346,6 +348,13 @@ export async function resolveExecutionRunAdapterConfig(input: {
   routineId?: string | null;
   executionRunConfig: Record<string, unknown>;
   projectEnv: unknown;
+  /**
+   * PAR-17397 4.5 / 5.5: the My env of the person this run works for on its
+   * project (`memberEnvForRun`), resolved on the project at `pathPrefix`. Every
+   * company layer (environment, agent, project, routine) keeps its value on a
+   * key collision.
+   */
+  memberEnv?: { pathPrefix: string; env: unknown } | null;
   routineEnv?: unknown;
   secretsSvc: RuntimeConfigSecretResolver;
   trustPreset?: TrustPresetResolution;
@@ -377,6 +386,18 @@ export async function resolveExecutionRunAdapterConfig(input: {
     input.routineEnv,
     input.managedGitHubCredentials,
   );
+  // His env applies only on a project, for a run with a person, after the same
+  // strip as the shared env, without any key the shared env already has.
+  const sharedProjectEnvKeys = new Set(Object.keys(parseObject(input.projectEnv)));
+  const memberEnvStripped = input.memberEnv && input.projectId && input.responsibleUserId
+    ? stripForbiddenEnvBindings(input.memberEnv.env, input.managedGitHubCredentials)
+    : null;
+  const memberEnvFiltered = memberEnvStripped
+    ? Object.fromEntries(Object.entries(memberEnvStripped).filter(([key]) => !sharedProjectEnvKeys.has(key)))
+    : {};
+  const memberEnv = input.memberEnv && Object.keys(memberEnvFiltered).length > 0
+    ? { pathPrefix: input.memberEnv.pathPrefix, env: memberEnvFiltered }
+    : null;
   const agentEnv = parseObject(executionRunConfig.env);
   const lowTrustAllowedBindingIds =
     input.trustPreset?.kind === "low_trust_review"
@@ -389,6 +410,21 @@ export async function resolveExecutionRunAdapterConfig(input: {
     assertLowTrustEnvConfigAllowed(executionRunConfig.env, "agent.env");
     assertLowTrustEnvConfigAllowed(projectEnv, "project.env");
     assertLowTrustEnvConfigAllowed(routineEnv, "routine.env");
+    if (memberEnv) {
+      assertLowTrustEnvConfigAllowed(memberEnv.env, "memberEnv");
+      // A low-trust boundary lists the secret bindings it allows; his My env
+      // declarations are never on it, so a personal secret there is refused.
+      for (const [key, rawBinding] of Object.entries(memberEnv.env)) {
+        const parsed = envBindingSchema.safeParse(rawBinding);
+        if (parsed.success && typeof parsed.data === "object" && parsed.data.type === "user_secret_ref") {
+          throw new HttpError(
+            422,
+            `Low-trust execution cannot use the personal secret in My env key ${key}`,
+            { code: "low_trust_member_env_secret_denied", key },
+          );
+        }
+      }
+    }
   }
   const requiredScopedEnvBinding = input.requiredScopedEnvBinding ?? null;
   const requiredScopedBindingsConfigured = requiredScopedEnvBinding
@@ -427,10 +463,16 @@ export async function resolveExecutionRunAdapterConfig(input: {
   const collectMissing = input.secretsSvc.collectMissingRuntimeBindings;
   if (typeof collectMissing === "function") {
     const checks: Array<() => Promise<MissingRuntimeBinding[]>> = [];
-    const checkEnv = (env: unknown, consumerType: "environment" | "agent" | "project" | "routine", consumerId: string) => {
-      checks.push(() => collectMissing(input.companyId, env, {
-        consumerType, consumerId, responsibleUserId: input.responsibleUserId ?? null,
-      }));
+    const checkEnv = (
+      env: unknown,
+      consumerType: "environment" | "agent" | "project" | "routine",
+      consumerId: string,
+      pathPrefix?: string,
+    ) => {
+      const context = { consumerType, consumerId, responsibleUserId: input.responsibleUserId ?? null };
+      checks.push(() => pathPrefix
+        ? collectMissing(input.companyId, env, context, { pathPrefix })
+        : collectMissing(input.companyId, env, context));
     };
     if (environmentEnv && input.environmentId) checkEnv(environmentEnv, "environment", input.environmentId);
     if (input.agentId) {
@@ -443,6 +485,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
       }
     }
     if (projectEnv && input.projectId) checkEnv(projectEnv, "project", input.projectId);
+    if (memberEnv && input.projectId) checkEnv(memberEnv.env, "project", input.projectId, memberEnv.pathPrefix);
     if (routineEnv && input.routineId) checkEnv(routineEnv, "routine", input.routineId);
     const results = await Promise.allSettled(checks.map(check => Promise.resolve().then(check)));
     const missingBindings: MissingRuntimeBinding[] = [];
@@ -581,6 +624,37 @@ export async function resolveExecutionRunAdapterConfig(input: {
       secretKeys.add(key);
     }
   }
+  // His env, resolved after the shared env as the run's person, never wins:
+  // a key any company layer already set keeps the company value.
+  const memberEnvResolution = memberEnv && input.projectId
+    ? await input.secretsSvc.resolveEnvBindings(
+        input.companyId,
+        memberEnv.env,
+        {
+          consumerType: "project",
+          consumerId: input.projectId,
+          actorType: "agent",
+          actorId: input.agentId ?? null,
+          responsibleUserId: input.responsibleUserId ?? null,
+          issueId: input.issueId ?? null,
+          heartbeatRunId: input.heartbeatRunId ?? null,
+          ...(lowTrustAllowedBindingIds !== undefined
+            ? { allowedBindingIds: lowTrustAllowedBindingIds }
+            : {}),
+        },
+        { pathPrefix: memberEnv.pathPrefix },
+      )
+    : { env: {}, secretKeys: new Set<string>(), manifest: [] };
+  const resolvedBeforeMemberEnv = parseObject(resolvedConfig.env);
+  const appliedMemberEnv = Object.fromEntries(
+    Object.entries(memberEnvResolution.env).filter(([key]) => !Object.hasOwn(resolvedBeforeMemberEnv, key)),
+  );
+  if (Object.keys(appliedMemberEnv).length > 0) {
+    resolvedConfig.env = { ...resolvedBeforeMemberEnv, ...appliedMemberEnv };
+    for (const key of memberEnvResolution.secretKeys) {
+      if (Object.hasOwn(appliedMemberEnv, key)) secretKeys.add(key);
+    }
+  }
   const routineEnvResolution = routineEnv
     ? await input.secretsSvc.resolveEnvBindings(
         input.companyId,
@@ -681,6 +755,7 @@ export async function resolveExecutionRunAdapterConfig(input: {
       ...(environmentEnvResolution.manifest ?? []),
       ...(manifest ?? []),
       ...(projectEnvResolution.manifest ?? []),
+      ...(memberEnvResolution.manifest ?? []),
       ...(routineEnvResolution.manifest ?? []),
     ],
   };
@@ -782,32 +857,43 @@ export async function resolveRunScopedMentionedSkillKeys(input: {
     sources = [issue.title, issue.description ?? "", ...comments.map((comment) => comment.body)];
   }
   const mentionedSkillIds = extractMentionedSkillIdsFromSources(sources);
-  if (mentionedSkillIds.length === 0) return [];
+  const hasCanvasMention = sources.some(
+    (source) => typeof source === "string" && extractCanvasMentionIds(source).length > 0,
+  );
+  if (mentionedSkillIds.length === 0 && !hasCanvasMention) return [];
 
-  const skillRows = await input.db
-    .select({
-      id: companySkillsTable.id,
-      key: companySkillsTable.key,
-    })
-    .from(companySkillsTable)
-    .where(
-      and(
-        eq(companySkillsTable.companyId, input.companyId),
-        inArray(companySkillsTable.id, mentionedSkillIds),
-      ),
-    );
-  for (const skillId of mentionedSkillIds) {
-    try { await skillAccessService(input.db, input.actor).assertSkill(input.companyId, skillId); }
-    catch {
-      throw new ConfigurationIncompleteFailure("A referenced skill is unavailable or you do not have project access. Update the task's skill reference or project access.", {
-        configurationIncomplete: { reason: "skill_unavailable", companyId: input.companyId, actionUrl: "/skills" },
-      });
+  const resolvedKeys: string[] = [];
+  if (mentionedSkillIds.length > 0) {
+    const skillRows = await input.db
+      .select({
+        id: companySkillsTable.id,
+        key: companySkillsTable.key,
+      })
+      .from(companySkillsTable)
+      .where(
+        and(
+          eq(companySkillsTable.companyId, input.companyId),
+          inArray(companySkillsTable.id, mentionedSkillIds),
+        ),
+      );
+    for (const skillId of mentionedSkillIds) {
+      try { await skillAccessService(input.db, input.actor).assertSkill(input.companyId, skillId); }
+      catch {
+        throw new ConfigurationIncompleteFailure("A referenced skill is unavailable or you do not have project access. Update the task's skill reference or project access.", {
+          configurationIncomplete: { reason: "skill_unavailable", companyId: input.companyId, actionUrl: "/skills" },
+        });
+      }
+    }
+    const skillKeyById = new Map(skillRows.map((row) => [row.id, row.key]));
+    for (const skillId of mentionedSkillIds) {
+      const key = skillKeyById.get(skillId);
+      if (key) resolvedKeys.push(key);
     }
   }
-  const skillKeyById = new Map(skillRows.map((row) => [row.id, row.key]));
-  return mentionedSkillIds
-    .map((skillId) => skillKeyById.get(skillId) ?? null)
-    .filter((skillKey): skillKey is string => Boolean(skillKey));
+  if (hasCanvasMention && !resolvedKeys.includes("paperclipai/paperclip/paperclip-canvas")) {
+    resolvedKeys.push("paperclipai/paperclip/paperclip-canvas");
+  }
+  return resolvedKeys;
 }
 
 

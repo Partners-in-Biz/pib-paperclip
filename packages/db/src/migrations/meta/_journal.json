@@ -3263,6 +3263,41 @@
       "when": 1796600000000,
       "tag": "0467_partner_input_agent_author",
       "breakpoints": true
+    },
+    {
+      "idx": 468,
+      "version": "7",
+      "when": 1796717276642,
+      "tag": "0468_issue_access_people",
+      "breakpoints": true
+    },
+    {
+      "idx": 469,
+      "version": "7",
+      "when": 1796741630648,
+      "tag": "0469_run_identity_plugin_caller_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 470,
+      "version": "7",
+      "when": 1796749220656,
+      "tag": "0470_project_member_env",
+      "breakpoints": true
+    },
+    {
+      "idx": 471,
+      "version": "7",
+      "when": 1796847800000,
+      "tag": "0471_member_restriction_personal_connectors",
+      "breakpoints": true
+    },
+    {
+      "idx": 472,
+      "version": "7",
+      "when": 1796968000000,
+      "tag": "0472_planning_canvas_sessions",
+      "breakpoints": true
     }
   ]
 }

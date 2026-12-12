@@ -33,6 +33,8 @@ export interface OpenIssueInput {
   wakeReason?: string;
   /** The person or agent run that caused the wake (PAR-17088); leave it out for a job. */
   wakeActor?: WakeCause;
+  /** The plugin opens this by itself (not as a person's choice); default true. `false` keeps the acting person responsible. */
+  systemOpened?: boolean;
   /** Share this issue's checkout / worktree (a follow-up that carries on the same work). */
   inheritWorkspaceFromIssueId?: string;
 }
@@ -44,7 +46,7 @@ export interface OpenIssueInput {
  */
 export async function openIssue(env: Env, input: OpenIssueInput): Promise<{ id: string; woke: boolean; assigned: "agent" | "user" | "none" }> {
   if (isRehearsalSprint(input.sprint)) throw new SeoError(`${REHEARSAL_REFUSAL} (not opened: ${input.title.slice(0, 80)})`);
-  const base: CreateInput & { wake?: boolean; wakeReason?: string; wakeActor?: WakeCause } = {
+  const base: CreateInput & { wake?: boolean; wakeReason?: string; wakeActor?: WakeCause; systemOpened?: boolean } = {
     companyId: input.companyId,
     title: input.title.slice(0, 250),
     description: input.description,
@@ -58,6 +60,8 @@ export async function openIssue(env: Env, input: OpenIssueInput): Promise<{ id: 
     wake: input.wake ?? Boolean(input.assigneeAgentId),
     wakeReason: input.wakeReason,
     ...(input.wakeActor ? { wakeActor: input.wakeActor } : {}),
+    // SEO's issues are all the plugin's own work items (PAR-18098): responsible to an internal person unless a caller opts out.
+    ...(input.systemOpened === false ? {} : { systemOpened: true }),
   };
   const attempts: Array<{ patch: Partial<CreateInput>; assigned: "agent" | "user" | "none" }> = [];
   if (input.assigneeAgentId) attempts.push({ patch: { assigneeAgentId: input.assigneeAgentId }, assigned: "agent" });

@@ -235,6 +235,57 @@ describe.skipIf(!available)("delete-draft-invoice and delete-draft-quote (postgr
       const quoteRow2 = quoteRows.rows[0] as { converted_invoice_id: string | null; status: string };
       expect(quoteRow2).toMatchObject({ converted_invoice_id: null, status: "accepted" });
     });
+
+    it("hard-deletes a cancelled invoice whose number is null (cancelled draft)", async () => {
+      const inv = await draft("ct-lumen");
+      await h.call("billing.add-line", { invoiceId: inv.id, description: "Duplicate draft", quantity: 1, unitAmountMinor: 50_000 });
+
+      // Cancel the draft while it still has number = NULL
+      await h.call("billing.cancel-invoice", { invoiceId: inv.id, reason: "Duplicate created by mistake" });
+      const before = await h.client.query(`SELECT status, number FROM ${NAMESPACE}.invoices WHERE id = $1`, [inv.id]);
+      expect(before.rows[0]).toMatchObject({ status: "cancelled", number: null });
+
+      // Hard-delete it via delete-draft-invoice
+      const result = await tool<{ deleted: boolean; voided?: boolean; id: string }>("delete-draft-invoice", { invoiceId: inv.id });
+      expect(result.deleted).toBe(true);
+      expect(result.voided).not.toBe(true);
+      expect(result.id).toBe(inv.id);
+
+      // Verify invoice and lines are completely gone
+      const invRows = await h.client.query(`SELECT id FROM ${NAMESPACE}.invoices WHERE id = $1`, [inv.id]);
+      const lineRows = await h.client.query(`SELECT id FROM ${NAMESPACE}.invoice_lines WHERE invoice_id = $1`, [inv.id]);
+      expect(invRows.rows).toHaveLength(0);
+      expect(lineRows.rows).toHaveLength(0);
+    });
+
+    it("refuses to delete a cancelled invoice that has an invoice number", async () => {
+      const inv = await draft("ct-lumen");
+      await h.call("billing.add-line", { invoiceId: inv.id, description: "Work", quantity: 1, unitAmountMinor: 100_000 });
+      await h.call("billing.mark-sent", { invoiceId: inv.id });
+      await h.call("billing.cancel-invoice", { invoiceId: inv.id, reason: "Voided" });
+
+      const error = await tool("delete-draft-invoice", { invoiceId: inv.id }).catch((e) => e.message);
+      expect(error).toContain("draft");
+
+      // Row must still exist to keep the sequence gap-free
+      const invRows = await h.client.query(`SELECT id, status FROM ${NAMESPACE}.invoices WHERE id = $1`, [inv.id]);
+      expect(invRows.rows).toHaveLength(1);
+    });
+
+    it("unlinks time entries when hard-deleting a draft", async () => {
+      const inv = await draft("ct-lumen");
+      await h.client.query(
+        `INSERT INTO ${NAMESPACE}.time_entries (id, company_id, owner, description, minutes, rate_minor, invoice_id, bill_token)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        ["te-1", COMPANY, "user-1", "Consulting", 60, 100_000, inv.id, "tok-1"],
+      );
+
+      const result = await tool<{ deleted: boolean }>("delete-draft-invoice", { invoiceId: inv.id });
+      expect(result.deleted).toBe(true);
+
+      const teRows = await h.client.query(`SELECT invoice_id, bill_token FROM ${NAMESPACE}.time_entries WHERE id = $1`, ["te-1"]);
+      expect(teRows.rows[0]).toEqual({ invoice_id: null, bill_token: null });
+    });
   });
 
   describe("delete-draft-quote", () => {

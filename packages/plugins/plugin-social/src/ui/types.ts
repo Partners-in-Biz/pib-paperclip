@@ -203,6 +203,8 @@ export interface Snapshot {
   platforms: PlatformInfo[];
   accounts: Account[];
   posts: Post[];
+  /** Draft, review and approved posts due in the next 72 h, counted on the server (the posts above are capped at 300). */
+  notScheduledDue72h?: number;
   templates: Template[];
   media: MediaAsset[];
   feeds: Feed[];

@@ -139,6 +139,7 @@ import {
   runWorkspaceIsFinalized,
 } from "./issues.js";
 import { questionResponseDeliveryValues } from "./question-response-delivery.js";
+import { recordAgentTaskWrite, resolveTaskInteraction, type AgentTaskWrite } from "./issue-access-people.js";
 import { hardStopCardAddressee } from "./member-restriction/hard-stop-cards.js";
 import { lockAcceptedChatHandoffSource } from "./chat-completion-delivery.js";
 import {
@@ -177,6 +178,8 @@ type InteractionActor = {
   resolutionDetails?: Record<string, unknown>;
   /** Set only by resolveConfirmationFromComment for its verified reply author. */
   relayedHumanUserId?: string | null;
+  /** PAR-16697 stage 1b (F12 to F14): the agent write of an agent's interaction write. */
+  agentWrite?: AgentTaskWrite | null;
 };
 
 async function assertInteractionRunWriteAllowed(tx: Db, issue: { id: string; companyId: string }, actor: InteractionActor) {
@@ -2559,7 +2562,8 @@ export function issueThreadInteractionService(
             eq(issueThreadInteractions.status, "pending"),
           ),
         )
-        .returning();
+        .returning()
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, args.actor.agentWrite));
 
       if (!updated) {
         throw issueThreadInteractionResolutionError(
@@ -2850,7 +2854,8 @@ export function issueThreadInteractionService(
             eq(issueThreadInteractions.status, "pending"),
           ),
         )
-        .returning();
+        .returning()
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, args.actor.agentWrite));
 
       if (!resolved) {
         throw issueThreadInteractionResolutionError(
@@ -2926,6 +2931,8 @@ export function issueThreadInteractionService(
         sourceIdentityContextId?: string | null;
         addresseeUserId: string;
         idempotencyKey: string;
+        /** PAR-16697 stage 1b (F12): proven only for a run-token gateway session. */
+        agentWrite?: AgentTaskWrite | null;
       },
     ) => {
       const payload = connectionIntentPayloadSchema.parse(input.payload);
@@ -3031,6 +3038,7 @@ export function issueThreadInteractionService(
             payload,
           })
           .returning();
+        await recordAgentTaskWrite(tx, { companyId: issue.companyId, issueId: issue.id, write: input.agentWrite });
 
         const olderPending = await tx
           .select()
@@ -3180,7 +3188,8 @@ export function issueThreadInteractionService(
             eq(issueThreadInteractions.status, "pending"),
           ),
         )
-        .returning();
+        .returning()
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
         if (!row) throw interactionAlreadyResolvedError();
         if (status === "accepted" || status === "rejected") {
           await notifyDeliveryWork(tx, DELIVERY_QUEUES.connection);
@@ -4180,6 +4189,7 @@ export function issueThreadInteractionService(
               payload: data.payload,
             })
             .returning();
+          await recordAgentTaskWrite(tx, { companyId: issue.companyId, issueId: issue.id, write: actor.agentWrite });
 
           if (row.addresseeAgentId || row.addresseeUserId) {
             const [privacyIssue] = await tx.select().from(issues).where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId)));
@@ -4548,7 +4558,8 @@ export function issueThreadInteractionService(
               eq(issueThreadInteractions.status, "pending"),
             ),
           )
-          .returning();
+          .returning()
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
 
         if (!claimed) {
           throw interactionAlreadyResolvedError();
@@ -4585,6 +4596,8 @@ export function issueThreadInteractionService(
             originRunId: interaction.sourceRunId ?? null,
             actorAgentId: actor.agentId ?? null,
             actorUserId: actor.userId ?? null,
+            // PAR-17491: each accepted child is an agent write of the accepting agent.
+            agentWrite: actor.agentWrite ?? null,
             ...(sourceConversation ? { conversationHandoff: {
               conversationId: sourceConversation.id,
               sessionGeneration: sourceConversation.conversationSessionGeneration,
@@ -4823,7 +4836,8 @@ export function issueThreadInteractionService(
               eq(issueThreadInteractions.status, "pending"),
             ),
           )
-          .returning();
+          .returning()
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
 
         if (!updated) {
           throw interactionAlreadyResolvedError();
@@ -4892,7 +4906,8 @@ export function issueThreadInteractionService(
             eq(issueThreadInteractions.status, "pending"),
           ),
         )
-        .returning();
+        .returning()
+        .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
         if (rows[0]) await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(rows[0]));
         if (rows[0]) await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(rows[0]));
         return rows;
@@ -5565,6 +5580,7 @@ export function issueThreadInteractionService(
           )
           .returning();
         if (!row) throw interactionAlreadyResolvedError();
+        await recordAgentTaskWrite(tx, { companyId: issue.companyId, issueId: issue.id, write: actor.agentWrite });
         const withdrawn = hydrateInteraction(row);
         await mutationOptions.afterResolveInTransaction?.(tx, withdrawn);
         await enqueueTerminalIssueInteractionChatPublications(
@@ -5672,7 +5688,8 @@ export function issueThreadInteractionService(
               eq(issueThreadInteractions.status, "pending"),
             ),
           )
-          .returning();
+          .returning()
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
 
         if (!row) throw interactionAlreadyResolvedError();
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
@@ -5824,7 +5841,8 @@ export function issueThreadInteractionService(
               eq(issueThreadInteractions.status, "pending"),
             ),
           )
-          .returning();
+          .returning()
+          .then((rows: Array<typeof issueThreadInteractions.$inferSelect>) => resolveTaskInteraction(tx, rows, actor.agentWrite));
         if (!row) throw interactionAlreadyResolvedError();
         await enqueueTerminalIssueInteractionChatPublications(
           tx as unknown as Db,
@@ -5901,6 +5919,7 @@ export function issueThreadInteractionService(
           .returning();
 
         if (!row) throw interactionAlreadyResolvedError();
+        await recordAgentTaskWrite(tx, { companyId: issue.companyId, issueId: issue.id, write: actor.agentWrite });
         const cancelled = hydrateInteraction(row);
         await mutationOptions.afterResolveInTransaction?.(tx, cancelled);
         await enqueueTerminalIssueInteractionChatPublications(

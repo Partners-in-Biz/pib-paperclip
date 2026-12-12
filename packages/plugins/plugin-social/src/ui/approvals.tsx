@@ -37,6 +37,8 @@ export function ApprovalPolicyCard({ snapshot, run }: { snapshot: Snapshot; run:
   const [days, setDays] = useState("14");
   const [failed, setFailed] = useState(0);
   if (!policy) return null;
+  const delegate = policy.delegate ?? null;
+  const backup = delegate?.backup ?? null;
   const open = () => {
     setReviewer(policy.requireReviewer);
     setOwner(policy.requireOwner);
@@ -53,41 +55,70 @@ export function ApprovalPolicyCard({ snapshot, run }: { snapshot: Snapshot; run:
       })
       .catch(ignore);
   return (
-    <Card style={{ gap: 8 }}>
-      <Row style={{ justifyContent: "space-between" }}>
-        <strong style={{ fontSize: 13 }}>Who approves posts{isClient ? ` for ${snapshot.client?.name ?? "this client"}` : " (own work)"}</strong>
-        {isUser && !editing ? <SmallButton onClick={open}>Change</SmallButton> : null}
-      </Row>
-      {!editing ? (
-        <Muted>
-          {policy.summary.charAt(0).toUpperCase() + policy.summary.slice(1)}.
-          {policy.requireClient ? ` The client gets a link that stays open ${policy.linkExpiryDays} days.` : ""}
-          {" "}Agents draft and send for review; they never click Approve.
-          {policy.requireClient && !policy.requireOwner ? ` ${CLIENT_ONLY_NOTE}` : ""}
-        </Muted>
-      ) : (
-        <div style={{ display: "grid", gap: 8 }}>
-          <label style={checkStyle}><input type="checkbox" checked={owner} onChange={(e) => setOwner(e.target.checked)} /> A team member approves (clicks Approve here)</label>
-          <label style={{ ...checkStyle, opacity: isClient ? 1 : 0.5 }}>
-            <input type="checkbox" checked={client && isClient} disabled={!isClient} onChange={(e) => setClient(e.target.checked)} /> The client approves on a link we email them
-          </label>
-          <label style={checkStyle}><input type="checkbox" checked={reviewer} onChange={(e) => setReviewer(e.target.checked)} /> The Reviewer passes it first (a check, never an approval)</label>
-          {client && isClient ? (
-            <Field label="The client's link stays open (days)">
-              <Input type="number" min={1} max={60} value={days} onChange={(e) => setDays(e.target.value)} />
-            </Field>
+    <Card style={{ gap: editing ? 10 : 6, padding: "8px 12px" }}>
+      <Row style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+        <Row style={{ flexWrap: "wrap", gap: 8, minWidth: 0, flex: 1 }}>
+          <strong style={{ fontSize: 13 }}>Who approves posts{isClient ? ` for ${snapshot.client?.name ?? "this client"}` : " (own work)"}</strong>
+          {!editing ? (
+            delegate && !policy.requireClient ? (
+              <>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: tokens.muted }}>
+                  Delegated:
+                  <Pill size="sm" tone={delegate.active ? "ok" : "warn"} dot>{delegate.name ?? delegate.agentId}</Pill>
+                </span>
+                {backup ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: tokens.muted }}>
+                    Backup:
+                    <Pill size="sm" tone={backup.active ? "ok" : "warn"} dot>{backup.name ?? backup.agentId}</Pill>
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <Muted>
+                {policy.summary.charAt(0).toUpperCase() + policy.summary.slice(1)}.
+                {policy.requireClient ? ` Client link open ${policy.linkExpiryDays}d.` : ""}
+                {" "}Agents draft and send for review; they never click Approve.
+                {policy.requireClient && !policy.requireOwner ? ` ${CLIENT_ONLY_NOTE}` : ""}
+              </Muted>
+            )
           ) : null}
-          {!valid ? <Muted style={{ color: tokens.fg }}>Someone has to approve: a team member, the client, or both.</Muted> : null}
-          {!owner && client && isClient ? <Muted style={{ color: tokens.fg }}>{CLIENT_ONLY_NOTE}</Muted> : null}
-          {!isClient ? <Muted>Own work has no client. Open a client's workspace from the CRM to let them approve their own posts.</Muted> : null}
-          <Row>
-            <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={!valid} onClick={() => void save()}>Save</Button>
-            <SmallButton onClick={() => setEditing(false)}>Cancel</SmallButton>
-          </Row>
+        </Row>
+        {isUser ? (
+          editing ? <SmallButton onClick={() => setEditing(false)}>Done</SmallButton> : <SmallButton onClick={open}>Change</SmallButton>
+        ) : null}
+      </Row>
+      {!editing && delegate && !delegate.active ? (
+        <Muted style={{ color: tokens.fg }}>Delegated approver not acting: {delegate.inactiveReason ?? "a check failed"}. A team member approves until then.</Muted>
+      ) : null}
+      {!editing && backup && !backup.active ? (
+        <Muted style={{ color: tokens.fg }}>Backup approver not acting: {backup.inactiveReason ?? "a check failed"}.</Muted>
+      ) : null}
+      {editing ? (
+        <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", alignItems: "start" }}>
+          <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <strong style={{ fontSize: 12, color: tokens.muted }}>Approval rules</strong>
+            <label style={checkStyle}><input type="checkbox" checked={owner} onChange={(e) => setOwner(e.target.checked)} /> A team member approves (clicks Approve here)</label>
+            <label style={{ ...checkStyle, opacity: isClient ? 1 : 0.5 }}>
+              <input type="checkbox" checked={client && isClient} disabled={!isClient} onChange={(e) => setClient(e.target.checked)} /> The client approves on a link we email them
+            </label>
+            <label style={checkStyle}><input type="checkbox" checked={reviewer} onChange={(e) => setReviewer(e.target.checked)} /> The Reviewer passes it first (a check, never an approval)</label>
+            {client && isClient ? (
+              <Field label="The client's link stays open (days)">
+                <Input type="number" min={1} max={60} value={days} onChange={(e) => setDays(e.target.value)} />
+              </Field>
+            ) : null}
+            {!valid ? <Muted style={{ color: tokens.fg }}>Someone has to approve: a team member, the client, or both.</Muted> : null}
+            {!owner && client && isClient ? <Muted style={{ color: tokens.fg }}>{CLIENT_ONLY_NOTE}</Muted> : null}
+            {!isClient ? <Muted>Own work has no client. Open a client's workspace from the CRM to let them approve their own posts.</Muted> : null}
+            <Row>
+              <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={!valid} onClick={() => void save()}>Save</Button>
+              <SmallButton onClick={() => setEditing(false)}>Cancel</SmallButton>
+            </Row>
+          </div>
+          <DelegateApprover snapshot={snapshot} policy={policy} run={run} />
         </div>
-      )}
+      ) : null}
       <RecheckNote failed={failed} />
-      {!editing ? <DelegateApprover snapshot={snapshot} policy={policy} run={run} /> : null}
     </Card>
   );
 }
@@ -117,34 +148,36 @@ function DelegateApprover({ snapshot, policy, run }: { snapshot: Snapshot; polic
   const name = delegate ? delegate.name ?? delegate.agentId : null;
   return (
     <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
-      <strong style={{ fontSize: 13 }}>Delegated approver</strong>
-      {delegate ? (
-        <Row style={{ flexWrap: "wrap" }}>
-          <Pill tone={delegate.active ? "ok" : "warn"} dot>{delegate.active ? "acting" : "not acting"}</Pill>
-          <span style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{name}</span>
-        </Row>
-      ) : (
-        <Muted>No delegated approver: a team member approves.</Muted>
-      )}
-      {delegate && !delegate.active ? <Muted style={{ color: tokens.fg }}>Not acting because: {delegate.inactiveReason ?? "a check failed"}. A team member approves until then.</Muted> : null}
-      {candidates.length === 0 ? <Muted>No agent can be picked here right now.</Muted> : null}
-      <Row style={{ flexWrap: "wrap" }}>
-        {candidates.length > 0 ? (
-          <Select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Delegated approver" disabled={busy} style={{ minWidth: 0, maxWidth: "100%" }}>
-            <option value="">Choose an agent</option>
-            {delegate && !candidates.some((c) => c.id === delegate.agentId) ? <option value={delegate.agentId}>{name}</option> : null}
-            {candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </Select>
-        ) : null}
-        {candidates.length > 0 ? (
-          <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={busy || !pick || pick === current} onClick={() => void send(pick)}>Save</Button>
-        ) : null}
-        {delegate ? <SmallButton disabled={busy} onClick={() => void send(null)}>Clear</SmallButton> : null}
-      </Row>
-      {error ? <Banner tone="error" title="The delegated approver was not saved">{error}</Banner> : null}
-      <RecheckNote failed={failed} />
-      {delegate ? <BackupApprover snapshot={snapshot} delegate={delegate} candidates={candidates} run={run} /> : null}
-      <Muted>Only on scopes an instance admin allowed. Own brands only.</Muted>
+      <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", alignItems: "start" }}>
+        <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
+          <Row style={{ flexWrap: "wrap", gap: 6 }}>
+            <strong style={{ fontSize: 13 }}>Delegated approver</strong>
+            {delegate ? (
+              <Pill size="sm" tone={delegate.active ? "ok" : "warn"} dot>{delegate.active ? "acting" : "not acting"}</Pill>
+            ) : null}
+          </Row>
+          {!delegate ? <Muted>No delegated approver: a team member approves.</Muted> : null}
+          {delegate && !delegate.active ? <Muted style={{ color: tokens.fg }}>Not acting: {delegate.inactiveReason ?? "a check failed"}.</Muted> : null}
+          {candidates.length === 0 ? <Muted>No agent can be picked here right now.</Muted> : null}
+          <Row style={{ flexWrap: "wrap", gap: 6 }}>
+            {candidates.length > 0 ? (
+              <Select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Delegated approver" disabled={busy} style={{ minWidth: 0, maxWidth: "100%" }}>
+                <option value="">Choose an agent</option>
+                {delegate && !candidates.some((c) => c.id === delegate.agentId) ? <option value={delegate.agentId}>{name}</option> : null}
+                {candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+            ) : null}
+            {candidates.length > 0 ? (
+              <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={busy || !pick || pick === current} onClick={() => void send(pick)}>Save</Button>
+            ) : null}
+            {delegate ? <SmallButton disabled={busy} onClick={() => void send(null)}>Clear</SmallButton> : null}
+          </Row>
+          {error ? <Banner tone="error" title="The delegated approver was not saved">{error}</Banner> : null}
+          <RecheckNote failed={failed} />
+        </div>
+        {delegate ? <BackupApprover snapshot={snapshot} delegate={delegate} candidates={candidates} run={run} /> : null}
+      </div>
+      <Muted>Only on scopes an instance admin allowed. Own brands only. The writer never approves its own post.</Muted>
     </div>
   );
 }
@@ -170,17 +203,15 @@ function BackupApprover({ snapshot, delegate, candidates, run }: { snapshot: Sna
   const name = backup ? backup.name ?? backup.agentId : null;
   return (
     <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
-      <strong style={{ fontSize: 13 }}>Backup approver</strong>
-      {backup ? (
-        <Row style={{ flexWrap: "wrap" }}>
-          <Pill tone={backup.active ? "ok" : "warn"} dot>{backup.active ? "acting" : "not acting"}</Pill>
-          <span style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>{name}</span>
-        </Row>
-      ) : (
-        <Muted>No backup: posts the delegated approver writes itself wait for a team member.</Muted>
-      )}
-      {backup && !backup.active ? <Muted style={{ color: tokens.fg }}>Not acting because: {backup.inactiveReason ?? "a check failed"}.</Muted> : null}
-      <Row style={{ flexWrap: "wrap" }}>
+      <Row style={{ flexWrap: "wrap", gap: 6 }}>
+        <strong style={{ fontSize: 13 }}>Backup approver</strong>
+        {backup ? (
+          <Pill size="sm" tone={backup.active ? "ok" : "warn"} dot>{backup.active ? "acting" : "not acting"}</Pill>
+        ) : null}
+      </Row>
+      {!backup ? <Muted>No backup: posts the delegated approver writes itself wait for a team member.</Muted> : null}
+      {backup && !backup.active ? <Muted style={{ color: tokens.fg }}>Not acting: {backup.inactiveReason ?? "a check failed"}.</Muted> : null}
+      <Row style={{ flexWrap: "wrap", gap: 6 }}>
         {options.length > 0 ? (
           <Select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Backup approver" disabled={busy} style={{ minWidth: 0, maxWidth: "100%" }}>
             <option value="">Choose an agent</option>
@@ -194,42 +225,44 @@ function BackupApprover({ snapshot, delegate, candidates, run }: { snapshot: Sna
         {backup ? <SmallButton disabled={busy} onClick={() => void send(null)}>Clear</SmallButton> : null}
       </Row>
       {error ? <Banner tone="error" title="The backup approver was not saved">{error}</Banner> : null}
-      <Muted>Approves only the posts the delegated approver created, after the Reviewer's pass. The writer never approves its own post.</Muted>
     </div>
   );
 }
 
 /** One post's sign-offs, the client's links, and the buttons a person has: make the link, record the client's answer. */
-export function PostApproval({ post, snapshot, run }: { post: Post; snapshot: Snapshot; run: RunAction }) {
-  const [status, setStatus] = useState<ApprovalStatus | null>(null);
+export function PostApproval({ post, snapshot, run, status: externalStatus, onRefresh }: { post: Post; snapshot: Snapshot; run: RunAction; status?: ApprovalStatus | null; onRefresh?: () => void }) {
+  const [internalStatus, setInternalStatus] = useState<ApprovalStatus | null>(null);
   const [link, setLink] = useState<RequestedApproval | null>(null);
   const [recording, setRecording] = useState(false);
   const [note, setNote] = useState("");
   const [by, setBy] = useState("");
   const isUser = Boolean(snapshot.viewer.userId);
+  const managed = externalStatus !== undefined;
   useEffect(() => {
-    if (post.status !== "review") return;
+    if (managed || post.status !== "review") return;
     let cancelled = false;
     run("social.approval-status", { postId: post.id })
       .then((res) => {
-        if (!cancelled) setStatus(res as ApprovalStatus);
+        if (!cancelled) setInternalStatus(res as ApprovalStatus);
       })
       .catch(ignore);
     return () => {
       cancelled = true;
     };
-  }, [post.id, post.updatedAt, post.status, link?.approvalId]);
+  }, [managed, post.id, post.updatedAt, post.status, link?.approvalId]);
+  const status = managed ? externalStatus : internalStatus;
   if (post.status !== "review" || !status) return null;
   const policy = status.policy;
   const stages = (["reviewer", "owner", "client"] as const).filter((stage) => (stage === "reviewer" ? policy.requireReviewer : stage === "owner" ? policy.requireOwner : policy.requireClient));
   // Nothing beyond the default (a team member approves) needs a card of its own.
   if (!policy.custom && !status.clientLinks.length) return null;
   const tz = snapshot.config.timezone;
-  const makeLink = () => run("social.request-client-approval", { postId: post.id }, "Link made").then((res) => setLink(res as RequestedApproval)).catch(ignore);
+  const makeLink = () => run("social.request-client-approval", { postId: post.id }, "Link made").then((res) => { setLink(res as RequestedApproval); onRefresh?.(); }).catch(ignore);
   const record = () =>
     run("social.record-client-approval", { postId: post.id, note, by: by || undefined }, "Client approval recorded").then(() => {
       setRecording(false);
       setNote("");
+      onRefresh?.();
     }).catch(ignore);
   return (
     <Card style={{ gap: 8 }}>

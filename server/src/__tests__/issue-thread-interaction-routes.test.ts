@@ -2632,6 +2632,8 @@ describe("issue thread interaction routes", () => {
       {
         agentId: CREATED_AGENT_ID,
         userId: null,
+        // PAR-16697 stage 1b: a key-authenticated run is not proven.
+        agentWrite: { runId: RUN_1, proven: false },
       },
     );
   });
@@ -2723,6 +2725,7 @@ describe("issue thread interaction routes", () => {
         agentId: ASSIGNEE_AGENT_ID,
         runId: RUN_2,
         userId: null,
+        agentWrite: { runId: RUN_2, proven: false },
         resolverPolicyRestriction: "anyone",
         suggestedTaskEffectsAuthorized: true,
       },

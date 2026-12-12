@@ -39,6 +39,8 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
       purpose: str("What the mail is for. Only reply or followup with replyToMessageId (the stored message it answers), or invoice (mail the client asked for), can be sent by you to an existing client; reply or followup without replyToMessageId is held. Any other purpose (upsell, proposal, offer, outreach, referral, review-ask, promotion, newsletter, idea, other) or none at all is held: send-draft is refused when a recipient is an existing client, and a person sends it from the Mailbox drafts. A newer draft of yours with the same purpose and first recipient replaces your older open one."),
       unasked: { type: "boolean", description: "True when the client did not ask for this mail: held whatever the purpose (send-draft is refused when a recipient is an existing client)." },
       purposeKey: str("Optional: your own key (client + purpose). A newer open draft of yours with the same key replaces your older one; it never touches another agent's or a plugin's draft."),
+      issueId: str("The issue this draft is for, when it is not the task you are working on. It gets a comment when the draft is sent or deleted."),
+      supportCaseId: str("The CRM support case this draft answers (list-support-cases). Sending it records the case's first response."),
     }),
   },
   {
@@ -128,10 +130,22 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
     name: "get-attachment",
     displayName: "Get an attachment",
     description:
-      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url.",
+      "Fetch one attachment: filename, mime, bytes and an https url valid 15 minutes (private storage). Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as text. The result feeds partnersinbiz.accounting:import-statement: text as content, or the url. To share an email attachment with downstream agents on a task, use attach-to-issue.",
     parametersSchema: schema(["messageId", "attachmentId"], {
       messageId,
       attachmentId: str("attachmentId from get-message, list-inbox or the Bank statement received issue."),
+      account: str("The mailbox (account id or address) when several are connected. Omit to find it from the message id."),
+    }),
+  },
+  {
+    name: "attach-to-issue",
+    displayName: "Attach email files to an issue",
+    description:
+      "Download one or all attachments from a Gmail message and upload them directly as Paperclip issue attachments on the target issue. Use this so downstream agents (including seats without mailbox read access) can inspect the files via Paperclip's normal attachment API without presigned URLs.",
+    parametersSchema: schema(["messageId", "issueId"], {
+      messageId,
+      issueId: str("Target Paperclip issue UUID (e.g. a child work issue or spec ticket)."),
+      attachmentId: str("Optional attachmentId from get-message. Omit to attach every attachment on the message."),
       account: str("The mailbox (account id or address) when several are connected. Omit to find it from the message id."),
     }),
   },
@@ -144,6 +158,7 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
       category,
       urgency: { type: "integer", minimum: 0, maximum: 3, description: "0 can wait, 1 normal, 2 soon, 3 urgent." },
       needsReply: { type: "boolean", description: "Whether it needs a written reply from us." },
+      asksForWork: { type: "boolean", description: "Whether the email asks for changes, fixes, builds, or project work beyond a reply. Set false only when no child work issue is needed." },
       client: str("company:<crm id>, contact:<crm id>, or none."),
     }),
   },

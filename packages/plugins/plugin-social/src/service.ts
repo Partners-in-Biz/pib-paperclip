@@ -11,10 +11,11 @@ import { wakeCauseOf } from "./wake-cause.js";
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { ASK_OWNER_TOOL, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, withClientParam } from "@partnersinbiz/pib-plugin-kit";
+import { ASK_OWNER_TOOL, clientServiceRefusal, hasCrmClientService, NOT_AMONG_YOUR_COMPANIES, reviewerAgentId, wakeIssue, withClientParam, type ClientRef } from "@partnersinbiz/pib-plugin-kit";
 import { AccountUnavailable, moveAccountScope, publicAccount, refreshAccountToken, toProviderAccount } from "./accounts.js";
 import { tiktokCreatorInfo } from "./oauth/providers/tiktok.js";
 import { agentSummary } from "./agent.js";
+import { reviewGateRefusal } from "./review-gate.js";
 import { approvalView, approvePostByDelegate, changeNotesFor, requestChangesByPerson, handBackFromDelegate, approvePostByPerson, returnPostByDelegate, completeApproval, tryAutoApprove, recordClientApprovalByPerson, recordReviewerVerdict, recordSignoff, routeWaitingPost, signoffState, supersedePendingLinks } from "./approval-flow.js";
 import { getPolicy, policyOut, savePolicy, scopeKeyOf } from "./approval-policy.js";
 import { assertDelegateNotEditing, clearDelegate, delegateBlockers, delegateCandidates, delegateFacts, delegateView, getDelegateStrict, setDelegate, setDelegateBackup, type DelegateScope } from "./approval-delegate.js";
@@ -100,6 +101,7 @@ import {
   setPostOutcome,
   resolvePostId,
   setPostArchived,
+  countNotScheduledDue72h,
 } from "./db.js";
 import {
   aggregateMetrics,
@@ -467,6 +469,13 @@ export async function requireHandoff(ctx: PluginContext, companyId: string, key:
   return { key: rows[0].key, scope, title: payload.title ?? payload.url ?? key };
 }
 
+/** Paid client service gate: own-org posts and canary rehearsals are allowed; real clients need "social" enabled in CRM. */
+async function assertSocialServiceEnabled(ctx: PluginContext, companyId: string, scope: ClientRef | null, clientName?: string | null): Promise<void> {
+  if (!scope || scope.id.startsWith("canary-")) return;
+  if (await hasCrmClientService(ctx, ctx.db.namespace, companyId, scope, "social")) return;
+  throw new SocialError(clientServiceRefusal(clientName, scope, "social", "Social media"));
+}
+
 export async function createPostRecord(ctx: PluginContext, viewer: Viewer, input: Record<string, unknown>) {
   const params = postParams(input);
   const body = requiredString(params, "body");
@@ -480,6 +489,7 @@ export async function createPostRecord(ctx: PluginContext, viewer: Viewer, input
   // Omitting the client means own work (or the page's scope for a hand-off draft).
   const target = await scopeFromParams(ctx, viewer.companyId, params, handoff?.scope ?? null);
   assertOwnTarget(viewer, target.scope);
+  await assertSocialServiceEnabled(ctx, viewer.companyId, target.scope, target.client?.name);
   if (handoff && !sameClient(target.scope, handoff.scope)) {
     throw new SocialError(
       `The page "${handoff.title}" belongs to ${handoff.scope ? formatClientParam(handoff.scope) : "own work"}; its drafts stay in that scope. ${handoff.scope ? `Pass client: "${formatClientParam(handoff.scope)}"` : "Leave the client out"} (or leave it out with handoffKey).`,
@@ -717,6 +727,9 @@ export async function transitionPost(ctx: PluginContext, viewer: Viewer, postId:
   }
   if (viewer.isAgent) assertAgentTransition(post.status, to);
   else assertTransition(post.status, to);
+  if (to === "review" || to === "approved" || to === "scheduled") {
+    await assertSocialServiceEnabled(ctx, viewer.companyId, scopeOfRow(post), post.client_name);
+  }
   if (to === "approved") requireUser(viewer, "approve a post");
   if (to === "review" && viewer.isAgent) {
     const untagged = await missingHookTag(growthEnv(ctx), viewer.companyId, post).catch(() => null);
@@ -773,7 +786,8 @@ export async function unschedulePostRecord(ctx: PluginContext, viewer: Viewer, p
   if (post.status !== "scheduled") {
     throw new SocialError(`Only a scheduled post can be unscheduled; this one is ${post.status.replace("_", " ")}.`);
   }
-  await assertDelegateNotEditing(ctx, viewer, post, [postDelegateScope(post)]);
+  // No Q10 no-edit check (PAR-18014): pulling a post back to draft changes none of its content, and the scope's delegated approver
+  // (or its backup) must be able to stop a post it approved. Editing the draft afterwards is still refused to it (update-post).
   if (!(await setPostStatus(ctx, viewer.companyId, post.id, ["scheduled"], "draft", null))) {
     throw new SocialError("The post changed while you were unscheduling it (it may be publishing now). Reload and try again.");
   }
@@ -837,10 +851,14 @@ export async function schedulePost(ctx: PluginContext, viewer: Viewer, params: R
     throw new SocialError("Agents can only create personal drafts. The queue owner must schedule.");
   }
   requireCanActOnPost(viewer, post, "schedule");
+  await assertSocialServiceEnabled(ctx, viewer.companyId, scopeOfRow(post), post.client_name);
   assertTransition(post.status, "scheduled");
   const scheduledAt = isoTime(requiredString(params, "scheduledAt"), "scheduledAt");
   const check = await validatePostRecord(ctx, viewer, post.id);
   if (!check.ok) throw new SocialError(`Fix these before scheduling: ${check.problems.join("; ")}`);
+  // PAR-18527: the Reviewer's pass of this content version, with no return after it, still stands.
+  const refusal = await reviewGateRefusal(ctx, viewer.companyId, post);
+  if (refusal) throw new SocialError(`Not scheduled: ${refusal.message}${refusal.unreadable ? "" : " Move the post back to draft and send it for review again."}`);
   if (!(await setPostStatus(ctx, viewer.companyId, post.id, ["approved"], "scheduled", scheduledAt))) {
     throw new SocialError("Only an approved post can be scheduled");
   }
@@ -868,6 +886,8 @@ export async function retryPostRecord(ctx: PluginContext, viewer: Viewer, postId
   if (viewer.isAgent && post.scope === "personal" && post.created_by_agent_id !== viewer.agentId) {
     throw new SocialError("Agents can only retry personal posts they created");
   }
+  const refusal = await reviewGateRefusal(ctx, viewer.companyId, post);
+  if (refusal) throw new SocialError(`Not retried: ${refusal.message}`);
   const result = await retryPost(ctx, viewer.companyId, post);
   return { ...result, message: `${result.reset} destination(s) will be retried within 5 minutes.`, post: await getPostDetail(ctx, viewer, post.id) };
 }
@@ -1053,6 +1073,78 @@ async function reevaluateReviewPosts(ctx: PluginContext, viewer: Viewer, scope: 
     }
   }
   return result;
+}
+
+/**
+ * Person-triggered "Do reviews now": wakes agents holding open review issues for posts in review,
+ * routes any waiting posts that don't yet have an open review issue, and completes any whose sign-offs
+ * are already in.
+ */
+export async function runReviewsNowRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
+  requireUser(viewer, "run reviews now");
+  const target = await readScope(ctx, viewer, params);
+  const posts = (await listPosts(ctx, viewer.companyId, { status: "review", scope: target.scope, limit: RECHECK_LIMIT })).filter((p) => postVisible(viewer, p));
+  if (posts.length === 0) {
+    return { total: 0, woken: 0, routed: 0, approved: 0, alreadyRunning: 0, waitingOnPerson: 0, failed: 0, message: "No posts are waiting in review." };
+  }
+  const OPEN_STATUSES = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
+  let woken = 0;
+  let routed = 0;
+  let approved = 0;
+  let alreadyRunning = 0;
+  let waitingOnPerson = 0;
+  let failed = 0;
+
+  for (const post of posts) {
+    try {
+      const state = await signoffState(ctx, viewer.companyId, post);
+      if (state.missing.length === 0) {
+        await completeApproval(ctx, viewer, post, "A person (run reviews now)");
+        approved += 1;
+        continue;
+      }
+      const issueId = await reviewIssueOf(ctx, viewer.companyId, post.id);
+      if (issueId) {
+        let issue: Awaited<ReturnType<typeof ctx.issues.get>> = null;
+        try {
+          issue = await ctx.issues.get(issueId, viewer.companyId);
+        } catch {
+          issue = null;
+        }
+        if (issue && OPEN_STATUSES.has(String(issue.status))) {
+          if ((issue as { executionRunId?: string | null }).executionRunId) {
+            alreadyRunning += 1;
+          } else if (issue.assigneeAgentId) {
+            const ok = await wakeIssue(ctx, issueId, viewer.companyId, "Person requested reviews now", wakeCauseOf(viewer));
+            if (ok) woken += 1;
+            else failed += 1;
+          } else {
+            waitingOnPerson += 1;
+          }
+          continue;
+        }
+      }
+      if (await routeWaitingPost(ctx, viewer, post)) routed += 1;
+      else waitingOnPerson += 1;
+    } catch (error) {
+      failed += 1;
+      ctx.logger.warn("Social run-reviews-now failed for a post", { companyId: viewer.companyId, postId: post.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const parts: string[] = [];
+  if (woken) parts.push(`${woken} woken`);
+  if (routed) parts.push(`${routed} routed`);
+  if (approved) parts.push(`${approved} approved`);
+  if (alreadyRunning) parts.push(`${alreadyRunning} already running`);
+  if (waitingOnPerson) parts.push(`${waitingOnPerson} waiting on a person`);
+  if (failed) parts.push(`${failed} failed`);
+  const message = parts.length > 0
+    ? `Checked ${posts.length} post${posts.length === 1 ? "" : "s"} in review: ${parts.join(", ")}.`
+    : `Checked ${posts.length} post${posts.length === 1 ? "" : "s"} in review.`;
+
+  ctx.logger.info("Social run-reviews-now completed", { companyId: viewer.companyId, total: posts.length, woken, routed, approved, alreadyRunning, waitingOnPerson, failed });
+  return { total: posts.length, woken, routed, approved, alreadyRunning, waitingOnPerson, failed, message };
 }
 
 /** Where a post's approval stands: the policy, each sign-off for the current version, what is missing, and the client's links (never the links themselves). */
@@ -1648,7 +1740,7 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
   const target = await scopeFromParams(ctx, viewer.companyId, me ? { ...params, client: null } : params);
   assertOwnTarget(viewer, target.scope);
   const scope: ClientScope = target.scope;
-  const [config, accounts, posts, destinations, templates, media, feeds, inbox, agent, pickers, experiments, stats, policy] = await Promise.all([
+  const [config, accounts, posts, destinations, templates, media, feeds, inbox, agent, pickers, experiments, stats, policy, notScheduledDue72h] = await Promise.all([
     loadSocialConfig(ctx, viewer.companyId),
     me ? listPersonalAccounts(ctx, viewer.companyId, me) : listAccounts(ctx, viewer.companyId, scope),
     me ? listPersonalPosts(ctx, viewer.companyId, me, { limit: 300 }) : listPosts(ctx, viewer.companyId, { limit: 300, scope }),
@@ -1666,6 +1758,8 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
     me ? Promise.resolve(emptyStats()) : scopeStats(ctx, viewer.companyId, scope),
     // Who approves posts in this scope (the page shows it and a person can change it).
     getPolicy(ctx, viewer.companyId, scope),
+    // Not-scheduled posts due in 72 h: counted in SQL, because the posts above are capped at 300 by created_at.
+    countNotScheduledDue72h(ctx, viewer.companyId, scope, me),
   ]);
   const accountMap = await accountsFor(ctx, viewer.companyId, accounts, destinations);
   const byPost = groupByPost(destinations);
@@ -1713,6 +1807,7 @@ export async function loadSnapshot(ctx: PluginContext, viewer: Viewer, params: R
     }),
     accounts: accounts.filter((a) => accountVisible(viewer, a)).map(publicAccount),
     posts: posts.filter((p) => postVisible(viewer, p)).map((p) => postOut(p, byPost.get(p.id) ?? [], accountMap)),
+    notScheduledDue72h,
     templates: templates.map((t) => ({ id: t.id, name: t.name, body: t.body, platform: t.platform })),
     media: media.map(assetOut),
     feeds: feeds.map(feedOut),

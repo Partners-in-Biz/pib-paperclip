@@ -1096,6 +1096,153 @@ executor; other migrations remain transactional
 per file. Apply these migrations through `pnpm db:migrate` using a direct
 connection, before enabling the new server and UI.
 
+## The people of a task
+
+Migration 0468 (PAR-16697 stage 1a) adds `issue_access_people` and
+`run_access_tasks`. A live `issue_access_people` row (`removed_at` null) names
+a person whose request led to the task (`kind = 'person'`) or marks an agent
+write that no run proved (`kind = 'unproven_write'`, no user). There is one live
+row per task and user and one live unproven row per task. `run_access_tasks`
+lists the tasks a run works on; stage 1b writes it.
+
+Only `addTaskPeople` (`server/src/services/issue-access-people.ts`) writes
+people, inside the transaction of the action that caused it, so a failed people
+write fails the action. It only adds. The person actions that call it are task
+create (the creator, the parent's list and the list of the caller's run, proven
+by its own run token only; `originRunId` stays audit data), an update that
+assigns, edits the title or description, reopens or re-parents (the new
+parent's list too), a person's checkout to another agent, a comment, comment
+edit or removal, a document write, restore or delete, an attachment added or
+removed, an interaction answer (through `resolveTaskInteraction`), a tree
+restore, and a member archive's reassignment. A status, label or priority change
+adds nobody. `issue-access-people-structural.test.ts` fails when a write to a
+task's title, description, assignee or parent appears outside its listed
+functions. Company imports leave their people to the backfill.
+
+The owner take-over (`POST /api/issues/:id/access-people/take-over`, stage 2)
+is the only remover. A signed-in owner calls it (an instance admin counts as
+owner, as in `assertCompanyOwner`); agents, agent keys, run tokens and board
+keys are refused. `takeOverTaskPeople` stamps `removed_at` and
+`removed_by_user_id` on the live rows of every person who is not an active
+owner, and on the live unproven row, for the task and its open subtasks. It
+writes one `issue.access_taken_over` activity entry per task. Rows are never
+deleted: to undo a take-over, clear `removed_at` and `removed_by_user_id` on the
+rows it stamped (a row whose person has acted again since has a newer live
+row; leave that one removed). A member who acts after the take-over gets a new
+live row through the normal person actions.
+
+On the same tasks the take-over also clears `continuation_identity_context_id`
+and `origin_identity_context_id` when the context names a person (responsible
+or class person) who is not an active owner (PAR-18224). The next wake of a
+task inherits that context, and classing it would put the removed person back
+though he did nothing. The activity entry records the cleared ids under
+`clearedIdentityContexts`; an undo writes them back. Run classing links the run
+to its task once, for the context the run ends up working under, so an
+inherited context that a later revision replaces (for example by the owner's
+comment) never puts its person on the task.
+
+### The reader at call time
+
+Migration 0469 (PAR-16697 stage 1c) adds `run_identity_contexts.plugin_caller_version`.
+Classing writes version 2 on every new identity row; a null or older version
+means the row predates the run-to-task links. The one reader,
+`pluginCallerForRun` (`server/src/services/member-restriction/plugin-acting-person.ts`),
+answers on every plugin call with the stored class and the run's people, read
+then: the live person rows of every task in `run_access_tasks` for the run and
+of its wake's task, the person who caused the wake, the run's class person and
+the class person of each run its classing took links over from (retried run,
+helper parent, causing agent run). It sends them as `onBehalfOfPeople`. It
+lowers the kind to `none` when the call is not proven to be that run (only the
+run's own token: `runProven` on a gateway session, `agent_jwt` for that run on
+plugin routes and actions), the run is not `running`, a linked task has a live
+unproven row, a source run cannot be read (or an agent wake names none), or the
+row predates version 2. `onBehalfOfUserId` and `onBehalfOfRestricted` are
+unchanged. Rollback: revert the deploy; the column stays, unread.
+
+### Backfill of the people of a task
+
+Tasks from before migration 0468 have nobody on them. A one-off command fills
+them (PAR-16697 stage 1, PAR-17370). It is the only other writer of the table
+and only inserts `kind = 'person'`, `source = 'backfill'` rows. For every task
+of every status it takes the creator, the task's person
+(`issues.responsible_user_id`), comment authors, users who set an assignee or
+checked the task out (activity log), the creating run's person
+(`issues.origin_run_id`: the run's `responsible_user_id` and its classed plugin
+caller) and the old 12-level creator search, then copies each task's live list
+down its tree with no depth limit.
+
+A pair that already has any row, live or removed, is skipped, so a second run
+adds nothing and a person an owner removed is never put back. Unproven-write
+rows are not copied. Each batch is one short `INSERT` (500 rows by default); no
+transaction spans the run. The dry run only reads.
+
+```sh
+# counts per source, writes nothing
+pnpm issue-access-people:backfill -- --dry-run
+# the backfill; run it again to prove it adds 0 rows
+pnpm issue-access-people:backfill
+# options: --company <company-id>, --batch-size <rows per insert>
+```
+
+Each run prints the live person rows per source before and after, the new rows
+each finder found (a row can be found by several), and how many new rows name
+a person who is not an active member of the task's company. Run it after the
+stage 1a write functions are live, so tasks created during the run are covered.
+Rollback: none needed before stage 3, as no guard reads the rows. To remove
+them anyway, export them, then `DELETE FROM issue_access_people WHERE source =
+'backfill'`; a person whose later action met an existing backfill row (and so
+added no row of its own) leaves the task too, so do this only before stage 3.
+
+### Shadow check
+
+PAR-16697 stage 1d (PAR-17369) compares the list of people with the old way of
+finding a run's person, before any guard reads the list (stage 3). It changes
+no class, list or access.
+
+When core classes a run `agent_service` and the run's people are empty (no
+class or wake person, and no live person row on any task the run is linked
+to), `server/src/services/plugin-caller-shadow-check.ts` computes the old answer
+for those tasks: every creator and every `responsible_user_id` on the task's
+whole parent chain (`creator_search`, `task_person`; a superset of the 12-level
+search, which by construction finds nobody for an `agent_service` run), the
+creating run's person (`creating_run`), and the agent's last run on the task
+when it was classed `person` (`agent_last_run`). An active member of the
+company whose role is not `owner` or `admin` in that answer is a mismatch. The
+check runs in a savepoint at the end of the classing; a failure is logged
+("plugin caller shadow check failed") and the classing commits.
+
+A mismatch is one `activity_log` row per classed run revision: action
+`run.plugin_caller_shadow_mismatch`, actor `system` /
+`plugin-caller-shadow-check`, entity `heartbeat_run` (the run id), `details`
+with the class, the linked tasks and the members found (task, user, role,
+finder, depth). Count them, for the stage 3 window:
+
+```sql
+SELECT company_id, count(*) AS mismatches, count(DISTINCT run_id) AS runs
+FROM activity_log
+WHERE action = 'run.plugin_caller_shadow_mismatch'
+  AND created_at >= now() - interval '48 hours'
+GROUP BY company_id;
+```
+
+The same comparison over every open task (status not `done` or `cancelled`)
+with no live person row is read-only:
+
+```sh
+# exit 0: none; exit 2: lists the tasks; exit 1: error
+pnpm plugin-caller:shadow-check
+# options: --company <company-id>, --json
+```
+
+The two counts are not the same check. The run check reads only the classed
+agent's own session on the task (`agent_last_run`); the open-task query reads
+the session of every agent on the task, so it can name a member the run check
+never sees. A zero in one count is not a zero in the other: stage 3's entry
+conditions need both at zero, or each mismatch explained.
+
+An `origin_run_id` that is not a uuid finds no creating run; the check does
+not fail on it.
+
 ## Migration snapshots
 
 `drizzle-kit generate` diffs `packages/db/src/schema/` against the newest snapshot in `packages/db/src/migrations/meta/`. That snapshot must describe the schema that every migration produces when they run in order. A snapshot that drifts from the schema makes the *next* migration wrong, because `generate` folds the drift into it. The drift can add a column that an earlier migration already created, which makes that migration fail on a fresh database. It can also drop a column that the schema still uses.

@@ -30,6 +30,9 @@ const manifest: PaperclipPluginManifestV1 = {
     "issues.wakeup",
     // The done-check comments on a reply issue it reopens (what is still missing).
     "issue.comments.create",
+    // Auto-attach inbound email files to Reply-needed issues and support attach-to-issue (deduping via listAttachments).
+    "issue.attachments.read",
+    "issue.attachments.write",
     "database.namespace.migrate",
     "database.namespace.read",
     "database.namespace.write",

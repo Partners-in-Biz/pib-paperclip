@@ -5,6 +5,7 @@ import { Check, Copy, ExternalLink, Globe, Paperclip, Plug, Terminal } from "luc
 import { publicMcpApi } from "@/api/publicMcp";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { useCompany } from "@/context/CompanyContext";
+import { useMemberRestriction } from "@/context/MemberRestrictionContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { Link } from "@/lib/router";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -30,9 +31,10 @@ function AssistantIcon({ assistant }: { assistant: Assistant }) {
 
 export function useAssistantConnections(poll = false) {
   const { selectedCompanyId } = useCompany();
+  const { enforced } = useMemberRestriction();
   const query = useQuery({
     queryKey: connectionsKey, queryFn: publicMcpApi.connections,
-    enabled: Boolean(selectedCompanyId), refetchInterval: poll ? 5000 : false,
+    enabled: Boolean(selectedCompanyId) && !enforced, refetchInterval: poll ? 5000 : false,
   });
   const view = useQueryView(query);
   return {

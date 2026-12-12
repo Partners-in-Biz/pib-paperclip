@@ -19,7 +19,7 @@
  */
 import { agentsWithoutPluginTools, askCardProblems, checkEffectParams, memoryGrantAsk, MEMORY_GRANT_EFFECT_KEY, memoryGrantEffect, registerAskEffect, type AskEffectHandler } from "@partnersinbiz/pib-plugin-kit";
 import { askComment, type AskEffect } from "./ask-model.js";
-import { insertAsk, newAskId, setCommentId, type AskRow } from "./asks.js";
+import { insertAsk, newAskId, openAskForIssue, setCommentId, type AskRow } from "./asks.js";
 import { assignableUser, ORIGIN, ORIGIN_ID } from "./constants.js";
 import { getRoles } from "./db.js";
 import type { Env } from "./env.js";
@@ -104,22 +104,35 @@ export async function openCockpitAsk(env: Env, companyId: string, spec: { origin
   if (problems.length > 0) return { action: "skipped", reason: problems.join(" ") };
   const open = await env.ctx.db.query<Record<string, unknown>>(`SELECT id, issue_id FROM ${ASKS} WHERE company_id = $1 AND source = 'cockpit' AND status = 'open' AND effect ->> 'key' = $2 LIMIT 1`, [companyId, spec.card.effect.key]);
   if (open[0]) return { action: "exists", reason: "That question is already open." };
+  const opened = await raiseCockpitCard(env, companyId, owner, { title: spec.title, originId: `${ORIGIN_ID.ask}${spec.originKey}:${companyId}:${env.now().toISOString().slice(0, 10)}`, card: spec.card, issueId: null });
+  return { action: "opened", ...opened };
+}
+
+/** The issue for the owner (in review, unless an existing issue is adopted), the ask row and the question comment. Shared by both card kinds. */
+async function raiseCockpitCard(
+  env: Env,
+  companyId: string,
+  owner: string,
+  spec: { title: string; originId: string; card: Omit<CockpitCard, "effect"> & { effect: AskEffect | null }; description?: string | null; issueId: string | null },
+): Promise<{ askId: string; issueId: string }> {
   const route = routeFromRoles(await currentRoles(env, companyId), ["operator"]);
   const company = await env.ctx.companies.get(companyId).catch(() => null);
   const prefix = company?.issuePrefix ?? null;
   const now = env.now().toISOString();
   const operator = route.assigneeAgentId ? await env.ctx.agents.get(route.assigneeAgentId, companyId).catch(() => null) : null;
   const body = askComment({ ask: { ...spec.card, dueBy: null }, agentName: operator ? String(operator.name ?? "the Operator") : "the Operator", from: "the Cockpit", clientLabel: null, prefix });
-  const issue = await env.ctx.issues.create({
-    companyId,
-    title: spec.title,
-    description: `${spec.card.question}\n\n${spec.card.why}\n\nRaised by the Cockpit${operator ? `; your answer goes back to ${String(operator.name ?? "the Operator")}` : ""}. Reply with your answer in a comment on this issue.`,
-    status: "in_review",
-    priority: "medium",
-    assigneeUserId: owner,
-    originKind: ORIGIN.ask as `plugin:${string}`,
-    originId: `${ORIGIN_ID.ask}${spec.originKey}:${companyId}:${now.slice(0, 10)}`,
-  });
+  const issue = spec.issueId
+    ? { id: spec.issueId, identifier: ((await env.ctx.issues.get(spec.issueId, companyId).catch(() => null)) as { identifier?: string | null } | null)?.identifier ?? null }
+    : await env.ctx.issues.create({
+        companyId,
+        title: spec.title,
+        description: `${spec.description ?? `${spec.card.question}\n\n${spec.card.why}`}\n\nRaised by the Cockpit${operator ? `; your answer goes back to ${String(operator.name ?? "the Operator")}` : ""}. Reply with your answer in a comment on this issue.`,
+        status: "in_review",
+        priority: "medium",
+        assigneeUserId: owner,
+        originKind: ORIGIN.ask as `plugin:${string}`,
+        originId: spec.originId,
+      });
   const row: AskRow = {
     id: newAskId(),
     companyId,
@@ -168,7 +181,78 @@ export async function openCockpitAsk(env: Env, companyId: string, spec: { origin
     return null;
   });
   await setCommentId(env, row, comment ? String((comment as { id?: unknown }).id ?? "") || null : null);
-  return { action: "opened", askId: row.id, issueId: issue.id };
+  return { askId: row.id, issueId: issue.id };
+}
+
+// ---------------------------------------------------------------------------
+// Decision cards with no effect (PAR-17962 Q&A 17)
+// ---------------------------------------------------------------------------
+
+/**
+ * A card with no effect: the owner's answer goes straight back to the Operator (asks.ts `handBack`), nothing
+ * runs. It is NOT deduped on an effect key (it has none; a placeholder key would make an answer run
+ * `startEffect`): its issue carries a fixed origin id, and the open card is the open ask on an open issue
+ * with that origin id.
+ */
+export type CockpitDecisionCard = Omit<CockpitCard, "kind" | "effect">;
+
+export type CockpitDecisionResult = { action: "opened" | "exists"; askId: string; issueId: string } | { action: "skipped"; reason: string };
+
+const OPEN_ISSUE_STATUSES = new Set(["backlog", "todo", "in_progress", "in_review", "blocked"]);
+
+/**
+ * The open card on `originId`: the open issues with exactly that origin id, then the open ask on one of them.
+ * `orphanIssueId`: an open issue with that origin id that has no ask row at all (the issue was created and
+ * the run stopped before the ask was written); the next open adopts it instead of creating a second issue.
+ */
+export async function findCockpitDecision(env: Env, companyId: string, originId: string): Promise<{ ask: AskRow | null; orphanIssueId: string | null }> {
+  const issues = await env.ctx.issues.list({ companyId, originKind: ORIGIN.ask as `plugin:${string}`, originId, limit: 100 });
+  let orphanIssueId: string | null = null;
+  for (const issue of issues) {
+    if (issue.originId !== originId || !OPEN_ISSUE_STATUSES.has(String(issue.status))) continue;
+    const ask = await openAskForIssue(env, companyId, issue.id);
+    if (ask) return { ask, orphanIssueId: null };
+    if (orphanIssueId) continue;
+    const any = await env.ctx.db.query<Record<string, unknown>>(`SELECT id FROM ${ASKS} WHERE company_id = $1 AND issue_id = $2 LIMIT 1`, [companyId, issue.id]);
+    if (!any[0]) orphanIssueId = issue.id;
+  }
+  return { ask: null, orphanIssueId };
+}
+
+/** Opens one effect-less decision card for the owner on `originId`, unless one is open there already. */
+export async function openCockpitDecision(env: Env, companyId: string, spec: { originId: string; title: string; description?: string | null; card: CockpitDecisionCard }): Promise<CockpitDecisionResult> {
+  const roles = await getRoles(env.ctx, companyId);
+  const owner = assignableUser(roles?.ownerUserId ?? null);
+  if (!owner) return { action: "skipped", reason: "No owner is set, so there is nobody to ask." };
+  const problems = askCardProblems({ kind: "decision", links: spec.card.links, steps: spec.card.steps, effect: null });
+  if (problems.length > 0) return { action: "skipped", reason: problems.join(" ") };
+  const found = await findCockpitDecision(env, companyId, spec.originId);
+  if (found.ask) return { action: "exists", askId: found.ask.id, issueId: found.ask.issueId };
+  const opened = await raiseCockpitCard(env, companyId, owner, { title: spec.title, originId: spec.originId, description: spec.description ?? null, card: { ...spec.card, kind: "decision", effect: null }, issueId: found.orphanIssueId });
+  return { action: "opened", ...opened };
+}
+
+/** A new text for an open effect-less card (its list changed): the ask row, the issue's title and body, and one comment saying what changed. */
+export async function updateCockpitDecision(env: Env, ask: Pick<AskRow, "id" | "companyId" | "issueId">, spec: { title: string; description?: string | null; card: CockpitDecisionCard; comment: string }): Promise<boolean> {
+  const now = env.now().toISOString();
+  const res = await env.ctx.db.execute(
+    `UPDATE ${ASKS} SET issue_title = $3, question = $4, why = $5, options = $6::jsonb, links = $7::jsonb, steps = $8::jsonb, updated_at = $9 WHERE company_id = $1 AND id = $2 AND status = 'open' AND effect IS NULL`,
+    [ask.companyId, ask.id, spec.title, spec.card.question, spec.card.why, JSON.stringify(spec.card.options), JSON.stringify(spec.card.links), JSON.stringify(spec.card.steps), now],
+  );
+  if (Number((res as { rowCount?: unknown } | undefined)?.rowCount ?? 1) === 0) return false;
+  await env.ctx.issues.update(ask.issueId, { title: spec.title, ...(spec.description ? { description: spec.description } : {}) }, ask.companyId).catch((error) => env.ctx.logger.info("Cockpit card: the issue text was not updated", { issueId: ask.issueId, error: message(error) }));
+  await env.ctx.issues.createComment(ask.issueId, spec.comment, ask.companyId).catch(() => undefined);
+  return true;
+}
+
+/** Resolves one open Cockpit card by its ask id: the ask is resolved, the issue gets the note and is closed. False when it was no longer open. */
+export async function resolveCockpitAsk(env: Env, ask: Pick<AskRow, "id" | "companyId" | "issueId">, note: string): Promise<boolean> {
+  const now = env.now().toISOString();
+  const res = await env.ctx.db.execute(`UPDATE ${ASKS} SET status = 'resolved', closed_at = $3, updated_at = $3 WHERE company_id = $1 AND id = $2 AND status = 'open'`, [ask.companyId, ask.id, now]);
+  if (Number((res as { rowCount?: unknown } | undefined)?.rowCount ?? 1) === 0) return false;
+  await env.ctx.issues.createComment(ask.issueId, note, ask.companyId).catch(() => undefined);
+  await env.ctx.issues.update(ask.issueId, { status: "done" }, ask.companyId).catch(() => undefined);
+  return true;
 }
 
 /** Days before agents already asked about are asked about again (a no is a no for a while). */
@@ -256,11 +340,6 @@ export async function ensureCockpitAsks(env: Env, companyId: string): Promise<Re
 /** Closes the Cockpit's own open questions for an effect (the owner did the thing another way): the ask is resolved and its issue closed. */
 export async function resolveOpenCockpitAsks(env: Env, companyId: string, effectKey: string, note: string): Promise<number> {
   const rows = await env.ctx.db.query<Record<string, unknown>>(`SELECT id, issue_id FROM ${ASKS} WHERE company_id = $1 AND source = 'cockpit' AND status = 'open' AND effect ->> 'key' = $2`, [companyId, effectKey]);
-  const now = env.now().toISOString();
-  for (const r of rows) {
-    await env.ctx.db.execute(`UPDATE ${ASKS} SET status = 'resolved', closed_at = $3, updated_at = $3 WHERE company_id = $1 AND id = $2 AND status = 'open'`, [companyId, String(r.id), now]);
-    await env.ctx.issues.createComment(String(r.issue_id), note, companyId).catch(() => undefined);
-    await env.ctx.issues.update(String(r.issue_id), { status: "done" }, companyId).catch(() => undefined);
-  }
+  for (const r of rows) await resolveCockpitAsk(env, { id: String(r.id), companyId, issueId: String(r.issue_id) }, note);
   return rows.length;
 }

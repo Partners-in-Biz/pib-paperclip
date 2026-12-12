@@ -1,13 +1,20 @@
 import type { CSSProperties } from "react";
 import {
+  normalizeEntityMentionPrefix,
   parseAgentMentionHref,
+  parseArtifactMentionHref,
+  parseCanvasMentionHref,
+  parseDocMentionHref,
+  parseEntityMentionHref,
   parseIssueReferenceHref,
+  parseNoteMentionHref,
   parseProjectMentionHref,
   parseRoutineMentionHref,
   parseSkillMentionHref,
   parseUserMentionHref,
   resolveAgentAppearance,
   type AgentAppearance,
+  type ArtifactMentionSource,
 } from "@paperclipai/shared";
 import { agentAvatarUrl } from "@/lib/agent-avatar-url";
 import { hexToRgb, pickTextColorForPillBg } from "./color-contrast";
@@ -40,6 +47,32 @@ export type ParsedMentionChip =
   | {
       kind: "routine";
       routineId: string;
+    }
+  | {
+      kind: "canvas";
+      canvasId: string;
+    }
+  | {
+      kind: "note";
+      noteId: string;
+    }
+  | {
+      kind: "doc";
+      documentId: string;
+      href: string | null;
+    }
+  | {
+      kind: "artifact";
+      source: ArtifactMentionSource;
+      artifactId: string;
+      href: string | null;
+    }
+  | {
+      kind: "entity";
+      pluginKey: string;
+      entityKind: string;
+      entityId: string;
+      href: string | null;
     };
 
 export function parseMentionChipHref(href: string): ParsedMentionChip | null {
@@ -98,6 +131,52 @@ export function parseMentionChipHref(href: string): ParsedMentionChip | null {
     };
   }
 
+  const canvas = parseCanvasMentionHref(href);
+  if (canvas) {
+    return {
+      kind: "canvas",
+      canvasId: canvas.canvasId,
+    };
+  }
+
+  const note = parseNoteMentionHref(href);
+  if (note) {
+    return {
+      kind: "note",
+      noteId: note.noteId,
+    };
+  }
+
+  const doc = parseDocMentionHref(href);
+  if (doc) {
+    return {
+      kind: "doc",
+      documentId: doc.documentId,
+      href: doc.href,
+    };
+  }
+
+  const artifact = parseArtifactMentionHref(href);
+  if (artifact) {
+    return {
+      kind: "artifact",
+      source: artifact.source,
+      artifactId: artifact.artifactId,
+      href: artifact.href,
+    };
+  }
+
+  const entity = parseEntityMentionHref(href);
+  if (entity) {
+    return {
+      kind: "entity",
+      pluginKey: entity.pluginKey,
+      entityKind: entity.entityKind,
+      entityId: entity.entityId,
+      href: entity.href,
+    };
+  }
+
   return null;
 }
 
@@ -121,6 +200,9 @@ export function mentionChipInlineStyle(mention: ParsedMentionChip): CSSPropertie
 export function applyMentionChipDecoration(element: HTMLElement, mention: ParsedMentionChip) {
   clearMentionChipDecoration(element);
   element.dataset.mentionKind = mention.kind;
+  if (mention.kind === "entity") {
+    element.dataset.mentionEntityPrefix = normalizeEntityMentionPrefix(mention.entityKind);
+  }
   element.setAttribute("contenteditable", "false");
   element.classList.add("paperclip-mention-chip", `paperclip-mention-chip--${mention.kind}`);
   if (mention.kind === "project") {
@@ -142,6 +224,7 @@ export function applyMentionChipDecoration(element: HTMLElement, mention: Parsed
 
 export function clearMentionChipDecoration(element: HTMLElement) {
   delete element.dataset.mentionKind;
+  delete element.dataset.mentionEntityPrefix;
   element.classList.remove(
     "paperclip-mention-chip",
     "paperclip-mention-chip--agent",
@@ -150,6 +233,11 @@ export function clearMentionChipDecoration(element: HTMLElement) {
     "paperclip-mention-chip--routine",
     "paperclip-mention-chip--user",
     "paperclip-mention-chip--skill",
+    "paperclip-mention-chip--canvas",
+    "paperclip-mention-chip--note",
+    "paperclip-mention-chip--doc",
+    "paperclip-mention-chip--artifact",
+    "paperclip-mention-chip--entity",
     "paperclip-project-mention-chip",
   );
   element.removeAttribute("contenteditable");

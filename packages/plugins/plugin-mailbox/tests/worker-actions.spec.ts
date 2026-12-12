@@ -24,6 +24,7 @@ async function boot(data: { accounts?: Row[]; crm_companies?: Row[]; delegations
       if (sql.includes(`FROM ${NAMESPACE}.accounts WHERE company_id = $1 ORDER BY address`)) return rows.accounts;
       if (sql.includes(`FROM ${NAMESPACE}.crm_companies WHERE company_id = $1 AND id = $2`)) return rows.crm_companies.filter((r) => r.id === params[1]);
       if (sql.includes(`FROM ${NAMESPACE}.delegations WHERE account_id = $1 AND agent_id = $2`)) return rows.delegations.filter((r) => r.account_id === params[0] && r.agent_id === params[1]);
+      if (sql.includes(`FROM ${NAMESPACE}.delegations WHERE company_id = $1`)) return rows.delegations;
       return [];
     },
     async execute(sql: string, params: unknown[] = []) {
@@ -91,6 +92,80 @@ describe("removing and granting access", () => {
     // Sending is only ever on when the person says so.
     await act("mailbox.create-delegation", { accountId: "acc-1", agentId: "agent-x", canSend: true });
     expect(executed.filter((e) => e.sql.includes("INSERT INTO") && e.sql.includes(".delegations AS d")).at(-1)!.params.slice(4, 7)).toEqual([true, true, true]);
+  });
+
+  it("copying access mirrors every agent's exact read/draft/send permissions onto another mailbox and refuses agents or invalid targets", async () => {
+    const clientBox = account("acc-velox", "hello@veloxmath.com", { client_kind: "company", client_ref: "crm-velox" });
+    const sendOnly = account("acc-esp", "hello@mail.veloxmath.com", { provider: "ses", token_sealed: null });
+    const sourceDelegations = [
+      { id: "d1", account_id: "acc-1", agent_id: "agent-ceo", can_read: true, can_draft: true, can_send: true, source: "manual", granted_by: "user-peet" },
+      { id: "d2", account_id: "acc-1", agent_id: "agent-am", can_read: true, can_draft: true, can_send: false, source: "ask", granted_by: "user-peet" },
+      { id: "d3", account_id: "acc-1", agent_id: "agent-eng", can_read: false, can_draft: true, can_send: false, source: "manual", granted_by: "user-peet" },
+      // Delegation on a third mailbox must not be copied.
+      { id: "d4", account_id: "acc-other", agent_id: "agent-other", can_read: true, can_draft: true, can_send: true, source: "manual", granted_by: "user-peet" },
+    ];
+    const { act, executed } = await boot({ accounts: [own, clientBox, sendOnly], delegations: sourceDelegations });
+
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-1", toAccountId: "acc-velox" }, { type: "agent", agentId: "agent-evil" })).rejects.toThrow(/board users/);
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-1", toAccountId: "acc-1" })).rejects.toThrow(/two different mailboxes/);
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-1", toAccountId: "acc-missing" })).rejects.toThrow(/Mailbox not found/);
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-1", toAccountId: "acc-esp" })).rejects.toThrow(/Send-only email provider/);
+    expect(executed).toEqual([]);
+
+    const out = await act("mailbox.copy-delegations", { fromAccountId: "acc-1", toAccountId: "acc-velox" });
+    expect(out).toEqual({ fromAccountId: "acc-1", toAccountId: "acc-velox", copied: 3 });
+
+    const inserts = executed.filter((e) => e.sql.includes(`INSERT INTO ${NAMESPACE}.delegations AS d`));
+    expect(inserts.map((e) => e.params.slice(2))).toEqual([
+      ["acc-velox", "agent-ceo", true, true, true, "manual", "user-peet"],
+      ["acc-velox", "agent-am", true, true, false, "manual", "user-peet"],
+      ["acc-velox", "agent-eng", false, true, false, "manual", "user-peet"],
+    ]);
+    const removalClears = executed.filter((e) => e.sql.includes(`DELETE FROM ${NAMESPACE}.delegation_removals`));
+    expect(removalClears.map((e) => e.params)).toEqual([
+      ["acc-velox", "agent-ceo"],
+      ["acc-velox", "agent-am"],
+      ["acc-velox", "agent-eng"],
+    ]);
+  });
+
+  it("a non-admin member can manage agent access on their own mailbox (even under linked scope) but not on mailboxes they do not manage", async () => {
+    const steanBox = account("acc-stean", "stean@partnersinbiz.online", { owner_user_id: "user-stean", visibility: "private" });
+    const sharedBox = account("acc-shared", "hello@partnersinbiz.online", { owner_user_id: "agent:op", visibility: "shared", shared_with_user_ids: [] });
+    const peetPrivate = account("acc-peet-priv", "peet@partnersinbiz.online", { owner_user_id: "user-peet", visibility: "private" });
+    const sharedDelegations = [
+      { id: "d1", account_id: "acc-shared", agent_id: "agent-op", can_read: true, can_draft: true, can_send: false, source: "manual", granted_by: "user-peet" },
+    ];
+    const { harness, act, executed } = await boot({ accounts: [steanBox, sharedBox, peetPrivate], delegations: sharedDelegations });
+    (harness.ctx as unknown as { access: { members: { list: () => Promise<unknown[]> } } }).access = {
+      members: {
+        list: async () => [
+          { principalType: "user", principalId: "user-peet", membershipRole: "owner", status: "active" },
+          { principalType: "user", principalId: "user-stean", membershipRole: "operator", status: "active" },
+        ],
+      },
+    };
+    const stean = { type: "user" as const, userId: "user-stean" };
+    const peet = { type: "user" as const, userId: "user-peet" };
+
+    // Stean can grant, copy onto, and remove agent access on his own private mailbox.
+    expect(await act("mailbox.create-delegation", { accountId: "acc-stean", agentId: "agent-sean" }, stean)).toMatchObject({ canRead: true, canDraft: true, canSend: false });
+    expect(await act("mailbox.copy-delegations", { fromAccountId: "acc-shared", toAccountId: "acc-stean" }, stean)).toEqual({
+      fromAccountId: "acc-shared",
+      toAccountId: "acc-stean",
+      copied: 1,
+    });
+    expect(await act("mailbox.remove-delegation", { accountId: "acc-stean", agentId: "agent-sean" }, stean)).toEqual({ removed: true });
+
+    const beforeBlocked = executed.length;
+    // Stean cannot manage agent access on a shared company mailbox or another user's private mailbox.
+    await expect(act("mailbox.create-delegation", { accountId: "acc-shared", agentId: "agent-sean" }, stean)).rejects.toThrow(/do not have permission to manage/);
+    await expect(act("mailbox.remove-delegation", { accountId: "acc-shared", agentId: "agent-op" }, stean)).rejects.toThrow(/do not have permission to manage/);
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-stean", toAccountId: "acc-shared" }, stean)).rejects.toThrow(/do not have permission to manage/);
+    await expect(act("mailbox.copy-delegations", { fromAccountId: "acc-peet-priv", toAccountId: "acc-stean" }, stean)).rejects.toThrow(/Mailbox not found/);
+    // Even an owner cannot change delegations on another person's private mailbox.
+    await expect(act("mailbox.create-delegation", { accountId: "acc-stean", agentId: "agent-sean" }, peet)).rejects.toThrow(/do not have permission to manage/);
+    expect(executed.length).toBe(beforeBlocked);
   });
 });
 

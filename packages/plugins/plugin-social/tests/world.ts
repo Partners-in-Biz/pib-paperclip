@@ -14,6 +14,10 @@ export interface WorldOptions {
   policy?: { require_reviewer?: boolean; require_owner?: boolean; require_client?: boolean; link_expiry_days?: number } | null;
   client?: { kind: "company" | "contact"; id: string; name: string } | null;
   reviewIssue?: string | null;
+  /** The agent the review issue is assigned to (default: nobody). */
+  reviewIssueAssignee?: string | null;
+  /** The Reviewer's status in the roles copy (default idle). */
+  reviewerStatus?: string;
   scheduledAt?: string | null;
   /** The approval page health answer (`/health`). */
   pageOk?: boolean;
@@ -100,7 +104,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
       state: {
         get: vi.fn(async (key: { namespace?: string; stateKey: string }) => {
           if (key.namespace === "pib-cockpit" && key.stateKey === "roles") {
-            return { companyId: "co", operatorAgentId: "ag-op", operatorStatus: "idle", reviewerAgentId: opts.reviewer ?? null, reviewerStatus: opts.reviewer ? "idle" : null, ownerUserId: "owner-1", reviewOutward: Boolean(opts.reviewer), team: opts.accountManager ? { "account-manager": { agentId: opts.accountManager, status: "idle" } } : {}, updatedAt: "2026-10-01T00:00:00Z" };
+            return { companyId: "co", operatorAgentId: "ag-op", operatorStatus: "idle", reviewerAgentId: opts.reviewer ?? null, reviewerStatus: opts.reviewer ? opts.reviewerStatus ?? "idle" : null, ownerUserId: "owner-1", reviewOutward: Boolean(opts.reviewer), team: opts.accountManager ? { "account-manager": { agentId: opts.accountManager, status: "idle" } } : {}, updatedAt: "2026-10-01T00:00:00Z" };
           }
           if (key.namespace === "pib-hire") return socialAgent ? { agentId: socialAgent } : null;
           if (key.namespace === "pib-kit" && key.stateKey === "client-projects:company:c1" && opts.clientProjects) return { projectIds: opts.clientProjects, updatedAt: "2026-10-03T00:00:00Z" };
@@ -119,7 +123,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
       },
       http: { fetch: vi.fn(async () => (opts.pageOk === false ? new Response("down", { status: 502 }) : new Response("ok", { status: 200 }))) },
       issues: {
-        get: vi.fn(async (id: string) => ({ id, status: issueStatus[id] ?? "todo", assigneeAgentId: null, assigneeUserId: null })),
+        get: vi.fn(async (id: string) => ({ id, status: issueStatus[id] ?? "todo", assigneeAgentId: opts.reviewIssueAssignee ?? null, assigneeUserId: null })),
         create: vi.fn(async (input: Record<string, unknown>) => {
           created.push(input);
           return { id: `iss-${created.length}` };
@@ -168,7 +172,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return outcomes.filter((o) => o.post_id === params[0]).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.round) - Number(a.round));
         }
         if (sql.includes(`FROM ${T("crm_contacts")}`)) return (opts.contacts ?? []).filter((c) => (sql.includes("= ANY(account_ids)") ? c.account_ids.includes(String(params[1])) : sql.includes("id = ANY") ? params[1] != null && String(params[1]).includes(c.id) : true));
-        if (sql.includes(`FROM ${T("crm_companies")}`)) return client?.kind === "company" ? [{ id: client.id, name: client.name, domain: "acme.test", lifecycle: "customer" }] : [];
+        if (sql.includes(`FROM ${T("crm_companies")}`)) return client?.kind === "company" ? [{ id: client.id, name: client.name, domain: "acme.test", lifecycle: "customer", services: ["social"] }] : [];
         if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("status = 'pending' AND content_hash = $3")) {
           return [{ n: String(links.filter((l) => l.post_id === params[0] && l.status === "pending" && l.content_hash === params[2] && Date.parse(String(l.expires_at)) > Date.now()).length) }];
         }
@@ -277,7 +281,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return 1;
         }
         if (sql.startsWith(`INSERT INTO ${T("review_outcomes")}`)) {
-          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], created_at: new Date(Date.now() + outcomes.length).toISOString() };
+          const row = { id: params[0], post_id: params[2], stage: params[3], outcome: params[4], round: params[5], content_hash: params[6], post_type: params[7], format: params[8], source: params[9], platforms: params[10], via: params[13], actor_user_id: params[14], actor_agent_id: params[15], actor_name: params[16], note: params[17], content_version: params[18] ?? null, created_at: new Date(Date.now() + outcomes.length).toISOString() };
           if (outcomes.some((o) => o.post_id === row.post_id && o.stage === row.stage && o.round === row.round)) return 0;
           outcomes.push(row);
           return 1;

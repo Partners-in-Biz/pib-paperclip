@@ -8,6 +8,7 @@ import { activeIssueInteractionCondition } from "./issue-question-context.js";
 // denied resource requests are audited too.
 const ISSUE_USER_PARTICIPATION_ACTIVITY_ACTIONS = [
   "issue.accepted_plan_decomposition_updated",
+  "issue.access_taken_over",
   "issue.admin_force_release",
   "issue.approval_linked",
   "issue.approval_unlinked",

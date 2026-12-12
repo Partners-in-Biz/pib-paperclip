@@ -28,11 +28,15 @@ const pureBuiltins = new Set(["assert", "assert/strict", "path", "path/posix", "
 // following local imports even for these files; helper changes affect all tests.
 const reviewedSetup = new Map([
   ["server/src/__tests__/setup-supertest.ts", {
-    hash: "99d7193927468e98b41255ea9a5e37b1a681f02b259c304f3af1a52304eed2bb",
+    hash: "03629f1ab66878a85591e2162fb95c6e32a4cf7c564e882b004cd57bbef46c94",
     external: ["supertest/lib/test.js"],
   }],
   ["server/src/__tests__/helpers/isolated-test-home.ts", {
-    hash: "bd5645dc590087f26b473beab06d5c3ddd7956a79949f0b3e9713f11897a0c1b",
+    hash: "a8428d575de15140a1ca1a047f7d5f560925b6fee82cee7f72e1436749be0665",
+    external: [],
+  }],
+  ["server/src/__tests__/helpers/test-run-root.global-setup.ts", {
+    hash: "451403887426ff17f332671abae3d15a7a3e91812502d72cc90d7209a595a7b1",
     external: [],
   }],
 ]);

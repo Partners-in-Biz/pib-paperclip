@@ -56,6 +56,7 @@ import { originFor } from "./origins.js";
 import { approvalLink, requestApproval, type MailApprovalHooks } from "./outbound.js";
 import { brandName, companyPrefix, crmLink, refOf } from "./refs.js";
 import { teamAssignee } from "./routing.js";
+import { isTeamMail, reopenOnClientReply } from "./support-drafts.js";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -485,7 +486,11 @@ export async function onSupportMail(
   contactMatch: (companyId: string, mail: MailReceived) => Promise<{ id: string } | null>,
   now = new Date(),
 ): Promise<string | null> {
-  if (!isSupportMail(mail)) return null;
+  // Mail between our own team never opens (or reopens) a client's case (PAR-17319).
+  if (isTeamMail(mail)) return null;
+  // The client answered while the case waited on them: open again, whatever the Mailbox sorted the reply as.
+  const reopened = await reopenOnClientReply(ctx, companyId, mail, (c, at) => applyStatus(c, "open", at, null), now);
+  if (!isSupportMail(mail)) return reopened;
   const found = await clientOfMail(ctx, companyId, mail, contactMatch);
   if (!found) return null;
   if (mail.threadId) {

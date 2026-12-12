@@ -15,6 +15,7 @@ import { validate } from "../middleware/validate.js";
 import { authorizationDeniedDetails, issueReadSqlCondition } from "../services/authorization.js";
 import { accessService, heartbeatService, instanceSettingsService, issueService, logActivity, statusCardService } from "../services/index.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
+import { provenActorRunId } from "../services/issue-access-people.js";
 import { assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 
 // Deadline provenance belongs to scheduling, not the public card contract.
@@ -114,6 +115,7 @@ export function statusCardRoutes(db: Db, opts: { heartbeat?: IssueAssignmentWake
           contextSource: "status_card_compile",
           requestedByActorType: actor.actorType === "agent" ? "agent" : "user",
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
           taskKey: `status-card:${cardId}`,
           rethrowOnError: true,
         });
@@ -145,6 +147,7 @@ export function statusCardRoutes(db: Db, opts: { heartbeat?: IssueAssignmentWake
           contextSource: "status_card_update",
           requestedByActorType: actor.actorType === "agent" ? "agent" : "user",
           requestedByActorId: actor.actorId,
+          causingRunId: provenActorRunId(req.actor),
           taskKey: `status-card:${cardId}`,
           rethrowOnError: true,
         });

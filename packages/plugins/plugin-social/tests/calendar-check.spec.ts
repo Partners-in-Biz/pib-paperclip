@@ -1,4 +1,4 @@
-/** The daily calendar check: missed proposals, unapproved posts for the next 48 hours, and copies with the same opening. */
+/** The calendar check findings: missed proposals and copies with the same opening (no upcoming list since PAR-17962 T5). */
 import { describe, expect, it } from "vitest";
 import { calendarCheckDescription, calendarFindings, localDayHour, openingOf, type CalendarRow } from "../src/calendar-check.js";
 import { calendarState } from "../src/ui/series.js";
@@ -8,7 +8,7 @@ const H = 3_600_000;
 const row = (id: string, status: string, offsetH: number, body: string, accounts = ["acc-fb"]): CalendarRow => ({ id: `${id}-0000000`, status, at: new Date(NOW + offsetH * H).toISOString(), body, scopeKey: "own", accounts });
 
 describe("calendarFindings", () => {
-  it("lists missed proposals and unapproved posts for the next 48 hours, never scheduled or published ones", () => {
+  it("lists missed proposals, never upcoming, scheduled or published ones", () => {
     const f = calendarFindings([
       row("a", "draft", -26, "Zetamac or Velox? Different jobs for different minds."),
       row("b", "review", -4, "Most bespoke software quotes start with a guess."),
@@ -18,7 +18,7 @@ describe("calendarFindings", () => {
       row("f", "draft", -24 * 20, "Too old to list any more as a missed one."),
     ], NOW);
     expect(f.missed.map((r) => r.id[0])).toEqual(["a", "b"]);
-    expect(f.upcoming.map((r) => r.id[0])).toEqual(["c"]);
+    expect(f).not.toHaveProperty("upcoming");
   });
 
   it("groups copies with the same opening, and flags two scheduled copies on one account", () => {
@@ -60,7 +60,7 @@ describe("localDayHour", () => {
 describe("calendarState (the calendar card)", () => {
   it("a scheduled post is solid; a draft is a dashed proposal; a passed proposal is missed", () => {
     expect(calendarState({ status: "scheduled", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: false });
-    expect(calendarState({ status: "draft", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: true, label: "draft · not scheduled" });
+    expect(calendarState({ status: "draft", scheduledAt: new Date(NOW + H).toISOString() }, NOW)).toMatchObject({ proposal: true, label: "Not scheduled: send for review" });
     expect(calendarState({ status: "review", scheduledAt: new Date(NOW - H).toISOString() }, NOW)).toMatchObject({ proposal: true, tone: "bad", label: "missed: in review, never approved" });
   });
 });

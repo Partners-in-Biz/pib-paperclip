@@ -5,8 +5,9 @@ import { boardLibrary } from "./board-library.js";
 import { boardScopeInput, boardTarget } from "./board-scope.js";
 import { assertExpectedClient, boardGenerationFor, boardGenerationState, boardRunFor, scopeForBoardRun } from "./board-generation.js";
 import { boardClientView, setBoardClient } from "./board-clients.js";
-import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets } from "./assets.js";
-import { archiveCanvas, canvasScope, createCanvas, getCanvas, listCanvases, saveCanvas } from "./canvas.js";
+import { assetBytesForPerson, assetFileForAgent, assetUrlForPerson, assetUrlsForPerson, getAssetRow, importFromAttachment, linkAsset, listAssets, savePngFromSvg, saveSvgVersion, uploadImageAsset } from "./assets.js";
+import { archiveCanvas, canvasScope, createCanvas, getCanvas, getCanvasForAgent, listCanvases, listCanvasesForAgent, saveCanvas, updateCanvasForAgent } from "./canvas.js";
+import { registerStudioCanvasCards } from "./canvas-cards.js";
 import { getRender } from "./video-edit/render-queue.js";
 import { videoEditScope } from "./video-edit/store.js";
 import { addComment, listComments, listVersions, restoreVersion, saveVersion } from "./canvas-versions.js";
@@ -216,6 +217,18 @@ async function runTool(ctx: PluginContext, name: string, params: Record<string, 
       const work = await workOf(ctx, run, params);
       return brandKitFor(ctx, companyId, await scopeForWork(ctx, companyId, scopeInput(params), work.projectId));
     }
+    case "canvas-list": {
+      const work = await workOf(ctx, run, params);
+      return listCanvasesForAgent(ctx, companyId, params, work.projectId);
+    }
+    case "canvas-get": {
+      const work = await workOf(ctx, run, {});
+      return getCanvasForAgent(ctx, companyId, String(params.canvasId ?? "").trim(), work.projectId);
+    }
+    case "canvas-update": {
+      const work = await workOf(ctx, run, {});
+      return updateCanvasForAgent(ctx, companyId, params, work.projectId);
+    }
     case "canvas-create-from-brief":
       return createFromBrief(ctx, params, run);
     case "canvas-write-text": {
@@ -234,6 +247,7 @@ const plugin = definePlugin({
     const guard = createAccessGuard(ctx, { pluginKey: PLUGIN_ID, table: STUDIO_ACCESS_TABLE });
     type ActionHandler = (params: Record<string, unknown>, context: PluginPerformActionContext) => Promise<unknown>;
     const action = (key: string, handler: ActionHandler) => guard.action(key, guardAction(handler, isStudioError));
+    registerStudioCanvasCards(ctx, guard.action);
     registerCrmProjection(ctx, ctx.db.namespace);
     registerClientProjectWatch(ctx);
     registerSocialMediaSync(ctx);
@@ -258,6 +272,11 @@ const plugin = definePlugin({
       const companyId = String(objectParams(params).companyId ?? "");
       if (!companyId) throw new StudioError("Company is required");
       return overview(ctx, companyId, actingRestriction(context?.actor));
+    });
+
+    ctx.data.register("task.studio.tab-visible", async (params) => {
+      const companyId = String(objectParams(params).companyId ?? "").trim();
+      return { visible: Boolean(companyId) };
     });
 
     action("set-cap", async (params, context) => {
@@ -504,6 +523,22 @@ const plugin = definePlugin({
       const p = objectParams(params);
       await openCanvas(me.companyId, p.canvasId, me.restriction);
       return saveLayoutPage(ctx, me.companyId, p, me.userId);
+    });
+    // Interactive Studio SVG Layer Editor (Nano Banana 3 svg_layering): save new SVG version or raster PNG export.
+    action("svg-save-version", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't save SVG edits. Ask a company owner for member access.", "forbidden");
+      return saveSvgVersion(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
+    });
+    action("svg-export-png", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't export assets. Ask a company owner for member access.", "forbidden");
+      return savePngFromSvg(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
+    });
+    action("upload-image", async (params, context) => {
+      const me = await person(context);
+      if (!canGenerate(me.role)) throw new StudioError("Viewers can look at Studio but can't upload images. Ask a company owner for member access.", "forbidden");
+      return uploadImageAsset(ctx, me.companyId, objectParams(params), { userId: me.userId, restriction: me.restriction });
     });
     // What agents wrote for Text cards, waiting for the open board to take them in.
     action("canvas-text-drafts", async (params, context) => {

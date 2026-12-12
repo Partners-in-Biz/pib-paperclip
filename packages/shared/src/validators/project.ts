@@ -139,6 +139,17 @@ export const updateProjectSchema = objectWithoutDefaults(
 
 export type UpdateProject = z.infer<typeof updateProjectSchema>;
 
+/**
+ * PAR-17397 4.5: `PUT /api/projects/:id/member-env`, a restricted member's own
+ * private env on a project. Each binding is checked by the server, which
+ * answers 422 naming the refused key.
+ */
+export const updateProjectMemberEnvSchema = z.object({
+  bindings: z.record(z.string(), z.unknown()),
+}).strict();
+
+export type UpdateProjectMemberEnv = z.infer<typeof updateProjectMemberEnvSchema>;
+
 export const addProjectAccessMemberSchema = z.object({
   subjectType: z.enum(["user", "agent"]),
   subjectId: z.string().min(1),

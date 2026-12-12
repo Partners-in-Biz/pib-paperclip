@@ -15,9 +15,16 @@ export interface MemberRestrictionState {
   mode: MemberRestrictionMode;
   /** Restricted under `enforce`: the only case in which the screen hides pages. */
   enforced: boolean;
+  /** Opt-in allowing a restricted member to connect and manage their own personal connectors. */
+  allowPersonalConnectors: boolean;
 }
 
-export const UNRESTRICTED_MEMBER: MemberRestrictionState = { restricted: false, mode: "off", enforced: false };
+export const UNRESTRICTED_MEMBER: MemberRestrictionState = {
+  restricted: false,
+  mode: "off",
+  enforced: false,
+  allowPersonalConnectors: false,
+};
 
 /**
  * Reads the signed-in person's restriction in one company from the session
@@ -31,7 +38,12 @@ export function memberRestrictionFor(
   if (!companyId) return UNRESTRICTED_MEMBER;
   const entry = entries?.find((candidate) => candidate.companyId === companyId);
   if (!entry) return UNRESTRICTED_MEMBER;
-  return { restricted: entry.restricted, mode: entry.mode, enforced: entry.restricted && entry.mode === "enforce" };
+  return {
+    restricted: entry.restricted,
+    mode: entry.mode,
+    enforced: entry.restricted && entry.mode === "enforce",
+    allowPersonalConnectors: entry.restricted && entry.allowPersonalConnectors === true,
+  };
 }
 
 /** Where a restricted member lands instead of the dashboard (4.6: "he lands on the inbox"). */
@@ -100,6 +112,36 @@ export const RESTRICTED_MEMBER_OPEN_PAGES: readonly string[] = [
 /** Matches an open pattern but is a closed page (`/agents/new` is hiring). */
 const RESTRICTED_MEMBER_CLOSED_EXCEPTIONS: readonly string[] = ["/agents/new"];
 
+/** Pages that open only for a restricted member opted in to personal connectors. */
+export const RESTRICTED_MEMBER_PERSONAL_CONNECTOR_PAGES: readonly string[] = [
+  "/apps",
+  "/apps/browse",
+  "/apps/connections",
+  "/apps/connect",
+  "/apps/connect/:appKey",
+  "/apps/connect/:appKey/:stage",
+  "/apps/:connectionId",
+  "/apps/:connectionId/:tab",
+];
+
+/** Sub-routes under `/apps/:connectionId` that are company/admin surfaces, never personal connections. */
+const RESTRICTED_MEMBER_PERSONAL_CONNECTOR_CLOSED_EXCEPTIONS: readonly string[] = [
+  "/apps/review",
+  "/apps/attention",
+  "/apps/gateways",
+  "/apps/gateways/:gatewayId",
+  "/apps/gateways/:gatewayId/:tab",
+  "/apps/byo",
+  "/apps/vercel-connect",
+  "/apps/assistant-connection",
+  "/apps/chat/connect",
+  "/apps/chat/:endpointId",
+  "/apps/chat/:endpointId/:tab",
+  "/apps/advanced/:tab",
+  "/apps/app/:applicationId",
+  "/apps/app/:applicationId/:tab",
+];
+
 function normalizeRelativePath(path: string): string {
   const pathname = toCompanyRelativePath(path).split(/[?#]/)[0] ?? "/";
   return pathname.startsWith("/") ? pathname : `/${pathname}`;
@@ -110,13 +152,21 @@ function matchesAny(patterns: readonly string[], pathname: string): boolean {
 }
 
 /** True when a company-relative page (with or without company prefix) stays open for a restricted member. */
-export function isPageOpenForRestrictedMember(path: string): boolean {
+export function isPageOpenForRestrictedMember(path: string, allowPersonalConnectors = false): boolean {
   const pathname = normalizeRelativePath(path);
   if (matchesAny(RESTRICTED_MEMBER_CLOSED_EXCEPTIONS, pathname)) return false;
-  return matchesAny(RESTRICTED_MEMBER_OPEN_PAGES, pathname);
+  if (matchesAny(RESTRICTED_MEMBER_OPEN_PAGES, pathname)) return true;
+  if (
+    allowPersonalConnectors &&
+    !matchesAny(RESTRICTED_MEMBER_PERSONAL_CONNECTOR_CLOSED_EXCEPTIONS, pathname) &&
+    matchesAny(RESTRICTED_MEMBER_PERSONAL_CONNECTOR_PAGES, pathname)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** True when the screen must hide a menu entry for `path` from this person. */
 export function isPageHiddenForMember(state: MemberRestrictionState, path: string): boolean {
-  return state.enforced && !isPageOpenForRestrictedMember(path);
+  return state.enforced && !isPageOpenForRestrictedMember(path, state.allowPersonalConnectors);
 }

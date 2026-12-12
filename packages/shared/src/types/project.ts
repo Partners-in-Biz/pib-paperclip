@@ -9,7 +9,20 @@ import type { AgentEnvConfig } from "./secrets.js";
 export interface ProjectGitAuthorization {
   grantId: string | null;
   authorizedByUserId: string | null;
+  /**
+   * Present only for a restricted member's own session (PAR-17397 4.3): another
+   * person holds the authorization. Then `grantId` and `authorizedByUserId` are null.
+   */
+  authorizedByOther?: boolean;
   options: Array<{ grantId: string; connectionName: string; login: string }>;
+}
+
+/**
+ * `GET`/`PUT /api/projects/:id/member-env` (PAR-17397 4.5): a restricted member's
+ * own private env on a project, `plain` and `user_secret_ref` bindings only.
+ */
+export interface ProjectMemberEnv {
+  bindings: AgentEnvConfig;
 }
 
 export type ProjectWorkspaceSourceType = "local_path" | "git_repo" | "remote_managed" | "non_git_path";
@@ -156,6 +169,17 @@ export interface Project {
    * endpoint (IA Phase 4 — PAP-60); omitted on single-project payloads.
    */
   budget?: ProjectBudgetSummary | null;
+  /**
+   * Present only on the single-project read for a restricted member at
+   * `enforce` (PAR-17397 5.0): whether his own project configuration is open.
+   */
+  memberConfig?: { open: boolean };
+  /**
+   * Present only for that member when `memberConfig.open` (single-project read
+   * and `PUT .../repositories`, PAR-17397 4.2): GitHub repository ids on the
+   * project he did not attach. They stay attached whatever he sends.
+   */
+  lockedRepositoryIds?: string[];
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;

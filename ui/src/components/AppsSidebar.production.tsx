@@ -4,6 +4,7 @@ import { ChatSetupSidebar } from "./chat/ChatSetupNavigation";
 import { ChevronLeft, AppWindow, Store, ShieldQuestion } from "lucide-react";
 import { Link } from "@/lib/router";
 import { useCompany } from "@/context/CompanyContext";
+import { useMemberRestriction } from "@/context/MemberRestrictionContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { DEVELOPER_TABS, advancedTabHref, isExperimentalToolTab } from "@/pages/tools/tool-tabs";
 import { useSmokeLabEnabled } from "@/hooks/useSmokeLabEnabled";
@@ -30,6 +31,7 @@ import { SidebarNavItem } from "./SidebarNavItem.production";
 export function AppsSidebar() {
   const { pathname } = useLocation();
   const { selectedCompany } = useCompany();
+  const { enforced: memberRestricted } = useMemberRestriction();
   const { isMobile, setSidebarOpen } = useSidebar();
 
   const reviewCount = useReviewCount();
@@ -67,33 +69,39 @@ export function AppsSidebar() {
         </div>
         <div className="flex flex-col gap-0.5">
           <SidebarNavItem to="/apps" label="Browse" icon={Store} end />
-          <SidebarNavItem
-            to="/apps/review"
-            label="Review"
-            icon={ShieldQuestion}
-            badge={reviewCount > 0 ? reviewCount : undefined}
-            badgeTone="warning"
-            badgeLabel="waiting for your OK"
-          />
-        </div>
-        <div className="px-3 pb-1 pt-4 text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
-          Developer
-        </div>
-        <p className="px-3 pb-1.5 text-(length:--text-micro) leading-snug text-muted-foreground/70">
-          Advanced setup for developers. Most teams never open this.
-        </p>
-        <div className="flex flex-col gap-0.5">
-          <SidebarNavItem to="/apps/connections" label="Connections" icon={AppWindow} end />
-          {developerTabs.map((tab) => (
+          {memberRestricted ? null : (
             <SidebarNavItem
-              key={tab.key}
-              to={advancedTabHref(tab.key)}
-              label={tab.label}
-              icon={tab.icon}
-              end
+              to="/apps/review"
+              label="Review"
+              icon={ShieldQuestion}
+              badge={reviewCount > 0 ? reviewCount : undefined}
+              badgeTone="warning"
+              badgeLabel="waiting for your OK"
             />
-          ))}
+          )}
         </div>
+        {memberRestricted ? null : (
+          <>
+            <div className="px-3 pb-1 pt-4 text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
+              Developer
+            </div>
+            <p className="px-3 pb-1.5 text-(length:--text-micro) leading-snug text-muted-foreground/70">
+              Advanced setup for developers. Most teams never open this.
+            </p>
+            <div className="flex flex-col gap-0.5">
+              <SidebarNavItem to="/apps/connections" label="Connections" icon={AppWindow} end />
+              {developerTabs.map((tab) => (
+                <SidebarNavItem
+                  key={tab.key}
+                  to={advancedTabHref(tab.key)}
+                  label={tab.label}
+                  icon={tab.icon}
+                  end
+                />
+              ))}
+            </div>
+          </>
+        )}
       </nav>
     </aside>
   );

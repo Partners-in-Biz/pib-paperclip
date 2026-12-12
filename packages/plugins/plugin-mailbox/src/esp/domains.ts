@@ -28,7 +28,7 @@ import type { AccountRow } from "../gmail/types.js";
 import { cleanDisplayName } from "../sender.js";
 import { hostInZone } from "./resend.js";
 import { espProviderFor, noteEspState } from "./runtime.js";
-import { EspApiError, type DnsRecord, type EspDomainRow, type ProviderDomain } from "./types.js";
+import { EspApiError, isEspProvider, type DnsRecord, type EspDomainRow, type ProviderDomain } from "./types.js";
 import { clearanceOf, dailyCap, utcDay, reputationOf, REPUTATION_WINDOW_DAYS, DAY_MS, type DailyCap, type ReputationReport } from "./warmup.js";
 
 export const MAX_ESP_DOMAINS = 25;
@@ -270,7 +270,8 @@ async function domainEnv(env: Env): Promise<DomainRunEnv> {
 async function syncAccountStatus(env: Pick<Env, "store">, row: EspDomainRow): Promise<AccountRow | null> {
   if (!row.account_id) return null;
   const account = await env.store.getAccount(row.company_id, row.account_id);
-  if (!account || account.status === "disconnected") return account;
+  // Never overwrite a Gmail or manual mailbox's status when an older ESP domain row still points at its id.
+  if (!account || !isEspProvider(account.provider) || account.status === "disconnected") return account;
   const want = row.status === "verified" ? "connected" : "pending";
   if (account.status !== want) {
     await env.store.setAccountStatus(row.company_id, account.id, want);

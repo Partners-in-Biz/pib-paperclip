@@ -9,6 +9,8 @@ import { useRunnerSubmission } from "@/hooks/useRunnerSubmission";
 import type { ComposerRunSettings } from "./task-chat/composer-run-settings";
 import { ComposerRunSettingsPicker } from "./task-chat/ComposerRunSettingsPicker";
 import { ComposerAddMenu, ComposerModeChip } from "./task-chat/ComposerAddMenu";
+import { ComposerReferencePicker } from "./task-chat/ComposerReferencePicker";
+import { subscribeTaskComposerInsert } from "../lib/task-composer-insert";
 import { TaskChatPausedTakeover, type TaskComposerPause } from "./task-chat/TaskChatPausedTakeover";
 import { useEmailComment } from "./EmailMessageCard";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
@@ -526,6 +528,7 @@ export interface IssueChatComposerHandle {
 }
 
 interface IssueChatComposerProps {
+  issueId?: string | null;
   onSend: IssueChatThreadProps["onAdd"];
   confirmedSubmissionIds: ReadonlySet<string>;
   onStop?: () => Promise<void>;
@@ -4711,6 +4714,7 @@ const IssueChatComposer = forwardRef<
   IssueChatComposerProps
 >(function IssueChatComposer(
   {
+    issueId,
     onSend,
     confirmedSubmissionIds,
     onStop,
@@ -4872,7 +4876,15 @@ const IssueChatComposer = forwardRef<
   const attachInputRef = useRef<HTMLInputElement | null>(null);
   const reassignTriggerRef = useRef<HTMLButtonElement | null>(null);
   const focusAssigneeOnDialogCloseRef = useRef(false);
+  const [referencePickerOpen, setReferencePickerOpen] = useState(false);
   const editorRef = useRef<MarkdownEditorRef>(null);
+
+  useEffect(() => {
+    return subscribeTaskComposerInsert(issueId, (markdown) => {
+      editorRef.current?.insertMarkdown(markdown);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    });
+  }, [issueId]);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canAcceptFiles =
@@ -5735,9 +5747,20 @@ const IssueChatComposer = forwardRef<
           <ComposerAddMenu mode={pendingWorkMode}
             onModeChange={canToggleWorkMode ? setPendingWorkMode : undefined}
             onAttachFile={canAcceptFiles ? () => attachInputRef.current?.click() : undefined}
+            onReference={companyId || (mentions && mentions.length > 0) ? () => setReferencePickerOpen(true) : undefined}
             attachDisabled={attaching}
             disabled={!!uncertainSubmission}
             triggerTestId="issue-chat-composer-add" menuTestId="issue-chat-composer-add-menu" />
+          <ComposerReferencePicker
+            open={referencePickerOpen}
+            onOpenChange={setReferencePickerOpen}
+            companyId={companyId}
+            mentions={mentions}
+            onSelect={(markdown) => {
+              editorRef.current?.insertMarkdown(markdown);
+              requestAnimationFrame(() => editorRef.current?.focus());
+            }}
+          />
           <ComposerModeChip mode={pendingWorkMode}
             onRemove={canToggleWorkMode ? () => setPendingWorkMode("standard") : undefined}
             disabled={!!uncertainSubmission}
@@ -6951,6 +6974,7 @@ export function IssueChatThread({
             >
               <IssueChatComposer
                 ref={composerRef}
+                issueId={issueId}
                 onSend={sendComposerComment}
                 onImageUpload={imageUploadHandler}
                 onAttachImage={onAttachImage}

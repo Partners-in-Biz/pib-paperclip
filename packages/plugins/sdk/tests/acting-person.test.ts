@@ -76,6 +76,28 @@ describe("action caller acting person", () => {
     await expect(performAction({ ...caller, ...sent })).resolves.toEqual({ ...caller, ...received });
   });
 
+  // PAR-16697 stage 1c: the people behind the call, next to the kind.
+  it.each([
+    ["the host's people, cleaned and deduplicated", { onBehalfOfKind: "agent_service", onBehalfOfPeople: ["p-1", " p-2 ", "p-1", "", 7] },
+      { onBehalfOfKind: "agent_service", onBehalfOfOrigin: null, onBehalfOfPeople: ["p-1", "p-2"] }],
+    ["no people when the host sent no list", { onBehalfOfKind: "none", onBehalfOfPeople: "p-1" },
+      { onBehalfOfKind: "none", onBehalfOfOrigin: null }],
+    ["no people without a known kind", { onBehalfOfKind: "boss", onBehalfOfPeople: ["p-1"] }, {}],
+  ])("passes %s", async (_label, sent, received) => {
+    const person = { onBehalfOfUserId: "u-1", onBehalfOfRestricted: false };
+    await expect(performAction({ ...caller, ...person, ...sent })).resolves.toEqual({ ...caller, ...person, ...received });
+  });
+
+  it("the test harness hands the people to tools", async () => {
+    const harness = createTestHarness({ manifest: { ...manifest, capabilities: ["agent.tools.register"], tools: [
+      { name: "probe", displayName: "Probe", description: "Probe", parametersSchema: { type: "object" } },
+    ] } as never });
+    harness.ctx.tools.register("probe", { displayName: "Probe", description: "Probe", parametersSchema: { type: "object" } },
+      async (_params, runCtx) => ({ data: runCtx }));
+    await expect(harness.executeTool("probe", {}, { onBehalfOfUserId: null, onBehalfOfKind: "agent_service", onBehalfOfPeople: ["m"] }))
+      .resolves.toMatchObject({ data: { onBehalfOfKind: "agent_service", onBehalfOfPeople: ["m"] } });
+  });
+
   it("the test harness hands the person to actions and tools", async () => {
     const harness = createTestHarness({ manifest: { ...manifest, capabilities: ["agent.tools.register"], tools: [
       { name: "probe", displayName: "Probe", description: "Probe", parametersSchema: { type: "object" } },

@@ -79,6 +79,8 @@ import { ComposerImageAttachments, type ComposerImageAttachment } from "./Compos
 import { ComposerRunSettingsPicker } from "./ComposerRunSettingsPicker";
 import { TaskChatComposerBar } from "./TaskChatComposerBar";
 import { ComposerAddMenu, ComposerModeChip, ComposerPrivacyChip } from "./ComposerAddMenu";
+import { ComposerReferencePicker } from "./ComposerReferencePicker";
+import { subscribeTaskComposerInsert } from "@/lib/task-composer-insert";
 import { supportsComposerModel, type ComposerRunSettings } from "./composer-run-settings";
 import { useCoordinatorPresentation } from "@/components/coordinator/CoordinatorPresentation";
 import type { Agent, IssueAssigneeAdapterOverrides } from "@paperclipai/shared";
@@ -172,6 +174,8 @@ interface TaskChatComposerProps {
   mobile?: boolean;
   /** Storage key used to restore, persist, and clear this task's text draft. */
   draftKey?: string;
+  /** Task/issue id so side-panel tools (e.g. Studio library) can insert references into this composer. */
+  issueId?: string | null;
   /** When set, the main composer temporarily edits this queued message. */
   queuedEdit?: { commentId: string; body: string; stale?: boolean } | null;
   onSaveQueuedEdit?: (commentId: string, body: string) => Promise<void>;
@@ -422,6 +426,7 @@ export function TaskChatComposer({
   issueStatus,
   mobile = false,
   draftKey,
+  issueId,
   queuedEdit = null,
   onSaveQueuedEdit,
   onCancelQueuedEdit,
@@ -497,8 +502,16 @@ export function TaskChatComposer({
   submittingRef.current = submitting;
   const pendingAssigneeRef = useRef(pendingAssignee);
   pendingAssigneeRef.current = pendingAssignee;
+  const [referencePickerOpen, setReferencePickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<MarkdownEditorRef>(null);
+
+  useEffect(() => {
+    return subscribeTaskComposerInsert(issueId, (markdown) => {
+      editorRef.current?.insertMarkdown(markdown);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    });
+  }, [issueId]);
   const bodyRef = useRef(body);
   bodyRef.current = body;
   // Only the account that made a request may replay it.
@@ -1527,6 +1540,7 @@ export function TaskChatComposer({
               mode={pendingMode}
               onModeChange={!queuedEdit && onWorkModeChange ? changeMode : undefined}
               onAttachFile={canAcceptFiles ? () => fileInputRef.current?.click() : undefined}
+              onReference={companyId || (mentions && mentions.length > 0) ? () => setReferencePickerOpen(true) : undefined}
               onGoal={!queuedEdit && !conversationMode && attachments.length === 0 &&
                 runnerGoalCapability?.availability === "available" && onRunnerGoalCommand
                 ? prepareGoal : undefined}
@@ -1534,6 +1548,16 @@ export function TaskChatComposer({
               mobile={mobile}
               triggerTestId="task-chat-composer-add"
               menuTestId="task-chat-composer-add-menu"
+            />
+            <ComposerReferencePicker
+              open={referencePickerOpen}
+              onOpenChange={setReferencePickerOpen}
+              companyId={companyId}
+              mentions={mentions}
+              onSelect={(markdown) => {
+                editorRef.current?.insertMarkdown(markdown);
+                requestAnimationFrame(() => editorRef.current?.focus());
+              }}
             />
             {creation?.privacy?.private ? <ComposerPrivacyChip inherited={creation.privacy.inherited} onRemove={() => creation.privacy!.onChange(false)} disabled={disabled} /> : null}
             {queuedEdit ? (

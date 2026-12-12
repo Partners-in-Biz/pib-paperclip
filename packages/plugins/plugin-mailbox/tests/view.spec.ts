@@ -82,6 +82,15 @@ describe("draft rows for the page", () => {
       .toMatchObject({ body: "", to_addrs: [], drafted_by: null, created_at: null, is_reply: false });
     expect(isoTime(new Date("2026-09-01T00:00:00Z"))).toBe("2026-09-01T00:00:00.000Z");
   });
+
+  it("says a draft is linked when a case, an issue or the drafting run's task waits on it, so the page asks for a reason (PAR-17319)", () => {
+    const base = { id: "d-3", account_id: "a", subject: "s", body: null, status: "draft", direction: "outbound", is_read: false, to_addrs: null, cc_addrs: null, bcc_addrs: null, send_error: null, created_at: null };
+    expect(draftView({ ...base, draft: { supportCaseId: "case-1" } }).linked).toBe(true);
+    expect(draftView({ ...base, draft: { issueId: "iss-1" } }).linked).toBe(true);
+    expect(draftView({ ...base, draft: { sourceIssueId: "task-1" } }).linked).toBe(true);
+    expect(draftView({ ...base, draft: { by: { kind: "user", id: "u" } } }).linked).toBe(false);
+    expect(draftView({ ...base, draft: null }).linked).toBe(false);
+  });
 });
 
 describe("sender domains and client mail on the page", () => {

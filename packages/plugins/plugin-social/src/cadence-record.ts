@@ -5,6 +5,7 @@ import { scopeOfRow, type ClientScope } from "./clients.js";
 import { loadSocialConfig } from "./config.js";
 import { iso, table } from "./db.js";
 import { PLATFORM_LABELS, type SocialPlatform } from "./platforms.js";
+import { getDefaultDestinations } from "./default-destinations.js";
 import { readScope, requireUser, type Viewer } from "./service.js";
 
 function sameScope(row: { client_kind: string | null; client_ref: string | null }, scope: ClientScope): boolean {
@@ -50,7 +51,13 @@ export async function cadenceView(ctx: PluginContext, companyId: string, scope: 
 /** `get-cadence` and `social.get-cadence`: anyone who can see the scope. */
 export async function getCadenceRecord(ctx: PluginContext, viewer: Viewer, params: Record<string, unknown>) {
   const target = await readScope(ctx, viewer, params);
-  return cadenceView(ctx, viewer.companyId, target.scope, await getCadence(ctx, viewer.companyId, target.scope));
+  const view = await cadenceView(ctx, viewer.companyId, target.scope, await getCadence(ctx, viewer.companyId, target.scope));
+  return { ...view, defaultDestinations: await defaultDestinationsView(ctx, viewer.companyId, target.scope) };
+}
+
+/** The scope's saved default destinations (account ids), or null when none is saved or the read failed. */
+async function defaultDestinationsView(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<string[] | null> {
+  return (await getDefaultDestinations(ctx, companyId, scope).catch(() => null))?.accountIds ?? null;
 }
 
 /** `social.set-cadence`: a person saves the scope's cadence, or clears it with `clear: true`. */

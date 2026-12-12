@@ -19,7 +19,7 @@ import { wakeCauseOf } from "./wake-cause.js";
  * new authority for the default policy (the owner approves): that path behaves as before.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { reviewerAgentId } from "@partnersinbiz/pib-plugin-kit";
+import { readCompanyRoles, reviewerAgentId } from "@partnersinbiz/pib-plugin-kit";
 import { approverOf, delegateBlockers, delegateFacts, delegateView, getDelegate, ladderDelegation } from "./approval-delegate.js";
 import { getPolicy, getPolicyStrict, missingStages, policyOut, policySummary, stageList, type ApprovalPolicy } from "./approval-policy.js";
 import { scopeOfRow } from "./clients.js";
@@ -29,7 +29,8 @@ import { SocialError } from "./domain.js";
 import { requireCanActOnPost } from "./ownership.js";
 import { closePostReview, delegateForPost, handReviewIssue, handToDelegate, handToSocialAgent, handoffTargets, issueOpen, reviewIssueOf, routePostReview, type ReviewActor } from "./review.js";
 import { AUTO_APPROVE_STREAK, autoApprovalDecision, ownerStreak } from "./autonomy.js";
-import { currentSignoffs, ladderRows, outcomesForPost, postTypeOf, recordOutcome, statRows, summariseOutcomes, type OutcomeActor, type OutcomeRow, type Stage, type StageState } from "./review-outcomes.js";
+import { currentSignoffs, ladderRows, outcomesForPost, postTypeOf, recordOutcome, reviewGate, stampOf, statRows, summariseOutcomes, type OutcomeActor, type OutcomeRow, type Stage, type StageState } from "./review-outcomes.js";
+import { reviewGateRefusal } from "./review-gate.js";
 import { scheduleApproved, type ApprovalOutcome } from "./schedule.js";
 import { closeWeeklyReviewItem } from "./weekly-review.js";
 import { validatePostRow } from "./validate.js";
@@ -97,7 +98,10 @@ export async function recordSignoff(
   note?: string | null,
 ): Promise<boolean> {
   try {
-    await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage, outcome, contentHash: hash, via, actor, note });
+    // The content version is kept only when the post still has the hash being signed (it changed meanwhile: unknown, null).
+    const now = await postFingerprint(ctx, post);
+    const contentVersion = now.hash === hash ? now.version : null;
+    await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage, outcome, contentHash: hash, contentVersion, via, actor, note });
     return true;
   } catch (error) {
     ctx.logger.info("Social review outcome not recorded", { postId: post.id, stage, error: error instanceof Error ? error.message : String(error) });
@@ -138,6 +142,9 @@ export async function completeApproval(ctx: PluginContext, actor: ReviewActor, p
   const companyId = actor.companyId;
   const fresh = await getPost(ctx, companyId, post.id);
   if (!fresh || fresh.status !== "review") throw new SocialError("The post is no longer in review. Reload and try again.");
+  // PAR-18527: no approval, by anyone, on a pass that is missing, of another version or followed by a return.
+  const refusal = await reviewGateRefusal(ctx, companyId, fresh);
+  if (refusal) throw new SocialError(`Not approved: ${refusal.message}`);
   if (!(await setPostStatus(ctx, companyId, post.id, ["review"], "approved"))) throw new SocialError("The post changed while you were editing it. Reload and try again.");
   const approval = await scheduleApproved(ctx, companyId, post.id, async (id) => {
     const row = await getPost(ctx, companyId, id);
@@ -167,7 +174,7 @@ export async function tryAutoApprove(ctx: PluginContext, actor: ReviewActor, pos
     if (!quick.eligible) return null;
     const check = await validatePostRow(ctx, companyId, post);
     const streak = ownerStreak(summariseOutcomes(ladderRows(await statRows(ctx, companyId, scopeOfRow(post), 90))), type.type);
-    const decision = autoApprovalDecision({ kind: type.kind, format: type.format, requireClient: state.policy.requireClient, missing: state.missing, validateOk: check.ok, streak });
+    const decision = autoApprovalDecision({ kind: type.kind, format: type.format, requireClient: state.policy.requireClient, missing: state.missing, validateOk: check.ok && check.warnings.length === 0, streak });
     if (!decision.eligible) return null;
     const note = `Auto-approved: low-risk ${type.type} post, ${streak} team approvals in a row for this type in this scope.`;
     // Complete first: if it throws, no "auto" sign-off row is left behind for a post that stays in review.
@@ -226,9 +233,9 @@ async function delegateToHandTo(ctx: PluginContext, companyId: string, post: Pos
     if (state.missing.length !== 1 || state.missing[0] !== "owner") return null;
     const entry = await delegateForPost(ctx, companyId, post, state.policy);
     if (!entry) return null;
-    const rows = await outcomesForPost(ctx, companyId, post.id);
-    const pass = rows.filter((row) => row.stage === "reviewer").sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
-    if (!pass || pass.outcome !== "approved" || pass.content_hash !== state.hash || pass.via === "unscored") return null;
+    const gate = reviewGate(await outcomesForPost(ctx, companyId, post.id), { hashes: [state.hash] }, { scored: true });
+    if (!gate.ok || !gate.pass) return null;
+    const pass = gate.pass;
     if (!pass.actor_agent_id || pass.actor_agent_id === entry.agentId) return null;
     return entry.agentId;
   } catch (error) {
@@ -271,11 +278,6 @@ export interface DelegateCaller {
   isAgent: boolean;
   /** The delegate's run: a wake its return or approval causes names the agent and this run (PAR-17088). */
   runId?: string | null;
-}
-
-function stampOf(value: unknown): number {
-  if (value instanceof Date) return value.getTime();
-  return typeof value === "string" && value ? Date.parse(value) : Number.NaN;
 }
 
 interface DelegateGate {
@@ -332,7 +334,7 @@ async function delegateGate(ctx: PluginContext, caller: DelegateCaller, post: Po
 
 type DelegateApprovalCheck =
   | { refusal: string }
-  | { refusal: null; agentId: string; policy: ApprovalPolicy; hash: string; rows: OutcomeRow[] };
+  | { refusal: null; agentId: string; policy: ApprovalPolicy; hash: string; version: string; rows: OutcomeRow[] };
 
 /**
  * Steps 1 to 9 of the delegate's approval, read-only. A refusal is the sentence the approve tool throws; an error that is
@@ -347,19 +349,18 @@ async function delegateApprovalCheck(ctx: PluginContext, caller: DelegateCaller,
     throw error;
   }
   const { agentId, entry, policy } = gate;
-  // 7. The Reviewer passed THIS version, scored, and the pass was not the caller's (read from the ledger whatever the policy says).
-  const { hash } = await postFingerprint(ctx, post);
+  // 7. The Reviewer passed THIS version, scored, no stage asked for changes after it (PAR-18527), and the pass was not the
+  // caller's (read from the ledger whatever the policy says).
+  const { hash, version } = await postFingerprint(ctx, post);
   let rows: OutcomeRow[];
   try {
     rows = await outcomesForPost(ctx, caller.companyId, post.id);
   } catch {
     return { refusal: "The sign-offs could not be read, so nothing was approved. Try again." };
   }
-  const pass = rows.filter((row) => row.stage === "reviewer").sort((a, b) => b.round - a.round || String(b.created_at).localeCompare(String(a.created_at)))[0];
-  if (!pass) return { refusal: "The Reviewer has not passed this post yet. Its pass comes first." };
-  if (pass.outcome !== "approved") return { refusal: "The Reviewer asked for changes to this post. Return it instead of approving it." };
-  if (pass.content_hash !== hash) return { refusal: "The Reviewer passed an older version of this post. It has to pass this version first." };
-  if (pass.via === "unscored") return { refusal: "The Reviewer's pass scored nothing (no destination the rubric checks), so a person approves this post." };
+  const review = reviewGate(rows, { hashes: [hash] }, { scored: true });
+  if (!review.ok) return { refusal: review.reason === "changes" ? `${review.message} Return it instead of approving it.` : review.message };
+  const pass = review.pass!;
   if (!pass.actor_agent_id) return { refusal: "The Reviewer's pass does not say which agent gave it, so a person approves this post." };
   if (pass.actor_agent_id === agentId) return { refusal: "You recorded the Reviewer's pass on this post, so you cannot also approve it. A person approves it." };
   // 9. The post was created after the delegate was named (D3): older posts stay with the person.
@@ -368,7 +369,7 @@ async function delegateApprovalCheck(ctx: PluginContext, caller: DelegateCaller,
   if (!Number.isFinite(created) || !Number.isFinite(setAt) || created < setAt) {
     return { refusal: "This post was created before you were named the delegated approver, so a person approves it." };
   }
-  return { refusal: null, agentId, policy, hash, rows };
+  return { refusal: null, agentId, policy, hash, version, rows };
 }
 
 /**
@@ -391,11 +392,11 @@ export async function approvePostByDelegate(ctx: PluginContext, caller: Delegate
   const companyId = caller.companyId;
   const check = await delegateApprovalCheck(ctx, caller, post);
   if (check.refusal !== null) throw new SocialError(check.refusal);
-  const { agentId, policy, hash, rows } = check;
+  const { agentId, policy, hash, version, rows } = check;
   // The row is the audit trail: no row, no approval.
   let written = false;
   try {
-    written = (await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage: "owner", outcome: "approved", contentHash: hash, via: "delegate", actor: { agentId } })).recorded;
+    written = (await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage: "owner", outcome: "approved", contentHash: hash, contentVersion: version, via: "delegate", actor: { agentId } })).recorded;
   } catch (error) {
     ctx.logger.warn("Social delegated approval not recorded", { postId: post.id, error: error instanceof Error ? error.message : String(error) });
   }
@@ -430,10 +431,10 @@ export async function returnPostByDelegate(ctx: PluginContext, caller: DelegateC
   // 8. Notes are required: the Social agent works from them.
   const notes = (rawNotes ?? "").trim();
   if (!notes) throw new SocialError("Say what has to change (notes): the Social agent works from your list.");
-  const { hash } = await postFingerprint(ctx, post);
+  const { hash, version } = await postFingerprint(ctx, post);
   let written = false;
   try {
-    written = (await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage: "owner", outcome: "changes", contentHash: hash, via: "delegate", actor: { agentId }, note: notes })).recorded;
+    written = (await recordOutcome(ctx, { companyId, post, platforms: await platformsOf(ctx, companyId, post), stage: "owner", outcome: "changes", contentHash: hash, contentVersion: version, via: "delegate", actor: { agentId }, note: notes })).recorded;
   } catch (error) {
     ctx.logger.warn("Social delegated return not recorded", { postId: post.id, error: error instanceof Error ? error.message : String(error) });
   }
@@ -529,8 +530,23 @@ export async function reusedMedia(ctx: PluginContext, companyId: string, post: P
 
 export async function recordReviewerVerdict(ctx: PluginContext, companyId: string, post: PostRow, input: VerdictInput): Promise<{ recorded: boolean; verdict: string; next: string; refused?: boolean; blockers?: string[]; score?: number; warnings?: string[] }> {
   const reviewer = await reviewerAgentId(ctx, companyId);
-  if (!reviewer) throw new SocialError("This company has no Reviewer set (Setup → Team), so there is nobody to record a review verdict.");
-  if (reviewer !== input.agentId) throw new SocialError("Only the Reviewer records a review verdict. You draft and send posts for review.");
+  if (reviewer !== input.agentId) {
+    // The roles copy hides a Reviewer whose status is not "ok" or whose outward-review flag is off, and a stale copy can name someone
+    // else. None of that may refuse the Reviewer holding the review issue (PAR-18125): the configured Reviewer always passes; the review
+    // issue's assignee passes only while a Reviewer is configured and the reviewer stage is not yet signed for this version. After the
+    // pass the same issue goes to the delegated approver or the Social agent, who must never record a Reviewer verdict.
+    const configured = (await readCompanyRoles(ctx, companyId)).roles?.reviewerAgentId ?? null;
+    const issueId = await reviewIssueOf(ctx, companyId, post.id);
+    const issue = issueId ? await ctx.issues.get(issueId, companyId).catch(() => null) : null;
+    const assignee = issue?.assigneeAgentId ?? null;
+    const holdsPendingReview = Boolean(configured) && assignee === input.agentId && post.created_by_agent_id !== input.agentId && (await signoffState(ctx, companyId, post)).signoffs.reviewer !== "approved";
+    if (!holdsPendingReview && configured !== input.agentId) {
+      if (!configured && !assignee) throw new SocialError("This company has no Reviewer set (Setup → Team), so there is nobody to record a review verdict.");
+      throw new SocialError(
+        `Only the Reviewer records a review verdict. You draft and send posts for review. Expected the company's Reviewer (${configured ?? "none set"}) or the agent assigned to this post's review issue (${assignee ?? (issueId ? "nobody" : "no review issue")}); this call came from ${input.agentId}.`,
+      );
+    }
+  }
   if (post.status !== "review") throw new SocialError(`The post is ${post.status.replace("_", " ")}, not in review: there is nothing to check.`);
   const notes = input.notes?.trim() || null;
   if (input.verdict === "changes" && !notes) throw new SocialError("Say what has to change (notes): the Social agent works from your list.");

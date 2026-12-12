@@ -410,6 +410,7 @@ export async function resolveManagedGitHubIdentitySelection(
     allowStandingDelegation?: boolean;
     excludeGrantId?: string;
     explicitGrantId?: string;
+    personalOnly?: boolean;
   },
 ): Promise<{
   configured: boolean;
@@ -425,6 +426,7 @@ export async function resolveManagedGitHubIdentitySelection(
     ),
   ));
   const githubConnections = connections.filter((connection) => {
+    if (context.personalOnly && connection.credentialPolicy !== "per_user") return false;
     const config = connection.config && typeof connection.config === "object" ? connection.config as Record<string, unknown> : {};
     const transportConfig = connection.transportConfig && typeof connection.transportConfig === "object"
       ? connection.transportConfig as Record<string, unknown>
@@ -455,7 +457,7 @@ export async function resolveManagedGitHubIdentitySelection(
     context.explicitGrantId ? eq(connectionGrants.id, context.explicitGrantId) : undefined,
     or(eq(connectionGrants.kind, "agent"), eq(connectionGrants.kind, "user")),
   ));
-  const dedicated = context.agentId
+  const dedicated = !context.personalOnly && context.agentId
     ? grants.filter((grant) => grant.kind === "agent" && grant.subjectAgentId === context.agentId)
     : [];
   // Connections are already restricted above to the owner-selected install
@@ -464,7 +466,7 @@ export async function resolveManagedGitHubIdentitySelection(
   const personal = context.responsibleUserId
     ? grants.filter((grant) => grant.kind === "user" && grant.subjectUserId === context.responsibleUserId)
     : [];
-  const delegated = context.allowStandingDelegation !== false && !context.responsibleUserId && context.agentId
+  const delegated = !context.personalOnly && context.allowStandingDelegation !== false && !context.responsibleUserId && context.agentId
     ? await db.select({ grantId: connectionGrantDelegations.grantId }).from(connectionGrantDelegations).where(and(
         eq(connectionGrantDelegations.companyId, companyId),
         eq(connectionGrantDelegations.agentId, context.agentId),
@@ -575,6 +577,21 @@ export async function filterResolvedGitHubConnectionsForRun<T extends {
   );
 }
 
+/**
+ * PAR-17397 4.4a (plan 5.4 rev 3): the rule 4.6a row 5 refusal of the grant's
+ * person is skipped only when every condition holds, so a caller on a run,
+ * issue or agent path cannot use the option by passing it.
+ */
+function ownRepositoryHostCloneApplies(
+  context: Parameters<typeof resolveManagedGitHubCredential>[3],
+  grant: { id: string; subjectUserId: string | null },
+): boolean {
+  return context.ownRepositoryHostClone === true
+    && !!context.explicitGrantId && context.explicitGrantId === grant.id
+    && !!grant.subjectUserId && grant.subjectUserId === context.responsibleUserId
+    && !context.heartbeatRunId && !context.issueId && !context.agentId;
+}
+
 export async function resolveManagedGitHubCredential(
   db: Db,
   secrets: GitCredentialSecretsDeps,
@@ -586,6 +603,15 @@ export async function resolveManagedGitHubCredential(
     agentId?: string | null;
     allowStandingDelegation?: boolean;
     explicitGrantId?: string;
+    personalOnly?: boolean;
+    /**
+     * PAR-17397 4.4a: the host's no-run clone of a repository the authorizer
+     * attached (`hostCloneOfOwnRepository`). Honoured only on the pinned,
+     * no-run, no-issue, no-agent call for the authorizer's own grant; see
+     * `ownRepositoryHostCloneApplies`. Only the project stored-authorization
+     * branch passes it.
+     */
+    ownRepositoryHostClone?: boolean;
   },
 ): Promise<{ configured: boolean; identitySource?: "personal" | "dedicated"; credential?: GitCredential; error?: string }> {
   const selection = await resolveManagedGitHubIdentitySelection(db, companyId, context);
@@ -594,10 +620,18 @@ export async function resolveManagedGitHubCredential(
   // 4.6a row 5: the credential resolves for the grant's person, who is not
   // always the caller's (an ownerless run's standing delegation, a
   // company_default run). Check that person before the refresh or the secret
-  // read. The alternate below must have the same subject, so it is covered.
-  if (selection.grant.kind === "user" && await githubCredentialsRefused(db, {
+  // read. Only the person's OWN run/project authorization (never standing
+  // delegation or company_default) may use `allowPersonal: true`.
+  // The alternate below must have the same subject, so it is covered.
+  const isOwnPersonalResolution = Boolean(
+    selection.grant.kind === "user"
+    && selection.grant.subjectUserId
+    && context.responsibleUserId === selection.grant.subjectUserId,
+  );
+  if (selection.grant.kind === "user" && !ownRepositoryHostCloneApplies(context, selection.grant) && await githubCredentialsRefused(db, {
     companyId, personIds: [selection.grant.subjectUserId],
     target: "managed_github_grant", objectId: context.heartbeatRunId ?? context.issueId ?? selection.grant.id,
+    allowPersonal: isOwnPersonalResolution,
   })) return { configured: true, identitySource: selection.identitySource, error: GRANT_GITHUB_CREDENTIALS_RESTRICTED_REASON };
   const acquire = async (selection: Awaited<ReturnType<typeof resolveManagedGitHubIdentitySelection>>) => {
     let grant = selection.grant!;

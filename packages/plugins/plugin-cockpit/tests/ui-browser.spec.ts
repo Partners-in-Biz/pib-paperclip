@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import manifest from "../src/manifest.js";
 import type { BrowserView } from "../src/browser-status.js";
 import { tabFromSearch } from "../src/ui/index.js";
-import { BrowserBody } from "../src/ui/browser-page.js";
+import { BrowserBody, isValidBrowserIdentity } from "../src/ui/browser-page.js";
 import { MAX_FAILED_CONNECTS, afterDisconnect, STABLE_CONNECT_MS, liveSocketUrl, TakeoverPanel, countdown, doneLabel, shownPhase, takeoverOver, takeoverPhase } from "../src/ui/browser-live-drawer.js";
 
 const view = (over: Partial<BrowserView> = {}): BrowserView => ({
@@ -166,6 +166,49 @@ describe("Take over (PAR-14514 S4)", () => {
       expect(out).toContain(">Done</button>");
       expect(out).toContain("Nothing is woken until you press Done.");
     }
+  });
+
+  it("shows waiting daemon logins with Take over browser even when the status file lists no logins", () => {
+    const out = renderToStaticMarkup(createElement(BrowserBody, {
+      view: view({ live: "takeover", identities: [] }),
+      identity: "pib:paperclip",
+      waiting: [{ identity: "pib:paperclip", reason: "session_expired" }],
+    }));
+    expect(out).toContain("pib:paperclip");
+    expect(out).toContain("Expired");
+    expect(out).toContain("session_expired");
+    expect(out).toContain("Take over browser");
+    expect(out).toContain("Log in again: pib:paperclip");
+    expect(out).not.toContain("Unknown login");
+  });
+
+  it("shows a direct Start take-over form at takeover even when the status file is empty or missing", () => {
+    const empty = renderToStaticMarkup(createElement(BrowserBody, {
+      view: view({ live: "takeover", identities: [] }),
+      identity: "pib:paperclip",
+    }));
+    expect(empty).toContain("Start take-over");
+    expect(empty).toContain('value="pib:paperclip"');
+
+    const missing = renderToStaticMarkup(createElement(BrowserBody, {
+      view: view({ state: "missing", checkedAt: null, live: "takeover", identities: [] }),
+      waiting: [{ identity: "pib:paperclip", reason: "session_expired" }],
+    }));
+    expect(missing).toContain("Logins not verified");
+    expect(missing).toContain("pib:paperclip");
+    expect(missing).toContain("Take over browser");
+    expect(missing).toContain("Start take-over");
+
+    const viewOnly = renderToStaticMarkup(createElement(BrowserBody, {
+      view: view({ live: "view", identities: [] }),
+    }));
+    expect(viewOnly).not.toContain("Start take-over");
+
+    expect(isValidBrowserIdentity("pib:paperclip")).toBe(true);
+    expect(isValidBrowserIdentity("client:ca:google-ads")).toBe(true);
+    expect(isValidBrowserIdentity("canary:wp")).toBe(true);
+    expect(isValidBrowserIdentity("nobody:x")).toBe(false);
+    expect(isValidBrowserIdentity("")).toBe(false);
   });
 });
 

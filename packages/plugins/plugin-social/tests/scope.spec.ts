@@ -44,9 +44,19 @@ function world(accounts: AccountRow[], extra: { assets?: Array<Record<string, un
     companies: { get: vi.fn(async () => ({ id: "co", issuePrefix: "PIB" })) },
   }, {
     queryResult: (sql, params) => {
-      if (sql.includes(T("crm_companies"))) return params[1] === "c1" ? [{ id: "c1", name: "Acme", domain: "acme.test", lifecycle: "customer" }] : [];
+      if (sql.includes(T("crm_companies"))) {
+        const all = [
+          { id: "c1", name: "Acme", domain: "acme.test", lifecycle: "customer", services: ["social"] },
+          { id: "c-no-social", name: "Honk", domain: "honk.co.za", lifecycle: "customer", services: ["website"] },
+        ];
+        if (sql.includes("ANY(") && typeof params[1] === "string") {
+          const ids = JSON.parse(params[1]) as string[];
+          return all.filter((c) => ids.includes(c.id));
+        }
+        return all.filter((c) => c.id === params[1]);
+      }
       if (sql.includes(T("crm_contacts"))) {
-        return String(params[1] ?? "").includes("ct1") ? [{ id: "ct1", name: "Sam Sole", emails: ["sam@sole.test"], phones: [], lifecycle: null, tags: [], account_ids: [] }] : [];
+        return String(params[1] ?? "").includes("ct1") ? [{ id: "ct1", name: "Sam Sole", emails: ["sam@sole.test"], phones: [], lifecycle: null, tags: [], account_ids: ["c1"] }] : [];
       }
       if (sql.includes(`FROM ${T("accounts")} WHERE id = $1 AND company_id = $2`)) return accounts.filter((a) => a.id === params[0]);
       if (sql.includes(`FROM ${T("accounts")} WHERE company_id = $1 AND id = ANY`)) {
@@ -133,7 +143,7 @@ describe("social.load is scoped in SQL", () => {
     const base = world([]).ctx;
     const ctx = fakeCtx(
       { config: base.config, agents: base.agents },
-      { queryResult: (sql, params) => (sql.includes(T("oauth_sessions")) ? pickers : sql.includes(T("crm_companies")) && params[1] === "c1" ? [{ id: "c1", name: "Acme", domain: null, lifecycle: null }] : []) },
+      { queryResult: (sql, params) => (sql.includes(T("oauth_sessions")) ? pickers : sql.includes(T("crm_companies")) && params[1] === "c1" ? [{ id: "c1", name: "Acme", domain: null, lifecycle: null, services: ["social"] }] : []) },
     );
     expect((await loadSnapshot(ctx, VIEWER, {})).pendingPickers.map((p) => p.pickerId)).toEqual(["p-own"]);
     expect((await loadSnapshot(ctx, VIEWER, { client: "company:c1" })).pendingPickers.map((p) => p.pickerId)).toEqual(["p-acme"]);
@@ -151,6 +161,12 @@ describe("strict scope: a post only uses its own client's accounts and media", (
   it("refuses a client's account for own work (no more 'no client fits everyone')", async () => {
     const { ctx } = world([account("a-acme", ACME)]);
     await expect(createPostRecord(ctx, VIEWER, { body: "Hi", accountIds: ["a-acme"] })).rejects.toThrow(/this post is for own work/);
+  });
+
+  it("refuses a client post when Social media is not enabled in CRM (PAR-18735)", async () => {
+    const { ctx, posts } = world([]);
+    await expect(createPostRecord(ctx, VIEWER, { body: "Auction post", client: "company:c-no-social" })).rejects.toThrow(/Social media is not enabled/);
+    expect(posts.size).toBe(0);
   });
 
   it("refuses an own-work account for a client post", async () => {

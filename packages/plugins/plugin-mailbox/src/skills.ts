@@ -16,9 +16,9 @@ The company's Gmail hub, with the \`partnersinbiz.mailbox\` tools. Every plugin 
 - Read only what the task needs. Never copy mailbox credentials or tokens into an issue.
 
 ## Attachments
-- \`get-message\` lists each attachment's \`attachmentId\`. \`get-attachment\` (\`messageId\`, \`attachmentId\`, and \`account\` when several mailboxes are connected) returns \`filename\`, \`mime\`, \`bytes\` and an https \`url\` valid 15 minutes.
-- Statement files (CSV, OFX, QIF, TXT, MT940) up to 200 KB also come back as \`text\`. Both feed \`partnersinbiz.accounting:import-statement\`: \`text\` as \`content\`, or the \`url\`.
-- No \`url\` means private storage (R2) is not set up in the Mailbox settings; statement text still works.
+- Inbound mail auto-attaches files to its "Reply needed" issue (up to 10 files / 10 MB each; phishing/private mail skipped), and child issues inherit ancestor task attachments automatically.
+- \`attach-to-issue\` (\`messageId\`, \`issueId\`, optional \`attachmentId\`, \`account\`) copies email files straight onto any Paperclip issue (deduped). Prefer it over \`get-attachment\` when sharing files with tasks or other seats.
+- \`get-message\` lists each \`attachmentId\`. \`get-attachment\` returns \`filename\`, \`mime\`, \`bytes\`, an https \`url\` (15 min), and \`text\` for statements (CSV/OFX/QIF/TXT/MT940 ≤200 KB) for \`partnersinbiz.accounting:import-statement\`. Without R2, statement text and \`attach-to-issue\` still work.
 
 ## Drafting and sending
 - \`create-draft\` on a mailbox where \`mayDraft\` is true: \`to\` (and \`cc\`, \`bcc\`), subject, \`body\` (optional \`html\`). \`replyToMessageId\` keeps the Gmail thread. \`replyTo\` and \`fromName\` set where replies go and the name shown when it is not the mailbox's own. Always pass \`purpose\`. Only \`reply\` or \`followup\` with \`replyToMessageId\` (the stored message it answers), or \`invoice\` (mail the client asked for), may be sent by you to an existing client; a reply or followup without \`replyToMessageId\` is held. Any other purpose (upsell, proposal, offer, outreach, referral, review-ask, promotion, newsletter, idea, other), no purpose, or \`unasked: true\` holds the draft: \`send-draft\` is refused when a recipient is an existing client (CRM customer by contact, domain or billing email), and a person sends it from the Mailbox drafts. A plugin's draft is held the same way. Mail to a prospect with no customer record is not held. A newer draft of yours with the same purpose and first recipient replaces your older open one. Every draft stays in the Paperclip Mailbox drafts, never in Gmail Drafts.
@@ -47,10 +47,15 @@ Never answer a legal threat or a money question you cannot check: ask the owner.
 ## One issue per thread, in the client's project
 A thread keeps its one "Reply needed" issue. New mail that needs a reply reopens it if it was closed, or wakes you if it was blocked, with a comment naming the new message: answer that message, not only the first one.
 
-The issue opens in the client's own project when the sender is a reliable match: an outside sender the CRM knows, a client mail mapping, or a person's correction. Mail from our own staff and Jev's guesses open with no project. Work beyond a reply (a fix, a build, a publish) goes in a child issue in the project it belongs to: \`partnersinbiz.crm:list-client-projects\` lists a client's projects, and platform work goes in the company's own platform project. Unsure which project: say so and do not guess, because the project decides the repository.
+The issue opens in the client's own project when the sender is a reliable match: an outside sender the CRM knows, a client mail mapping, or a person's correction. When a sender contact belongs to several CRM companies, the Mailbox checks all of that contact's companies and their projects (listing them on the issue if more than one company has projects). Mail from our own staff and Jev's guesses open with no project. Work beyond a reply (a fix, a build, a change list, a publish) **must** go in a child issue in the project it belongs to: \`partnersinbiz.crm:list-client-projects\` lists a client's projects (including projects across all companies linked to a contact or sibling companies of a projectless holding company), and platform work goes in the company's own platform project. Unsure which project: still open the child issue with no project, assign it to Engineering or the Operator to route, and say so — do not guess, because the project decides the repository, and never skip creating the child issue.
+
+## Drafts a task or a support case waits on
+Give \`create-draft\` the \`issueId\` it is for (if not your current task) and the \`supportCaseId\` it answers. On send, those issues and the thread's "Reply needed" issue are told and the case records its first response. On delete, the person gives a reason, the issues get it and you are woken: re-draft or close. Team mail opens no support case.
 
 ## Closing a "Reply needed" issue
-When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means the thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, or \`correct-triage\` set needsReply false because no reply is needed.
+When you close an issue this module opened, it checks the work; if it reopens, it lists what's missing: finish those. Done means:
+- The thread's newest mail that needs a reply has your reply draft (\`create-draft\` with \`replyToMessageId\`) or a sent reply after it, OR \`correct-triage\` set \`needsReply: false\`.
+- If the mail asks for changes, fixes, builds, or deliverables (\`asksForWork\`), a child issue was opened after that mail arrived (or \`correct-triage\` set \`asksForWork: false\` when no work ticket is needed). Never close \`done\` with only a holding draft and a passive comment saying someone else should escalate or decide — open the child issue, call \`partnersinbiz.cockpit:ask-owner\`, or mark the issue \`blocked\` if a tool fails.
 
 ## Do-not-email list
 - A message whose subject or first line is "unsubscribe" or "stop" (the unsubscribe header sends one) puts the sender on the list for marketing mail. The list is per sender: an opt-out on a client's mailbox is that client's list, the company's own mailbox has its own.
@@ -76,7 +81,7 @@ Details and troubleshooting: \`references/email-provider.md\`.
 A client's website form or a BCC copy that arrives in a company mailbox is the client's, not the company's own lead. \`list-client-mail-maps\` shows the mappings and the sender domains of mail that looks like a client's but is not mapped; \`map-client-mail\` maps a domain or address to a client (find the client with \`partnersinbiz.crm:find-records\` first), and \`remove-client-mail-map\` undoes one. Mapped mail is filed under the client and its leads go to the CRM in the client's scope. Details: \`references/client-mail.md\`.
 
 ## Triage
-- \`correct-triage\` fixes the category, urgency, needsReply or client (\`company:<id>\`, \`contact:<id>\`, \`none\`). Corrections improve the accuracy stats.
+- \`correct-triage\` fixes the category, urgency, needsReply, asksForWork or client (\`company:<id>\`, \`contact:<id>\`, \`none\`). Corrections improve the accuracy stats.
 
 ## Mail other plugins send
 - Billing, Payroll, CRM, Campaigns and others send through the Mailbox with events. \`mail-status\` with the request key shows sent, retrying, or failed and why.

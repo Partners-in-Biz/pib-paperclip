@@ -16,6 +16,8 @@ import { handleCallStatus } from "./call-status.js";
 import { handleVoiceTwiml } from "./voice-twiml.js";
 import { resolveTelephonySecret } from "./secrets.js";
 import { makeTranscribeStep } from "./transcribe.js";
+import { makeTranscriptionStep, runGeminiSweep } from "./gemini-transcribe.js";
+import { makeR2AudioSource } from "./audio-source.js";
 import { makeSummariseStep } from "./summarise.js";
 import { makeNoteStep, registerNoteAck, sweepUnackedNotes } from "./note.js";
 import { syncFinance } from "./finance-emit.js";
@@ -185,14 +187,14 @@ const plugin = definePlugin({
     registerNoteAck(pluginCtx);
 
     pluginCtx.jobs.register("media-pipeline", async () => {
-      // Build pipeline steps: media recording -> transcribe -> summarise -> note
-      const audioUrlStub = async () => {
-        throw new Error("audioUrl presign not configured: R2 infrastructure not yet deployed");
-      };
-
+      // Build pipeline steps: media recording -> transcribe -> summarise -> note.
+      // Deepgram reads the R2 copy through a presigned GET (the Twilio copy is gone by twilio_deleted).
+      // A company with transcriptionProvider `gemini` gets one background Gemini call instead (gemini-transcribe.ts);
+      // built per tick, so the one-new-upload-per-tick limit resets each tick.
+      const audioUrl = makeR2AudioSource();
       const steps = {
         ...createMediaSteps(),
-        twilio_deleted: makeTranscribeStep({ audioUrl: audioUrlStub }),
+        twilio_deleted: makeTranscriptionStep({ deepgram: makeTranscribeStep({ audioUrl }), audioUrl }),
         transcribed: makeSummariseStep(),
         summarised: makeNoteStep(),
       };
@@ -216,6 +218,12 @@ const plugin = definePlugin({
       const companyIds = await retentionEnabledCompanyIds(pluginCtx, NAMESPACE);
       const result = await runRetention(pluginCtx, { namespace: NAMESPACE, companyIds });
       pluginCtx.logger.debug(`retention: tombstoned=${result.tombstoned} purged=${result.purged} transcriptsTrimmed=${result.transcriptsTrimmed} skipped=${result.skipped} errors=${result.errors}`);
+    });
+
+    // Gemini uploads and stale jobs (PAR-16199 T2b): per company, with that company's key. Never throws.
+    pluginCtx.jobs.register("gemini-sweep", async () => {
+      const r = await runGeminiSweep(pluginCtx, { namespace: NAMESPACE });
+      pluginCtx.logger.debug(`gemini-sweep: companies=${r.companies} filesDeleted=${r.filesDeleted} handlesCleared=${r.handlesCleared} errors=${r.errors}`);
     });
 
     // Spend reported to Finance (PAR-16296): its own job, so calls and the media pipeline never wait on the host call or fail with it.

@@ -19,6 +19,7 @@ import {
   type PlanningCanvasEvent,
   type PlanningCanvasEventActor,
 } from "../services/planning-canvas-events.js";
+import { planningCanvasSessionsService } from "../services/planning-canvas-sessions.js";
 
 /**
  * Planning Canvas realtime hub (plan PAR-13925 section E, ticket C11).
@@ -70,6 +71,7 @@ export const PLANNING_CANVAS_WS_DENIED =
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PATH = /^\/api\/companies\/([^/]+)\/planning-canvases\/([^/]+)\/ws$/;
+const GUEST_PATH = /^\/api\/canvas-guest\/ws$/;
 const CLOSED_ISSUE_STATUSES = new Set(["done", "cancelled"]);
 /** A client this far behind on reads is cut off; it reconnects and catches up with `?since`. */
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
@@ -117,14 +119,35 @@ export function parsePlanningCanvasWsPath(pathname: string): PlanningCanvasWsTar
   return { companyId: decode(match[1] ?? ""), boardId: decode(match[2] ?? "") };
 }
 
+export function parsePlanningCanvasGuestWsPath(pathname: string): boolean {
+  return GUEST_PATH.test(pathname);
+}
+
 const finite = z.number().finite();
+const voiceStateSchema = z.object({
+  joined: z.boolean(),
+  muted: z.boolean(),
+  speaking: z.boolean(),
+});
 const presenceMessageSchema = z.object({
   type: z.literal("presence"),
   cursor: z.object({ x: finite, y: finite }).nullable(),
   selection: z.array(z.string().min(1).max(100)).max(500),
   viewport: z.object({ x: finite, y: finite, zoom: finite, width: finite.optional(), height: finite.optional() }).nullable(),
+  voice: voiceStateSchema.optional(),
+  recording: z.boolean().optional(),
 });
-const clientMessageSchema = z.discriminatedUnion("type", [presenceMessageSchema, z.object({ type: z.literal("ping") })]);
+const voiceSignalMessageSchema = z.object({
+  type: z.literal("voice.signal"),
+  toClientId: z.string().min(1).max(100),
+  kind: z.enum(["offer", "answer", "ice"]),
+  payload: z.unknown(),
+});
+const clientMessageSchema = z.discriminatedUnion("type", [
+  presenceMessageSchema,
+  voiceSignalMessageSchema,
+  z.object({ type: z.literal("ping") }),
+]);
 type Presence = Omit<z.infer<typeof presenceMessageSchema>, "type">;
 
 type BoardRow = typeof planningCanvases.$inferSelect;
@@ -134,15 +157,19 @@ interface Client {
   ws: WsSocket;
   companyId: string;
   boardId: string;
-  /** The actor `authorizeUpgrade` produced; memberships are re-read on every check. */
-  baseActor: AuthorizationActor;
+  /** The actor `authorizeUpgrade` produced; memberships are re-read on every check. Null for external guests. */
+  baseActor: AuthorizationActor | null;
   apiKeyId: string | null;
   who: PlanningCanvasEventActor;
+  /** Optional human display name used for guest-facing presence labels without exposing internal IDs. */
+  displayLabel: string | null;
   /** True for an agent on a personal board: it holds the board through a grant row. */
   viaGrant: boolean;
   level: PlanningCanvasAccessLevel;
   /** The partner company the socket holds the board through, or null for the host's own members and agents. */
   partnerCompanyId: string | null;
+  /** Set when this socket is an external client guest authenticated by a session token. */
+  guest: { token: string; attendeeId: string; inviteLinkId: string; allowVoice: boolean } | null;
   checkedAt: number;
   checking: Promise<void> | null;
   recheckQueued: boolean;
@@ -153,6 +180,14 @@ interface Client {
   windowCount: number;
   alive: boolean;
   closed: boolean;
+}
+
+export interface PlanningCanvasGuestAdmission {
+  req: IncomingMessage;
+  socket: Duplex;
+  head: Buffer;
+  token: string;
+  beforeUpgrade?: () => void;
 }
 
 export interface PlanningCanvasHubOptions {
@@ -212,6 +247,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
   const recheckAfterMs = opts.recheckAfterMs ?? 45_000;
   const staleAfterMs = opts.staleAfterMs ?? 60_000;
   const now = opts.now ?? Date.now;
+  const sessionsSvc = planningCanvasSessionsService(db);
   const wss = new WebSocketServer({ noServer: true, maxPayload: PLANNING_CANVAS_WS_MAX_PAYLOAD });
   const boards = new Map<string, { clients: Set<Client>; unsubscribe: () => void }>();
   /**
@@ -304,6 +340,40 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       return client.checking;
     }
     const startedAt = now();
+    if (client.guest) {
+      const guestToken = client.guest.token;
+      client.checking = sessionsSvc
+        .resolveGuestToken(guestToken, new Date(startedAt))
+        .then((resolved) => {
+          if (client.closed) return;
+          if (!resolved || resolved.board.id !== client.boardId || !planningCanvasAccessAtLeast(resolved.access, "view")) {
+            revoke(client);
+            return;
+          }
+          client.level = resolved.access;
+          if (client.guest) client.guest.allowVoice = resolved.allowVoice;
+          client.checkedAt = startedAt;
+          if (client.missedRevision !== null) {
+            client.missedRevision = null;
+            send(client, { type: "resync", revision: resolved.board.revision });
+          }
+        })
+        .catch((err) => {
+          logger.warn({ err, boardId: client.boardId }, "planning canvas guest socket re-check failed");
+        })
+        .finally(() => {
+          client.checking = null;
+          if (client.recheckQueued && !client.closed) {
+            client.recheckQueued = false;
+            void recheck(client);
+          }
+        });
+      return client.checking;
+    }
+    if (!client.baseActor) {
+      revoke(client);
+      return Promise.resolve();
+    }
     client.checking = resolveLevel(client.baseActor, client.apiKeyId, client)
       .then(({ board, level, partnerCompanyId }) => {
         if (client.closed) return;
@@ -337,14 +407,30 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
    * partner only its own id, any other id becomes the opaque `masked` (a
    * string, so clients keep parsing the message).
    */
-  function actorFor(viewer: Client, actor: PlanningCanvasEventActor, masked = PLANNING_CANVAS_WS_HIDDEN_ACTOR_ID): PlanningCanvasEventActor {
-    if (viewer.partnerCompanyId === null) return actor;
-    return actor.type === viewer.who.type && actor.id === viewer.who.id ? actor : { type: actor.type, id: masked };
+  function actorFor(
+    viewer: Client,
+    actor: PlanningCanvasEventActor,
+    masked = PLANNING_CANVAS_WS_HIDDEN_ACTOR_ID,
+    displayLabel?: string | null,
+  ): PlanningCanvasEventActor {
+    if (viewer.partnerCompanyId === null && viewer.guest === null) return actor;
+    if (actor.type === viewer.who.type && actor.id === viewer.who.id) return actor;
+    if (viewer.guest !== null) {
+      const label = actor.type === "guest" ? actor.label : displayLabel ?? undefined;
+      return actor.type === "guest"
+        ? { type: "guest", id: masked, ...(label ? { label } : {}) }
+        : { type: actor.type, id: masked, ...(label ? { label } : {}) } as PlanningCanvasEventActor;
+    }
+    return { type: actor.type, id: masked };
   }
 
-  /** A masked peer keeps a per-socket id (random, per connection), so a partner still tells peers apart. */
+  /** A masked peer keeps a per-socket id (random, per connection), so a partner/guest still tells peers apart. */
   function presenceOf(client: Client, viewer: Client) {
-    return { clientId: client.id, actor: actorFor(viewer, client.who, `peer-${client.id}`), ...client.presence };
+    return {
+      clientId: client.id,
+      actor: actorFor(viewer, client.who, `peer-${client.id}`, client.displayLabel),
+      ...client.presence,
+    };
   }
 
   function opsMessage(
@@ -382,7 +468,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     for (const client of entry.clients) {
       if (client.closed) continue;
       if (fresh(client)) {
-        if (client.partnerCompanyId === null) {
+        if (client.partnerCompanyId === null && client.guest === null) {
           send(client, message);
         } else {
           redacted ??= event.items.map(redactPlanningCanvasItemForPartner);
@@ -408,6 +494,9 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
   function detach(client: Client) {
     if (client.closed) return;
     client.closed = true;
+    if (client.guest) {
+      void sessionsSvc.markGuestLeft(client.guest.attendeeId).catch(() => undefined);
+    }
     const entry = boards.get(client.boardId);
     if (!entry) return;
     entry.clients.delete(client);
@@ -443,7 +532,30 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
       void recheck(client);
       return;
     }
-    client.presence = { cursor: parsed.cursor, selection: parsed.selection, viewport: parsed.viewport };
+    if (parsed.type === "voice.signal") {
+      if (client.guest && !client.guest.allowVoice) return;
+      const entry = boards.get(client.boardId);
+      if (!entry) return;
+      for (const peer of entry.clients) {
+        if (peer.id !== parsed.toClientId || peer === client || peer.closed || !fresh(peer)) continue;
+        if (peer.guest && !peer.guest.allowVoice) return;
+        send(peer, {
+          type: "voice.signal",
+          fromClientId: client.id,
+          kind: parsed.kind,
+          payload: parsed.payload,
+        });
+        return;
+      }
+      return;
+    }
+    client.presence = {
+      cursor: parsed.cursor,
+      selection: parsed.selection,
+      viewport: parsed.viewport,
+      ...(parsed.voice !== undefined ? { voice: parsed.voice } : {}),
+      ...(parsed.recording !== undefined ? { recording: parsed.recording } : {}),
+    };
     for (const peer of readers(client.boardId, client)) send(peer, { type: "presence.update", ...presenceOf(client, peer) });
   }
 
@@ -490,6 +602,25 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
     const who: PlanningCanvasEventActor = actor.type === "agent" && actor.agentId
       ? { type: "agent", id: actor.agentId }
       : { type: "user", id: actor.userId ?? "board" };
+    let displayLabel: string | null = null;
+    if (who.type === "user" && actor.userId) {
+      const [u] = await db.select({ name: authUsers.name, email: authUsers.email }).from(authUsers).where(eq(authUsers.id, actor.userId)).limit(1);
+      displayLabel = u?.name?.trim() || u?.email?.trim() || null;
+    }
+    // If an active collaboration session is running on this board, record this member as an attendee.
+    if (who.type === "user" && actor.userId && partnerCompanyId === null) {
+      void sessionsSvc.getActiveSession(target.companyId, target.boardId).then((active) => {
+        if (active && actor.userId) {
+          return sessionsSvc.recordMemberAttendee({
+            companyId: target.companyId,
+            sessionId: active.id,
+            boardId: target.boardId,
+            userId: actor.userId,
+          });
+        }
+        return undefined;
+      }).catch(() => undefined);
+    }
     beforeUpgrade?.();
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client = connect(ws, {
@@ -499,9 +630,58 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
         baseActor: actor,
         apiKeyId,
         who,
+        displayLabel,
         viaGrant: who.type === "agent" && boardScope === "personal",
         level,
         partnerCompanyId,
+        guest: null,
+        checkedAt: startedAt,
+        checking: null,
+        recheckQueued: false,
+        missedRevision: null,
+        presence: { cursor: null, selection: [], viewport: null },
+        windowStart: now(),
+        windowCount: 0,
+        alive: true,
+        closed: false,
+      });
+      if (accessEpoch !== epochAtStart) void recheck(client);
+    });
+  }
+
+  /** External client guest upgrade (`GET /api/canvas-guest/ws?token=<guestToken>`). */
+  async function admitGuest({ req, socket, head, token, beforeUpgrade }: PlanningCanvasGuestAdmission) {
+    const startedAt = now();
+    const epochAtStart = accessEpoch;
+    const resolved = await sessionsSvc.resolveGuestToken(token, new Date(startedAt));
+    if (!resolved || !planningCanvasAccessAtLeast(resolved.access, "view")) {
+      writeDenied(socket);
+      return;
+    }
+    const state = socket as Duplex & { writable?: boolean };
+    if (socket.destroyed || state.writable === false) return;
+    const guestLabel = resolved.attendee.guestName?.trim() || "Guest";
+    const who: PlanningCanvasEventActor = { type: "guest", id: resolved.attendee.id, label: guestLabel };
+    void sessionsSvc.touchAttendee(resolved.attendee.id).catch(() => undefined);
+    beforeUpgrade?.();
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const client = connect(ws, {
+        id: randomUUID(),
+        companyId: resolved.board.companyId,
+        boardId: resolved.board.id,
+        baseActor: null,
+        apiKeyId: null,
+        who,
+        displayLabel: guestLabel,
+        viaGrant: false,
+        level: resolved.access,
+        partnerCompanyId: null,
+        guest: {
+          token,
+          attendeeId: resolved.attendee.id,
+          inviteLinkId: resolved.inviteLink.id,
+          allowVoice: resolved.allowVoice,
+        },
         checkedAt: startedAt,
         checking: null,
         recheckQueued: false,
@@ -577,6 +757,7 @@ export function createPlanningCanvasHub(db: Db, opts: PlanningCanvasHubOptions =
 
   return {
     admit,
+    admitGuest,
     close,
     tick,
     /** Test and diagnostics view: live sockets per board. */

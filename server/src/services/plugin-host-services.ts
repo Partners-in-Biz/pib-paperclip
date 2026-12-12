@@ -77,7 +77,13 @@ import {
 import { createPluginSecretsHandler } from "./plugin-secrets-handler.js";
 import { logActivity } from "./activity-log.js";
 import { isServerReservedWakeSource } from "./issue-wake-guards.js";
-import { badRequest, forbidden, unprocessable } from "../errors.js";
+import { badRequest, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
+import {
+  formatAttachmentSize,
+  isAllowedContentType,
+  MAX_ATTACHMENT_BYTES,
+  normalizeUploadAttachmentContentType,
+} from "../attachment-types.js";
 import { financeService } from "./finance.js";
 import { costService } from "./costs.js";
 import { z } from "zod";
@@ -107,6 +113,7 @@ import {
 } from "./authorization.js";
 import { redactEventPayload, sanitizeRecord } from "../redaction.js";
 import type { WorkerHostCallContext } from "@paperclipai/plugin-sdk";
+import type { AgentTaskWrite } from "./issue-access-people.js";
 import { agentRunActor } from "./planning-canvas-access.js";
 import { boundRunIssueId } from "./run-task-binding.js";
 import { WORKSPACE_OPERATION_FAILURE_REASONS } from "@paperclipai/plugin-sdk";
@@ -1214,6 +1221,23 @@ export function buildHostServices(
     if (toolRun?.agentId && toolRun.runId) return { type: "agent", agentId: toolRun.agentId, runId: toolRun.runId };
     return systemCausingActor("plugin_job");
   };
+  /**
+   * PAR-16697 stage 1b: the agent write of a plugin's task write. The run the
+   * host proved made this tool call (`invocationScope.toolRun`, set only for a
+   * run JWT) is proven; a run or agent the plugin names is not (an unproven
+   * write row). Neither: a person's or the plugin's own write, no agent write.
+   */
+  const pluginAgentWrite = (
+    companyId: string,
+    named: { agentId?: string | null; runId?: string | null },
+    context: WorkerHostCallContext | undefined,
+  ): AgentTaskWrite | null => {
+    const scope = context?.invalidInvocationScope ? null : context?.invocationScope;
+    const toolRun = scope?.companyId === companyId ? scope.toolRun : null;
+    if (toolRun?.agentId && toolRun.runId) return { runId: toolRun.runId, proven: true };
+    const runId = named.runId?.trim() || null, agentId = named.agentId?.trim() || null;
+    return runId || agentId ? { runId, proven: false } : null;
+  };
   const pluginWakeRequestedBy = (cause: ClassedWakeCausingActor) =>
     cause.type === "user" ? { requestedByActorType: "user" as const, requestedByActorId: cause.userId }
       : cause.type === "agent" ? { requestedByActorType: "agent" as const, requestedByActorId: cause.agentId }
@@ -1442,6 +1466,7 @@ export function buildHostServices(
     actorAgentId?: string | null;
     actorUserId?: string | null;
     actorRunId?: string | null;
+    agentWrite?: AgentTaskWrite | null;
   }) => {
     const existing = requireInCompany("Issue", await issues.getById(params.issueId), params.companyId);
     const previous = await issues.getRelationSummaries(params.issueId);
@@ -1449,6 +1474,7 @@ export function buildHostServices(
       blockedByIssueIds: params.blockedByIssueIds,
       actorAgentId: params.actorAgentId ?? null,
       actorUserId: params.actorUserId ?? null,
+      agentWrite: params.agentWrite ?? null,
     } as any);
     const relations = await issues.getRelationSummaries(params.issueId);
     await logPluginActivity({
@@ -1627,8 +1653,15 @@ export function buildHostServices(
   });
 
   // The restriction flag and lists go only to callers who may manage members (PAR-12608 4.2), never to plugins.
-  const withoutRestriction = <T extends { restricted?: unknown; restrictedPluginKeys?: unknown; restrictedAgentIds?: unknown }>(
-    { restricted: _r, restrictedPluginKeys: _p, restrictedAgentIds: _a, ...member }: T,
+  const withoutRestriction = <
+    T extends {
+      restricted?: unknown;
+      restrictedPluginKeys?: unknown;
+      restrictedAgentIds?: unknown;
+      restrictedAllowPersonalConnectors?: unknown;
+    },
+  >(
+    { restricted: _r, restrictedPluginKeys: _p, restrictedAgentIds: _a, restrictedAllowPersonalConnectors: _c, ...member }: T,
   ) => member;
 
   const loadPluginMember = async (companyId: string, memberId: string) => {
@@ -2336,14 +2369,22 @@ export function buildHostServices(
       async create(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
-        const { actorAgentId, actorRunId, originKind, surfaceVisibility, ...issueInput } = params;
+        const { actorAgentId, actorRunId, originKind, surfaceVisibility, systemOpened, ...issueInput } = params as typeof params & { systemOpened?: boolean };
         let actorUserId = params.actorUserId;
         // H6 (PAR-12608 4.10): when core knows the acting person and rule group H
         // binds him, he is the creator and the responsible person; a person the
         // plugin names is ignored (`enforce`) or recorded (`report`).
         const actingPersonId = context?.invocationScope?.actingPersonId ?? null;
-        const acting = actingPersonId ? await pluginActingPersonBoundByH(db, actingPersonId, companyId) : null;
+        let acting = actingPersonId ? await pluginActingPersonBoundByH(db, actingPersonId, companyId) : null;
         const suppliedResponsible = (issueInput as Record<string, unknown>).responsibleUserId;
+        // PAR-18098: a task the plugin opened by itself (a plan, a needs-you card) may name an internal person
+        // as responsible, so a restricted member whose click caused it does not own work outside his projects.
+        // Only a person rule group H does not bind may be named; otherwise H6 below applies as before.
+        if (acting && systemOpened === true && typeof suppliedResponsible === "string" && suppliedResponsible.trim() !== ""
+          && suppliedResponsible !== acting.personId
+          && !(await pluginActingPersonBoundByH(db, suppliedResponsible, companyId))) {
+          acting = null;
+        }
         const ignored = acting
           ? [suppliedResponsible, actorUserId].find((value): value is string =>
               typeof value === "string" && value.trim() !== "" && value !== acting.personId) ?? null
@@ -2392,6 +2433,8 @@ export function buildHostServices(
           createdByUserId: actorUserId ?? null,
           actorResponsibleUserId: actorUserId ?? null,
           trustExplicitResponsibleUserId: true,
+          // F1 (PAR-16697 stage 1b): only the host's proven tool run is linked; a plugin-named run is unproven.
+          agentWrite: pluginAgentWrite(companyId, { agentId: actorAgentId, runId: actorRunId ?? params.originRunId }, context),
         })) as Issue;
         await logPluginActivity({
           companyId,
@@ -2450,6 +2493,7 @@ export function buildHostServices(
           ...(patch as any),
           actorAgentId,
           actorUserId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: actorAgentId, runId: actorRunId }, context),
         })) as Issue;
         await logPluginActivity({
           companyId,
@@ -2480,7 +2524,7 @@ export function buildHostServices(
           await issues.getRelationSummaries(params.issueId),
         );
       },
-      async setBlockedBy(params) {
+      async setBlockedBy(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         // The echoed relation summary can name a private blocker target, so
@@ -2493,9 +2537,10 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
-      async addBlockers(params) {
+      async addBlockers(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2514,9 +2559,10 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
-      async removeBlockers(params) {
+      async removeBlockers(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2533,6 +2579,7 @@ export function buildHostServices(
           actorAgentId: params.actorAgentId,
           actorUserId: params.actorUserId,
           actorRunId: params.actorRunId,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.actorAgentId, runId: params.actorRunId }, context),
         }));
       },
       async assertCheckoutOwner(params) {
@@ -2908,7 +2955,7 @@ export function buildHostServices(
         if (!(await pluginCanReadIssue(issue))) return [];
         return (await issues.listComments(params.issueId)) as IssueComment[];
       },
-      async createComment(params) {
+      async createComment(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -2918,7 +2965,8 @@ export function buildHostServices(
         const comment = (await issues.addComment(
           params.issueId,
           params.body,
-          { agentId: params.actorUserId ? undefined : params.authorAgentId, userId: params.actorUserId },
+          { agentId: params.actorUserId ? undefined : params.authorAgentId, userId: params.actorUserId,
+            agentWrite: pluginAgentWrite(companyId, { agentId: params.actorUserId ? null : params.authorAgentId }, context) },
         )) as IssueComment;
         await logPluginActivity({
           companyId,
@@ -2995,12 +3043,13 @@ export function buildHostServices(
 
         return comment;
       },
-      async createInteraction(params) {
+      async createInteraction(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
         const interaction = await issueThreadInteractionService(db).create(issue, params.interaction as CreateIssueThreadInteraction, {
           agentId: params.authorAgentId ?? null,
+          agentWrite: pluginAgentWrite(companyId, { agentId: params.authorAgentId }, context),
         });
         await logPluginActivity({
           companyId,
@@ -3176,6 +3225,94 @@ export function buildHostServices(
           contentBase64: bytes.toString("base64"),
         };
       },
+      async createAttachment(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = await issues.getById(params.issueId);
+        if (!inCompany(issue, companyId) || !(await pluginCanReadIssue(issue))) {
+          throw notFound("Issue not found");
+        }
+        const filename = typeof params.filename === "string" ? params.filename.trim().slice(0, 255) : "";
+        if (!filename) {
+          throw badRequest("Attachment filename is required");
+        }
+        if (typeof params.contentBase64 !== "string" || params.contentBase64.length === 0) {
+          throw unprocessable("Attachment is empty");
+        }
+        const bytes = Buffer.from(params.contentBase64, "base64");
+        if (bytes.length <= 0) {
+          throw unprocessable("Attachment is empty");
+        }
+        if (bytes.length > MAX_ATTACHMENT_BYTES) {
+          throw unprocessable(
+            `Attachment is larger than the ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} limit`,
+          );
+        }
+        const contentType = normalizeUploadAttachmentContentType({
+          contentType: params.contentType,
+          originalFilename: filename,
+          isAllowedContentType,
+        });
+        if (!isAllowedContentType(contentType)) {
+          throw unprocessable(`Unsupported attachment content type: ${contentType}`);
+        }
+        const storage = getStorageService();
+        const stored = await storage.putFile({
+          companyId,
+          namespace: `issues/${issue.id}`,
+          originalFilename: filename,
+          contentType,
+          body: bytes,
+        });
+        let attachment: Awaited<ReturnType<typeof issues.createAttachment>>;
+        try {
+          attachment = await issues.createAttachment({
+            issueId: issue.id,
+            issueCommentId: params.issueCommentId ?? null,
+            provider: stored.provider,
+            objectKey: stored.objectKey,
+            contentType: stored.contentType,
+            byteSize: stored.byteSize,
+            sha256: stored.sha256,
+            originalFilename: stored.originalFilename,
+            createdByAgentId: null,
+            createdByUserId: null,
+            createdByRunId: null,
+          });
+        } catch (err) {
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+            try {
+              await storage.deleteObject(companyId, stored.objectKey);
+            } catch (cleanupErr) {
+              logger.warn(
+                { cleanupErr, companyId, issueId: issue.id },
+                "failed to remove stored object after plugin attachment registration was rejected",
+              );
+            }
+          }
+          throw err;
+        }
+        await logPluginActivity({
+          companyId,
+          action: "issue.attachment.create",
+          entityType: "issue",
+          entityId: issue.id,
+          details: {
+            attachmentId: attachment.id,
+            originalFilename: attachment.originalFilename,
+            contentType: attachment.contentType,
+            byteSize: attachment.byteSize,
+          },
+        });
+        const { artifactWorkProductId: _artifactWorkProductId, ...attachmentResponse } = attachment;
+        const contentPath = `/api/attachments/${attachment.id}/content`;
+        return {
+          ...attachmentResponse,
+          contentPath,
+          openPath: contentPath,
+          downloadPath: `${contentPath}?download=1`,
+        } as any;
+      },
     },
 
     approvals: {
@@ -3274,7 +3411,7 @@ export function buildHostServices(
         const doc = await documents.getIssueDocumentByKey(params.issueId, params.key);
         return (doc ?? null) as any;
       },
-      async upsert(params) {
+      async upsert(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
@@ -3285,6 +3422,7 @@ export function buildHostServices(
           title: params.title ?? null,
           format: params.format ?? "markdown",
           changeSummary: params.changeSummary ?? null,
+          agentWrite: pluginAgentWrite(companyId, {}, context),
         });
         await logPluginActivity({
           companyId,
@@ -3300,11 +3438,11 @@ export function buildHostServices(
         });
         return result.document as any;
       },
-      async delete(params) {
+      async delete(params, context) {
         const companyId = ensureCompanyId(params.companyId);
         await ensurePluginAvailableForCompany(companyId);
         const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
-        await documents.deleteIssueDocument(params.issueId, params.key);
+        await documents.deleteIssueDocument(params.issueId, params.key, null, pluginAgentWrite(companyId, {}, context));
         await logPluginActivity({
           companyId,
           action: "issue.document_deleted",

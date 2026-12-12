@@ -47,8 +47,15 @@ import {
   buildRoutineMentionHref,
   buildUserMentionHref,
 } from "@paperclipai/shared";
-import { Boxes, CalendarClock, Flag, Hash, User, X } from "lucide-react";
+import { Boxes, CalendarClock, ChevronRight, Flag, Hash, Loader2, User, X } from "lucide-react";
 import { applyMentionChipDecoration, clearMentionChipDecoration, parseMentionChipHref } from "../lib/mention-chips";
+import {
+  iconForReferencePrefix,
+  parseScopedReferenceQuery,
+  referenceItemToMarkdown,
+  useEntityReferenceSearch,
+  type ReferenceItemOption,
+} from "../hooks/useEntityReferenceSearch";
 import { MentionAwareLinkNode, mentionAwareLinkNodeReplacement } from "../lib/mention-aware-link-node";
 import { mentionDeletionPlugin } from "../lib/mention-deletion";
 import { looksLikeMarkdownPaste } from "../lib/markdownPaste";
@@ -308,7 +315,16 @@ interface MentionState {
   endPos: number;
 }
 
-type AutocompleteOption = MentionOption | SlashCommandOption;
+interface ReferenceCategoryOption {
+  id: string;
+  kind: "ref-category";
+  prefix: string;
+  label: string;
+  singular: string;
+  aliases: string[];
+}
+
+type AutocompleteOption = MentionOption | SlashCommandOption | ReferenceCategoryOption | ReferenceItemOption;
 
 interface MentionMenuViewport {
   offsetLeft: number;
@@ -620,7 +636,23 @@ function slashCommandMarkdown(option: SlashCommandOption): string {
   return `[/${option.slug}](${option.href}) `;
 }
 
+function isReferenceItemOption(option: AutocompleteOption): option is ReferenceItemOption {
+  return (
+    option.kind === "canvas"
+    || option.kind === "note"
+    || option.kind === "doc"
+    || option.kind === "artifact"
+    || option.kind === "entity"
+  );
+}
+
 function autocompleteMarkdown(option: AutocompleteOption): string {
+  if (option.kind === "ref-category") {
+    return `@${option.prefix}:`;
+  }
+  if (isReferenceItemOption(option)) {
+    return referenceItemToMarkdown(option);
+  }
   return option.kind === "skill" || option.kind === "routine" || option.kind === "action"
     ? slashCommandMarkdown(option)
     : mentionMarkdown(option);
@@ -650,9 +682,37 @@ export function isSameAutocompleteSession(
 }
 
 function autocompleteOptionMatchesLink(option: AutocompleteOption, href: string): boolean {
-  if (option.kind === "action") return false;
+  if (option.kind === "action" || option.kind === "ref-category") return false;
   const parsed = parseMentionChipHref(href);
   if (!parsed) return false;
+
+  if (isReferenceItemOption(option)) {
+    if (option.kind === "canvas" && option.canvasId) {
+      return parsed.kind === "canvas" && parsed.canvasId === option.canvasId;
+    }
+    if (option.kind === "note" && option.noteId) {
+      return parsed.kind === "note" && parsed.noteId === option.noteId;
+    }
+    if (option.kind === "doc" && option.documentId) {
+      return parsed.kind === "doc" && parsed.documentId === option.documentId;
+    }
+    if (option.kind === "artifact" && option.artifactSource && option.artifactId) {
+      return (
+        parsed.kind === "artifact"
+        && parsed.source === option.artifactSource
+        && parsed.artifactId === option.artifactId
+      );
+    }
+    if (option.kind === "entity" && option.pluginKey && option.entityKind && option.entityId) {
+      return (
+        parsed.kind === "entity"
+        && parsed.pluginKey === option.pluginKey
+        && parsed.entityKind === option.entityKind
+        && parsed.entityId === option.entityId
+      );
+    }
+    return false;
+  }
 
   if (option.kind === "skill") {
     return parsed.kind === "skill" && parsed.skillId === option.skillId;
@@ -816,8 +876,29 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   const autocompleteOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const skillEnterArmedRef = useRef(false);
   const autocompleteSelectionHandledRef = useRef(false);
+  const mentionRawQuery = mentionState?.trigger === "mention" ? mentionState.query : "";
+  const [scopedPrefixHint, setScopedPrefixHint] = useState<string | null>(null);
+  const referenceSearch = useEntityReferenceSearch({
+    activeCategoryPrefix: scopedPrefixHint,
+    searchQuery: (() => {
+      const colonIdx = mentionRawQuery.indexOf(":");
+      return colonIdx > 0 ? mentionRawQuery.slice(colonIdx + 1).trim() : "";
+    })(),
+    enabled: !readOnly && mentionState?.trigger === "mention",
+  });
+  const scopedReferenceMatch = useMemo(
+    () => (mentionState?.trigger === "mention" ? parseScopedReferenceQuery(mentionState.query, referenceSearch.categories) : null),
+    [mentionState, referenceSearch.categories],
+  );
+  useEffect(() => {
+    const nextPrefix = scopedReferenceMatch?.category.prefix ?? null;
+    if (nextPrefix !== scopedPrefixHint) {
+      setScopedPrefixHint(nextPrefix);
+    }
+  }, [scopedPrefixHint, scopedReferenceMatch]);
+  const hasAnyMentions = Boolean(mentions?.length) || referenceSearch.categories.length > 0;
   const mentionActive = mentionState !== null && (
-    (mentionState.trigger === "mention" && Boolean(mentions?.length))
+    (mentionState.trigger === "mention" && (hasAnyMentions || Boolean(referenceSearch.companyId)))
     || (mentionState.trigger === "skill" && slashCommands.length > 0)
   );
   const mentionOptionByKey = useMemo(() => {
@@ -861,11 +942,58 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
         })
         .slice(0, MAX_AUTOCOMPLETE_OPTIONS);
     }
-    if (!mentions) return [];
-    return mentions
-      .filter((m) => m.name.toLowerCase().includes(q))
-      .slice(0, MAX_AUTOCOMPLETE_OPTIONS);
-  }, [mentionState, mentions, slashCommands]);
+
+    if (scopedReferenceMatch) {
+      return referenceSearch.items.slice(0, MAX_AUTOCOMPLETE_OPTIONS);
+    }
+
+    const colonIdx = q.indexOf(":");
+    if (colonIdx > 0 && mentions) {
+      const localPrefix = q.slice(0, colonIdx).trim();
+      const localSearch = q.slice(colonIdx + 1).trim();
+      const localKindMap: Record<string, MentionOption["kind"]> = {
+        task: "issue",
+        tasks: "issue",
+        issue: "issue",
+        issues: "issue",
+        project: "project",
+        projects: "project",
+        agent: "agent",
+        agents: "agent",
+        user: "user",
+        users: "user",
+        person: "user",
+      };
+      const matchedLocalKind = localKindMap[localPrefix];
+      if (matchedLocalKind) {
+        return mentions
+          .filter((m) => (m.kind ?? "agent") === matchedLocalKind)
+          .filter((m) => !localSearch || m.name.toLowerCase().includes(localSearch))
+          .slice(0, MAX_AUTOCOMPLETE_OPTIONS);
+      }
+    }
+
+    const categoryOptions: ReferenceCategoryOption[] = referenceSearch.categories
+      .filter((category) => {
+        if (!q) return true;
+        return (
+          category.prefix.includes(q)
+          || category.label.toLowerCase().includes(q)
+          || category.aliases.some((alias) => alias.includes(q))
+        );
+      })
+      .map((category) => ({
+        id: `ref-category:${category.prefix}`,
+        kind: "ref-category" as const,
+        prefix: category.prefix,
+        label: category.label,
+        singular: category.singular,
+        aliases: category.aliases,
+      }));
+
+    const localMatches = (mentions ?? []).filter((m) => m.name.toLowerCase().includes(q));
+    return [...localMatches, ...categoryOptions].slice(0, MAX_AUTOCOMPLETE_OPTIONS);
+  }, [mentionState, mentions, referenceSearch.categories, referenceSearch.items, scopedReferenceMatch, slashCommands]);
 
   const insertMarkdown = useCallback((markdown: string) => {
     if (readOnly) return;
@@ -1079,7 +1207,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
         continue;
       }
 
-      if (parsed.kind === "user" || parsed.kind === "issue") {
+      if (
+        parsed.kind === "user"
+        || parsed.kind === "issue"
+        || parsed.kind === "canvas"
+        || parsed.kind === "note"
+        || parsed.kind === "doc"
+        || parsed.kind === "artifact"
+        || parsed.kind === "entity"
+      ) {
         applyMentionChipDecoration(link, parsed);
         continue;
       }
@@ -1104,7 +1240,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
     if (
       result
       && result.trigger === "mention"
-      && (!mentions || mentions.length === 0)
+      && !hasAnyMentions
+      && !referenceSearch.companyId
     ) {
       mentionStateRef.current = null;
       skillEnterArmedRef.current = false;
@@ -1129,10 +1266,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       setMentionIndex(0);
     }
     setMentionState(result);
-  }, [mentions, slashCommands.length]);
+  }, [hasAnyMentions, referenceSearch.companyId, slashCommands.length]);
 
   useEffect(() => {
-    if ((!mentions || mentions.length === 0) && slashCommands.length === 0) return;
+    if (!hasAnyMentions && !referenceSearch.companyId && slashCommands.length === 0) return;
 
     const el = containerRef.current;
     // Listen for input events on the container so mention detection
@@ -1145,7 +1282,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       document.removeEventListener("selectionchange", checkMention);
       el?.removeEventListener("input", onInput, true);
     };
-  }, [checkMention, mentions, slashCommands.length]);
+  }, [checkMention, hasAnyMentions, referenceSearch.companyId, slashCommands.length]);
 
   useEffect(() => {
     if (!mentionActive) return;
@@ -1242,6 +1379,44 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
         onChange(toStoredMarkdown(next));
       }
 
+      if (option.kind === "ref-category") {
+        const prefixToken = `@${option.prefix}:`;
+        const restoreCategoryCaret = (attemptsRemaining: number) => {
+          const editable = containerRef.current?.querySelector('[contenteditable="true"]');
+          if (!(editable instanceof HTMLElement)) return;
+          editable.focus();
+          const walker = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
+          let foundNode: Text | null = null;
+          let foundIndex = -1;
+          while (walker.nextNode()) {
+            const node = walker.currentNode as Text;
+            const idx = (node.textContent ?? "").lastIndexOf(prefixToken);
+            if (idx !== -1) {
+              foundNode = node;
+              foundIndex = idx + prefixToken.length;
+            }
+          }
+          if (foundNode && foundIndex >= 0) {
+            const selection = window.getSelection();
+            if (selection) {
+              const range = document.createRange();
+              range.setStart(foundNode, foundIndex);
+              range.collapse(true);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+            autocompleteSelectionHandledRef.current = false;
+            checkMention();
+            return;
+          }
+          if (attemptsRemaining > 0) {
+            requestAnimationFrame(() => restoreCategoryCaret(attemptsRemaining - 1));
+          }
+        };
+        requestAnimationFrame(() => restoreCategoryCaret(4));
+        return true;
+      }
+
       const restoreSelection = (attemptsRemaining: number) => {
         const editable = containerRef.current?.querySelector('[contenteditable="true"]');
         if (!(editable instanceof HTMLElement)) return;
@@ -1272,7 +1447,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       setMentionState(null);
       return true;
     },
-    [decorateProjectMentions, onChange],
+    [checkMention, decorateProjectMentions, onChange],
   );
 
   const handleAutocompletePress = useCallback((
@@ -1638,7 +1813,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       </MarkdownEditorRichErrorBoundary>
 
       {/* Mention dropdown — rendered via portal so it isn't clipped by overflow containers */}
-      {mentionActive && filteredMentions.length > 0 && mentionMenuPosition &&
+      {mentionActive && (filteredMentions.length > 0 || Boolean(scopedReferenceMatch)) && mentionMenuPosition &&
         createPortal(
           <div
             data-paperclip-floating-ui=""
@@ -1666,7 +1841,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
               event.stopPropagation();
             }}
           >
-            {filteredMentions.map((option, i) => (
+            {scopedReferenceMatch ? (
+              <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1 text-(length:--text-nano) font-medium uppercase tracking-wide text-muted-foreground">
+                <span>{scopedReferenceMatch.category.label}</span>
+                {referenceSearch.loading ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : null}
+              </div>
+            ) : null}
+            {filteredMentions.length === 0 && scopedReferenceMatch ? (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                {referenceSearch.loading
+                  ? `Searching ${scopedReferenceMatch.category.label.toLowerCase()}…`
+                  : `No matching ${scopedReferenceMatch.category.label.toLowerCase()}`}
+              </div>
+            ) : null}
+            {filteredMentions.map((option, i) => {
+              const RefIcon =
+                option.kind === "ref-category" || isReferenceItemOption(option)
+                  ? iconForReferencePrefix(option.prefix)
+                  : null;
+              return (
               <button
                 key={option.id}
                 type="button"
@@ -1699,7 +1892,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                   setMentionIndex(i);
                 }}
               >
-                {option.kind === "routine" ? (
+                {option.kind === "ref-category" || isReferenceItemOption(option) ? (
+                  RefIcon ? <RefIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /> : null
+                ) : option.kind === "routine" ? (
                   <CalendarClock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 ) : option.kind === "action" ? (
                   <Flag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -1717,7 +1912,19 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                 ) : (
                   <AgentAvatar agent={{ id: option.agentId ?? option.id, name: option.name, appearance: option.agentAppearance }} size={16} />
                 )}
-                {option.kind === "issue" && option.issueIdentifier ? (
+                {option.kind === "ref-category" ? (
+                  <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                    <span className="font-mono text-xs text-foreground">@{option.prefix}:</span>
+                    <span className="truncate text-xs text-muted-foreground">{option.label}</span>
+                  </span>
+                ) : isReferenceItemOption(option) ? (
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate">{option.title}</span>
+                    {option.subtitle ? (
+                      <span className="truncate text-(length:--text-nano) text-muted-foreground">{option.subtitle}</span>
+                    ) : null}
+                  </span>
+                ) : option.kind === "issue" && option.issueIdentifier ? (
                   <span className="flex min-w-0 items-baseline gap-1.5">
                     <span className="shrink-0 font-mono text-(length:--text-micro) text-muted-foreground">
                       {option.issueIdentifier}
@@ -1738,6 +1945,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                     {option.kind === "routine" || option.kind === "action"
                       ? slashCommandLabel(option)
                       : option.name}
+                  </span>
+                )}
+                {option.kind === "ref-category" && (
+                  <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                )}
+                {isReferenceItemOption(option) && (
+                  <span className="ml-auto shrink-0 text-(length:--text-nano) uppercase tracking-wide text-muted-foreground">
+                    {option.prefix}
                   </span>
                 )}
                 {option.kind === "issue" && (
@@ -1771,7 +1986,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                   </span>
                 )}
               </button>
-            ))}
+              );
+            })}
           </div>,
           document.body,
         )}

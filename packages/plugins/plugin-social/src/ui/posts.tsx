@@ -5,18 +5,20 @@ import { ApprovalPolicyCard, PostApproval } from "./approvals.js";
 import { Thumb } from "./composer.js";
 import { MediaViewer } from "./media-viewer.js";
 import { canPostByHand, HandPost } from "./hand-post.js";
-import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, SmallButton, timeLabel, toLocalInput } from "./parts.js";
+import { Banner, Card, chipStyle, destinationLabel, DestinationStatus, ExternalLink, fmtDate, ignore, Muted, PlatformBadge, platformLabel, PostStatus, Row, scopeParams, SmallButton, timeLabel, toLocalInput } from "./parts.js";
+import { NOT_SCHEDULED } from "../readiness.js";
 import { calendarState, DEST_TONE, POST_TONE, toneOf } from "./series.js";
 import { AccountPicker, AskForChanges, Switch, useStoredChoice } from "./post-tools.js";
 import { PostPreview, previewAccounts } from "./preview.js";
 import { PostTarget } from "./target.js";
-import type { Account, ApprovalOutcome, Post, RunAction, Snapshot } from "./types.js";
+import type { Account, ApprovalOutcome, ApprovalStatus, Post, RunAction, Snapshot } from "./types.js";
 
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "draft", label: "Drafts" },
   { id: "review", label: "In review" },
   { id: "approved", label: "Approved" },
+  { id: "not_scheduled", label: "Not scheduled" },
   { id: "scheduled", label: "Scheduled" },
   { id: "published", label: "Published" },
   { id: "by_hand", label: "Post by hand" },
@@ -29,27 +31,50 @@ const waitsForHand = (post: Post): boolean => post.destinations.some((d) => d.st
 export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[]; snapshot: Snapshot; run: RunAction; onOpen: (post: Post) => void; onNew: () => void }) {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [runningReviews, setRunningReviews] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   // List: compact rows. Preview: each post as its platform shows it.
   const [view, setView] = useStoredChoice("pib.social.posts.view", ["list", "preview"] as const, "list");
   const q = search.trim().toLowerCase();
-  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
+  const count = (id: string) => id === "all" ? posts.length : id === "by_hand" ? posts.filter(waitsForHand).length : id === "not_scheduled" ? posts.filter((p) => NOT_SCHEDULED.has(p.status)).length : id === "problems" ? posts.filter((p) => p.status === "failed" || p.status === "partially_published").length : posts.filter((p) => p.status === id).length;
+  const reviewCount = count("review");
+  const runReviewsNow = () => {
+    setRunningReviews(true);
+    setReviewNotice(null);
+    void run("social.run-reviews-now", scopeParams(snapshot))
+      .then((res) => {
+        const msg = (res as { message?: string } | null)?.message;
+        setReviewNotice(msg || "Triggered reviews for posts in review.");
+      })
+      .catch(ignore)
+      .finally(() => setRunningReviews(false));
+  };
   const rows = useMemo(() => posts.filter((post) => {
     if (filter === "problems" && post.status !== "failed" && post.status !== "partially_published") return false;
     if (filter === "published" && post.status !== "published") return false;
     if (filter === "by_hand" && !waitsForHand(post)) return false;
-    if (!["all", "problems", "published", "by_hand"].includes(filter) && post.status !== filter) return false;
+    if (filter === "not_scheduled" && !NOT_SCHEDULED.has(post.status)) return false;
+    if (!["all", "problems", "published", "by_hand", "not_scheduled"].includes(filter) && post.status !== filter) return false;
     return !q || post.body.toLowerCase().includes(q);
   }), [posts, filter, q]);
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div style={{ display: "grid", gap: 10 }}>
       {snapshot.space === "me" ? null : <ApprovalPolicyCard snapshot={snapshot} run={run} />}
       <Toolbar search={search} onSearchChange={setSearch} searchPlaceholder="Search posts…">
         {FILTERS.map((f) => (
           <SmallButton key={f.id} aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} style={{ ...chipStyle(filter === f.id), ...(f.id === "problems" && count(f.id) && filter !== f.id ? { color: tone("bad").fg, borderColor: tone("bad").border } : {}), ...(f.id === "by_hand" && count(f.id) && filter !== f.id ? { color: tone("warn").fg, borderColor: tone("warn").border } : {}) }}>{f.label}{count(f.id) ? ` (${count(f.id)})` : ""}</SmallButton>
         ))}
+        {snapshot.viewer.userId && reviewCount > 0 ? (
+          <SmallButton disabled={runningReviews} onClick={runReviewsNow} style={{ color: tone("warn").fg, borderColor: tone("warn").border }}>
+            {runningReviews ? "Starting reviews…" : "Do reviews now"}
+          </SmallButton>
+        ) : null}
         <Switch label="How posts are shown" value={view} onChange={setView} options={[{ id: "list", label: "List" }, { id: "preview", label: "Preview" }]} />
         {snapshot.canPost === false ? null : <Button type="button" onClick={onNew}>+ New post</Button>}
       </Toolbar>
+      {reviewNotice ? (
+        <Banner tone="info" title="Reviews triggered">{reviewNotice}</Banner>
+      ) : null}
       {rows.length === 0 ? (
         <EmptyState icon={FileText} title="No posts here" description="Write a post, pick destinations, and send it for review." action={snapshot.canPost === false ? undefined : <Button type="button" onClick={onNew}>+ New post</Button>} />
       ) : view === "preview" ? (
@@ -104,6 +129,9 @@ export function PostsTab({ posts, snapshot, run, onOpen, onNew }: { posts: Post[
 
 export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Post; snapshot: Snapshot; run: RunAction; onClose: () => void; onEdit: (post: Post) => void }) {
   const [problems, setProblems] = useState<string[] | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
+  const [approvalRefresh, setApprovalRefresh] = useState(0);
   const [when, setWhen] = useState(toLocalInput(new Date(Date.now() + 60 * 60_000)));
   const [approval, setApproval] = useState<ApprovalOutcome | null>(null);
   const [waiting, setWaiting] = useState<string | null>(null);
@@ -123,14 +151,39 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       })
       .catch(ignore);
   // Where the client alone approves, a team member has no Approve button: the link and the recorded approval are below.
-  const teamApproves = snapshot.approvalPolicy?.requireOwner !== false;
+  const teamApproves = (approvalStatus?.policy.requireOwner ?? snapshot.approvalPolicy?.requireOwner) !== false;
+  const needsReviewerFirst = post.status === "review" && snapshot.space !== "me" && (
+    approvalStatus
+      ? approvalStatus.policy.requireReviewer && approvalStatus.signoffs.reviewer !== "approved"
+      : Boolean(snapshot.approvalPolicy?.requireReviewer)
+  );
+  const reviewerAskedChanges = approvalStatus?.signoffs.reviewer === "changes";
+
+  useEffect(() => {
+    if (post.status !== "review" || snapshot.space === "me") {
+      setApprovalStatus(null);
+      return;
+    }
+    let cancelled = false;
+    run("social.approval-status", { postId: post.id })
+      .then((res) => {
+        if (!cancelled) setApprovalStatus(res as ApprovalStatus);
+      })
+      .catch(ignore);
+    return () => {
+      cancelled = true;
+    };
+  }, [post.id, post.updatedAt, post.status, post.destinations.length, snapshot.space, approvalRefresh]);
 
   useEffect(() => {
     if (post.status === "published") return;
     let cancelled = false;
     run("social.validate-post", { postId: post.id })
       .then((res) => {
-        if (!cancelled) setProblems((res as { problems?: string[] })?.problems ?? []);
+        if (cancelled) return;
+        const check = res as { problems?: string[]; warnings?: string[] } | null;
+        setProblems(check?.problems ?? []);
+        setWarnings(check?.warnings ?? []);
       })
       .catch(ignore);
     return () => {
@@ -184,9 +237,9 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       ) : null}
       {approval ? <Banner tone={approval.scheduled ? "info" : "warn"} title={approval.scheduled ? "Approved and scheduled" : "Approved"}>{approval.message}</Banner> : null}
       {waiting ? <Banner tone="info" title="Your approval is recorded">{waiting}</Banner> : null}
-      {snapshot.space === "me" ? null : <PostApproval post={post} snapshot={snapshot} run={run} />}
+      {snapshot.space === "me" ? null : <PostApproval post={post} snapshot={snapshot} run={run} status={approvalStatus} onRefresh={() => setApprovalRefresh((n) => n + 1)} />}
       {proposed ? (
-        <Muted>Proposed time: <strong>{fmtDate(proposed, tz)}</strong>. {post.status === "review" ? "Approving schedules it for then." : "Once approved it is scheduled for then."}</Muted>
+        <Muted>Proposed time: <strong>{fmtDate(proposed, tz)}</strong>. {post.status === "review" && !needsReviewerFirst ? "Approving schedules it for then." : "Once approved it is scheduled for then."}</Muted>
       ) : null}
       {post.experimentId ? (
         <Muted>Growth Lab: {post.experimentArm} arm of "{snapshot.experiments.find((e) => e.experimentId === post.experimentId)?.hypothesis ?? "a closed experiment"}"</Muted>
@@ -238,8 +291,16 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
       {problems && problems.length ? (
         <Banner tone="warn" title="Fix before scheduling">{problems.map((p) => <div key={p}>• {p}</div>)}</Banner>
       ) : null}
+      {warnings.length ? <Banner tone="warn" title="Check the destinations (this does not block scheduling)">{warnings.map((w) => <div key={w}>• {w}</div>)}</Banner> : null}
 
       {xReply ? <Muted>X does not let us post this reply for you. Open it on X, post it there, then mark it as posted here.</Muted> : null}
+      {post.status === "review" && isUser && teamApproves && needsReviewerFirst && approvalStatus ? (
+        <Muted>
+          {reviewerAskedChanges
+            ? "The Reviewer asked for changes to this version. Send it back to draft, fix it and send it for review again."
+            : "Waiting for the Reviewer to pass this version before it can be approved."}
+        </Muted>
+      ) : null}
       <Row>
         {xReply ? <Button type="button" style={{ height: 28, fontSize: 12 }} onClick={() => window.open(xReply, "_blank", "noopener")}>Open reply on X</Button> : null}
         {xReply && post.status !== "draft" && post.status !== "review" ? (
@@ -252,7 +313,17 @@ export function PostDetail({ post, snapshot, run, onClose, onEdit }: { post: Pos
         {post.status === "draft" || post.status === "review" || (editableViaDraft(post.status) && snapshot.canPost !== false) ? <SmallButton onClick={() => onEdit(post)}>Edit</SmallButton> : null}
         {post.status === "draft" && snapshot.space !== "me" ? <SmallButton onClick={() => act("social.review", "Sent for review")}>Send for review</SmallButton> : null}
         {post.status === "draft" && snapshot.space === "me" ? <Button type="button" style={{ height: 28, fontSize: 12 }} disabled={post.destinations.length === 0} onClick={() => void approve()}>Approve</Button> : null}
-        {post.status === "review" && isUser && teamApproves ? <Button type="button" style={{ height: 28, fontSize: 12 }} onClick={() => void approve()}>{proposed ? "Approve & schedule" : "Approve"}</Button> : null}
+        {post.status === "review" && isUser && teamApproves ? (
+          <Button
+            type="button"
+            style={{ height: 28, fontSize: 12 }}
+            disabled={needsReviewerFirst}
+            title={needsReviewerFirst ? (reviewerAskedChanges ? "The Reviewer asked for changes to this version" : "Waiting for the Reviewer to pass this version first") : undefined}
+            onClick={() => void approve()}
+          >
+            {proposed ? "Approve & schedule" : "Approve"}
+          </Button>
+        ) : null}
         {post.status === "review" || post.status === "approved" ? <SmallButton onClick={() => act("social.back-to-draft", "Moved back to draft")}>Back to draft</SmallButton> : null}
         {post.status === "scheduled" ? <SmallButton onClick={() => act("social.unschedule", "Unscheduled")}>Unschedule</SmallButton> : null}
         {(post.status === "failed" || post.status === "partially_published") && failed ? (
@@ -315,7 +386,7 @@ export function CalendarView({ posts, snapshot, onOpen }: { posts: Post[]; snaps
         <Muted>{fmtDate(days[0]!.toISOString(), tz, false)} – {fmtDate(days[13]!.toISOString(), tz, false)} ({tz})</Muted>
         <SmallButton onClick={() => setOffset((o) => o + 1)}>Later →</SmallButton>
       </Row>
-      <ChartLegend items={[{ label: "Scheduled", tone: "info" }, { label: "Published", tone: "ok" }, { label: "Failed or missed", tone: "bad" }, { label: "Not scheduled (proposed time only)", tone: "neutral" }]} />
+      <ChartLegend items={[{ label: "Scheduled", tone: "info" }, { label: "Published", tone: "ok" }, { label: "Failed or missed", tone: "bad" }, { label: "Not scheduled (dashed: proposed time only)", tone: "neutral" }]} />
       <div style={{ display: "grid", gap: 8, gridTemplateColumns: fluidColumns(150, "auto-fill") }}>
         {days.map((day) => {
           const key = dayKey(day.toISOString());
@@ -329,8 +400,9 @@ export function CalendarView({ posts, snapshot, onOpen }: { posts: Post[]; snaps
               {list.map((post) => {
                 const state = calendarState(post, now);
                 return (
-                  <button key={post.id} type="button" onClick={() => onOpen(post)} title={state.proposal ? "Not scheduled: only a proposed time. Nothing is posted until it is approved and scheduled." : undefined} style={{ appearance: "none", textAlign: "left", fontSize: 11, lineHeight: 1.35, padding: "5px 7px", borderRadius: 8, border: "none", borderLeft: `3px ${state.proposal ? "dashed" : "solid"} ${tone(state.tone).solid}`, background: tone(state.tone).soft, color: tokens.fg, opacity: state.proposal ? 0.85 : 1, cursor: "pointer", fontFamily: "inherit", overflowWrap: "anywhere", minWidth: 0 }}>
-                    <strong>{post.scheduledAt ? new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" }) : ""}</strong>{" "}
+                  <button key={post.id} type="button" data-chip={state.badge ? "scheduled" : state.proposal ? (state.tone === "bad" ? "missed" : "not-scheduled") : "other"} onClick={() => onOpen(post)} title={state.proposal ? "Not scheduled: only a proposed time. Nothing is posted until it is approved and scheduled." : undefined} style={{ appearance: "none", textAlign: "left", fontSize: 11, lineHeight: 1.35, padding: "5px 7px", borderRadius: 8, border: `1px ${state.proposal ? "dashed" : "solid"} ${tone(state.tone).solid}`, background: state.proposal ? "transparent" : tone(state.tone).soft, color: state.proposal ? tokens.muted : tokens.fg, cursor: "pointer", fontFamily: "inherit", overflowWrap: "anywhere", minWidth: 0 }}>
+                    {state.badge ? <Pill size="sm" tone={state.tone}>{state.badge}</Pill> : null}
+                    {post.scheduledAt ? (state.proposal ? <span>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</span> : <strong>{new Date(post.scheduledAt).toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" })}</strong>) : null}{" "}
                     {post.body.slice(0, 60)}
                     <div style={{ color: state.tone === "bad" && state.proposal ? tone("bad").fg : tokens.muted }}>{state.label} · {post.destinations.map((d) => platformLabel(d.platform)).join(", ")}</div>
                   </button>

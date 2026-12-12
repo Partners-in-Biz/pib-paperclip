@@ -14,7 +14,7 @@ describe("migrations", () => {
 
   it("every statement passes the host migration guard", () => {
     const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.slice(-5)).toEqual(["019_social.sql", "020_social.sql", "021_social.sql", "022_social.sql", "023_reddit_opportunities.sql"]);
+    expect(files.slice(-5)).toEqual(["021_social.sql", "022_social.sql", "023_reddit_opportunities.sql", "024_review_content_version.sql", "025_crm_services.sql"]);
     for (const file of files) {
       for (const statement of splitStatements(readFileSync(new URL(file, MIGRATIONS), "utf8"))) {
         expect(() => assertMigrationStatement(statement), `${file}: ${statement.slice(0, 70)}`).not.toThrow();

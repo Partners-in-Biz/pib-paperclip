@@ -18,6 +18,7 @@ const CARD_PLUGIN_KEYS = [
   "partnersinbiz.mailbox",
   "partnersinbiz.social",
   "partnersinbiz.campaigns",
+  "partnersinbiz.studio",
 ] as const;
 
 const PLUGINS_DIR = fileURLToPath(new URL("../../../packages/plugins/", import.meta.url));
@@ -62,9 +63,10 @@ function sweepCardPlugins(root: string, allowed: readonly string[] = CARD_PLUGIN
 }
 
 describe("entity card plugin sweep (PAR-14389 E path 9)", () => {
-  it("the five card keys are the real plugin keys", () => {
+  it("the card keys are the real plugin keys", () => {
     for (const [dir, key] of [["plugin-crm", "partnersinbiz.crm"], ["plugin-billing", "partnersinbiz.billing"],
-      ["plugin-mailbox", "partnersinbiz.mailbox"], ["plugin-social", "partnersinbiz.social"], ["plugin-campaigns", "partnersinbiz.campaigns"]]) {
+      ["plugin-mailbox", "partnersinbiz.mailbox"], ["plugin-social", "partnersinbiz.social"], ["plugin-campaigns", "partnersinbiz.campaigns"],
+      ["plugin-studio", "partnersinbiz.studio"]]) {
       const src = join(PLUGINS_DIR, dir!, "src");
       expect(pluginKey(src, readFileSync(join(src, "manifest.ts"), "utf8")), dir).toBe(key);
     }

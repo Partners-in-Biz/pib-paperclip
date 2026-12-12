@@ -172,6 +172,8 @@ import {
   listCrmContactsAtCompany,
   parseClientParam,
   readConfig,
+  clientServiceRefusal,
+  hasCrmClientService,
   registerCrmProjection,
   resolveCrmClient,
   withClientParam,
@@ -230,7 +232,7 @@ const plugin = definePlugin({
         return limited.after ? limited.after(result) : result;
       });
     // `managers` (stage B2): who manages each company, so a limited person's own companies can be read here.
-    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true });
+    registerCrmProjection(ctx, ctx.db.namespace, { companies: true, contacts: true, companyManagers: true, companyServices: true });
     registerModuleWatch(ctx);
     registerRoleWatch(ctx);
     // A client's issues open in the client's own project (the CRM's link), else the managed Campaigns project.
@@ -936,6 +938,10 @@ function columnMapOf(value: unknown): ColumnMap {
 async function createCampaignRecord(ctx: PluginContext, companyId: string, params: Record<string, unknown>, owner: Owner, actor: CampaignActor | null) {
   const autopilotMode = creationMode(params, owner);
   const client = await requireClient(ctx, companyId, readClientScope(params) ?? null);
+  if (client && !client.id.startsWith("canary-")) {
+    const enabled = await hasCrmClientService(ctx, ctx.db.namespace, companyId, { kind: client.kind, id: client.id }, "campaigns");
+    if (!enabled) throw new CampaignError(clientServiceRefusal(client.name, { kind: client.kind, id: client.id }, "campaigns", "Email campaigns"));
+  }
   const campaign = createCampaign({
     companyId,
     name: requiredString(params, "name"),
@@ -1881,6 +1887,10 @@ async function createFromTemplate(ctx: PluginContext, companyId: string, params:
   if (!template || template.company_id !== companyId) throw new CampaignError("Template was not found");
   const steps = parseSteps(template.steps);
   const client = await requireClient(ctx, companyId, readClientScope(params) ?? null);
+  if (client && !client.id.startsWith("canary-")) {
+    const enabled = await hasCrmClientService(ctx, ctx.db.namespace, companyId, { kind: client.kind, id: client.id }, "campaigns");
+    if (!enabled) throw new CampaignError(clientServiceRefusal(client.name, { kind: client.kind, id: client.id }, "campaigns", "Email campaigns"));
+  }
   const campaign = createCampaign({
     companyId,
     name: requiredString(params, "name"),

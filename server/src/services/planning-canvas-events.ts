@@ -10,7 +10,10 @@ import { logger } from "../middleware/logger.js";
  * company, and carry item bodies the company stream must not see.
  */
 
-export type PlanningCanvasEventActor = { type: "user"; id: string } | { type: "agent"; id: string };
+export type PlanningCanvasEventActor =
+  | { type: "user"; id: string }
+  | { type: "agent"; id: string }
+  | { type: "guest"; id: string; label?: string };
 
 export interface PlanningCanvasOpsAppliedEvent {
   type: "ops.applied";
@@ -33,7 +36,7 @@ export interface PlanningCanvasAccessChangedEvent {
   type: "access.changed";
   companyId: string;
   boardId: string;
-  reason: "sharing" | "archived" | "restored" | "deleted" | "grant_revoked" | "grant_allowed" | "partner_share";
+  reason: "sharing" | "archived" | "restored" | "deleted" | "grant_revoked" | "grant_allowed" | "partner_share" | "invite_link";
 }
 
 export type PlanningCanvasEvent = PlanningCanvasOpsAppliedEvent | PlanningCanvasAccessChangedEvent;

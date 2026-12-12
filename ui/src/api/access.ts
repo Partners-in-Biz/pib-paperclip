@@ -137,6 +137,7 @@ export type CompanyMember = {
   restricted?: boolean;
   restrictedPluginKeys?: string[];
   restrictedAgentIds?: string[];
+  restrictedAllowPersonalConnectors?: boolean;
   removal?: {
     canArchive: boolean;
     reason: string | null;

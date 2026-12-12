@@ -40,10 +40,10 @@ function schema(required: string[], properties: Record<string, JsonSchema>): Jso
 }
 
 const GENERATE_FIELDS = {
-  model: text("Model id, e.g. higgsfield-ai/soul/v2/standard, or gemini-nano-banana-2.1 (Google Gemini image, 1K or 2K, up to 14 references; runs only when Studio's Gemini key is set)"),
-  prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt."),
+  model: text("Model id, e.g. gemini-nano-banana-3 (Google Gemini image: 1K/2K/4K/8K, transparent RGBA PNGs via params.background='transparent', direct upscale via params.task='upscale', editable layered SVG via params.task='svg_layering', 3-6 layer split via params.task='decompose', exact hex colors & typography, up to 14 refs), gemini-nano-banana-2.1, or higgsfield-ai/soul/v2/standard"),
+  prompt: text("What to make. With a preset, this is only an optional extra note (up to 400 characters) added to the style's own prompt. Optional for Nano Banana 3 params.task='upscale' or 'decompose'."),
   preset: { type: "string", enum: PHOTO_PRESETS.map((preset) => preset.id), description: "Optional Photo Studio style. It builds the prompt and sets the default model and ratio (1:1)." } as JsonSchema,
-  params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"9:16"}' } as JsonSchema,
+  params: { type: "object", description: 'The model\'s own fields, flat, e.g. {"aspect_ratio":"16:9","resolution":"4K","background":"transparent"} or {"task":"svg_layering","resolution":"2K"} or {"task":"upscale","resolution":"4K"} or {"task":"decompose","resolution":"2K"}' } as JsonSchema,
   batchSize: { type: "integer", minimum: 1, maximum: MAX_BATCH, description: `How many to make (1 to ${MAX_BATCH}). Each is charged separately.` } as JsonSchema,
   referenceAssetIds: {
     type: "array",
@@ -555,14 +555,14 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
     name: "studio-drive-save",
     displayName: "Save a Studio asset to Drive",
     description:
-      "Copy a Studio asset into its client's Drive `02 Assets` folder. A file up to 5 MB is saved at once and the answer holds the Drive url. A bigger file, up to 200 MB, runs as a transfer: the answer holds a transferId and status running. Then call studio-drive-transfer with that transferId until its status is done (it holds the Drive url) or failed. Saving the same file again makes no second copy.",
+      "Copy a Studio asset into its client's Drive `02 Assets` folder. Small non-video files (up to 2 MB) save at once and the answer holds the Drive url. Videos and larger files (over 2 MB, up to 200 MB) run as a background transfer: the answer holds a transferId and status running. Whenever the answer has a transferId, call studio-drive-transfer with that transferId until its status is done (it holds the Drive url) or failed. Saving the same file again makes no second copy.",
     parametersSchema: schema(["assetId"], { assetId: text("Asset id, from studio-list-assets") }),
   },
   {
     name: "studio-drive-transfer",
     displayName: "Check a Studio Drive transfer",
     description:
-      "How far a studio-drive-save transfer (a file over 5 MB, up to 200 MB) has got: status running, done or failed, with the bytes moved. When done, the answer holds the Drive url. Poll it every half minute or so until it is done or failed.",
+      "How far a studio-drive-save transfer (any video, or any file over 2 MB up to 200 MB) has got: status running, done or failed, with the bytes moved. When done, the answer holds the Drive url. Poll it every half minute or so until it is done or failed.",
     parametersSchema: schema(["transferId"], { transferId: text("The transferId from studio-drive-save") }),
   },
   {
@@ -605,6 +605,41 @@ export const STUDIO_TOOLS: PluginToolDeclaration[] = [
       brief: text("Optional extra brief or requirements to check the asset against (appended to the original generation prompt)."),
       resolution: { type: "string", enum: ["low", "medium", "high"], description: "Visual inspection resolution (default: medium for video, high for image)." } as JsonSchema,
       questions: { type: "object", description: "Optional extra custom noul/choice/score questions keyed by name (up to 30)." } as JsonSchema,
+    }),
+  },
+  {
+    name: "canvas-list",
+    displayName: "List Studio canvases",
+    description:
+      "List Studio canvas boards available in this company (scoped to your task's project/client). Returns each canvas id, title, revision, and card count.",
+    parametersSchema: schema([], {
+      client: CLIENT,
+      projectId: text("Optional project id filter"),
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Maximum canvases to return (default 50)" } as JsonSchema,
+    }),
+  },
+  {
+    name: "canvas-get",
+    displayName: "Read a Studio canvas",
+    description:
+      "Read a Studio canvas board by id, including its title, current revision, cards (nodes), and connections (edges). Read the canvas first before calling canvas-update.",
+    parametersSchema: schema(["canvasId"], {
+      canvasId: text("The Studio canvas id"),
+    }),
+  },
+  {
+    name: "canvas-update",
+    displayName: "Update a Studio canvas",
+    description:
+      "Save changes to a Studio canvas board (cards/nodes, connections/edges, and/or title) with an optimistic baseRevision lock. Always call canvas-get first to read the current revision and nodes, and preserve existing cards you do not intend to change.",
+    parametersSchema: schema(["canvasId", "baseRevision", "doc"], {
+      canvasId: text("The Studio canvas id"),
+      baseRevision: { type: "integer", minimum: 1, description: "Current revision from canvas-get" } as JsonSchema,
+      title: text("Optional updated canvas title"),
+      doc: {
+        type: "object",
+        description: "Full Studio canvas document: { nodes: [...], edges: [...], viewport?: { x, y, zoom } }",
+      } as JsonSchema,
     }),
   },
   {

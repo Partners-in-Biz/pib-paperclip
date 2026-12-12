@@ -116,14 +116,13 @@ describe("onboarding on a first won deal", () => {
       "set up the retainer or subscription in Billing",
       "[Client workspace](/PIB/crm?client=company:nw)",
       "[Billing](/PIB/billing?client=company:nw&tab=retainers)",
-      "ONE `partnersinbiz.cockpit:ask-owner` (kind `grant`, client `company:nw`)",
-      "[Social accounts](/PIB/social?client=company:nw&tab=accounts)",
-      "[SEO](/PIB/seo?client=company:nw&tab=integrations)",
-      "**SEO Specialist** (not staffed",
-      "`partnersinbiz.seo:create-sprint` with `client: company:nw`",
-      "**Social agent** (not staffed",
-      "**Done when** every module shows the client",
+      "**Paid services stay OFF by default.**",
+      "**Done when** the client profile (with only the services they bought) and Billing setup are done.",
     ]) expect(issue.description, text).toContain(text);
+    // Paid services (SEO, Social) are never started automatically on first-win onboarding (PAR-18735).
+    for (const absent of ["/social", "/seo", "create-sprint", "ask-owner"]) {
+      expect(issue.description, absent).not.toContain(absent);
+    }
     // Re-sent, or a second "first" deal for the same client: still one issue.
     await s.fire(`plugin.${PIB_PLUGINS.crm}.deal.won`, won());
     await s.fire(`plugin.${PIB_PLUGINS.crm}.deal.won`, won({ key: "crm:deal:d2:won", dealId: "d2" }));

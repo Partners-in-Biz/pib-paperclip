@@ -3,8 +3,10 @@
  * issue), read, today's plan, autopilot and status changes, digests.
  */
 import { randomUUID } from "node:crypto";
+import { clientServiceRefusal, hasCrmClientService } from "@partnersinbiz/pib-plugin-kit";
 import { sameClient } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { ORIGIN } from "../constants.js";
+import { NAMESPACE } from "../namespace.js";
 import * as db from "../db.js";
 import { announcementLine } from "./handoff.js";
 import { digestComment, rootIssueDescription, rootIssueTitle } from "../engine/copy.js";
@@ -190,6 +192,11 @@ export async function createSprint(env: Env, companyId: string, actor: Actor, pa
   const clientName = client?.name ?? null;
   // A fixture site or the canary client: the sprint is made and can be read, but nothing is opened or linked for it (engine/rehearsal.ts).
   const rehearsal = isRehearsalSprint({ siteUrl, clientRef });
+  // Paid client service gate: own-org sprints and canary rehearsals are allowed; real clients need "seo" enabled in CRM.
+  if (client && !rehearsal) {
+    const enabled = await hasCrmClientService(env.ctx, NAMESPACE, companyId, { kind: client.kind, id: client.id }, "seo");
+    if (!enabled) throw new SeoError(clientServiceRefusal(client.name, { kind: client.kind, id: client.id }, "seo", "SEO"));
+  }
   const host = new URL(siteUrl).hostname.replace(/^www\./, "");
   const siteName = str(params, "siteName", { max: 200 }) ?? clientName ?? host;
   const startDate = isoDateParam(params, "startDate") ?? info.today;
@@ -728,6 +735,11 @@ export async function setSprintStatus(env: Env, companyId: string, actor: Actor,
   let status: SprintStatus;
   if (target === "resume") {
     if (isRunning(sprint.status)) return { sprintId: sprint.id, status: sprint.status, unchanged: true };
+    if (sprint.clientRef && !isRehearsalSprint(sprint)) {
+      const ref = { kind: sprint.clientKind === "contact" ? ("contact" as const) : ("company" as const), id: sprint.clientRef };
+      const enabled = await hasCrmClientService(env.ctx, NAMESPACE, companyId, ref, "seo");
+      if (!enabled) throw new SeoError(clientServiceRefusal(sprint.clientName, ref, "seo", "SEO"));
+    }
     // The site-live gate first (PAR-15787): a site that is still not live keeps the sprint paused, now as Waiting for launch (it
     // starts by itself the day the site is live); a held sprint whose site is live starts with this check.
     if (!isRehearsalSprint(sprint)) {

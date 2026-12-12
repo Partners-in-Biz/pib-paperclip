@@ -57,7 +57,7 @@ import {
 import { ACCESS_TABLE } from "./access-table.js";
 import { canManageAccount, canSeeAccount, visibleAccountIds, type MailboxViewer } from "./mailbox-scope.js";
 import { espReadiness, espWebhookUrl, gmailRedirectUri, loadMailboxConfig, parseSelectors, r2Configured, validateMailboxConfig, type LoadedConfig } from "./config.js";
-import { getAttachment, listMailboxes } from "./agent-mail.js";
+import { attachToIssue, getAttachment, listMailboxes } from "./agent-mail.js";
 import { clientProjectIds, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import type { ClientScope } from "@partnersinbiz/pib-plugin-kit/client-ref";
 import { prepareHandoff, recordHandoff, type HandoffDeps, type HandoffScope } from "./handoff.js";
@@ -99,6 +99,7 @@ import { connectStart, disconnect, oauthComplete, removeAccount } from "./gmail/
 import { correctTriage, markReadInGmail, readMessageBody, searchMail, type TriageCorrection } from "./gmail/read.js";
 import { handleDraftRequested } from "./gmail/draft.js";
 import { deleteMail, replyMode, startReply } from "./mail-actions.js";
+import { onDraftSent } from "./draft-outcome.js";
 import { deleteDraftWithReason, draftAttachments, editDraft, mailboxSignature, requestRewrite, withSignature } from "./draft-edit.js";
 import { announceDraftClosed, assertHeldDraftMaySend, cleanPurpose, holdFor, purposeKeyFor, replaceOlderDraftsSafely } from "./draft-purpose.js";
 import { newerSentReply, removeSupersededDrafts, reusableReplyDraft } from "./reply-dedupe.js";
@@ -194,7 +195,12 @@ const plugin = definePlugin({
     // The host lets any agent with company access call an action, and an action has no delegation check. So what hands out
     // access or reads mail is for a signed-in person only; an agent uses the tools of the same names, which check its delegation.
     user("mailbox.create-account", (companyId, userId, params) => createAccount(companyId, userId, params));
-    user("mailbox.create-delegation", (companyId, userId, params) => createDelegation(companyId, params, userId));
+    user("mailbox.create-delegation", async (companyId, userId, params, check) =>
+      createDelegation(companyId, params, userId, await resolveViewer(ctx, companyId, userId, check)),
+    );
+    user("mailbox.copy-delegations", async (companyId, userId, params, check) =>
+      copyDelegations(companyId, params, userId, await resolveViewer(ctx, companyId, userId, check)),
+    );
     user("mailbox.list-inbox", async (companyId, userId, params, check) =>
       listInbox(companyId, params, await resolveViewer(ctx, companyId, userId, check)),
     );
@@ -233,10 +239,11 @@ const plugin = definePlugin({
       return { id: account.id, isDefault: true };
     });
     // A person takes an agent's access away. The defaults never give it back; only a new grant does.
-    user("mailbox.remove-delegation", async (companyId, userId, params) => {
+    user("mailbox.remove-delegation", async (companyId, userId, params, check) => {
       const accountId = requiredString(params, "accountId");
       const agentId = requiredString(params, "agentId");
-      if (!(await requireStore().getAccount(companyId, accountId))) throw new MailboxError("Mailbox not found");
+      const viewer = await resolveViewer(ctx, companyId, userId, check);
+      await assertAccountManageable(companyId, accountId, viewer);
       return removeDelegation(requireStore(), companyId, accountId, agentId, userId);
     });
     // A mailbox belongs to a client (or back to the company): it then sends only that client's mail, with its own opt-out list.
@@ -356,7 +363,7 @@ const plugin = definePlugin({
       const messageId = requiredString(params, "messageId");
       const viewer = await resolveViewer(ctx, companyId, userId, check);
       await assertMessageVisible(companyId, messageId, viewer);
-      return sendDraft(companyId, null, messageId);
+      return sendDraft(companyId, null, messageId, { kind: "user", id: userId });
     });
     user("mailbox.delete-mail", async (companyId, userId, params, check) => {
       const ids = Array.isArray(params.messageIds) ? params.messageIds.map(String) : [requiredString(params, "messageId")];
@@ -638,6 +645,20 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
       const data = await getAttachment(requireEnv(), run.companyId, run.agentId, requiredString(body, "messageId"), requiredString(body, "attachmentId"), optionalString(body, "account"));
       return { content: `${data.filename} (${data.mime}, ${data.bytes} bytes)${data.url ? ", url valid 15 minutes" : ""}${data.text != null ? ", text included" : ""}`, data };
     }
+    if (name === "attach-to-issue") {
+      const data = await attachToIssue(requireEnv(), run.companyId, run.agentId, {
+        messageId: requiredString(body, "messageId"),
+        issueId: requiredString(body, "issueId"),
+        attachmentId: optionalString(body, "attachmentId"),
+        account: optionalString(body, "account"),
+      });
+      const parts = [
+        `${data.attached.length} attached`,
+        ...(data.alreadyAttached.length ? [`${data.alreadyAttached.length} already attached`] : []),
+        ...(data.skipped.length ? [`${data.skipped.length} skipped`] : []),
+      ];
+      return { content: `${parts.join(", ")} on issue ${data.issueId}`, data };
+    }
     return { error: "Unknown mailbox tool" };
   } catch (error) {
     return { error: errorMessage(error) || "Mailbox tool failed" };
@@ -880,6 +901,8 @@ export function draftView(row: RecentMessageRow) {
     use_signature: draft.useSignature === true,
     files: draft.fileList ?? [],
     rewrite_requested: draft.rewrite ? { note: draft.rewrite.note, requested_at: draft.rewrite.requestedAt } : null,
+    // An issue or a support case waits on it, so deleting it needs a reason (PAR-17319). The thread's Reply-needed issue comes from the task links.
+    linked: Boolean(draft.issueId || draft.supportCaseId || draft.sourceIssueId),
   };
 }
 
@@ -1026,13 +1049,13 @@ async function createAccount(companyId: string, ownerUserId: string | null, para
  * Board action (the Mailboxes tab and the Setup items): read, draft unless canDraft is false, send only when canSend.
  * A person's grant is explicit: it also ends an earlier removal, so the default access can come back for that agent.
  */
-async function createDelegation(companyId: string, params: Record<string, unknown>, userId: string) {
+async function createDelegation(companyId: string, params: Record<string, unknown>, userId: string, viewer: MailboxViewer) {
   const defaults = defaultDelegation();
   const canSend = params.canSend === true;
   const canDraft = params.canDraft === false ? false : defaults.canDraft;
   const id = randomUUID();
   const accountId = requiredString(params, "accountId");
-  if (!(await requireStore().getAccount(companyId, accountId))) throw new MailboxError("Mailbox not found");
+  await assertAccountManageable(companyId, accountId, viewer);
   await requireStore().insertDelegation({
     id,
     companyId,
@@ -1044,6 +1067,37 @@ async function createDelegation(companyId: string, params: Record<string, unknow
     grantedBy: userId,
   });
   return { id, canRead: defaults.canRead, canDraft, canSend };
+}
+
+/**
+ * Board action: copies every agent's read/draft/send permissions from one mailbox onto another in one step.
+ * Preserves each agent's exact flags as explicit manual grants; existing higher rights on the target stay intact.
+ */
+async function copyDelegations(companyId: string, params: Record<string, unknown>, userId: string, viewer: MailboxViewer) {
+  const fromAccountId = requiredString(params, "fromAccountId");
+  const toAccountId = requiredString(params, "toAccountId");
+  if (fromAccountId === toAccountId) throw new MailboxError("Choose two different mailboxes");
+  const s = requireStore();
+  const [, toAccount] = await Promise.all([
+    assertAccountVisible(companyId, fromAccountId, viewer),
+    assertAccountManageable(companyId, toAccountId, viewer),
+  ]);
+  if (isEspProvider(toAccount.provider)) throw new MailboxError("Send-only email provider addresses do not use inbox agent delegations");
+  const source = (await s.listDelegations(companyId)).filter((row) => row.account_id === fromAccountId);
+  for (const row of source) {
+    await s.grantDelegation({
+      id: randomUUID(),
+      companyId,
+      accountId: toAccountId,
+      agentId: row.agent_id,
+      canRead: row.can_read,
+      canDraft: row.can_draft,
+      canSend: row.can_send,
+      source: "manual",
+      grantedBy: userId,
+    });
+  }
+  return { fromAccountId, toAccountId, copied: source.length };
 }
 
 /** Board action: runs the check of the proxy rule now. `probeUrl` is for a person who has to run it by hand (`curl -X POST`) when the Mailbox cannot reach its own address. */
@@ -1355,6 +1409,10 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
   const purposeKey = purposeKeyFor(params.purposeKey, purpose, to, agentId);
   // `reply`/`followup` without a stored message to answer is held: the label alone is the agent's word (PAR-14558).
   const hold = agentId ? holdFor(purpose, params.unasked === true, answers) : null;
+  // What the draft is for: that issue and case hear when it is sent or deleted (PAR-17319). An issue must be this company's.
+  const issueId = optionalString(params, "issueId") ?? null;
+  if (issueId && !(await requireEnv().ctx.issues.get(issueId, companyId).catch(() => null))) throw new MailboxError("issueId is not an issue of this company");
+  const supportCaseId = optionalString(params, "supportCaseId")?.slice(0, 80) ?? null;
   await requireStore().insertDraft({
     id,
     companyId,
@@ -1370,6 +1428,8 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
       threadId,
       by,
       sourceIssueId,
+      issueId,
+      supportCaseId,
       replyTo: replyTo.address,
       fromName: cleanDisplayName(params.fromName),
       purpose,
@@ -1385,7 +1445,7 @@ async function createDraft(companyId: string, agentId: string | null, params: Re
   return { id, status: "draft", to: to.map((a) => a.email), ...(replaced.length ? { replaced } : {}), ...(hold ? { heldForPerson: true, note: "Held for a person: send-draft is refused when a recipient is an existing client (CRM customer, by contact, domain or billing email), and when that cannot be checked. Only purpose reply or followup answering a stored message (replyToMessageId), or invoice, is not held. Mail to a prospect with no customer record is not held." } : {}) };
 }
 
-async function sendDraft(companyId: string, agentId: string | null, messageId: string) {
+async function sendDraft(companyId: string, agentId: string | null, messageId: string, by: DraftExtras["by"] = agentId ? { kind: "agent", id: agentId } : null) {
   const s = requireStore();
   const row = await s.getMessage(companyId, messageId);
   if (!row) throw new MailboxError("Draft was not found");
@@ -1459,6 +1519,8 @@ async function sendDraft(companyId: string, agentId: string | null, messageId: s
   }
   // A plugin's draft went out: tell that plugin, so it does not ask about the same pages again (PAR-14329).
   await announceDraftClosed(requireEnv().ctx, companyId, row, "sent");
+  // The issues and the support case the draft was for hear it went out, with no agent run (PAR-17319).
+  await onDraftSent(requireEnv(), companyId, row, account!.address, { messageId: result.messageId ?? null, threadId: result.threadId ?? null, sentAt: result.sentAt ?? null }, by);
   // The other open drafts answering the same message are now leftovers: remove them so no one sends them (PAR-8030).
   let removedDrafts: string[] = [];
   if (replyToMessageId) {
@@ -1663,6 +1725,7 @@ async function correctTriageFor(companyId: string, messageId: string, params: Re
     category: optionalString(params, "category") ?? null,
     urgency: params.urgency == null || params.urgency === "" ? null : Number(params.urgency),
     needsReply: typeof params.needsReply === "boolean" ? params.needsReply : null,
+    asksForWork: typeof params.asksForWork === "boolean" ? params.asksForWork : null,
     client: optionalString(params, "client") ?? null,
   };
   const e = requireEnv();

@@ -231,7 +231,7 @@ const plugin = definePlugin({
     registerRoleWatch(ctx);
     // Clients are CRM companies or CRM contacts (sole traders).
     // `managers` (stage B2-4): who manages each company, so a limited person's own companies can be read here.
-    registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, companyManagers: true });
+    registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, companyManagers: true, companyServices: true });
     // Client websites (platform, SEO plugin, Connector status) for the wordpress site mode; never the Connector key.
     registerCrmSiteProjection(ctx, NAMESPACE);
     // A client's issues open in the client's own project (the CRM's link), else the managed SEO project.

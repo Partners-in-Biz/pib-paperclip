@@ -6,8 +6,12 @@ import { setIssueTitleSchema, type SetIssueTitle } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { persistActivity, type ActivityPublication, type LogActivityInput } from "./activity-log.js";
 import { issueReferenceService } from "./issue-references.js";
+import { addTaskPersonForAction, recordAgentTaskWrite, type AgentTaskWrite } from "./issue-access-people.js";
 
-type TitleActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId" | "runId" | "agentApiKeyId">;
+type TitleActor = Pick<LogActivityInput, "actorType" | "actorId" | "agentId" | "runId" | "agentApiKeyId"> & {
+  /** PAR-16697 stage 1b (F16): the agent write of an agent's title edit. */
+  agentWrite?: AgentTaskWrite | null;
+};
 type TitleResult = { id: string; title: string; titleNeedsGeneration: boolean; changed: boolean };
 type TitleReceipt = { issueId: string; title: string; onlyIfProvisional: boolean; result: TitleResult };
 type TitleMutationResult = { result: TitleResult; publication: ActivityPublication | null };
@@ -26,6 +30,7 @@ export async function setIssueTitle(
   options?: { receiptOnly: true },
 ): Promise<TitleMutationResult | null> {
   const { title, onlyIfProvisional, idempotencyKey } = setIssueTitleSchema.parse(input);
+  const { agentWrite: _agentWrite, ...activityActor } = actor;
   const predicate = and(eq(issues.id, issueId), eq(issues.companyId, companyId));
   const [issue] = await tx.select().from(issues).where(predicate).for("update");
   if (!issue) throw notFound("Task not found");
@@ -81,9 +86,12 @@ export async function setIssueTitle(
   await notifyStatusCardIssueChange(tx, companyId);
   await notifyAttentionRetentionWork(tx, { companyId });
   await tx.update(issues).set({ title, titleNeedsGeneration: false, updatedAt: new Date() }).where(predicate);
+  // F16 (D3): a person's title edit puts that person on the task.
+  if (actor.actorType === "user") await addTaskPersonForAction(tx, { companyId, issueId, userId: actor.actorId });
+  await recordAgentTaskWrite(tx, { companyId, issueId, write: actor.agentWrite });
   await issueReferenceService(tx).syncIssue(issueId, tx);
   const { publication } = await persistActivity(tx, {
-    ...actor, companyId, action: "issue.updated", entityType: "issue", entityId: issueId,
+    ...activityActor, companyId, action: "issue.updated", entityType: "issue", entityId: issueId,
     details: { title, previous: { title: issue.title }, titleNeedsGeneration: false },
   });
   return { result: await saveReceipt({ id: issueId, title, titleNeedsGeneration: false, changed: true }), publication };

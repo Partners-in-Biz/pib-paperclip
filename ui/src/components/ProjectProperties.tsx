@@ -27,6 +27,7 @@ import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { DraftInput } from "./agent-config-primitives";
 import { InlineEditor } from "./InlineEditor";
 import { EnvironmentVariablesEditor } from "./environment-variables-editor";
+import { ProjectMemberEnv } from "./ProjectMemberEnv";
 import { Badge } from "@/components/ui/badge";
 import { ProjectAccessMembers } from "./ProjectAccessMembers";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -230,7 +231,11 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
   // PAR-12608 4.6 (AC-G10): a restricted member at `enforce` gets no host
   // configuration here (env, repositories, codebase, workspace storage,
   // execution workspaces); its reads are closed and its writes refused.
-  const hostConfigClosed = useMemberRestrictionGate(project.companyId).closed;
+  const memberGate = useMemberRestrictionGate(project.companyId);
+  const hostConfigClosed = memberGate.closed;
+  // PAR-17397 stage 9: his own source repos and git authorization open on `memberConfig.open`;
+  // everything else of host configuration stays closed for him.
+  const ownConfigOpen = memberGate.enforced && project.memberConfig?.open === true;
   const queryClient = useQueryClient();
   const [openProjectConfirmation, setOpenProjectConfirmation] = useState(false);
   const [executionWorkspaceAdvancedOpen, setExecutionWorkspaceAdvancedOpen] = useState(false);
@@ -519,8 +524,11 @@ export function ProjectProperties({ project, repositories, onUpdate, onFieldUpda
             {showAccessMembers ? <ProjectAccessMembers project={project} canManage={canManagePrivacy} /> : null}
           </div>
         </PropertyRow>
-        {hostConfigClosed ? null : repositories ?? <ProjectRepositories key={project.id} project={project} />}
-        {hostConfigClosed ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
+        {hostConfigClosed && !ownConfigOpen ? null : repositories ?? <ProjectRepositories key={project.id} project={project} ownOnly={hostConfigClosed} canConnect={!hostConfigClosed || memberGate.allowPersonalConnectors} />}
+        {hostConfigClosed && !ownConfigOpen ? null : <ProjectGitAuthorization key={`git-${project.id}`} project={project} />}
+        {ownConfigOpen ? <PropertyRow label={<FieldLabel label="My env" state="idle" />} alignStart valueClassName="min-w-0">
+          <ProjectMemberEnv key={`my-env-${project.id}`} project={project} />
+        </PropertyRow> : null}
         {hostConfigClosed ? null : <PropertyRow
           label={<FieldLabel label="Env" state={fieldState("env")} />}
           alignStart

@@ -18,6 +18,7 @@ import { loadMailboxConfig } from "./config.js";
 import type { AccountRow, DraftExtras, DraftFile, MessageRow } from "./gmail/types.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { announceDraftClosed, announceDraftKept } from "./draft-purpose.js";
+import { draftLinks, fence, isLinked, onDraftDeleted } from "./draft-outcome.js";
 
 export const MAX_DRAFT_FILES = 10;
 /** One file travels in one page request, and the server takes 10 MB of JSON: 7 MB is 9.4 MB once encoded. */
@@ -126,7 +127,7 @@ function sqlStore(env: Env): SqlStore {
 
 function reasonOf(params: Record<string, unknown>, key: string): string {
   const value = typeof params[key] === "string" ? (params[key] as string).trim() : "";
-  if (value.length < 3) throw new MailboxError(key === "reason" ? "Say why, in a few words, so the agent can learn from it" : "Say what should change");
+  if (value.length < 3) throw new MailboxError(key === "reason" ? "Say why, in a few words: the agent that wrote it and the issue it was for are told" : "Say what should change");
   return value.slice(0, NOTE_MAX);
 }
 
@@ -165,7 +166,9 @@ function agentOf(row: MessageRow): string | null {
 export async function deleteDraftWithReason(env: Env, companyId: string, params: Record<string, unknown>, userId: string | null = null): Promise<{ deleted: true; agentTold: boolean }> {
   const store = sqlStore(env);
   const row = await openDraft(env, companyId, String(params.messageId ?? ""));
-  const reason = agentOf(row) ? reasonOf(params, "reason") : "";
+  // A draft an issue or a support case waits on needs a reason too: it goes on that issue (PAR-17319).
+  const links = await draftLinks(env, row);
+  const reason = agentOf(row) || isLinked(links) ? reasonOf(params, "reason") : "";
   if (!(await store.deleteDraft(companyId, row.id))) throw new MailboxError("Only a draft that has not been sent can be deleted");
   const agentId = agentOf(row);
   let agentTold = false;
@@ -178,8 +181,8 @@ export async function deleteDraftWithReason(env: Env, companyId: string, params:
       [
         "A person deleted a draft you wrote and gave a reason.",
         "",
-        `- Subject: ${row.subject || "(no subject)"}`,
-        `- To: ${(row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient"}`,
+        `- Subject: ${fence(row.subject || "(no subject)")}`,
+        `- To: ${fence((row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient", 300)}`,
         "",
         "**Reason**",
         quote(reason, NOTE_MAX),
@@ -193,6 +196,8 @@ export async function deleteDraftWithReason(env: Env, companyId: string, params:
   }
   // A plugin's draft: tell that plugin it is gone, so it does not count it as still open (PAR-14329).
   await announceDraftClosed(env.ctx, companyId, row, "deleted");
+  const account = await env.store.getAccount(companyId, row.account_id).catch(() => null);
+  await onDraftDeleted(env, companyId, row, account?.address ?? "", links, reason, userId ? { kind: "user", id: userId } : null);
   env.ctx.logger.info("Draft deleted", { id: row.id, agentTold });
   return { deleted: true, agentTold };
 }
@@ -214,8 +219,8 @@ export async function requestRewrite(env: Env, companyId: string, params: Record
       "A person read your draft and wants a new version.",
       "",
       `- Draft id: \`${row.id}\``,
-      `- Subject: ${row.subject || "(no subject)"}`,
-      `- To: ${(row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient"}`,
+      `- Subject: ${fence(row.subject || "(no subject)")}`,
+      `- To: ${fence((row.to_addrs ?? []).map((a) => a.email).join(", ") || "no recipient", 300)}`,
       "",
       "**What to change**",
       quote(note, NOTE_MAX),

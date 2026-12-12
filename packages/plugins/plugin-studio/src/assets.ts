@@ -5,7 +5,7 @@ import { MEMBER_RESTRICTED, scopeOfRow, type ActingRestriction, type ClientScope
 import { StudioConfig } from "./config.js";
 import { iso, num, table } from "./db.js";
 import { errorText, StudioError } from "./errors.js";
-import { assertOwnKey, assetKey, extFor, getObject, kindFor, localCopy, MAX_ASSET_BYTES, objectUrl, putObject, sha256Hex, sniffMime, type PrivateBucket } from "./storage.js";
+import { assertOwnKey, assetKey, extFor, getObject, kindFor, localCopy, MAX_ASSET_BYTES, objectUrl, putObject, sanitizeSvg, sha256Hex, sniffMime, type PrivateBucket } from "./storage.js";
 import { cutPoster, ensurePoster, POSTER_MIME } from "./video-edit/poster.js";
 import { downloadObjectToWorkdir, withRenderWorkdir } from "./video-edit/workdir.js";
 import { assertOpenToPerson, assertReachable, loadIssue, scopeForWork, scopeInput } from "./scope.js";
@@ -387,9 +387,10 @@ export async function importFromAttachment(ctx: PluginContext, companyId: string
   if (meta.byteSize > MAX_ASSET_BYTES) throw new StudioError(`The file is ${Math.round(meta.byteSize / 1024 / 1024)} MB; Studio takes up to ${MAX_ASSET_BYTES / 1024 / 1024} MB.`, "too_large");
   const content = await ctx.issues.getAttachmentContent(attachmentId, companyId, { maxBytes: MAX_ASSET_BYTES });
   if (!content) throw new StudioError("That attachment could not be read.", "unknown_attachment");
-  const bytes = new Uint8Array(Buffer.from(content.contentBase64, "base64"));
-  const mime = sniffMime(bytes);
-  if (!mime) throw new StudioError("Studio stores JPEG, PNG, GIF and WebP images and MP4 and MOV videos, and this file is none of those.", "unsupported_type");
+  const rawBytes = new Uint8Array(Buffer.from(content.contentBase64, "base64"));
+  const mime = sniffMime(rawBytes);
+  if (!mime) throw new StudioError("Studio stores JPEG, PNG, GIF, WebP, SVG images and MP4, MOV videos, and this file is none of those.", "unsupported_type");
+  const bytes = mime === "image/svg+xml" ? sanitizeSvg(rawBytes) : rawBytes;
   const name = (typeof params.name === "string" && params.name.trim()) || content.originalFilename || "attachment";
   const id = await storeAsset(ctx, new StudioConfig(ctx, companyId), {
     companyId,
@@ -407,4 +408,133 @@ export async function importFromAttachment(ctx: PluginContext, companyId: string
     mime,
   });
   return { ...assetOut(await getAssetRow(ctx, companyId, id)), reused: false };
+}
+
+const MAX_UPLOAD_IMAGE_BYTES = 12 * 1024 * 1024;
+const UPLOAD_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/**
+ * Direct browser image upload into Studio Library (used by Sprite Sheet Studio to upload a reference photo
+ * or save a packed transparent PNG sprite sheet). Sniffs real bytes; accepts PNG, JPEG or WebP only.
+ */
+export async function uploadImageAsset(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  actor: { userId: string; restriction: ActingRestriction },
+) {
+  const raw = typeof params.base64 === "string" ? params.base64.replace(/^data:image\/[a-z+.-]+;base64,/i, "").trim() : "";
+  if (!raw) throw new StudioError("base64 image data is required.", "bad_request");
+  if (Math.floor((raw.length * 3) / 4) > MAX_UPLOAD_IMAGE_BYTES) throw new StudioError("Image is too large (max 12 MB).", "too_large");
+  const bytes = new Uint8Array(Buffer.from(raw, "base64"));
+  const mime = sniffMime(bytes);
+  if (!mime || !UPLOAD_MIMES.has(mime)) throw new StudioError("Upload a PNG, JPEG or WebP image.", "unsupported_type");
+
+  const clientParam = typeof params.client === "string" && params.client.trim() && params.client.trim() !== "own" ? params.client.trim() : undefined;
+  const target = await scopeForWork(ctx, companyId, scopeInput(clientParam ? { client: clientParam } : {}), null);
+  assertOpenToPerson(target.scope, actor.restriction);
+
+  const name = (typeof params.name === "string" && params.name.trim() ? params.name.trim() : "Uploaded image").slice(0, 200);
+  const source = params.kind === "sheet" ? "layout" : "attachment";
+  const id = await storeAsset(ctx, new StudioConfig(ctx, companyId), {
+    companyId,
+    scope: target.scope,
+    clientName: target.client?.name ?? null,
+    projectId: null,
+    issueId: null,
+    name,
+    source,
+    sourceRef: `upload:${randomUUID()}`,
+    userId: actor.userId,
+    bytes,
+    mime,
+  });
+  return { asset: assetOut(await getAssetRow(ctx, companyId, id)) };
+}
+const MAX_SVG_EDIT_BYTES = 20 * 1024 * 1024;
+const MAX_SVG_PNG_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Save an edited layered SVG as a new version (`v2`, `v3`, ...) of an existing Studio SVG asset.
+ * Sanitizes active script / event-handler vectors before storing in R2 while keeping `<g>`, `<text>`,
+ * `<filter>`, shadows, reflections and embedded `<image>` layers intact.
+ */
+export async function saveSvgVersion(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  actor: { userId: string; restriction: ActingRestriction },
+) {
+  const assetId = String(params.assetId ?? "").trim();
+  const svg = typeof params.svg === "string" ? params.svg : "";
+  if (!assetId) throw new StudioError("assetId is required.", "bad_request");
+  if (!svg.trim()) throw new StudioError("svg content is required.", "bad_request");
+  const raw = new Uint8Array(Buffer.from(svg, "utf8"));
+  if (raw.byteLength > MAX_SVG_EDIT_BYTES) throw new StudioError("That SVG is larger than Studio stores (max 20 MB).", "too_large");
+  if (sniffMime(raw) !== "image/svg+xml") throw new StudioError("Edited file must be a valid SVG document.", "unsupported_type");
+  const row = await getAssetRow(ctx, companyId, assetId);
+  const scope = scopeOfRow(row);
+  assertOpenToPerson(scope, actor.restriction);
+  if (row.mime !== "image/svg+xml") throw new StudioError("Only SVG assets can save SVG layer edits.", "bad_asset");
+
+  const clean = sanitizeSvg(raw);
+  const nextVersion = num(row.current_version) + 1;
+  const key = assetKey(companyId, scope, row.id, nextVersion, "svg");
+  await putObject(await new StudioConfig(ctx, companyId).bucket(), companyId, key, clean, "image/svg+xml");
+  await ctx.db.execute(
+    `INSERT INTO ${table(ctx, "asset_versions")} (asset_id, version, company_id, r2_key, mime, bytes, sha256) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (asset_id, version) DO NOTHING`,
+    [row.id, nextVersion, companyId, key, "image/svg+xml", clean.byteLength, sha256Hex(clean)],
+  );
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "assets")} SET current_version = $2, updated_at = now() WHERE company_id = $1 AND id = $3`,
+    [companyId, nextVersion, row.id],
+  );
+  const updated = await getAssetRow(ctx, companyId, row.id);
+  return { asset: assetOut(updated), version: nextVersion };
+}
+
+/**
+ * Save a rasterized PNG export from the Studio SVG Layer Editor as a new Library asset in the same scope,
+ * so it can be approved for Social, dropped on a Canvas, or sent to a partner.
+ */
+export async function savePngFromSvg(
+  ctx: PluginContext,
+  companyId: string,
+  params: Record<string, unknown>,
+  actor: { userId: string; restriction: ActingRestriction },
+) {
+  const assetId = String(params.assetId ?? "").trim();
+  const base64 = typeof params.pngBase64 === "string" ? params.pngBase64.replace(/^data:image\/png;base64,/i, "").trim() : "";
+  if (!assetId) throw new StudioError("assetId is required.", "bad_request");
+  if (!base64) throw new StudioError("pngBase64 is required.", "bad_request");
+  if (Math.floor((base64.length * 3) / 4) > MAX_SVG_PNG_BYTES) throw new StudioError("Exported PNG is too large (max 25 MB).", "too_large");
+  const bytes = new Uint8Array(Buffer.from(base64, "base64"));
+  if (sniffMime(bytes) !== "image/png") throw new StudioError("Exported image must be a PNG.", "unsupported_type");
+
+  const row = await getAssetRow(ctx, companyId, assetId);
+  const scope = scopeOfRow(row);
+  assertOpenToPerson(scope, actor.restriction);
+  if (row.mime !== "image/svg+xml") throw new StudioError("Source asset is not an SVG.", "bad_asset");
+
+  const rawName = typeof params.name === "string" ? params.name.trim() : "";
+  const baseTitle = row.name.replace(/\s*\(Editable SVG\)$/i, "").trim() || "SVG";
+  const name = (rawName || `${baseTitle} (Edited PNG)`).slice(0, 200);
+  const issueLinks = await ctx.db.query<{ target_id: string }>(
+    `SELECT target_id FROM ${table(ctx, "asset_links")} WHERE company_id = $1 AND asset_id = $2 AND target_type = 'issue' LIMIT 1`,
+    [companyId, row.id],
+  );
+  const id = await storeAsset(ctx, new StudioConfig(ctx, companyId), {
+    companyId,
+    scope,
+    clientName: row.client_name,
+    projectId: row.project_id,
+    issueId: issueLinks[0]?.target_id ?? null,
+    name,
+    source: "layout",
+    sourceRef: `svg-export:${row.id}:v${num(row.current_version)}`,
+    userId: actor.userId,
+    bytes,
+    mime: "image/png",
+  });
+  return { asset: assetOut(await getAssetRow(ctx, companyId, id)) };
 }

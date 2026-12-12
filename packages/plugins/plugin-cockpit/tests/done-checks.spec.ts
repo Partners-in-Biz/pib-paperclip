@@ -60,10 +60,7 @@ describe("the onboarding checklist rule (pure)", () => {
     const items = checklistItems(CHECKLIST);
     expect(items.map((i) => [i.label, i.key, i.ticked, i.closing])).toEqual([
       ["Account Manager", "account manager", false, false],
-      ["One ask for every grant", "one ask for every grant", false, false],
-      ["SEO Specialist", "seo specialist", false, false],
-      ["Social agent", "social agent", false, false],
-      ["Close this issue with links to each module's…", "close this issue with links to", false, true],
+      ["Close this issue with links to the client's…", "close this issue with links to", false, true],
     ]);
     expect(checklistItems("* [X] Done thing\n1. [ ] **Numbered**: yes\n- [] not a box\nplain line").map((i) => [i.label, i.ticked])).toEqual([["Done thing", true], ["Numbered", false]]);
     expect(plainWords("**SEO** [site](/x) `n/a`, don't")).toBe("seo site n/a don t");
@@ -73,19 +70,25 @@ describe("the onboarding checklist rule (pure)", () => {
     expect(checklistResult(CHECKLIST.replace(/- \[ \] (?!Close)/g, "- [x] "), [])).toEqual({ done: true });
     const open = checklistResult(CHECKLIST, []);
     expect(open.done).toBe(false);
-    expect(open.missing).toEqual(["Not ticked: Account Manager", "Not ticked: One ask for every grant", "Not ticked: SEO Specialist", "Not ticked: Social agent", SKIP_HINT]);
+    expect(open.missing).toEqual(["Not ticked: Account Manager", SKIP_HINT]);
   });
 
   it("counts a line ticked or skipped (with a reason) in a comment", () => {
+    const multiChecklist = [
+      "- [ ] **Account Manager** (Ama): fill profile",
+      "- [ ] **SEO Specialist**: sprint",
+      "- [ ] **Social agent**: plan",
+      "- [ ] Close this issue with links",
+    ].join("\n");
     const comments = [
-      { body: "Progress:\n- [x] Account Manager: profile filled, retainer set up\n- [x] **One ask for every grant**: asked on PIB-40" },
+      { body: "Progress:\n- [x] Account Manager: profile filled, retainer set up" },
       { body: "Skipped: SEO Specialist, because the client has no website yet." },
       { body: "Social agent: n/a, they do not want social media" },
     ];
-    expect(checklistResult(CHECKLIST, comments)).toEqual({ done: true });
+    expect(checklistResult(multiChecklist, comments)).toEqual({ done: true });
     // A skip needs a reason; "for now" is not one. A deleted comment does not count.
-    expect(checklistResult(CHECKLIST, [...comments.slice(0, 2), { body: "Skipped Social agent for now" }]).missing).toEqual(["Not ticked: Social agent", SKIP_HINT]);
-    expect(checklistResult(CHECKLIST, [...comments.slice(0, 2), { ...comments[2]!, deletedAt: NOW }]).missing).toEqual(["Not ticked: Social agent", SKIP_HINT]);
+    expect(checklistResult(multiChecklist, [...comments.slice(0, 2), { body: "Skipped Social agent for now" }]).missing).toEqual(["Not ticked: Social agent", SKIP_HINT]);
+    expect(checklistResult(multiChecklist, [...comments.slice(0, 2), { ...comments[2]!, deletedAt: NOW }]).missing).toEqual(["Not ticked: Social agent", SKIP_HINT]);
     // An unticked copy of the line is not a tick.
     expect(settledIn("- [ ] SEO Specialist: working on it", { key: "seo specialist" })).toBeNull();
     // The reopen comment itself never settles anything.
@@ -130,7 +133,7 @@ describe("closing the Cockpit's issues", () => {
     expect(issue.status).toBe("todo");
     const comment = s.comments.filter((c) => c.issueId === issue.id).at(-1)!.body;
     expect(comment).toContain("**Not done yet** (Client onboarding)");
-    expect(comment).toContain("- Not ticked: SEO Specialist");
+    expect(comment).toContain("- Not ticked: Account Manager");
     expect(comment).toContain("Skipped: <item>, because <why>");
     expect(s.wakeups).toContain(issue.id);
   });

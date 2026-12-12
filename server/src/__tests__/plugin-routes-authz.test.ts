@@ -133,11 +133,15 @@ function boardActor(overrides: Record<string, unknown> = {}) {
 }
 
 /** The acting person core adds to every plugin caller (PAR-12715, H3). */
-// PAR-16697: plus the caller class. An agent's run that the reader cannot find
-// is `none`; a signed-in person without a run is `person`.
-const noPerson = { onBehalfOfUserId: null, onBehalfOfRestricted: false, onBehalfOfKind: "none", onBehalfOfOrigin: null };
+// PAR-16697: plus the caller class and its people. An agent's run that the
+// reader cannot find is `none` with nobody; a signed-in person without a run is
+// `person` with himself.
+const noPerson = {
+  onBehalfOfUserId: null, onBehalfOfRestricted: false, onBehalfOfKind: "none", onBehalfOfOrigin: null, onBehalfOfPeople: [],
+};
 const boardPerson = (userId = "user-1") => ({
   onBehalfOfUserId: userId, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfOrigin: null,
+  onBehalfOfPeople: [userId],
 });
 
 function agentActor(overrides: Record<string, unknown> = {}) {

@@ -29,6 +29,13 @@ export interface PluginCallerClass {
   origin: SystemWakeOrigin | null;
 }
 
+/**
+ * The classing version written with every new identity row (PAR-16697 stage
+ * 1c). Version 2 links the run to its tasks in the classing transaction (stage
+ * 1b); the reader gives `none` for a row with an older or no version.
+ */
+export const PLUGIN_CALLER_VERSION = 2;
+
 /** The identity cause core writes when no source named a person (run-preparation). */
 export const COMPANY_DEFAULT_IDENTITY_CAUSE = "company_default";
 
@@ -99,7 +106,7 @@ function taskIdOf(run: { nativeIssueId: string | null; issueId: string | null; c
  * when the stamp says otherwise, so a merged person's wake never turns into
  * system work. Without either, the stored-wake reading (`unattributed`).
  */
-async function wakeCauseOfRun(
+export async function wakeCauseOfRun(
   executor: Reader,
   run: { id: string; companyId: string; agentId: string; wakeupRequestId: string | null; contextSnapshot: Record<string, unknown> | null },
 ): Promise<ClassedWakeCausingActor> {

@@ -58,7 +58,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     const fetchMock = vi.fn(async () => ({ status: 200, json: async () => fixture }));
     const ctx = createMockCtx(fetchMock, "key123");
     const step = makeSummariseStep();
-    const result = await step({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await step({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     expect(result.state).toBe("summarised");
     const callArgs = fetchMock.mock.calls[0] as unknown[];
@@ -80,7 +80,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     const fetchMock = vi.fn(async () => ({ status: 200, json: async () => ({ content: [] }) }));
     const ctx = createMockCtx(fetchMock);
     const step = makeSummariseStep();
-    await step({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    await step({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
 
     const callArgs = (fetchMock.mock.calls as unknown[])[0] as unknown[];
     const body = JSON.parse((callArgs[1] as any).body);
@@ -99,7 +99,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     }));
 
     const ctx = createMockCtx(fetchMock);
-    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
     expect(result.state).toBe("summarised");
     expect(ctx.logger.warn).toHaveBeenCalled();
   });
@@ -110,7 +110,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
       const companyId = randomUUID(), recordingId = randomUUID();
       await seedRecordingAndTranscript(recordingId, companyId, "Test call");
       const ctx = createMockCtx(vi.fn(async () => ({ status, json: async () => ({}) })));
-      await expect(makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false }))
+      await expect(makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false }))
         .rejects.toThrow(new RegExp(`anthropic http ${status}`));
     }
   });
@@ -119,7 +119,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     const companyId = randomUUID(), recordingId = randomUUID();
     await seedRecordingAndTranscript(recordingId, companyId, "Test call");
     const ctx = createMockCtx(undefined, null);
-    await expect(makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false }))
+    await expect(makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false }))
       .rejects.toThrow("ANTHROPIC_API_KEY not set");
   });
 
@@ -128,7 +128,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     await seedRecordingAndTranscript(recordingId, companyId, "Test call", { erasedAt: true });
     const fetchMock = vi.fn();
     const ctx = createMockCtx(fetchMock);
-    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
     expect(result.state).toBe("erased");
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -138,7 +138,7 @@ describe.skipIf(!available)("summarise pipeline step", () => {
     await seedRecordingAndTranscript(recordingId, companyId, "   ");
     const fetchMock = vi.fn();
     const ctx = createMockCtx(fetchMock);
-    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, extendLease: vi.fn(), isErased: async () => false });
+    const result = await makeSummariseStep()({ ctx, namespace: NAMESPACE, row: { id: recordingId, company_id: companyId } as any, deadline: new Date(Date.now() + 240_000), extendLease: vi.fn(), isErased: async () => false });
     expect(result.state).toBe("summarised");
     expect(fetchMock).not.toHaveBeenCalled();
   });

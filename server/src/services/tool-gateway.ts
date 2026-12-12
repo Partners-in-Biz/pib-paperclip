@@ -209,7 +209,12 @@ import {
   pluginActingPersonForUser,
   type PluginActingPerson,
 } from "./member-restriction/index.js";
-import { TOOL_RUN_NOT_FOUND_CODE, assertConnectorToolOpen, connectorToolsClosedFor } from "./member-restriction/tool-gate.js";
+import {
+  TOOL_RUN_NOT_FOUND_CODE,
+  assertConnectorToolOpen,
+  connectorRestrictionFor,
+  personalConnectorIdsForPerson,
+} from "./member-restriction/tool-gate.js";
 import {
   createPaperclipCloudConnector,
   isPaperclipCloudConnectorStrategy,
@@ -237,6 +242,16 @@ import {
   verifyToolArgumentsSignature,
 } from "./tool-content-guards.js";
 import { extendApprovedExecutionWaitDeadline } from "./approved-execution-wait.js";
+import { recordAgentTaskWrite, type AgentTaskWrite } from "./issue-access-people.js";
+
+/**
+ * PAR-16697 stage 1b (F12): a gateway session's agent write. Proven only when
+ * a run JWT for the session's own run created it (`runProven`).
+ */
+function sessionAgentWrite(session: { agentId: string | null; runId: string | null; runProven?: boolean }): AgentTaskWrite | null {
+  if (!session.agentId) return null;
+  return session.runProven === true && session.runId ? { runId: session.runId, proven: true } : { runId: session.runId, proven: false };
+}
 
 const DEFAULT_SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 60 * 60 * 1000;
@@ -2903,7 +2918,7 @@ export function createToolGatewayService(
           },
         },
       },
-      { agentId: input.session.agentId },
+      { agentId: input.session.agentId, agentWrite: sessionAgentWrite(input.session) },
     );
 
     // Sign the row only while it is still pending. A concurrent matching call can
@@ -3160,7 +3175,7 @@ export function createToolGatewayService(
     // Every tool that is not core's own (built-in, plugin, the on-demand search) is a connector tool:
     // closed for a restricted person's run, checked on every call (4.9 decision 4, AC-M6).
     if (!coreTools.includes(tool) && !virtualTools.includes(tool)) {
-      await assertConnectorToolOpen({ db }, session, tool.name).catch((error) => { throw gatewayRefusal(error); });
+      await assertConnectorToolOpen({ db }, session, tool.name, tool.connectionId ?? null).catch((error) => { throw gatewayRefusal(error); });
     }
     const guestBotConnection = await githubGuestBotConnectionForSession(db, session);
     if (guestBotConnection && tool.connectionId && (tool.connectionId !== guestBotConnection || tool.providerType !== "paperclip_github_chat"))
@@ -3363,11 +3378,19 @@ export function createToolGatewayService(
 
   /** Shared connection descriptors and task restrictions; no provider calls. */
   async function connectionToolsForContext(session: ToolGatewaySession): Promise<ToolGatewayDescriptor[]> {
-    // None for a run working for a restricted person (PAR-12608 4.9 decision 4); every list reads this.
-    if (await connectorToolsClosedFor({ db }, session).catch((error) => { throw gatewayRefusal(error); })) return [];
+    // None for a run working for a restricted person (PAR-12608 4.9 decision 4)
+    // unless opted in to personal connectors, in which case only their own
+    // active `per_user` tool connections are exposed.
+    const restriction = await connectorRestrictionFor({ db }, session).catch((error) => { throw gatewayRefusal(error); });
+    if (restriction?.mode === "enforce" && !restriction.allowPersonalConnectors) return [];
+    const personalAllowedIds = restriction?.mode === "enforce" && restriction.allowPersonalConnectors
+      ? await personalConnectorIdsForPerson(db, session.companyId, restriction.personId).catch((error) => { throw gatewayRefusal(error); })
+      : null;
+    if (personalAllowedIds && personalAllowedIds.size === 0) return [];
     const guestBotConnection = await measureRunPhase("connectors.discovery.github", () => githubGuestBotConnectionForSession(db, session));
     let connectedTools = (await measureRunPhase("connectors.discovery.connections", () => connectedMcpToolsForCompany(session.companyId)))
-      .filter(tool => !guestBotConnection || !tool.connectionId || (tool.connectionId === guestBotConnection && tool.providerType === "paperclip_github_chat"));
+      .filter(tool => !guestBotConnection || !tool.connectionId || (tool.connectionId === guestBotConnection && tool.providerType === "paperclip_github_chat"))
+      .filter(tool => !personalAllowedIds || (Boolean(tool.connectionId) && personalAllowedIds.has(tool.connectionId!)));
     const connectionIds = [...new Set(connectedTools.flatMap((tool) => tool.connectionId ? [tool.connectionId] : []))];
     if (connectionIds.length) {
       const connections = await db.select().from(toolConnections).where(and(
@@ -3380,6 +3403,9 @@ export function createToolGatewayService(
         connectedTools = connectedTools.filter((tool) => tool.connectionId !== connection.id
           || isGoogleWorkspaceToolGranted(tool.upstreamToolName ?? "", scopes));
       }
+    }
+    if (personalAllowedIds) {
+      return connectedTools;
     }
     return [
       ...await measureRunPhase("connectors.discovery.github", () => githubBotToolsForSession(db, session)),
@@ -4818,13 +4844,17 @@ export function createToolGatewayService(
       addresseeUserId: userId,
       payload,
     });
+    // F12 (PAR-16697 stage 1b): the session's run wrote an interaction to the task.
+    await recordAgentTaskWrite(db, { companyId: session.companyId, issueId: session.issueId, write: sessionAgentWrite(session) });
   }
 
   /**
    * The acting person a plugin tool called through this session receives
    * (PAR-12608 4.10, H3): the run's person, read as `resolveConnectionGrant`
-   * reads it, and the run's plugin caller class from the one reader
-   * (PAR-16697 stage 1). A failed read refuses the call with 503.
+   * reads it, and the run's plugin caller class and people from the one reader
+   * (PAR-16697 stage 1). Only a session a run token of that very run opened
+   * (`runProven`) proves the run (stage 1c). A failed read refuses the call
+   * with 503.
    */
   async function pluginActingPersonForSession(session: ToolGatewaySession): Promise<PluginActingPerson> {
     let personId = session.responsibleUserId ?? null;
@@ -4838,7 +4868,7 @@ export function createToolGatewayService(
     }
     try {
       return await pluginActingPersonForUser(memberRestrictionResolver(db), personId, session.companyId, {
-        db, runId: session.runId, agentId: session.agentId,
+        db, runId: session.runId, agentId: session.agentId, proven: session.runProven === true,
       });
     } catch (error) {
       if (!isMemberRestrictionUnavailable(error)) throw error;
@@ -6340,7 +6370,7 @@ export function createToolGatewayService(
           questions: elicitationQuestions(input.request),
         },
       },
-      { agentId: input.session.agentId },
+      { agentId: input.session.agentId, agentWrite: sessionAgentWrite(input.session) },
     );
     const now = new Date();
     await db

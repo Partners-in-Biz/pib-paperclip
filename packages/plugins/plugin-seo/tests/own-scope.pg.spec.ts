@@ -16,6 +16,7 @@ import { NAMESPACE } from "../src/namespace.js";
 import { HANDLER_RULES } from "../src/own-rules.js";
 import { OWN_SCOPE_RULES } from "../src/own-scope.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const available = await embeddedAvailable();
 let pg: PgHarness;
@@ -79,7 +80,7 @@ describe.skipIf(!available)("a person limited to his own companies (enforce)", (
   const call = (tool: string, params: Record<string, unknown>, key = "seo.call") => act<unknown>(key, { tool, params });
   /** An agent's run for MEMBER, as core sends it (H3: the host names the person the run works for). */
   const tool = (name: string, params: Record<string, unknown> = {}, restricted = true) =>
-    harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: SEO_AGENT, runId: "run-limited", projectId: "proj-1", onBehalfOfUserId: MEMBER, onBehalfOfRestricted: restricted } as never);
+    harness.executeTool<ToolOut>(name, params, { companyId: COMPANY, agentId: SEO_AGENT, runId: "run-limited", projectId: "proj-1", ...runFor(MEMBER, { restricted }) } as never);
   const refusedWith = (result: unknown) => (isRefusal(result) && result.code === PERMISSION_DENIED ? result.message : `not refused: ${JSON.stringify(result)?.slice(0, 300)}`);
 
   beforeEach(async () => {

@@ -276,6 +276,9 @@ import { buildIssueChanges } from "./issue-change-receipt.js";
 import { ensurePersonalPrivateProject } from "./projects.js";
 import { projectSafeChatPublication } from "./chat-publication-projection.js";
 import { issueThreadInteractionAttentionAgentAllowed } from "./issue-thread-interaction-resolution.js";
+import {
+  addTaskPeople, addTaskPeopleForIssueUpdate, addTaskPersonForAction, recordAgentTaskWrite, type AgentTaskWrite,
+} from "./issue-access-people.js";
 
 const ALL_ISSUE_STATUSES = [
   "backlog",
@@ -2099,6 +2102,13 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId" | "title" |
   watchdog?: { agentId: string; instructions?: string | null } | null;
   watchdogActorRunId?: string | null;
   actorRunId?: string | null;
+  /**
+   * The agent write that creates the task (PAR-16697 rev 4, "Target design" 1
+   * and 2): a proven run is linked and its people go on the new task; an
+   * unproven one leaves an unproven write row. `originRunId` and `actorRunId`
+   * stay audit data and never name a list.
+   */
+  agentWrite?: AgentTaskWrite | null;
   actorResponsibleUserId?: string | null;
   trustExplicitResponsibleUserId?: boolean;
   idempotencyKey?: string | null;
@@ -2339,6 +2349,8 @@ const ACCEPTED_PLAN_DECOMPOSITION_FINGERPRINT_CHILD_METADATA_KEYS = new Set([
   "actorUserId",
   "executionWorkspaceInheritanceMode",
   "skipExecutionWorkspaceInheritance",
+  // Who wrote, not what: a retry by the same request keeps its fingerprint (PAR-17367).
+  "agentWrite",
 ]);
 
 function normalizeAcceptedPlanDecompositionFingerprintChild(
@@ -10279,6 +10291,7 @@ export function issueService(db: Db) {
         watchdog,
         watchdogActorRunId,
         actorRunId,
+        agentWrite,
         actorResponsibleUserId,
         trustExplicitResponsibleUserId,
         idempotencyKey: rawIdempotencyKey,
@@ -10891,6 +10904,11 @@ export function issueService(db: Db) {
         await notifyIssueAttentionRetentionWork(tx, { companyId, issueId: values.id, parentId: values.parentId, originKind: values.originKind, originId: values.originId });
         if (values.originKind === "routine_execution") await notifyRoutineExecutionStatus(tx, values.id, companyId);
         const [issue] = await tx.insert(issues).values(values).returning();
+        // F1: the creating person, the parent's list (also the one it was placed
+        // beside) and the creating agent write (stage 1b), in this transaction.
+        await addTaskPersonForAction(tx, { companyId, issueId: issue.id, userId: issueData.createdByUserId });
+        await addTaskPeople(tx, { companyId, issueId: issue.id, source: "from_parent", fromIssueIds: [issue.parentId, requestedParentId] });
+        await recordAgentTaskWrite(tx, { companyId, issueId: issue.id, write: agentWrite });
         await attachOwnedDraftImages(tx, issue, issue.description, { userId: issueData.createdByUserId, agentId: issueData.createdByAgentId });
         // A chat takes no grants (plan Q4): its two people read it through the chat rule.
         if (issue.visibility === "private" && !inheritedPrivateSubtree && issueData.createdByAgentId && !isChat) {
@@ -11308,6 +11326,8 @@ export function issueService(db: Db) {
         caseHandoffId?: string;
         actorRunStopId?: string | null;
         actorUserId?: string | null;
+        /** PAR-16697 stage 1b: the agent write behind this update (any agent update). */
+        agentWrite?: AgentTaskWrite | null;
         companyGuard?: string;
         workspaceSelectionActor?: AuthorizationActor;
         expectedExecutionPolicy?: typeof issues.$inferInsert.executionPolicy;
@@ -11401,6 +11421,7 @@ export function issueService(db: Db) {
         caseHandoffId,
         actorRunStopId,
         actorUserId,
+        agentWrite,
         companyGuard,
         workspaceSelectionActor,
         expectedExecutionPolicy,
@@ -12101,6 +12122,8 @@ export function issueService(db: Db) {
           .returning()
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!updated) return null;
+        await addTaskPeopleForIssueUpdate(tx, receiptExisting, updated, actorUserId ?? null);
+        await recordAgentTaskWrite(tx, { companyId: updated.companyId, issueId: updated.id, write: agentWrite });
         if (externalReset) {
           await resetIssueExternalShares(tx, {
             companyId: updated.companyId, issueIds: [updated.id], reason: externalReset,
@@ -12593,7 +12616,29 @@ export function issueService(db: Db) {
       agentId: string,
       expectedStatuses: string[],
       checkoutRunId: string | null,
+      /** The signed-in person who checked the task out to the agent; null for an agent or system checkout. */
+      actorUserId: string | null = null,
+      /** PAR-16697 stage 1b: the agent write of an agent's checkout (the run checks the task out). */
+      agentWrite: AgentTaskWrite | null = null,
     ) => {
+      // F3 (D3): a person's checkout that changes the assignee is an assignment.
+      const lockAssigneeForCheckout = async (tx: DbTransaction) => actorUserId
+        ? tx.select({ assigneeAgentId: issues.assigneeAgentId }).from(issues).where(eq(issues.id, id)).for("update")
+          .then((rows) => rows[0]?.assigneeAgentId ?? null)
+        : null;
+      const addCheckoutPerson = async <T extends { id: string; companyId: string }>(tx: DbTransaction, row: T | null,
+        previousAssigneeAgentId: string | null): Promise<T | null> => {
+        if (row && actorUserId && previousAssigneeAgentId !== agentId) {
+          await addTaskPersonForAction(tx, { companyId: row.companyId, issueId: row.id, userId: actorUserId });
+        }
+        return linkCheckoutRun(tx, row);
+      };
+      // F3 (stage 1b): every checkout that returns the task links the checking-out run.
+      const linkCheckoutRun = async <T extends { id: string; companyId: string }>(tx: Pick<Db, "select" | "selectDistinct" | "insert" | "execute">,
+        row: T | null): Promise<T | null> => {
+        if (row) await recordAgentTaskWrite(tx, { companyId: row.companyId, issueId: row.id, write: agentWrite });
+        return row;
+      };
       const issueCompany = await db
         .select({ companyId: issues.companyId })
         .from(issues)
@@ -12673,6 +12718,7 @@ export function issueService(db: Db) {
           )
         : isNull(issues.executionRunId);
       const updated = await db.transaction(async tx => {
+        const previousAssigneeAgentId = await lockAssigneeForCheckout(tx);
         await notifyStatusCardIssueChange(tx, issueCompany.companyId);
         await notifyIssueAttentionRetentionWork(tx, { companyId: issueCompany.companyId, issueId: id });
         await notifyDeliveryWork(tx, DELIVERY_QUEUES.issueMonitors);
@@ -12700,7 +12746,7 @@ export function issueService(db: Db) {
             ),
           )
           .returning()
-          .then((rows) => rows[0] ?? null);
+          .then((rows) => addCheckoutPerson(tx, rows[0] ?? null, previousAssigneeAgentId));
       });
 
       if (updated) {
@@ -12752,7 +12798,7 @@ export function issueService(db: Db) {
             ),
           )
           .returning()
-          .then((rows) => rows[0] ?? null);
+          .then((rows) => linkCheckoutRun(tx, rows[0] ?? null));
         });
         if (adopted) return adopted;
       }
@@ -12777,6 +12823,7 @@ export function issueService(db: Db) {
             .where(eq(issues.id, id))
             .then((rows) => rows[0] ?? null);
           if (!row) throw notFound("Issue not found");
+          await linkCheckoutRun(db, row);
           const [enriched] = await withIssueLabels(db, [row]);
           return enriched;
         }
@@ -12836,7 +12883,8 @@ export function issueService(db: Db) {
                 ),
               )
               .returning()
-              .then((rows) => rows[0] ?? null);
+              // Only an agent run reaches this adoption (it needs a checkout run); a person's checkout has none.
+              .then((rows) => linkCheckoutRun(tx, rows[0] ?? null));
           });
           if (adopted) {
             const [enriched] = await withIssueLabels(db, [adopted]);
@@ -12857,6 +12905,7 @@ export function issueService(db: Db) {
           .where(eq(issues.id, id))
           .then((rows) => rows[0] ?? null);
         if (!row) throw notFound("Issue not found");
+        await linkCheckoutRun(db, row);
         const [enriched] = await withIssueLabels(db, [row]);
         return enriched;
       }
@@ -13027,6 +13076,8 @@ export function issueService(db: Db) {
       id: string,
       actorAgentId?: string,
       actorRunId?: string | null,
+      /** PAR-16697 stage 1b (F4): the agent write of an agent's release. */
+      agentWrite: AgentTaskWrite | null = null,
     ) =>
       db.transaction(async (tx) => {
         await tx.execute(
@@ -13096,6 +13147,7 @@ export function issueService(db: Db) {
           .returning()
           .then((rows) => rows[0] ?? null);
         if (!updated) return null;
+        await recordAgentTaskWrite(tx, { companyId: updated.companyId, issueId: updated.id, write: agentWrite });
         const [enriched] = await withIssueLabels(tx, [updated]);
         return enriched;
       }),
@@ -13354,7 +13406,7 @@ export function issueService(db: Db) {
       };
     },
 
-    removeComment: async (commentId: string) => {
+    removeComment: async (commentId: string, actorUserId: string | null = null, agentWrite: AgentTaskWrite | null = null) => {
       const currentUserRedactionOptions = {
         enabled: (await instanceSettings.getGeneral()).censorUsernameInLogs,
       };
@@ -13372,6 +13424,9 @@ export function issueService(db: Db) {
           .returning();
 
         if (!comment) return null;
+        // F7 (D3): removing text changes what the task tells an agent.
+        await addTaskPersonForAction(tx, { companyId: comment.companyId, issueId: comment.issueId, userId: actorUserId });
+        await recordAgentTaskWrite(tx, { companyId: comment.companyId, issueId: comment.issueId, write: agentWrite });
 
         await tx
           .update(issues)
@@ -13389,6 +13444,8 @@ export function issueService(db: Db) {
         agentId?: string | null;
         userId?: string | null;
         runId?: string | null;
+        /** PAR-16697 stage 1b (F7): the agent write of an agent's removal. */
+        agentWrite?: AgentTaskWrite | null;
       },
       options?: {
         afterTombstone?: (comment: IssueComment, tx: any) => Promise<void>;
@@ -13432,6 +13489,11 @@ export function issueService(db: Db) {
           .returning();
 
         if (!comment) return null;
+        // F7 (D3): a person's comment removal puts that person on the task.
+        if (actor.actorType === "user") {
+          await addTaskPersonForAction(tx, { companyId: comment.companyId, issueId: comment.issueId, userId: actor.userId });
+        }
+        await recordAgentTaskWrite(tx, { companyId: comment.companyId, issueId: comment.issueId, write: actor.agentWrite });
 
         await tx
           .update(issues)
@@ -13456,6 +13518,8 @@ export function issueService(db: Db) {
         userId?: string;
         runId?: string | null;
         onBehalfOfUserId?: string | null;
+        /** PAR-16697 stage 1b (F5): the agent write of an agent's comment. */
+        agentWrite?: AgentTaskWrite | null;
       },
       options?: {
         authorType?: IssueCommentAuthorType | null;
@@ -13792,6 +13856,9 @@ export function issueService(db: Db) {
         }));
       }
       if (!comment) throw new Error("Failed to create issue comment");
+      // F5 (D3): a person's comment puts that person on the task.
+      if (!actor.agentId) await addTaskPersonForAction(dbOrTx, { companyId: issue.companyId, issueId, userId: actor.userId });
+      await recordAgentTaskWrite(dbOrTx, { companyId: issue.companyId, issueId, write: actor.agentWrite });
       if (options?.completionReply && actor.agentId && createdByRunId) await acknowledgeChatCompletionReply(dbOrTx, createdByRunId, comment.id);
 
       const boundAttachments: Array<{
@@ -14146,6 +14213,8 @@ export function issueService(db: Db) {
       createdByAgentId?: string | null;
       createdByUserId?: string | null;
       createdByRunId?: string | null;
+      /** PAR-16697 stage 1b (F11): the agent write of an agent's attachment. */
+      agentWrite?: AgentTaskWrite | null;
     }) => {
       const issue = await db
         .select({ id: issues.id, companyId: issues.companyId })
@@ -14290,6 +14359,11 @@ export function issueService(db: Db) {
             originatingRunId: registeredRunId,
           })
           .returning();
+        // F11 (D3): a person's attachment puts that person on the task.
+        if (!input.createdByAgentId) {
+          await addTaskPersonForAction(tx, { companyId: issue.companyId, issueId: issue.id, userId: input.createdByUserId });
+        }
+        await recordAgentTaskWrite(tx, { companyId: issue.companyId, issueId: issue.id, write: input.agentWrite });
         const contentPath = `/api/attachments/${attachment.id}/content`;
         const [artifactWorkProduct] = registeredRunId
           ? await tx
@@ -14429,7 +14503,9 @@ export function issueService(db: Db) {
         .where(eq(issueAttachments.id, id))
         .then((rows) => rows[0] ?? null),
 
-    removeAttachment: async (id: string, options?: { mcpCleanup?: McpAttachmentCleanup | null }) =>
+    removeAttachment: async (id: string, options?: {
+      mcpCleanup?: McpAttachmentCleanup | null; actorUserId?: string | null; agentWrite?: AgentTaskWrite | null;
+    }) =>
       db.transaction(async (tx) => {
         const existing = await tx
           .select({
@@ -14457,6 +14533,9 @@ export function issueService(db: Db) {
         if (!existing) return null;
 
         await notifyIssueRecovery(tx, { companyId: existing.companyId });
+        // F11 (D3): removing an attachment changes what the task tells an agent.
+        await addTaskPersonForAction(tx, { companyId: existing.companyId, issueId: existing.issueId, userId: options?.actorUserId });
+        await recordAgentTaskWrite(tx, { companyId: existing.companyId, issueId: existing.issueId, write: options?.agentWrite });
         await tx.delete(issueAttachments).where(eq(issueAttachments.id, id));
         await tx.delete(assets).where(eq(assets.id, existing.assetId));
         if (options?.mcpCleanup?.id === existing.id && options.mcpCleanup.companyId === existing.companyId

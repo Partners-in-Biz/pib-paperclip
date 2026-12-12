@@ -30,6 +30,7 @@ export { agentWakeupRequests } from "./agent_wakeup_requests.js";
 export { projects } from "./projects.js";
 export { projectMemberships } from "./project_memberships.js";
 export { projectAccessMembers } from "./project_access_members.js";
+export { projectMemberEnv } from "./project_member_env.js";
 export { documentMemberships } from "./document_memberships.js";
 export { projectWorkspaces } from "./project_workspaces.js";
 export { executionWorkspaces } from "./execution_workspaces.js";
@@ -287,7 +288,21 @@ export { planningCanvasComments } from "./planning_canvas_comments.js";
 export { planningCanvasAgentGrants } from "./planning_canvas_agent_grants.js";
 export { planningCanvasOpBatches } from "./planning_canvas_op_batches.js";
 export { planningCanvasPartnerShares } from "./planning_canvas_partner_shares.js";
+export {
+  planningCanvasInviteLinks,
+  planningCanvasSessions,
+  planningCanvasSessionAttendees,
+  planningCanvasSessionRecordings,
+} from "./planning_canvas_sessions.js";
 export { projectPartnerShares } from "./project_partner_shares.js";
 export { issueExternalShares } from "./issue_external_shares.js";
 export { issuePartnerComments } from "./issue_partner_comments.js";
 export { projectPartnerTaskRequests } from "./project_partner_task_requests.js";
+export {
+  issueAccessPeople,
+  ISSUE_ACCESS_PEOPLE_KINDS,
+  ISSUE_ACCESS_PEOPLE_SOURCES,
+  type IssueAccessPeopleKind,
+  type IssueAccessPeopleSource,
+} from "./issue_access_people.js";
+export { runAccessTasks } from "./run_access_tasks.js";

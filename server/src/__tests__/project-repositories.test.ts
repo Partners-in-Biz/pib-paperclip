@@ -6,8 +6,8 @@ import type { ProjectRepository } from "@paperclipai/shared";
 describe("project repository access", () => {
   const own = { status: "active", kind: "user", subjectUserId: "alice" };
   const shared = { ...own, kind: "organization", subjectUserId: null };
-  const allowed = (grant: { status: string; kind: string; subjectUserId: string | null } = own, userId: string | null = "alice", activeMember = true, audience: string[] = []) =>
-    canBrowseProjectRepositoryGrant({ grant, userId, activeMember, audience });
+  const allowed = (grant: { status: string; kind: string; subjectUserId: string | null } = own, userId: string | null = "alice", activeMember = true, audience: string[] = [], restricted = false) =>
+    canBrowseProjectRepositoryGrant({ grant, userId, activeMember, audience, restricted });
   it("includes only the caller's personal identity and active company membership", () => {
     expect(allowed()).toBe(true);
     expect(allowed(own, "bob")).toBe(false);
@@ -23,6 +23,13 @@ describe("project repository access", () => {
     expect(allowed(shared, "alice", false)).toBe(false);
     expect(allowed(shared, null, false)).toBe(true); // local trusted board
     expect(allowed(shared, null, false, ["alice"])).toBe(false);
+  });
+  it("lets a restricted member browse his own grant only (PAR-17397 4.1)", () => {
+    expect(allowed(own, "alice", true, [], true)).toBe(true);
+    expect(allowed(own, "bob", true, [], true)).toBe(false);
+    expect(allowed(shared, "alice", true, [], true)).toBe(false);
+    expect(allowed(shared, "alice", true, ["alice"], true)).toBe(false);
+    expect(allowed(shared, null, false, [], true)).toBe(false);
   });
   it("deduplicates by provider id across personal and shared connections", () => {
     const repos = new Map<string, ProjectRepository>();

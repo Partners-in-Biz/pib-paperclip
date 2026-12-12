@@ -15,8 +15,8 @@ export const CANARY_ID = ["canary", "daf7b7d3"].join("-");
 export const REAL_ID = "6f1c2b9e-3a4d-4c1e-9b7a-2d5e8f0a1c33";
 
 export const CRM_COMPANIES: Row[] = [
-  { id: CANARY_ID, name: "PiB Canary Co", domain: "canary.invalid", lifecycle: "customer" },
-  { id: REAL_ID, name: "Agri Studies", domain: "agristudies.co.za", lifecycle: "customer" },
+  { id: CANARY_ID, name: "PiB Canary Co", domain: "canary.invalid", lifecycle: "customer", services: [] },
+  { id: REAL_ID, name: "Agri Studies", domain: "agristudies.co.za", lifecycle: "customer", services: ["seo"] },
 ];
 
 /** A running sprint on day 32 with its plan seeded and no issue opened yet: the canary's (rehearsal) or a real client's. */

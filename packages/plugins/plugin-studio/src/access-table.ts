@@ -10,7 +10,7 @@
  * Rule of thumb: reading is `view`; making a new asset, board, edit or task is `create`; changing one is `edit`;
  * archiving or deleting is `delete`; anything that leaves Studio (Drive save, read-only share links) is `export`.
  */
-import { ANY_MEMBER, type AccessTable, type AccessTableEntry, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
+import { ANY_MEMBER, CHANGES_ACCESS, type AccessTable, type AccessTableEntry, type PermissionEntry } from "@partnersinbiz/pib-plugin-kit";
 
 const work = (action: PermissionEntry["action"]): PermissionEntry => ({ resource: "studio.work", action });
 const VIEW = work("view");
@@ -33,16 +33,17 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ...rows(VIEW, [
     "asset-url", "asset-urls", "asset-data", "board-library", "board-generation", "board-client", "brand-kit", "drive-list", "drive-thumbs", "drive-transfer",
     "prompt-templates", "canvas-templates", "canvas-text-drafts",
+    "canvas.cards.resolve", "canvas.cards.search",
     "video-edit-list", "video-edit-get", "video-edit-render-status", "video-edit-versions-list", "video-edit-detect-beats", "video-edit-brand-kit-get",
     "video-edit-template-list", "video-edit-transcript", "studio-search-stock", "studio-qa-asset", "studio-chat-get",
   ]),
   ...rows(CREATE, [
-    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "give-prepare", "give-record", "give-discard",
+    "estimate", "generate", "studio-lipsync", "drive-import", "layout-save", "svg-export-png", "upload-image", "give-prepare", "give-record", "give-discard",
     "canvas-create", "video-edit-create", "video-edit-render", "video-edit-template-save", "video-edit-from-template",
     "gemini-write", "video-edit-motion-card", "studio-import-stock", "studio-chat-send", "studio-chat-reset",
   ]),
   ...rows(EDIT, [
-    "review", "request-partner-signoff", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
+    "review", "request-partner-signoff", "svg-save-version", "save-prompt-template", "save-canvas-template", "canvas-text-draft-taken", "canvas-save",
     "canvas-version-save", "canvas-version-restore", "canvas-comment-add", "board-client-set",
     "video-edit-apply-ops", "video-edit-caption", "video-edit-reframe", "video-edit-remove-background", "video-edit-use-cut-out",
     "video-edit-change-background", "video-edit-cancel-matte", "video-edit-cut-to-beat", "video-edit-cut-silences", "video-edit-cut-ranges",
@@ -51,12 +52,15 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
   ]),
   ...rows(DELETE, ["delete-prompt-template", "delete-canvas-template", "canvas-archive", "video-edit-delete"]),
   // Saving to Drive and read-only share links take work out of Studio; the share list carries the secret link paths.
-  ...rows(EXPORT, ["drive-save", "canvas-share-list", "canvas-share-create", "canvas-share-revoke"]),
+  ...rows(EXPORT, ["drive-save", "canvas-share-list"]),
+  // A read-only share link is access to the canvas (PAR-16697 stage 3b, D1).
+  ...rows(CHANGES_ACCESS(EXPORT), ["canvas-share-create", "canvas-share-revoke"]),
 
   // Agent tools: the person the run works for needs the same permission as the matching page action.
   ...rows(VIEW, [
     "tool:studio-usage", "tool:studio-generation-status", "tool:studio-list-assets", "tool:studio-get-asset", "tool:studio-qa-asset",
     "tool:studio-drive-transfer", "tool:studio-brand-kit", "tool:studio-search-stock",
+    "tool:canvas-list", "tool:canvas-get",
     "tool:video-edit-get", "tool:video-edit-list", "tool:video-edit-detect-beats", "tool:video-edit-render-status",
     "tool:video-edit-template-list", "tool:video-edit-versions-list", "tool:video-edit-transcript",
   ]),
@@ -67,7 +71,7 @@ export const STUDIO_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:video-edit-motion-card", "tool:studio-write",
   ]),
   ...rows(EDIT, [
-    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text",
+    "tool:studio-review-asset", "tool:studio-request-partner-signoff", "tool:studio-link-asset", "tool:canvas-write-text", "tool:canvas-update",
     "tool:video-edit-apply-ops", "tool:video-edit-caption", "tool:video-edit-reframe", "tool:video-edit-remove-background",
     "tool:video-edit-use-cut-out", "tool:video-edit-change-background", "tool:video-edit-cancel-matte",
     "tool:video-edit-voiceover", "tool:video-edit-music", "tool:video-edit-add-sfx",

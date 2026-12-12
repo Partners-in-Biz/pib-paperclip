@@ -769,6 +769,24 @@ export async function listPosts(ctx: PluginContext, companyId: string, filter: {
   );
 }
 
+/**
+ * Posts that are not scheduled (draft, review, approved) and due in the next 72 h: the Posts tab badge (PAR-18001).
+ * An uncapped count in SQL, not taken from the 300-post snapshot, so an older future-dated draft is never dropped.
+ * `me` set = that user's personal posts; otherwise the company's org posts in `scope`.
+ */
+export async function countNotScheduledDue72h(ctx: PluginContext, companyId: string, scope: ClientScope, me: string | null = null): Promise<number> {
+  const params: unknown[] = [companyId];
+  let where = "company_id = $1";
+  if (me) where += personalScopeClause(me, params);
+  else where += scopeClause(scope, params) + orgOnlyClause();
+  const rows = await ctx.db.query<{ n: string | number }>(
+    `SELECT count(*) AS n FROM ${table(ctx, "posts")} WHERE ${where} AND status IN ('draft', 'review', 'approved') AND archived_at IS NULL ` +
+      `AND scheduled_at > now() AND scheduled_at <= now() + interval '72 hours'`,
+    params,
+  );
+  return Number(rows[0]?.n ?? 0) || 0;
+}
+
 /** Personal posts of a user. */
 export async function listPersonalPosts(ctx: PluginContext, companyId: string, viewerUserId: string, filter: { status?: string; limit?: number } = {}): Promise<PostRow[]> {
   const params: unknown[] = [companyId];

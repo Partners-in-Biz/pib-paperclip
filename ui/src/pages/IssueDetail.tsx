@@ -18,6 +18,8 @@ import { WorkspaceBaseRefRecoveryProvider } from "../components/WorkspaceBaseRef
 import { WorkspaceRetryControl } from "../components/WorkspaceRetryButton";
 import { isLockedIssueStub, LockedIssueChip } from "@/components/LockedIssueChip";
 import { canManageIssuePrivacy } from "../lib/issuePrivacy";
+import { canTakeOverTask } from "../lib/taskTakeOver";
+import { TaskTakeOverDialog } from "../components/TaskTakeOverDialog";
 import { TextAttachmentContext } from "../context/TextAttachmentContext";
 import { useTaskPluginPanels, taskPluginPanelActivationKey } from "@/hooks/useTaskPluginPanels";
 import { useTaskBrowsers, useBrowserArrivals } from "@/hooks/useTaskBrowsers";
@@ -364,6 +366,7 @@ import {
   ListTree,
   MessageSquare,
   MoreHorizontal,
+  ShieldCheck,
   MoreVertical,
   Paperclip,
   Plus,
@@ -3896,6 +3899,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     [companyMembers?.users],
   );
   const canManagePrivacy = canManageIssuePrivacy(issue, currentUserId, boardAccess);
+  // Owner take-over (PAR-16697 stage 2): owners only; the route refuses anyone else. Gates nothing.
+  const canTakeOver = !memberGate.closed && canTakeOverTask(issue?.companyId, boardAccess);
+  const [takeOverOpen, setTakeOverOpen] = useState(false);
   // Role-based principals for the share sheet's implicit rows (no revoke).
   const privacyImplicitPrincipals = useMemo<ShareSheetImplicitPrincipal[]>(() => {
     if (!issue) return [];
@@ -8021,6 +8027,18 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   </>
                 ) : null}
                 {privacyMenuItems}
+                {canTakeOver ? (
+                  <button
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-accent/50"
+                    onClick={() => {
+                      setTakeOverOpen(true);
+                      setMoreOpen(false);
+                    }}
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    Take over
+                  </button>
+                ) : null}
                 <TaskTreeControlMenuItems
                   scope={treeControlScope}
                   canPause={
@@ -8083,6 +8101,15 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           </div>
         </div>
       </div>
+
+      {canTakeOver && issue ? (
+        <TaskTakeOverDialog
+          open={takeOverOpen}
+          onOpenChange={setTakeOverOpen}
+          issueId={issue.id}
+          companyId={issue.companyId}
+        />
+      ) : null}
 
       {!streamlinedTaskDetailEnabled ? (
         <InlineEditor

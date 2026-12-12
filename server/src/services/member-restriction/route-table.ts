@@ -60,6 +60,11 @@ const PLANNING_CANVAS_TEST = "server/src/__tests__/planning-canvas-access-routes
 const PERSONAL_NOTES_TEST = "server/src/__tests__/member-restriction-personal-notes.test.ts";
 const TASK_HISTORY_TEST = "server/src/__tests__/member-restriction-route-table-task-history.test.ts";
 const TOOL_ROUTES_TEST = "server/src/__tests__/member-restriction-route-table-tool-routes.test.ts";
+const PERSONAL_CONNECTORS_TEST = "server/src/__tests__/member-restriction-personal-connectors.test.ts";
+const REPOSITORIES_TEST = "server/src/__tests__/member-restriction-project-repositories.test.ts";
+const GIT_AUTHORIZATION_TEST = "server/src/__tests__/member-restriction-git-authorization.test.ts";
+const MEMBER_ENV_TEST = "server/src/__tests__/member-restriction-member-env.test.ts";
+const USER_SECRETS_TEST = "server/src/__tests__/member-restriction-user-secrets.test.ts";
 
 export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntry[] = [
   // C4b-1a (PAR-12730): the task routes of `routes/issues.ts`. Comments,
@@ -187,13 +192,33 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "POST", path: "/api/projects/:id/workspaces", class: "closed" },
   { method: "PATCH", path: "/api/projects/:id/workspaces/:workspaceId", class: "closed" },
   { method: "DELETE", path: "/api/projects/:id/workspaces/:workspaceId", class: "closed" },
-  // Closed: repositories and git authorization are the company's tool access
-  // (4.6 "tool access"); runtime services need `runtime:*`, which the action
-  // list denies; deleting a project, as deleting a task, is the owner's.
-  { method: "GET", path: "/api/companies/:companyId/project-repositories", class: "closed" },
-  { method: "GET", path: "/api/projects/:id/git-authorization", class: "closed" },
-  { method: "PUT", path: "/api/projects/:id/git-authorization", class: "closed" },
-  { method: "PUT", path: "/api/projects/:id/repositories", class: "closed" },
+  // PAR-17397 4.2 (PAR-17407): his own session lists his own grants'
+  // repositories (5.1) and attaches and detaches them on a project he can edit;
+  // company-owned ones stay. Each handler also calls `ownProjectConfigPerson`,
+  // so a run or key working for him gets 403 (F2).
+  { method: "GET", path: "/api/companies/:companyId/project-repositories", class: "open", test: REPOSITORIES_TEST },
+  { method: "PUT", path: "/api/projects/:id/repositories", class: "open", test: REPOSITORIES_TEST },
+  // PAR-17397 4.3 (PAR-17408): he sets his own background GitHub authorization
+  // and clears it when it is his; another person's is neither shown nor
+  // replaced. Each handler also calls the own-project-config seam (F2).
+  { method: "GET", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
+  { method: "PUT", path: "/api/projects/:id/git-authorization", class: "open", test: GIT_AUTHORIZATION_TEST },
+  // PAR-17397 4.5 (PAR-17410): his private env on a project he can edit, read
+  // and written only by his own session. Each handler also calls the
+  // own-project-config seam, so a run or key working for him gets 403 (F2).
+  { method: "GET", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
+  { method: "PUT", path: "/api/projects/:id/member-env", class: "open", test: MEMBER_ENV_TEST },
+  // PAR-17397 4.5 / 5.6 (PAR-17412): his own values for the personal-secret
+  // names an admin defined. The definition admin routes and the company secrets
+  // list stay closed. Each handler also calls the own-project-config seam, so a
+  // run or key working for him gets 403 (F2, F15).
+  { method: "GET", path: "/api/companies/:companyId/me/user-secrets", class: "open", test: USER_SECRETS_TEST },
+  { method: "POST", path: "/api/companies/:companyId/me/user-secrets", class: "open", test: USER_SECRETS_TEST },
+  { method: "PATCH", path: "/api/companies/:companyId/me/user-secrets/:secretId", class: "open", test: USER_SECRETS_TEST },
+  { method: "POST", path: "/api/companies/:companyId/me/user-secrets/:secretId/rotate", class: "open", test: USER_SECRETS_TEST },
+  { method: "DELETE", path: "/api/companies/:companyId/me/user-secrets/:secretId", class: "open", test: USER_SECRETS_TEST },
+  // Closed: runtime services need `runtime:*`, which the action list denies;
+  // deleting a project, as deleting a task, is the owner's.
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-services/:action", class: "closed" },
   { method: "POST", path: "/api/projects/:id/workspaces/:workspaceId/runtime-commands/:action", class: "closed" },
   { method: "DELETE", path: "/api/projects/:id", class: "closed" },
@@ -513,6 +538,41 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/tool-gateway/tools", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/tool-gateway/tools/call", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/mcp/project-tools", class: "run", test: TOOL_ROUTES_TEST },
+  // Opt-in personal connectors for a restricted member's own browser session
+  // (`restricted_allow_personal_connectors = true`). Every handler calls
+  // `personalConnectorsBinding` / `assertPersonalConnectorForBinding` first,
+  // so restricted members without the opt-in and all runs/keys get 403
+  // `MEMBER_RESTRICTED`, while opted-in sessions see and manage only their own
+  // `per_user` tool connections.
+  ...([
+    ["GET", "/api/companies/:companyId/tools/gallery"],
+    ["GET", "/api/companies/:companyId/tools/apps/:galleryKey/preflight"],
+    ["POST", "/api/companies/:companyId/tools/apps/connect"],
+    ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finalize-oauth-access"],
+    ["POST", "/api/companies/:companyId/tools/apps/:connectionId/finish"],
+    ["GET", "/api/companies/:companyId/tools/applications"],
+    ["GET", "/api/companies/:companyId/tools/connections"],
+    ["POST", "/api/companies/:companyId/tools/connections"],
+    ["POST", "/api/companies/:companyId/tools/connections/:connectionId/start-authorization"],
+    ["GET", "/api/tool-connections/:connectionId"],
+    ["PATCH", "/api/tool-connections/:connectionId"],
+    ["DELETE", "/api/tool-connections/:connectionId"],
+    ["GET", "/api/tool-connections/:connectionId/grants"],
+    ["POST", "/api/tool-connections/:connectionId/grants/installations"],
+    ["DELETE", "/api/tool-connections/:connectionId/grants/:grantId"],
+    ["GET", "/api/tool-connections/:connectionId/installs"],
+    ["PUT", "/api/tool-connections/:connectionId/installs"],
+    ["GET", "/api/tool-connections/:connectionId/catalog"],
+    ["GET", "/api/tool-connections/:connectionId/profile-configuration"],
+    ["POST", "/api/tool-connections/:connectionId/catalog/refresh"],
+    ["POST", "/api/tool-connections/:connectionId/health-check"],
+    ["POST", "/api/tool-connections/:connectionId/reconnect"],
+    ["POST", "/api/tools/oauth/:connectionId/start"],
+    ["GET", "/api/tools/oauth/callback"],
+    ["GET", "/api/tools/oauth/cloud-connector/enrollment"],
+    ["GET", "/api/tools/oauth/cloud-connector/callback"],
+    ["GET", "/api/tools/oauth/paperclip-id/callback"],
+  ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PERSONAL_CONNECTORS_TEST })),
   // PAR-13932 (Planning Canvas C3): every board route asks the canvas access
   // resolver (`services/planning-canvas-access.ts`), which gives a restricted
   // person his own personal boards and a project board he passes
@@ -751,7 +811,7 @@ export const MEMBER_RESTRICTION_MOUNT_TABLE: readonly MemberRestrictionMountEntr
       "USE <inline>", "USE \"/api\" apiCompression", "USE httpLogger", "USE privateHostnameGuard",
       "USE cloudRuntimeIdentityMiddleware", "USE cloudWarmStandbyMiddleware", "USE actorMiddleware",
       "USE cloudControlMiddleware", "USE skillAccessRequestContext", "USE errorHandler"] },
-  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" <inline>"] },
+  { row: null, rule: "the `/api` router and its 404: the route table of 4.6", mounts: ["USE \"/api\" api", "USE \"/api\" apiRouteNotFound"] },
   { row: 1, rule: "not bound: no company data", mounts: ["USE \"/api/liveness\" livenessRoutes", "USE \"/api/ready\" readinessRoutes"] },
   { row: 2, rule: "refused: only a managed-run bearer or a Cloud inspection permit, never a member's session or key",
     mounts: ["USE \"/api/customer-success/v1\" customerSuccessRoutes"], toProve: MOUNT_TEST },

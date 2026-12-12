@@ -391,6 +391,7 @@ export function companyArtifactsService(db: Db, storage?: StorageService) {
         if (q) {
           documentConditions.push(sql`(
             coalesce(${documents.title}, '') ILIKE ${q} ESCAPE '\\'
+            OR ${issueDocuments.key} ILIKE ${q} ESCAPE '\\'
             OR ${documents.latestBody} ILIKE ${q} ESCAPE '\\'
             OR coalesce(${issues.identifier}, '') ILIKE ${q} ESCAPE '\\'
             OR ${issues.title} ILIKE ${q} ESCAPE '\\'

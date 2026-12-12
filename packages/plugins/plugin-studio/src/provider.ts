@@ -38,6 +38,14 @@ export interface InlineImage {
   data: string;
 }
 
+/** One decoded output file returned by a provider (multi-output jobs such as Nano Banana 3 SVG layering or layer splits). */
+export interface FetchedOutput {
+  bytes: Uint8Array<ArrayBuffer>;
+  mime: string;
+  /** Optional suffix appended to the asset name (e.g. "Editable SVG", "Preview PNG", "Layer 0 - Background"). */
+  label?: string;
+}
+
 export interface GenerationProvider {
   readonly key: string;
   /** `references`: how many reference images the job carries, for providers that price input (Gemini). */
@@ -51,6 +59,11 @@ export interface GenerationProvider {
    * uses it and never downloads `output_url`, which then holds only a marker such as `gemini:interaction/<id>`.
    */
   fetchOutput?(jobId: string, model: string): Promise<Uint8Array<ArrayBuffer>>;
+  /**
+   * All finished outputs of a multi-output job (Nano Banana 3 `svg_layering` or `decompose`). When present, `store()`
+   * saves the first output at `row.id` and each companion output at a deterministic child asset id under the same generation.
+   */
+  fetchOutputs?(jobId: string, model: string): Promise<FetchedOutput[]>;
   /** Best effort removal of the provider's copy once Studio has stored it, or after a terminal failure. */
   cleanup?(jobId: string): Promise<void>;
 }

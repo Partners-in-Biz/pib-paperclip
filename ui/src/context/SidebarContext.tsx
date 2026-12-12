@@ -140,6 +140,10 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   return <SidebarContext.Provider value={value}>{children}</SidebarContext.Provider>;
 }
 
+export function useOptionalSidebar() {
+  return useContext(SidebarContext);
+}
+
 export function useSidebar() {
   const ctx = useContext(SidebarContext);
   if (!ctx) {

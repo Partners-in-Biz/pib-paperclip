@@ -287,6 +287,14 @@ export interface PluginActingPersonContext {
   onBehalfOfKind?: "person" | "agent_service" | "none";
   /** The system origin the class came from (e.g. `routine_schedule`), or null. */
   onBehalfOfOrigin?: string | null;
+  /**
+   * Everyone behind the call, read by core at call time (PAR-16697 stage 1c):
+   * for a run, the people of every task it works on, the person who caused its
+   * wake and the people stored when it was classed; for a person's own call,
+   * that person. Empty when nobody is behind the call. A host older than this
+   * SDK leaves it out; treat a missing value as unknown, never as empty.
+   */
+  onBehalfOfPeople?: string[];
 }
 
 /**
@@ -1617,6 +1625,7 @@ export interface PluginIssueAttachmentContent {
  * - `issue.interactions.read` for `listInteractions`
  * - `issue.interactions.respond` for `respondInteraction`
  * - `issue.attachments.read` for `listAttachments` and `getAttachmentContent`
+ * - `issue.attachments.write` for `createAttachment`
  * - `issue.documents.read` for `documents.list` and `documents.get`
  * - `issue.documents.write` for `documents.upsert` and `documents.delete`
  */
@@ -1647,6 +1656,16 @@ export interface PluginIssuesClient {
     priority?: Issue["priority"];
     assigneeAgentId?: string;
     assigneeUserId?: string | null;
+    /**
+     * The person the task works for. Honoured only with `systemOpened: true`; otherwise the host derives it.
+     */
+    responsibleUserId?: string | null;
+    /**
+     * The plugin opened this task by itself (a plan, a needs-you card), not as the choice of the person whose
+     * click triggered it. The host then lets `responsibleUserId` stand when it names a person not bound by
+     * member restriction, instead of making the restricted acting person responsible (H6).
+     */
+    systemOpened?: boolean;
     requestDepth?: number;
     billingCode?: string | null;
     assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;
@@ -1815,6 +1834,22 @@ export interface PluginIssuesClient {
     companyId: string,
     options?: { maxBytes?: number | null },
   ): Promise<PluginIssueAttachmentContent | null>;
+  /**
+   * Upload a new attachment onto an issue (or onto one of its comments) through
+   * the capability-scoped host bridge. Requires `issue.attachments.write`.
+   *
+   * Company-scoped, content-type allowlist and max-size enforced, and
+   * audit-logged host-side.
+   */
+  createAttachment(input: {
+    issueId: string;
+    companyId: string;
+    filename: string;
+    contentType: string;
+    /** Raw file bytes, base64-encoded. */
+    contentBase64: string;
+    issueCommentId?: string | null;
+  }): Promise<IssueAttachment>;
   /** Read and write issue documents. Requires `issue.documents.read` / `issue.documents.write`. */
   documents: PluginIssueDocumentsClient;
   /** Read and write blocker relationships. */

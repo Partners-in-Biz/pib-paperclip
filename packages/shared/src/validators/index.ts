@@ -396,6 +396,7 @@ export {
   projectDiscoverySchema,
   createProjectSchema,
   updateProjectSchema,
+  updateProjectMemberEnvSchema,
   addProjectAccessMemberSchema,
   createProjectWorkspaceSchema,
   updateProjectWorkspaceSchema,
@@ -403,6 +404,7 @@ export {
   projectWorkspaceRuntimeConfigSchema,
   type CreateProject,
   type UpdateProject,
+  type UpdateProjectMemberEnv,
   type AddProjectAccessMember,
   type CreateProjectWorkspace,
   type UpdateProjectWorkspace,
@@ -1003,4 +1005,5 @@ export * from "./task-workspace.js";
 export * from "./workspace-repository.js";
 export * from "./personal-note.js";
 export * from "./planning-canvas.js";
+export * from "./planning-canvas-sessions.js";
 export * from "./partner-shared-projects.js";

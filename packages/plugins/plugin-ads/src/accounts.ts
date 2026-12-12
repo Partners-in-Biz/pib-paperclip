@@ -4,6 +4,7 @@
  * the account is listed by the platform itself, so an id the connection cannot see is refused.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { clientServiceRefusal, hasCrmClientService, parseClientParam } from "@partnersinbiz/pib-plugin-kit";
 import { audit, budgetOverrides, clearBudgetOverrides, clientName, ensureScope, findAccount, getAccount, getScope, insertAccount, listAccounts, listConnections, updateAccount, updateScope, type AccountRow, type ScopeRow } from "./db.js";
 import { AdsError, actorText, scopeLabelOf, validScopeKey } from "./domain.js";
 import { requireConnection, tokenFor } from "./connections.js";
@@ -38,8 +39,16 @@ export async function registerAccount(rt: AdsRuntime, actor: Actor, input: { con
   if (!visible) throw new AdsError("That ad account is not one this connection can see. Check the account id, or sign in with an account that has access.");
   const existing = await findAccount(rt.ctx, rt.companyId, conn.platform, input.externalId);
   const scopeKey = input.scopeKey;
-  if (scopeKey !== OWN_SCOPE && !(await clientName(rt.ctx, rt.companyId, scopeKey))) {
-    throw new AdsError(`The CRM has no client ${scopeKey}. Use list-ad-accounts or the CRM's list of clients for the id, not a name.`);
+  if (scopeKey !== OWN_SCOPE) {
+    const name = await clientName(rt.ctx, rt.companyId, scopeKey);
+    if (!name) {
+      throw new AdsError(`The CRM has no client ${scopeKey}. Use list-ad-accounts or the CRM's list of clients for the id, not a name.`);
+    }
+    const ref = parseClientParam(scopeKey);
+    if (ref && !ref.id.startsWith("canary-")) {
+      const enabled = await hasCrmClientService(rt.ctx, rt.ctx.db.namespace, rt.companyId, ref, "ads");
+      if (!enabled) throw new AdsError(clientServiceRefusal(name, ref, "ads", "Paid ads"));
+    }
   }
   // Refused before anything is changed (the currency step below can clear a cap).
   if (existing && existing.scope_key !== scopeKey) {

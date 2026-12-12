@@ -114,12 +114,14 @@ d("asks that do something when answered (Postgres)", () => {
       expect((await w.client.query(`SELECT 1 FROM ${NAMESPACE}.asks`)).rows).toHaveLength(0);
     });
 
-    it("every ask needs a link now, a plain decision may link its own issue", async () => {
+    it("a plain decision may link its own issue, or auto-links its own issue when links are omitted", async () => {
       const w = await make();
       const plain = await ask(w, { question: "Which colour?", why: "The brief is silent.", kind: "decision", links: [{ label: "The issue", href: "/PAR/issues/PAR-1" }] });
       expect(plain.result.error).toBeUndefined();
-      const none = await ask(w, { question: "Which colour?", why: "The brief is silent.", kind: "decision" });
-      expect(none.result.error).toContain("Add at least one link");
+      const autoLinked = await ask(w, { question: "Which colour?", why: "The brief is silent.", kind: "decision" });
+      expect(autoLinked.result.error).toBeUndefined();
+      const saved = await row(w);
+      expect(saved.links).toEqual([expect.objectContaining({ href: expect.stringMatching(/\/issues\//) })]);
     });
   });
 

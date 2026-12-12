@@ -456,7 +456,7 @@ describe.skipIf(!available)("a client's own yes", () => {
   beforeEach(async () => {
     await pg.reset();
     w = await world(pg);
-    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: "customer", updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
+    await w.harness.emit("plugin.partnersinbiz.crm.company.upserted", { id: "acme", name: "Acme Ltd", domain: null, lifecycle: "customer", services: ["ads"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     await w.harness.emit("plugin.partnersinbiz.crm.client.projects.updated", { clientKind: "company", clientRef: "acme", projectIds: ["proj-acme"], updatedAt: "2026-10-01T00:00:00Z" }, { companyId: COMPANY });
     w.harness.seed({ projects: [{ id: "proj-acme", companyId: COMPANY, name: "Acme", status: "in_progress" } as never] });
     ({ accountId } = await syncedAccount(w, { scope, externalId: "ext-acme", signoffs: "owner_client" }));

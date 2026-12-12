@@ -1,7 +1,7 @@
 /**
  * A brand's posting cadence (Peet, 17 Nov 2026: "on one brand I might want to post 3 times daily on all social
  * accounts, on another 20 times a day"). One setting per scope: posts a day per connected account (with an optional
- * number per platform), the days it posts on, and the hours it posts between. The daily calendar check counts each
+ * number per platform), the days it posts on, and the hours it posts between. The calendar check (06:00 and 14:00) counts each
  * account's posts per day against it and hands the free slots to the Social agent; `get-cadence` shows the same to an
  * agent. A post going to several accounts counts once for each of them.
  *

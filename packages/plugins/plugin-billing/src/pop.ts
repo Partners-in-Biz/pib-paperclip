@@ -12,7 +12,7 @@ import { formatMoneyMinor, PIB_PLUGINS, type MailReceived, type WakeActor } from
 import { inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
 import { invoiceBalance, invoiceBalances, refreshInvoiceStatus, type InvoiceBalance } from "./balances.js";
 import type { BillingSettings } from "./config.js";
-import { asObject, table } from "./db.js";
+import { asArray, asObject, table } from "./db.js";
 import { BillingError, isOpenStatus } from "./domain.js";
 import { emitInvoiceItem } from "./openitems.js";
 import { APPROVAL_ORIGINS } from "./origins.js";
@@ -135,10 +135,55 @@ export interface NewPop {
 }
 
 /**
- * Store a POP (idempotent per Gmail message), move the invoice to
- * "payment pending verification" and open a verification issue for a person.
+ * Store a POP (idempotent per Gmail message, and at most one pending check
+ * per invoice), move the invoice to "payment pending verification" and open
+ * a verification issue for a person.
  */
 export async function recordPop(ctx: PluginContext, pop: NewPop, settings: BillingSettings): Promise<{ popId: string; created: boolean; issueId: string | null }> {
+  if (pop.invoiceId) {
+    const existing = (await ctx.db.query<Pick<PopRow, "id" | "issue_id" | "mail_message_id" | "attachments" | "file_key" | "file_name" | "file_mime" | "amount_minor" | "reference" | "paid_on">>(
+      `SELECT id, issue_id, mail_message_id, attachments, file_key, file_name, file_mime, amount_minor, reference, paid_on::text AS paid_on
+         FROM ${table(ctx, "pops")}
+        WHERE company_id = $1 AND invoice_id = $2 AND status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT 1`,
+      [pop.companyId, pop.invoiceId],
+    ))[0];
+    if (existing) {
+      if (!pop.mailMessageId || existing.mail_message_id !== pop.mailMessageId) {
+        const mergedAttachments = mergeAttachments(asArray(existing.attachments), pop.attachments ?? []);
+        await ctx.db.execute(
+          `UPDATE ${table(ctx, "pops")}
+              SET attachments = $2::jsonb,
+                  file_key = COALESCE(file_key, $3),
+                  file_name = COALESCE(file_name, $4),
+                  file_mime = COALESCE(file_mime, $5),
+                  amount_minor = COALESCE(amount_minor, $6),
+                  reference = COALESCE(reference, $7),
+                  paid_on = COALESCE(paid_on, $8::date)
+            WHERE id = $1 AND status = 'pending'`,
+          [
+            existing.id,
+            JSON.stringify(mergedAttachments),
+            pop.fileKey ?? null,
+            pop.fileName ?? null,
+            pop.fileMime ?? null,
+            pop.amountMinor ?? null,
+            pop.reference ?? null,
+            pop.paidOn ?? null,
+          ],
+        );
+        if (existing.issue_id) {
+          const from = pop.fromEmail ? `${pop.fromName ? `${pop.fromName} ` : ""}<${pop.fromEmail}>` : pop.source === "upload" ? "an upload" : pop.source;
+          const note = `Another proof of payment arrived from ${from}${pop.subject ? ` ("${pop.subject.slice(0, 200)}")` : ""}. Kept on this same check so there is only one check for this invoice.`;
+          await ctx.issues.createComment(existing.issue_id, note, pop.companyId).catch((error: unknown) => {
+            ctx.logger.info("Could not comment on existing POP issue", { popId: existing.id, issueId: existing.issue_id, error: error instanceof Error ? error.message : String(error) });
+          });
+        }
+      }
+      return { popId: existing.id, created: false, issueId: existing.issue_id ?? null };
+    }
+  }
   const id = randomUUID();
   const res = await ctx.db.execute(
     `INSERT INTO ${table(ctx, "pops")}
@@ -346,6 +391,48 @@ export async function rejectPop(ctx: PluginContext, input: { companyId: string; 
 // ── Mailbox: inbound mail ──────────────────────────────────────────────────
 
 const NOT_POP = new Set(["spam", "newsletter", "notification", "invoice_or_bill", "bank_statement", "lead"]);
+const POP_TEXT_CUE = /\b(proof of payment|pop|remittance|payment (?:confirmation|notification|advice|proof|receipt|made|sent|done|attached)|eft (?:confirmation|notification|proof)|paid|settled|deposit slip|bank confirmation|transfer confirmation)\b/i;
+const POP_FILE_CUE = /\b(pop|proof[ _-]?of[ _-]?payment|remittance|payment|eft|receipt|confirmation)\b/i;
+const INLINE_IMAGE_NAME = /^(?:image\d+|outlook-[^./]+|logo[^./]*|icon[^./]*|banner[^./]*|sig(?:nature)?[^./]*)\.(?:png|jpe?g|gif|webp)$/i;
+
+function mergeAttachments(existing: unknown[], incoming: unknown[]): unknown[] {
+  if (!incoming.length) return existing;
+  const seen = new Set(existing.map((a) => {
+    const o = asObject(a);
+    return String(o.attachmentId ?? o.filename ?? JSON.stringify(o));
+  }));
+  const merged = [...existing];
+  for (const item of incoming) {
+    const o = asObject(item);
+    const key = String(o.attachmentId ?? o.filename ?? JSON.stringify(o));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+
+/** True when an email carries a PDF, a POP-named file, or a non-signature image (such as a bank screenshot). */
+export function hasPopAttachment(attachments?: Array<{ filename?: string; mime?: string }> | null): boolean {
+  for (const att of attachments ?? []) {
+    const name = String(att?.filename ?? "").trim();
+    const mime = String(att?.mime ?? "").toLowerCase();
+    if (mime === "application/pdf" || /\.pdf$/i.test(name)) return true;
+    if (name && POP_FILE_CUE.test(name)) return true;
+    const isImage = /^image\/(png|jpe?g|webp|heic|heif)$/i.test(mime) || /\.(png|jpe?g|webp|heic|heif)$/i.test(name);
+    if (isImage && !INLINE_IMAGE_NAME.test(name)) return true;
+  }
+  return false;
+}
+
+/** Does this email have a proof-of-payment cue (wording or POP-like attachment)? */
+export function hasPopCue(mail: Pick<MailReceived, "subject" | "snippet" | "attachments">): boolean {
+  const text = `${mail.subject ?? ""}\n${mail.snippet ?? ""}`;
+  if (POP_TEXT_CUE.test(text)) return true;
+  const files = (mail.attachments ?? []).map((a) => a.filename ?? "").join("\n");
+  if (files && POP_FILE_CUE.test(files)) return true;
+  return hasPopAttachment(mail.attachments);
+}
 
 export interface SenderLookup {
   /** CRM clients this address belongs to (contact, and the contact's companies). */
@@ -376,13 +463,13 @@ export async function lookupSender(ctx: PluginContext, companyId: string, email:
   return { clients };
 }
 
-/** Is this inbound email a proof of payment for us? Deterministic, from triage + open invoice numbers. */
+/** Is this inbound email a proof of payment for us? Deterministic, from triage + open invoice numbers + POP cues. */
 export function looksLikePop(mail: Pick<MailReceived, "triage" | "subject" | "snippet" | "attachments" | "replyTo">, openNumbers: Array<{ number: string }>): boolean {
   const category = mail.triage?.category ?? null;
   if (category === "proof_of_payment") return true;
   if (category && NOT_POP.has(category)) return false;
   const text = `${mail.subject ?? ""}\n${mail.snippet ?? ""}\n${(mail.attachments ?? []).map((a) => a.filename).join("\n")}`;
-  return matchByNumber(text, openNumbers).length > 0;
+  return matchByNumber(text, openNumbers).length > 0 && hasPopCue(mail);
 }
 
 export function mailText(mail: Pick<MailReceived, "subject" | "snippet" | "attachments">): string {

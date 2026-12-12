@@ -238,7 +238,8 @@ describe("OAuth completion through the bridge", () => {
     expect(result.pickerId).toBeTruthy();
     expect(result.redirectTo).toBe(`/PIB/social?tab=accounts&picker=${result.pickerId}`);
     expect(session.pending_options).toMatch(/^v1\./);
-    expect(session.pending_options).not.toContain("pt1");
+    // The token as stored in plaintext JSON (quoted); random base64 ciphertext can hold the bare letters, never a quote.
+    expect(session.pending_options).not.toContain('"pt1"');
 
     const options = await pendingOptions(ctx, "co", "user-1", result.pickerId!);
     expect(options.options.map((o) => o.key)).toEqual(["page:p1", "ig:ig1", "page:p2"]);

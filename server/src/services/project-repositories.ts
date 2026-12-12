@@ -10,10 +10,13 @@ export function canBrowseProjectRepositoryGrant(input: {
   userId: string | null;
   activeMember: boolean;
   audience: string[];
+  /** A restricted member browses his own grants only (PAR-17397 plan 4.1). */
+  restricted: boolean;
 }) {
-  const { grant, userId, activeMember, audience } = input;
+  const { grant, userId, activeMember, audience, restricted } = input;
   if (grant.status !== "active") return false;
   if (grant.kind === "user") return Boolean(userId && activeMember && grant.subjectUserId === userId);
+  if (restricted) return false;
   return grant.kind === "organization" && isConnectionGrantAudienceAllowed(audience, userId, activeMember);
 }
 
@@ -45,6 +48,18 @@ export function resolveProjectRepositorySelection(
       ...(typeof retained.metadata?.githubRepositoryPrivate === "boolean" ? { private: retained.metadata.githubRepositoryPrivate } : {}) };
     throw unprocessable("A selected GitHub repository is no longer available. Refresh repositories and try again.");
   });
+}
+
+/**
+ * PAR-17397 4.2: the GitHub repositories on a project that are not `userId`'s
+ * own attach (no `attachedByUserId`, or another person's). He sees them locked;
+ * `replaceRepositories(..., { protectForUserId })` keeps them whatever he sends.
+ */
+export function lockedProjectRepositoryIds(workspaces: Pick<ProjectWorkspace, "metadata">[], userId: string): string[] {
+  return [...new Set(workspaces.flatMap((workspace) => {
+    const id = workspace.metadata?.githubRepositoryId;
+    return typeof id === "string" && workspace.metadata?.attachedByUserId !== userId ? [id] : [];
+  }))].sort();
 }
 
 /** Register an existing GitHub URL without assuming it is in the connection catalog.

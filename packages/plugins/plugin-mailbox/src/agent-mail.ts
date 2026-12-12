@@ -8,7 +8,16 @@ import { companyPrefix, delegationAsk } from "./delegations.js";
 import { sendingDomain } from "./dns.js";
 import { MailboxError } from "./domain.js";
 import { isEspProvider } from "./esp/types.js";
-import { ATTACHMENT_MAX_BYTES, decodeText, downloadAttachment, isTextAttachment, storeAttachment, TEXT_MAX_BYTES } from "./gmail/attachments.js";
+import {
+  ATTACHMENT_MAX_BYTES,
+  attachMessageFilesToIssue,
+  decodeText,
+  downloadAttachment,
+  isTextAttachment,
+  storeAttachment,
+  TEXT_MAX_BYTES,
+} from "./gmail/attachments.js";
+import { isPrivateMail } from "./private-mail.js";
 import type { Env } from "./gmail/env.js";
 import type { MessageRow } from "./gmail/types.js";
 
@@ -154,7 +163,63 @@ export async function getAttachment(env: Env, companyId: string, agentId: string
     next: text != null
       ? "A statement: import it with partnersinbiz.accounting:import-statement (text as content, filename as fileName)."
       : stored
-        ? "Open the url (it expires in 15 minutes), or pass it as url to partnersinbiz.accounting:import-statement for a statement."
-        : null,
+        ? "Open the url (it expires in 15 minutes), or pass it as url to partnersinbiz.accounting:import-statement for a statement. To share an attachment with downstream agents or attach it to a task, use partnersinbiz.mailbox:attach-to-issue."
+        : "To attach this file directly to a Paperclip task, call partnersinbiz.mailbox:attach-to-issue.",
+  };
+}
+
+/**
+ * Copy one or all attachments from a Gmail message directly onto a Paperclip
+ * issue as native issue attachments. Avoids presigned R2 links (which gateways
+ * redact) and lets downstream agents without mailbox read access inspect the
+ * files through Paperclip's normal `/api/attachments/:id/content` endpoint.
+ */
+export async function attachToIssue(
+  env: Env,
+  companyId: string,
+  agentId: string,
+  input: { messageId: string; issueId: string; attachmentId?: string | null; account?: string | null },
+) {
+  const row = await findMessage(env, companyId, input.messageId, await accountIdFor(env, companyId, input.account));
+  if (!row) throw new MailboxError("Message not found. Pass the mailbox (account) too when several mailboxes are connected.");
+  const grant = await delegation(env, row.account_id, agentId);
+  if (!grant?.canRead) {
+    const box = (await env.store.getAccount(companyId, row.account_id))?.address ?? row.account_id;
+    throw new MailboxError(`You may not read ${box}. Call list-mailboxes: that mailbox carries an askToOwner card. Pass it to partnersinbiz.cockpit:ask-owner once; the owner's yes grants the access and you are woken with it in place.`);
+  }
+  const isPrivate =
+    isPrivateMail(row.sent_context) ||
+    (await env.store.isPrivateSend(companyId, {
+      key: row.send_key,
+      gmailMessageId: row.gmail_message_id,
+      rfcMessageId: row.rfc_message_id,
+    }).catch(() => false));
+  if (isPrivate) {
+    throw new MailboxError("Private client messages (signing links, reports) cannot have attachments copied to an issue.");
+  }
+  const all = row.attachments ?? [];
+  if (!all.length) throw new MailboxError("That message has no attachments.");
+  if (input.attachmentId && !all.some((a) => a.attachmentId === input.attachmentId)) {
+    throw new MailboxError("That attachment is not on this message. get-message lists each attachmentId.");
+  }
+  const account = await env.store.getAccount(companyId, row.account_id);
+  if (!account?.token_sealed || account.status !== "connected") {
+    throw new MailboxError("That mailbox is not connected to Gmail right now, so attachments cannot be fetched");
+  }
+  const issue = await env.ctx.issues.get(input.issueId, companyId);
+  if (!issue) throw new MailboxError("Issue not found in this company.");
+  const loaded = await loadMailboxConfig(env.ctx, companyId);
+  const outcome = await attachMessageFilesToIssue(env, loaded, account, row, issue.id, {
+    attachmentId: input.attachmentId ?? null,
+    skipPhishing: false,
+  });
+  return {
+    messageId: row.id,
+    gmailMessageId: row.gmail_message_id,
+    accountId: row.account_id,
+    issueId: issue.id,
+    attached: outcome.attached,
+    alreadyAttached: outcome.alreadyAttached,
+    skipped: outcome.skipped,
   };
 }

@@ -10,6 +10,7 @@ import { accessCompanyScope, accessGrantScope, isRefusal } from "@partnersinbiz/
 import plugin from "../src/worker.js";
 import { customerRefusal, OUTSIDE_SCOPE, SCOPE_UNVERIFIED } from "../src/customer-scope.js";
 import { COMPANY, embeddedAvailable, SETTINGS, startHarness, type Harness } from "./helpers/harness.js";
+import { runFor } from "@partnersinbiz/pib-plugin-kit/access-testing";
 
 const available = await embeddedAvailable();
 const OWNER = "b4000000-0000-4000-8000-0000000000a1";
@@ -256,7 +257,7 @@ describe.skipIf(!available)("Billing records scoped to a limited person's own co
   it("an agent tool for him is refused the same way (tool result, not data)", async () => {
     await mode("enforce");
     const tool = h.tools.get("create-invoice")!;
-    const run = { agentId: "agent-1", runId: "run-1", companyId: COMPANY, projectId: "p", onBehalfOfUserId: LIMITED, onBehalfOfRestricted: true };
+    const run = { agentId: "agent-1", runId: "run-1", companyId: COMPANY, projectId: "p", ...runFor(LIMITED, { restricted: true }) };
     const answer = (await tool({ currency: "ZAR", customerKind: "company", customerRef: OTHER }, run)) as { error?: string };
     expect(answer.error).toContain(OUTSIDE_SCOPE);
     const detail = (await h.tools.get("invoice-detail")!({ invoiceId: ids.mine }, run)) as { error?: string };
@@ -281,7 +282,7 @@ describe.skipIf(!available)("Billing records scoped to a limited person's own co
     Object.assign(h.ctx.db, { query: async (sql: string, params?: unknown[]) => (sql.includes("account_ids &&") ? Promise.reject(new Error("db down")) : query(sql, params)) });
     try {
       expect(refused(await h.call("billing.invoice-detail", { invoiceId: ids.mine }, as(LIMITED)))).toBe(SCOPE_UNVERIFIED);
-      const run = { agentId: "agent-1", runId: "run-1", companyId: COMPANY, projectId: "p", onBehalfOfUserId: LIMITED, onBehalfOfRestricted: true };
+      const run = { agentId: "agent-1", runId: "run-1", companyId: COMPANY, projectId: "p", ...runFor(LIMITED, { restricted: true }) };
       expect(((await h.tools.get("invoice-detail")!({ invoiceId: ids.mine }, run)) as { error?: string }).error).toContain(SCOPE_UNVERIFIED);
       const summary = await plugin.definition.onApiRequest!({ routeKey: "client-summary", method: "GET", path: "/client-summary", params: {}, query: { kind: "company", id: MINE }, body: null, actor: { actorType: "user", actorId: LIMITED, userId: LIMITED }, companyId: COMPANY, headers: {} } as never);
       expect([summary.status, refused(summary.body)]).toEqual([403, SCOPE_UNVERIFIED]);

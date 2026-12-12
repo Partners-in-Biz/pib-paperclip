@@ -2644,7 +2644,20 @@ a.paperclip-mention-chip[data-mention-kind="agent"]::before {
   text-decoration: none;
 }
 
-.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="issue"] {
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="issue"],
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="canvas"],
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="note"],
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="doc"],
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="artifact"],
+.paperclip-markdown a.paperclip-mention-chip[data-mention-kind="entity"],
+.paperclip-markdown span.paperclip-mention-chip[data-mention-kind="doc"],
+.paperclip-markdown span.paperclip-mention-chip[data-mention-kind="artifact"],
+.paperclip-markdown span.paperclip-mention-chip[data-mention-kind="entity"],
+.paperclip-mdxeditor-content a.paperclip-mention-chip[data-mention-kind="canvas"],
+.paperclip-mdxeditor-content a.paperclip-mention-chip[data-mention-kind="note"],
+.paperclip-mdxeditor-content a.paperclip-mention-chip[data-mention-kind="doc"],
+.paperclip-mdxeditor-content a.paperclip-mention-chip[data-mention-kind="artifact"],
+.paperclip-mdxeditor-content a.paperclip-mention-chip[data-mention-kind="entity"] {
   border-color: color-mix(in oklab, var(--foreground) 14%, var(--border) 86%);
   background: color-mix(in oklab, var(--accent) 42%, transparent);
 }

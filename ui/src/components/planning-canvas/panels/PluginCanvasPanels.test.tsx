@@ -24,6 +24,7 @@ let root: Root; let container: HTMLDivElement; let client: QueryClient;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
   vi.stubGlobal("__paperclipPluginBridge__", {});
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -67,4 +68,28 @@ it("offers a Library sheet toggle for phones", async () => {
   expect(container.querySelector('[data-testid="canvas-plugin-panels"]')?.className).not.toContain("max-md:hidden");
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close plugin panels"]')!.click());
   expect(container.querySelector('[data-testid="canvas-plugin-panels-open"]')).not.toBeNull();
+});
+
+it("collapses and expands the side panel on desktop/tablet and persists the choice", async () => {
+  client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  registerPluginReactComponent("fixture.canvas", "Panel", () => <span data-testid="panel">x</span>);
+  await render();
+
+  const aside = () => container.querySelector('[data-testid="canvas-plugin-panels"]');
+  expect(aside()?.classList.contains("md:hidden")).toBe(false);
+  expect(container.querySelector('[data-testid="canvas-plugin-panels-expand"]')).toBeNull();
+
+  const collapseBtn = container.querySelector<HTMLButtonElement>('[data-testid="canvas-plugin-panels-collapse"]');
+  expect(collapseBtn).not.toBeNull();
+  await act(async () => collapseBtn!.click());
+
+  expect(aside()?.classList.contains("md:hidden")).toBe(true);
+  expect(localStorage.getItem("paperclip.canvas.pluginPanelsCollapsed")).toBe("1");
+  const expandBtn = container.querySelector<HTMLButtonElement>('[data-testid="canvas-plugin-panels-expand"]');
+  expect(expandBtn).not.toBeNull();
+  expect(expandBtn?.textContent).toContain("Panel");
+
+  await act(async () => expandBtn!.click());
+  expect(aside()?.classList.contains("md:hidden")).toBe(false);
+  expect(localStorage.getItem("paperclip.canvas.pluginPanelsCollapsed")).toBe("0");
 });

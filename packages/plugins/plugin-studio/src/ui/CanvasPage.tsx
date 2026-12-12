@@ -45,6 +45,7 @@ import { StudioAssetBrowser, type BrowserModel, type PickedStudioAsset } from ".
 import { StudioAgentChat } from "./StudioAgentChat.js";
 import type { EditorAgentOption } from "./editor/GiveEditToAgent.js";
 import { SaveToDrive } from "./SaveToDrive.js";
+import { SvgEditorModal } from "./SvgEditorModal.js";
 import { FromDrive } from "./FromDrive.js";
 import { VersionsMenu } from "./Versions.js";
 import { useNarrow } from "./narrow.js";
@@ -55,10 +56,10 @@ import { CARD_LABELS, DELETE_KEYS, deleteConfirmText, isTypingTarget, cascadePos
 
 interface Summary { id: string; title: string; client: { kind: string; id: string; name: string } | null; revision: number; cards: number; updatedAt: string }
 interface Board extends Summary { doc: CanvasDoc; projectId?: string | null }
-interface LibraryAsset { id: string; name: string; kind: string; status?: string; prompt?: string | null; model?: string | null; credits?: number | null }
-interface PageModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null }
+interface LibraryAsset { id: string; name: string; kind: string; mime?: string; status?: string; prompt?: string | null; model?: string | null; credits?: number | null }
+interface PageModel { id: string; label: string; kind: "image" | "video"; ratios: string[]; resolutions: string[]; minRefs?: number; maxRefs?: number; durations?: number[]; defaultDuration?: number | null; backgrounds?: string[]; tasks?: string[] }
 interface Unavailable { id: string; label: string; kind: "image" | "video"; note: string }
-interface GenRow { id: string; groupId: string; status: string; assetId: string | null; error: string | null }
+interface GenRow { id: string; groupId: string; status: string; assetId: string | null; assetIds?: string[]; error: string | null }
 
 const SAVE_DELAY_MS = 1200;
 const POLL_MS = 4000;
@@ -371,7 +372,7 @@ function BoardEditor({ companyId, canvasId }: { companyId: string; canvasId: str
     for (const n of now.current.nodes) {
       const mine = rows.filter((r) => r.groupId === n.data.groupId);
       if (!n.data.groupId || !mine.length || mine.some((r) => !FINISHED.has(r.status))) continue;
-      const done = mine.filter((r) => r.assetId).map((r) => r.assetId as string);
+      const done = mine.flatMap((r) => (r.assetIds && r.assetIds.length > 0 ? r.assetIds : r.assetId ? [r.assetId] : []));
       if (done.length) {
         flow.updateNodeData(n.id, { assetId: done[0], groupId: "" });
         // Each result is its own card next to this one; a wired output card is filled instead of a new one.
@@ -913,13 +914,16 @@ function Card({ id, type, data, selected }: NodeProps<FlowNode>) {
   );
 }
 
-/** A result card's actions: open it in the library, build on it, download it. */
+/** A result card's actions: open it in the library, edit SVG layers, build on it, download it. */
 function ResultBar({ id, assetId }: { id: string; assetId: string }) {
-  const { companyId, buildOn, canGenerate } = useContext(BoardCtx);
+  const { companyId, buildOn, canGenerate, library, refreshLibrary } = useContext(BoardCtx);
   const nav = useHostNavigation();
   const assetUrl = useStudioAction("asset-url");
   const [error, setError] = useState<string | null>(null);
   const [given, setGiven] = useState<string | null>(null);
+  const [editingSvg, setEditingSvg] = useState(false);
+  const meta = library.find((a) => a.id === assetId);
+  const isSvg = meta?.mime === "image/svg+xml";
   const download = () => {
     setError(null);
     assetUrl({ companyId, assetId })
@@ -930,6 +934,7 @@ function ResultBar({ id, assetId }: { id: string; assetId: string }) {
     <div className="nodrag" style={{ display: "grid", gap: 4 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
         <a {...nav.linkProps(`/studio?asset=${encodeURIComponent(assetId)}`)} style={{ fontSize: 12 }}>Open in library</a>
+        {isSvg ? <Button variant="secondary" onClick={() => setEditingSvg(true)}>Edit SVG</Button> : null}
         <Button variant="secondary" onClick={() => buildOn(id)}>Use as input</Button>
         <Button variant="secondary" onClick={download}>Download</Button>
         <SaveToDrive companyId={companyId} assetId={assetId} small />
@@ -938,6 +943,16 @@ function ResultBar({ id, assetId }: { id: string; assetId: string }) {
       </div>
       {given ? <span role="status" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{given}</span> : null}
       {error ? <span role="alert" style={{ color: "var(--destructive)", fontSize: 12, overflowWrap: "anywhere" }}>{error}</span> : null}
+      {editingSvg ? (
+        <SvgEditorModal
+          companyId={companyId}
+          assetId={assetId}
+          assetName={meta?.name ?? "Layered SVG"}
+          canSave={canGenerate === true}
+          onClose={() => setEditingSvg(false)}
+          onSaved={() => refreshLibrary()}
+        />
+      ) : null}
     </div>
   );
 }

@@ -91,8 +91,10 @@ function createFakeDb(args: {
       },
     })),
     insert: vi.fn((table: unknown) => ({
-      values: async (values: Record<string, unknown>) => {
+      values: (values: Record<string, unknown>) => {
         inserts.push({ table: getTableName(table as never), values });
+        // The people writer (PAR-17366) ends its insert with `onConflictDoNothing()`.
+        return Object.assign(Promise.resolve(undefined), { onConflictDoNothing: async () => undefined });
       },
     })),
     transaction: async (callback: (tx: typeof db) => Promise<void>) => {
@@ -300,6 +302,12 @@ describe("issueThreadInteractionService", () => {
     expect(state.interactionUpdates).toHaveLength(1);
     expect(state.issueTouches).toHaveLength(1);
     expect(state.inserts).toEqual([
+      // F13: the answering person goes on the task, in the answer's transaction.
+      {
+        table: "issue_access_people",
+        values: [expect.objectContaining({ companyId: "company-1", issueId: interactionRow.issueId, userId: "local-board",
+          kind: "person", source: "user_action" })],
+      },
       expect.objectContaining({
         table: "issue_question_response_deliveries",
         values: expect.objectContaining({

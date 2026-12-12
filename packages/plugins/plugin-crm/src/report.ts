@@ -647,24 +647,14 @@ export function reportHasSubstance(data: ReportData): boolean {
 }
 
 /**
- * Whether a customer has anything to report on. A service on its profile always is: the client pays for something, so they hear from us
- * every month. Without one, the client needs a way for numbers to exist (a module's signal, a website, a linked project) and, when `period`
- * is given, the month must have substance (`reportHasSubstance`): most customers are known to the CRM only through a project link, and
- * a link alone would open a report issue (and wake an agent) for every one of them every month.
+ * Whether a customer gets an automatic monthly report.
+ * Monthly reporting is a paid service and stays OFF by default: a client only gets automatic
+ * monthly reports when `"reporting"` is explicitly enabled on its CRM client profile.
  */
-export async function worthReporting(ctx: PluginContext, companyId: string, info: ClientInfo, period?: string, now = new Date()): Promise<boolean> {
+export async function worthReporting(ctx: PluginContext, companyId: string, info: ClientInfo, _period?: string, _now = new Date()): Promise<boolean> {
   if (isInternalClient(info)) return false;
-  if (await hasActiveService(ctx, companyId, info.key)) return true;
-  const [signals, sites, projects, eventKeys] = await Promise.all([
-    listSignals(ctx, companyId, info.key).catch(() => []),
-    listMonitorSites(ctx, companyId).catch(() => []),
-    clientProjectIds(ctx, companyId, info.key.kind, info.key.id).catch(() => [] as string[]),
-    listEventKeys(ctx, companyId, { kind: info.key.kind, id: info.key.id }).catch(() => []),
-  ]);
-  // A site with a visit counter has numbers to report; whether this month has any is decided below.
-  const candidate = signals.length > 0 || eventKeys.length > 0 || sites.some((site) => site.client.kind === info.key.kind && site.client.id === info.key.id) || projects.length > 0;
-  if (!candidate || !period) return candidate;
-  return reportHasSubstance(await gatherReportData(ctx, companyId, info, period, now));
+  const profile = await getClientProfile(ctx, companyId, info.key.kind, info.key.id).catch(() => null);
+  return Boolean(profile?.services?.includes("reporting"));
 }
 
 function reportIssueDescription(data: ReportData, info: ClientInfo, link: string, reportLink: string | null): string {

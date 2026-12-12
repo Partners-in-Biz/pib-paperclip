@@ -106,6 +106,7 @@ const MIME_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",
+  "image/svg+xml": "svg",
   "video/mp4": "mp4",
   "video/quicktime": "mov",
   "audio/mpeg": "mp3",
@@ -128,6 +129,36 @@ function mp3FrameSync(b: Uint8Array): boolean {
   return b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && ((b[1] >> 3) & 3) !== 1 && ((b[1] >> 1) & 3) === 1;
 }
 
+/** Detects a UTF-8 SVG document from its leading bytes (stripping optional BOM, XML prolog, DOCTYPE and comments). */
+function looksLikeSvg(b: Uint8Array): boolean {
+  const head = Buffer.from(b.subarray(0, Math.min(b.length, 1024))).toString("utf8");
+  const stripped = head
+    .replace(/^\uFEFF/, "")
+    .replace(/^(?:\s|<!--[\s\S]*?-->|<\?xml[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>)+/i, "");
+  if (!/^<svg[\s>]/i.test(stripped)) return false;
+  const tail = Buffer.from(b.subarray(Math.max(0, b.length - 512))).toString("utf8");
+  return /xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(head) || /<\/svg\s*>/i.test(tail);
+}
+
+/**
+ * Strips active script / event-handler vectors from an SVG document before storing in R2 while keeping editable
+ * `<g>`, `<text>`, `<tspan>`, `<path>`, `<style>` and embedded `<image href="data:image/...">` intact.
+ */
+export function sanitizeSvg(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const raw = Buffer.from(bytes).toString("utf8");
+  const clean = raw
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<script\b[^>]*\/\s*>/gi, "")
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, "")
+    .replace(/<foreignObject\b[^>]*\/\s*>/gi, "")
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(href|xlink:href)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html)[^"']*\2/gi, '$1=""');
+  const out = Buffer.from(clean, "utf8");
+  const buf = new ArrayBuffer(out.byteLength);
+  new Uint8Array(buf).set(out);
+  return new Uint8Array(buf);
+}
+
 /** The file's real type, from its first bytes. A provider's or uploader's stated type is not trusted. */
 export function sniffMime(b: Uint8Array): string | null {
   const ascii = (start: number, end: number) => String.fromCharCode(...b.subarray(start, end));
@@ -139,6 +170,7 @@ export function sniffMime(b: Uint8Array): string | null {
   if (ascii(4, 8) === "ftyp") return ascii(8, 12) === "qt  " ? "video/quicktime" : "video/mp4";
   if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE") return "audio/wav";
   if (ascii(0, 3) === "ID3" || mp3FrameSync(b)) return "audio/mpeg";
+  if (looksLikeSvg(b)) return "image/svg+xml";
   return null;
 }
 

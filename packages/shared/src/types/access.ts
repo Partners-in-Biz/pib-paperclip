@@ -52,6 +52,7 @@ export interface CompanyMemberRecord extends CompanyMembership {
   restricted: boolean;
   restrictedPluginKeys: string[];
   restrictedAgentIds: string[];
+  restrictedAllowPersonalConnectors?: boolean;
   removal?: {
     canArchive: boolean;
     reason: string | null;
@@ -95,6 +96,7 @@ export interface InviteMemberRestriction {
   restricted: true;
   pluginKeys: string[];
   agentIds: string[];
+  allowPersonalConnectors?: boolean;
 }
 
 export interface CompanyInviteRecord extends Invite {
@@ -206,6 +208,7 @@ export interface MemberRestriction {
   mode: MemberRestrictionMode;
   pluginKeys: string[];
   agentIds: string[];
+  allowPersonalConnectors?: boolean;
 }
 
 /**
@@ -222,6 +225,7 @@ export interface ActorCompanyMembership {
   status?: string;
   restricted: boolean;
   restrictionMode: MemberRestrictionMode;
+  restrictedAllowPersonalConnectors?: boolean;
 }
 
 /** One entry of the signed-in person's own session data, per company he belongs to. */
@@ -229,4 +233,5 @@ export interface SessionMemberRestriction {
   companyId: string;
   restricted: boolean;
   mode: MemberRestrictionMode;
+  allowPersonalConnectors?: boolean;
 }

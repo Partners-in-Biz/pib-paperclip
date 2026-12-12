@@ -162,7 +162,7 @@ export function PluginPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0">
       <PluginSlotMount
         slot={pageSlot}
         context={context}

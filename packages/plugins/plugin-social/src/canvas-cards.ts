@@ -4,8 +4,8 @@
  * action), `search` and `related` are `listPosts` with `postVisible` (the page's list). A missing, deleted, other
  * company's or not-visible post is left out, which the helper answers as `{ hidden: true }`.
  */
-import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { type AccessCheck, type CanvasCardInput, type CanvasCardKind, formatClientParam, ownCompaniesOf } from "@partnersinbiz/pib-plugin-kit";
+import type { PluginActingPersonContext, PluginContext } from "@paperclipai/plugin-sdk";
+import { actingPersonOf, type AccessCheck, type CanvasCardInput, type CanvasCardKind, formatClientParam, ownCompaniesOf } from "@partnersinbiz/pib-plugin-kit";
 import { listPosts, type PostRow } from "./db.js";
 import { SocialError } from "./domain.js";
 import { resolveScope, scopeOfRow } from "./clients.js";
@@ -52,16 +52,17 @@ export function postCard(row: PostRow): CanvasCardInput {
 }
 
 /**
- * The viewer's call user: the person the call is for (`onBehalfOfUserId` when an agent acts for them). A person limited
- * to his own companies (stage B2) sees the cards of his clients only: `postVisible` reads the viewer's clients.
+ * The viewer's call user: the person the call is for, from the kit's one reader (PAR-16697 stage 5), else the signed-in
+ * user (the kit answers canvas cards for people only). A person limited to his own companies (stage B2) sees the cards
+ * of his clients only: `postVisible` reads the viewer's clients.
  */
 async function callViewer(
   ctx: PluginContext,
   companyId: string,
-  call: { context: { actor: { userId?: string | null; onBehalfOfUserId?: string | null } }; check?: AccessCheck },
+  call: { context: { actor: PluginActingPersonContext & { userId?: string | null } }; check?: AccessCheck },
 ): Promise<Viewer> {
   const actor = call.context.actor;
-  return { ...viewerOf(companyId, actor.onBehalfOfUserId ?? actor.userId ?? null), own: await ownClientsFor(ctx, companyId, ownCompaniesOf(call.check)) };
+  return { ...viewerOf(companyId, actingPersonOf(actor)?.userId ?? actor.userId ?? null), own: await ownClientsFor(ctx, companyId, ownCompaniesOf(call.check)) };
 }
 
 export function createPostCardKind(ctx: PluginContext): CanvasCardKind {

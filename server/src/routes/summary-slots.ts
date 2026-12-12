@@ -6,6 +6,7 @@ import { forbidden, notFound } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { accessService, heartbeatService, instanceSettingsService, logActivity } from "../services/index.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
+import { provenActorRunId } from "../services/issue-access-people.js";
 import { summarySlotService } from "../services/summary-slots.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
@@ -147,6 +148,7 @@ export function summarySlotRoutes(db: Db) {
             contextSource: "summary-slot.generate",
             requestedByActorType: actor.actorType === "agent" ? "agent" : "user",
             requestedByActorId: actor.actorId,
+            causingRunId: provenActorRunId(req.actor),
             taskKey: summarySlotSessionTaskKey({
               companyId,
               scopeKind: result.slot.scopeKind,

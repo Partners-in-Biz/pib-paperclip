@@ -936,30 +936,49 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
       };
     },
 
-    createWithRepositories: async (companyId: string, data: Parameters<typeof createProject>[1], repositories: import("@paperclipai/shared").ProjectRepository[]): Promise<ProjectWithGoals> => {
+    /** `attachedByUserId`: set only for a restricted member's own session (PAR-17397 4.2): the stamp makes the repository his. */
+    createWithRepositories: async (companyId: string, data: Parameters<typeof createProject>[1], repositories: import("@paperclipai/shared").ProjectRepository[], options: { attachedByUserId?: string } = {}): Promise<ProjectWithGoals> => {
       return db.transaction(async (tx) => {
         const service = projectService(tx as unknown as Db, { captureWorkspaceUpdates: false });
         const project = await service.create(companyId, data);
         for (const repo of repositories) {
-          await service.createWorkspace(project.id, { name: repo.fullName, repoUrl: repo.url, metadata: { githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private } });
+          await service.createWorkspace(project.id, { name: repo.fullName, repoUrl: repo.url, metadata: { githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private,
+            ...(options.attachedByUserId ? { attachedByUserId: options.attachedByUserId } : {}) } });
         }
         return (await service.getById(project.id))!;
       });
     },
 
-    replaceRepositories: async (projectId: string, repositories: import("@paperclipai/shared").ProjectRepository[]): Promise<ProjectWithGoals | null> => {
+    /**
+     * PAR-17397 4.2 / 5.2, `protectForUserId` (a restricted member's own
+     * session): the selection is resolved from the workspaces read under the
+     * project lock; a workspace he did not attach (no `attachedByUserId`, or
+     * another person's) is company-owned and is neither removed nor changed;
+     * a new workspace is stamped his; adopting a legacy one by URL is not.
+     * Without it the function is unchanged.
+     */
+    replaceRepositories: async (
+      projectId: string,
+      selection: import("@paperclipai/shared").ProjectRepository[] | ((existing: ProjectWorkspace[]) => import("@paperclipai/shared").ProjectRepository[]),
+      options: { protectForUserId?: string } = {},
+    ): Promise<ProjectWithGoals | null> => {
       return db.transaction(async (tx) => {
         const project = await lockProjectRootMutation(tx, projectId);
         if (!project) return null;
         const service = projectService(tx as unknown as Db, { captureWorkspaceUpdates: false });
         const existing = await service.listWorkspaces(projectId);
+        const repositories = typeof selection === "function" ? selection(existing) : selection;
+        const protectFor = options.protectForUserId;
+        const companyOwned = (workspace: ProjectWorkspace) => Boolean(protectFor) && workspace.metadata?.attachedByUserId !== protectFor;
         const ids = new Set(repositories.map((repo) => repo.id));
         for (const workspace of existing) {
           const repoId = workspace.metadata?.githubRepositoryId;
-          if (typeof repoId === "string" && !ids.has(repoId)) {
+          if (typeof repoId === "string" && !ids.has(repoId) && !companyOwned(workspace)) {
             // Keep local/runtime workspace configuration when detaching source.
             if (workspace.cwd || workspace.remoteWorkspaceRef) {
               const { githubRepositoryId: _id, ...metadata } = workspace.metadata!;
+              // His stamp names his repository; with the repository gone it must not outlive it.
+              if (protectFor) delete metadata.attachedByUserId;
               await service.updateWorkspace(projectId, workspace.id, { repoUrl: null, metadata });
             } else await service.removeWorkspace(projectId, workspace.id);
           }
@@ -967,6 +986,7 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
         for (const repo of repositories) {
           const retained = existing.find((workspace) => workspace.metadata?.githubRepositoryId === repo.id);
           if (retained) {
+            if (companyOwned(retained)) continue;
             if (retained.repoUrl !== repo.url || retained.name !== repo.fullName || retained.metadata?.githubRepositoryPrivate !== repo.private || retained.metadata?.githubRepositoryUrl !== repo.url) {
               await service.updateWorkspace(projectId, retained.id, { name: repo.fullName, repoUrl: repo.url, metadata: { ...retained.metadata, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private } });
             }
@@ -974,8 +994,12 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
           }
           const legacy = existing.find((workspace) => !workspace.metadata?.githubRepositoryId && workspace.repoUrl?.replace(/\.git$/, "").replace(/\/$/, "").toLowerCase() === repo.url.toLowerCase());
           if (legacy) {
-            await service.updateWorkspace(projectId, legacy.id, { metadata: { ...legacy.metadata, githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private } });
-          } else await service.createWorkspace(projectId, { name: repo.fullName, repoUrl: repo.url, metadata: { githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private } });
+            // Adopting a company workspace by URL never makes it his, whatever stamp it kept.
+            const { attachedByUserId: _stamp, ...kept } = legacy.metadata ?? {};
+            await service.updateWorkspace(projectId, legacy.id, { metadata: { ...(protectFor ? kept : legacy.metadata), githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private } });
+          } else await service.createWorkspace(projectId, { name: repo.fullName, repoUrl: repo.url, metadata: { githubRepositoryId: repo.id, githubRepositoryUrl: repo.url, githubRepositoryPrivate: repo.private,
+            // F26: the first workspace on a project is primary; under the lock his is never primary next to another.
+            ...(protectFor ? { attachedByUserId: protectFor } : {}) } });
         }
         await tx.update(projects).set({ updatedAt: new Date() }).where(eq(projects.id, projectId));
         await recordProjectLifecycleEvent(tx as unknown as Db, project.companyId, projectId);

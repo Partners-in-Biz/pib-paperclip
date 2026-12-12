@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createIssueThreadInteractionSchema, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   PaperclipPluginManifestV1,
@@ -651,11 +651,14 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   }
 
-  /** The caller class (PAR-16697), passed on as the host does: only a known kind. */
-  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin"> {
+  /** The caller class (PAR-16697), passed on as the host does: only a known kind; people only as a list. */
+  function harnessCallerClass(raw: Partial<PluginActingPersonContext>): Pick<PluginActingPersonContext, "onBehalfOfKind" | "onBehalfOfOrigin" | "onBehalfOfPeople"> {
     const kind = raw.onBehalfOfKind;
     if (kind !== "person" && kind !== "agent_service" && kind !== "none") return {};
-    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin) };
+    const people = Array.isArray(raw.onBehalfOfPeople)
+      ? { onBehalfOfPeople: Object.freeze([...new Set(raw.onBehalfOfPeople.map(stringOrNull).filter((id): id is string => id !== null))]) as string[] }
+      : {};
+    return { onBehalfOfKind: kind, onBehalfOfOrigin: stringOrNull(raw.onBehalfOfOrigin), ...people };
   }
 
   function actorTypeOrSystem(value: unknown): PluginPerformActionActorContext["type"] {
@@ -1729,7 +1732,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           executionLockedAt: null,
           createdByAgentId: null,
           createdByUserId: null,
-          responsibleUserId: null,
+          responsibleUserId: input.systemOpened ? input.responsibleUserId ?? null : null,
           issueNumber: null,
           identifier: null,
           originKind,
@@ -1966,6 +1969,43 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           originalFilename: attachment.originalFilename ?? null,
           contentBase64,
         };
+      },
+      async createAttachment(input) {
+        requireCapability(manifest, capabilitySet, "issue.attachments.write");
+        if (!isInCompany(issues.get(input.issueId), input.companyId)) {
+          throw new Error(`Issue not found: ${input.issueId}`);
+        }
+        const bytes = Buffer.from(input.contentBase64, "base64");
+        if (bytes.length === 0) {
+          throw new Error("Attachment is empty");
+        }
+        const id = randomUUID();
+        const now = new Date();
+        const attachment: IssueAttachment = {
+          id,
+          companyId: input.companyId,
+          issueId: input.issueId,
+          issueCommentId: input.issueCommentId ?? null,
+          assetId: randomUUID(),
+          provider: "local_disk",
+          objectKey: `issues/${input.issueId}/${id}`,
+          contentType: input.contentType,
+          byteSize: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          originalFilename: input.filename.trim() || null,
+          createdByAgentId: null,
+          createdByUserId: null,
+          createdAt: now,
+          updatedAt: now,
+          contentPath: `/api/attachments/${id}/content`,
+          openPath: `/api/attachments/${id}/content`,
+          downloadPath: `/api/attachments/${id}/content?download=1`,
+        };
+        const list = issueAttachments.get(input.issueId) ?? [];
+        list.push(attachment);
+        issueAttachments.set(input.issueId, list);
+        attachmentContentById.set(id, input.contentBase64);
+        return attachment;
       },
       documents: {
         async list(issueId, companyId) {

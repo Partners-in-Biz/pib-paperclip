@@ -2005,6 +2005,8 @@ export interface WorkerToHostMethods {
       priority?: string;
       assigneeAgentId?: string;
       assigneeUserId?: string | null;
+      responsibleUserId?: string | null;
+      systemOpened?: boolean;
       requestDepth?: number;
       billingCode?: string | null;
       assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;
@@ -2175,6 +2177,17 @@ export interface WorkerToHostMethods {
   "issues.getAttachmentContent": [
     params: { attachmentId: string; companyId: string; maxBytes?: number | null },
     result: PluginIssueAttachmentContent | null,
+  ];
+  "issues.createAttachment": [
+    params: {
+      issueId: string;
+      companyId: string;
+      filename: string;
+      contentType: string;
+      contentBase64: string;
+      issueCommentId?: string | null;
+    },
+    result: IssueAttachment,
   ];
 
   // Issue Documents

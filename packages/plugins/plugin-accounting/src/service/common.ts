@@ -79,6 +79,8 @@ export interface Settings {
   agentsMayAcceptCategorisation: boolean;
   /** The Reviewer checks manual journals, reconciliations and the VAT201 before a person approves them (when the company has a usable Reviewer). */
   reviewLedger: boolean;
+  /** Gemini pre-reads uploaded PDF statements (PAR-16199). Off unless the company turns it on. */
+  pdfPreRead: boolean;
   raw: Record<string, unknown>;
 }
 
@@ -104,6 +106,7 @@ export async function readSettings(ctx: PluginContext, companyId: string): Promi
     currency: BOOK_CURRENCY,
     agentsMayAcceptCategorisation: raw.agentsMayAcceptCategorisation === true,
     reviewLedger: raw.reviewLedger !== false,
+    pdfPreRead: raw.pdfPreRead === true,
     raw,
   };
 }

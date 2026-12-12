@@ -21,6 +21,7 @@ import {
 import { buildHandoffDescription, type HandoffBriefNode } from "./planning-canvas-handoff-brief.js";
 import { heartbeatService } from "./heartbeat.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "./issue-assignment-wakeup.js";
+import { provenActorRunId } from "./issue-access-people.js";
 import { issueService } from "./issues.js";
 import { restrictedAgentIdsForActor } from "./member-restriction/agent-read.js";
 import { writePlanningCanvasAgentGrant, type PlanningCanvasAccessBoard } from "./planning-canvas-access.js";
@@ -31,6 +32,7 @@ import {
   lockPlanningCanvasBoardIssues,
 } from "./planning-canvas-comments.js";
 import { planningCanvasOpsService, type PlanningCanvasOpsActor } from "./planning-canvas-ops.js";
+import { agentTaskWriteFromActor } from "./issue-access-people.js";
 
 /**
  * Planning Canvas link nodes (plan PAR-13925 G, J.4, Q11, Q17; C8).
@@ -520,6 +522,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
               createdByAgentId: caller.type === "agent" ? caller.id : null,
               actorRunId: ctx.actor.type === "agent" ? ctx.actor.runId ?? null : null,
               actorResponsibleUserId: ctx.actor.type === "agent" ? ctx.actor.onBehalfOfUserId ?? null : undefined,
+              agentWrite: agentTaskWriteFromActor(ctx.actor),
             } as Parameters<typeof issueSvc.create>[1],
             tx,
           )) as unknown as IssueRow;
@@ -549,8 +552,9 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
             reason: "issue_assigned",
             mutation: "create",
             contextSource: "planning_canvas.handoff",
-            requestedByActorType: caller.type,
+            requestedByActorType: caller.type === "guest" ? "system" : caller.type,
             requestedByActorId: caller.id,
+            causingRunId: provenActorRunId(ctx.actor),
           });
         } catch (err) {
           logger.warn({ err, boardId: board.id, issueId: issue.id }, "planning canvas handoff wake failed");

@@ -18,7 +18,11 @@ import {
 import { secretService } from "./secrets.js";
 import { resolveCoreTrustPreset } from "./trust-preset-resolver.js";
 import { isLowTrustQuarantined } from "./source-trust.js";
-import { GITHUB_CREDENTIALS_RESTRICTED_REASON, githubCredentialsRefused } from "./member-restriction/github-credentials.js";
+import {
+  GITHUB_CREDENTIALS_RESTRICTED_REASON,
+  githubCredentialsRefused,
+  restrictedPersonalGitHubUserId,
+} from "./member-restriction/github-credentials.js";
 
 export type GitHubCredentialSummary = {
   status: "available" | "absent" | "unavailable";
@@ -171,18 +175,24 @@ export async function resolveGitHubOperationCredentials(
     };
   }
   // 4.6a row 5: no credential for a run whose person is restricted under
-  // `enforce`. `unavailable`, never `absent`: on `absent` the git remote
-  // provider falls back to company secrets and the server's token. Both person
-  // sources are checked (the run row and the identity context the managed
-  // resolution below reads), so a divergence between them fails closed.
+  // `enforce` unless they are opted in to personal connectors, in which case
+  // ONLY their own `per_user` personal grant may resolve (never dedicated
+  // agent grants, standing delegations, company secrets, or server tokens).
+  // Both person sources are checked so a divergence fails closed.
   if (await githubCredentialsRefused(db, {
     companyId: input.companyId, personIds: [run.responsibleUserId, context.responsibleUserId],
     target: "github_operation_credentials", objectId: input.runId,
+    allowPersonal: true,
   })) {
     summary = { status: "unavailable", reason: GITHUB_CREDENTIALS_RESTRICTED_REASON };
     await saveGitHubSummary(db, context, summary);
     return { identityContextId: context.id, revision: context.revision, ...summary, env };
   }
+  const restrictedPersonalUserId = await restrictedPersonalGitHubUserId(
+    db,
+    input.companyId,
+    [run.responsibleUserId, context.responsibleUserId],
+  );
   try {
     const resolved = await resolveManagedGitHubCredential(
       db,
@@ -191,11 +201,12 @@ export async function resolveGitHubOperationCredentials(
       {
         agentId: input.agentId,
         heartbeatRunId: input.runId,
-        allowStandingDelegation: allowsOwnerlessDelegation(context),
+        allowStandingDelegation: restrictedPersonalUserId ? false : allowsOwnerlessDelegation(context),
+        personalOnly: Boolean(restrictedPersonalUserId),
         responsibleUserId:
           context?.cause === "company_default"
             ? null
-            : (context?.responsibleUserId ?? null),
+            : (restrictedPersonalUserId ?? context?.responsibleUserId ?? null),
         issueId:
           typeof run.contextSnapshot?.issueId === "string"
             ? run.contextSnapshot.issueId
@@ -214,7 +225,9 @@ export async function resolveGitHubOperationCredentials(
       env = buildGitAuthInvocation(resolved.credential).env;
     } else {
       summary = {
-        status: resolved.configured ? "unavailable" : "absent",
+        // For an opted-in restricted member, never return `absent`: `absent`
+        // would let `createGitRemoteAuthProvider` fall back to company secrets.
+        status: resolved.configured || restrictedPersonalUserId ? "unavailable" : "absent",
         source: resolved.identitySource ?? "personal",
         reason: resolved.error ?? "No GitHub identity connected",
       };

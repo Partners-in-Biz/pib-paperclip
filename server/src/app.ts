@@ -1,3 +1,4 @@
+import { apiRouteNotFound } from "./routes/api-not-found.js";
 import type { IdleDeadlineOwners } from "./services/idle-deadline-types.js";
 import { startMcpClientMirrorSync } from "./services/public-mcp/client-mirror-sync.js";
 import { registerIdleMcpOwners } from "./services/public-mcp/idle-sleep-proof.js";
@@ -121,6 +122,7 @@ import { environmentRuntimeService } from "./services/environment-runtime.js";
 import { projectRoutes } from "./routes/projects.js";
 import { issueRoutes } from "./routes/issues.js";
 import { issueTreeControlRoutes } from "./routes/issue-tree-control.js";
+import { issueAccessTakeOverRoutes } from "./routes/issue-access-take-over.js";
 import { caseRoutes } from "./routes/cases.js";
 import { caseHandoffRoutes } from "./routes/case-handoffs.js";
 import { workflowRoutes } from "./routes/workflows.js";
@@ -171,6 +173,8 @@ import { planningCanvasSourceRoutes } from "./routes/planning-canvas-sources.js"
 import { planningCanvasUnfurlRoutes } from "./routes/planning-canvas-unfurl.js";
 import { planningCanvasLinkRoutes } from "./routes/planning-canvas-links.js";
 import { planningCanvasBlueprintRoutes } from "./routes/planning-canvas-blueprints.js";
+import { planningCanvasSessionRoutes } from "./routes/planning-canvas-sessions.js";
+import { planningCanvasGuestRoutes } from "./routes/planning-canvas-guest.js";
 import { primaryAgentRoutes } from "./routes/primary-agent.js";
 import { resourceMembershipRoutes } from "./routes/resource-memberships.js";
 import { inboxDismissalRoutes } from "./routes/inbox-dismissals.js";
@@ -618,6 +622,9 @@ export async function createApp(
   // board/agent bearer authentication. Mount before actorMiddleware so its
   // per-session Bearer cannot be mistaken for an agent API key.
   app.use(voiceWebhookRoutes(db, chatChannels.voice));
+  // External canvas guest routes authenticate via a per-session guest Bearer
+  // token, never board/agent keys. Mount before actorMiddleware.
+  app.use("/api/canvas-guest", planningCanvasGuestRoutes(db));
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,
@@ -823,6 +830,7 @@ export async function createApp(
   api.use(caseHandoffRoutes(db));
   api.use(workflowRoutes(db));
   api.use(issueTreeControlRoutes(db, { pluginWorkerManager: workerManager }));
+  api.use(issueAccessTakeOverRoutes(db));
   api.use(fileResourceRoutes(db, { remoteFiles: createRemoteWorkspaceFiles(db, {
     environmentRuntime: environmentRuntimeService(db, { pluginWorkerManager: workerManager }),
     loadSavedWorkspace: createSavedWorkspaceLoader(db, opts.storageService),
@@ -890,6 +898,7 @@ export async function createApp(
   api.use(planningCanvasUnfurlRoutes(db));
   api.use(planningCanvasLinkRoutes(db));
   api.use(planningCanvasBlueprintRoutes(db));
+  api.use(planningCanvasSessionRoutes(db, opts.storageService));
   api.use(inboxDismissalRoutes(db));
   api.use(instanceSettingsRoutes(db, workerManager, opts.prepareIdleDatabaseBackup, opts.idleDeadlineOwners,
     input => resourceLifecycleDelivery.prepareForIdleSleep(input)));
@@ -1093,9 +1102,7 @@ export async function createApp(
   api.use(museBoardRoutes(db, opts.authPublicBaseUrl));
   api.use(museQualificationRoutes(db));
   app.use("/api", api);
-  app.use("/api", (_req, res) => {
-    res.status(404).json({ error: "API route not found" });
-  });
+  app.use("/api", apiRouteNotFound);
   app.use(
     pluginUiStaticRoutes(db, {
       localPluginDir: opts.localPluginDir ?? DEFAULT_LOCAL_PLUGIN_DIR,

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { WifiOff } from "lucide-react";
+import { Mic, MicOff, WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { initialsOf, peerColor, uniqueActors } from "@/components/planning-canvas/realtime/realtime-view";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
@@ -30,18 +30,33 @@ export function PresenceAvatars({ c }: { c: CanvasController }) {
         <div className="flex -space-x-1.5">
           {shown.map((actor) => {
             const label = labelFor(actor);
+            const actorPeers = peers.filter((p) => p.actor.type === actor.type && p.actor.id === actor.id);
+            const inVoice = actorPeers.some((p) => p.voice?.joined);
+            const speaking = actorPeers.some((p) => p.voice?.joined && p.voice.speaking && !p.voice.muted);
+            const muted = inVoice && actorPeers.every((p) => !p.voice?.joined || p.voice.muted);
             return (
               <span
                 key={`${actor.type}:${actor.id}`}
-                title={label}
+                title={inVoice ? `${label} (${muted ? "in voice, muted" : "in voice"})` : label}
                 aria-label={label}
                 data-testid="planning-canvas-avatar"
                 className={cn(
-                  "inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white ring-2 ring-background",
+                  "relative inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white ring-2 transition-shadow",
                   peerColor(actor).solid,
+                  speaking ? "ring-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.45)]" : "ring-background",
                 )}
               >
                 {initialsOf(label)}
+                {inVoice ? (
+                  <span
+                    className={cn(
+                      "absolute -bottom-0.5 -right-0.5 flex size-3 items-center justify-center rounded-full border border-background",
+                      muted ? "bg-muted text-muted-foreground" : "bg-emerald-500 text-white",
+                    )}
+                  >
+                    {muted ? <MicOff className="size-2" /> : <Mic className="size-2" />}
+                  </span>
+                ) : null}
               </span>
             );
           })}

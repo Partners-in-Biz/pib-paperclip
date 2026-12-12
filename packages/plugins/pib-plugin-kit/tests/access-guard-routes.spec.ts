@@ -71,6 +71,10 @@ function fake(mode: "off" | "report" | "enforce" | null) {
 
 const userA = (userId: string) => ({ actorType: "user", actorId: userId, userId, agentId: null, runId: null });
 const agentA = (runId: string | null = RUN) => ({ actorType: "agent", actorId: AGENT, agentId: AGENT, userId: null, runId });
+/** What core sends for an agent's call since PAR-16697 stage 1c: the class and everyone on its tasks. */
+const sentPeople = (kind: "person" | "agent_service" | "none", ...ids: string[]) => ({
+  onBehalfOfUserId: ids[0] ?? null, onBehalfOfRestricted: false, onBehalfOfKind: kind, onBehalfOfOrigin: null, onBehalfOfPeople: ids,
+});
 const refused = (r: PluginApiResponse) => r.status === 403 && isRefusal(r.body) && (r.body as { code: string }).code === "PERMISSION_DENIED";
 const ok = { status: 200, body: { route: "report" } };
 
@@ -97,9 +101,11 @@ describe("handleApiRequest under enforce: the caller table of 4.4 on a route", (
     f.member("adm", "admin");
     expect(await f.route("report", userA("own"))).toEqual(ok);
     expect(await f.route("report", userA("adm"))).toEqual(ok);
-    f.setRun({ responsible_user_id: "own", status: "running" });
-    expect(await f.route("report", agentA())).toEqual(ok);
+    expect(await f.route("report", { ...agentA(), ...sentPeople("person", "own") })).toEqual(ok);
     expect(f.seen.map((c) => c.caller.type)).toEqual(["user", "user", "agent"]);
+    // PAR-16697 3a: a core that sends no kind is refused, even for the owner's run.
+    f.setRun({ responsible_user_id: "own", status: "running" });
+    expect(refused(await f.route("report", agentA()))).toBe(true);
   });
 
   it("operator: with the grant passes, without it refused; an agent working for him is held to the same", async () => {
@@ -108,10 +114,8 @@ describe("handleApiRequest under enforce: the caller table of 4.4 on a route", (
     f.member("bare", "operator");
     expect(await f.route("report", userA("op"))).toEqual(ok);
     expect(refused(await f.route("report", userA("bare")))).toBe(true);
-    f.setRun({ responsible_user_id: "op", status: "running" });
-    expect(await f.route("report", agentA())).toEqual(ok);
-    f.setRun({ responsible_user_id: "bare", status: "running" });
-    expect(refused(await f.route("report", agentA()))).toBe(true);
+    expect(await f.route("report", { ...agentA(), ...sentPeople("person", "op") })).toEqual(ok);
+    expect(refused(await f.route("report", { ...agentA(), ...sentPeople("person", "bare") }))).toBe(true);
   });
 
   it("agent with no run, a run with no person, an unknown actor and no company: refused", async () => {
@@ -203,12 +207,15 @@ describe("access.me", () => {
     expect(await f.me({ type: "user", userId: "stranger" })).toEqual({ mode: "enforce", open: false, permissions: [] });
   });
 
-  it("enforce: an agent is answered for its run's person; no run is closed", async () => {
+  it("enforce: an agent is answered for the person the host sent; none sent, or no run, is closed (no run lookup, stage 5)", async () => {
     const f = fake("enforce");
     f.member("op", "operator", ADS_VIEW);
     f.setRun({ responsible_user_id: "op", status: "running" });
-    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN })).toEqual({ mode: "enforce", open: true, permissions: ["ads.work:view"] });
+    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN, onBehalfOfUserId: "op", onBehalfOfRestricted: false })).toEqual({ mode: "enforce", open: true, permissions: ["ads.work:view"] });
+    // PAR-17089: the run row names op, but the kit no longer reads it.
+    expect(await f.me({ type: "agent", agentId: AGENT, runId: RUN })).toEqual({ mode: "enforce", open: false, permissions: [] });
     expect(await f.me({ type: "agent", agentId: AGENT, runId: null })).toEqual({ mode: "enforce", open: false, permissions: [] });
+    expect(f.n.runs).toBe(0);
   });
 
   it("enforce: a failed members read keeps the page open with no keys (the guard still refuses behind it)", async () => {
@@ -242,15 +249,17 @@ describe("PLUGIN_AREAS", () => {
 describe("acting person from the host on a route and in access.me (H3)", () => {
   const host = (onBehalfOfUserId: string | null, onBehalfOfRestricted = false) => ({ onBehalfOfUserId, onBehalfOfRestricted });
 
-  it("routeCaller keeps the host's person; an agent route is decided by it, with no run lookup", async () => {
+  it("routeCaller keeps the host's person; an agent route is decided by the people sent, with no run lookup", async () => {
     expect(routeCaller({ ...agentA(null), ...host("op") } as never).onBehalfOf).toEqual({ userId: "op", restricted: false });
+    expect(routeCaller({ ...agentA(), ...sentPeople("agent_service") } as never).onBehalfOf).toEqual({ userId: null, restricted: false, kind: "agent_service", origin: null, people: [] });
     const f = fake("enforce");
     f.member("own", "owner");
     f.member("op", "operator");
     f.setRun({ responsible_user_id: "own", status: "running" });
-    expect(refused(await f.route("report", { ...agentA(), ...host("op") }))).toBe(true);
-    expect(await f.route("report", { ...agentA(null), ...host("own") })).toEqual(ok);
-    expect(refused(await f.route("report", { ...agentA(), ...host(null) }))).toBe(true);
+    expect(refused(await f.route("report", { ...agentA(), ...sentPeople("person", "op") }))).toBe(true);
+    expect(await f.route("report", { ...agentA(null), ...sentPeople("person", "own") })).toEqual(ok);
+    expect(refused(await f.route("report", { ...agentA(), ...sentPeople("none") }))).toBe(true);
+    expect(refused(await f.route("report", { ...agentA(null), ...host("own") }))).toBe(true);
     expect(f.n.runs).toBe(0);
   });
 

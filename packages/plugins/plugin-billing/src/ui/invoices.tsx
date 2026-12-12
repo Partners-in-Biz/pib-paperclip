@@ -193,7 +193,7 @@ export function InvoicesTab({ openId, setOpenId, onCreate }: { openId: string | 
         <CompactRows
           rows={rows}
           label="Invoices"
-          title={(invoice) => (invoice.status === "draft" ? `Draft · ${invoice.customerName ?? invoice.customerRef}` : `${invoice.number} · ${invoice.customerName ?? invoice.customerRef}`)}
+          title={(invoice) => (invoice.number ? `${invoice.number} · ${invoice.customerName ?? invoice.customerRef}` : `${invoice.status === "cancelled" ? "Cancelled draft" : "Draft"} · ${invoice.customerName ?? invoice.customerRef}`)}
           meta={(invoice) => [
             invoice.status === "draft" ? "Not sent yet" : isOverdue(invoice) ? "Overdue" : statusLabel(invoice.status),
             invoice.futurePaidMinor ? `payment dated ${formatShortDate(invoice.nextFuturePaidAt ?? null)}` : null,
@@ -206,7 +206,7 @@ export function InvoicesTab({ openId, setOpenId, onCreate }: { openId: string | 
       ) : (
         <DataTable
           columns={[
-            { key: "number", header: "Number", render: (value, row) => <button type="button" onClick={() => setOpenId(String(row.id))} style={{ background: "none", border: 0, padding: 0, color: row.status === "draft" ? tokens.muted : tokens.fg, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{row.status === "draft" ? "Draft" : String(value)}</button> },
+            { key: "number", header: "Number", render: (value, row) => <button type="button" onClick={() => setOpenId(String(row.id))} style={{ background: "none", border: 0, padding: 0, color: !value || row.status === "draft" ? tokens.muted : tokens.fg, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{row.status === "draft" ? "Draft" : value ? String(value) : "Draft"}</button> },
             { key: "status", header: "Status", render: (value, row) => <div style={{ display: "grid", gap: 2, justifyItems: "start" }}><Status status={String(value)} /><FutureNote invoice={row as unknown as Invoice} />{row.deliveryStatus === "queued" || row.deliveryStatus === "failed" ? <DeliveryNote status={String(row.deliveryStatus)} error={row.deliveryError as string | null} /> : null}</div> },
             { key: "customer", header: "Customer" },
             { key: "total", header: "Total" },
@@ -247,7 +247,7 @@ function emailTimeline(detail: InvoiceDetail): TimelineItem[] {
   return items.sort((a, b) => Date.parse(String(b.at ?? 0)) - Date.parse(String(a.at ?? 0)));
 }
 
-type Dialog = null | "pay" | "credit" | "pop" | "writeoff" | "cancel" | "apply" | "send" | "refund";
+type Dialog = null | "pay" | "credit" | "pop" | "writeoff" | "cancel" | "delete" | "apply" | "send" | "refund";
 
 export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClose: () => void }) {
   const { call, snapshot, run, say, permissions } = useBilling();
@@ -290,10 +290,43 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
   if (!detail) return <Drawer open title="Invoice" onClose={onClose}><Muted>Loading…</Muted></Drawer>;
   const inv = detail.invoice;
   const draft = inv.status === "draft";
+  const unnumberedCancelled = inv.status === "cancelled" && !inv.number && !inv.sentAt;
   const editable = draft && !detail.readOnly && inv.deliveryStatus !== "queued";
   const open = OPEN.has(inv.status);
+  const canDeleteDraft =
+    canDelete &&
+    !detail.readOnly &&
+    inv.deliveryStatus !== "queued" &&
+    !inv.sentAt &&
+    !inv.recurringId &&
+    !inv.subscriptionId &&
+    (inv.paidMinor ?? 0) === 0 &&
+    (inv.creditedMinor ?? 0) === 0 &&
+    (draft || unnumberedCancelled);
+  const canCancel =
+    canDelete &&
+    !detail.readOnly &&
+    inv.status !== "cancelled" &&
+    (inv.paidMinor ?? 0) === 0 &&
+    (inv.creditedMinor ?? 0) === 0 &&
+    !canDeleteDraft;
   const codes = snapshot.taxCodes;
   const cur = inv.currency;
+
+  async function confirmDeleteDraft() {
+    setBusy(true);
+    let wasDeleted = false;
+    const ok = await run(async () => {
+      const result = await call<{ deleted?: boolean; voided?: boolean }>("billing.delete-draft-invoice", { invoiceId: inv.id });
+      wasDeleted = Boolean(result?.deleted);
+      if (!wasDeleted) await reload();
+    }, unnumberedCancelled ? "Cancelled draft deleted" : inv.number ? "Draft processed" : "Draft deleted");
+    setBusy(false);
+    if (ok) {
+      setDialog(null);
+      if (wasDeleted) onClose();
+    }
+  }
 
   const pdf = async (download: boolean) => {
     const result = await call<{ base64: string; filename: string; sentCopyUrl: string | null }>("billing.document-pdf", { kind: "invoice", id: inv.id });
@@ -318,7 +351,8 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
       {canApprove && !draft && inv.status !== "cancelled" ? <SmallButton onClick={() => { setAmount(""); setReason(""); setDialog("credit"); }}>Credit note</SmallButton> : null}
       {canApprove && open && detail.customerCredit.length > 0 ? <SmallButton onClick={() => { setCredit(detail.customerCredit[0] ? `${detail.customerCredit[0].sourceKind}:${detail.customerCredit[0].sourceId}` : ""); setDialog("apply"); }}>Use customer credit</SmallButton> : null}
       {canApprove && open ? <SmallButton onClick={() => { setReason(""); setDialog("writeoff"); }}>Write off</SmallButton> : null}
-      {canDelete && inv.status !== "cancelled" && (inv.paidMinor ?? 0) === 0 && (inv.creditedMinor ?? 0) === 0 && !detail.readOnly ? <SmallButton onClick={() => { setReason(""); setDialog("cancel"); }}>Cancel invoice</SmallButton> : null}
+      {canDeleteDraft ? <SmallButton style={{ color: tokens.destructive }} disabled={busy} onClick={() => setDialog("delete")}>{unnumberedCancelled ? "Delete permanently" : "Delete draft"}</SmallButton> : null}
+      {canCancel ? <SmallButton onClick={() => { setReason(""); setDialog("cancel"); }}>Cancel invoice</SmallButton> : null}
     </>
   );
 
@@ -335,7 +369,7 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
   return (
     <Drawer
       open
-      title={draft ? `Draft invoice for ${inv.customerName ?? inv.customerRef}` : `Invoice ${inv.number}`}
+      title={draft ? `Draft invoice for ${inv.customerName ?? inv.customerRef}` : inv.number ? `Invoice ${inv.number}` : `Cancelled draft for ${inv.customerName ?? inv.customerRef}`}
       subtitle={<><Status status={inv.status} /><span>{inv.customerName ?? inv.customerRef}</span><span>· Due {fmtDate(inv.dueAt)}</span>{inv.pendingAction ? <span>· Waiting on the {inv.pendingAction} approval issue</span> : null}<DeliveryNote status={inv.deliveryStatus} error={inv.deliveryError} /></>}
       onClose={onClose}
       actions={actions}
@@ -539,6 +573,27 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
         <Button type="button" disabled={busy} onClick={() => void act(() => call("billing.cancel-invoice", { invoiceId: inv.id, reason }), "Invoice cancelled")}>Cancel invoice</Button>
       </>}>
         <Field label="Reason"><Input value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      </Modal>
+
+      <Modal
+        open={dialog === "delete"}
+        title={unnumberedCancelled ? "Delete this cancelled draft?" : "Delete this draft?"}
+        description={
+          unnumberedCancelled
+            ? "This invoice was never numbered or sent. Deleting it permanently removes it and its lines. This cannot be undone."
+            : inv.number
+              ? "Legacy numbered drafts are voided (kept as cancelled so invoice numbers stay gap-free), unless they belong to a test/canary customer."
+              : "This permanently deletes the draft invoice and its lines. This cannot be undone."
+        }
+        onClose={() => setDialog(null)}
+        footer={<>
+          <Button type="button" variant="secondary" onClick={() => setDialog(null)}>Keep it</Button>
+          <Button type="button" disabled={busy} style={{ background: tokens.destructive, color: tokens.primaryFg }} onClick={() => void confirmDeleteDraft()}>
+            {unnumberedCancelled ? "Delete permanently" : "Delete draft"}
+          </Button>
+        </>}
+      >
+        <Muted>{inv.customerName ?? inv.customerRef} · {money(inv.totalMinor, cur)}</Muted>
       </Modal>
     </Drawer>
   );

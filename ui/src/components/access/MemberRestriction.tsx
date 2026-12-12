@@ -169,6 +169,7 @@ export function MemberRestrictionSummary({
       <Badge variant={label === "restricted" ? "default" : "outline"} className="w-fit whitespace-nowrap">{label}</Badge>
       <span className="whitespace-nowrap text-xs text-muted-foreground">
         {plugins} plugin{plugins === 1 ? "" : "s"}, {agentIds.length} agent{agentIds.length === 1 ? "" : "s"}
+        {member.restrictedAllowPersonalConnectors ? ", personal connectors" : ""}
       </span>
       {unusable > 0 ? (
         <span className="whitespace-nowrap text-xs text-destructive">
@@ -284,11 +285,17 @@ function MemberRestrictionForm({
   const { pushToast } = useToast();
   // Seeded once per opened member, so a members refetch does not wipe edits in progress.
   const [restricted, setRestricted] = useState(member.restricted ?? false);
+  const [allowPersonalConnectors, setAllowPersonalConnectors] = useState(member.restrictedAllowPersonalConnectors ?? false);
   const [pluginKeys, setPluginKeys] = useState<string[]>(member.restrictedPluginKeys ?? []);
   const [agentIds, setAgentIds] = useState<string[]>(member.restrictedAgentIds ?? []);
   const pluginsQuery = useQuery({ queryKey: queryKeys.plugins.all, queryFn: () => pluginsApi.list() });
   const save = useMutation({
-    mutationFn: () => accessApi.setMemberRestriction(companyId, member.id, { restricted, pluginKeys, agentIds }),
+    mutationFn: () => accessApi.setMemberRestriction(companyId, member.id, {
+      restricted,
+      pluginKeys,
+      agentIds,
+      ...(allowPersonalConnectors ? { allowPersonalConnectors: true } : {}),
+    }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.access.companyMembers(companyId) });
       pushToast({ title: "Member access saved", tone: "success" });
@@ -340,6 +347,20 @@ function MemberRestrictionForm({
         <label className="flex items-center gap-2 text-sm font-medium">
           <Checkbox checked={restricted} onCheckedChange={(value) => setRestricted(value === true)} aria-label="Restricted member" />
           Restricted member
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox
+            className="mt-0.5"
+            checked={allowPersonalConnectors}
+            onCheckedChange={(value) => setAllowPersonalConnectors(value === true)}
+            aria-label="Allow personal GitHub and connectors"
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium">Allow personal GitHub &amp; connectors</span>
+            <span className="block text-xs text-muted-foreground">
+              Lets this member connect and use their own personal GitHub and connector accounts without seeing or editing company or other members’ connections.
+            </span>
+          </span>
         </label>
         {pluginsQuery.isLoading ? <p className="text-sm text-muted-foreground">Loading plugins…</p> : null}
         {/* Cached plugins stay on screen through a failed refresh; the error shows only without them. */}

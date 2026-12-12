@@ -19,7 +19,7 @@ import { createLiveRunEventRedactor } from "../services/live-run-event-redaction
 import { refusedOnlyByMemberRestriction } from "../services/member-restriction/action-list.js";
 import { actorMembershipFromRow, actorPersonMembership, membershipCompanyModeSql } from "../services/member-restriction/actor-memberships.js";
 import { hasHostKeys, withoutHostKeys } from "../services/member-restriction/response-strip.js";
-import { parsePlanningCanvasWsPath, type PlanningCanvasHub } from "./planning-canvas-ws.js";
+import { parsePlanningCanvasGuestWsPath, parsePlanningCanvasWsPath, type PlanningCanvasHub } from "./planning-canvas-ws.js";
 
 interface WsSocket {
   readyState: number;
@@ -274,7 +274,7 @@ export function setupLiveEventsWebSocketServer(
      * this dispatch and `authorizeUpgrade`, then the hub applies the canvas
      * resolver and answers every refusal with the unknown-board bytes.
      */
-    planningCanvasHub?: Pick<PlanningCanvasHub, "admit">;
+    planningCanvasHub?: Pick<PlanningCanvasHub, "admit"> & Partial<Pick<PlanningCanvasHub, "admitGuest">>;
   },
 ) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -492,6 +492,18 @@ export function setupLiveEventsWebSocketServer(
     }
 
     const url = new URL(req.url, "http://localhost");
+    if (opts.planningCanvasHub?.admitGuest && parsePlanningCanvasGuestWsPath(url.pathname)) {
+      const token = url.searchParams.get("token") ?? "";
+      void trackIdleWork(
+        opts.planningCanvasHub
+          .admitGuest({ req, socket, head, token, beforeUpgrade: cleanupRawSocketListeners })
+          .catch((err: unknown) => {
+            logger.error({ err, path: req.url }, "failed canvas guest websocket upgrade");
+            rejectUpgrade(socket, "500 Internal Server Error", "upgrade failed");
+          }),
+      );
+      return;
+    }
     const canvasTarget = opts.planningCanvasHub ? parsePlanningCanvasWsPath(url.pathname) : null;
     const companyId = canvasTarget?.companyId ?? parseCompanyId(url.pathname);
     if (!companyId) {

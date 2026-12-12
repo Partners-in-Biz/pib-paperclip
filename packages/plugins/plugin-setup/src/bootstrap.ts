@@ -203,6 +203,7 @@ export const SKILL_SYNC_ACTIONS: Record<string, string> = {
   "partnersinbiz.accounting": "accounting.sync-skills",
   "partnersinbiz.payroll": "payroll.sync-skills",
   "partnersinbiz.partners": "partners.sync-skills",
+  "partnersinbiz.books": "books.sync-skills",
 };
 
 type Rec = Record<string, unknown>;

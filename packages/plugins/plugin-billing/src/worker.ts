@@ -40,6 +40,7 @@ import {
   SETUP_PLUGIN,
   SETUP_STATUS_ROUTE,
   TAX_CODES,
+  callerPersonId,
   toolFail,
   toolOk,
   jobCompanyIds,
@@ -565,7 +566,7 @@ export const TOOL_ACTIONS: Record<string, { action: string; message: ToolMessage
   "invoice-html": { action: "billing.invoice-html", message: "Invoice HTML generated" },
   "set-invoice-tax": { action: "billing.set-invoice-tax", message: "Invoice tax set" },
   "invoice-payments": { action: "billing.invoice-payments", message: "Payments listed" },
-  "delete-draft-invoice": { action: "billing.delete-draft-invoice", message: (d) => (d.voided ? `Draft invoice voided; number ${String(d.number)} is reserved` : `Draft invoice deleted`) },
+  "delete-draft-invoice": { action: "billing.delete-draft-invoice", message: (d) => (d.voided ? `Draft invoice voided; number ${String(d.number)} is reserved` : `Invoice deleted`) },
   "create-quote": { action: "billing.create-quote", message: "Draft quote created. Add lines, then request-quote-send." },
   "add-quote-line": { action: "billing.add-quote-line", message: "Quote line added" },
   "remove-quote-line": { action: "billing.remove-quote-line", message: "Quote line removed" },
@@ -1031,8 +1032,8 @@ async function quoteHtml(ctx: PluginContext, context: PluginPerformActionContext
  * at all (`requirePerson`), and with the switch off or in `report` nothing changes.
  */
 async function autoSendRefusal(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, check: AccessCheck, key = ""): Promise<string | null> {
-  // The person the call works for: the host's acting person when it sent one (an agent asked by a restricted member), else the signed-in user.
-  const personId = check.caller.onBehalfOf?.userId ?? (check.caller.type === "user" ? check.caller.userId : null);
+  // The person the call works for, from the kit's one reader (PAR-16697 stage 5): the signed-in user, or an agent run's one person.
+  const personId = callerPersonId(check.caller);
   if (check.mode !== "enforce" || !personId) return null;
   const turnsOn = params.autoSend === true || params.autoSend === "true";
   const turnsOff = params.autoSend === false || params.autoSend === "false";

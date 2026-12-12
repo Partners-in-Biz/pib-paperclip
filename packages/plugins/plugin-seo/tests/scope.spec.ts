@@ -31,8 +31,8 @@ const ACME = sprintRow({ id: "acme-1", site_name: "Acme", client_ref: "crm-1", c
 const JO = sprintRow({ id: "jo-1", site_name: "Jo's Plumbing", client_ref: "ct-1", client_kind: "contact", client_name: "Jo Soap" });
 
 const CRM = {
-  companies: [{ id: "crm-1", name: "Acme Ltd", domain: "acme.co.za", lifecycle: "customer" }],
-  contacts: [{ id: "ct-1", name: "Jo Soap", emails: ["jo@soap.co.za"], phones: [], lifecycle: "customer", tags: [], account_ids: [] }],
+  companies: [{ id: "crm-1", name: "Acme Ltd", domain: "acme.co.za", lifecycle: "customer", services: ["seo"] }],
+  contacts: [{ id: "ct-1", name: "Jo Soap", emails: ["jo@soap.co.za"], phones: [], lifecycle: "customer", tags: [], account_ids: ["crm-1"] }],
 };
 
 /** Emulates the scope clause `clientWhere` writes, so filtering is checked end to end. */
@@ -59,7 +59,14 @@ async function boot(sprints: Row[], extra: { tasks?: Row[]; keywords?: Row[] } =
     validateParams(sql, params);
     if (/\.sprints WHERE id = \$1/.test(sql)) return rows.filter((r) => r.id === params[0]);
     if (/\.sprints WHERE company_id = \$1/.test(sql)) return rows.filter((r) => r.company_id === params[0] && inScope(sql, params, r));
-    if (/\.crm_companies/.test(sql)) return CRM.companies.filter((c) => params.length < 2 || c.id === params[1]);
+    if (/\.crm_companies/.test(sql)) {
+      if (params.length < 2) return CRM.companies;
+      if (sql.includes("ANY(") && typeof params[1] === "string") {
+        const ids = JSON.parse(params[1]) as string[];
+        return CRM.companies.filter((c) => ids.includes(c.id));
+      }
+      return CRM.companies.filter((c) => c.id === params[1]);
+    }
     if (/\.crm_contacts/.test(sql)) {
       const ids = typeof params[1] === "string" ? (JSON.parse(params[1]) as string[]) : null;
       return CRM.contacts.filter((c) => !ids || ids.includes(c.id));

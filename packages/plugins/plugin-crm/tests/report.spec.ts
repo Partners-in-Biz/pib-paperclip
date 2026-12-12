@@ -18,7 +18,7 @@ function profile(services: string[]) {
 
 function reportSeed(extra: Record<string, unknown[]> = {}) {
   return careSeed({
-    client_profiles: [profile(["seo", "social"])],
+    client_profiles: [profile(["seo", "social", "reporting"])],
     client_projects: [{ id: "cp1", company_id: CO, client_kind: "company", client_ref: "acme", project_id: "proj-acme", created_at: "2026-09-01T00:00:00Z" }],
     ...(extra as Record<string, never>),
   });
@@ -652,7 +652,7 @@ describe("the monthly job", () => {
 
   it("stops at the limit and the next run carries on", async () => {
     const store = reportSeed();
-    store.client_profiles = [profile(["seo"]), { ...profile(["seo"]), id: "pr2", client_ref: "pat", client_kind: "contact" }];
+    store.client_profiles = [profile(["seo", "reporting"]), { ...profile(["seo", "reporting"]), id: "pr2", client_ref: "pat", client_kind: "contact" }];
     store.contacts = [...store.contacts!, contact("pat", "Pat Plumber", { emails: ["pat@solo.test"], lifecycle: "customer" })];
     const booted = await bootCare({ store, routes: [WORK, COST] });
     expect((await runMonthlyReports(booted.harness.ctx, CO, FIRST, 1)).opened).toBe(1);
@@ -681,20 +681,20 @@ describe("the monthly job", () => {
     expect(issues.every((issue) => /^crm:client-report:company:acme:\d{4}-\d{2}$/.test(String(issue.originId)))).toBe(true);
   });
 
-  it("only customers with something to report on are worth a report", async () => {
+  it("only customers with reporting explicitly enabled are worth a report", async () => {
     const booted = await bootJob();
     const info = (kind: "company" | "contact", id: string, name: string, extra: Record<string, unknown> = {}) => ({ key: { kind, id }, name, lifecycle: "customer", tags: [] as string[], custom: {}, website: null, canary: false, ...extra });
     expect(await worthReporting(booted.harness.ctx, CO, info("company", "acme", "Acme"))).toBe(true);
     expect(await worthReporting(booted.harness.ctx, CO, info("company", "quiet", "Quiet"))).toBe(false);
     expect(await worthReporting(booted.harness.ctx, CO, info("company", "acme", "Acme", { tags: ["internal"] }))).toBe(false);
     expect(await worthReporting(booted.harness.ctx, CO, info("company", "acme", "Acme", { canary: true }))).toBe(false);
+    // Signals alone do not turn on monthly reporting when "reporting" is not enabled on the profile.
     await tool(booted.harness, "record-client-signal", { client: "company:quiet", module: "billing", health: { overdueCount: 0 } });
-    expect(await worthReporting(booted.harness.ctx, CO, info("company", "quiet", "Quiet"))).toBe(true);
+    expect(await worthReporting(booted.harness.ctx, CO, info("company", "quiet", "Quiet"))).toBe(false);
   });
 });
 
-describe("customers known only through a project link", () => {
-  // Live, 26 of 28 customers have a project link and only one has a service on its profile: a link alone must not open a report for each.
+describe("monthly reporting requires explicit opt-in (PAR-18735)", () => {
   const AFTER = new Date(Date.parse(periodBounds(PERIOD).to) + 4 * 3_600_000);
   const NO_WORK: Route = [/FROM public\.issues/, () => []];
   const projectOnly = (extra: Record<string, unknown[]> = {}) => careSeed({
@@ -702,59 +702,19 @@ describe("customers known only through a project link", () => {
     ...(extra as Record<string, never>),
   });
 
-  it("a month with nothing in it opens no report issue and wakes nobody", async () => {
-    const booted = await bootCare({ store: projectOnly(), routes: [NO_WORK, COST] });
-    // Acme (a link only) and the sole trader (nothing at all) are both left alone.
-    expect(await runMonthlyReports(booted.harness.ctx, CO, AFTER)).toEqual({ built: 0, opened: 0, skipped: 2 });
-    expect(await issuesWith(booted.harness, "crm:client-report:")).toHaveLength(0);
-    expect(booted.store.client_reports ?? []).toHaveLength(0);
-  });
+  it("a client without reporting enabled opens no report issue even with project work, signals, or other services", async () => {
+    const work = await bootCare({ store: projectOnly({ client_profiles: [profile(["website", "development"])] }), routes: [WORK, COST] });
+    expect(await runMonthlyReports(work.harness.ctx, CO, AFTER)).toEqual({ built: 0, opened: 0, skipped: 2 });
+    expect(await issuesWith(work.harness, "crm:client-report:")).toHaveLength(0);
 
-  it("an uptime figure or a logged call alone is not a month worth reporting", async () => {
-    const site = { id: "site-1", company_id: CO, client_kind: "company", client_ref: "acme", label: null, url: "https://acme.co.za/", project_id: null, created_at: "2026-09-01T00:00:00Z" };
-    const uptime = { id: `site-1:${PERIOD}-10`, site_id: "site-1", company_id: CO, day: `${PERIOD}-10`, checks: 288, failed: 0 };
-    const call = { id: "a2", company_id: CO, record_type: "contact", record_id: "ada", kind: "call", body: "Called Ada", created_at: new Date(Date.parse(periodBounds(PERIOD).from) + 3_600_000).toISOString(), meta: null, source_key: "c1", issue_id: null };
-    const booted = await bootCare({ store: projectOnly({ client_sites: [site], site_uptime_days: [uptime], activities: [call] }), routes: [NO_WORK, COST] });
-    expect(await runMonthlyReports(booted.harness.ctx, CO, AFTER)).toMatchObject({ opened: 0, built: 0 });
-    expect(await issuesWith(booted.harness, "crm:client-report:")).toHaveLength(0);
-  });
-
-  it("work closed in the client's project that month, a support case, a module's numbers or an enquiry each make the month worth it", async () => {
-    const work = await bootCare({ store: projectOnly(), routes: [WORK, COST] });
-    expect(await runMonthlyReports(work.harness.ctx, CO, AFTER)).toMatchObject({ opened: 1 });
-
-    const withCase = await bootCare({ store: projectOnly(), routes: [NO_WORK, COST] });
-    await tool(withCase.harness, "open-support-case", { client: "company:acme", title: "Form is broken", source: "portal" });
-    expect(await runMonthlyReports(withCase.harness.ctx, CO, AFTER)).toMatchObject({ opened: 1 });
-
-    const signal = await bootCare({ store: projectOnly(), routes: [NO_WORK, COST] });
+    const signal = await bootCare({ store: projectOnly({ client_profiles: [profile(["seo"])] }), routes: [NO_WORK, COST] });
     await tool(signal.harness, "record-client-signal", { ...SEO_SIGNAL, headline: [{ label: "Clicks", value: "10" }] });
-    expect(await runMonthlyReports(signal.harness.ctx, CO, AFTER)).toMatchObject({ opened: 1 });
-
-    const mid = new Date(Date.parse(periodBounds(PERIOD).from) + 3_600_000).toISOString();
-    const lead = { id: "l1", key: "form:1", company_id: CO, client_kind: "company", client_ref: "acme", source: "form", platform: null, name: "Lead One", handle: null, email: "one@x.test", message: "Quote please", url: null, item_id: null, confidence: null, captured_at: mid, created_at: mid };
-    const enquiry = await bootCare({ store: projectOnly({ client_leads: [lead] }), routes: [NO_WORK, COST] });
-    expect(await runMonthlyReports(enquiry.harness.ctx, CO, AFTER)).toMatchObject({ opened: 1 });
+    expect(await runMonthlyReports(signal.harness.ctx, CO, AFTER)).toMatchObject({ opened: 0, built: 0 });
   });
 
-  it("a service on the profile is always reported, even in a quiet month", async () => {
-    const booted = await bootCare({ store: projectOnly({ client_profiles: [profile(["seo"])] }), routes: [NO_WORK, COST] });
+  it("a client with reporting explicitly enabled gets a monthly report", async () => {
+    const booted = await bootCare({ store: projectOnly({ client_profiles: [profile(["reporting"])] }), routes: [NO_WORK, COST] });
     expect(await runMonthlyReports(booted.harness.ctx, CO, AFTER)).toMatchObject({ opened: 1, built: 1 });
-  });
-
-  it("the hourly catch-up picks the client up once the month has something in it, not before", async () => {
-    const booted = await bootCare({ store: projectOnly(), routes: [NO_WORK, COST] });
-    const day2 = new Date(AFTER.getTime() + DAY);
-    expect(await runMonthlyReports(booted.harness.ctx, CO, day2)).toMatchObject({ opened: 0 });
-    await tool(booted.harness, "record-client-signal", { ...SEO_SIGNAL, headline: [{ label: "Clicks", value: "10" }] });
-    expect(await runMonthlyReports(booted.harness.ctx, CO, new Date(day2.getTime() + 3_600_000))).toMatchObject({ opened: 1 });
-  });
-
-  it("worthReporting with a period applies the same rule; without one it only asks whether there is a way for numbers to exist", async () => {
-    const booted = await bootCare({ store: projectOnly(), routes: [NO_WORK, COST] });
-    const acme = { key: { kind: "company" as const, id: "acme" }, name: "Acme", lifecycle: "customer", tags: [] as string[], custom: {}, website: null, canary: false };
-    expect(await worthReporting(booted.harness.ctx, CO, acme)).toBe(true);
-    expect(await worthReporting(booted.harness.ctx, CO, acme, PERIOD, AFTER)).toBe(false);
   });
 });
 

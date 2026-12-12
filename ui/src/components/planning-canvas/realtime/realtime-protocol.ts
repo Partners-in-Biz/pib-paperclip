@@ -6,15 +6,19 @@ import type { PlanningCanvasAccessLevel, PlanningCanvasItem } from "@paperclipai
  * socket: it carries presence one way and "the board changed" the other.
  */
 
-export type RealtimeActor = { type: "user" | "agent"; id: string };
+export type RealtimeActor = { type: "user" | "agent" | "guest"; id: string; label?: string };
 export interface PresenceCursor { x: number; y: number }
 export interface PresenceViewport { x: number; y: number; zoom: number; width?: number; height?: number }
+export interface VoicePresenceState { joined: boolean; muted: boolean; speaking: boolean }
+export type VoiceSignalKind = "offer" | "answer" | "ice";
 
 /** What this tab tells the others. Cursor and viewport are in world coordinates. */
 export interface LocalPresence {
   cursor: PresenceCursor | null;
   selection: string[];
   viewport: PresenceViewport | null;
+  voice?: VoicePresenceState;
+  recording?: boolean;
 }
 
 export interface PresencePeer extends LocalPresence {
@@ -30,6 +34,7 @@ export type ServerMessage =
   | { type: "ops.applied"; revision: number; actor: RealtimeActor; keys: string[]; truncated: true }
   | { type: "resync"; revision: number }
   | { type: "access.revoked"; boardId: string }
+  | { type: "voice.signal"; fromClientId: string; kind: VoiceSignalKind; payload: unknown }
   | { type: "pong" };
 
 /** Close code the hub uses after `access.revoked`. */
@@ -39,7 +44,7 @@ export const PRESENCE_INTERVAL_MS = 50;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 const isActor = (value: unknown): value is RealtimeActor =>
-  isObject(value) && (value.type === "user" || value.type === "agent") && typeof value.id === "string";
+  isObject(value) && (value.type === "user" || value.type === "agent" || value.type === "guest") && typeof value.id === "string";
 const isPeer = (value: unknown): value is PresencePeer =>
   isObject(value) && typeof value.clientId === "string" && isActor(value.actor) && Array.isArray(value.selection);
 
@@ -71,6 +76,14 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     case "access.revoked":
     case "pong":
       return value as ServerMessage;
+    case "voice.signal":
+      if (
+        typeof value.fromClientId === "string" &&
+        (value.kind === "offer" || value.kind === "answer" || value.kind === "ice")
+      ) {
+        return value as ServerMessage;
+      }
+      return null;
     default:
       return null;
   }

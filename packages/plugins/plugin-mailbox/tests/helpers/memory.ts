@@ -962,6 +962,7 @@ export interface FakeHost {
   tables: Store;
   emitted: Array<{ name: string; companyId: string; payload: Record<string, unknown> }>;
   issues: Map<string, Record<string, unknown>>;
+  attachments: Map<string, Array<{ id: string; issueId: string; companyId: string; issueCommentId: string | null; originalFilename: string | null; contentType: string; byteSize: number; contentBase64: string; contentPath: string }>>;
   wakeups: string[];
   comments: Array<{ issueId: string; body: string }>;
   inbox: Map<string, Record<string, unknown>>;
@@ -972,6 +973,7 @@ export interface FakeHost {
 export function fakeHost(config: Record<string, unknown> = {}): FakeHost {
   const emitted: FakeHost["emitted"] = [];
   const issues = new Map<string, Record<string, unknown>>();
+  const attachments: FakeHost["attachments"] = new Map();
   const wakeups: string[] = [];
   const comments: Array<{ issueId: string; body: string }> = [];
   const inbox = new Map<string, Record<string, unknown>>();
@@ -985,6 +987,7 @@ export function fakeHost(config: Record<string, unknown> = {}): FakeHost {
     ...config,
   };
   let issueSeq = 0;
+  let attachmentSeq = 0;
   const state = new Map<string, unknown>();
   const tables: Store = { outbox: [] };
   const generic = createFakeDb(tables, {
@@ -1046,6 +1049,27 @@ export function fakeHost(config: Record<string, unknown> = {}): FakeHost {
       },
       requestWakeup: async (id: string) => void wakeups.push(id),
       createComment: async (id: string, body: string) => void comments.push({ issueId: id, body }),
+      listAttachments: async (issueId: string) => attachments.get(issueId) ?? [],
+      createAttachment: async (input: { issueId: string; companyId: string; filename: string; contentType: string; contentBase64: string; issueCommentId?: string | null }) => {
+        attachmentSeq += 1;
+        const id = `att-${attachmentSeq}`;
+        const bytes = Buffer.from(input.contentBase64, "base64");
+        const entry = {
+          id,
+          companyId: input.companyId,
+          issueId: input.issueId,
+          issueCommentId: input.issueCommentId ?? null,
+          originalFilename: input.filename,
+          contentType: input.contentType,
+          byteSize: bytes.length,
+          contentBase64: input.contentBase64,
+          contentPath: `/api/attachments/${id}/content`,
+        };
+        const list = attachments.get(input.issueId) ?? [];
+        list.push(entry);
+        attachments.set(input.issueId, list);
+        return entry;
+      },
     },
     // Real company state for the Mailbox's own keys (the unsubscribe proxy proof); every other key still answers with the UI base.
     state: {
@@ -1058,7 +1082,7 @@ export function fakeHost(config: Record<string, unknown> = {}): FakeHost {
     },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   } as unknown as PluginContext;
-  return { ctx, tables, emitted, issues, wakeups, comments, inbox, decisions, config: fullConfig };
+  return { ctx, tables, emitted, issues, attachments, wakeups, comments, inbox, decisions, config: fullConfig };
 }
 
 export function testEnv(host: FakeHost, store: MemoryStore, fetchImpl: FetchLike, jevFetch?: typeof fetch): Env {

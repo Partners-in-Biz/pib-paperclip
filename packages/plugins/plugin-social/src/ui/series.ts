@@ -4,6 +4,7 @@
  */
 import type { ChartSeries, ColumnDatum, Segment, ToneName } from "@partnersinbiz/pib-plugin-ui";
 import { ALL_PLATFORMS, PLATFORM_LABELS, isSocialPlatform } from "../platforms.js";
+import { missingSteps, NOT_SCHEDULED, type ReadinessStep } from "../readiness.js";
 import type { ScopeStats } from "../stats.js";
 import type { GrowthExperiment, Post } from "./types.js";
 
@@ -258,18 +259,28 @@ export const PLATFORM_MONOGRAM: Record<string, string> = {
   dribbble: "Dr",
 };
 
-/** Statuses that sit on the calendar at a proposed time only: nothing publishes them until they are approved and scheduled. */
-const NOT_SCHEDULED = new Set(["draft", "review", "approved"]);
+
+/** Short words for the first missing step, shown after "Not scheduled:". */
+const STEP_WORDS: Record<ReadinessStep, string> = {
+  destination: "add a destination",
+  media: "add media",
+  review: "send for review",
+  approval: "waiting for approval",
+  schedule: "needs a schedule",
+};
 
 /**
- * How a post shows on the calendar. A draft, a post in review or an approved post without a schedule is only a proposal: it is
- * drawn dashed and says it is not scheduled; once its slot has passed it says it was missed. Pure.
+ * How a post shows on the calendar. Only a `scheduled` post is solid and carries the "Scheduled" badge. A draft, a post in
+ * review or an approved post is only a proposal: dashed, transparent, "Not scheduled: <first step>"; once its slot has
+ * passed it says it was missed and stays red. The step comes from `missingSteps` with the facts the page has (the server
+ * adds media and approval-stage detail to the escalation, not to the snapshot). Pure.
  */
-export function calendarState(post: { status: string; scheduledAt: string | null }, now: number): { label: string; tone: ToneName; proposal: boolean } {
-  if (!NOT_SCHEDULED.has(post.status)) return { label: post.status.replace("_", " "), tone: toneOf(POST_TONE, post.status), proposal: false };
+export function calendarState(post: { status: string; scheduledAt: string | null; destinations?: unknown[] }, now: number): { label: string; tone: ToneName; proposal: boolean; badge: string | null } {
+  if (!NOT_SCHEDULED.has(post.status)) return { label: post.status.replace("_", " "), tone: toneOf(POST_TONE, post.status), proposal: false, badge: post.status === "scheduled" ? "Scheduled" : null };
   const at = post.scheduledAt ? Date.parse(post.scheduledAt) : Number.NaN;
   const missed = Number.isFinite(at) && at < now;
   const what = post.status === "review" ? "in review" : post.status;
-  if (missed) return { label: post.status === "approved" ? "missed: approved, never scheduled" : `missed: ${what}, never approved`, tone: "bad", proposal: true };
-  return { label: `${what} · not scheduled`, tone: "neutral", proposal: true };
+  if (missed) return { label: post.status === "approved" ? "missed: approved, never scheduled" : `missed: ${what}, never approved`, tone: "bad", proposal: true, badge: null };
+  const first = missingSteps(post, { destinationCount: post.destinations ? post.destinations.length : 1, destinationProblems: [], mediaProblems: [], missingStages: [] })[0];
+  return { label: `Not scheduled: ${first ? STEP_WORDS[first.step] : "needs a schedule"}`, tone: "neutral", proposal: true, badge: null };
 }

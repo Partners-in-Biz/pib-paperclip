@@ -189,6 +189,7 @@ interface Draft {
   use_signature?: boolean;
   files?: Array<{ id: string; name: string; mime: string; bytes: number }>;
   rewrite_requested?: { note: string; requested_at: string } | null;
+  linked?: boolean;
 }
 interface Snapshot {
   viewer?: { userId: string | null; isAdmin: boolean; scoped: boolean };
@@ -262,7 +263,7 @@ interface NamedAgent { id: string; name: string; status: string }
 
 const TAB_IDS = ["overview", "inbox", "sent", "drafts", "mailboxes", "triage", "preferences"] as const;
 type TabId = (typeof TAB_IDS)[number];
-type CreateKind = "mailbox" | "delegation" | "draft" | "domain" | "client-map" | "account-client" | "account-sharing" | "esp-domain" | "esp-limits" | "esp-hold" | null;
+type CreateKind = "mailbox" | "delegation" | "copy-delegations" | "draft" | "domain" | "client-map" | "account-client" | "account-sharing" | "esp-domain" | "esp-limits" | "esp-hold" | null;
 type Preview = { kind: "draft"; id: string } | { kind: "mail"; id: string } | { kind: "send"; key: string } | null;
 
 const URGENCY_NAMES = ["Can wait", "Normal", "Soon", "Urgent"];
@@ -502,6 +503,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const deleteMail = useMailboxAction("mailbox.delete-mail");
   const createAccount = useMailboxAction("mailbox.create-account");
   const createDelegation = useMailboxAction("mailbox.create-delegation");
+  const copyDelegations = useMailboxAction("mailbox.copy-delegations");
   const createDraft = useMailboxAction("mailbox.create-draft");
   const removeDelegation = useMailboxAction("mailbox.remove-delegation");
   const checkDomain = useMailboxAction("mailbox.check-domain");
@@ -577,6 +579,9 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const [mapForm, setMapForm] = useState({ matchType: "sender_domain", pattern: "", client: "", note: "" });
   const [bindTarget, setBindTarget] = useState<Account | null>(null);
   const [bindClient, setBindClient] = useState("");
+  const [bindCopyFrom, setBindCopyFrom] = useState("");
+  const [copyFromAccountId, setCopyFromAccountId] = useState("");
+  const [copyToAccountId, setCopyToAccountId] = useState("");
   const [espForm, setEspForm] = useState({ domain: "", fromAddress: "", fromName: "", replyTo: "", client: "", region: "" });
   const [espAdded, setEspAdded] = useState<EspDomainView | null>(null);
   const [limitsFor, setLimitsFor] = useState<EspDomainView | null>(null);
@@ -688,8 +693,27 @@ function MailboxPageBody({ context }: PluginPageProps) {
   async function openBind(account: Account) {
     setBindTarget(account);
     setBindClient("");
+    const source = accountsWithDelegations.find((a) => a.is_default && a.id !== account.id)
+      ?? accountsWithDelegations.find((a) => a.id !== account.id)
+      ?? null;
+    setBindCopyFrom(source?.id ?? "");
     setCreate("account-client");
     await ensureClients();
+  }
+  function openCopyDelegations(targetId?: string) {
+    const source = accountsWithDelegations.find((a) => a.is_default && a.id !== targetId)
+      ?? accountsWithDelegations.find((a) => a.id !== targetId)
+      ?? accountsWithDelegations[0]
+      ?? null;
+    const fromId = source?.id ?? "";
+    const toId = targetId && targetId !== fromId
+      ? targetId
+      : (manageableDelegatableAccounts.find((a) => a.id !== fromId && (delegationCountByAccount.get(a.id) ?? 0) === 0)?.id
+        ?? manageableDelegatableAccounts.find((a) => a.id !== fromId)?.id
+        ?? "");
+    setCopyFromAccountId(fromId);
+    setCopyToAccountId(toId);
+    setCreate("copy-delegations");
   }
   async function openMapping(prefill?: { matchType: string; pattern: string }) {
     setMapForm({ matchType: prefill?.matchType ?? "sender_domain", pattern: prefill?.pattern ?? "", client: "", note: "" });
@@ -834,6 +858,15 @@ function MailboxPageBody({ context }: PluginPageProps) {
   const accounts = snapshot?.accounts ?? [];
   // A send-only account of the email provider has no inbox, no sync and no sign-in: it is shown with its domain, not with Gmail.
   const gmailAccounts = accounts.filter((a) => a.kind !== "email-provider" && (a.status !== "manual" || a.has_credential));
+  const delegatableAccounts = accounts.filter((a) => a.kind !== "email-provider");
+  const manageableDelegatableAccounts = delegatableAccounts.filter((a) => a.can_manage !== false);
+  const canManageAccountById = useMemo(() => new Map(accounts.map((a) => [a.id, a.can_manage !== false])), [accounts]);
+  const delegationCountByAccount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const d of snapshot?.delegations ?? []) counts.set(d.account_id, (counts.get(d.account_id) ?? 0) + 1);
+    return counts;
+  }, [snapshot?.delegations]);
+  const accountsWithDelegations = delegatableAccounts.filter((a) => (delegationCountByAccount.get(a.id) ?? 0) > 0);
   const esp = snapshot?.esp ?? null;
   const otherMailboxes = accounts.filter((a) => a.status === "manual" && !a.has_credential);
   const connectedCount = gmailAccounts.filter((a) => a.status === "connected").length;
@@ -956,6 +989,9 @@ function MailboxPageBody({ context }: PluginPageProps) {
                         : isAdmin && account.has_credential
                           ? [{ label: "Give it to a client…", onSelect: () => void openBind(account) }]
                           : []),
+                      ...(account.can_manage !== false && accountsWithDelegations.some((a) => a.id !== account.id)
+                        ? [{ label: "Copy agent access from another mailbox…", onSelect: () => openCopyDelegations(account.id) }]
+                        : []),
                       ...(account.can_manage !== false && account.status !== "disconnected" && account.has_credential
                         ? [{
                           label: "Disconnect",
@@ -1479,16 +1515,41 @@ function MailboxPageBody({ context }: PluginPageProps) {
       {tab === "mailboxes" ? (
         <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
           {gmailSection}
-          {isAdmin ? (
-          <>
+          {isAdmin || manageableDelegatableAccounts.length > 0 || (snapshot?.delegations ?? []).length > 0 ? (
           <SectionCard
             title="Agents with access"
             subtitle="Agents read and draft mail on the mailboxes you give them. Sending stays with a person unless you allow it."
             icon={Bot}
-            actions={gmailAccounts.length || otherMailboxes.length ? <Button type="button" variant={connectedCount && !(snapshot?.delegations ?? []).length ? "primary" : "secondary"} onClick={() => setCreate("delegation")}>Give an agent access</Button> : undefined}
+            actions={manageableDelegatableAccounts.length > 0 ? (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {accountsWithDelegations.some((src) => manageableDelegatableAccounts.some((dst) => dst.id !== src.id)) ? (
+                  <Button type="button" variant="secondary" onClick={() => openCopyDelegations()}>Copy access from mailbox</Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant={connectedCount && !(snapshot?.delegations ?? []).length ? "primary" : "secondary"}
+                  onClick={() => {
+                    if (manageableDelegatableAccounts.length === 1) {
+                      setAccountId(manageableDelegatableAccounts[0]!.id);
+                    } else if (accountId && !manageableDelegatableAccounts.some((a) => a.id === accountId)) {
+                      setAccountId("");
+                    }
+                    setCreate("delegation");
+                  }}
+                >
+                  Give an agent access
+                </Button>
+              </div>
+            ) : undefined}
           >
             {(snapshot?.delegations ?? []).length === 0 ? (
-              <Muted>{gmailAccounts.length || otherMailboxes.length ? "No agent has access yet. The Operator gets read and draft access on the company's own mailboxes by itself; an agent that asks and is answered yes gets it too." : "Connect Gmail first, then give agents access."}</Muted>
+              <Muted>
+                {manageableDelegatableAccounts.length > 0
+                  ? (isAdmin
+                    ? "No agent has access yet. The Operator gets read and draft access on the company's own mailboxes by itself; an agent that asks and is answered yes gets it too."
+                    : "No agent has access to your mailboxes yet. Click Give an agent access to let an agent read and draft mail on a mailbox you manage.")
+                  : "Connect Gmail first, then give agents access."}
+              </Muted>
             ) : narrow ? (
               <CompactRows
                 label="Agents with access"
@@ -1498,7 +1559,9 @@ function MailboxPageBody({ context }: PluginPageProps) {
                 trailing={(row) => (
                   <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
                     <Pill size="sm" tone={row.can_send ? "ok" : "neutral"} dot>{row.can_send ? "Can send" : row.can_draft === false ? "Read only" : "Read and draft"}</Pill>
-                    <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => void removeAccess(row)}>Remove</Button>
+                    {canManageAccountById.get(row.account_id) ? (
+                      <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => void removeAccess(row)}>Remove</Button>
+                    ) : null}
                   </span>
                 )}
               />
@@ -1508,7 +1571,16 @@ function MailboxPageBody({ context }: PluginPageProps) {
                   { key: "agent", header: "Agent" },
                   { key: "account", header: "Mailbox", render: (value) => <span style={{ overflowWrap: "anywhere" }}>{String(value)}</span> },
                   { key: "send", header: "May", render: (value, row) => <Pill tone={(row as unknown as Delegation).can_send ? "ok" : "neutral"} dot>{String(value)}</Pill> },
-                  { key: "id", header: "", render: (_value, row) => <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => void removeAccess(row as unknown as Delegation)}>Remove</Button> },
+                  {
+                    key: "id",
+                    header: "",
+                    render: (_value, row) => {
+                      const d = row as unknown as Delegation;
+                      return canManageAccountById.get(d.account_id) ? (
+                        <Button type="button" variant="secondary" disabled={busy} style={{ height: 28, fontSize: 12 }} onClick={() => void removeAccess(d)}>Remove</Button>
+                      ) : null;
+                    },
+                  },
                 ]}
                 rows={(snapshot?.delegations ?? []).map((delegation) => ({
                   ...delegation,
@@ -1520,6 +1592,9 @@ function MailboxPageBody({ context }: PluginPageProps) {
               />
             )}
           </SectionCard>
+          ) : null}
+          {isAdmin ? (
+          <>
           <SectionCard
             id="email-provider"
             title="Email provider (Resend)"
@@ -1743,6 +1818,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
           from={addressOf(previewDraft.account_id)}
           drafter={drafterName(previewDraft.drafted_by)}
           agentDrafted={previewDraft.drafted_by?.kind === "agent"}
+          linked={previewDraft.linked === true || Boolean(taskLinkMap[previewDraft.id])}
           canSend={canSendFrom(accounts.find((row) => row.id === previewDraft.account_id) ?? null)}
           onClose={() => setPreview(null)}
           onChanged={async (text, close) => {
@@ -1985,7 +2061,7 @@ function MailboxPageBody({ context }: PluginPageProps) {
         <Field label="Mailbox">
           <Select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
             <option value="">Choose a mailbox…</option>
-            {accounts.filter((account) => account.kind !== "email-provider").map((account) => <option key={account.id} value={account.id}>{account.address}</option>)}
+            {manageableDelegatableAccounts.map((account) => <option key={account.id} value={account.id}>{account.address}</option>)}
           </Select>
         </Field>
         <Field label="Agent">
@@ -2164,12 +2240,60 @@ function MailboxPageBody({ context }: PluginPageProps) {
         <Field label="Note (optional)"><Input value={mapForm.note} onChange={(event) => setMapForm({ ...mapForm, note: event.target.value })} placeholder="The AHS Law website form" /></Field>
       </Modal>
 
-      <Modal open={create === "account-client"} title={bindTarget ? `Give ${bindTarget.address} to a client` : "Give a mailbox to a client"} description="The mailbox then sends only that client's mail, as the client, with the client's own do-not-email list. It stops being a company mailbox: it is never the default sender and no agent gets access to it automatically." onClose={() => setCreate(null)} footer={(
+      <Modal open={create === "copy-delegations"} title="Copy agent access from another mailbox" description="Copies every agent's read, draft and send permissions from the source mailbox onto the target mailbox. Existing higher permissions on the target stay intact." onClose={() => setCreate(null)} footer={(
+        <>
+          <Button type="button" variant="secondary" onClick={() => setCreate(null)}>Cancel</Button>
+          <Button type="button" disabled={busy || !copyFromAccountId || !copyToAccountId || copyFromAccountId === copyToAccountId} onClick={() => {
+            const count = delegationCountByAccount.get(copyFromAccountId) ?? 0;
+            void run(
+              () => copyDelegations({ fromAccountId: copyFromAccountId, toAccountId: copyToAccountId }),
+              `Copied ${count} agent ${count === 1 ? "permission" : "permissions"} to ${addressOf(copyToAccountId)}`,
+            );
+          }}>Copy access</Button>
+        </>
+      )}>
+        <Field label="Copy from">
+          <Select value={copyFromAccountId} onChange={(event) => {
+            const nextFrom = event.target.value;
+            setCopyFromAccountId(nextFrom);
+            if (copyToAccountId === nextFrom) {
+              setCopyToAccountId(manageableDelegatableAccounts.find((a) => a.id !== nextFrom)?.id ?? "");
+            }
+          }} required>
+            <option value="">Choose source mailbox…</option>
+            {accountsWithDelegations.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.address} ({delegationCountByAccount.get(account.id) ?? 0} agents)
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Copy to">
+          <Select value={copyToAccountId} onChange={(event) => setCopyToAccountId(event.target.value)} required>
+            <option value="">Choose target mailbox…</option>
+            {manageableDelegatableAccounts.filter((account) => account.id !== copyFromAccountId).map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.address} ({delegationCountByAccount.get(account.id) ?? 0} agents)
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </Modal>
+
+      <Modal open={create === "account-client"} title={bindTarget ? `Give ${bindTarget.address} to a client` : "Give a mailbox to a client"} description="The mailbox then sends only that client's mail, as the client, with the client's own do-not-email list. It stops being a company mailbox: it is never the default sender and no agent gets access to it automatically unless you copy access below." onClose={() => setCreate(null)} footer={(
         <>
           <Button type="button" variant="secondary" onClick={() => setCreate(null)}>Cancel</Button>
           <Button type="button" disabled={busy || !bindTarget || !bindClient} onClick={() => {
             const [clientKind, clientRef] = bindClient.split(":");
-            void run(() => setAccountClient({ accountId: bindTarget!.id, clientKind, clientRef }), "The mailbox belongs to the client now");
+            const copyCount = bindCopyFrom ? (delegationCountByAccount.get(bindCopyFrom) ?? 0) : 0;
+            void run(async () => {
+              await setAccountClient({ accountId: bindTarget!.id, clientKind, clientRef });
+              if (bindCopyFrom) {
+                await copyDelegations({ fromAccountId: bindCopyFrom, toAccountId: bindTarget!.id });
+              }
+            }, bindCopyFrom
+              ? `The mailbox belongs to the client now and copied ${copyCount} agent ${copyCount === 1 ? "permission" : "permissions"}`
+              : "The mailbox belongs to the client now");
           }}>Give it to the client</Button>
         </>
       )}>
@@ -2179,6 +2303,18 @@ function MailboxPageBody({ context }: PluginPageProps) {
             {crmClients.map((c) => <option key={c.ref} value={c.ref}>{c.name}{c.kind === "contact" ? " (person)" : ""}</option>)}
           </Select>
         </Field>
+        {accountsWithDelegations.some((a) => a.id !== bindTarget?.id) ? (
+          <Field label="Agent access">
+            <Select value={bindCopyFrom} onChange={(event) => setBindCopyFrom(event.target.value)}>
+              <option value="">Start with no agents (add later)</option>
+              {accountsWithDelegations.filter((a) => a.id !== bindTarget?.id).map((a) => (
+                <option key={a.id} value={a.id}>
+                  Copy from {a.address} ({delegationCountByAccount.get(a.id) ?? 0} agents)
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
       </Modal>
     </Page>
   );

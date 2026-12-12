@@ -20,6 +20,7 @@ Run `pnpm test && pnpm typecheck` here after any change. `pnpm test` also runs t
 | `sender-scope.ts` | Per-sender suppression, sender identities, unsubscribe tokens (Q1a-3) |
 | `campaign-mode.ts` | Campaign modes `off \| safe \| full` (Off, Safe, Auto): **`agentMay(mode, action, { isClient, reachesClients })`** holds the rule table of the Campaigns plan (PAR-9192 rev. 2, 5.2); `agentMaySetMode` (an agent may lower, never raise) and `agentMayCreateIn` (never in `full`). SEO keeps its own mode code |
 | `canvas-cards.ts` | **`registerCanvasCards({ register, kinds })`**: the three `canvas.cards.*` actions for entity cards on a planning canvas. `register` is `guard.action` (guarded plugins) or `ctx.actions.register` itself. Repeats core's person rules (people only; restricted: hidden/empty; no restriction answer: `MEMBER_RESTRICTION_UNAVAILABLE` refusal), caps text, refuses an `href` that is not one-slash relative. Keys and schemas come from `@paperclipai/shared/canvas-cards`; a plugin that uses it bundles zod (PAR-14389 C.1) |
+| `gemini-files.ts`, `gemini-spend.ts` | Gemini Files API, blocking and background Interactions, paid-tier canary, per-call spend counter (0.35.0, PAR-16199; see "Gemini files and spend") |
 | `skills.ts`, `memory.ts`, `agent-hire.ts`, `done-checks.ts`, `outbox.ts`, `flows.ts`, … | Unchanged helpers (see their headers) |
 
 ## Q5-6: why approvals opened unassigned (root cause)
@@ -146,6 +147,38 @@ Small and additive; nothing here changes what a plugin already sends or reads.
 * **`MailSendResult.provider`** (optional, `resend` for a send through the email provider, absent for Gmail) and **`MailSendResult.replyTo`** (optional: the Reply-To the message went out with). A provider send has no Gmail `threadId` or Message-ID, so a sender that wants to attribute a later reply to its own record keeps `replyTo` and the send's key (Campaigns does).
 * **`HANDOFF_EVENTS.dealAccepted`** (`deal.accepted`, full name `plugin.partnersinbiz.crm.deal.accepted`) and **`DealAccepted`**: the CRM sends it when a client signs a document on the e-sign page (CRM README, "After a signature"). The shape is the CRM's, field for field (`DEAL_ACCEPTED_FIELDS` lists them); `key` is `crm:esign:<documentId>:accepted`, recorded once and re-sent hourly for a day, so a receiver dedupes by `key`. A signed quote also goes out as `quote.accepted` in the shape Billing already reads. The cross-plugin contract test `contract/crm-deal-accepted-contract.spec.ts` reads the CRM's source and fails when the CRM's hand-off and this type disagree (a field added or dropped on one side only).
 * The names follow the existing convention: `HANDOFF_EVENTS` and `MAIL_EVENTS` hold the bare event name and `pluginEvent(PIB_PLUGINS.<sender>, name)` builds the full one a receiver listens to.
+
+## Gemini files and spend (0.35.0, PAR-16199)
+
+For plugin jobs (telephony, accounting), not tool calls: one call can take minutes. No plugin uses it yet.
+
+* **Native fetch only.** `ctx.http.fetch` stringifies binary bodies, so uploads use the worker's own `fetch`, which skips the host's SSRF filter. The module guards itself: `redirect: "error"` on every request, and the resumable upload URL must be `https:` on `generativelanguage.googleapis.com` before any byte goes out. The same `Uint8Array` reaches fetch, never copied.
+* **Files.** `uploadGeminiFile` (resumable start + `upload, finalize`, then a poll for `ACTIVE` bounded by `deadline`), `geminiFileState`, `deleteGeminiFile`, `withGeminiFile` (deletes in `finally`, also when `fn` runs past the deadline), `sweepGeminiFiles` (all pages, own prefix only, older than 10 min). 403 or 404 on our own file means gone (a deleted file answers 403). Names come from `geminiFileDisplayName(plugin, companyId)`: never a person, client or file name.
+* **Calls.** `geminiInteract` (blocking, `store: false`), `geminiStartBackground` (`background: true` needs `store: true`), `geminiReadBackground` (`running | done | failed`, as Studio's `backgroundState`), `geminiDeleteInteraction` (call it right after reading the result). Outcomes are typed as Studio's: `charged: "no"` only for 400/401/403/404/429 on create, everything else `"maybe"`. Output and thinking share `maxOutputTokens`.
+* **`paidTierCanary(ctx, apiKey)`.** A 1-token `gemini-4-neon` call (no Free tier): HTTP 200 means the key bills. Cached 1 h per key hash; any other answer, a throw or an unreadable cache is false, and no content may be sent.
+* **Spend.** Plugin state namespace `gemini-files-spend`: instance `month:YYYY-MM` and `day:YYYY-MM-DD`, company `day:YYYY-MM-DD`, UTC, micro-USD. `reserveGeminiSpend` per call with the worst case (`geminiReserveMicroUsd` with the same `maxOutputTokens`), checks month, day, then the company share (60% of the day cap); a state error refuses. `settleGeminiSpend` is never refused and keeps the reservation without usage. `releaseGeminiSpend` only on `charged: "no"`.
+* **Logs and errors** carry constant text, HTTP statuses, Google's upper-case error status and numbers only: never the key, a URL or query, a prompt, a file name or uri, or output text.
+
+## Agent runs under the access guard (0.36.0, PAR-16697 stage 3a)
+
+The guard judges an agent's call (tool, action, API route) by the kind core classed its run as (`onBehalfOfKind`) and by everyone on the tasks it works on (`onBehalfOfPeople`), not by one person. The full table is at the top of `src/access/guard.ts`.
+
+* **System work.** Kind `agent_service` with nobody on the list passes with scope `all`, `ADMIN_ONLY` included. Each pass is logged (`Access: system work passed`) with agent, run, origin and key.
+* **People.** Each person is judged as his own call; all must pass. Owners and admins pass by role; a person who is not an active member refuses. Two people limited to their own companies on the key: refused.
+* **Refused.** Kind `none`, no kind sent (a core older than stage 1c), kind `person` with nobody on the list, and a failed members read (`CANNOT_VERIFY_ACCESS`).
+* **`CHANGES_ACCESS(entry)`** flags a table entry that changes access (grants, members, mode, keys). No agent run passes it, whatever its list (D1). A person's own call is judged as without the flag. Tables are flagged in stage 3b.
+* A person's own call, and the modes `off` and `report`, are unchanged; `report` records what `enforce` would refuse.
+* Plugin-to-plugin relays (`actingCaller` to the CRM Drive routes) carry the run's kind, origin and people as core sent them (kit 0.37.0, stage 3c), and the CRM's `parseActingCaller` hands them to its guard, so a relayed save or read is judged as the agent's own `drive_file_save` call: proven system work passes, everyone on the list must pass. A malformed kind or list is refused. The old form (a producer on a kit before 0.37.0, no kind) keeps today's verdict: one person is judged as a person's call by him alone; no person is unclassed and refused. An old relay is never system work.
+
+## One reader of the acting person (0.40.0, PAR-16697 stage 5)
+
+Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also for a run it classed as system work (`agent_service`) or could not class (`none`). Plugins never read that field themselves; they ask the kit:
+
+* **`actingPersonOf(actor)`** (a host context: action, data, route, tool) gives `{ userId, restricted }` or null. A person only when the call is classed `person` and core's person is everyone on the list. `agent_service`, `none`, several people, a kind with no list, and a missing restriction answer give null. No kind sent (a core older than stage 1) keeps core's person.
+* **`callerPersonId(caller)`** is the same for the guard's form (`AccessCaller`, also the Drive relay's): a signed-in person is himself, an agent his one person, the host none.
+* **`soleActingPersonId(host)`** is the rule both use.
+* A spec (`tests/access-one-reader.spec.ts`) fails when a plugin's `src` reads core's person itself: `onBehalfOfUserId`, or the guard's caller form `onBehalfOf.userId` (also through a copy of `onBehalfOf`). Allowed: the reader, the kit guard (`guard.ts`, which judges the host's person by design), the Drive relay (`drive.ts`, which forwards the fields unread) and the test helper.
+* **No run lookup.** The guard's fallback for a core older than H3 (`actingPersonForRun`, `ACTING_PERSON_SQL`, `cachedActingPerson`) is removed. An agent the host sent no person for has none: refused, and `access.me` is closed. The kit no longer queries `heartbeat_runs`; plugins that list it in `coreReadTables` only for the guard can drop it in a later release.
 
 ## Budgets and rules to keep
 

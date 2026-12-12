@@ -1,7 +1,8 @@
 /**
- * Delete draft invoices and quotes: hard-delete for canary and numberless drafts,
- * void instead for non-canary drafts with a number to keep the sequence gap-free.
- * Refuse when sent, paid, or linked to a recurring/subscription.
+ * Delete draft invoices (and unnumbered cancelled drafts) and draft quotes:
+ * hard-delete for canary and numberless invoices, void instead for non-canary
+ * drafts with a number to keep the sequence gap-free.
+ * Refuse when sent, paid, posted to the books, or linked to a recurring/subscription.
  */
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
 import { isCanaryCustomer } from "./canary.js";
@@ -23,6 +24,16 @@ export async function deleteInvoiceDependents(ctx: PluginContext, invoiceIds: st
   // Delete invoice-specific children
   await ctx.db.execute(`DELETE FROM ${table(ctx, "invoice_lines")} WHERE invoice_id IN ${invoiceIdsList}`, invoiceIds);
   await ctx.db.execute(`DELETE FROM ${table(ctx, "invoice_grants")} WHERE invoice_id IN ${invoiceIdsList}`, invoiceIds);
+
+  // Unlink any time entries or expenses that referenced these drafts
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "time_entries")} SET invoice_id = NULL, bill_token = NULL, updated_at = now() WHERE invoice_id IN ${invoiceIdsList}`,
+    invoiceIds,
+  );
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "expenses")} SET invoice_id = NULL, updated_at = now() WHERE invoice_id IN ${invoiceIdsList}`,
+    invoiceIds,
+  );
 
   // Delete follow-ups and work issues that reference these invoices
   await ctx.db.execute(
@@ -58,21 +69,31 @@ export async function deleteQuoteDependents(ctx: PluginContext, quoteIds: string
   );
 }
 
-/** Delete a draft invoice (hard-delete for canary/numberless, void otherwise). */
+/** Delete a draft invoice or an unnumbered cancelled draft (hard-delete for canary/numberless, void otherwise). */
 export async function deleteDraftInvoice(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
   const companyId = requiredCompany(context);
   const invoice = await requireOwnInvoice(ctx, companyId, requiredString(params, "invoiceId"));
 
-  // Only drafts may be deleted
-  if (invoice.status !== "draft") throw new BillingError("Only draft invoices can be deleted");
+  // Only drafts, or cancelled drafts that were never assigned an invoice number, may be deleted
+  const isDraft = invoice.status === "draft";
+  const isUnnumberedCancelled = invoice.status === "cancelled" && !invoice.number;
+  if (!isDraft && !isUnnumberedCancelled) {
+    throw new BillingError("Only draft invoices or unnumbered cancelled drafts can be deleted");
+  }
   if (invoice.sent_at) throw new BillingError("This invoice was sent; use cancel-invoice instead");
+  if (invoice.delivery_status === "queued") {
+    throw new BillingError("This invoice is being sent. Wait for the email result first.");
+  }
+  if (invoice.issue_journal || invoice.ledger_status === "posted") {
+    throw new BillingError("This invoice was posted to the books and cannot be deleted");
+  }
 
   // Check for linked recurring/subscription
   if (invoice.recurring_id || invoice.subscription_id) {
     throw new BillingError("This draft is part of a recurring series; delete the series instead");
   }
 
-  // Check for payments or related transactions
+  // Check for payments, related transactions, or recurring template reference
   const restrictions = await ctx.db.query<{ has_related: boolean }>(
     `SELECT EXISTS(SELECT 1 FROM ${table(ctx, "payments")} WHERE invoice_id = $1) OR
             EXISTS(SELECT 1 FROM ${table(ctx, "pops")} WHERE invoice_id = $1) OR
@@ -80,7 +101,8 @@ export async function deleteDraftInvoice(ctx: PluginContext, context: PluginPerf
             EXISTS(SELECT 1 FROM ${table(ctx, "credit_notes")} WHERE invoice_id = $1) OR
             EXISTS(SELECT 1 FROM ${table(ctx, "credit_applications")} WHERE invoice_id = $1) OR
             EXISTS(SELECT 1 FROM ${table(ctx, "reminders")} WHERE invoice_id = $1) OR
-            EXISTS(SELECT 1 FROM ${table(ctx, "payment_refunds")} WHERE invoice_id = $1)
+            EXISTS(SELECT 1 FROM ${table(ctx, "payment_refunds")} WHERE invoice_id = $1) OR
+            EXISTS(SELECT 1 FROM ${table(ctx, "recurring_invoices")} WHERE template_invoice_id = $1)
       AS has_related`,
     [invoice.id],
   );

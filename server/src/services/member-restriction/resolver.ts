@@ -90,6 +90,7 @@ export async function memberRestrictionFor(
       restricted: companyMemberships.restricted,
       pluginKeys: companyMemberships.restrictedPluginKeys,
       agentIds: companyMemberships.restrictedAgentIds,
+      allowPersonalConnectors: companyMemberships.restrictedAllowPersonalConnectors,
     })
     .from(companyMemberships)
     .where(
@@ -107,6 +108,7 @@ export async function memberRestrictionFor(
     mode: company.mode,
     pluginKeys: stringList(membership.pluginKeys, "restricted_plugin_keys"),
     agentIds: stringList(membership.agentIds, "restricted_agent_ids"),
+    ...(membership.allowPersonalConnectors === true ? { allowPersonalConnectors: true } : {}),
   };
 }
 

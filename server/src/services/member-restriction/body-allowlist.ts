@@ -13,6 +13,7 @@ import { forbidden, notFound, unprocessable, type HttpError } from "../../errors
 import { recordMemberRestrictionDenial } from "./admin.js";
 import { MEMBER_AGENT_NOT_LISTED_DETAILS, MEMBER_AGENT_NOT_LISTED_ROUTE_MESSAGE } from "./agent-read.js";
 import { memberRestrictionForActor } from "./actor-memberships.js";
+import { ownProjectConfigSession } from "./own-project-config.js";
 import { memberRestrictionOrUnavailable, memberRestrictionResolver, memberRestrictionUnavailable } from "./resolver.js";
 import { strictReadCondition } from "./strict-read.js";
 
@@ -25,6 +26,9 @@ import { strictReadCondition } from "./strict-read.js";
  * - `allowed`: any value.
  * - `empty-only`: absent, `null` or `[]`; anything else is refused.
  * - `refused`: refused when present with any value, `null` and `{}` included.
+ * - `own-session` (project maps only): any value from the restricted person's
+ *   own session under `enforce` with the release switch on (PAR-17397 4.2; the
+ *   handler applies his rule); `empty-only` for every other bound caller.
  *
  * Only a caller bound under `enforce` is refused (403 `MEMBER_RESTRICTED`,
  * before anything is written); `report` records a would-refuse and goes on.
@@ -32,6 +36,7 @@ import { strictReadCondition } from "./strict-read.js";
  */
 
 export type BodyFieldClass = "allowed" | "empty-only" | "refused";
+export type ProjectBodyFieldClass = BodyFieldClass | "own-session";
 export const MEMBER_RESTRICTION_BODY_RULE_ID = "R-body";
 
 /** Project create (`POST /api/companies/:companyId/projects`). */
@@ -47,8 +52,9 @@ export const CREATE_PROJECT_BODY_ALLOWLIST = {
   color: "allowed",
   icon: "allowed",
   archivedAt: "allowed",
-  // Binding a repository is the company's tool access (as `PUT .../repositories`).
-  repositoryIds: "empty-only",
+  // His own session attaches from his own catalogue, stamped (PAR-17397 4.2, as
+  // `PUT .../repositories`); runs and keys working for him send none.
+  repositoryIds: "own-session",
   repositoryUrls: "empty-only",
   leadAgentId: "empty-only",
   // Host configuration: secrets, host paths and commands, runtime, environment,
@@ -57,7 +63,7 @@ export const CREATE_PROJECT_BODY_ALLOWLIST = {
   env: "refused",
   executionWorkspacePolicy: "refused",
   workspace: "refused",
-} as const satisfies Record<keyof z.input<typeof createProjectSchema>, BodyFieldClass>;
+} as const satisfies Record<keyof z.input<typeof createProjectSchema>, ProjectBodyFieldClass>;
 
 /** Project patch (`PATCH /api/projects/:id`). */
 export const UPDATE_PROJECT_BODY_ALLOWLIST = {
@@ -86,16 +92,20 @@ export type MemberRestrictionBodySchemaKey = keyof typeof MEMBER_RESTRICTION_BOD
 
 const isEmpty = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.length === 0);
 
-/** The keys of `body` a bound caller may not send, sorted. A key with no class is refused. */
-export function refusedBodyKeys(schemaKey: MemberRestrictionBodySchemaKey, body: unknown): string[] {
+/**
+ * The keys of `body` a bound caller may not send, sorted. A key with no class is refused.
+ * `ownSession`: the caller is the restricted person's own session under `enforce` with the switch on.
+ */
+export function refusedBodyKeys(schemaKey: MemberRestrictionBodySchemaKey, body: unknown, ownSession = false): string[] {
   if (!body || typeof body !== "object") return [];
-  const fields: Record<string, BodyFieldClass | undefined> = MEMBER_RESTRICTION_BODY_ALLOWLISTS[schemaKey].fields;
+  const fields: Record<string, ProjectBodyFieldClass | undefined> = MEMBER_RESTRICTION_BODY_ALLOWLISTS[schemaKey].fields;
   const refused: string[] = [];
   for (const [key, value] of Object.entries(body)) {
     if (value === undefined) continue;
     const fieldClass = Object.hasOwn(fields, key) ? fields[key] : undefined;
     if (fieldClass === "allowed") continue;
     if (fieldClass === "empty-only" && isEmpty(value)) continue;
+    if (fieldClass === "own-session" && (ownSession || isEmpty(value))) continue;
     refused.push(key);
   }
   return refused.sort();
@@ -135,7 +145,8 @@ export async function assertRestrictedBodyAllowed(
 ): Promise<void> {
   const binding = await bodyRestrictionBinding(db, req.actor, companyId);
   if (!binding) return;
-  const refused = refusedBodyKeys(schemaKey, body);
+  const ownSession = binding.mode === "enforce" && ownProjectConfigSession(req.actor, binding.personId);
+  const refused = refusedBodyKeys(schemaKey, body, ownSession);
   if (refused.length === 0) return;
   await recordMemberRestrictionDenial(db, {
     companyId,

@@ -49,6 +49,7 @@ import { ROLE_LABELS } from "./domain/chart.js";
 import { AccountingError, addMonths, monthOf, todayIso } from "./domain/util.js";
 import { MANUAL_VAT_FIELDS, VAT_FIELD_LABELS, VAT_FIELDS } from "./domain/vat.js";
 import { PLUGIN_ID } from "./namespace.js";
+import { runGeminiSweep, runPdfReadTick } from "./service/pdf-read.js";
 import { assetDetail, depreciationJob, disposeAsset, runDepreciation, saveAsset } from "./service/assets.js";
 import {
   BOOKKEEPER_ROLE,
@@ -171,6 +172,7 @@ const ACTIONS: Record<string, Handler> = {
         vatCategory: settings.vatCategory,
         yearEndMonth: settings.yearEndMonth,
         agentsMayAcceptCategorisation: settings.agentsMayAcceptCategorisation,
+        pdfPreRead: settings.pdfPreRead,
         jevConfigured: Boolean(jev),
         r2Configured: Boolean(r2),
       },
@@ -776,6 +778,13 @@ const plugin = definePlugin({
     );
     // Every company's skills, not only the one a call comes from (Q7-2): a company that never opens Accounting still gets them.
     registerSkillSyncJob(ctx, skillSync, { companyIds: () => db.bookCompanies(ctx.db), isEnabled: (companyId) => isModuleEnabled(ctx, companyId, PLUGIN_ID), plugin: PLUGIN_ID });
+    ctx.jobs.register("pdf-read", () =>
+      trackJob(ctx, "pdf-read", async () => {
+        const tick = await runPdfReadTick(ctx);
+        if (tick.outcome !== "idle") ctx.logger.info("Accounting pdf-read", tick);
+      }),
+    );
+    ctx.jobs.register("gemini-sweep", () => trackJob(ctx, "gemini-sweep", async () => void ctx.logger.debug("Accounting gemini-sweep", await runGeminiSweep(ctx))));
     ctx.jobs.register("fx-rates", () =>
       trackJob(ctx, "fx-rates", async () => {
         ctx.logger.info("FX rates stored", await fetchRates(ctx));

@@ -18,6 +18,7 @@ import {
   githubCredentialsRefused,
   PROJECT_GITHUB_CREDENTIALS_RESTRICTED_REASON,
 } from "./member-restriction/github-credentials.js";
+import { hostCloneOfOwnRepository } from "./member-restriction/own-project-config.js";
 import { normalizeProjectRepositoryUrl, projectRepositoryIsPrivate } from "./project-repositories.js";
 import { recordProjectLifecycleEvent } from "./resource-lifecycle-events.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
@@ -33,6 +34,9 @@ function transientGitToken(token: string | undefined): string {
   }
   return token;
 }
+
+/** The restricted person a bound call acts for (`ownProjectConfigPerson`). */
+export type ProjectGitAuthorizationBinding = { personId: string };
 
 /** Consent is for this exact personal grant, independent of tasks and agent delegation. */
 export function projectGitAuthorizationService(db: Db) {
@@ -91,11 +95,22 @@ export function projectGitAuthorizationService(db: Db) {
         grant.providerTenant.github.installationCount > 0,
     );
   }
-  async function read(companyId: string, projectId: string, userId: string): Promise<ProjectGitAuthorization> {
+  /** PAR-17397 4.3: someone other than the restricted person holds the authorization. */
+  const heldByOther = (row: { gitAuthorizationGrantId: string | null; gitAuthorizedByUserId: string | null }, personId: string) =>
+    (row.gitAuthorizedByUserId !== null || row.gitAuthorizationGrantId !== null) && row.gitAuthorizedByUserId !== personId;
+  /**
+   * `binding` is set for a restricted member's own session (PAR-17397 5.3): another
+   * person's grant id and user id are never returned, only `authorizedByOther`.
+   */
+  async function read(
+    companyId: string, projectId: string, userId: string, binding?: ProjectGitAuthorizationBinding | null,
+  ): Promise<ProjectGitAuthorization> {
     const row = await project(companyId, projectId, true);
+    const other = binding ? heldByOther(row, binding.personId) : false;
     return {
-      grantId: row.gitAuthorizationGrantId,
-      authorizedByUserId: row.gitAuthorizedByUserId,
+      grantId: other ? null : row.gitAuthorizationGrantId,
+      authorizedByUserId: other ? null : row.gitAuthorizedByUserId,
+      ...(binding ? { authorizedByOther: other } : {}),
       options: (await eligible(companyId, userId)).map(({ grant, connection }) => ({
         grantId: grant.id,
         connectionName: connection.name,
@@ -105,7 +120,9 @@ export function projectGitAuthorizationService(db: Db) {
   }
   return {
     read,
-    async set(companyId: string, projectId: string, userId: string, grantId: string | null) {
+    async set(
+      companyId: string, projectId: string, userId: string, grantId: string | null, binding?: ProjectGitAuthorizationBinding | null,
+    ) {
       const publication = await db.transaction(async (tx) => {
         const [row] = await tx
           .select()
@@ -113,6 +130,8 @@ export function projectGitAuthorizationService(db: Db) {
           .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId)))
           .for("update");
         if (!row || (row.archivedAt && grantId)) throw notFound("Active project not found");
+        // Decided under the row lock, so a holder who changes while he waits is still protected (PAR-17397 5.3, F9).
+        if (binding && heldByOther(row, binding.personId)) throw forbidden("Authorized by another member");
         if (grantId && !(await eligible(companyId, userId)).some(({ grant }) => grant.id === grantId)) {
           throw forbidden("Select your own active company-installed GitHub authorization");
         }
@@ -137,7 +156,7 @@ export function projectGitAuthorizationService(db: Db) {
         return publication;
       });
       publishActivity(publication);
-      return read(companyId, projectId, userId);
+      return read(companyId, projectId, userId, binding);
     },
     async resolve(
       input: { companyId: string; projectId: string; workspaceId: string; expectedRepository?: string },
@@ -245,15 +264,26 @@ export function projectGitAuthorizationService(db: Db) {
         throw forbidden("Project GitHub authorization does not include this repository; refresh Connector access");
       }
       // 4.6a row 5: background work does not borrow a restricted authorizer's
-      // GitHub credential either. Denied before the credential store is read.
-      if (await githubCredentialsRefused(db, {
+      // GitHub credential unless the restricted authorizer is opted in to
+      // personal connectors (`allowPersonal: true` — `selected` is already
+      // verified to be their own active `kind: "user"` personal grant) or
+      // PAR-17397 4.4a applies: the host's own work on a repository he attached
+      // (his stamp, stage 3), with the release switch on. One answer opens both
+      // refusals on this path (here and `git-credentials.ts`, plan 5.4 rev 3).
+      // A company-owned workspace on the same project stays refused; `eligible`
+      // above already refused a revoked grant, an uninstalled connector and a
+      // removed member.
+      const ownRepositoryHostClone = hostCloneOfOwnRepository(workspace.metadata, row.gitAuthorizedByUserId);
+      if (!ownRepositoryHostClone && await githubCredentialsRefused(db, {
         companyId: input.companyId, personIds: [row.gitAuthorizedByUserId],
         target: "project_git_authorization", objectId: row.id,
+        allowPersonal: true,
       })) throw forbidden(PROJECT_GITHUB_CREDENTIALS_RESTRICTED_REASON);
       const resolved = await resolveManagedGitHubCredential(db, secretService(db), input.companyId, {
         responsibleUserId: row.gitAuthorizedByUserId,
         explicitGrantId: row.gitAuthorizationGrantId,
         allowStandingDelegation: false,
+        ownRepositoryHostClone,
       });
       if (!resolved.credential || resolved.credential.grantId !== row.gitAuthorizationGrantId)
         throw forbidden("Project GitHub credential unavailable; reconnect the selected authorization");

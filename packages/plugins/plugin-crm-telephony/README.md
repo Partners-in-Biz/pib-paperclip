@@ -1,6 +1,6 @@
 # CRM Telephony
 
-Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.5.1 (the Twilio webhook tries only the companies the call may act for; PAR-11224).
+Paperclip plugin `partnersinbiz.crm-telephony`. Version 0.7.0 (optional Gemini provider for call transcription and summary, off by default; PAR-17402). Changes per version: `CHANGELOG.md`.
 
 Voice calls, SMS, and WhatsApp messaging integrated with CRM contacts. Secrets are managed exclusively through Paperclip's secrets system; they are never logged or persisted in plain text.
 
@@ -32,6 +32,40 @@ Nothing has to be pasted into the Twilio console: status and recording callbacks
 ### Tables
 
 `tel_calls` holds one row per call (parent call SID, direction, from, to, status, started/answered/ended, duration, recorded). `tel_audit` records `voice.dial`, `voice.dial.blocked` (reason: outside_allowed_hours, outside_us_calling_hours, cap_reached, unsupported_region, caller_id_not_configured) and `voice.dial.failed`.
+
+## Media pipeline (0.6.7)
+
+A recording moves `received` (copied to R2) → `downloaded` (R2 copy verified, Twilio copy deleted) → `twilio_deleted` → `transcribed` (Deepgram) → `summarised` → `noted`. The `media-pipeline` job runs it.
+
+- **Audio source.** Deepgram fetches the R2 copy through a presigned GET valid for 300 s (`src/audio-source.ts`, same signing as playback). The Twilio copy is already gone at that point.
+- **Defer.** A step may return `defer: { until, reason }`. The engine clears the lease and sets `next_attempt_at = until`; `attempts`, `state` and `last_error` stay as they are.
+- **Tick deadline.** One tick runs for at most 240 s. Steps get the deadline as `deadline` in their context; the engine checks it before each row and releases a row it does not start (lease cleared, no attempt counted), so the next tick picks it up.
+- **Dead rows.** The issue for a dead row says the Twilio copy is gone and the R2 copy is kept until the company's retention period ends (or, with no R2 copy, that Twilio was not deleted).
+
+### What changes on deploy (0.6.6 → 0.6.7)
+
+- Deepgram now runs for a company with recording on, R2 filled in and a Deepgram key. Before, the transcribe step always failed ("R2 infrastructure not yet deployed").
+- No company has a real recorded call yet (PAR-16461), so nothing is transcribed or charged on deploy.
+- No migration.
+- Rollback: roll back to 0.6.6. Deferred rows are picked up again by the old engine, whose claim already filters on `next_attempt_at <= now()`; the transcribe step goes back to failing.
+
+## Gemini provider (0.7.0)
+
+Per company, Telephony settings → Features → Transcription: `deepgram` (default for everyone) or `gemini`. With `gemini`, one background `gemini-4-hydrogen` call (thinking low, JSON schema) transcribes and summarises a recording; the summary step and its Anthropic call are skipped. Code: `src/gemini-transcribe.ts`, kit `gemini-files.ts` and `gemini-spend.ts` (PAR-16199 plan rev 4).
+
+- **Key.** Plugins → CRM Telephony → Configuration → Credentials → `GEMINI_API_KEY` (a billed key). Before any audio goes out, a 1-token `gemini-4-neon` call must answer 200 (paid-tier canary, cached 1 h); otherwise rows wait an hour.
+- **What Gemini takes.** Recordings of at most 30 minutes and 64 MB. Longer ones go to Deepgram when the company has its key, else they wait ("too long for Gemini"). At most one new upload per media-pipeline tick.
+- **Flow.** Tick 1: canary, spend reserved, a slot in instance state `gemini-pending` (at most 20), the R2 WAV uploaded once (Files API, mode M: the model labels agent and contact from the voices), the job started, its handle saved, the row deferred 60 s. Later ticks read the job: running defers 60 s; done stores the transcript (`provider = 'gemini'`; segments keep `channel` and add `speaker` and `labelledBy: "model"`), deletes the job and the file, settles the spend and moves the row to `summarised`.
+- **Failures.** A failed job, or one still running after 20 minutes, may have been charged: it is never retried on Gemini. The row falls back to Deepgram when the company has its key, else it goes `dead`. A refusal Google did not bill retries once. A cap hit, a failed canary or a throwing read (setting, key, spend state, job read) defers the row without a call or an attempt; every request stops 20 s before the tick deadline, and under 60 s left the row defers.
+- **Caps.** USD 3 a UTC month and USD 0.50 a UTC day for this plugin on this instance; one company at most 60% of the day. Each call reserves its worst case first (input 5,000 + 1,800 tokens per minute, `maxOutputTokens` 4,000 + 700 per minute: about USD 0.28 for 30 minutes) and settles to the reported usage.
+- **Finance.** One event per recording: biller `google` with the settled cost (`estimated: false`; `true` when Google reported no usage). No separate summary event.
+- **Cleanup.** Job `gemini-sweep` (every 10 minutes), per company with that company's key: deletes this plugin's uploads older than 10 minutes, and every `gemini-pending` handle older than 30 minutes (job and file); that recording then goes to Deepgram. A handle is removed only when Google confirms both deletes (it is the only way to find a stored job); after a failed delete it stays and the next run tries again.
+- **Rollback:** set `transcriptionProvider` back to `deepgram`. A job already started for a row is left to the sweeper (deleted within 30 minutes); its reservation stays counted.
+
+### What changes on deploy (0.6.7 → 0.7.0)
+
+- Nothing for any company until its owner picks `gemini`. No migration.
+- New secret field `GEMINI_API_KEY` and new job `gemini-sweep` (no new capability).
 
 ## Build and test
 

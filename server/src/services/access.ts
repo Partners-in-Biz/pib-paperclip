@@ -32,6 +32,7 @@ import { assertRoleAllowedForRestriction } from "./member-restriction/admin.js";
 import { assertAssignableAgent } from "./agent-assignability.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
 import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
+import { addTaskPersonForAction } from "./issue-access-people.js";
 
 type MembershipRow = typeof companyMemberships.$inferSelect;
 type GrantInput = {
@@ -44,6 +45,8 @@ type MemberArchiveInput = {
     assigneeAgentId?: string | null;
     assigneeUserId?: string | null;
   } | null;
+  /** The signed-in person who archives the member; the reassignment is that person's assignment (D3). */
+  actorUserId?: string | null;
 };
 
 export function accessService(db: Db) {
@@ -775,6 +778,12 @@ export function accessService(db: Db) {
         .set(assignmentPatch)
         .where(and(assignedOpenIssueWhere, ne(issues.status, "in_progress")))
         .returning({ id: issues.id });
+      // F18 (D3): a reassignment to someone is an assignment by the archiving person.
+      if (assignmentPatch.assigneeAgentId || assignmentPatch.assigneeUserId) {
+        for (const row of [...resetInProgress, ...reassigned]) {
+          await addTaskPersonForAction(tx, { companyId, issueId: row.id, userId: input.actorUserId });
+        }
+      }
 
       await tx
         .delete(principalPermissionGrants)
@@ -1038,7 +1047,12 @@ export function accessService(db: Db) {
         // Never lowered: a mark raises the flag only on a row that is not yet
         // active and not flagged; it never clears the flag or changes the lists.
         const raise = mark && existing.status !== "active" && !existing.restricted
-          ? { restricted: true, restrictedPluginKeys: mark.pluginKeys, restrictedAgentIds: mark.agentIds }
+          ? {
+              restricted: true,
+              restrictedPluginKeys: mark.pluginKeys,
+              restrictedAgentIds: mark.agentIds,
+              restrictedAllowPersonalConnectors: mark.allowPersonalConnectors === true,
+            }
           : null;
         if (existing.status !== status || existing.membershipRole !== membershipRole || raise) {
           if (existing.membershipRole !== membershipRole || raise) {
@@ -1075,7 +1089,14 @@ export function accessService(db: Db) {
           principalId,
           status,
           membershipRole,
-          ...(mark ? { restricted: true, restrictedPluginKeys: mark.pluginKeys, restrictedAgentIds: mark.agentIds } : {}),
+          ...(mark
+            ? {
+                restricted: true,
+                restrictedPluginKeys: mark.pluginKeys,
+                restrictedAgentIds: mark.agentIds,
+                restrictedAllowPersonalConnectors: mark.allowPersonalConnectors === true,
+              }
+            : {}),
         })
         .returning()
         .then((rows) => rows[0]);

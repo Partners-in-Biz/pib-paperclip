@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { getAttachment, listMailboxes } from "../src/agent-mail.js";
+import { attachToIssue, getAttachment, listMailboxes } from "../src/agent-mail.js";
 import { attachmentKey, decodeText, isTextAttachment, TEXT_MAX_BYTES } from "../src/gmail/attachments.js";
+import { openReplyIssues } from "../src/gmail/sync.js";
 import { CO } from "./helpers/memory.js";
 import { setup } from "./helpers/setup.js";
 
@@ -117,5 +118,83 @@ describe("get-attachment", () => {
     expect(decodeText(new Uint8Array([0x52, 0xe9, 0x73]))).toBe("Rés");
     expect(decodeText(new TextEncoder().encode("﻿Date,Amount"))).toBe("Date,Amount");
     expect(() => attachmentKey({ prefix: "mailbox" }, "../evil", "a.csv")).toThrow(/Unsafe/);
+  });
+});
+
+describe("attach-to-issue and reply-issue auto-attachments", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("auto-attaches inbound email files onto the created Reply-needed issue before waking the agent", async () => {
+    const ctx = setup({ triageIssueAssignee: "agent-am", replyIssues: true });
+    ctx.store.messages.set("gm_acc-1_m-reply", {
+      id: "gm_acc-1_m-reply", company_id: CO, account_id: "acc-1", subject: "Veranderinge", body: "", direction: "inbound", status: "synced",
+      created_at: new Date().toISOString(), read_at: null, gmail_message_id: "m-reply", gmail_thread_id: "t-reply", rfc_message_id: null, in_reply_to: null, refs: [],
+      from_addr: { email: "info@saexclusiveauctions.co.za", name: "SA Exclusive Auctions" }, to_addrs: [], cc_addrs: [], bcc_addrs: [],
+      snippet: "Update net die logo asb", labels: [],
+      attachments: [
+        { attachmentId: "att-a", filename: "Auction Rooms.png", mime: "image/png", bytes: PNG.length },
+        { attachmentId: "att-b", filename: "Live and Upcoming.png", mime: "image/png", bytes: PNG.length },
+      ],
+      bulk: false, received_at: new Date().toISOString(),
+      triage: { category: "client", urgency: 2, needsReply: 0.9, phishing: 0, confidence: 0.9, clientKind: null, clientRef: null, clientName: null, source: "rules", clientSource: null, decisionIds: {}, model: "rules", labels: [] },
+      triaged_at: new Date().toISOString(), category: "client", urgency: 2, needs_reply: 0.9, phishing: 0,
+      client_kind: null, client_ref: null, reply_to: null, sent_context: null, send_key: null, draft: null, send_error: null, bounce: null,
+      reply_to_addr: null, map_state: null, map_id: null,
+    });
+    ctx.gmail.attachments.set("m-reply:att-a", PNG);
+    ctx.gmail.attachments.set("m-reply:att-b", PNG);
+
+    const events: string[] = [];
+    const origCreateAttachment = ctx.host.ctx.issues.createAttachment;
+    const origWake = ctx.host.ctx.issues.requestWakeup;
+    ctx.host.ctx.issues.createAttachment = async (input) => {
+      events.push(`attach:${input.filename}`);
+      return origCreateAttachment(input);
+    };
+    ctx.host.ctx.issues.requestWakeup = async (id, cid, opts) => {
+      events.push(`wake:${id}`);
+      return origWake(id, cid, opts);
+    };
+
+    const opened = await openReplyIssues(ctx.env, await ctx.loaded(), ctx.account, [ctx.store.messages.get("gm_acc-1_m-reply")!]);
+    expect(opened).toBe(1);
+    const [issueId] = [...ctx.host.issues.keys()];
+    expect(ctx.host.attachments.get(issueId!)?.map((a) => a.originalFilename)).toEqual(["Auction Rooms.png", "Live and Upcoming.png"]);
+    expect(events).toEqual(["attach:Auction Rooms.png", "attach:Live and Upcoming.png", `wake:${issueId}`]);
+  });
+
+  it("attach-to-issue copies all or one attachment onto a target issue and deduplicates retries", async () => {
+    const ctx = setup();
+    withMessage(ctx, [
+      { attachmentId: "att-1", filename: "Auction Rooms.png", mime: "image/png", bytes: PNG.length },
+      { attachmentId: "att-2", filename: "Live and Upcoming.png", mime: "image/png", bytes: PNG.length },
+    ]);
+    ctx.store.delegate("acc-1", "agent-pib");
+    ctx.gmail.attachments.set("m1:att-1", PNG);
+    ctx.gmail.attachments.set("m1:att-2", PNG);
+    const target = await ctx.host.ctx.issues.create({ companyId: CO, title: "Spec ticket" });
+
+    const first = await attachToIssue(ctx.env, CO, "agent-pib", { messageId: "gm_acc-1_m1", issueId: target.id });
+    expect(first.attached).toHaveLength(2);
+    expect(first.alreadyAttached).toEqual([]);
+    expect(first.skipped).toEqual([]);
+    expect(ctx.host.attachments.get(target.id)?.map((a) => a.originalFilename)).toEqual(["Auction Rooms.png", "Live and Upcoming.png"]);
+
+    // Second call deduplicates instead of uploading twice.
+    const second = await attachToIssue(ctx.env, CO, "agent-pib", { messageId: "gm_acc-1_m1", issueId: target.id });
+    expect(second.attached).toHaveLength(0);
+    expect(second.alreadyAttached).toEqual(["Auction Rooms.png", "Live and Upcoming.png"]);
+    expect(ctx.host.attachments.get(target.id)).toHaveLength(2);
+  });
+
+  it("attach-to-issue enforces mailbox read delegation and refuses private client messages", async () => {
+    const ctx = setup();
+    withMessage(ctx, [{ attachmentId: "att-1", filename: "doc.png", mime: "image/png", bytes: PNG.length }]);
+    const target = await ctx.host.ctx.issues.create({ companyId: CO, title: "Spec ticket" });
+    await expect(attachToIssue(ctx.env, CO, "agent-no-read", { messageId: "gm_acc-1_m1", issueId: target.id })).rejects.toThrow(/You may not read/);
+
+    ctx.store.delegate("acc-1", "agent-reader");
+    ctx.store.messages.get("gm_acc-1_m1")!.sent_context = { plugin: "partnersinbiz.crm", kind: "client_message", id: "cm-1" };
+    await expect(attachToIssue(ctx.env, CO, "agent-reader", { messageId: "gm_acc-1_m1", issueId: target.id })).rejects.toThrow(/Private client messages/);
   });
 });

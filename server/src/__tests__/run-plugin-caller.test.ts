@@ -234,12 +234,13 @@ describe("run plugin caller database support", () => {
       const { runId } = await startRun({ ...a, cause: routine });
       expect(await classifyPluginCaller(db, { companyId: b.companyId, runId, cause: "company_default", responsibleUserId: "owner" }))
         .toEqual({ kind: "none", userId: null, origin: null });
-      expect(await pluginCallerForRun(db, { companyId: a.companyId, runId }))
-        .toEqual({ kind: "agent_service", userId: null, agentId: a.agentId, origin: "routine_schedule" });
-      expect(await pluginCallerForRun(db, { companyId: b.companyId, runId }))
-        .toEqual({ kind: "none", userId: null, agentId: null, origin: null });
+      // PAR-16697 stage 1c: only a call proven to be the run keeps its class.
+      expect(await pluginCallerForRun(db, { companyId: a.companyId, runId, proven: true }))
+        .toEqual({ kind: "agent_service", userId: null, agentId: a.agentId, origin: "routine_schedule", people: [] });
+      expect(await pluginCallerForRun(db, { companyId: b.companyId, runId, proven: true }))
+        .toEqual({ kind: "none", userId: null, agentId: null, origin: null, people: [] });
       // The agent comes from the run row: another agent naming the run gets none.
-      expect((await pluginCallerForRun(db, { companyId: a.companyId, runId, agentId: b.agentId })).kind).toBe("none");
+      expect((await pluginCallerForRun(db, { companyId: a.companyId, runId, agentId: b.agentId, proven: true })).kind).toBe("none");
     });
 
     it("a causing run of another company is not copied (rule 5)", async () => {
@@ -256,13 +257,13 @@ describe("run plugin caller database support", () => {
       const c = await company();
       const runId = randomUUID();
       await db.insert(heartbeatRuns).values({ id: runId, companyId: c.companyId, agentId: c.agentId, status: "running" });
-      expect(await pluginCallerForRun(db, { companyId: c.companyId, runId }))
-        .toEqual({ kind: "none", userId: null, agentId: c.agentId, origin: null });
+      expect(await pluginCallerForRun(db, { companyId: c.companyId, runId, proven: true }))
+        .toEqual({ kind: "none", userId: null, agentId: c.agentId, origin: null, people: [] });
       const started = await startRun({ ...c, cause: routine });
       const { runIdentityContexts } = await import("@paperclipai/db");
       await db.update(runIdentityContexts).set({ pluginCallerKind: null, pluginCallerOrigin: null })
         .where(eq(runIdentityContexts.id, started.context.id));
-      expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: started.runId })).kind).toBe("none");
+      expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: started.runId, proven: true })).kind).toBe("none");
       expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: "not-a-uuid" })).kind).toBe("none");
       expect((await pluginCallerForRun(db, { companyId: c.companyId, runId: null })).kind).toBe("none");
     });

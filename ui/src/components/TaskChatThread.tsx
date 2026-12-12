@@ -3062,6 +3062,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   const takeoverContent = selectedPendingInput ? (
     selectedPendingInput.kind === "runtime" ? (
       <TaskChatProtocolCard
+        key={selectedPendingInput.key}
         item={selectedPendingInput.item}
         presentation="takeover"
         draftKey={interactionDraftKey}
@@ -3071,6 +3072,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
       />
     ) : (
       <TaskChatInteractionCard
+        key={selectedPendingInput.key}
         item={{
           id: `interaction:${selectedPendingInput.interaction.id}`,
           kind: "interaction",
@@ -3585,6 +3587,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                       ) : null}
                       <div className="relative z-10">
                         <TaskChatComposer
+                          issueId={issueId}
                           onAdd={handleThreadAdd}
                           confirmedSubmissionIds={new Set(comments.filter((comment) =>
                             comment.authorUserId === currentUserId && comment.clientRequestId &&
