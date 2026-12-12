@@ -268,6 +268,18 @@ describe("drive_file_save into a product's folder", () => {
     expect(uploadsOf(google.files)[0]!.parents).toEqual([folderAt(google.files, `${LAYOUT.products}/Widget/${subfolder}`)!.id]);
   });
 
+  it.each([
+    ["video/mp4", "Marketing assets/Video"],
+    ["image/png", "Marketing assets/Images"],
+  ])("PAR-18721: Studio's legacy '02 Assets' save of %s into a product lands in %s, not Assets/Social", async (mimeType, folder) => {
+    const { google, kind, rows, saveDirect } = await setup();
+    await kind("p-prod", "product");
+    const r = await saveDirect({ projectId: "p-prod", subfolder: "02 Assets", mimeType, name: "2026-10-23 film v1.bin" });
+    expect(r).toMatchObject({ status: "saved", subfolder: folder });
+    expect(uploadsOf(google.files)[0]!.parents).toEqual([folderAt(google.files, `${LAYOUT.products}/Widget/${folder}`)!.id]);
+    expect(rows()[0]).toMatchObject({ subfolder: folder });
+  });
+
   it("a legacy alias that maps to a client-only name ('04 Reports' -> Deliverables) is invalid_subfolder for a product, with its options", async () => {
     const { google, kind, saveDirect } = await setup();
     await kind("p-prod", "product");
