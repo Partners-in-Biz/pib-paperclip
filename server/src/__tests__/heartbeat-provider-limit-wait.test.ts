@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRunEvents, heartbeatRuns, issues } from "@paperclipai/db";
+import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRunEvents, heartbeatRuns, issues, runIdentityContexts } from "@paperclipai/db";
 import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { createProviderLimitWait } from "../services/heartbeat/provider-limit-wait.js";
@@ -194,5 +194,82 @@ describePostgres("heartbeat provider usage limit wait", () => {
       schema: "paperclip.provider-failure.v1", provider: "anthropic", phase: "turn", category: "unknown",
       retryability: "unknown", message: "ACP agent reported a terminal limit failure." } } }]);
     expect(dispatched.has((await wake(unrelated)).id)).toBe(true);
+  }, 60_000);
+
+  it("preserves agent_service and person pluginCallerKind across provider_limit_wait -> provider_limit_retry", async () => {
+    // 1. agent_service (routine_schedule) run on a system-created issue (no responsibleUserId / createdByUserId).
+    const serviceFixture = await seed([rateLimited(16)]);
+    await db.update(issues).set({ responsibleUserId: null, createdByUserId: null }).where(eq(issues.id, serviceFixture.issueId));
+    const serviceFirst = await heartbeat.wakeup(serviceFixture.agentId, {
+      causingActor: systemCausingActor("routine_schedule"),
+      source: "automation",
+      triggerDetail: "system",
+      reason: "routine_schedule",
+      payload: { issueId: serviceFixture.issueId },
+      contextSnapshot: { issueId: serviceFixture.issueId },
+    });
+    expect(serviceFirst).not.toBeNull();
+    await heartbeat.drainActiveRunExecutions();
+    const [serviceDeferred] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, serviceFirst!.id));
+    expect(serviceDeferred).toMatchObject({ status: "cancelled", errorCode: "provider_limit_wait", activeIdentityContextId: null });
+
+    const serviceRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, serviceFixture.agentId));
+    const serviceRetry = serviceRuns.find((r) => r.status === "scheduled_retry")!;
+    expect(serviceRetry).toBeTruthy();
+
+    await db.update(heartbeatRuns)
+      .set({ startedAt: new Date(Date.now() - 3 * 60 * 60_000), finishedAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(heartbeatRuns.errorCode, "provider_session_open_rejected"));
+    expect((await heartbeat.promoteDueScheduledRetries(new Date(serviceRetry.scheduledRetryAt!.getTime() + 1))).runIds).toContain(serviceRetry.id);
+    await heartbeat.resumeQueuedRuns();
+    await heartbeat.drainActiveRunExecutions();
+
+    const [serviceResumed] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, serviceRetry.id));
+    expect(serviceResumed.status).toBe("succeeded");
+    expect(serviceResumed.activeIdentityContextId).toBeTruthy();
+    const [serviceIdentity] = await db.select().from(runIdentityContexts).where(eq(runIdentityContexts.id, serviceResumed.activeIdentityContextId!));
+    expect(serviceIdentity).toMatchObject({
+      pluginCallerKind: "agent_service",
+      pluginCallerUserId: null,
+      pluginCallerOrigin: "routine_schedule",
+    });
+
+    // 2. person run (user-created issue, system wake) deferred -> provider_limit_retry keeps person class.
+    const personFixture = await seed([rateLimited(16)]);
+    const memberId = `limit-user-${personFixture.companyId}`;
+    await db.update(issues).set({ responsibleUserId: null, createdByUserId: memberId }).where(eq(issues.id, personFixture.issueId));
+    const personFirst = await heartbeat.wakeup(personFixture.agentId, {
+      causingActor: systemCausingActor("blocked_issue_sweeper"),
+      source: "automation",
+      triggerDetail: "system",
+      reason: "blocked_issue_sweeper",
+      payload: { issueId: personFixture.issueId },
+      contextSnapshot: { issueId: personFixture.issueId },
+    });
+    expect(personFirst).not.toBeNull();
+    await heartbeat.drainActiveRunExecutions();
+    const [personDeferred] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, personFirst!.id));
+    expect(personDeferred).toMatchObject({ status: "cancelled", errorCode: "provider_limit_wait", activeIdentityContextId: null });
+
+    const personRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, personFixture.agentId));
+    const personRetry = personRuns.find((r) => r.status === "scheduled_retry")!;
+    expect(personRetry).toBeTruthy();
+
+    await db.update(heartbeatRuns)
+      .set({ startedAt: new Date(Date.now() - 3 * 60 * 60_000), finishedAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(heartbeatRuns.errorCode, "provider_session_open_rejected"));
+    expect((await heartbeat.promoteDueScheduledRetries(new Date(personRetry.scheduledRetryAt!.getTime() + 1))).runIds).toContain(personRetry.id);
+    await heartbeat.resumeQueuedRuns();
+    await heartbeat.drainActiveRunExecutions();
+
+    const [personResumed] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, personRetry.id));
+    expect(personResumed.status).toBe("succeeded");
+    expect(personResumed.activeIdentityContextId).toBeTruthy();
+    const [personIdentity] = await db.select().from(runIdentityContexts).where(eq(runIdentityContexts.id, personResumed.activeIdentityContextId!));
+    expect(personIdentity).toMatchObject({
+      pluginCallerKind: "person",
+      pluginCallerUserId: memberId,
+      pluginCallerOrigin: null,
+    });
   }, 60_000);
 });

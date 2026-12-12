@@ -96,7 +96,25 @@ export async function routeUnassignedAgentTodo(
       companyId,
     )
     .catch(() => undefined);
-  const wakeActor = event.actorId ? { actorAgentId: event.actorId } : undefined;
+  const payload =
+    event.payload && typeof event.payload === "object"
+      ? (event.payload as Record<string, unknown>)
+      : null;
+  const actorRunId =
+    typeof payload?.runId === "string" && payload.runId.trim()
+      ? payload.runId.trim()
+      : undefined;
+  const actorAgentId =
+    typeof event.actorId === "string" && event.actorId.trim()
+      ? event.actorId.trim()
+      : typeof payload?.agentId === "string" && payload.agentId.trim()
+        ? payload.agentId.trim()
+        : undefined;
+  const wakeActor = actorRunId
+    ? { actorRunId, ...(actorAgentId ? { actorAgentId } : {}) }
+    : actorAgentId
+      ? { actorAgentId }
+      : undefined;
   await wakeIssue(env.ctx, issue.id, companyId, "Unassigned todo auto-routed", wakeActor).catch(() => undefined);
 
   return { assigned: true, agentId: target.id, reason };
