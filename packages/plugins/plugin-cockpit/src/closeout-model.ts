@@ -66,6 +66,44 @@ export function humanWorkSql(alias: string): string {
   return `${kind} NOT LIKE 'plugin:%:operation' AND ${kind} NOT IN ('routine_execution', 'task_watchdog')`;
 }
 
+/**
+ * SQL for "this issue is public/open (readable by the Operator)": not marked
+ * private, not inside a private subtree (`privacy_root_issue_id`), and not
+ * inside a private project (`projects.visibility <> 'open'`).
+ */
+export function publicIssueSql(alias: string): string {
+  return `coalesce(${alias}.visibility, 'open') = 'open' AND ${alias}.privacy_root_issue_id IS NULL AND NOT EXISTS (SELECT 1 FROM public.projects _pp WHERE _pp.id = ${alias}.project_id AND _pp.company_id = ${alias}.company_id AND coalesce(_pp.visibility, 'open') <> 'open')`;
+}
+
+/**
+ * SQL for "this issue is not a planning-canvas board chat thread"
+ * (`origin_kind = 'planning_canvas'` and `origin_id = '<boardId>:chat'`).
+ * Board-chat threads are persistent chat containers, not epics to close out.
+ */
+export function nonBoardChatSql(alias: string): string {
+  return `NOT (coalesce(${alias}.origin_kind, '') = 'planning_canvas' AND coalesce(${alias}.origin_id, '') LIKE '%:chat')`;
+}
+
+/** SQL for issues eligible for an Operator close-out review: real human work, public/open, and not a board-chat thread. */
+export function reviewableIssueSql(alias: string): string {
+  return `${humanWorkSql(alias)} AND ${publicIssueSql(alias)} AND ${nonBoardChatSql(alias)}`;
+}
+
+/** Pure-model guard matching `publicIssueSql` + `nonBoardChatSql` for callers passing `TreeFacts` directly. */
+export function isPrivateOrBoardChat(issue: {
+  visibility?: string | null;
+  privacyRootIssueId?: string | null;
+  projectVisibility?: string | null;
+  originKind?: string | null;
+  originId?: string | null;
+}): boolean {
+  if (issue.visibility && issue.visibility !== "open") return true;
+  if (issue.privacyRootIssueId) return true;
+  if (issue.projectVisibility && issue.projectVisibility !== "open") return true;
+  if (issue.originKind === "planning_canvas" && typeof issue.originId === "string" && issue.originId.endsWith(":chat")) return true;
+  return false;
+}
+
 export interface ProjectFacts {
   projectId: string;
   name: string;
@@ -149,10 +187,16 @@ export interface TreeFacts {
   open: number;
   rootDone: boolean;
   lastCompleted: string | null;
+  visibility?: string | null;
+  privacyRootIssueId?: string | null;
+  projectVisibility?: string | null;
+  originKind?: string | null;
+  originId?: string | null;
 }
 
 /** An epic is finished when its root is done, at least `treeMinDescendants` issues sit under it, and everything under it is closed. */
 export function planTree(t: TreeFacts, now: Date): CloseoutPlan | null {
+  if (isPrivateOrBoardChat(t)) return null;
   const descendants = t.total - 1;
   if (!t.rootDone || t.open > 0 || descendants < CLOSEOUT.treeMinDescendants) return null;
   const age = (now.getTime() - ms(t.lastCompleted)) / DAY;

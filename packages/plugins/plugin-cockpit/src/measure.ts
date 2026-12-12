@@ -11,7 +11,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { readConfig } from "@partnersinbiz/pib-plugin-kit";
-import { humanWorkSql } from "./closeout-model.js";
+import { nonBoardChatSql, publicIssueSql, reviewableIssueSql } from "./closeout-model.js";
 import { FAILED_RUN } from "./merge.js";
 import type { Env } from "./env.js";
 import { message } from "./env.js";
@@ -393,9 +393,9 @@ export interface ScopeMeasure {
  */
 function memberCte(kind: "project" | "tree"): string {
   return kind === "project"
-    ? `member AS (SELECT i.id FROM public.issues i WHERE i.company_id = $3::uuid AND i.project_id = $4::uuid AND i.hidden_at IS NULL AND ${humanWorkSql("i")})`
-    : `tree AS (SELECT i.id, 0 AS depth FROM public.issues i WHERE i.company_id = $3::uuid AND i.id = $4::uuid
-                UNION ALL SELECT c.id, tree.depth + 1 FROM public.issues c JOIN tree ON c.parent_id = tree.id AND c.company_id = $5::uuid WHERE tree.depth < 20),
+    ? `member AS (SELECT i.id FROM public.issues i WHERE i.company_id = $3::uuid AND i.project_id = $4::uuid AND i.hidden_at IS NULL AND ${reviewableIssueSql("i")})`
+    : `tree AS (SELECT i.id, 0 AS depth FROM public.issues i WHERE i.company_id = $3::uuid AND i.id = $4::uuid AND ${publicIssueSql("i")} AND ${nonBoardChatSql("i")}
+                UNION ALL SELECT c.id, tree.depth + 1 FROM public.issues c JOIN tree ON c.parent_id = tree.id AND c.company_id = $5::uuid WHERE tree.depth < 20 AND ${reviewableIssueSql("c")}),
         member AS (SELECT id FROM tree)`;
 }
 

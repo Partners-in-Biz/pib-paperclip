@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLOSEOUT, closeoutContent, humanWorkSql, isEvergreen, planProject, planTree, type ProjectFacts, type TreeFacts } from "../src/closeout-model.js";
+import { CLOSEOUT, closeoutContent, humanWorkSql, isEvergreen, isPrivateOrBoardChat, nonBoardChatSql, planProject, planTree, publicIssueSql, reviewableIssueSql, type ProjectFacts, type TreeFacts } from "../src/closeout-model.js";
 import { emptyAggregate } from "../src/measure-model.js";
 
 const NOW = new Date("2026-10-03T12:00:00.000Z");
@@ -95,6 +95,23 @@ describe("what counts as work", () => {
     expect(sql).toBe("coalesce(i.origin_kind, 'manual') NOT LIKE 'plugin:%:operation' AND coalesce(i.origin_kind, 'manual') NOT IN ('routine_execution', 'task_watchdog')");
     expect(humanWorkSql("r")).toContain("coalesce(r.origin_kind, 'manual')");
   });
+
+  it("excludes private issues, private projects, and planning-canvas board-chat threads from close-out eligibility (PAR-19107)", () => {
+    expect(publicIssueSql("r")).toContain("coalesce(r.visibility, 'open') = 'open'");
+    expect(publicIssueSql("r")).toContain("r.privacy_root_issue_id IS NULL");
+    expect(publicIssueSql("r")).toContain("public.projects _pp");
+    expect(nonBoardChatSql("r")).toBe("NOT (coalesce(r.origin_kind, '') = 'planning_canvas' AND coalesce(r.origin_id, '') LIKE '%:chat')");
+    expect(reviewableIssueSql("r")).toContain(humanWorkSql("r"));
+    expect(reviewableIssueSql("r")).toContain(publicIssueSql("r"));
+    expect(reviewableIssueSql("r")).toContain(nonBoardChatSql("r"));
+
+    expect(isPrivateOrBoardChat({ visibility: "private" })).toBe(true);
+    expect(isPrivateOrBoardChat({ privacyRootIssueId: "root-1" })).toBe(true);
+    expect(isPrivateOrBoardChat({ projectVisibility: "private" })).toBe(true);
+    expect(isPrivateOrBoardChat({ originKind: "planning_canvas", originId: "c2f415e4:chat" })).toBe(true);
+    expect(isPrivateOrBoardChat({ visibility: "open", originKind: "planning_canvas", originId: "c2f415e4:handoff:v1" })).toBe(false);
+    expect(isPrivateOrBoardChat({ visibility: "open", originKind: "manual" })).toBe(false);
+  });
 });
 
 describe("a closed epic (tree review)", () => {
@@ -107,6 +124,11 @@ describe("a closed epic (tree review)", () => {
     expect(planTree(tree({ total: CLOSEOUT.treeMinDescendants }), NOW)).toBeNull(); // 2 under it: too small to be an epic
     expect(planTree(tree({ total: CLOSEOUT.treeMinDescendants + 1 }), NOW)).not.toBeNull();
     expect(planTree(tree({ lastCompleted: daysAgo(90) }), NOW)).toBeNull();
+    expect(planTree(tree({ visibility: "private" }), NOW)).toBeNull();
+    expect(planTree(tree({ privacyRootIssueId: "r1" }), NOW)).toBeNull();
+    expect(planTree(tree({ projectVisibility: "private" }), NOW)).toBeNull();
+    expect(planTree(tree({ originKind: "planning_canvas", originId: "c2f415e4:chat" }), NOW)).toBeNull();
+    expect(planTree(tree({ originKind: "planning_canvas", originId: "c2f415e4:handoff:v1" }), NOW)).not.toBeNull();
   });
 });
 
