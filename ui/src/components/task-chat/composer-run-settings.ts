@@ -17,13 +17,12 @@ export const EFFORT_LABELS: Record<string, string> = {
   xhigh: "Extra High", max: "Max", ultra: "Ultra",
 };
 
-const MODEL_ADAPTERS = new Set([
-  "claude_local", "codex_local", "opencode_local", "pi_local", "kimi_local",
-  "gemini_local", "cursor", "cursor_cloud", "grok_local", "hermes_local", "paperclip_runner",
+const NON_MODEL_ADAPTERS = new Set([
+  "process", "http", "openclaw_gateway", "hermes_gateway",
 ]);
 
 export function supportsComposerModel(agent: Agent | undefined): boolean {
-  return Boolean(agent && MODEL_ADAPTERS.has(agent.adapterType)
+  return Boolean(agent && agent.adapterType && !NON_MODEL_ADAPTERS.has(agent.adapterType)
     && !(agent.adapterType === "paperclip_runner" && agent.adapterConfig.provider === "muse"));
 }
 
@@ -99,7 +98,7 @@ export function readComposerRunSettings(overrides: IssueAssigneeAdapterOverrides
 
 function composerEffortKey(adapterType: string | undefined): string | null {
   if (adapterType === "codex_local" || adapterType === "paperclip_runner") return "modelReasoningEffort";
-  if (adapterType === "claude_local" || adapterType === "kimi_local") return "effort";
+  if (adapterType === "claude_local" || adapterType === "kimi_local" || adapterType === "antigravity_local") return "effort";
   if (adapterType === "grok_local") return "reasoningEffort";
   if (adapterType === "pi_local") return "thinking";
   if (adapterType === "opencode_local") return "variant";
