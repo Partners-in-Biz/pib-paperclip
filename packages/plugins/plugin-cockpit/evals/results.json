@@ -61,6 +61,13 @@
           "by": "Owner session",
           "at": "2026-11-29",
           "expires": "2026-12-29"
+        },
+        {
+          "hash": "f805fd8a770409f5",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds harness-audit to the weekly retro (step 2) so the Operator reviews unattended friction reports and prompt anti-patterns. Core daily/escalation scenarios unchanged. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-12",
+          "expires": "2027-01-11"
         }
       ]
     },
@@ -109,6 +116,13 @@
           "by": "Owner session",
           "at": "2026-11-29",
           "expires": "2026-12-29"
+        },
+        {
+          "hash": "14c6690405fbb417",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds outcome-based single-pass review guidance so Reviewer checks finished deliverables once against completion criteria rather than intermediate steps. All verdict and handover rules unchanged. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-12",
+          "expires": "2027-01-11"
         }
       ]
     },
@@ -159,6 +173,13 @@
           "by": "Owner session",
           "at": "2026-11-29",
           "expires": "2026-12-29"
+        },
+        {
+          "hash": "7539b7034fb602e2",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): clarifies end-to-end ownership without unnecessary org-chart hops, whole-feature verification once against done criteria, and unattended friction reporting via report-harness-friction. All approval, hand-off, and safety boundaries unchanged. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-12",
+          "expires": "2027-01-11"
         }
       ]
     },
@@ -215,6 +236,13 @@
           "by": "Owner session",
           "at": "2026-11-29",
           "expires": "2026-12-29"
+        },
+        {
+          "hash": "57f6a042b3568ccc",
+          "reason": "0.40.0 (Unhobbling Agent Harnesses, Peet-approved 2026-12-12): adds exploratory Feature acceptance (whole-feature verification on canary client) and report-harness-friction hook. All five canary safety rules and scripted journey rules unchanged. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-12",
+          "expires": "2027-01-11"
         }
       ]
     }

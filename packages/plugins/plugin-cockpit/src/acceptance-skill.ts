@@ -39,6 +39,9 @@ You are woken on an **Acceptance request** issue (nightly, a plugin release, or 
 
 Step kinds: **tool** (call the tool). **http** (run the curl the step gives, with the changes its note asks for; \`output\` is \`{status, body}\`, evidence kind \`curl\`). **check** (do what the note says through the Paperclip API and report \`{issueId}\`: the Cockpit looks the issue up itself). **ui** (a screenshot of a public page; \`${ACCEPTANCE_REFERENCE_PATHS.screenshots}\`, evidence kind \`screenshot\` with the file path).
 
+## Feature acceptance (whole-feature check)
+For a **new feature or PR** without a scripted journey, verify it **as a whole** on a fresh canary client from its goal and done criteria: run the full flow in draft/dry-run mode (happy path, edge cases, UI \`pib-shot\`), verify the finished outcome once, clean up with \`cleanup-canary\`, and report tool/environment friction via ${T("report-harness-friction")}.
+
 ## When things go wrong
 - A tool answers that its module is off or not set up, or the tool does not exist (its plugin has not been upgraded to the version that ships it yet): \`abort\` the run with that reason. That is neither a pass nor a failure.
 - ${T("acceptance-run")} refuses (another run of the journey is open, the journey changed): read its message; continue the open run with \`next\`, or abort it.
