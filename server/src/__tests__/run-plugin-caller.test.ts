@@ -227,6 +227,111 @@ describe("run plugin caller database support", () => {
       .toEqual({ kind: "none", userId: null, origin: null });
   });
 
+  it("provider_limit_retry preserves the original run's class when provider_limit_wait cancelled it before identity init", async () => {
+    const c = await company();
+
+    // 1. Agent service run deferred before initializeRunIdentity -> provider_limit_retry keeps agent_service + origin.
+    const deferredServiceId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredServiceId,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      status: "cancelled",
+      errorCode: "provider_limit_wait",
+      contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: routine },
+    });
+    const serviceRetry = await startRun({
+      ...c,
+      cause: routine,
+      retryOfRunId: deferredServiceId,
+    });
+    expect(caller(serviceRetry.context)).toEqual({ kind: "agent_service", userId: null, origin: "routine_schedule" });
+
+    // 2. Person run (user-requested wakeup, even when contextSnapshot wakeCause says system) deferred -> keeps person.
+    const userWakeId = randomUUID();
+    await db.insert(agentWakeupRequests).values({
+      id: userWakeId,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      source: "on_demand",
+      status: "cancelled",
+      requestedByActorType: "user",
+      requestedByActorId: "member-limit-1",
+    });
+    const deferredPersonWakeId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredPersonWakeId,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      status: "cancelled",
+      errorCode: "provider_limit_wait",
+      wakeupRequestId: userWakeId,
+      contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: routine },
+    });
+    const personWakeRetry = await startRun({
+      ...c,
+      cause: routine,
+      retryOfRunId: deferredPersonWakeId,
+    });
+    expect(caller(personWakeRetry.context)).toEqual({ kind: "person", userId: "member-limit-1", origin: null });
+
+    // 3. System wake on a user-created task deferred -> keeps task creator's person class.
+    const memberTask = await task(c.companyId, { createdByUserId: "member-limit-2" });
+    const deferredTaskRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredTaskRunId,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      status: "cancelled",
+      errorCode: "provider_limit_wait",
+      issueId: memberTask,
+      contextSnapshot: { issueId: memberTask, [WAKE_CAUSE_CONTEXT_KEY]: sweeper },
+    });
+    const taskRetry = await startRun({
+      ...c,
+      issueId: memberTask,
+      cause: sweeper,
+      retryOfRunId: deferredTaskRunId,
+    });
+    expect(caller(taskRetry.context)).toEqual({ kind: "person", userId: "member-limit-2", origin: null });
+
+    // 4. Chained provider_limit_wait deferrals (classed R0 -> deferred R1 -> retry R2) preserve R0's stored class.
+    const classedR0 = await startRun({ ...c, cause: { type: "user", userId: "member-limit-3" } });
+    const deferredR1Id = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredR1Id,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      status: "cancelled",
+      errorCode: "provider_limit_wait",
+      retryOfRunId: classedR0.runId,
+      contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: routine, retryOfRunId: classedR0.runId },
+    });
+    const chainedRetry = await startRun({
+      ...c,
+      cause: routine,
+      retryOfRunId: deferredR1Id,
+    });
+    expect(caller(chainedRetry.context)).toEqual({ kind: "person", userId: "member-limit-3", origin: null });
+
+    // 5. A deferred run whose own wake origin is refused (plugin_request) still fails closed as none.
+    const deferredRefusedId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: deferredRefusedId,
+      companyId: c.companyId,
+      agentId: c.agentId,
+      status: "cancelled",
+      errorCode: "provider_limit_wait",
+      contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "plugin_request" } },
+    });
+    const refusedRetry = await startRun({
+      ...c,
+      cause: { type: "system", origin: "plugin_request" },
+      retryOfRunId: deferredRefusedId,
+    });
+    expect(caller(refusedRetry.context)).toEqual({ kind: "none", userId: null, origin: "plugin_request" });
+  });
+
   describe("tenant", () => {
     it("a run of company A classed or read with company B's id is none", async () => {
       const a = await company();
