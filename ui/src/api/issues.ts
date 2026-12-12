@@ -289,7 +289,20 @@ function issueListSearchParams(filters?: IssueListFilters) {
   return params;
 }
 
+export interface TaskTakeOverTask {
+  issueId: string;
+  removedUserIds: string[];
+  removedUnprovenWrites: number;
+}
+
+export interface TaskTakeOverResponse {
+  issueId: string;
+  tasks: TaskTakeOverTask[];
+}
+
 export const issuesApi = {
+  /** Owner take-over (PAR-16697 stage 2). The server refuses anyone who is not a signed-in owner. */
+  takeOverAccess: (id: string) => api.post<TaskTakeOverResponse>(`/issues/${id}/access-people/take-over`, {}),
   inboxMine: (companyId: string, options?: RequestOptions) => {
     const path = `/companies/${companyId}/inbox/mine`;
     detachInflightGet(path);
