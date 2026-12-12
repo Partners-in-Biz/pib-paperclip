@@ -17,6 +17,7 @@ import { MEMORY_TOOL_DECLARATIONS } from "./memory/declarations.js";
 import { GROWTH_TOOLS } from "./growth-tool-declarations.js";
 import { OPS_TOOLS } from "./ops-tool-declarations.js";
 import { REVIEW_FINDING_TOOLS } from "./review-finding-declarations.js";
+import { HARNESS_TOOLS } from "./harness-tool-declarations.js";
 import { BANNED_WORDS_MAX, PROFILE_FIELDS } from "./profile-model.js";
 import { POLICY_CLASSES } from "./owner-defaults-model.js";
 
@@ -231,4 +232,5 @@ export const COCKPIT_TOOLS: PluginToolDeclaration[] = [
   ...REVIEW_FINDING_TOOLS,
   ...ACCESS_TOOLS,
   ...PAPER_TOOLS,
+  ...HARNESS_TOOLS,
 ];

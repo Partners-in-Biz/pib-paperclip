@@ -64,7 +64,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
     "tool:company-brief", "tool:health-issues", "tool:waiting-on-owner", "tool:agent-scorecards", "tool:repairs-list",
     "tool:governor-state", "tool:watchdog-findings", "tool:hosted-usage-list", "tool:memory-recall", "tool:memory-search",
     "tool:memory-review", "tool:measure-report", "tool:verification-month", "tool:improvement-list", "tool:goal-list", "tool:growth-ledger",
-    "tool:acceptance-report", "tool:skill-eval",
+    "tool:acceptance-report", "tool:skill-eval", "tool:harness-audit",
   ]),
   ...rows(SETTINGS_VIEW, ["tool:company-profile", "tool:credential-list", "tool:access-check"]),
   ...rows(SETTINGS_EDIT, [
@@ -76,7 +76,7 @@ export const COCKPIT_ACCESS_TABLE: AccessTable = Object.freeze({
   // Writes the seat's tool grant, so it changes access (PAR-16697 stage 3b, D1): no agent run passes it, the deciding seat included.
   "tool:access-grant": CHANGES_ACCESS(ADMIN_ONLY),
   ...rows(OWN_TASK_STEP, [
-    "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request",
+    "tool:ask-owner", "tool:decide", "tool:evidence-record", "tool:evidence-save", "tool:review-finding-record", "tool:review-outcome-set", "tool:access-request", "tool:report-harness-friction",
   ]),
   "tool:post-daily-brief": paper("create"),
   "tool:paper-assignment": paper("view"),

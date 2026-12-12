@@ -26,6 +26,11 @@ Every rule below was checked on 2026-10-06. If the code disagrees, trust the cod
 - Before you call work done, in each package you changed: `cd packages/plugins/<pkg> && corepack pnpm typecheck && corepack pnpm test && corepack pnpm build`. A change to `pib-plugin-kit` or `pib-plugin-ui` needs the same in every plugin that uses it. The kit's `test` also runs the contract tests that check skill text against the registered tools of every plugin.
 - CI (`PiB plugins CI`) runs the same three steps for every package on each PR. A red check blocks the merge.
 
+### Whole-feature verification & unhobbling
+- **Verify the finished feature as a whole** against clear completion criteria (end-to-end flow, UI render, RBAC/access guard, persistence, cross-plugin events, and canary cleanup) rather than running redundant per-step reviewers or micro-reviews on every subtask. Feed specific failures back with a bounded retry cap.
+- **Keep hard safety boundaries, prune process micromanagement.** Skills and agent instructions should state the goal, why it matters, completion criteria, and real boundaries (live DB isolation, canary-only testing, RBAC, additive migrations) — avoid rigid step-by-step recipes, "double-check your work" rituals, or shouting boosters (`IMPORTANT`/`CRITICAL`).
+- **Report harness friction.** In unattended runs, if a missing file, broken credential, silent tool failure, narrow tool, or contradictory skill blocks you, call `partnersinbiz.cockpit:report-harness-friction` so the Operator can fix the harness. Run `partnersinbiz.cockpit:harness-audit` to audit skills and friction trends.
+
 ### Local Paperclip servers never touch the live database (PAR-7750, 2026-11-04)
 Agent runs export `PAPERCLIP_CONFIG` and `PAPERCLIP_INSTANCE_ID` pointing at the live instance, and those override a worktree's `.paperclip/.env`. A server started with them connects to live, and its startup rewrites skills, grants and plugin rows with your branch's code. Stopping it doesn't undo that. On 4 Nov it took 4 minutes to break three skill rows.
 - **Start it with a clean environment:** `env -i PATH="$PATH" HOME="$HOME" PAPERCLIP_HOME=<worktree home> PAPERCLIP_INSTANCE_ID=<worktree instance> PAPERCLIP_CONFIG=<worktree config> <start command>`. Never start one with your run's environment, and never leave `DATABASE_URL` set.

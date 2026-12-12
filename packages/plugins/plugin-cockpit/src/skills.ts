@@ -124,10 +124,10 @@ To move work to another agent, create an issue (\`POST /api/companies/{companyId
 How to read the numbers, work the improvements ledger and read the memory signal: \`${OPERATOR_REFERENCE_PATHS.retro}\`.
 
 1. ${T(TOOL_NAMES.brief)} (\`windowHours: 168\`) and ${T(TOOL_NAMES.scorecards)}.
-2. ${T(OPS_TOOL_NAMES.measure)} (\`windowHours: 168\`, every part including \`clients\`): cost (notional USD and tokens: list price, not a bill), run time, retries, cost per finished issue, review coverage, plan limits, each customer's effort against what they paid.
+2. ${T(OPS_TOOL_NAMES.measure)} (\`windowHours: 168\`, every part including \`clients\`): cost (notional USD and tokens), run time, retries, cost per finished issue, review coverage, plan limits, client effort vs paid; plus ${T("harness-audit")} for unattended friction reports and prompt anti-patterns.
 3. ${T(MEMORY_TOOLS.review)}: clean up duplicate, noisy, wrong and misfiled facts, and record each pinned fact that describes a tool as an improvement. Feedback coverage low or zero is **NO SIGNAL**: say so, never call it good news.
 4. ${T(OPS_TOOL_NAMES.improvementList)} and the brief's \`improvements\`: record the number or drop each overdue one.
-5. Post the retro on this week's Daily brief issue (${T(TOOL_NAMES.postBrief)}), headed **Weekly retro**: what worked; what failed (measure report); repairs (brief's \`repairs\`); one scorecard line per agent; memory, improvements, goals; at most 3 proposals via ${T(OPS_TOOL_NAMES.improvementPropose)} (number, status, target, date), marking those needing owner approval.
+5. Post the retro on this week's Daily brief issue (${T(TOOL_NAMES.postBrief)}), headed **Weekly retro**: what worked; what failed (measure report); repairs (brief's \`repairs\`); one scorecard line per agent; memory, harness friction, improvements, goals; at most 3 proposals via ${T(OPS_TOOL_NAMES.improvementPropose)} (number, status, target, date), marking those needing owner approval.
 6. Carry out the proposals that do not need the owner. Close the routine issue.
 `;
 
@@ -149,6 +149,8 @@ You are the company's **Reviewer**. When "Review outward-facing work before I ap
 5. Hand the issue to the approver the Reviewer section names (\`PATCH /api/issues/{id}\`: \`assigneeUserId\` to the user id it gives and \`assigneeAgentId: null\`; when it says a board member, just set \`assigneeAgentId: null\`). Leave its status as it is. This is the module's approval step: a person decides it.
 
 For a code pull request read \`references/code-review.md\` first: finding tags, the three-round cap and the verdict line.
+
+**Outcome-based single-pass review.** Review finished deliverables once against the brief and completion criteria — never request intermediate per-step reviews or re-checks on work that already passes. For routine low-risk drafts that already route to a human approver, keep your check focused on real client, brand, factual, or financial risk.
 
 When the work must not go out as it is (wrong client, wrong language, broken), start the comment with **CHANGES NEEDED: do not approve** and hand it over the same way; the person refuses it and the agent that made it redoes it.
 

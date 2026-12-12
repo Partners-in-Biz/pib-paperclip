@@ -5,6 +5,7 @@ import { SKILLS } from "./skills.js";
 import { COCKPIT_TOOLS, TOOL_NAMES } from "./tools.js";
 import { OPS_TOOL_NAMES } from "./ops-tool-declarations.js";
 import { PAPER_TOOL_NAMES } from "./paper-tool-declarations.js";
+import { HARNESS_TOOL_NAMES } from "./harness-tool-declarations.js";
 import { DEFAULT_PAUSE_ORDER, DEFAULT_TRIGGER_FAILURES, DEFAULT_TRIGGER_AGENTS } from "./governor-model.js";
 
 export { JOBS, VERSION };
@@ -30,10 +31,10 @@ Never approve money or legal items, never change budgets, never send or publish 
 export const WEEKLY_ROUTINE_DESCRIPTION = `Weekly retro. Follow the ${SKILL_SLUGS.operator} skill.
 
 1. Call ${tool(TOOL_NAMES.brief)} with windowHours 168, and ${tool(TOOL_NAMES.scorecards)}.
-2. Call ${tool(OPS_TOOL_NAMES.measure)} (windowHours 168, parts agents, projects, trees, review, limits, clients): what the work cost (notional USD, tokens), how long runs take, retries and cancellations, cost per finished issue, code-review coverage and latency, runs that hit the plan limit, and each customer's effort against what they paid.
+2. Call ${tool(OPS_TOOL_NAMES.measure)} (windowHours 168, parts agents, projects, trees, review, limits, clients) and ${tool(HARNESS_TOOL_NAMES.audit)}: cost (notional USD, tokens), run time, retries, cost per finished issue, review coverage, plan limits, client effort vs paid, plus unattended harness friction and prompt anti-patterns.
 3. Call ${tool(MEMORY_TOOLS.review)}. Merge likely duplicates (keep the better one, mark the other superseded), fix or archive noisy and wrong facts, move company-wide facts that name a client to that client, record each pinned fact that describes a tool (\`skillCandidates\`) as an improvement, and note how briefs did. Feedback coverage low or zero is NO SIGNAL: say so, never count it as good news.
 4. Call ${tool(OPS_TOOL_NAMES.improvementList)} (open) and the brief's \`improvements\`: for each one past its re-check date record the number or drop it; say which recent ones improved, did not change or got worse.
-5. Post a "Weekly retro" with ${tool(TOOL_NAMES.postBrief)}: what worked, what failed (from the measure report, not only failed runs), one scorecard line per agent (runs, failures, notional spend, cost per finished issue, key quality metric), one line on company memory (facts, briefs, feedback coverage), one line on improvements, one line on goals, and at most 3 proposals (mark the ones that need the owner's yes). Record every proposal with ${tool(OPS_TOOL_NAMES.improvementPropose)}: the number it should move, where it stands, the target, the re-check date.
+5. Post a "Weekly retro" with ${tool(TOOL_NAMES.postBrief)}: what worked, what failed (from the measure report, not only failed runs), one scorecard line per agent (runs, failures, notional spend, cost per finished issue, key quality metric), one line on company memory (facts, briefs, feedback coverage), one line on harness friction, one line on improvements, one line on goals, and at most 3 proposals (mark the ones that need the owner's yes). Record every proposal with ${tool(OPS_TOOL_NAMES.improvementPropose)}: the number it should move, where it stands, the target, the re-check date.
 6. Carry out the proposals that do not need the owner, then close this issue.`;
 
 const instanceConfigSchema: JsonSchema = {

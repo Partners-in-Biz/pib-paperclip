@@ -35,6 +35,7 @@ import { buildSkillPolicy, isReflectionCoach } from "./skill-policy.js";
 import { ACCESS_TOOL_SET, handleAccessInventory, runAccessTool } from "./access.js";
 import { AGENT_TOOL_NAMES, runAgentTool } from "./agent-tools.js";
 import { REVIEW_FINDING_TOOL_SET, runReviewFindingTool } from "./review-findings.js";
+import { HARNESS_TOOL_SET, runHarnessTool } from "./harness-audit.js";
 import { AGENT_READ_TOOL_NAMES, runAgentReadTool } from "./agent-read-tools.js";
 import { onAskComment, onAskIssueUpdated, onEffectResult, openAskViews } from "./asks.js";
 import { ensureSetupIssue } from "./bootstrap.js";
@@ -789,7 +790,9 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
                     ? await runEvalTool(env, tool.name, params, run)
                     : REVIEW_FINDING_TOOL_SET.has(tool.name)
                       ? await runReviewFindingTool(env, tool.name, params, run)
-                      : await runTool(env, tool.name, params, run);
+                      : HARNESS_TOOL_SET.has(tool.name)
+                        ? await runHarnessTool(env, tool.name, params, run)
+                        : await runTool(env, tool.name, params, run);
       // A daily brief posted the old way is the morning paper too (Cockpit → Paper), so the owner has one whatever the Operator's instructions say.
       if (tool.name === TOOL_NAMES.postBrief && !(result as { error?: unknown }).error) {
         try {
