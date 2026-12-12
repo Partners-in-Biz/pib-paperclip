@@ -24,6 +24,7 @@ import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
 import { buildHostServices } from "../services/plugin-host-services.ts";
 import { classifyPluginCaller } from "../services/run-plugin-caller.ts";
+import { initializeRunIdentity } from "../services/run-identity.ts";
 import { WAKE_CAUSE_CONTEXT_KEY } from "../services/heartbeat/causing-actor.ts";
 
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async () => ({
@@ -133,6 +134,63 @@ const eventBusStub = {
     const result = await services().issues.requestWakeup({ issueId: s.issueId, companyId: s.companyId,
       reason: "Seat asked", actorRunId: runId, actorAgentId: s.agentId });
     expect((await causeAndClass(s.companyId, result.runId)).cause).toEqual({ type: "agent", agentId: s.agentId, runId });
+  });
+
+  it("Unassigned todo auto-routed with creating runId inherits creating run's class (agent_service and person)", async () => {
+    const s = await seed();
+    // 1. Creating run is an agent_service (routine_schedule) run -> routed wake classifies as agent_service.
+    const serviceRunId = await actingRun(s.companyId, s.agentId);
+    await db.update(heartbeatRuns)
+      .set({ contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: { type: "system", origin: "routine_schedule" } } })
+      .where(eq(heartbeatRuns.id, serviceRunId));
+    await initializeRunIdentity(db, {
+      companyId: s.companyId,
+      runId: serviceRunId,
+      responsibleUserId: "owner-user",
+      cause: "company_default",
+    });
+    const serviceWake = await services().issues.requestWakeup({
+      issueId: s.issueId,
+      companyId: s.companyId,
+      reason: "Unassigned todo auto-routed",
+      idempotencyKey: "auto-route-service",
+      actorRunId: serviceRunId,
+      actorAgentId: s.agentId,
+    });
+    expect(await causeAndClass(s.companyId, serviceWake.runId)).toEqual({
+      cause: { type: "agent", agentId: s.agentId, runId: serviceRunId },
+      kind: "agent_service",
+      userId: null,
+      origin: "routine_schedule",
+    });
+    await drainHeartbeatRunsToQuiescence(db, heartbeat);
+
+    // 2. Creating run is a limited member's person run -> routed wake stays that member's person run.
+    const p = await seed();
+    const personRunId = await actingRun(p.companyId, p.agentId);
+    await db.update(heartbeatRuns)
+      .set({ contextSnapshot: { [WAKE_CAUSE_CONTEXT_KEY]: { type: "user", userId: "member-no-grant" } } })
+      .where(eq(heartbeatRuns.id, personRunId));
+    await initializeRunIdentity(db, {
+      companyId: p.companyId,
+      runId: personRunId,
+      responsibleUserId: "owner-user",
+      cause: "company_default",
+    });
+    const personWake = await services().issues.requestWakeup({
+      issueId: p.issueId,
+      companyId: p.companyId,
+      reason: "Unassigned todo auto-routed",
+      idempotencyKey: "auto-route-person",
+      actorRunId: personRunId,
+      actorAgentId: p.agentId,
+    });
+    expect(await causeAndClass(p.companyId, personWake.runId)).toEqual({
+      cause: { type: "agent", agentId: p.agentId, runId: personRunId },
+      kind: "person",
+      userId: "member-no-grant",
+      origin: null,
+    });
   });
 
   it("the host-proven tool run is the cause when the plugin names none", async () => {

@@ -32,7 +32,9 @@ function makeEnv(opts: {
     return currentIssue ?? {};
   });
   const createComment = vi.fn(async () => ({}));
-  const requestWakeup = vi.fn(async () => ({}));
+  const requestWakeup = vi.fn<
+    (issueId: string, companyId: string, options?: Record<string, unknown>) => Promise<Record<string, unknown>>
+  >(async () => ({}));
   const env = {
     ctx: {
       issues: {
@@ -87,6 +89,42 @@ describe("routeUnassignedAgentTodo", () => {
       CO,
       expect.objectContaining({ reason: "Unassigned todo auto-routed" }),
     );
+  });
+
+  it("passes actorRunId and actorAgentId when issue.created carries payload.runId", async () => {
+    const { env, requestWakeup } = makeEnv({
+      issue: { id: "iss-1", status: "todo", projectId: "proj-1", assigneeAgentId: null, assigneeUserId: null },
+      project: { id: "proj-1", leadAgentId: "agent-marcus" },
+      agents: [{ id: "agent-marcus", name: "Marcus", role: "cto", status: "idle" }],
+    });
+
+    const res = await routeUnassignedAgentTodo(
+      env,
+      makeEvent({ actorId: "agent-owen", payload: { runId: "run-42", agentId: "agent-owen" } }),
+    );
+    expect(res).toEqual({ assigned: true, agentId: "agent-marcus", reason: "project lead" });
+    expect(requestWakeup).toHaveBeenCalledWith(
+      "iss-1",
+      CO,
+      expect.objectContaining({
+        reason: "Unassigned todo auto-routed",
+        actorAgentId: "agent-owen",
+        actorRunId: "run-42",
+      }),
+    );
+  });
+
+  it("keeps actorAgentId without fabricating actorRunId when payload.runId is absent", async () => {
+    const { env, requestWakeup } = makeEnv({
+      issue: { id: "iss-1", status: "todo", projectId: "proj-1", assigneeAgentId: null, assigneeUserId: null },
+      project: { id: "proj-1", leadAgentId: "agent-marcus" },
+      agents: [{ id: "agent-marcus", name: "Marcus", role: "cto", status: "idle" }],
+    });
+
+    await routeUnassignedAgentTodo(env, makeEvent({ actorId: "agent-owen", payload: {} }));
+    const wakeOpts = requestWakeup.mock.calls[0]?.[2];
+    expect(wakeOpts).toMatchObject({ reason: "Unassigned todo auto-routed", actorAgentId: "agent-owen" });
+    expect(wakeOpts).not.toHaveProperty("actorRunId");
   });
 
   it("falls back to active CEO when the project has no lead", async () => {
