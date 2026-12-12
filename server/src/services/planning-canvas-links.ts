@@ -32,6 +32,7 @@ import {
   lockPlanningCanvasBoardIssues,
 } from "./planning-canvas-comments.js";
 import { planningCanvasOpsService, type PlanningCanvasOpsActor } from "./planning-canvas-ops.js";
+import { agentTaskWriteFromActor } from "./issue-access-people.js";
 
 /**
  * Planning Canvas link nodes (plan PAR-13925 G, J.4, Q11, Q17; C8).
@@ -521,6 +522,7 @@ export function planningCanvasLinksService(db: Db, deps: PlanningCanvasLinksDeps
               createdByAgentId: caller.type === "agent" ? caller.id : null,
               actorRunId: ctx.actor.type === "agent" ? ctx.actor.runId ?? null : null,
               actorResponsibleUserId: ctx.actor.type === "agent" ? ctx.actor.onBehalfOfUserId ?? null : undefined,
+              agentWrite: agentTaskWriteFromActor(ctx.actor),
             } as Parameters<typeof issueSvc.create>[1],
             tx,
           )) as unknown as IssueRow;

@@ -3,7 +3,8 @@ import { DELIVERY_QUEUES } from "../services/delivery-work-notifications.js";
 import express from "express";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { activityLog, agentCommentary, documents, issueDocuments } from "@paperclipai/db";
+import { activityLog, agentCommentary, documents, issueDocuments, runAccessTasks } from "@paperclipai/db";
+import { listTaskPeople } from "../services/issue-access-people.js";
 import request from "supertest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
@@ -1241,6 +1242,15 @@ describe("personal Muse control plane",()=>{
     await db.update(companyMemberships).set({membershipRole:"viewer"}).where(and(eq(companyMemberships.companyId,f.company.id),eq(companyMemberships.principalId,f.operatorId)));
     await expect(f.broker.act(f.subject,{...command,requestId:randomUUID()})).rejects.toThrow("authority");
     expect(await db.select().from(issueComments).where(eq(issueComments.issueId,issue.id))).toHaveLength(1);
+  });
+  it("marks a task an idle command creates or comments on as an unproven agent write (no run proves it, PAR-17491)",async()=>{
+    const f=await fixture();const [commented]=await db.insert(issues).values({companyId:f.company.id,title:"Idle comment",status:"todo",assigneeAgentId:f.agent.id,responsibleUserId:f.operatorId}).returning();
+    const created=await f.broker.act(f.subject,{version:1,command:"task.create",requestId:randomUUID(),title:"Idle intake",description:"Ordinary task intake"});
+    await f.broker.act(f.subject,{version:1,command:"task.comment",requestId:randomUUID(),issueId:commented.id,body:"Idle coordination"});
+    for(const issueId of [String(created.issueId),commented.id]){
+      expect((await listTaskPeople(db,{companyId:f.company.id,issueId})).map(row=>row.kind)).toContain("unproven_write");
+      expect(await db.select().from(runAccessTasks).where(eq(runAccessTasks.issueId,issueId))).toEqual([]);
+    }
   });
   it.each(["agent","project"] as const)("quarantines idle Muse output and retains the resolved %s trust boundary",async source=>{
     const f=await fixture();
