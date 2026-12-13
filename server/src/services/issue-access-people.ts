@@ -328,7 +328,12 @@ export async function linkRunAtClassing(
   const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
   const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
   const sources = classingSourceRunIds(run, context, cause).filter((id) => isUuidLike(id));
-  const inherited = distinctIds((await Promise.all(sources.map((runId) => runAccessTaskIds(tx, { companyId: input.companyId, runId })))).flat());
+  const inheritedRaw: string[] = [];
+  for (const sourceRunId of sources) {
+    inheritedRaw.push(...await runAccessTaskIds(tx, { companyId: input.companyId, runId: sourceRunId }));
+  }
+  // Insert in canonical issueId order so FK KEY SHARE locks are acquired deterministically.
+  const inherited = distinctIds(inheritedRaw).sort();
   if (inherited.length > 0) {
     await tx.insert(runAccessTasks).values(inherited.map((issueId) => ({ companyId: input.companyId, runId: run.id, issueId })))
       .onConflictDoNothing();

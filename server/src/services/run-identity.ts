@@ -19,6 +19,25 @@ import { TASK_PERSON_IDENTITY_CAUSE, restrictedTaskPersonFor } from "./heartbeat
 import { classifyPluginCaller, PLUGIN_CALLER_VERSION, type PluginCallerClass } from "./run-plugin-caller.js";
 import { linkRunAtClassing } from "./issue-access-people.js";
 import { runPluginCallerShadowCheck } from "./plugin-caller-shadow-check.js";
+import { postgresErrorFields } from "./tool-access-policy.js";
+
+const RETRYABLE_RUN_IDENTITY_SQLSTATES = new Set(["40P01", "40001"]);
+const RUN_IDENTITY_INIT_ATTEMPTS = 3;
+const RUN_IDENTITY_RETRY_BACKOFF_MS = 50;
+
+async function retryTransientRunIdentityTx<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const { code } = postgresErrorFields(error);
+      if (attempt >= RUN_IDENTITY_INIT_ATTEMPTS || !code || !RETRYABLE_RUN_IDENTITY_SQLSTATES.has(code)) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RUN_IDENTITY_RETRY_BACKOFF_MS * attempt));
+    }
+  }
+}
 
 /** Resolve an explicit click from persisted receipts, never caller context or message authors. */
 export async function explicitOperatorRunIdentity(
@@ -266,7 +285,7 @@ export async function initializeRunIdentity(
     taskPersonId?: string | null;
   },
 ) {
-  return db.transaction(async (tx) => {
+  return retryTransientRunIdentityTx(() => db.transaction(async (tx) => {
     await lockIdentityTask(tx, input.companyId, input.runId);
     const [run] = await tx
       .select()
@@ -423,7 +442,7 @@ export async function initializeRunIdentity(
     // parent run) never puts its person on the task.
     await finishClassing(tx, current);
     return current;
-  });
+  }));
 }
 
 /** Caller holds the task and run row locks, in that order. Reserve before delivery so acquisitions cannot guess. */
