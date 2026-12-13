@@ -3,6 +3,7 @@ import {
   MEMBER_AGENT_NOT_LISTED_MESSAGE, MEMBER_RESTRICTED_AGENT_NOT_LISTED, MemberAgentNotListedError, runPersonMayUseAgent,
 } from "./member-agent-list.js";
 import { restrictedTaskPersonFor } from "./task-person.js";
+import { checkPrivateTaskExecutionAccess } from "../task-workspace-access.js";
 import { isMemberRestrictionUnavailable } from "../member-restriction/plugin-acting-person.js";
 import { CONTEXT_COMPACTION_WAKE_REASON, ContextCompactionError, isContextCompactionRun, readContextCompactionRequest } from "../context-compaction.js";
 import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
@@ -1448,6 +1449,39 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     // G20: the person may change at this re-derive; check his agent list too.
     if (responsibleUserId !== run.responsibleUserId &&
         !(await runMayStartForItsPerson(run, deferredPostCommitEffects, responsibleUserId))) return null;
+    if (run.invocationSource === "automation" && issueId) {
+      const privateAccessDenial = await checkPrivateTaskExecutionAccess(db, {
+        companyId: run.companyId,
+        agentId: run.agentId,
+        issueId,
+        onBehalfOfUserId: responsibleUserId,
+      });
+      if (privateAccessDenial) {
+        const now = new Date();
+        const cancelled = await setRunStatus(run.id, "cancelled", {
+          finishedAt: now,
+          error: privateAccessDenial.explanation,
+          errorCode: privateAccessDenial.reason,
+        });
+        if (cancelled) {
+          await setWakeupStatus(run.wakeupRequestId, "skipped", {
+            finishedAt: now,
+            error: privateAccessDenial.explanation,
+          });
+          await appendRunEvent(cancelled, {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "warn",
+            message: privateAccessDenial.explanation,
+          });
+          await releaseIssueExecutionAndPromote(cancelled, {
+            suppressImmediateRecovery: true,
+            deferredPostCommitEffects,
+          });
+        }
+        return null;
+      }
+    }
     // All ordinary and comment claims use the same company-scoped issue
     // lock. A batch may claim several runs before executeRun tracks any owner.
     async function lockIssueExecutionClaim(tx: Db) {
@@ -3738,6 +3772,30 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           releasePolicy: activePauseHold.releasePolicy,
           interaction: true,
         };
+      }
+    }
+
+    if (
+      source === "automation" &&
+      issueId &&
+      !durableRequest &&
+      !caseRequest &&
+      !dotRequest &&
+      !museRequest
+    ) {
+      const personId = await resolveQueuedRunPerson().catch(() => null);
+      const privateAccessDenial = await checkPrivateTaskExecutionAccess(db, {
+        companyId: agent.companyId,
+        agentId,
+        issueId,
+        projectId,
+        onBehalfOfUserId: personId,
+      });
+      if (privateAccessDenial) {
+        await writeSkippedRequest(privateAccessDenial.reason, {
+          error: privateAccessDenial.explanation,
+        });
+        return null;
       }
     }
 

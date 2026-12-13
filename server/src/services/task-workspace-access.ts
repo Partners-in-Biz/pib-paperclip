@@ -101,6 +101,114 @@ async function ownerRunMayUsePersonalTaskProject(
   return ownerDecision.allowed;
 }
 
+/**
+ * Lightweight admission/claim precheck for `automation` wakes on private issues
+ * or private projects (PAR-19108). Returns the exact privacy denial reason when
+ * workspace setup would inevitably fail with `setup_failed`, or `null` when
+ * access is allowed (or when the issue and project are both open).
+ */
+export async function checkPrivateTaskExecutionAccess(
+  db: Db | DbTransaction,
+  input: {
+    companyId: string;
+    agentId: string;
+    issueId: string;
+    projectId?: string | null;
+    onBehalfOfUserId?: string | null;
+  },
+): Promise<{ reason: "deny_issue_private" | "deny_project_private"; explanation: string } | null> {
+  const [task] = await db
+    .select({
+      id: issues.id,
+      visibility: issues.visibility,
+      projectId: issues.projectId,
+      executionWorkspaceId: issues.executionWorkspaceId,
+      projectWorkspaceId: issues.projectWorkspaceId,
+    })
+    .from(issues)
+    .where(and(eq(issues.id, input.issueId), eq(issues.companyId, input.companyId)))
+    .limit(1);
+  if (!task) return null;
+
+  const effectiveProjectId = task.projectId ?? input.projectId ?? null;
+  const [project] = effectiveProjectId
+    ? await db
+        .select({
+          id: projects.id,
+          visibility: projects.visibility,
+          personalOwnerUserId: projects.personalOwnerUserId,
+        })
+        .from(projects)
+        .where(and(eq(projects.id, effectiveProjectId), eq(projects.companyId, input.companyId)))
+        .limit(1)
+    : [];
+
+  if (task.visibility !== "private" && project?.visibility !== "private") {
+    return null;
+  }
+
+  const actor: AuthorizationActor = {
+    type: "agent",
+    source: "agent_key",
+    agentId: input.agentId,
+    companyId: input.companyId,
+    ...(input.onBehalfOfUserId ? { onBehalfOfUserId: input.onBehalfOfUserId } : {}),
+  };
+  const access = accessService(db as Db);
+
+  if (task.visibility === "private") {
+    const issueDecision = await access.decide({
+      actor,
+      action: "issue:read",
+      resource: { type: "issue", companyId: input.companyId, issueId: task.id },
+    });
+    if (!issueDecision.allowed && issueDecision.reason === "deny_issue_private") {
+      return { reason: "deny_issue_private", explanation: issueDecision.explanation };
+    }
+  }
+
+  if (project?.visibility === "private" && effectiveProjectId) {
+    let personalProjectExempt = false;
+    if (effectiveProjectId === task.projectId) {
+      const [workspace] = task.executionWorkspaceId
+        ? await db
+            .select({ projectId: executionWorkspaces.projectId, projectWorkspaceId: executionWorkspaces.projectWorkspaceId })
+            .from(executionWorkspaces)
+            .where(and(eq(executionWorkspaces.id, task.executionWorkspaceId), eq(executionWorkspaces.companyId, input.companyId)))
+            .limit(1)
+        : [];
+      const selectedSourceId = workspace?.projectWorkspaceId ?? task.projectWorkspaceId;
+      const [source] = selectedSourceId
+        ? await db
+            .select({ projectId: projectWorkspaces.projectId })
+            .from(projectWorkspaces)
+            .where(and(eq(projectWorkspaces.id, selectedSourceId), eq(projectWorkspaces.companyId, input.companyId)))
+            .limit(1)
+        : [];
+      if (effectiveProjectId !== workspace?.projectId && effectiveProjectId !== source?.projectId) {
+        personalProjectExempt = await ownerRunMayUsePersonalTaskProject(
+          db,
+          actor,
+          input.companyId,
+          effectiveProjectId,
+        );
+      }
+    }
+    if (!personalProjectExempt) {
+      const projectDecision = await access.decide({
+        actor,
+        action: "project:read",
+        resource: { type: "project", companyId: input.companyId, projectId: effectiveProjectId },
+      });
+      if (!projectDecision.allowed && projectDecision.reason === "deny_project_private") {
+        return { reason: "deny_project_private", explanation: projectDecision.explanation };
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function assertExecutionWorkspaceRecordAccess(
   db: Db | DbTransaction, actor: AuthorizationActor, companyId: string, workspaceId: string,
 ) {

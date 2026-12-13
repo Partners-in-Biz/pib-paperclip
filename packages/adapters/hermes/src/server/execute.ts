@@ -20,6 +20,7 @@
  */
 
 import { applyHeadlessEnv, detectInputRequired, stripInteractiveToolsets } from "./headless-input.js";
+import { classifyHermesProviderQuota, type HermesProviderQuotaFailure } from "./provider-quota.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -1250,13 +1251,31 @@ async function executeHermes(
   };
 
   const inputRequired = detectInputRequired(result.stdout || "", result.stderr || "");
+  let providerQuota: HermesProviderQuotaFailure | null = null;
   if (inputRequired) {
     executionResult.errorMessage = inputRequired;
     executionResult.errorCode = "hermes_input_required";
-  } else if (parsed.errorMessage) {
-    executionResult.errorMessage = parsed.errorMessage;
-  } else if (!result.timedOut && typeof result.exitCode === "number" && result.exitCode !== 0) {
-    executionResult.errorMessage = `Hermes exited with code ${result.exitCode}`;
+  } else {
+    if (parsed.errorMessage) {
+      executionResult.errorMessage = parsed.errorMessage;
+    } else if (!result.timedOut && typeof result.exitCode === "number" && result.exitCode !== 0) {
+      executionResult.errorMessage = `Hermes exited with code ${result.exitCode}`;
+    }
+    const runFailed =
+      !result.timedOut &&
+      (Boolean(parsed.errorMessage) || (typeof result.exitCode === "number" && result.exitCode !== 0));
+    if (runFailed) {
+      providerQuota = classifyHermesProviderQuota({
+        errorMessage: executionResult.errorMessage,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      });
+      if (providerQuota) {
+        executionResult.errorCode = providerQuota.errorCode;
+        executionResult.errorFamily = providerQuota.errorFamily;
+        executionResult.retryNotBefore = providerQuota.retryNotBefore;
+      }
+    }
   }
 
   if (parsed.usage) {
@@ -1291,6 +1310,18 @@ async function executeHermes(
     session_id: parsed.sessionId || null,
     usage: parsed.usage || null,
     cost_usd: parsed.costUsd ?? null,
+    ...(providerQuota
+      ? {
+          errorFamily: providerQuota.errorFamily,
+          ...(providerQuota.retryNotBefore
+            ? {
+                retryNotBefore: providerQuota.retryNotBefore,
+                transientRetryNotBefore: providerQuota.retryNotBefore,
+                providerQuotaRetryNotBefore: providerQuota.retryNotBefore,
+              }
+            : {}),
+        }
+      : {}),
     ...(echoOnly ? { agentPromptEchoWithheld: true } : {}),
     ...(stoppedTurn
       ? {
