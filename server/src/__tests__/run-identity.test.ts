@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agentWakeupRequests, agents, companies, applyPendingMigrations, createDb, closeRegisteredClients, heartbeatRuns, heartbeatRunEvents, issueComments, issueThreadInteractions, issues, secretAccessEvents } from "@paperclipai/db";
+import { agentWakeupRequests, agents, companies, applyPendingMigrations, createDb, closeRegisteredClients, heartbeatRuns, heartbeatRunEvents, issueComments, issueRelations, issueThreadInteractions, issues, runAccessTasks, secretAccessEvents } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { linkRunAtClassing } from "../services/issue-access-people.js";
+import { issueService } from "../services/issues.js";
 import { acceptSteeredIdentity, reconcileSteeredIdentity, captureRunIdentity, initializeRunIdentity, listRunIdentityContexts, rejectSteeredIdentity, reserveSteeredIdentity } from "../services/run-identity.js";
 
 const externalDatabaseUrl = process.env.PAPERCLIP_TEST_DATABASE_URL;
@@ -323,6 +325,136 @@ const support = externalDatabaseUrl ? { supported: true } : await getEmbeddedPos
     await db.insert(heartbeatRuns).values({ id: runId, companyId: input.companyId, agentId: input.agentId, status: "running" });
     const retry = await initializeRunIdentity(db, { companyId: input.companyId, runId, parentRunId: input.runId, responsibleUserId: "A", cause: "retry" });
     expect(retry.cause).toBe("company_default");
+  });
+
+  it("does not deadlock when linkRunAtClassing inherits a parent issue being marked blocked by the child (PAR-19147)", async () => {
+    const input = await seed();
+    const childAgentId = randomUUID();
+    const childIssueId = randomUUID();
+    const extraIssueA = randomUUID();
+    const extraIssueB = randomUUID();
+    const childRunId = randomUUID();
+    await db.insert(agents).values({
+      id: childAgentId, companyId: input.companyId, name: "Reviewer", role: "qa", adapterType: "codex_local",
+    });
+    await db.insert(issues).values([
+      { id: extraIssueA, companyId: input.companyId, title: "Extra A", status: "done" },
+      { id: extraIssueB, companyId: input.companyId, title: "Extra B", status: "done" },
+      { id: childIssueId, companyId: input.companyId, parentId: input.issueId, title: "Visual gate child", status: "todo", assigneeAgentId: childAgentId },
+    ]);
+    await db.insert(runAccessTasks).values([
+      { companyId: input.companyId, runId: input.runId, issueId: input.issueId },
+      { companyId: input.companyId, runId: input.runId, issueId: extraIssueA },
+      { companyId: input.companyId, runId: input.runId, issueId: extraIssueB },
+      { companyId: input.companyId, runId: input.runId, issueId: childIssueId },
+    ]);
+    await db.insert(heartbeatRuns).values({
+      id: childRunId,
+      companyId: input.companyId,
+      agentId: childAgentId,
+      status: "running",
+      contextSnapshot: {
+        issueId: childIssueId,
+        wakeReason: "issue_assigned",
+        wakeCause: { type: "agent", runId: input.runId, agentId: input.agentId },
+      },
+    });
+
+    const issuesSvc = issueService(db);
+    let parentUpdate: ReturnType<typeof issuesSvc.update> | undefined;
+    let updatedParent: Awaited<ReturnType<typeof issuesSvc.update>> | undefined;
+    try {
+      await db.transaction(async (tx) => {
+        // Mirrors initializeRunIdentity locking the child task + child run before linkRunAtClassing.
+        await tx.select({ id: issues.id }).from(issues).where(eq(issues.id, childIssueId)).for("no key update");
+        await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(eq(heartbeatRuns.id, childRunId)).for("no key update");
+        const [backend] = await tx.execute(sql`select pg_backend_pid() as pid`) as unknown as Array<{ pid: number }>;
+
+        // Concurrently, the causing run marks the parent issue blocked by the child issue.
+        parentUpdate = issuesSvc.update(input.issueId, {
+          status: "blocked",
+          blockedByIssueIds: [childIssueId],
+          actorAgentId: input.agentId,
+          actorRunId: input.runId,
+        });
+
+        // Wait until parentUpdate has locked the parent issue and is blocked waiting on childIssueId in syncBlockedByIssueIds.
+        let waiting = false;
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const [state] = await db.execute(sql`select exists (
+            select 1 from pg_stat_activity where ${backend.pid} = any(pg_blocking_pids(pid))
+          ) as waiting`) as unknown as Array<{ waiting: boolean }>;
+          if (state.waiting) { waiting = true; break; }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(waiting).toBe(true);
+
+        // Now linkRunAtClassing inserts inherited tasks (including input.issueId) into run_access_tasks.
+        await linkRunAtClassing(tx, { companyId: input.companyId, runId: childRunId });
+      });
+    } finally {
+      if (parentUpdate) updatedParent = await parentUpdate;
+    }
+
+    expect(updatedParent?.status).toBe("blocked");
+    const linked = await db.select({ issueId: runAccessTasks.issueId })
+      .from(runAccessTasks)
+      .where(eq(runAccessTasks.runId, childRunId));
+    expect(linked.map((row) => row.issueId).sort()).toEqual(
+      [input.issueId, extraIssueA, extraIssueB, childIssueId].sort(),
+    );
+    const blockers = await db.select({ issueId: issueRelations.issueId, relatedIssueId: issueRelations.relatedIssueId })
+      .from(issueRelations)
+      .where(eq(issueRelations.relatedIssueId, input.issueId));
+    expect(blockers).toEqual([{ issueId: childIssueId, relatedIssueId: input.issueId }]);
+  });
+
+  it("retries initializeRunIdentity on transient 40P01 deadlock without retrying non-retryable errors (PAR-19147)", async () => {
+    const input = await seed();
+    let deadlockAttempts = 0;
+    const retryingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return (...args: Parameters<typeof db.transaction>) => {
+            deadlockAttempts += 1;
+            if (deadlockAttempts === 1) {
+              const cause = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+              return Promise.reject(new Error('Failed query: insert into "run_access_tasks"', { cause }));
+            }
+            return target.transaction(...args);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const created = await initializeRunIdentity(retryingDb, {
+      ...input, messageIds: [], responsibleUserId: "A", cause: "instruction",
+    });
+    expect(deadlockAttempts).toBe(2);
+    expect(created.responsibleUserId).toBe("A");
+    const linked = await db.select({ issueId: runAccessTasks.issueId })
+      .from(runAccessTasks)
+      .where(eq(runAccessTasks.runId, input.runId));
+    expect(linked.map((row) => row.issueId)).toEqual([input.issueId]);
+
+    const second = await seed();
+    let fkAttempts = 0;
+    const failingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => {
+            fkAttempts += 1;
+            const cause = Object.assign(new Error("insert or update violates foreign key constraint"), { code: "23503" });
+            return Promise.reject(new Error('Failed query: insert into "run_access_tasks"', { cause }));
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    await expect(initializeRunIdentity(failingDb, {
+      ...second, messageIds: [], responsibleUserId: "A", cause: "instruction",
+    })).rejects.toThrow('Failed query: insert into "run_access_tasks"');
+    expect(fkAttempts).toBe(1);
   });
 
 });

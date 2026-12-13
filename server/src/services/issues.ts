@@ -7755,11 +7755,13 @@ export function issueService(db: Db) {
 
     if (deduped.length > 0) {
       const lockedIssueIds = [issueId, ...deduped].sort();
+      // NO KEY UPDATE serializes blocker graph mutations without blocking
+      // foreign-key KEY SHARE checks (e.g. run_access_tasks inserts in linkRunAtClassing).
       await dbOrTx.execute(
         sql`SELECT ${issues.id} FROM ${issues}
             WHERE ${and(eq(issues.companyId, companyId), inArray(issues.id, lockedIssueIds))}
             ORDER BY ${issues.id}
-            FOR UPDATE`,
+            FOR NO KEY UPDATE`,
       );
       const relatedIssues = await dbOrTx
         .select({ id: issues.id })
@@ -9870,7 +9872,7 @@ export function issueService(db: Db) {
       if (blockParentUntilDone) {
         await db.transaction(async tx => {
           await tx.select({ id: issues.id }).from(issues).where(and(
-            eq(issues.companyId, parent.companyId), eq(issues.id, parent.id))).for("update");
+            eq(issues.companyId, parent.companyId), eq(issues.id, parent.id))).for("no key update");
           const existingBlockers = await tx
             .select({ blockerIssueId: issueRelations.issueId })
             .from(issueRelations)
@@ -11827,11 +11829,14 @@ export function issueService(db: Db) {
         // The receipt baseline must be read under the same row lock as the
         // write. Otherwise a concurrent update can be mistaken for a change
         // made by this request.
+        // Issue updates never delete rows or change foreign-key target keys;
+        // NO KEY UPDATE serializes writers while allowing FK KEY SHARE checks
+        // (e.g. run_access_tasks inserts during concurrent run classing).
         const receiptExisting = await tx
           .select()
           .from(issues)
           .where(idPredicate)
-          .for("update")
+          .for("no key update")
           .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
         if (!receiptExisting) return null;
         // The move re-derived the source from a row read before this lock; a
