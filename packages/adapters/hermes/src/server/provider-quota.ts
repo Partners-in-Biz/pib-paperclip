@@ -9,7 +9,7 @@
  */
 
 const PROVIDER_QUOTA_RE =
-  /(?:you(?:'|’)ve\s+hit\s+your\s+(?:\w+\s+)?limit|session\s+limit\s+(?:reached|exceeded)|out\s+of\s+extra\s+usage|extra\s+usage\b|(?:claude\s+)?usage\s+(?:limit|cap)\s+(?:reached|exceeded)|(?:5[-\s]?hour|weekly)\s+limit\s+(?:reached|exceeded)|servicequotaexceededexception)/i;
+  /(?:you(?:'|’)ve\s+hit\s+your\s+(?:\w+\s+)?limit|session\s+limit\s+(?:reached|exceeded)|out\s+of\s+extra\s+usage|(?:claude\s+)?usage\s+(?:limit|cap)\s+(?:reached|exceeded)|(?:5[-\s]?hour|weekly)\s+limit\s+(?:reached|exceeded)|servicequotaexceededexception)/i;
 
 const CLOCK_RESET_RE =
   /(?:try\s+again\s+at|resets?(?:\s+at)?)\s+(\d{1,2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/i;

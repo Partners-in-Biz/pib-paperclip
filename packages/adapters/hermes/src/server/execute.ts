@@ -20,7 +20,7 @@
  */
 
 import { applyHeadlessEnv, detectInputRequired, stripInteractiveToolsets } from "./headless-input.js";
-import { classifyHermesProviderQuota } from "./provider-quota.js";
+import { classifyHermesProviderQuota, type HermesProviderQuotaFailure } from "./provider-quota.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -1251,7 +1251,7 @@ async function executeHermes(
   };
 
   const inputRequired = detectInputRequired(result.stdout || "", result.stderr || "");
-  let providerQuota = null;
+  let providerQuota: HermesProviderQuotaFailure | null = null;
   if (inputRequired) {
     executionResult.errorMessage = inputRequired;
     executionResult.errorCode = "hermes_input_required";

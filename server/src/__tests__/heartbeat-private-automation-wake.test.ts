@@ -24,6 +24,25 @@ import { heartbeatService } from "../services/heartbeat.js";
 import { issueService } from "../services/issues.js";
 import { systemCausingActor } from "../services/heartbeat/causing-actor.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { drainHeartbeatRunsToQuiescence } from "./helpers/drain-heartbeat-runs.js";
+
+const mockAdapterExecute = vi.hoisted(() => vi.fn(async () => ({
+  exitCode: 0,
+  signal: null,
+  timedOut: false,
+  errorMessage: null,
+  summary: "Private automation wake test run.",
+  provider: "test",
+  model: "test-model",
+})));
+
+vi.mock("../adapters/index.js", async () => {
+  const actual = await vi.importActual<typeof import("../adapters/index.js")>("../adapters/index.js");
+  return {
+    ...actual,
+    getServerAdapter: vi.fn(() => ({ supportsLocalAgentJwt: false, execute: mockAdapterExecute })),
+  };
+});
 
 const support = await getEmbeddedPostgresTestSupport();
 
@@ -90,6 +109,7 @@ const support = await getEmbeddedPostgresTestSupport();
 
   beforeEach(() => {
     vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "enforce");
+    mockAdapterExecute.mockClear();
   });
 
   afterEach(() => {
@@ -217,5 +237,79 @@ const support = await getEmbeddedPostgresTestSupport();
     if (run) {
       await heartbeat.cancelRun(run.id).catch(() => undefined);
     }
+    await drainHeartbeatRunsToQuiescence(db, heartbeat);
+  });
+
+  it("cancels a queued automation run at claim time when project access is revoked before dispatch", async () => {
+    const [project] = await db.insert(projects).values({
+      companyId,
+      name: "Project Made Private Before Claim",
+      visibility: "open",
+    }).returning();
+    await db.insert(projectAccessMembers).values({
+      companyId,
+      projectId: project!.id,
+      subjectType: "user",
+      subjectId: OWNER,
+      role: "owner",
+    });
+    const [issue] = await db.insert(issues).values({
+      companyId,
+      projectId: project!.id,
+      title: "Assigned issue whose project becomes private before claim",
+      status: "todo",
+      priority: "medium",
+      visibility: "private",
+      createdByUserId: OWNER,
+      responsibleUserId: OWNER,
+      assigneeAgentId: quinnId,
+    }).returning();
+
+    const [wake] = await db.insert(agentWakeupRequests).values({
+      companyId,
+      agentId: quinnId,
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_status_changed",
+      payload: { issueId: issue!.id },
+      status: "queued",
+      requestedByActorType: "system",
+      requestedByActorId: null,
+    }).returning();
+    const [queuedRun] = await db.insert(heartbeatRuns).values({
+      companyId,
+      agentId: quinnId,
+      scopeKind: "issue",
+      issueId: issue!.id,
+      invocationSource: "automation",
+      triggerDetail: "system",
+      status: "queued",
+      responsibleUserId: OWNER,
+      wakeupRequestId: wake!.id,
+      contextSnapshot: { issueId: issue!.id, wakeReason: "issue_status_changed" },
+    }).returning();
+    await db.update(agentWakeupRequests).set({ runId: queuedRun!.id }).where(eq(agentWakeupRequests.id, wake!.id));
+    await db.update(issues).set({ executionRunId: queuedRun!.id }).where(eq(issues.id, issue!.id));
+
+    // Project becomes private (and Quinn is not a member) after the run was queued, before claim.
+    await db.update(projects).set({ visibility: "private" }).where(eq(projects.id, project!.id));
+
+    const heartbeat = heartbeatService(db);
+    const started = await heartbeat.resumeQueuedRunsForAgent(companyId, quinnId);
+    expect(started).toEqual([]);
+
+    const [afterRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queuedRun!.id));
+    expect(afterRun).toMatchObject({
+      status: "cancelled",
+      errorCode: "deny_project_private",
+    });
+
+    const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake!.id));
+    expect(afterWake?.status).toBe("skipped");
+
+    const [afterIssue] = await db.select().from(issues).where(eq(issues.id, issue!.id));
+    expect(afterIssue?.executionRunId).toBeNull();
+
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
   });
 });

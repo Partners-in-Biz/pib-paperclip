@@ -92,6 +92,17 @@ describe("hermes-local provider_quota classification (PAR-19108)", () => {
     expect(result.errorFamily).toBeUndefined();
   });
 
+  it("does not classify a non-quota failure whose stdout merely mentions 'extra usage'", async () => {
+    childResult.stdout = "Docs check: billing guide explains extra usage tiers for enterprise plans.";
+    childResult.stderr = "Command failed with exit code 1";
+
+    const result = await execute(makeCtx() as never);
+
+    expect(result.errorCode).toBeUndefined();
+    expect(result.errorFamily).toBeUndefined();
+    expect(result.retryNotBefore).toBeUndefined();
+  });
+
   it("does not classify a successful run whose prose mentions quota limits", async () => {
     childResult.exitCode = 0;
     childResult.stdout = "Summary: investigated You've hit your weekly limit · resets 6am (UTC) in logs.\nsession_id: local-ok1";
