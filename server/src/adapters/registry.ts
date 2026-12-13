@@ -5,6 +5,7 @@ import { parseAdapterModelsEnv } from "../services/adapter-models-env.js";
 import { validateAiApiKey } from "../services/ai-api-key-test.js";
 import type { AdapterEnvironmentTestResult } from "@paperclipai/shared";
 import { stampClaudeAgentIdHeader } from "./claude-agent-id-header.js";
+import { boundExternalAdapterExecutionContext } from "./external-adapter-context-guard.js";
 import {
   buildSandboxNpmInstallCommand,
   getAdapterSessionManagement,
@@ -1076,6 +1077,7 @@ export function resolveExternalAdapterRegistration(
 ): ServerAdapterModule {
   return {
     ...externalAdapter,
+    execute: (ctx) => externalAdapter.execute(boundExternalAdapterExecutionContext(ctx)),
     sessionManagement:
       externalAdapter.sessionManagement
         ?? getAdapterSessionManagement(externalAdapter.type)
