@@ -1,4 +1,4 @@
-# PiB Connector protocol (v1, extended in 1.1.0, 1.2.0 and 1.3.0)
+# PiB Connector protocol (v1, extended in 1.1.0, 1.2.0, 1.3.0 and 1.3.1)
 
 The PiB Connector is a WordPress plugin installed once per client site. It lets
 Paperclip (the CRM plugin, `partnersinbiz.crm`) make a short, fixed list of SEO
@@ -166,11 +166,15 @@ Yoast classes exist (guarded; a failure is reported in `warnings`, never fatal).
 - Storage: post meta `_pib_schema` for a page, the option `pib_connector_schema_site`
   for the whole site.
 - Output:
-  - Yoast: appended to the Yoast graph with the `wpseo_schema_graph` filter. Each
-    piece gets `@id = <url>#pib-<id>` if it has none.
-  - RankMath: through the `rank_math/json_ld` filter.
+  - Yoast: merged into the Yoast graph with the `wpseo_schema_graph` filter.
+    Each piece gets `@id = <url>#pib-<id>` if it has none. When a piece's `@id`
+    matches an existing `@graph` node (exact string match), the piece merges
+    into that node in-place (shallow top-level overwrite; see 1.3.1 below);
+    otherwise it appends.
+  - RankMath: through the `rank_math/json_ld` filter (unchanged in 1.3.1;
+    `@id`-based merging is deferred).
   - No SEO plugin: one `<script type="application/ld+json">` with an `@graph` in
-    `wp_head`.
+    `wp_head`, merging matching `@id`s across site and page pieces.
 
 → `{ changeId, target, pieces }`
 
@@ -668,3 +672,27 @@ feature is on. It is printed at most once per request and filtered with `wp_kses
   main loop included, into a string before `<head>` is printed, so output from `loop_start` would
   land before `<!DOCTYPE html>`. The `wp_head` check stops that. Classic themes (Divi, Astra, the
   Genesis family and so on) run the loop after `wp_head` and show the intro.
+
+---
+
+# Version 1.3.1 changes
+
+No new endpoints (`connector.version` `1.3.1`, `connector.protocol` stays `"1.3"`).
+
+## `schema/set` `@id`-based `@graph` merge
+
+- **Yoast (`wpseo_schema_graph`):** Pieces from `current_pieces()` (`site` first, then `home`/`post`)
+  are merged into Yoast's `@graph` by exact-string `@id` match (no fuzzy URL normalisation).
+  - Matching nodes update in-place via shallow top-level key overwrite (never recursive merge):
+    omitted Yoast keys stay untouched; keys present in the piece overwrite wholesale (including
+    objects like `contactPoint` and empty strings like `description: ""`).
+  - `@type` rules: an existing `@type` array is preserved when the piece supplies a string `@type`
+    already present in that array (e.g. `["Organization", "LocalBusiness"]` + `"Organization"`);
+    all other combinations (string + string, array + string not in array, string/array + array)
+    let the piece's `@type` win.
+  - Pieces whose `@id` does not match any existing node append as before; pieces without `@id`
+    still receive `<url>#pib-<id>`.
+- **Standalone (`wp_head`, no SEO plugin):** Uses the same `@id` merge helper across `site` and
+  `home`/`post` pieces so matching `@id`s deduplicate with page pieces overriding site pieces.
+- **Rank Math (`rank_math/json_ld`):** Intentionally unchanged in 1.3.1; `@id`-based node merging
+  for Rank Math is deferred to a follow-up pending a captured Rank Math fixture.

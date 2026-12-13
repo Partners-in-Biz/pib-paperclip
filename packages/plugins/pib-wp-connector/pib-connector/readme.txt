@@ -4,7 +4,7 @@ Tags: seo, redirects, schema, maintenance
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,9 @@ users.
 3. Paste the key under Settings → PiB Connector and save.
 
 == Changelog ==
+
+= 1.3.1 =
+* Improved: JSON-LD schema pieces whose `@id` matches an existing Yoast `@graph` node (exact string match) now merge in-place via shallow top-level overwrite instead of appending a duplicate node, preserving omitted Yoast fields and existing `@type` arrays when the piece's string `@type` is already present. Standalone `wp_head` `@graph` output deduplicates matching `@id`s across site and page pieces. Rank Math `rank_math/json_ld` output is unchanged in 1.3.1.
 
 = 1.3.0 =
 * New: archive/get and archive/set (feature `content`): intro copy on category, tag and taxonomy archive pages, printed at the start or end of the main archive loop on page 1. Undoable. A term with no posts shows nothing; block themes show nothing (classic themes only).

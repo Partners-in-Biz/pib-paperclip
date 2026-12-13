@@ -310,14 +310,63 @@ class PIB_Connector_Schema {
 		return $out;
 	}
 
+	/**
+	 * Merge schema pieces into a @graph list by exact-string @id match.
+	 *
+	 * Matching nodes are updated in-place via shallow top-level key overwrite,
+	 * preserving omitted keys and keeping an existing @type array when a piece's
+	 * string @type is already a member of it. Non-matching pieces append.
+	 *
+	 * @param array $graph  Existing @graph nodes.
+	 * @param array $pieces Pieces to merge or append.
+	 * @return array
+	 */
+	private static function merge_into_graph( array $graph, array $pieces ) {
+		$by_id = array();
+		foreach ( $graph as $idx => $node ) {
+			if ( is_array( $node ) && isset( $node['@id'] ) && is_string( $node['@id'] ) && '' !== $node['@id'] ) {
+				if ( ! array_key_exists( $node['@id'], $by_id ) ) {
+					$by_id[ $node['@id'] ] = $idx;
+				}
+			}
+		}
+
+		foreach ( $pieces as $piece ) {
+			if ( ! is_array( $piece ) ) {
+				continue;
+			}
+			$id = ( isset( $piece['@id'] ) && is_string( $piece['@id'] ) && '' !== $piece['@id'] ) ? $piece['@id'] : null;
+			if ( null !== $id && array_key_exists( $id, $by_id ) ) {
+				$idx      = $by_id[ $id ];
+				$existing = $graph[ $idx ];
+				foreach ( $piece as $key => $value ) {
+					if ( '@type' === $key
+						&& isset( $existing['@type'] )
+						&& is_array( $existing['@type'] )
+						&& is_string( $value )
+						&& in_array( $value, $existing['@type'], true )
+					) {
+						continue;
+					}
+					$existing[ $key ] = $value;
+				}
+				$graph[ $idx ] = $existing;
+			} else {
+				$graph[] = $piece;
+				if ( null !== $id ) {
+					$by_id[ $id ] = array_key_last( $graph );
+				}
+			}
+		}
+
+		return $graph;
+	}
+
 	public static function filter_yoast_graph( $graph, $context = null ) {
 		if ( ! is_array( $graph ) ) {
 			return $graph;
 		}
-		foreach ( self::current_pieces() as $piece ) {
-			$graph[] = $piece;
-		}
-		return $graph;
+		return self::merge_into_graph( $graph, self::current_pieces() );
 	}
 
 	public static function filter_rankmath_json_ld( $data, $jsonld = null ) {
@@ -334,7 +383,7 @@ class PIB_Connector_Schema {
 		if ( 'none' !== PIB_Connector_SEO::adapter() ) {
 			return;
 		}
-		$pieces = self::current_pieces();
+		$pieces = self::merge_into_graph( array(), self::current_pieces() );
 		if ( empty( $pieces ) ) {
 			return;
 		}
