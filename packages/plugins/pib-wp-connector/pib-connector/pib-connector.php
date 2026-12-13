@@ -3,7 +3,7 @@
  * Plugin Name:       PiB Connector
  * Plugin URI:        https://partnersinbiz.online
  * Description:       Lets Partners in Biz (Paperclip CRM) make a short, fixed list of signed SEO and maintenance changes on this site. Every change is logged and can be undone.
- * Version:           1.3.0
+ * Version:           1.3.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Partners in Biz
@@ -26,7 +26,7 @@ if ( defined( 'PIB_CONNECTOR_VERSION' ) ) {
 // Nothing here depends on activation hooks: option defaults are applied lazily,
 // so the plugin also works when loaded from wp-content/mu-plugins by
 // mu-loader/pib-connector-loader.php.
-define( 'PIB_CONNECTOR_VERSION', '1.3.0' );
+define( 'PIB_CONNECTOR_VERSION', '1.3.1' );
 define( 'PIB_CONNECTOR_FILE', __FILE__ );
 define( 'PIB_CONNECTOR_DIR', __DIR__ );
 

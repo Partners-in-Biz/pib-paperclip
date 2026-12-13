@@ -84,6 +84,400 @@ pibt_test(
 );
 
 pibt_test(
+	'schema merge into real Agri Studies Yoast @graph by exact @id',
+	function () {
+		pibt_pair();
+		$GLOBALS['pibt']['adapter'] = 'yoast';
+		update_option( 'show_on_front', 'page' );
+		update_option( 'page_on_front', 5 );
+		pibt_add_post( 5, 'home' );
+
+		$yoast_graph = array(
+			array(
+				'@type'              => 'WebPage',
+				'@id'                => 'https://agristudies.co.za/',
+				'url'                => 'https://agristudies.co.za/',
+				'name'               => 'Agri Studies | Online Agricultural Courses & Certificates',
+				'isPartOf'           => array( '@id' => 'https://agristudies.co.za/#website' ),
+				'about'              => array( '@id' => 'https://agristudies.co.za/#organization' ),
+				'primaryImageOfPage' => array( '@id' => 'https://agristudies.co.za/#primaryimage' ),
+				'image'              => array( '@id' => 'https://agristudies.co.za/#primaryimage' ),
+				'thumbnailUrl'       => 'https://agristudies.co.za/AgriLogo.png',
+				'description'        => 'South Africa’s trusted online platform for accredited and certified agricultural education.',
+				'breadcrumb'         => array( '@id' => 'https://agristudies.co.za/#breadcrumb' ),
+				'inLanguage'         => 'en-US',
+			),
+			array(
+				'@type'      => 'ImageObject',
+				'inLanguage' => 'en-US',
+				'@id'        => 'https://agristudies.co.za/#primaryimage',
+				'url'        => 'https://agristudies.co.za/AgriLogo.png',
+				'contentUrl' => 'https://agristudies.co.za/AgriLogo.png',
+			),
+			array(
+				'@type'           => 'BreadcrumbList',
+				'@id'             => 'https://agristudies.co.za/#breadcrumb',
+				'itemListElement' => array(
+					array(
+						'@type'    => 'ListItem',
+						'position' => 1,
+						'name'     => 'Home',
+					),
+				),
+			),
+			array(
+				'@type'           => 'WebSite',
+				'@id'             => 'https://agristudies.co.za/#website',
+				'url'             => 'https://agristudies.co.za/',
+				'name'            => 'Agri Studies',
+				'description'     => '',
+				'publisher'       => array( '@id' => 'https://agristudies.co.za/#organization' ),
+				'potentialAction' => array(
+					array(
+						'@type'       => 'SearchAction',
+						'target'      => array(
+							'@type'       => 'EntryPoint',
+							'urlTemplate' => 'https://agristudies.co.za/?s={search_term_string}',
+						),
+						'query-input' => array(
+							'@type'         => 'PropertyValueSpecification',
+							'valueRequired' => true,
+							'valueName'     => 'search_term_string',
+						),
+					),
+				),
+				'inLanguage'      => 'en-US',
+			),
+			array(
+				'@type'  => 'Organization',
+				'@id'    => 'https://agristudies.co.za/#organization',
+				'name'   => 'Agri Studies',
+				'url'    => 'https://agristudies.co.za/',
+				'logo'   => array(
+					'@type'      => 'ImageObject',
+					'inLanguage' => 'en-US',
+					'@id'        => 'https://agristudies.co.za/#/schema/logo/image/',
+					'url'        => 'https://agristudies.co.za/wp-content/uploads/2026/02/AgriStudies_logo_transparent.png',
+					'contentUrl' => 'https://agristudies.co.za/wp-content/uploads/2026/02/AgriStudies_logo_transparent.png',
+					'width'      => 1024,
+					'height'     => 1024,
+					'caption'    => 'Agri Studies',
+				),
+				'image'  => array( '@id' => 'https://agristudies.co.za/#/schema/logo/image/' ),
+				'sameAs' => array( 'https://www.facebook.com/people/Agri-Studies-SA/100094292175821/' ),
+			),
+			array(
+				'@type'      => 'FAQPage',
+				'@id'        => 'https://agristudies.co.za/#pib-faq-home',
+				'mainEntity' => array(
+					array(
+						'@type'          => 'Question',
+						'name'           => 'Who should take AgriStudies courses?',
+						'acceptedAnswer' => array(
+							'@type' => 'Answer',
+							'text'  => 'AgriStudies courses are suitable for beginner farmers and farm managers.',
+						),
+					),
+				),
+			),
+		);
+
+		$desc = 'South Africa’s trusted online platform for accredited and certified agricultural education.';
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 5,
+					'id'     => 'org-details',
+					'piece'  => array(
+						'@type'        => 'Organization',
+						'@id'          => 'https://agristudies.co.za/#organization',
+						'description'  => $desc,
+						'contactPoint' => array(
+							'@type'       => 'ContactPoint',
+							'telephone'   => '+27645978183',
+							'contactType' => 'customer support',
+						),
+					),
+				)
+			),
+			'set org-details'
+		);
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 5,
+					'id'     => 'website-details',
+					'piece'  => array(
+						'@type'       => 'WebSite',
+						'@id'         => 'https://agristudies.co.za/#website',
+						'description' => $desc,
+					),
+				)
+			),
+			'set website-details'
+		);
+
+		$GLOBALS['pibt']['query'] = array( 'front_page' => true, 'home' => false, 'singular' => true, 'id' => 5 );
+		$merged = apply_filters( 'wpseo_schema_graph', $yoast_graph, null );
+
+		pibt_eq( 6, count( $merged ), 'no duplicate nodes appended' );
+
+		$orgs     = array();
+		$websites = array();
+		foreach ( $merged as $node ) {
+			if ( isset( $node['@type'] ) && 'Organization' === $node['@type'] ) {
+				$orgs[] = $node;
+			}
+			if ( isset( $node['@type'] ) && 'WebSite' === $node['@type'] ) {
+				$websites[] = $node;
+			}
+		}
+		pibt_eq( 1, count( $orgs ), 'single Organization node' );
+		pibt_eq( 1, count( $websites ), 'single WebSite node' );
+
+		// Merged in-place at Yoast's original indices.
+		pibt_assert( 'https://agristudies.co.za/#website' === $merged[3]['@id'], 'exact byte-for-byte WebSite @id' );
+		pibt_eq( 'Agri Studies', $merged[3]['name'], 'WebSite name preserved' );
+		pibt_eq( 'https://agristudies.co.za/', $merged[3]['url'], 'WebSite url preserved' );
+		pibt_eq( array( '@id' => 'https://agristudies.co.za/#organization' ), $merged[3]['publisher'], 'WebSite publisher preserved' );
+		pibt_eq( 'en-US', $merged[3]['inLanguage'], 'WebSite inLanguage preserved' );
+		pibt_eq( 1, count( $merged[3]['potentialAction'] ), 'WebSite potentialAction preserved' );
+		pibt_assert( is_string( $merged[3]['description'] ) && $desc === $merged[3]['description'], 'WebSite empty description overwritten with string' );
+
+		pibt_assert( 'https://agristudies.co.za/#organization' === $merged[4]['@id'], 'exact byte-for-byte Organization @id' );
+		pibt_eq( 'Agri Studies', $merged[4]['name'], 'Organization name preserved' );
+		pibt_eq( 'https://agristudies.co.za/', $merged[4]['url'], 'Organization url preserved' );
+		pibt_eq( 1024, $merged[4]['logo']['width'], 'Organization logo preserved' );
+		pibt_eq( array( '@id' => 'https://agristudies.co.za/#/schema/logo/image/' ), $merged[4]['image'], 'Organization image preserved' );
+		pibt_eq( array( 'https://www.facebook.com/people/Agri-Studies-SA/100094292175821/' ), $merged[4]['sameAs'], 'Organization sameAs preserved' );
+		pibt_eq( $desc, $merged[4]['description'], 'Organization description merged' );
+		pibt_eq(
+			array(
+				'@type'       => 'ContactPoint',
+				'telephone'   => '+27645978183',
+				'contactType' => 'customer support',
+			),
+			$merged[4]['contactPoint'],
+			'Organization contactPoint merged'
+		);
+
+		// Untouched sibling nodes.
+		pibt_eq( 'WebPage', $merged[0]['@type'], 'WebPage untouched' );
+		pibt_eq( 'ImageObject', $merged[1]['@type'], 'ImageObject untouched' );
+		pibt_eq( 'BreadcrumbList', $merged[2]['@type'], 'BreadcrumbList untouched' );
+		pibt_eq( 'FAQPage', $merged[5]['@type'], 'FAQPage untouched' );
+	}
+);
+
+pibt_test(
+	'schema merge @type combinations, shallow overwrite, append, synthetic @id and site+page order',
+	function () {
+		pibt_pair();
+		$GLOBALS['pibt']['adapter'] = 'yoast';
+		pibt_add_post( 20, 'services' );
+
+		$yoast = array(
+			array( '@id' => 'https://example.test/#t1', '@type' => 'Organization', 'keep' => 1 ),
+			array( '@id' => 'https://example.test/#t2', '@type' => array( 'Organization', 'LocalBusiness' ), 'keep' => 2 ),
+			array( '@id' => 'https://example.test/#t3', '@type' => array( 'Organization', 'LocalBusiness' ), 'keep' => 3 ),
+			array( '@id' => 'https://example.test/#t4', '@type' => 'Organization', 'keep' => 4 ),
+			array( '@id' => 'https://example.test/#t5', '@type' => array( 'Organization', 'LocalBusiness' ), 'keep' => 5 ),
+			array(
+				'@id'          => 'https://example.test/#shallow',
+				'@type'        => 'Organization',
+				'name'         => 'Original Name',
+				'description'  => 'Non-empty',
+				'contactPoint' => array(
+					'@type'     => 'ContactPoint',
+					'telephone' => '+27110000000',
+					'areaServed' => 'ZA',
+				),
+			),
+		);
+
+		// All 5 @type rules.
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 't1', 'piece' => array( '@id' => 'https://example.test/#t1', '@type' => 'LocalBusiness' ) ) ), 't1' );
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 't2', 'piece' => array( '@id' => 'https://example.test/#t2', '@type' => 'Organization' ) ) ), 't2' );
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 't3', 'piece' => array( '@id' => 'https://example.test/#t3', '@type' => 'EducationalOrganization' ) ) ), 't3' );
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 't4', 'piece' => array( '@id' => 'https://example.test/#t4', '@type' => array( 'Organization', 'EducationalOrganization' ) ) ) ), 't4' );
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 't5', 'piece' => array( '@id' => 'https://example.test/#t5', '@type' => array( 'Organization', 'EducationalOrganization' ) ) ) ), 't5' );
+
+		// Shallow overwrite: contactPoint replaced wholesale, description overwritten with "".
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 20,
+					'id'     => 'shallow',
+					'piece'  => array(
+						'@id'          => 'https://example.test/#shallow',
+						'@type'        => 'Organization',
+						'description'  => '',
+						'contactPoint' => array(
+							'@type'       => 'ContactPoint',
+							'telephone'   => '+27220000000',
+							'contactType' => 'sales',
+						),
+					),
+				)
+			),
+			'shallow'
+		);
+
+		// Non-matching @id (including exact-string trailing-slash mismatch) appends.
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 'nomatch', 'piece' => array( '@id' => 'https://example.test/#t1/', '@type' => 'Organization', 'name' => 'Slash Mismatch' ) ) ), 'nomatch' );
+
+		// Missing @id gets synthetic #pib-<id> and appends.
+		pibt_ok( pibt_call( 'schema/set', array( 'postId' => 20, 'id' => 'noid', 'piece' => array( '@type' => 'Service', 'name' => 'Consulting' ) ) ), 'noid' );
+
+		// site + page merge order on same @id: site runs first, page overrides site.
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'site'  => true,
+					'id'    => 'site-org',
+					'piece' => array(
+						'@id'          => 'https://example.test/#t1',
+						'@type'        => 'Organization',
+						'fromSite'     => 'kept',
+						'sharedField'  => 'from-site',
+					),
+				)
+			),
+			'site piece'
+		);
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 20,
+					'id'     => 'page-org',
+					'piece'  => array(
+						'@id'         => 'https://example.test/#t1',
+						'@type'       => 'LocalBusiness',
+						'sharedField' => 'from-page',
+						'fromPage'    => 'added',
+					),
+				)
+			),
+			'page piece'
+		);
+
+		$GLOBALS['pibt']['query'] = array( 'front_page' => false, 'home' => false, 'singular' => true, 'id' => 20 );
+		$out = apply_filters( 'wpseo_schema_graph', $yoast, null );
+
+		// 6 original Yoast nodes + 2 appended (nomatch, noid).
+		pibt_eq( 8, count( $out ), '6 merged in-place + 2 appended' );
+
+		pibt_eq( 'LocalBusiness', $out[0]['@type'], '1: string + string -> piece wins' );
+		pibt_eq( 1, $out[0]['keep'], 't1 Yoast field preserved' );
+		pibt_eq( 'kept', $out[0]['fromSite'], 'site-only field preserved after page merge' );
+		pibt_eq( 'from-page', $out[0]['sharedField'], 'page overrides site on same @id' );
+		pibt_eq( 'added', $out[0]['fromPage'], 'page-only field merged' );
+
+		pibt_eq( array( 'Organization', 'LocalBusiness' ), $out[1]['@type'], '2: array + string in array -> keep existing array' );
+		pibt_eq( 2, $out[1]['keep'], 't2 Yoast field preserved' );
+
+		pibt_eq( 'EducationalOrganization', $out[2]['@type'], '3: array + string not in array -> piece wins' );
+		pibt_eq( 3, $out[2]['keep'], 't3 Yoast field preserved' );
+
+		pibt_eq( array( 'Organization', 'EducationalOrganization' ), $out[3]['@type'], '4: string + array -> piece wins' );
+		pibt_eq( 4, $out[3]['keep'], 't4 Yoast field preserved' );
+
+		pibt_eq( array( 'Organization', 'EducationalOrganization' ), $out[4]['@type'], '5: array + array -> piece wins' );
+		pibt_eq( 5, $out[4]['keep'], 't5 Yoast field preserved' );
+
+		pibt_eq( 'Original Name', $out[5]['name'], 'shallow: omitted key preserved' );
+		pibt_assert( '' === $out[5]['description'], 'shallow: description overwritten wholesale with empty string' );
+		pibt_eq(
+			array(
+				'@type'       => 'ContactPoint',
+				'telephone'   => '+27220000000',
+				'contactType' => 'sales',
+			),
+			$out[5]['contactPoint'],
+			'shallow: contactPoint replaced wholesale (old areaServed gone)'
+		);
+
+		pibt_eq( 'https://example.test/#t1/', $out[6]['@id'], 'exact-string mismatch appended' );
+		pibt_eq( 'https://example.test/services/#pib-noid', $out[7]['@id'], 'missing @id synthetic #pib-<id> appended' );
+	}
+);
+
+pibt_test(
+	'schema standalone print_head_graph deduplicates matching @id across site and page',
+	function () {
+		pibt_pair();
+		$GLOBALS['pibt']['adapter'] = 'none';
+		pibt_add_post( 30, 'contact' );
+
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'site'  => true,
+					'id'    => 'org',
+					'piece' => array(
+						'@id'         => 'https://example.test/#organization',
+						'@type'       => array( 'Organization', 'LocalBusiness' ),
+						'name'        => 'Example Co',
+						'description' => 'Site description',
+					),
+				)
+			),
+			'site org'
+		);
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 30,
+					'id'     => 'org-page',
+					'piece'  => array(
+						'@id'         => 'https://example.test/#organization',
+						'@type'       => 'Organization',
+						'description' => 'Page override',
+						'telephone'   => '+27123456789',
+					),
+				)
+			),
+			'page org'
+		);
+		pibt_ok(
+			pibt_call(
+				'schema/set',
+				array(
+					'postId' => 30,
+					'id'     => 'faq',
+					'piece'  => array(
+						'@type' => 'FAQPage',
+					),
+				)
+			),
+			'page faq'
+		);
+
+		$GLOBALS['pibt']['query'] = array( 'front_page' => false, 'home' => false, 'singular' => true, 'id' => 30 );
+		ob_start();
+		PIB_Connector_Schema::print_head_graph();
+		$html = ob_get_clean();
+
+		pibt_assert( 1 === preg_match( '/<script[^>]*>(.*)<\/script>/s', $html, $m ), 'script extracted' );
+		$decoded = json_decode( $m[1], true );
+		pibt_eq( 2, count( $decoded['@graph'] ), 'matching @id deduplicated into 2 graph nodes' );
+		pibt_eq( 'https://example.test/#organization', $decoded['@graph'][0]['@id'], 'merged node @id' );
+		pibt_eq( array( 'Organization', 'LocalBusiness' ), $decoded['@graph'][0]['@type'], 'array @type preserved in standalone merge' );
+		pibt_eq( 'Example Co', $decoded['@graph'][0]['name'], 'site name preserved' );
+		pibt_eq( 'Page override', $decoded['@graph'][0]['description'], 'page overrides site description' );
+		pibt_eq( '+27123456789', $decoded['@graph'][0]['telephone'], 'page field added' );
+		pibt_eq( 'https://example.test/contact/#pib-faq', $decoded['@graph'][1]['@id'], 'synthetic @id appended' );
+	}
+);
+
+pibt_test(
 	'redirects: normalisation, loops, 410, delete, undo',
 	function () {
 		pibt_pair();

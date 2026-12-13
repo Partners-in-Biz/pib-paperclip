@@ -41,7 +41,7 @@ function pibt_self_setup() {
 	pibt_pair();
 	$GLOBALS['pibt']['scan_plugins'] = true;
 	mkdir( WP_PLUGIN_DIR . '/pib-connector/includes', 0777, true );
-	file_put_contents( WP_PLUGIN_DIR . '/pib-connector/pib-connector.php', pibt_header( '1.3.0' ) . "// installed\n" );
+	file_put_contents( WP_PLUGIN_DIR . '/pib-connector/pib-connector.php', pibt_header( '1.3.1' ) . "// installed\n" );
 	file_put_contents( WP_PLUGIN_DIR . '/pib-connector/includes/class-x.php', "<?php // old\n" );
 }
 
@@ -61,9 +61,9 @@ pibt_test(
 		pibt_self_setup();
 		$sha = pibt_self_offer( pibt_connector_zip( '1.4.0' ) );
 		$r   = pibt_ok( pibt_call( 'self/update', array( 'zipUrl' => PIBT_SELF_URL, 'sha256' => strtoupper( $sha ), 'reason' => 'upgrade' ) ), 'update' );
-		pibt_eq( array( 'version' => '1.3.0' ), $r['before'], 'before' );
+		pibt_eq( array( 'version' => '1.3.1' ), $r['before'], 'before' );
 		pibt_eq( array( 'version' => '1.4.0' ), $r['after'], 'after' );
-		pibt_assert( 1 === preg_match( '/^pib-connector-1\.3\.0-[0-9]{14}$/', $r['backupId'] ), 'backup id: ' . $r['backupId'] );
+		pibt_assert( 1 === preg_match( '/^pib-connector-1\.3\.1-[0-9]{14}$/', $r['backupId'] ), 'backup id: ' . $r['backupId'] );
 		pibt_eq( '1.4.0', pibt_self_version(), 'files replaced' );
 		pibt_eq( "<?php // 1.4.0\n", file_get_contents( WP_PLUGIN_DIR . '/pib-connector/includes/class-x.php' ), 'includes replaced' );
 
@@ -71,13 +71,13 @@ pibt_test(
 		pibt_assert( is_file( $backup ), 'backup zip written' );
 		$z = new ZipArchive();
 		$z->open( $backup );
-		pibt_assert( false !== strpos( $z->getFromName( 'pib-connector/pib-connector.php' ), 'Version:           1.3.0' ), 'backup holds the old version' );
+		pibt_assert( false !== strpos( $z->getFromName( 'pib-connector/pib-connector.php' ), 'Version:           1.3.1' ), 'backup holds the old version' );
 		$z->close();
 		pibt_assert( is_file( WP_CONTENT_DIR . '/pib-connector-backups/.htaccess' ), 'backup folder protected' );
 
 		$log = pibt_ok( pibt_call( 'log', array( 'limit' => 1 ) ), 'log' );
 		pibt_eq( 'self/update', $log['changes'][0]['endpoint'], 'logged' );
-		pibt_eq( '1.3.0', $log['changes'][0]['before']['version'], 'log before' );
+		pibt_eq( '1.3.1', $log['changes'][0]['before']['version'], 'log before' );
 		pibt_eq( $r['backupId'], $log['changes'][0]['after']['backupId'], 'log carries the backup id' );
 		pibt_eq( 'upgrade', $log['changes'][0]['reason'], 'reason' );
 		pibt_err( pibt_call( 'undo', array( 'changeId' => $r['changeId'] ) ), 422, 'pib_not_undoable', 'use self/rollback' );
@@ -112,7 +112,7 @@ pibt_test(
 		pibt_err( pibt_call( 'self/update', array_merge( $base, array( 'zipUrl' => 'https://paperclip.partnersinbiz.online/missing.zip' ) ) ), 502, 'pib_update_failed', 'download failed' );
 
 		// Same and lower versions.
-		foreach ( array( '1.3.0', '1.0.9', '0.9' ) as $v ) {
+		foreach ( array( '1.3.1', '1.3.0', '1.0.9', '0.9' ) as $v ) {
 			$s = pibt_self_offer( pibt_connector_zip( $v ) );
 			pibt_err( pibt_call( 'self/update', array_merge( $base, array( 'sha256' => $s ) ) ), 422, 'pib_downgrade', "version $v refused" );
 		}
@@ -162,7 +162,7 @@ pibt_test(
 		$e = pibt_call( 'self/update', array( 'zipUrl' => PIBT_SELF_URL, 'sha256' => $sha, 'reason' => 'r' ) );
 		pibt_err( $e, 502, 'pib_update_failed', 'install failed' );
 		pibt_assert( false !== strpos( $e[1]['message'], 'previous version was restored' ), 'message: ' . $e[1]['message'] );
-		pibt_eq( '1.3.0', pibt_self_version(), 'old version back on disk' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'old version back on disk' );
 		pibt_eq( "<?php // old\n", file_get_contents( WP_PLUGIN_DIR . '/pib-connector/includes/class-x.php' ), 'old files back' );
 		$log = pibt_ok( pibt_call( 'log', array( 'limit' => 5 ) ), 'log' );
 		pibt_eq( array(), $log['changes'], 'a failed update is not logged as a change' );
@@ -171,7 +171,7 @@ pibt_test(
 		$GLOBALS['pibt']['upgrader_fail'] = 2;
 		$e = pibt_call( 'self/update', array( 'zipUrl' => PIBT_SELF_URL, 'sha256' => $sha, 'reason' => 'r' ) );
 		pibt_err( $e, 502, 'pib_update_failed', 'both upgrader runs failed' );
-		pibt_eq( '1.3.0', pibt_self_version(), 'restored through unzip_file' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'restored through unzip_file' );
 
 		// A zip whose main file claims a different version than announced never counts as success.
 		$GLOBALS['pibt']['upgrader_fail'] = 0;
@@ -189,8 +189,8 @@ pibt_test(
 		pibt_eq( '1.4.0', pibt_self_version(), 'on 1.4.0' );
 
 		$rb = pibt_ok( pibt_call( 'self/rollback', array( 'backupId' => $up['backupId'], 'reason' => 'bad release' ) ), 'rollback' );
-		pibt_eq( '1.3.0', $rb['restoredVersion'], 'restoredVersion' );
-		pibt_eq( '1.3.0', pibt_self_version(), 'old files back' );
+		pibt_eq( '1.3.1', $rb['restoredVersion'], 'restoredVersion' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'old files back' );
 		pibt_eq( "<?php // old\n", file_get_contents( WP_PLUGIN_DIR . '/pib-connector/includes/class-x.php' ), 'includes restored' );
 		pibt_eq( 2, count( glob( WP_CONTENT_DIR . '/pib-connector-backups/*.zip' ) ), 'the version being replaced was backed up too' );
 		$log = pibt_ok( pibt_call( 'log', array( 'limit' => 1 ) ), 'log' );
@@ -206,7 +206,7 @@ pibt_test(
 		$GLOBALS['pibt']['upgrader_fail'] = 1;
 		$e = pibt_call( 'self/rollback', array( 'backupId' => $up['backupId'], 'reason' => 'r' ) );
 		pibt_err( $e, 502, 'pib_update_failed', 'rollback failure' );
-		pibt_eq( '1.3.0', pibt_self_version(), 'still on the version it was on' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'still on the version it was on' );
 	}
 );
 
@@ -247,7 +247,7 @@ pibt_test(
 		$e      = pibt_call( 'self/update', array_merge( $base, array( 'sha256' => $sha ) ) );
 		pibt_err( $e, 422, 'pib_bad_zip', 'syntax error refused' );
 		pibt_assert( false !== strpos( $e[1]['message'], 'syntax error' ), 'message: ' . $e[1]['message'] );
-		pibt_eq( '1.3.0', pibt_self_version(), 'nothing installed' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'nothing installed' );
 		pibt_eq( array(), $GLOBALS['pibt']['upgrader_calls'], 'upgrader never ran' );
 
 		// Runtime fatal that only shows once the code loads: the loopback check reports the site broken.
@@ -261,7 +261,7 @@ pibt_test(
 		$e = pibt_call( 'self/update', array_merge( $base, array( 'sha256' => $sha ) ) );
 		pibt_err( $e, 502, 'pib_update_failed', 'site check failed' );
 		pibt_assert( false !== strpos( $e[1]['message'], 'previous version was restored' ), 'restored: ' . $e[1]['message'] );
-		pibt_eq( '1.3.0', pibt_self_version(), 'old version back on disk' );
+		pibt_eq( '1.3.1', pibt_self_version(), 'old version back on disk' );
 		$GLOBALS['pibt_hooks']['pib_connector_site_check'] = array();
 
 		// 'unknown' (loopback impossible) never blocks an update.

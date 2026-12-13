@@ -471,7 +471,7 @@ describe("the 1.3 archive tool", () => {
     expect(PASS["archive/get"]).toEqual(["url", "termId", "taxonomy"]);
     expect(PASS["archive/set"]).toEqual(["url", "termId", "taxonomy", "html", "position", "reason"]);
     expect(WP_TOOL_NAMES).toContain("wp-archive");
-    expect(BUNDLED_CONNECTOR_VERSION).toBe("1.3.0");
+    expect(BUNDLED_CONNECTOR_VERSION).toBe("1.3.1");
     const tool = CRM_TOOLS.find((t) => t.name === "wp-archive")!;
     expect(tool.description).toMatch(/H1 and intro copy on a category, tag or taxonomy archive page; title and meta stay with wp-seo/);
   });
