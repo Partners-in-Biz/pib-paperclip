@@ -33,7 +33,13 @@ export const PLANNING_CANVAS_SOURCE_REFRESH_CONTEXT = "planning_canvas.source_re
 const INACTIVE_AGENT_STATUSES = new Set(["terminated", "pending_approval", "paused"]);
 
 type BoardRow = typeof planningCanvases.$inferSelect;
-type ReadActionLister = (input: { companyId: string; agentId: string }) => Promise<PlanningCanvasReadAction[]>;
+type CanvasReadActionBoard = Pick<BoardRow, "scope" | "userId">;
+type ReadActionLister = (input: {
+  companyId: string;
+  agentId: string;
+  actingUserId?: string | null;
+  board?: CanvasReadActionBoard | null;
+}) => Promise<PlanningCanvasReadAction[]>;
 
 export interface PlanningCanvasSourcesDeps extends PlanningCanvasCommentsDeps {
   /** Test seam; defaults to the tool gateway's `listCanvasReadActionsForAgent`. */
@@ -102,9 +108,18 @@ export function planningCanvasSourcesService(db: Db, deps: PlanningCanvasSources
 
   return {
     /** Read-only connector actions this agent may use. Names and descriptions only. */
-    async readActions(companyId: string, agentId: string) {
+    async readActions(
+      companyId: string,
+      agentId: string,
+      ctx?: { actingUserId?: string | null; board?: CanvasReadActionBoard | null },
+    ) {
       await assertActiveAgent(companyId, agentId);
-      return listReadActions({ companyId, agentId });
+      return listReadActions({
+        companyId,
+        agentId,
+        ...(ctx?.actingUserId !== undefined ? { actingUserId: ctx.actingUserId } : {}),
+        ...(ctx?.board !== undefined ? { board: ctx.board } : {}),
+      });
     },
 
     async refresh(
@@ -132,7 +147,12 @@ export function planningCanvasSourcesService(db: Db, deps: PlanningCanvasSources
       // The same checks as a chat message, then the same list as the picker: a
       // write action or a tool no longer allowed is refused before anything is written.
       await assertActiveAgent(board.companyId, source.agentId);
-      const allowed = await listReadActions({ companyId: board.companyId, agentId: source.agentId });
+      const allowed = await listReadActions({
+        companyId: board.companyId,
+        agentId: source.agentId,
+        actingUserId: ctx.refresherUserId,
+        board,
+      });
       if (!allowed.some((action) => action.tool === source.tool)) {
         throw codeError(409, "The source's action is not a read action this agent may use", CODES.toolNotAllowed);
       }

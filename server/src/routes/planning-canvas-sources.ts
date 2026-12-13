@@ -39,7 +39,13 @@ export function planningCanvasSourceRoutes(db: Db, deps: PlanningCanvasSourcesDe
   router.get("/companies/:companyId/planning-canvases/:boardId/agents/:agentId/read-actions", async (req, res) => {
     const { board } = await planningCanvasForRequest(db, req, "edit");
     const agentId = String(req.params.agentId ?? "");
-    res.json({ actions: await svc.readActions(board.companyId, agentId) });
+    const actingUserId =
+      req.actor.type === "board"
+        ? (req.actor.userId?.trim() || null)
+        : req.actor.type === "agent"
+          ? (req.actor.onBehalfOfUserId?.trim() || null)
+          : null;
+    res.json({ actions: await svc.readActions(board.companyId, agentId, { actingUserId, board }) });
   });
 
   router.post("/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh", async (req, res) => {

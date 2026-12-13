@@ -15,6 +15,7 @@ import {
   companySecretBindings,
   companySecrets,
   connectionGrantDelegations,
+  connectionGrantMembers,
   connectionGrants,
   createDb,
   goals,
@@ -43,6 +44,7 @@ import { toolAccessPolicyService } from "../services/tool-access-policy.js";
 import { connectionIntentService } from "../services/connection-intents.js";
 import { resolveManagedGitHubIdentitySelection } from "../services/git-credentials.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
+import { createToolGatewayService } from "../services/tool-gateway.js";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -1196,6 +1198,350 @@ describeEmbeddedPostgres("connectionIntentService", () => {
     await db.update(issues).set({ assigneeAgentId: other.otherAgent.id }).where(eq(issues.id, other.issue.id));
     await expect(other.service.complete(pending.interactionId!, other.connection.id, "grant-user", { canManageOrganizationGrant: true })).rejects.toThrow();
     expect((await toolAccessService(db).getEffectiveProfilesForAgent(other.company.id, other.agent.id)).allowedTools).toEqual([]);
+  });
+
+  it("keeps google-workspace readiness aligned with tool-gateway audience, scope, canvas, and restriction gates (PAR-19106)", async () => {
+    const prevExp = await instanceSettingsService(db).getExperimental();
+    await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
+    try {
+      const [company] = await db.insert(companies).values({
+        name: "Workspace alignment",
+        issuePrefix: `W${randomUUID().slice(0, 7).toUpperCase()}`,
+      }).returning();
+      const [agent] = await db.insert(agents).values({
+        companyId: company.id, name: "Cleo", role: "general", adapterType: "process",
+      }).returning();
+      await db.insert(companyMemberships).values([
+        { companyId: company.id, principalType: "user", principalId: "qa-user", membershipRole: "operator", status: "active" },
+        { companyId: company.id, principalType: "user", principalId: "owner-user", membershipRole: "owner", status: "active" },
+      ]);
+      const [issue] = await db.insert(issues).values({
+        companyId: company.id,
+        title: "Read workspace sheet",
+        status: "in_progress",
+        assigneeAgentId: agent.id,
+        createdByUserId: "qa-user",
+      }).returning();
+      const [run] = await db.insert(heartbeatRuns).values({
+        companyId: company.id,
+        agentId: agent.id,
+        status: "running",
+        responsibleUserId: "qa-user",
+        contextSnapshot: { issueId: issue.id },
+      }).returning();
+      const [application] = await db.insert(toolApplications).values({
+        companyId: company.id,
+        applicationKey: `app-gallery-google-workspace-${randomUUID()}`,
+        name: "Google Workspace",
+        type: "mcp_http",
+        status: "active",
+        metadata: { sourceTemplateKey: "google-workspace" },
+      }).returning();
+      const [connection] = await db.insert(toolConnections).values({
+        companyId: company.id,
+        applicationId: application.id,
+        uid: `ws/${randomUUID()}`,
+        name: "Google Workspace for the organization",
+        transport: "mcp_remote",
+        authKind: "oauth",
+        credentialPolicy: "shared",
+        enabled: true,
+        status: "active",
+        healthStatus: "ok",
+        config: { sourceTemplateKey: "google-workspace", url: "https://workspacemcp.googleapis.com/mcp/v1" },
+      }).returning();
+      const [orgGrant] = await db.insert(connectionGrants).values({
+        companyId: company.id,
+        connectionId: connection.id,
+        kind: "organization",
+        status: "active",
+        isDefault: true,
+        providerTenant: {
+          oauth: {
+            scopes: [
+              "https://www.googleapis.com/auth/drive.readonly",
+              "https://www.googleapis.com/auth/spreadsheets.readonly",
+            ],
+            scopeSource: "provider",
+          },
+        },
+      }).returning();
+      await db.insert(toolConnectionInstalls).values({
+        companyId: company.id, connectionId: connection.id, targetType: "agent", targetId: agent.id,
+      });
+      const catalog = await db.insert(toolCatalogEntries).values([
+        "drive__search_files",
+        "sheets__get_values",
+        "gmail__get_message",
+      ].map((toolName) => ({
+        companyId: company.id,
+        applicationId: application.id,
+        connectionId: connection.id,
+        entryKind: "tool" as const,
+        name: toolName,
+        toolName,
+        riskLevel: "read" as const,
+        isReadOnly: true,
+        status: "active" as const,
+        versionHash: "v1",
+      }))).returning();
+      await db.insert(toolPolicies).values({
+        companyId: company.id,
+        name: "Allow reads",
+        policyType: "allow",
+        selectors: { riskLevel: "read" },
+      });
+      const [profile] = await db.insert(toolProfiles).values({
+        companyId: company.id,
+        profileKey: `app:${connection.id}`,
+        name: "Workspace read profile",
+        defaultAction: "deny",
+      }).returning();
+      await db.insert(toolProfileEntries).values(catalog.map((entry) => ({
+        companyId: company.id,
+        profileId: profile.id,
+        selectorType: "catalog_entry" as const,
+        catalogEntryId: entry.id,
+        effect: "include" as const,
+      })));
+      await db.insert(toolProfileBindings).values({
+        companyId: company.id,
+        profileId: profile.id,
+        targetType: "agent",
+        targetId: agent.id,
+      });
+
+      const service = connectionIntentService(db);
+      const gateway = createToolGatewayService(db);
+      const wsClaims: RuntimeToolsTokenClaims = {
+        ...claims,
+        sub: agent.id,
+        company_id: company.id,
+        run_id: run.id,
+        responsible_user_id: "qa-user",
+      };
+      const gatewayToolNames = async () => {
+        const s = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+        return (await gateway.listToolsForSession(s.token))
+          .filter((t) => t.connectionId === connection.id)
+          .map((t) => t.upstreamToolName)
+          .sort();
+      };
+
+      // 1. Authorized audience + granted Drive/Sheets scopes: ready & exposed in gateway.
+      expect(await gatewayToolNames()).toEqual(["drive__search_files", "sheets__get_values"]);
+      expect((await service.search(wsClaims, "google workspace")).results.find((r) => r.service === "google-workspace"))
+        .toMatchObject({ state: "ready", connectionId: connection.id });
+      expect(await service.request(wsClaims, "google-workspace", { toolNames: ["drive__search_files", "sheets__get_values"] }))
+        .toMatchObject({ state: "ready", connectionId: connection.id, interactionId: null });
+
+      // 2. Requesting an ungranted scope (gmail__get_message) must NOT report ready.
+      const missingScopeReq = await service.request(wsClaims, "google-workspace", { toolNames: ["gmail__get_message"] });
+      expect(missingScopeReq.state).toBe("needs_user_action");
+      expect(missingScopeReq.interactionId).toEqual(expect.any(String));
+      await db.delete(issueThreadInteractions).where(eq(issueThreadInteractions.companyId, company.id));
+
+      // 3. Organization grant audience excluding qa-user: gateway hides all tools, search & request must NOT report ready.
+      await db.insert(connectionGrantMembers).values({
+        companyId: company.id,
+        grantId: orgGrant.id,
+        subjectType: "user",
+        subjectId: "owner-user",
+      });
+      expect(await gatewayToolNames()).toEqual([]);
+      expect((await service.search(wsClaims, "google workspace")).results.find((r) => r.service === "google-workspace"))
+        .toMatchObject({ state: "needs_user_action", connectionId: null });
+      const audienceDeniedReq = await service.request(wsClaims, "google-workspace", { toolNames: ["drive__search_files", "sheets__get_values"] });
+      expect(audienceDeniedReq.state).toBe("needs_user_action");
+      expect(audienceDeniedReq.interactionId).toEqual(expect.any(String));
+      await db.delete(issueThreadInteractions).where(eq(issueThreadInteractions.companyId, company.id));
+      await db.delete(connectionGrantMembers).where(eq(connectionGrantMembers.grantId, orgGrant.id));
+
+      // 4. Unverified consent (`requested_fallback`): gateway hides all tools, search must NOT report ready.
+      await db.update(connectionGrants).set({
+        providerTenant: {
+          oauth: {
+            scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+            scopeSource: "requested_fallback",
+          },
+        },
+      }).where(eq(connectionGrants.id, orgGrant.id));
+      expect(await gatewayToolNames()).toEqual([]);
+      expect((await service.search(wsClaims, "google workspace")).results.find((r) => r.service === "google-workspace"))
+        .toMatchObject({ state: "needs_user_action", connectionId: null });
+
+      // 5. `per_user` connection without a personal grant for qa-user (even with an active org grant): gateway hides tools, search must NOT report ready.
+      await db.update(toolConnections).set({ credentialPolicy: "per_user" }).where(eq(toolConnections.id, connection.id));
+      await db.update(connectionGrants).set({
+        providerTenant: {
+          oauth: {
+            scopes: ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/spreadsheets.readonly"],
+            scopeSource: "provider",
+          },
+        },
+      }).where(eq(connectionGrants.id, orgGrant.id));
+      expect(await gatewayToolNames()).toEqual([]);
+      expect((await service.search(wsClaims, "google workspace")).results.find((r) => r.service === "google-workspace"))
+        .toMatchObject({ state: "needs_user_action", connectionId: null });
+
+      // 6. Member restriction under `enforce`: gateway hides company connectors, search must NOT report ready.
+      await db.update(toolConnections).set({ credentialPolicy: "shared" }).where(eq(toolConnections.id, connection.id));
+      await db.update(companies).set({ memberRestrictionMode: "enforce" }).where(eq(companies.id, company.id));
+      await db.update(companyMemberships).set({ restricted: true })
+        .where(and(eq(companyMemberships.companyId, company.id), eq(companyMemberships.principalId, "qa-user")));
+      expect(await gatewayToolNames()).toEqual([]);
+      expect((await service.search(wsClaims, "google workspace")).results.find((r) => r.service === "google-workspace"))
+        .toMatchObject({ state: "needs_user_action", connectionId: null });
+    } finally {
+      await instanceSettingsService(db).updateExperimental({
+        enableGoogleWorkspaceConnector: prevExp.enableGoogleWorkspaceConnector,
+      });
+    }
+  });
+
+  it("aligns connections_search readiness with tool-gateway exposure and execution across all credential policies with only a user grant (PAR-19106)", async () => {
+    const prevExp = await instanceSettingsService(db).getExperimental();
+    await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
+    try {
+      const [company] = await db.insert(companies).values({
+        name: "Policy matrix",
+        issuePrefix: `M${randomUUID().slice(0, 7).toUpperCase()}`,
+      }).returning();
+      const [agent] = await db.insert(agents).values({
+        companyId: company.id, name: "Cleo", role: "general", adapterType: "process",
+      }).returning();
+      await db.insert(companyMemberships).values({
+        companyId: company.id, principalType: "user", principalId: "matrix-user", membershipRole: "operator", status: "active",
+      });
+      const [issue] = await db.insert(issues).values({
+        companyId: company.id, title: "Policy check", status: "in_progress", assigneeAgentId: agent.id, createdByUserId: "matrix-user",
+      }).returning();
+      const [run] = await db.insert(heartbeatRuns).values({
+        companyId: company.id, agentId: agent.id, status: "running", responsibleUserId: "matrix-user", contextSnapshot: { issueId: issue.id },
+      }).returning();
+      await db.insert(toolPolicies).values({
+        companyId: company.id, name: "Allow reads", policyType: "allow", selectors: { riskLevel: "read" },
+      });
+      const [profile] = await db.insert(toolProfiles).values({
+        companyId: company.id, profileKey: `matrix-${randomUUID()}`, name: "Allow all", defaultAction: "allow", status: "active",
+      }).returning();
+      await db.insert(toolProfileBindings).values({
+        companyId: company.id, profileId: profile.id, targetType: "agent", targetId: agent.id,
+      });
+
+      const [wsApp] = await db.insert(toolApplications).values({
+        companyId: company.id, applicationKey: `app-gallery-google-workspace-${randomUUID()}`, name: "Google Workspace",
+        type: "mcp_http", status: "active", metadata: { sourceTemplateKey: "google-workspace" },
+      }).returning();
+      const [wsConnection] = await db.insert(toolConnections).values({
+        companyId: company.id, applicationId: wsApp.id, uid: `ws/${randomUUID()}`, name: "Personal Google Workspace",
+        transport: "mcp_remote", authKind: "oauth", credentialPolicy: "shared", enabled: true, status: "active", healthStatus: "ok",
+        config: { sourceTemplateKey: "google-workspace", url: "https://workspacemcp.googleapis.com/mcp/v1" },
+      }).returning();
+      await db.insert(connectionGrants).values({
+        companyId: company.id, connectionId: wsConnection.id, kind: "user", subjectUserId: "matrix-user", status: "active",
+        providerTenant: {
+          oauth: {
+            scopes: [
+              "https://www.googleapis.com/auth/drive.readonly",
+              "https://www.googleapis.com/auth/spreadsheets.readonly",
+            ],
+            scopeSource: "provider",
+          },
+        },
+      });
+      await db.insert(toolConnectionInstalls).values({
+        companyId: company.id, connectionId: wsConnection.id, targetType: "agent", targetId: agent.id,
+      });
+      await db.insert(toolCatalogEntries).values(["drive__search_files", "sheets__get_values"].map((toolName) => ({
+        companyId: company.id, applicationId: wsApp.id, connectionId: wsConnection.id, entryKind: "tool" as const,
+        name: toolName, toolName, riskLevel: "read" as const, isReadOnly: true, status: "active" as const, versionHash: "v1",
+      })));
+
+      const [notionApp] = await db.insert(toolApplications).values({
+        companyId: company.id, applicationKey: `eval-notion-${randomUUID()}`, name: "Notion",
+        type: "mcp_http", status: "active", metadata: { sourceTemplateKey: "notion" },
+      }).returning();
+      const [notionConnection] = await db.insert(toolConnections).values({
+        companyId: company.id, applicationId: notionApp.id, uid: `notion/${randomUUID()}`, name: "Eval Notion",
+        transport: "mcp_remote", authKind: "none", credentialPolicy: "shared", enabled: true, status: "active", healthStatus: "ok",
+        config: { sourceTemplateKey: "notion", url: "https://notion-fixture.invalid/mcp" },
+        transportConfig: { url: "https://notion-fixture.invalid/mcp" },
+      }).returning();
+      await db.insert(connectionGrants).values({
+        companyId: company.id, connectionId: notionConnection.id, kind: "user", subjectUserId: "matrix-user", status: "active",
+      });
+      await db.insert(toolConnectionInstalls).values({
+        companyId: company.id, connectionId: notionConnection.id, targetType: "agent", targetId: agent.id,
+      });
+      await db.insert(toolCatalogEntries).values({
+        companyId: company.id, applicationId: notionApp.id, connectionId: notionConnection.id, entryKind: "tool",
+        name: "Read Notion page", toolName: "notion_read", riskLevel: "read", isReadOnly: true, status: "active", versionHash: "v1",
+      });
+
+      const remoteHttpRequest = vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body ?? "{}")) as { id?: string | number | null };
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? "1",
+          result: { content: [{ type: "text", text: "ok" }] },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      const service = connectionIntentService(db);
+      const gateway = createToolGatewayService(db, { remoteHttpRequest });
+      const matrixClaims: RuntimeToolsTokenClaims = {
+        ...claims, sub: agent.id, company_id: company.id, run_id: run.id, responsible_user_id: "matrix-user",
+      };
+
+      const policies = [
+        { policy: "shared", expectedReady: false, expectedErrorCode: "organization_authorization_required" },
+        { policy: "per_user", expectedReady: true, expectedErrorCode: null },
+        { policy: "per_user_with_fallback", expectedReady: true, expectedErrorCode: null },
+        { policy: "per_agent", expectedReady: false, expectedErrorCode: "agent_authorization_required" },
+      ] as const;
+
+      for (const { policy, expectedReady, expectedErrorCode } of policies) {
+        await db.update(toolConnections).set({ credentialPolicy: policy }).where(eq(toolConnections.id, wsConnection.id));
+        await db.update(toolConnections).set({ credentialPolicy: policy }).where(eq(toolConnections.id, notionConnection.id));
+
+        const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+        const listedTools = await gateway.listToolsForSession(session.token);
+
+        // Google Workspace: `listToolsForSession` filters via `resolveConnectionGrant`,
+        // so `connections_search` state matches gateway listing exposure 1:1.
+        const wsTools = listedTools.filter((t) => t.connectionId === wsConnection.id).map((t) => t.upstreamToolName).sort();
+        const wsSearch = (await service.search(matrixClaims, "google workspace")).results.find((r) => r.service === "google-workspace");
+        expect(wsTools.length > 0).toBe(expectedReady);
+        expect(wsSearch?.state).toBe(wsTools.length > 0 ? "ready" : "needs_user_action");
+
+        // Generic MCP (Notion): `listToolsForSession` defers grant checks to execution,
+        // where `resolveConnectionGrant` enforces `credentialPolicy` identically.
+        const notionTool = listedTools.find((t) => t.connectionId === notionConnection.id);
+        expect(notionTool).toBeDefined();
+        const notionSearch = (await service.search(matrixClaims, "Notion")).results.find((r) => r.service === "notion");
+        expect(notionSearch?.state).toBe(expectedReady ? "ready" : "needs_user_action");
+        if (expectedErrorCode) {
+          await expect(gateway.executeTool({
+            sessionToken: session.token,
+            tool: notionTool!.name,
+            parameters: {},
+          })).rejects.toMatchObject({ reasonCode: expectedErrorCode });
+        } else {
+          remoteHttpRequest.mockClear();
+          const result = await gateway.executeTool({
+            sessionToken: session.token,
+            tool: notionTool!.name,
+            parameters: {},
+          });
+          expect(result.status).toBe("completed");
+          expect(remoteHttpRequest).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      await instanceSettingsService(db).updateExperimental({
+        enableGoogleWorkspaceConnector: prevExp.enableGoogleWorkspaceConnector,
+      });
+    }
   });
 
 });
