@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CLOSEOUT, closeoutContent, humanWorkSql, isEvergreen, isPrivateOrBoardChat, nonBoardChatSql, planProject, planTree, publicIssueSql, reviewableIssueSql, type ProjectFacts, type TreeFacts } from "../src/closeout-model.js";
+import { CLOSEOUT, CLOSEOUT_TITLE_PREFIX, closeoutContent, humanWorkSql, isCloseoutReview, isEvergreen, isPrivateOrBoardChat, nonBoardChatSql, nonCloseoutReviewSql, planProject, planTree, publicIssueSql, reviewableIssueSql, type ProjectFacts, type TreeFacts } from "../src/closeout-model.js";
+import { ORIGIN, ORIGIN_ID } from "../src/constants.js";
 import { emptyAggregate } from "../src/measure-model.js";
 
 const NOW = new Date("2026-10-03T12:00:00.000Z");
@@ -112,6 +113,26 @@ describe("what counts as work", () => {
     expect(isPrivateOrBoardChat({ visibility: "open", originKind: "planning_canvas", originId: "c2f415e4:handoff:v1" })).toBe(false);
     expect(isPrivateOrBoardChat({ visibility: "open", originKind: "manual" })).toBe(false);
   });
+
+  it("excludes close-out review issues by origin metadata, title prefix, and closeout_reviews record (PAR-19249)", () => {
+    const sqlNoTable = nonCloseoutReviewSql("r");
+    expect(sqlNoTable).toContain(`coalesce(r.origin_kind, '') <> '${ORIGIN.closeout}'`);
+    expect(sqlNoTable).toContain(`coalesce(r.origin_id, '') NOT LIKE '${ORIGIN_ID.closeout}%'`);
+    expect(sqlNoTable).toContain(`ltrim(coalesce(r.title, '')) NOT ILIKE '${CLOSEOUT_TITLE_PREFIX}%'`);
+    expect(sqlNoTable).not.toContain("closeout_reviews");
+
+    const sqlWithTable = nonCloseoutReviewSql("r", "plugin_cockpit_test.closeout_reviews");
+    expect(sqlWithTable).toContain("NOT EXISTS (SELECT 1 FROM plugin_cockpit_test.closeout_reviews _cr WHERE _cr.company_id = r.company_id::text AND _cr.issue_id = r.id::text)");
+    expect(reviewableIssueSql("r", "plugin_cockpit_test.closeout_reviews")).toContain(sqlWithTable);
+
+    expect(isCloseoutReview({ originKind: ORIGIN.closeout })).toBe(true);
+    expect(isCloseoutReview({ originId: `${ORIGIN_ID.closeout}tree:r1:tree:2026-10-02` })).toBe(true);
+    expect(isCloseoutReview({ title: "Close-out review: PAR-14909 (epic closed)" })).toBe(true);
+    expect(isCloseoutReview({ title: "  close-out review: Website rebuild (finished)" })).toBe(true);
+    expect(isCloseoutReview({ isRecordedCloseoutReview: true })).toBe(true);
+    expect(isCloseoutReview({ title: "Cockpit: skip Close-out review issues in epic close-out trigger", originKind: "manual" })).toBe(false);
+    expect(isCloseoutReview({ title: null, originKind: null, originId: null })).toBe(false);
+  });
 });
 
 describe("a closed epic (tree review)", () => {
@@ -129,6 +150,12 @@ describe("a closed epic (tree review)", () => {
     expect(planTree(tree({ projectVisibility: "private" }), NOW)).toBeNull();
     expect(planTree(tree({ originKind: "planning_canvas", originId: "c2f415e4:chat" }), NOW)).toBeNull();
     expect(planTree(tree({ originKind: "planning_canvas", originId: "c2f415e4:handoff:v1" }), NOW)).not.toBeNull();
+    expect(planTree(tree({ title: "Close-out review: PAR-14909: Board chat (c2f415e4) (epic closed)" }), NOW)).toBeNull();
+    expect(planTree(tree({ title: "  close-out review: Website rebuild (finished)" }), NOW)).toBeNull();
+    expect(planTree(tree({ originKind: ORIGIN.closeout }), NOW)).toBeNull();
+    expect(planTree(tree({ originId: `${ORIGIN_ID.closeout}tree:r0:tree:2026-10-01` }), NOW)).toBeNull();
+    expect(planTree(tree({ isRecordedCloseoutReview: true }), NOW)).toBeNull();
+    expect(planTree(tree({ title: "Cockpit: skip Close-out review issues in epic close-out trigger" }), NOW)).not.toBeNull();
   });
 });
 
