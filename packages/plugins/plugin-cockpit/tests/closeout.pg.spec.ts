@@ -50,21 +50,44 @@ d("close-out reviews (Postgres)", () => {
     return w;
   }
 
-  const project = (w: Hybrid, name: string, status = "in_progress", company = A) => {
+  const project = (w: Hybrid, name: string, status = "in_progress", company = A, visibility: "open" | "private" = "open") => {
     const id = uuid();
-    return w.client.query(`INSERT INTO public.projects (id, company_id, name, status) VALUES ($1, $2, $3, $4)`, [id, company, name, status]).then(() => id);
+    return w.client.query(`INSERT INTO public.projects (id, company_id, name, status, visibility) VALUES ($1, $2, $3, $4, $5)`, [id, company, name, status, visibility]).then(() => id);
   };
 
   /** n issues in a project, all with the given status, created and last touched `touchedDaysAgo` days ago. */
-  async function issues(w: Hybrid, projectId: string, n: number, status: string, touchedDaysAgo: number, extra: { parent?: string | null; createdDaysAgo?: number; agent?: string; origin?: string } = {}): Promise<string[]> {
+  async function issues(
+    w: Hybrid,
+    projectId: string | null,
+    n: number,
+    status: string,
+    touchedDaysAgo: number,
+    extra: { parent?: string | null; createdDaysAgo?: number; agent?: string; origin?: string; originId?: string | null; visibility?: "open" | "private"; privacyRootId?: string | null; title?: string } = {},
+  ): Promise<string[]> {
     const ids: string[] = [];
     for (let i = 0; i < n; i += 1) {
       const id = uuid();
       ids.push(id);
       await w.client.query(
-        `INSERT INTO public.issues (id, company_id, identifier, title, status, assignee_agent_id, project_id, parent_id, completed_at, created_at, updated_at, origin_kind)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [id, A, `PAR-${seq}`, `Issue ${seq}`, status, extra.agent ?? DEV, projectId, extra.parent ?? null, status === "done" ? daysAgo(touchedDaysAgo) : null, daysAgo(extra.createdDaysAgo ?? touchedDaysAgo + 2), daysAgo(touchedDaysAgo), extra.origin ?? "manual"],
+        `INSERT INTO public.issues (id, company_id, identifier, title, status, visibility, privacy_root_issue_id, assignee_agent_id, project_id, parent_id, completed_at, created_at, updated_at, origin_kind, origin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+        [
+          id,
+          A,
+          `PAR-${seq}`,
+          extra.title ?? `Issue ${seq}`,
+          status,
+          extra.visibility ?? "open",
+          extra.privacyRootId ?? null,
+          extra.agent ?? DEV,
+          projectId,
+          extra.parent ?? null,
+          status === "done" ? daysAgo(touchedDaysAgo) : null,
+          daysAgo(extra.createdDaysAgo ?? touchedDaysAgo + 2),
+          daysAgo(touchedDaysAgo),
+          extra.origin ?? "manual",
+          extra.originId ?? null,
+        ],
       );
     }
     return ids;
@@ -323,6 +346,83 @@ d("close-out reviews (Postgres)", () => {
       expect(await onIssueClosed(w.env, event(uuid()))).toBe("ignored");
       expect(await readTreeFacts(w.env.ctx, A, uuid())).toBeNull();
       expect(reviewIssues(w)).toHaveLength(0);
+    });
+
+    it("skips private epics, private-project epics, and planning-canvas board-chat epics (PAR-19107)", async () => {
+      const w = await make();
+      const openProject = await project(w, "Open workspace");
+      const privateProject = await project(w, "QA Canary (private)", "in_progress", A, "private");
+
+      // 1. Private board-chat epic (mirrors PAR-14909: Board chat c2f415e4)
+      const [privateBoardChat] = await issues(w, privateProject, 1, "done", 1, {
+        title: "Board chat (c2f415e4)",
+        origin: "planning_canvas",
+        originId: "c2f415e4-0000-4000-8000-000000000001:chat",
+        visibility: "private",
+      });
+      const [privateBoardChild] = await issues(w, privateProject, 4, "done", 1, {
+        parent: privateBoardChat,
+        visibility: "private",
+        privacyRootId: privateBoardChat,
+      });
+
+      // 2. Open board-chat thread with subtasks (a persistent canvas chat container, not an epic)
+      const [openBoardChat] = await issues(w, openProject, 1, "done", 1, {
+        title: "Board chat (11223344)",
+        origin: "planning_canvas",
+        originId: "11223344-0000-4000-8000-000000000001:chat",
+      });
+      const [openBoardChild] = await issues(w, openProject, 4, "done", 1, { parent: openBoardChat });
+
+      // 3. Private non-chat epic (visibility = private)
+      const [privateEpic] = await issues(w, openProject, 1, "done", 1, { visibility: "private" });
+      const [privateEpicChild] = await issues(w, openProject, 4, "done", 1, {
+        parent: privateEpic,
+        visibility: "private",
+        privacyRootId: privateEpic,
+      });
+
+      // 4. Open-flagged issue inside a private project (non-members still get 404)
+      const [inPrivateProject] = await issues(w, privateProject, 1, "done", 1);
+      const [inPrivateProjectChild] = await issues(w, privateProject, 4, "done", 1, { parent: inPrivateProject });
+
+      // 5. Open epic with only 2 open children + 4 private children (private children must not count toward epic threshold)
+      const [mixedRoot] = await issues(w, openProject, 1, "done", 1);
+      const [mixedOpenChild] = await issues(w, openProject, 2, "done", 1, { parent: mixedRoot });
+      await issues(w, openProject, 4, "done", 1, { parent: mixedRoot, visibility: "private", privacyRootId: mixedRoot });
+
+      expect(await readTreeFacts(w.env.ctx, A, privateBoardChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, openBoardChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, privateEpicChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, inPrivateProjectChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, mixedOpenChild!)).toMatchObject({ total: 3, open: 0 });
+
+      expect(await onIssueClosed(w.env, event(privateBoardChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(openBoardChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(privateEpicChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(inPrivateProjectChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(mixedOpenChild!))).toBe("ignored");
+
+      // Daily sweep and manual openCloseoutNow also skip private/board-chat epics and private projects
+      await w.client.query(`UPDATE public.issues SET updated_at = $2, completed_at = $2 WHERE project_id = $1`, [privateProject, daysAgo(5)]);
+      expect(await sweepCompany(w.env, A)).toMatchObject({ opened: 0, failed: 0 });
+      expect(await openCloseoutNow(w.env, A, { issueId: privateBoardChat! })).toMatchObject({ action: "skipped" });
+      expect(await openCloseoutNow(w.env, A, { issueId: openBoardChat! })).toMatchObject({ action: "skipped" });
+      expect(await openCloseoutNow(w.env, A, { projectId: privateProject })).toMatchObject({ action: "skipped" });
+
+      // Completing a private project does not open an Operator close-out review
+      await w.client.query(`UPDATE public.projects SET status = 'completed' WHERE id = $1`, [privateProject]);
+      expect(await onProjectUpdated(w.env, { companyId: A, entityId: privateProject, entityType: "project", payload: { changedKeys: ["status"] } } as never)).toBe("ignored");
+      expect(reviewIssues(w)).toHaveLength(0);
+
+      // Control: an open non-chat planning-canvas handoff epic IS still reviewed
+      const [canvasHandoff] = await issues(w, openProject, 1, "done", 1, {
+        origin: "planning_canvas",
+        originId: "11223344-0000-4000-8000-000000000001:handoff:v1",
+      });
+      const [canvasChild] = await issues(w, openProject, 4, "done", 1, { parent: canvasHandoff });
+      expect(await onIssueClosed(w.env, event(canvasChild!))).toBe("opened");
+      expect(reviewIssues(w)).toHaveLength(1);
     });
   });
 

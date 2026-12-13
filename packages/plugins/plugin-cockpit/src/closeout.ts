@@ -22,10 +22,11 @@ import { agentNames, readScopeRuns } from "./measure.js";
 import {
   CLOSEOUT,
   closeoutContent,
-  humanWorkSql,
   isEvergreen,
   planProject,
   planTree,
+  publicIssueSql,
+  reviewableIssueSql,
   type CloseoutAgent,
   type CloseoutKind,
   type CloseoutPlan,
@@ -58,7 +59,7 @@ const PROJECT_FACTS = `SELECT p.id::text AS id, p.name, p.status, count(i.id)::t
        count(i.id) FILTER (WHERE i.status = 'cancelled')::text AS cancelled,
        min(i.created_at) AS first_created, max(i.created_at) AS last_created, max(i.updated_at) AS last_updated, max(i.completed_at) AS last_completed
   FROM public.projects p
-  LEFT JOIN public.issues i ON i.project_id = p.id AND i.company_id = $1::uuid AND i.hidden_at IS NULL AND ${humanWorkSql("i")}`;
+  LEFT JOIN public.issues i ON i.project_id = p.id AND i.company_id = $1::uuid AND i.hidden_at IS NULL AND ${reviewableIssueSql("i")}`;
 
 function projectFrom(r: Raw): ProjectFacts {
   return {
@@ -82,12 +83,12 @@ function projectFrom(r: Raw): ProjectFacts {
  * not counted (`humanWorkSql`), so a project made only of those is not listed.
  */
 export async function readProjectFacts(ctx: PluginContext, companyId: string): Promise<ProjectFacts[]> {
-  const rows = await ctx.db.query<Raw>(`${PROJECT_FACTS} WHERE p.company_id = $2::uuid AND p.archived_at IS NULL GROUP BY p.id, p.name, p.status HAVING count(i.id) > 0 LIMIT 300`, [companyId, companyId]);
+  const rows = await ctx.db.query<Raw>(`${PROJECT_FACTS} WHERE p.company_id = $2::uuid AND p.archived_at IS NULL AND coalesce(p.visibility, 'open') = 'open' GROUP BY p.id, p.name, p.status HAVING count(i.id) > 0 LIMIT 300`, [companyId, companyId]);
   return rows.map(projectFrom);
 }
 
 export async function readProjectFact(ctx: PluginContext, companyId: string, projectId: string): Promise<ProjectFacts | null> {
-  const rows = await ctx.db.query<Raw>(`${PROJECT_FACTS} WHERE p.company_id = $2::uuid AND p.id = $3::uuid GROUP BY p.id, p.name, p.status`, [companyId, companyId, projectId]);
+  const rows = await ctx.db.query<Raw>(`${PROJECT_FACTS} WHERE p.company_id = $2::uuid AND p.id = $3::uuid AND coalesce(p.visibility, 'open') = 'open' GROUP BY p.id, p.name, p.status`, [companyId, companyId, projectId]);
   return rows[0] ? projectFrom(rows[0]) : null;
 }
 
@@ -114,11 +115,11 @@ export async function readTreeFacts(ctx: PluginContext, companyId: string, issue
      tree AS (
        SELECT i.id, i.status, i.completed_at, 0 AS depth FROM public.issues i WHERE i.company_id = $4::uuid AND i.id = (SELECT id FROM root)
        UNION ALL
-       SELECT c.id, c.status, c.completed_at, tree.depth + 1 FROM public.issues c JOIN tree ON c.parent_id = tree.id AND c.company_id = $5::uuid WHERE tree.depth < 20 AND ${humanWorkSql("c")})
+       SELECT c.id, c.status, c.completed_at, tree.depth + 1 FROM public.issues c JOIN tree ON c.parent_id = tree.id AND c.company_id = $5::uuid WHERE tree.depth < 20 AND ${reviewableIssueSql("c")})
      SELECT (SELECT id::text FROM root) AS root_id, r.identifier, r.title, count(*)::text AS total,
             count(*) FILTER (WHERE tree.status NOT IN ('done', 'cancelled'))::text AS open,
             bool_or(tree.depth = 0 AND tree.status = 'done') AS root_done, max(tree.completed_at) AS last_completed
-       FROM tree CROSS JOIN public.issues r WHERE r.id = (SELECT id FROM root) AND r.company_id = $6::uuid AND ${humanWorkSql("r")}
+       FROM tree CROSS JOIN public.issues r WHERE r.id = (SELECT id FROM root) AND r.company_id = $6::uuid AND ${reviewableIssueSql("r")}
       GROUP BY r.identifier, r.title`,
     [companyId, issueId, companyId, companyId, companyId, companyId],
   );
@@ -131,9 +132,9 @@ export async function readTreeFacts(ctx: PluginContext, companyId: string, issue
 export async function readTreeCandidates(ctx: PluginContext, companyId: string, since: string): Promise<string[]> {
   const rows = await ctx.db.query<Raw>(
     `SELECT r.id::text AS id FROM public.issues r
-      WHERE r.company_id = $1::uuid AND r.parent_id IS NULL AND r.status = 'done' AND r.hidden_at IS NULL AND ${humanWorkSql("r")}
-        AND (r.completed_at >= $2::timestamptz OR EXISTS (SELECT 1 FROM public.issues c WHERE c.parent_id = r.id AND c.company_id = $3::uuid AND c.completed_at >= $4::timestamptz))
-        AND EXISTS (SELECT 1 FROM public.issues c2 WHERE c2.parent_id = r.id AND c2.company_id = $5::uuid)
+      WHERE r.company_id = $1::uuid AND r.parent_id IS NULL AND r.status = 'done' AND r.hidden_at IS NULL AND ${reviewableIssueSql("r")}
+        AND (r.completed_at >= $2::timestamptz OR EXISTS (SELECT 1 FROM public.issues c WHERE c.parent_id = r.id AND c.company_id = $3::uuid AND c.completed_at >= $4::timestamptz AND ${publicIssueSql("c")}))
+        AND EXISTS (SELECT 1 FROM public.issues c2 WHERE c2.parent_id = r.id AND c2.company_id = $5::uuid AND ${publicIssueSql("c2")})
       ORDER BY r.updated_at DESC LIMIT 40`,
     [companyId, since, companyId, since, companyId],
   );
@@ -370,7 +371,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A project by id or by its exact name (case does not matter). `ambiguous` when two projects share the name. */
 export async function resolveProject(ctx: PluginContext, companyId: string, ref: string): Promise<{ id: string } | "ambiguous" | null> {
   if (UUID.test(ref)) return { id: ref };
-  const rows = await ctx.db.query<Raw>(`SELECT id::text AS id FROM public.projects WHERE company_id = $1::uuid AND archived_at IS NULL AND lower(name) = lower($2) LIMIT 2`, [companyId, ref]);
+  const rows = await ctx.db.query<Raw>(`SELECT id::text AS id FROM public.projects WHERE company_id = $1::uuid AND archived_at IS NULL AND coalesce(visibility, 'open') = 'open' AND lower(name) = lower($2) LIMIT 2`, [companyId, ref]);
   if (rows.length > 1) return "ambiguous";
   return rows[0] ? { id: String(rows[0].id) } : null;
 }
@@ -394,7 +395,7 @@ export async function openCloseoutNow(env: Env, companyId: string, input: { proj
     const found = await resolveProject(env.ctx, companyId, input.projectId);
     if (found === "ambiguous") return { action: "skipped", reason: `Two projects are named "${input.projectId}". Pass the project id (a uuid from the measure report).` };
     const f = found ? await readProjectFact(env.ctx, companyId, found.id) : null;
-    if (!f || f.total === 0) return { action: "skipped", reason: "That project was not found in this company (pass its id or its exact name), or it has no issues of real work (routine runs and plugin housekeeping are not counted)." };
+    if (!f || f.total === 0) return { action: "skipped", reason: "That project was not found in this company, is private, or has no issues of real work (pass its id or its exact name; routine runs, board chats and plugin housekeeping are not counted)." };
     const plan: CloseoutPlan = { kind: "milestone", periodKey: `manual:${now.toISOString().slice(0, 10)}`, reason: "The Operator asked for a review." };
     const cursor = (await readCursors(env.ctx, companyId)).get(f.projectId) ?? null;
     return { ...(await openReview(env, companyId, projectScope(f), plan, cursor?.at ?? null, input.wakeActor)), kind: "milestone" };
@@ -402,7 +403,7 @@ export async function openCloseoutNow(env: Env, companyId: string, input: { proj
   if (input.issueId) {
     const issueId = await resolveIssue(env.ctx, companyId, input.issueId);
     const t = issueId ? await readTreeFacts(env.ctx, companyId, issueId) : null;
-    if (!t) return { action: "skipped", reason: "That issue was not found in this company, or it is automated housekeeping (pass its id or its identifier, such as PAR-12)." };
+    if (!t) return { action: "skipped", reason: "That issue was not found in this company, or it is private, a board chat, or automated housekeeping (pass its id or its identifier, such as PAR-12)." };
     const plan: CloseoutPlan = { kind: "tree", periodKey: `manual:${now.toISOString().slice(0, 10)}`, reason: `The Operator asked for a review of ${t.identifier ?? "the epic"} and the ${Math.max(0, t.total - 1)} issues under it.` };
     return { ...(await openReview(env, companyId, { kind: "tree", id: t.rootId, name: `${t.identifier ?? "Epic"}: ${t.title ?? ""}`.trim(), label: `The epic ${t.identifier ?? ""} "${t.title ?? ""}"`.replace(/\s+/g, " "), projectId: null, closed: t.total }, plan, null, input.wakeActor)), kind: "tree" };
   }
