@@ -10,6 +10,7 @@ import { ORIGIN, ORIGIN_ID } from "../src/constants.js";
 import { cockpitDoneRules } from "../src/done-checks.js";
 import { closeoutSweep, onIssueClosed, onProjectUpdated, openCloseoutNow, readCursors, readTreeFacts, sweepCompany } from "../src/closeout.js";
 import { CLOSEOUT } from "../src/closeout-model.js";
+import { readScopeRuns } from "../src/measure.js";
 import { runOpsTool } from "../src/ops-tools.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { saveTeam } from "../src/roles.js";
@@ -422,6 +423,95 @@ d("close-out reviews (Postgres)", () => {
       });
       const [canvasChild] = await issues(w, openProject, 4, "done", 1, { parent: canvasHandoff });
       expect(await onIssueClosed(w.env, event(canvasChild!))).toBe("opened");
+      expect(reviewIssues(w)).toHaveLength(1);
+    });
+
+    it("skips close-out review issues as epic roots so follow-up children never trigger recursive close-out reviews (PAR-19249)", async () => {
+      const w = await make();
+      const openProject = await project(w, "Open workspace");
+
+      // 1. Real-world shape (mirrors PAR-19104 -> PAR-19245): Cockpit close-out review issue with 4 closed follow-up children
+      const [cockpitReviewRoot] = await issues(w, null, 1, "done", 1, {
+        title: "Close-out review: PAR-14909: Board chat (c2f415e4) (epic closed)",
+        origin: ORIGIN.closeout,
+        originId: `${ORIGIN_ID.closeout}tree:${uuid()}:tree:2026-10-01`,
+      });
+      const [cockpitReviewChild] = await issues(w, openProject, 4, "done", 1, { parent: cockpitReviewRoot });
+
+      // 2. Title-only Close-out review issue (manual origin, no closeout_reviews row)
+      const [titleOnlyRoot] = await issues(w, null, 1, "done", 1, {
+        title: "  close-out review: Website rebuild (finished)",
+        origin: "manual",
+      });
+      const [titleOnlyChild] = await issues(w, openProject, 4, "done", 1, { parent: titleOnlyRoot });
+
+      // 3. Origin-kind-only Close-out review issue (renamed title)
+      const [originKindRoot] = await issues(w, null, 1, "done", 1, {
+        title: "Renamed review epic",
+        origin: ORIGIN.closeout,
+      });
+      const [originKindChild] = await issues(w, openProject, 4, "done", 1, { parent: originKindRoot });
+
+      // 4. Origin-id-only Close-out review issue (renamed title, manual origin_kind)
+      const [originIdRoot] = await issues(w, null, 1, "done", 1, {
+        title: "Legacy renamed review",
+        origin: "manual",
+        originId: `${ORIGIN_ID.closeout}tree:${uuid()}:tree:2026-10-01`,
+      });
+      const [originIdChild] = await issues(w, openProject, 4, "done", 1, { parent: originIdRoot });
+
+      // 5. Recorded in closeout_reviews table only (renamed title + manual origin)
+      const [recordedRoot] = await issues(w, null, 1, "done", 1, {
+        title: "Postmortem renamed by user",
+        origin: "manual",
+      });
+      await w.client.query(
+        `INSERT INTO ${NAMESPACE}.closeout_reviews (company_id, scope_kind, scope_id, period_key, kind, issue_id, scope_name, closed_count, opened_at)
+         VALUES ($1, 'tree', $2, 'tree:2026-10-01', 'tree', $3, 'Old epic', 5, $4)`,
+        [A, uuid(), recordedRoot, daysAgo(2)],
+      );
+      const [recordedChild] = await issues(w, openProject, 4, "done", 1, { parent: recordedRoot });
+
+      // 6. Close-out review children under a small normal root do not count toward the epic threshold
+      const [smallRoot] = await issues(w, openProject, 1, "done", 1);
+      const [smallChild] = await issues(w, openProject, 2, "done", 1, { parent: smallRoot });
+      await issues(w, openProject, 4, "done", 1, {
+        parent: smallRoot,
+        title: "Close-out review: child",
+        origin: ORIGIN.closeout,
+      });
+
+      expect(await readTreeFacts(w.env.ctx, A, cockpitReviewChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, titleOnlyChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, originKindChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, originIdChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, recordedChild!)).toBeNull();
+      expect(await readTreeFacts(w.env.ctx, A, smallChild!)).toMatchObject({ total: 3, open: 0 });
+
+      expect(await onIssueClosed(w.env, event(cockpitReviewChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(titleOnlyChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(originKindChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(originIdChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(recordedChild!))).toBe("ignored");
+      expect(await onIssueClosed(w.env, event(smallChild!))).toBe("ignored");
+
+      // Daily sweep, manual openCloseoutNow, and scope measurement also skip close-out review roots
+      await run(w, cockpitReviewChild!, 4);
+      const measuredReviewTree = await readScopeRuns(w.env.ctx, A, { kind: "tree", id: cockpitReviewRoot! }, null, w.env.now());
+      expect(measuredReviewTree.issues.total).toBe(0);
+      expect(measuredReviewTree.total.runs).toBe(0);
+      expect(await sweepCompany(w.env, A)).toMatchObject({ opened: 0, failed: 0 });
+      expect(await openCloseoutNow(w.env, A, { issueId: cockpitReviewRoot! })).toMatchObject({ action: "skipped" });
+      expect(await openCloseoutNow(w.env, A, { issueId: titleOnlyRoot! })).toMatchObject({ action: "skipped" });
+      expect(await openCloseoutNow(w.env, A, { issueId: recordedRoot! })).toMatchObject({ action: "skipped" });
+      expect(reviewIssues(w)).toHaveLength(0);
+
+      // Control: a normal epic whose title merely mentions "Close-out review" IS still reviewed
+      const [normalEpic] = await issues(w, openProject, 1, "done", 1, {
+        title: "Cockpit: skip Close-out review issues in epic close-out trigger",
+      });
+      const [normalChild] = await issues(w, openProject, 4, "done", 1, { parent: normalEpic });
+      expect(await onIssueClosed(w.env, event(normalChild!))).toBe("opened");
       expect(reviewIssues(w)).toHaveLength(1);
     });
   });

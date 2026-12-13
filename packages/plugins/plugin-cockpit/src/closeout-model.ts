@@ -30,8 +30,12 @@
  * A heuristic can misfire between waves of work, so the cost of a wrong guess is
  * one review that says "nothing to change" and the dedup key keeps it to one.
  */
+import { ORIGIN, ORIGIN_ID } from "./constants.js";
 import type { RunAggregate } from "./measure-model.js";
 import { formatDuration, formatTokens, formatUsd, round } from "./measure-model.js";
+
+/** Prefix of every close-out review issue title produced by `closeoutContent`. */
+export const CLOSEOUT_TITLE_PREFIX = "Close-out review:";
 
 export const CLOSEOUT = {
   /** A project needs at least this many issues for a final review. */
@@ -84,9 +88,30 @@ export function nonBoardChatSql(alias: string): string {
   return `NOT (coalesce(${alias}.origin_kind, '') = 'planning_canvas' AND coalesce(${alias}.origin_id, '') LIKE '%:chat')`;
 }
 
-/** SQL for issues eligible for an Operator close-out review: real human work, public/open, and not a board-chat thread. */
-export function reviewableIssueSql(alias: string): string {
-  return `${humanWorkSql(alias)} AND ${publicIssueSql(alias)} AND ${nonBoardChatSql(alias)}`;
+/**
+ * SQL for "this issue is not itself a close-out review": excludes issues
+ * created with Cockpit's close-out origin metadata, issues whose title starts
+ * with `Close-out review:`, and (when `closeoutReviewsTable` is given) issues
+ * recorded as `issue_id` in `closeout_reviews`. Prevents recursive close-out
+ * reviews when a close-out review issue spawns 3+ follow-up child issues.
+ */
+export function nonCloseoutReviewSql(alias: string, closeoutReviewsTable?: string): string {
+  const checks = [
+    `coalesce(${alias}.origin_kind, '') <> '${ORIGIN.closeout}'`,
+    `coalesce(${alias}.origin_id, '') NOT LIKE '${ORIGIN_ID.closeout}%'`,
+    `ltrim(coalesce(${alias}.title, '')) NOT ILIKE '${CLOSEOUT_TITLE_PREFIX}%'`,
+  ];
+  if (closeoutReviewsTable) {
+    checks.push(
+      `NOT EXISTS (SELECT 1 FROM ${closeoutReviewsTable} _cr WHERE _cr.company_id = ${alias}.company_id::text AND _cr.issue_id = ${alias}.id::text)`,
+    );
+  }
+  return `(${checks.join(" AND ")})`;
+}
+
+/** SQL for issues eligible for an Operator close-out review: real human work, public/open, not a board-chat thread, and not itself a close-out review. */
+export function reviewableIssueSql(alias: string, closeoutReviewsTable?: string): string {
+  return `${humanWorkSql(alias)} AND ${publicIssueSql(alias)} AND ${nonBoardChatSql(alias)} AND ${nonCloseoutReviewSql(alias, closeoutReviewsTable)}`;
 }
 
 /** Pure-model guard matching `publicIssueSql` + `nonBoardChatSql` for callers passing `TreeFacts` directly. */
@@ -101,6 +126,20 @@ export function isPrivateOrBoardChat(issue: {
   if (issue.privacyRootIssueId) return true;
   if (issue.projectVisibility && issue.projectVisibility !== "open") return true;
   if (issue.originKind === "planning_canvas" && typeof issue.originId === "string" && issue.originId.endsWith(":chat")) return true;
+  return false;
+}
+
+/** Pure-model guard matching `nonCloseoutReviewSql` for callers passing `TreeFacts` directly. */
+export function isCloseoutReview(issue: {
+  title?: string | null;
+  originKind?: string | null;
+  originId?: string | null;
+  isRecordedCloseoutReview?: boolean;
+}): boolean {
+  if (issue.isRecordedCloseoutReview) return true;
+  if (issue.originKind === ORIGIN.closeout) return true;
+  if (typeof issue.originId === "string" && issue.originId.startsWith(ORIGIN_ID.closeout)) return true;
+  if (typeof issue.title === "string" && issue.title.trimStart().toLowerCase().startsWith(CLOSEOUT_TITLE_PREFIX.toLowerCase())) return true;
   return false;
 }
 
@@ -192,11 +231,12 @@ export interface TreeFacts {
   projectVisibility?: string | null;
   originKind?: string | null;
   originId?: string | null;
+  isRecordedCloseoutReview?: boolean;
 }
 
 /** An epic is finished when its root is done, at least `treeMinDescendants` issues sit under it, and everything under it is closed. */
 export function planTree(t: TreeFacts, now: Date): CloseoutPlan | null {
-  if (isPrivateOrBoardChat(t)) return null;
+  if (isPrivateOrBoardChat(t) || isCloseoutReview(t)) return null;
   const descendants = t.total - 1;
   if (!t.rootDone || t.open > 0 || descendants < CLOSEOUT.treeMinDescendants) return null;
   const age = (now.getTime() - ms(t.lastCompleted)) / DAY;
@@ -275,5 +315,5 @@ export function closeoutContent(input: CloseoutInput): { title: string; descript
     ...(input.kind === "final" && input.projectId ? [`- [ ] **Close the project in Paperclip.** Set its status to completed (\`PATCH /api/projects/${input.projectId}\` with \`{"status":"completed"}\`) if no more work is planned.`] : []),
     "- [ ] **Close this issue** with one line: efficient, acceptable or wasteful, the two numbers that say so, and the changes you recorded.",
   ].filter((line, i, all) => !(line === "" && all[i - 1] === ""));
-  return { title: `Close-out review: ${input.scopeName}`, description: lines.join("\n") };
+  return { title: `${CLOSEOUT_TITLE_PREFIX} ${input.scopeName}`, description: lines.join("\n") };
 }
