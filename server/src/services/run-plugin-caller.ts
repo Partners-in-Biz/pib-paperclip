@@ -40,6 +40,8 @@ export const PLUGIN_CALLER_VERSION = 2;
 export const COMPANY_DEFAULT_IDENTITY_CAUSE = "company_default";
 
 const NONE: PluginCallerClass = { kind: "none", userId: null, origin: null };
+const RETRY_CHAIN_MAX_DEPTH = 16;
+const PROVIDER_LIMIT_WAIT_ERROR_CODE = "provider_limit_wait";
 
 type Reader = Pick<Db, "select" | "execute">;
 
@@ -145,10 +147,62 @@ export async function wakeCauseOfRun(
  * The run is read by its id and company together, and the agent comes from
  * the run row only. A run that is not found is `none`.
  */
+/**
+ * The class of the run a retry replaces (rule 3). When the retried run wrote
+ * an active identity context, copy its stored class verbatim (including `none`
+ * or a pre-classing row). When it was deferred before `initializeRunIdentity`
+ * could run (`provider_limit_wait`), classify the deferred run itself (walking
+ * any chained deferrals) so `provider_limit_retry` preserves the original
+ * `person` or `agent_service` class instead of falling back to `none`.
+ */
+async function classOfRetriedRun(
+  executor: Reader,
+  companyId: string,
+  retryOfRunId: string,
+  visited: Set<string>,
+): Promise<PluginCallerClass> {
+  if (!isUuidLike(retryOfRunId) || visited.has(retryOfRunId) || visited.size >= RETRY_CHAIN_MAX_DEPTH) {
+    return NONE;
+  }
+  const [retried] = await executor
+    .select({
+      id: heartbeatRuns.id,
+      activeIdentityContextId: heartbeatRuns.activeIdentityContextId,
+      errorCode: heartbeatRuns.errorCode,
+    })
+    .from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.id, retryOfRunId), eq(heartbeatRuns.companyId, companyId)));
+  if (!retried) return NONE;
+  if (retried.activeIdentityContextId) return classOfRun(executor, companyId, retried.id);
+  if (retried.errorCode === PROVIDER_LIMIT_WAIT_ERROR_CODE) {
+    return classifyPluginCallerInternal(
+      executor,
+      {
+        companyId,
+        runId: retried.id,
+        cause: COMPANY_DEFAULT_IDENTITY_CAUSE,
+        responsibleUserId: null,
+      },
+      visited,
+    );
+  }
+  return NONE;
+}
+
 export async function classifyPluginCaller(
   executor: Reader,
   input: { companyId: string; runId: string; cause: string; responsibleUserId: string | null },
 ): Promise<PluginCallerClass> {
+  return classifyPluginCallerInternal(executor, input, new Set<string>());
+}
+
+async function classifyPluginCallerInternal(
+  executor: Reader,
+  input: { companyId: string; runId: string; cause: string; responsibleUserId: string | null },
+  visited: Set<string>,
+): Promise<PluginCallerClass> {
+  if (!isUuidLike(input.runId) || visited.has(input.runId)) return NONE;
+  visited.add(input.runId);
   const [run] = await executor
     .select({
       id: heartbeatRuns.id,
@@ -174,7 +228,7 @@ export async function classifyPluginCaller(
 
   // 3. A retry copies the retried run; otherwise the task's nearest creator.
   const retryOfRunId = run.retryOfRunId ?? nonEmpty(context?.retryOfRunId);
-  if (retryOfRunId) return classOfRun(executor, input.companyId, retryOfRunId);
+  if (retryOfRunId) return classOfRetriedRun(executor, input.companyId, retryOfRunId, visited);
   const taskId = taskIdOf({ ...run, contextSnapshot: context });
   if (taskId) {
     const chain = await loadIssuePeopleChain(executor, input.companyId, taskId, LOW_TRUST_ISSUE_ANCESTRY_MAX_DEPTH);
