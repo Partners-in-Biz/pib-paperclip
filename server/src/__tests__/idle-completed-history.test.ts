@@ -1514,7 +1514,7 @@ const DELETE_METHOD = "DELETE" as never;
     } finally { if (oldKey === undefined) delete process.env.PAPERCLIP_SECRETS_MASTER_KEY; else process.env.PAPERCLIP_SECRETS_MASTER_KEY = oldKey; }
   });
 
-  it("measures both chat predicates against 10000 valid retained deliveries and 30000 completed actions", async () => {
+  it("measures both chat predicates against retained deliveries and completed actions", async () => {
     const { githubIngressFixture } = await import("./helpers/github-webhook-ingress.js");
     const { chatChannelService } = await import("../services/chat-channels.js");
     const f = await githubIngressFixture(db, undefined, 256), providerEventId = randomUUID();
@@ -1529,13 +1529,21 @@ const DELETE_METHOD = "DELETE" as never;
     finally { await service.shutdown(); }
     expect(await blocked("chat_deliveries")).toBe(false);
     expect(await blocked("chat_actions")).toBe(false);
-    // Retention load clones a receipt produced above; it is measurement data,
-    // not a substitute for the producer regressions in the surrounding cases.
+    // Keep the shared CI shard slim by default; opt into 10k-row scale only when
+    // explicitly benchmarking via env vars. Retention load clones a receipt produced
+    // above; it is measurement data, not a substitute for surrounding regressions.
+    const rawBenchmarkDeliveries = process.env.PAPERCLIP_HISTORY_BENCHMARK_DELIVERIES;
+    const requestedDeliveries = rawBenchmarkDeliveries !== undefined
+      ? Number.parseInt(rawBenchmarkDeliveries, 10)
+      : (process.env.PAPERCLIP_HISTORY_QUERY_PLANS_PATH || process.env.PAPERCLIP_HISTORY_QUERY_BASELINE_PATH ? 10_000 : 250);
+    const deliveryCount = Number.isInteger(requestedDeliveries) && requestedDeliveries >= 2 ? requestedDeliveries : 250;
+    const clonedDeliveries = deliveryCount - 1;
+    const actionCount = 1 + clonedDeliveries * 3;
     await db.execute(sql`INSERT INTO chat_deliveries (company_id, endpoint_id, provider_event_id, deduplication_key, event_kind,
       state, normalized_event, processed_at)
       SELECT ${f.companyId}::uuid, ${f.endpoint.id}::uuid, 'retained:' || n, 'retained:' || n, d.event_kind, d.state,
         jsonb_set(d.normalized_event, '{providerEventId}', to_jsonb('retained:' || n)), d.processed_at
-      FROM chat_deliveries d CROSS JOIN generate_series(1, 9999) n WHERE d.id = ${delivery.id}::uuid`);
+      FROM chat_deliveries d CROSS JOIN generate_series(1, ${clonedDeliveries}::int) n WHERE d.id = ${delivery.id}::uuid`);
     await db.execute(sql`INSERT INTO chat_actions (company_id, endpoint_id, delivery_id, kind, provider_action_id, payload, status, result)
       SELECT a.company_id, a.endpoint_id, d.id, a.kind, 'retained:' || d.id || ':' || n, a.payload, a.status, a.result
       FROM chat_actions a JOIN chat_deliveries d ON d.endpoint_id = a.endpoint_id CROSS JOIN generate_series(1, 3) n
@@ -1556,10 +1564,16 @@ const DELETE_METHOD = "DELETE" as never;
         measurements.push({ revision, reason: check.reason, wallMs: performance.now() - started, plan });
       }
     }
-    const evidence = { deliveries: 10000, actions: 29998, measurements };
+    const evidence = { deliveries: deliveryCount, actions: actionCount, measurements };
     if (process.env.PAPERCLIP_HISTORY_QUERY_PLANS_PATH) await writeFile(process.env.PAPERCLIP_HISTORY_QUERY_PLANS_PATH,
       JSON.stringify(evidence, null, 2));
-    console.info(`Retained chat history query plans ${JSON.stringify(evidence)}`);
+    const summary = {
+      deliveries: deliveryCount,
+      actions: actionCount,
+      measurements: measurements.map(({ revision, reason, wallMs }) => ({ revision, reason, wallMs: Math.round(wallMs) })),
+    };
+    console.info(`Retained chat history query summary ${JSON.stringify(summary)}`);
+    expect(measurements.filter(m => m.revision === "repair")).toHaveLength(2);
     expect(await blocked("chat_deliveries")).toBe(false);
     expect(await blocked("chat_actions")).toBe(false);
   }, 60_000);
