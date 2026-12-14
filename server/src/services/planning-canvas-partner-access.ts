@@ -82,6 +82,7 @@ export async function planningCanvasPartnerLevel(
   return best;
 }
 
+/** `file` and `chart` are not listed: a partner or guest gets `{ redacted: true }` for them (file names can leak client names). */
 /** Node kinds whose title and content a person writes; a partner reads them as they are. */
 const PEOPLE_TEXT_KINDS = new Set(["sticky", "note", "frame", "shape", "text", "markdown", "weblink", "table"]);
 /** Of those, the kinds whose typed `data` is people's own content too (a table only without a connector `source`). */

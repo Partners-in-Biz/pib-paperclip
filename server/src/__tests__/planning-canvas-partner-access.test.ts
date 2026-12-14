@@ -30,6 +30,7 @@ import { planningCanvasSourceRoutes } from "../routes/planning-canvas-sources.js
 import { planningCanvasUnfurlRoutes } from "../routes/planning-canvas-unfurl.js";
 import { memberRestrictionRouteGuard } from "../services/member-restriction/route-middleware.js";
 import { PARTNERS_PLUGIN_KEY } from "../services/partner-links.js";
+import { planningCanvasToMarkdown } from "@paperclipai/shared";
 import { redactPlanningCanvasItemForPartner } from "../services/planning-canvas-partner-access.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -74,6 +75,24 @@ describe("partner item redaction", () => {
     expect(sticky.updatedByUserId).toBeNull();
     expect(sticky.data).not.toHaveProperty("noteId");
     expect(sticky.data).not.toHaveProperty("legacyId");
+  });
+
+  it("file and chart nodes are fully redacted: no name, no assetId, in JSON and in the markdown export", () => {
+    const assetId = randomUUID();
+    const file = redactPlanningCanvasItemForPartner({
+      ...node("file", { data: { assetId, name: "Acme Holdings contract.pdf", mime: "application/pdf", size: 10 } }),
+      key: "file_1",
+    });
+    const chart = redactPlanningCanvasItemForPartner({
+      ...node("chart", { data: { type: "bar", tableKey: "t1", labelColumnId: "c1", valueColumnIds: ["c2"], title: "Acme revenue" } }),
+      key: "chart_1",
+    });
+    expect((file.data as { data: unknown }).data).toEqual({ redacted: true });
+    expect((chart.data as { data: unknown }).data).toEqual({ redacted: true });
+    const json = JSON.stringify([file, chart]);
+    for (const leaked of [assetId, "Acme", "contract.pdf", "revenue"]) expect(json).not.toContain(leaked);
+    const markdown = planningCanvasToMarkdown({ title: "Board" }, [file, chart] as never, {});
+    for (const leaked of [assetId, "Acme", "contract.pdf", "revenue"]) expect(markdown).not.toContain(leaked);
   });
 
   it("an unknown kind (newer build or rollback) keeps only its shape: allowlist, not denylist", () => {

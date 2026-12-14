@@ -328,3 +328,34 @@ describe("planningCanvasItemsToLegacyBlob unknown kinds", () => {
   });
 });
 
+
+describe("planning canvas export of file and chart nodes (wave 2 / 0)", () => {
+  const nodes: PlanningCanvasFormatItem[] = [
+    node("file_1", {
+      kind: "file", title: "stored title",
+      data: { assetId: "33333333-3333-4333-8333-333333333333", name: "<script>alert(1)</script>.pdf", mime: "application/pdf", size: 2048 },
+    }),
+    node("chart_1", { kind: "chart", y: 200, title: "stored", data: { type: "bar", tableKey: "table_1", labelColumnId: "c1", valueColumnIds: ["c2"], title: "Sales" } }),
+  ];
+
+  it("writes name, mime and size, chart type and table key, never an asset id or URL", () => {
+    const markdown = planningCanvasToMarkdown({ title: "Files" }, nodes, {});
+    expect(markdown).toContain("- [file] <script>alert(1)</script>.pdf `file_1`");
+    expect(markdown).toContain("application/pdf, 2048 bytes");
+    expect(markdown).toContain("- [chart] Sales `chart_1`");
+    expect(markdown).toContain("bar chart of table `table_1`");
+    expect(markdown).not.toContain("33333333");
+    expect(markdown).not.toContain("http");
+  });
+
+  it("draws a redacted node without its name", () => {
+    const redacted = [node("file_1", { kind: "file", title: "", data: { redacted: true } })];
+    expect(planningCanvasToMarkdown({ title: "Files" }, redacted, {})).toContain("- [file] (untitled file) `file_1`");
+  });
+
+  it("round-trips through the legacy blob as note nodes", () => {
+    const blob = planningCanvasItemsToLegacyBlob(nodes, { refs: {} });
+    expect(planningCanvasDataSchema.safeParse(blob).success).toBe(true);
+    expect(blob.nodes.map((entry) => entry.kind)).toEqual(["note", "note"]);
+  });
+});

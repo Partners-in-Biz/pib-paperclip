@@ -113,6 +113,8 @@ export const PLANNING_CANVAS_NODE_KINDS = [
   "markdown",
   "embed",
   "weblink",
+  "file",
+  "chart",
 ] as const;
 export type PlanningCanvasNodeKind = (typeof PLANNING_CANVAS_NODE_KINDS)[number];
 
@@ -328,13 +330,37 @@ export interface PlanningCanvasWebLinkData {
   preview?: PlanningCanvasWebLinkPreview;
 }
 
+/** An uploaded file card (wave 2). Ids and facts only: never a URL. */
+export interface PlanningCanvasFileData {
+  assetId: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** First page to show for a multi-page file (1-based). */
+  page?: number;
+}
+
+export const PLANNING_CANVAS_CHART_TYPES = ["bar", "line", "pie"] as const;
+export type PlanningCanvasChartType = (typeof PLANNING_CANVAS_CHART_TYPES)[number];
+
+/** A chart over a table node on the same board (wave 2). Keys and column ids only. */
+export interface PlanningCanvasChartData {
+  type: PlanningCanvasChartType;
+  tableKey: string;
+  labelColumnId: string;
+  valueColumnIds: string[];
+  title?: string;
+}
+
 export type PlanningCanvasTypedData =
   | PlanningCanvasTableData
   | PlanningCanvasKanbanData
   | PlanningCanvasTimelineData
   | PlanningCanvasMarkdownData
   | PlanningCanvasEmbedData
-  | PlanningCanvasWebLinkData;
+  | PlanningCanvasWebLinkData
+  | PlanningCanvasFileData
+  | PlanningCanvasChartData;
 
 /** Fields a node item stores in `planning_canvas_items.data`. */
 export interface PlanningCanvasNodeFields {
@@ -352,6 +378,8 @@ export interface PlanningCanvasNodeFields {
   links?: PlanningCanvasIssueLink[];
   ref?: PlanningCanvasRef;
   data?: PlanningCanvasTypedData;
+  /** Slide position of a frame (0-based). Frames only. */
+  slideOrder?: number;
   /** Set by the C1 backfill when the legacy element had no usable id. */
   legacyId?: unknown;
 }

@@ -1,4 +1,4 @@
-import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData } from "@paperclipai/shared";
+import type { PlanningCanvasEmbedData, PlanningCanvasKanbanData, PlanningCanvasMarkdownData, PlanningCanvasTableData, PlanningCanvasTimelineData, PlanningCanvasWebLinkData, PlanningCanvasFileData, PlanningCanvasChartData } from "@paperclipai/shared";
 import type { StoreItem } from "@/components/planning-canvas/store/canvas-op-store";
 import { isKanbanData, isTimelineData } from "@/components/planning-canvas/nodes/issue-board";
 import { isTableData } from "@/components/planning-canvas/store/table-ops";
@@ -14,7 +14,9 @@ export type TypedNodeMeta =
   | { kind: "kanban"; data: PlanningCanvasKanbanData }
   | { kind: "timeline"; data: PlanningCanvasTimelineData }
   | { kind: "embed"; data: PlanningCanvasEmbedData }
-  | { kind: "weblink"; data: PlanningCanvasWebLinkData };
+  | { kind: "weblink"; data: PlanningCanvasWebLinkData }
+  | { kind: "file"; data: PlanningCanvasFileData }
+  | { kind: "chart"; data: PlanningCanvasChartData };
 
 function isEmbedData(data: unknown): data is PlanningCanvasEmbedData {
   const d = data as Partial<PlanningCanvasEmbedData> | null | undefined;
@@ -24,6 +26,15 @@ function isEmbedData(data: unknown): data is PlanningCanvasEmbedData {
 /** Shape only: the card checks the url itself on every render (PAR-14389 C.5). */
 function isWebLinkData(data: unknown): data is PlanningCanvasWebLinkData {
   return typeof (data as Partial<PlanningCanvasWebLinkData> | null | undefined)?.url === "string";
+}
+
+function isFileData(data: unknown): data is PlanningCanvasFileData {
+  return typeof (data as Partial<PlanningCanvasFileData> | null | undefined)?.name === "string";
+}
+
+function isChartData(data: unknown): data is PlanningCanvasChartData {
+  const d = data as Partial<PlanningCanvasChartData> | null | undefined;
+  return !!d && typeof d.type === "string" && Array.isArray(d.valueColumnIds);
 }
 
 export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta | null {
@@ -37,6 +48,8 @@ export function typedMetaOf(item: StoreItem | undefined | null): TypedNodeMeta |
   if (kind === "timeline" && isTimelineData(data)) return { kind, data };
   if (kind === "embed" && isEmbedData(data)) return { kind, data };
   if (kind === "weblink" && isWebLinkData(data)) return { kind, data };
+  if (kind === "file" && isFileData(data)) return { kind, data };
+  if (kind === "chart" && isChartData(data)) return { kind, data };
   return null;
 }
 
