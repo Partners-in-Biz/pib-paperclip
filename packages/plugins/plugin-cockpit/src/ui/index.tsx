@@ -28,6 +28,7 @@ import { BrowserLiveChipBody } from "./browser-live-chip.js";
 import { BrowserLiveTabBody } from "./browser-live-tab.js";
 import { ProfilePanel } from "./profile.js";
 import { NotificationsPage } from "./NotificationsPage.js";
+import { GrowthView, growthAllowed, useGrowthPartners } from "./growth.js";
 import { EconomicsView, economicsAllowed, useMemberEconomics } from "./economics.js";
 import { HostedView, hostedAllowed, useHostedUsage } from "./hosted.js";
 import { PaperPanel } from "./paper.js";
@@ -75,7 +76,7 @@ function Shell({ children }: { children: ReactNode }) {
   return <PageFrame accent="cockpit">{children}</PageFrame>;
 }
 
-const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted", "economics"] as const;
+const TAB_IDS = ["overview", "decide", "paper", "flows", "profile", "memory", "notifications", "maintenance", "policy", "browser", "hosted", "economics", "growth"] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 /** `?tab=decide`, `?tab=paper`, `?tab=flows`, `?tab=profile`, `?tab=memory`, `?tab=notifications` and `?tab=maintenance` open those tabs; anything else is the overview. */
@@ -150,6 +151,9 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const showHosted = hostedAllowed(hosted.state);
   const economics = useMemberEconomics(companyId);
   const showEconomics = economicsAllowed(economics.state);
+  const growth = useGrowthPartners(companyId);
+  const showGrowth = growthAllowed(growth.state);
+  const [growthTick, setGrowthTick] = useState(0);
   const moved = movedTabTarget(location.search);
 
   // Follow the address (a `/cockpit?tab=memory` link while the page is open).
@@ -176,17 +180,21 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const isScoped = Boolean(data.raw?.load?.scoped);
   const scopedTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
   // Not the owner: no Member Economics section, even from a `?tab=economics` link (PAR-16398).
-  const effectiveTab: TabId = scopedTab === "economics" && economics.state.status === "refused" ? "overview" : scopedTab;
+  const economicsGone = scopedTab === "economics" && economics.state.status === "refused";
+  // No Growth Partners route (CRM absent or refused): no tab, even from a `?tab=growth` link, once the answer is in.
+  const growthGone = scopedTab === "growth" && growth.state.status === "absent";
+  const effectiveTab: TabId = economicsGone || growthGone ? "overview" : scopedTab;
   const memoryTab = effectiveTab === "memory";
   const profileTab = effectiveTab === "profile";
   const maintenanceTab = effectiveTab === "maintenance";
   const policyTab = effectiveTab === "policy";
   const hostedTab = effectiveTab === "hosted";
   const economicsTab = effectiveTab === "economics";
+  const growthTab = effectiveTab === "growth";
   const browserTab = effectiveTab === "browser";
   const paperTab = effectiveTab === "paper";
   const decideTab = effectiveTab === "decide";
-  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || economicsTab || browserTab || paperTab;
+  const pageTab = decideTab || memoryTab || profileTab || maintenanceTab || policyTab || hostedTab || economicsTab || growthTab || browserTab || paperTab;
   const settingsHref = settingsPath(data.raw?.installed?.[PLUGIN_KEY]?.id ?? installationIdFromUiBase(uiBase()));
   return (
     <Shell>
@@ -217,6 +225,10 @@ function CockpitPageBody({ context }: PluginPageProps) {
                 else if (browserTab) setBrowserTick((n) => n + 1);
                 else if (hostedTab) void hosted.reload();
                 else if (economicsTab) economics.reload();
+                else if (growthTab) {
+                  growth.reload();
+                  setGrowthTick((n) => n + 1);
+                }
                 if (!pageTab || data.error) void data.reload();
               }}
               disabled={!pageTab && data.loading}
@@ -248,6 +260,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
           ...(showHosted ? [{ id: "hosted", label: "Hosted clients", icon: Building2 }] : []),
           // Owner only: the worker refuses everyone else first; a refusal means no tab (a `?tab=economics` link shows "not available").
           ...(showEconomics ? [{ id: "economics", label: "Member economics", icon: Banknote }] : []),
+          // Only when the CRM's Growth Partners route answers.
+          ...(showGrowth ? [{ id: "growth", label: "Growth Partners", icon: Building2 }] : []),
         ]}
         active={effectiveTab}
         onChange={(id) => selectTab(id as TabId)}
@@ -256,6 +270,8 @@ function CockpitPageBody({ context }: PluginPageProps) {
         <DecidePanel key={companyId} refreshKey={decideTick} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} onCount={setDecideCount} />
       ) : paperTab ? (
         <PaperPanel key={companyId} search={location.search} linkFor={linkFor} navigate={(href) => navigation.navigate(href)} refreshKey={paperTick} />
+      ) : growthTab ? (
+        <GrowthView key={companyId} state={growth.state} companyId={companyId} refreshKey={growthTick} />
       ) : economicsTab ? (
         <EconomicsView key={companyId} state={economics.state} onRetry={economics.reload} />
       ) : hostedTab ? (

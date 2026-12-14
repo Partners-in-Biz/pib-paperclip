@@ -8,6 +8,9 @@ import { MODULES, SETUP_PLUGIN, moduleOfPlugin, type SetupSummary } from "@partn
 import { PLUGIN_KEY } from "../constants.js";
 import { OPEN_ISSUE_STATUSES, parseSnapshot, type AgentLite, type ApprovalLite, type HostActivityLite, type IssueLite, type RunLite } from "../merge.js";
 import type { InstalledLite } from "../view.js";
+import type { GrowthPartnersResponse, LoadIssue } from "./growth-model.js";
+
+const CRM_PLUGIN_KEY = "partnersinbiz.crm";
 
 /** Plugins behind the modules, plus Setup and the Cockpit. */
 export const MODULE_PLUGIN_KEYS: string[] = Object.values(MODULES).flatMap((module) => [...module.plugins] as string[]);
@@ -255,6 +258,51 @@ export async function fetchSetupLoad(companyId: string): Promise<SetupLoadLite |
       summary,
       finishIssueId: typeof data.finishIssueId === "string" ? data.finishIssueId : null,
     };
+  } catch {
+    return null;
+  }
+}
+
+/** The CRM's Growth Partners route (frozen contract, PAR-19347). Null when the route is absent, refused or malformed: the tab stays hidden. */
+export async function fetchGrowthPartners(companyId: string): Promise<GrowthPartnersResponse | null> {
+  try {
+    const body = (await getJson(`/api/plugins/${enc(CRM_PLUGIN_KEY)}/api/growth-partners?companyId=${enc(companyId)}`)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object" || !Array.isArray(body.partners) || !Array.isArray(body.stages)) return null;
+    if (typeof body.onboardingCount !== "number" || typeof body.queuedCount !== "number") return null;
+    return body as unknown as GrowthPartnersResponse;
+  } catch {
+    return null;
+  }
+}
+
+const OPEN_ISSUES_PAGE = 500;
+/** A safety stop (50 pages = 25,000 issues); hitting it counts as "load unknown", not a short list. */
+const OPEN_ISSUES_MAX_PAGES = 50;
+
+/**
+ * All open issues of one project with their assignee and age. Pages `limit=500&offset=` until a short page.
+ * Any failed page returns null ("load unknown"): never `[]` and never a partial count.
+ * (`fetchScopedIssues` is not used: it stops at 100, drops the assignee and swallows errors.)
+ */
+export async function fetchProjectOpenIssues(companyId: string, projectId: string): Promise<LoadIssue[] | null> {
+  try {
+    const out: LoadIssue[] = [];
+    for (let page = 0; page < OPEN_ISSUES_MAX_PAGES; page += 1) {
+      const url = `/api/companies/${enc(companyId)}/issues?projectId=${enc(projectId)}&status=${OPEN_ISSUE_STATUSES.join(",")}&limit=${OPEN_ISSUES_PAGE}&offset=${page * OPEN_ISSUES_PAGE}`;
+      const body = await getJson(url);
+      const shaped = Array.isArray(body) || (body && typeof body === "object" && (Array.isArray((body as Record<string, unknown>).data) || Array.isArray((body as Record<string, unknown>).items)));
+      if (!shaped) return null;
+      const rows = list(body);
+      for (const row of rows) {
+        out.push({
+          assigneeAgentId: typeof row.assigneeAgentId === "string" && row.assigneeAgentId ? row.assigneeAgentId : null,
+          assigneeUserId: typeof row.assigneeUserId === "string" && row.assigneeUserId ? row.assigneeUserId : null,
+          createdAt: iso(row.createdAt),
+        });
+      }
+      if (rows.length < OPEN_ISSUES_PAGE) return out;
+    }
+    return null;
   } catch {
     return null;
   }
