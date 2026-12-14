@@ -143,6 +143,12 @@ const manifest: PaperclipPluginManifestV1 = {
       description: "Judges each running experiment on the reply rate of its campaign's A/B steps, writes the verdict and drafts a playbook change.",
       schedule: "37 3 * * *",
     },
+    {
+      jobKey: "weekly-review",
+      displayName: "Open the weekly campaign review",
+      description: "Opens one review issue per week for each scope (PiB's own work, or one client) that has a running campaign in Safe or Auto, for the Campaigns agent. It lists the campaigns with their numbers and the open proposals; it is not the Growth approval issue.",
+      schedule: "7 5 * * 1",
+    },
   ],
   skills: SKILLS,
   apiRoutes: [

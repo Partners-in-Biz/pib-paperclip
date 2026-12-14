@@ -191,6 +191,7 @@ import { listMergeValuesTool, setMergeValuesTool } from "./merge-values.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
+import { weeklyReviewJob } from "./weekly-review.js";
 import { campaignMergeValues, enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
@@ -318,6 +319,10 @@ const plugin = definePlugin({
     ctx.jobs.register("measure-experiments", () => trackJob(ctx, "measure-experiments", async () => {
       const summary = await measureExperimentsJob(ctx);
       if (summary.experiments) ctx.logger.info("Growth experiments measured", summary);
+    }));
+    ctx.jobs.register("weekly-review", () => trackJob(ctx, "weekly-review", async () => {
+      const summary = await weeklyReviewJob(ctx);
+      if (summary.scopes) ctx.logger.info("Weekly campaign review", { ...summary });
     }));
     ctx.jobs.register("redeliver-mail", async () => {
       await trackJob(ctx, "redeliver-mail", async () => {
