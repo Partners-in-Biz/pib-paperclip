@@ -99,7 +99,7 @@ export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nod
         </table>
       </div>
       {data.source ? <SourceBadge nodeKey={nodeKey} source={data.source} /> : null}
-      <div className="flex items-center gap-1 pt-1" onPointerDown={stop}>
+      <div className="flex flex-wrap items-center gap-1 pt-1" onPointerDown={stop}>
         <Button type="button" size="xs" variant="ghost" disabled={!canAddRow(data)} onClick={() => edit(addRow(data))}>
           <Plus className="size-3" /> Row
         </Button>

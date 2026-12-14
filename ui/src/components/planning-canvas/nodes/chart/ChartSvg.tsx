@@ -3,11 +3,12 @@ import { formatTick, linear, niceScale, pieSlices, type ChartModel } from "@/com
 const W = 400;
 const H = 240;
 const PAD = { l: 40, r: 10, t: 10, b: 36 };
-const MAX_LABEL = 12;
+const MAX_LABEL = 9;
+const MAX_TICKS = 5;
+const CHAR_W = 7;
 const SERIES_CLASS = ["fill-chart-1 stroke-chart-1", "fill-chart-2 stroke-chart-2", "fill-chart-3 stroke-chart-3", "fill-chart-4 stroke-chart-4", "fill-chart-5 stroke-chart-5"];
 const BG_CLASS = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5"];
 const cls = (i: number) => SERIES_CLASS[i % SERIES_CLASS.length];
-const short = (s: string) => (s.length > MAX_LABEL ? `${s.slice(0, MAX_LABEL - 1)}…` : s);
 
 function Axes({ model, scale }: { model: ChartModel; scale: ReturnType<typeof niceScale> }) {
   const y = linear(scale.min, scale.max, H - PAD.b, PAD.t);
@@ -20,12 +21,19 @@ function Axes({ model, scale }: { model: ChartModel; scale: ReturnType<typeof ni
         </g>
       ))}
       {model.labels.map((label, i) => {
-        const step = Math.ceil(model.labels.length / 8);
+        // At most MAX_TICKS labels, each cut to fit its slot, so neighbours never touch.
+        const step = Math.ceil(model.labels.length / MAX_TICKS);
         if (i % step !== 0) return null;
-        const x = PAD.l + ((i + 0.5) / model.labels.length) * (W - PAD.l - PAD.r);
+        const plot = W - PAD.l - PAD.r;
+        const slot = (plot / model.labels.length) * step;
+        const chars = Math.max(3, Math.min(MAX_LABEL, Math.floor(slot / CHAR_W) - 1));
+        const text = label.length > chars ? `${label.slice(0, chars - 1)}…` : label;
+        const x = PAD.l + ((i + 0.5) / model.labels.length) * plot;
+        const half = (text.length * CHAR_W) / 2;
+        const anchor = x + half > W - 2 ? "end" : x - half < 2 ? "start" : "middle";
         return (
-          <text key={i} x={x} y={H - PAD.b + 14} textAnchor="middle" className="fill-current text-xs">
-            {short(label)}
+          <text key={i} x={anchor === "end" ? W - 2 : anchor === "start" ? 2 : x} y={H - PAD.b + 14} textAnchor={anchor} className="fill-current text-xs">
+            {text}
             <title>{label}</title>
           </text>
         );

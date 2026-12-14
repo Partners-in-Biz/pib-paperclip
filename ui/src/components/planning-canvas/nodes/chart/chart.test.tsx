@@ -117,3 +117,15 @@ describe("makeChartFromTable", () => {
     expect(makeChartFromTable({ ...(c as object), nodeById: new Map() } as never, "gone", t)).toBeNull();
   });
 });
+
+describe("x-axis labels", () => {
+  it("shows at most 5 labels, each cut to its slot", () => {
+    const long = "Bartholomew-Wolfeschlegelsteinhausen";
+    const rows: Array<[string, number]> = Array.from({ length: 12 }, (_, i) => [`${long}${i}`, i + 1]);
+    const { host, done } = render(<ChartNode nodeKey="c" data={{ type: "bar", tableKey: "t", ...spec }} table={table(rows)} />);
+    const texts = [...host.querySelectorAll("svg[role=img] text")].filter((t) => t.querySelector("title"));
+    expect(texts.length).toBeLessThanOrEqual(5);
+    for (const t of texts) expect((t.firstChild?.textContent ?? "").length).toBeLessThanOrEqual(9);
+    done();
+  });
+});
