@@ -4,7 +4,8 @@
  * Two measures, each only after the minimum number of sends:
  * - per campaign since its launch;
  * - per sender key over the last 7 days, across every campaign of that sender.
- * A rate is hard bounces, complaints or opt-outs (each counted once per enrollment) divided by sends in the same window,
+ * A rate is hard bounces (a bounce event marked `bounceKind = soft` is not one), complaints or opt-outs (each counted
+ * once per enrollment) divided by sends in the same window,
  * read from the same step events as `campaign-step-analytics`. A rate above its threshold trips.
  *
  * The check runs when a bounce, complaint or opt-out is recorded (a late webhook still trips it) and before each send
@@ -103,7 +104,7 @@ const SENDER_SQL = `CASE WHEN coalesce(btrim(client_ref), '') = '' THEN 'own' WH
 async function countEvents(ctx: PluginContext, companyId: string, campaignFilter: string, filterParam: string, since: string | null): Promise<NegativeCounts> {
   const rows = await ctx.db.query<{ sent: string | number; hard: string | number; complaints: string | number; optouts: string | number }>(
     `SELECT count(*) FILTER (WHERE event_type = 'sent') AS sent,
-            count(DISTINCT enrollment_id) FILTER (WHERE event_type = 'bounce') AS hard,
+            count(DISTINCT enrollment_id) FILTER (WHERE event_type = 'bounce' AND coalesce(meta ->> 'bounceKind', '') <> 'soft') AS hard,
             count(DISTINCT enrollment_id) FILTER (WHERE event_type = 'complaint') AS complaints,
             count(DISTINCT enrollment_id) FILTER (WHERE event_type = 'unsubscribe') AS optouts
        FROM ${t(ctx, "campaign_step_events")}
@@ -189,15 +190,16 @@ export async function afterNegativeEvent(ctx: PluginContext, companyId: string, 
 
 /**
  * Before a send batch: true when the campaign is still active after the check. Re-read, not taken from the outcome: a
- * sender trip found by an earlier campaign's check in the same batch has already paused this one.
+ * sender trip found by an earlier campaign's check in the same batch has already paused this one. Fails closed: when
+ * the check cannot run, nothing is sent this tick (the steps stay due and the next tick checks again).
  */
 export async function mayStillSend(ctx: PluginContext, companyId: string, campaignId: string): Promise<boolean> {
   try {
     await checkAutoPause(ctx, companyId, campaignId);
     return (await getCampaign(ctx, campaignId))?.status === "active";
   } catch (error) {
-    ctx.logger.warn("Automatic pause check before sending failed", { campaignId, error: error instanceof Error ? error.message : String(error) });
-    return true;
+    ctx.logger.warn("Automatic pause check before sending failed; the campaign sends nothing this tick", { campaignId, error: error instanceof Error ? error.message : String(error) });
+    return false;
   }
 }
 

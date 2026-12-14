@@ -6,7 +6,7 @@
 import { agentMay } from "@partnersinbiz/pib-plugin-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { afterNegativeEvent, breaches, checkAutoPause, DEFAULT_AUTO_PAUSE, mayStillSend } from "../src/auto-pause.js";
-import { autoPausedWaiting } from "../src/cockpit.js";
+import { autoPausedWaiting, cockpitSnapshot } from "../src/cockpit.js";
 import { getCampaign, insertCampaign } from "../src/db.js";
 import { asCampaignDelivery, handleDelivery } from "../src/delivery.js";
 import { createCampaign } from "../src/domain.js";
@@ -182,6 +182,58 @@ describe.skipIf(!available)("automatic pause (postgres)", () => {
     expect(optOuts).toEqual([{ enrollment_id: "c1-7", meta: { via: "link" } }]);
     // 2 opt-outs of 60 sends (3.3%) is over the 2% limit.
     expect(await getCampaign(h.ctx, "c1")).toMatchObject({ status: "paused", pausedBy: "auto" });
+  });
+
+  it("soft bounces never count as hard bounces: neither type soft_bounced nor type bounced with bounce.kind soft", async () => {
+    await campaign("c1");
+    await sends("c1", 60, 3, "bounce");
+    const report = (n: number, type: string, kind: "soft" | "hard" | null) => handleDelivery(h.ctx, CO, asCampaignDelivery({
+      key: `esp:${type}-${n}`, type, provider: "resend", sendKey: `campaigns:step:c1-${n}:1`, recipient: `p${n}@acme.test`, at: "2026-12-14T09:00:00Z",
+      context: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: `c1-${n}` }, ...(kind ? { bounce: { kind, subType: "General" } } : {}),
+    })!);
+    // A soft report does not even run the check (no count query).
+    const counted: string[] = [];
+    const realQuery = h.ctx.db.query.bind(h.ctx.db);
+    (h.ctx.db as { query: typeof realQuery }).query = (async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FILTER (WHERE event_type = 'sent')")) counted.push(sql);
+      return realQuery(sql, params);
+    }) as typeof realQuery;
+    try {
+      for (let n = 10; n < 20; n++) await report(n, "bounced", "soft");
+      for (let n = 20; n < 30; n++) await report(n, "soft_bounced", null);
+    } finally {
+      (h.ctx.db as { query: typeof realQuery }).query = realQuery;
+    }
+    expect(counted).toEqual([]);
+    // 3 hard of 60 (5%) is at the limit, not over it; the 20 soft ones are not counted.
+    expect((await q(`SELECT count(*)::int AS n FROM ${NAMESPACE}.campaign_step_events WHERE meta ->> 'bounceKind' = 'soft'`)).rows).toEqual([{ n: 10 }]);
+    expect(await getCampaign(h.ctx, "c1")).toMatchObject({ status: "active", pausedBy: null });
+    expect((await checkAutoPause(h.ctx, CO, "c1")).campaign).toEqual([]);
+    // One real hard bounce more (4 of 60) trips it.
+    await report(30, "bounced", "hard");
+    expect(await getCampaign(h.ctx, "c1")).toMatchObject({ status: "paused", pausedBy: "auto" });
+  });
+
+  it("before a send batch, a check that cannot run fails closed: nothing is sent this tick", async () => {
+    await campaign("c1");
+    await sends("c1", 10);
+    const broken = { ...h.ctx, db: { ...h.ctx.db, query: async () => { throw new Error("connection reset"); } } } as typeof h.ctx;
+    expect(await mayStillSend(broken, CO, "c1")).toBe(false);
+    // Nothing changed: the next tick checks again and sends.
+    expect((await getCampaign(h.ctx, "c1"))?.status).toBe("active");
+    expect(await mayStillSend(h.ctx, CO, "c1")).toBe(true);
+  });
+
+  it("the Cockpit snapshot lists the paused campaign under Waiting on you, with the recorded reason and its scope", async () => {
+    await campaign("a1", { clientRef: "acme" });
+    await sends("a1", 100, 6, "bounce");
+    await checkAutoPause(h.ctx, CO, "a1");
+    const snap = await cockpitSnapshot(h.ctx, CO);
+    const item = snap.waiting.find((w) => w.key === "auto-pause:a1");
+    expect(item).toMatchObject({ title: "[Acme] Campaign a1 paused automatically", kind: "judgement" });
+    expect(item!.why).toMatch(/^Paused automatically: this campaign since launch: hard bounces 6 of 100 sends \(6%, limit 5%\)\. Only a person can resume it\. Open the campaign/);
+    expect(item!.href).toContain("campaign=a1");
+    expect(item!.href).toContain("acme");
   });
 
   it("an agent cannot resume after it, in any mode; a person can", async () => {

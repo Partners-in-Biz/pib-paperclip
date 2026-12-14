@@ -22,8 +22,39 @@ export const PUBLIC_URL = "https://paperclip.test";
 export const PAST = "2026-09-01T08:00:00.000Z";
 export const FUTURE = "2099-01-01T08:00:00.000Z";
 
+/** `senderKeyOf` on a stored campaign row. */
+function fakeSenderKey(c: Row): string {
+  const ref = String(c.client_ref ?? "").trim();
+  return !ref ? "own" : `${c.client_kind === "contact" ? "contact" : "company"}:${ref}`;
+}
+
+/** A step event's meta, stored as an object or as the JSON text the INSERT bound. */
+function fakeMeta(e: Row): Row {
+  return typeof e.meta === "string" ? (JSON.parse(e.meta) as Row) : (e.meta ?? {});
+}
+
+/** The automatic pause counts (PAR-9249), for every fake-db harness that runs `open-due-steps`. */
+export const AUTO_PAUSE_ROUTES: Route[] = [
+  // The SQL runs for real in auto-pause.pg.spec.ts.
+  [/count\(\*\) FILTER \(WHERE event_type = 'sent'\)/, (p, s, sql) => {
+    const byCampaign = /campaign_id = \$2/.test(sql);
+    const ids = new Set((s.campaigns ?? []).filter((c) => c.company_id === p[0] && (byCampaign ? c.id === p[1] : fakeSenderKey(c) === p[1])).map((c) => c.id));
+    const events = (s.campaign_step_events ?? []).filter((e) => e.company_id === p[0] && ids.has(e.campaign_id) && (p[2] == null || Date.parse(String(e.occurred_at ?? 0)) >= Date.parse(String(p[2]))));
+    const distinct = (type: string, keep: (e: Row) => boolean = () => true) => String(new Set(events.filter((e) => e.event_type === type && keep(e)).map((e) => e.enrollment_id)).size);
+    return [{
+      sent: String(events.filter((e) => e.event_type === "sent").length),
+      hard: distinct("bounce", (e) => fakeMeta(e).bounceKind !== "soft"),
+      complaints: distinct("complaint"),
+      optouts: distinct("unsubscribe"),
+    }];
+  }],
+  [/SELECT id, name, autopilot_mode FROM \S+ WHERE company_id = \$1 AND status = 'active' AND CASE/, (p, s) =>
+    (s.campaigns ?? []).filter((c) => c.company_id === p[0] && c.status === "active" && fakeSenderKey(c) === p[1])],
+];
+
 /** The approval and step-issue sweeps read `public.issues`; tests keep those rows in `store.issues`. */
 export const SWEEP_ROUTES: Route[] = [
+  ...AUTO_PAUSE_ROUTES,
   // The sends to one address (a reply is matched to one of them): the SQL runs for real in delivery.pg.spec.ts.
   [/lower\(meta ->> 'to'\) = \$2/, (p, s) =>
     (s.campaign_step_events ?? [])

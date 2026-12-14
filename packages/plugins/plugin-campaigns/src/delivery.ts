@@ -130,7 +130,9 @@ export async function handleDelivery(ctx: PluginContext, companyId: string, deli
     meta: { sendKey: delivery.sendKey, deliveryKey: delivery.key, type: delivery.type, provider: delivery.provider || null, at: delivery.at, ...(delivery.recipient ? { to: delivery.recipient } : {}), ...(delivery.bounce ? { bounceKind: delivery.bounce.kind, bounceSubType: delivery.bounce.subType } : {}) },
   });
   // A hard bounce or complaint, however late it arrives, runs the automatic pause check.
-  if (out.recorded && (kind === "bounce" || kind === "complaint")) await afterNegativeEvent(ctx, companyId, campaign.id);
+  // A soft bounce reported as `bounced` is recorded as a bounce event marked soft: it is not a hard bounce, so no check.
+  const hard = kind === "bounce" && delivery.bounce?.kind !== "soft";
+  if (out.recorded && (hard || kind === "complaint")) await afterNegativeEvent(ctx, companyId, campaign.id);
 
   // A hard bounce or a complaint stops the address, once. The address is the send's own (the single recipient the event names, else what the
   // send went to); an event whose recipient is not who we emailed changes the report and nothing else.
