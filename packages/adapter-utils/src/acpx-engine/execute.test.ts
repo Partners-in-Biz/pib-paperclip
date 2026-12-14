@@ -872,6 +872,59 @@ describe("shared ACPX engine runtime behavior", () => {
     expect(promptMetrics?.runtimeNoteChars).toBeGreaterThan(0);
   });
 
+  it("documents plugin tool discovery and execution in the Paperclip API access note", async () => {
+    const { meta } = await runExecutor(
+      { agent: "custom", agentCommand: "node ./fake-acp.js" },
+      {
+        authToken: "runtime-secret-token",
+        context: {
+          taskId: "issue-1",
+          wakeReason: "issue_assigned",
+          paperclipWake: {
+            reason: "issue_assigned",
+            issue: { id: "issue-1", identifier: "TEST-1" },
+          },
+        },
+      },
+    );
+
+    const prompt = String(meta[0]?.prompt ?? "");
+    expect(prompt).toContain("Paperclip API access note:");
+    expect(prompt).toContain("GET /api/plugins/tools");
+    expect(prompt).toContain("$PAPERCLIP_API_BASE/api/plugins/tools");
+    expect(prompt).toContain("POST /api/plugins/tools/execute");
+    expect(prompt).toContain("$PAPERCLIP_API_BASE/api/plugins/tools/execute");
+    expect(prompt).toContain("runContext");
+    expect(prompt).toContain('\\"agentId\\":\\"$PAPERCLIP_AGENT_ID\\"');
+    expect(prompt).toContain('\\"runId\\":\\"$PAPERCLIP_RUN_ID\\"');
+    expect(prompt).toContain('\\"companyId\\":\\"$PAPERCLIP_COMPANY_ID\\"');
+    expect(prompt).toContain("projectId");
+    expect(prompt).not.toContain("$PAPERCLIP_API_URL/api/");
+    expect(prompt).not.toContain("runtime-secret-token");
+
+    // Verify the documented POST /api/plugins/tools/execute curl payload parses as valid JSON matching the route schema.
+    const executeCurlLine = prompt
+      .split("\n")
+      .find((line) => line.includes("$PAPERCLIP_API_BASE/api/plugins/tools/execute"));
+    expect(executeCurlLine).toBeDefined();
+    const payloadMatch = executeCurlLine?.match(/-d "((?:\\"|[^"])*)"/);
+    expect(payloadMatch?.[1]).toBeDefined();
+    const parsedPayload = JSON.parse(payloadMatch![1]!.replace(/\\"/g, '"')) as {
+      tool: string;
+      parameters: Record<string, unknown>;
+      runContext: { agentId: string; runId: string; companyId: string };
+    };
+    expect(parsedPayload).toEqual({
+      tool: "plugin.key:tool-name",
+      parameters: {},
+      runContext: {
+        agentId: "$PAPERCLIP_AGENT_ID",
+        runId: "$PAPERCLIP_RUN_ID",
+        companyId: "$PAPERCLIP_COMPANY_ID",
+      },
+    });
+  });
+
   it("bounds large continuation history in fresh ACP turns and preserves resume deltas", async () => {
     const root = await makeTempRoot();
     const config = {
