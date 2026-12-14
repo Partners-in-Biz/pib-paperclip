@@ -80,6 +80,38 @@ export function roundDiv(a: number, b: number): number {
   return Math.floor((2 * a + b) / (2 * b));
 }
 
+// ── Percentage lines (profit share, commission) ───────────────────────────
+
+/** "15" / 12.5 / 12.25 → basis points 1500 / 1250 / 1225. More than 0, at most 100, at most 2 decimals. */
+export function percentToBp(ratePercent: unknown): number {
+  const value = typeof ratePercent === "string" && ratePercent.trim() !== "" ? Number(ratePercent) : ratePercent;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 100) {
+    throw new BillingError("ratePercent must be more than 0 and at most 100");
+  }
+  const scaled = value * 100;
+  if (Math.abs(scaled - Math.round(scaled)) >= 1e-6) throw new BillingError("ratePercent has at most 2 decimals (12.25)");
+  return Math.round(scaled);
+}
+
+/** base × rate, rounded half up to a whole minor unit. BigInt, so a large base never loses a cent. */
+export function computePercentageMinor(baseAmountMinor: number, rateBp: number): number {
+  if (!Number.isSafeInteger(baseAmountMinor) || baseAmountMinor < 0) {
+    throw new BillingError("baseAmountMinor must be a non-negative integer in minor units");
+  }
+  if (!Number.isInteger(rateBp) || rateBp < 1 || rateBp > 10_000) throw new BillingError("The rate must be between 0.01% and 100%");
+  const amount = Number((2n * BigInt(baseAmountMinor) * BigInt(rateBp) + 10_000n) / 20_000n);
+  if (!Number.isSafeInteger(amount)) throw new BillingError("The amount is too large");
+  return amount;
+}
+
+/** 1500 → "15%", 1250 → "12.5%", 1225 → "12.25%". */
+export function formatRatePercent(rateBp: number): string {
+  const whole = Math.trunc(rateBp / 100);
+  const cents = Math.abs(rateBp % 100);
+  if (cents === 0) return `${whole}%`;
+  return `${whole}.${String(cents).padStart(2, "0").replace(/0$/, "")}%`;
+}
+
 function assertLine(line: MoneyLine): void {
   if (!Number.isInteger(line.quantity) || line.quantity < 1) throw new BillingError("Quantity must be a positive integer");
   if (!Number.isInteger(line.unitAmountMinor) || line.unitAmountMinor < 0) {
