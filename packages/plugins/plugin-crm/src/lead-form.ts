@@ -20,8 +20,9 @@ export type SourceStatus = (typeof SOURCE_STATUSES)[number];
 /**
  * lead (default): a submission becomes a lead. issue: it opens one issue in a set project (a report), with no contact and no consent record.
  * newsletter: a signup confirmed by mail (double opt-in) before anything is written. Set at creation; a source never changes to or from it.
+ * signup: a client-scoped product signup & conversion intake (signed server calls only; no PiB contact or follow-up issue).
  */
-export const LEAD_INTAKES = ["lead", "issue", "newsletter"] as const;
+export const LEAD_INTAKES = ["lead", "issue", "newsletter", "signup"] as const;
 export type LeadIntake = (typeof LEAD_INTAKES)[number];
 
 /** Largest request body the endpoint reads. A real form is a few hundred bytes. */
@@ -400,4 +401,134 @@ export function reportCaptureKey(sourceId: string, sub: Pick<Submission, "email"
 
 export function leadCaptureKey(sourceId: string, email: string, now: Date, salt?: string): string {
   return `form:${sourceId}:${emailHash(email, salt)}:${now.toISOString().slice(0, 10).replace(/-/g, "")}`;
+}
+
+// ---------------------------------------------------------------------------
+// Product signup & conversion intake (`intake = 'signup'`)
+// ---------------------------------------------------------------------------
+
+export const PRODUCT_SIGNUP_EVENT_TYPES = ["signup", "conversion"] as const;
+export type ProductSignupEventType = (typeof PRODUCT_SIGNUP_EVENT_TYPES)[number];
+
+/** Trimmed attribution for a product signup: UTM, click IDs, landing URL, referrer. No `touches`, `extra`, or `pageUrl`. */
+export interface ProductSignupAttribution {
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
+  utmTerm: string | null;
+  utmContent: string | null;
+  gclid: string | null;
+  fbclid: string | null;
+  landingUrl: string | null;
+  referrer: string | null;
+}
+
+export interface ProductSignup {
+  externalUserId: string;
+  eventType: ProductSignupEventType;
+  eventId: string | null;
+  signedUpAt: string | null;
+  plan: string | null;
+  referralCode: string | null;
+  valueMinor: number | null;
+  currency: string | null;
+  attribution: ProductSignupAttribution;
+  email: string | null;
+  name: string | null;
+  phone: string | null;
+}
+
+export type ProductSignupCheck = { ok: true; signup: ProductSignup } | { ok: false; reason: "invalid"; message: string };
+
+/** Parses and validates a signed client product signup or conversion payload. */
+export function parseProductSignup(body: Record<string, unknown>): ProductSignupCheck {
+  const externalUserId = cleanText(body.externalUserId, 128);
+  if (!externalUserId) return { ok: false, reason: "invalid", message: "externalUserId is required." };
+
+  const rawEventType = body.eventType == null || body.eventType === "" ? "signup" : cleanText(body.eventType, 32).toLowerCase();
+  if (!(PRODUCT_SIGNUP_EVENT_TYPES as readonly string[]).includes(rawEventType)) {
+    return { ok: false, reason: "invalid", message: `eventType must be ${PRODUCT_SIGNUP_EVENT_TYPES.join(" or ")}.` };
+  }
+  const eventType = rawEventType as ProductSignupEventType;
+
+  const eventId = cleanText(body.eventId, 128) || null;
+  if (eventType === "conversion" && !eventId) {
+    return { ok: false, reason: "invalid", message: "eventId is required for conversion events." };
+  }
+
+  let signedUpAt: string | null = null;
+  if (body.signedUpAt != null && body.signedUpAt !== "") {
+    if (typeof body.signedUpAt !== "string") return { ok: false, reason: "invalid", message: "signedUpAt must be an ISO timestamp." };
+    const parsed = Date.parse(body.signedUpAt.trim());
+    if (!Number.isFinite(parsed)) return { ok: false, reason: "invalid", message: "signedUpAt must be a valid ISO timestamp." };
+    signedUpAt = new Date(parsed).toISOString();
+  }
+
+  let valueMinor: number | null = null;
+  if (body.valueMinor != null && body.valueMinor !== "") {
+    if (typeof body.valueMinor !== "number" || !Number.isInteger(body.valueMinor) || body.valueMinor < 0) {
+      return { ok: false, reason: "invalid", message: "valueMinor must be a non-negative integer." };
+    }
+    valueMinor = body.valueMinor;
+  }
+
+  let currency: string | null = null;
+  if (body.currency != null && body.currency !== "") {
+    const rawCurrency = cleanText(body.currency, 10).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(rawCurrency)) return { ok: false, reason: "invalid", message: "currency must be a 3-letter ISO code, e.g. ZAR." };
+    currency = rawCurrency;
+  }
+
+  let email: string | null = null;
+  if (body.email != null && body.email !== "") {
+    const cleaned = cleanText(body.email, LIMITS.email + 20).toLowerCase();
+    if (!isValidEmail(cleaned)) return { ok: false, reason: "invalid", message: "That email address does not look right." };
+    email = cleaned;
+  }
+
+  const nested = body.utm && typeof body.utm === "object" && !Array.isArray(body.utm) ? (body.utm as Record<string, unknown>) : {};
+  const pick = (name: string) => utm(nested[name] ?? nested[`utm_${name}`] ?? body[`utm_${name}`]);
+
+  return {
+    ok: true,
+    signup: {
+      externalUserId,
+      eventType,
+      eventId,
+      signedUpAt,
+      plan: cleanText(body.plan, 80) || null,
+      referralCode: cleanText(body.referralCode, 80) || null,
+      valueMinor,
+      currency,
+      attribution: {
+        utmSource: pick("source"),
+        utmMedium: pick("medium"),
+        utmCampaign: pick("campaign"),
+        utmTerm: pick("term"),
+        utmContent: pick("content"),
+        gclid: utm(nested.gclid ?? body.gclid),
+        fbclid: utm(nested.fbclid ?? body.fbclid),
+        landingUrl: link(body.landingUrl ?? body.landing_url),
+        referrer: link(body.referrer),
+      },
+      email,
+      name: cleanText(body.name, LIMITS.name) || null,
+      phone: cleanText(body.phone, LIMITS.phone).replace(/[^0-9+()\-\s.]/g, "").replace(/\s+/g, " ").trim() || null,
+    },
+  };
+}
+
+function signupDigest(prefix: string, value: string, salt?: string): string {
+  const text = value.trim();
+  return (salt ? createHmac("sha256", salt).update(`${prefix}:${text}`) : createHash("sha256").update(`${prefix}:${text}`)).digest("hex").slice(0, 16);
+}
+
+/** Permanent idempotency key for a product signup: `signup:<sourceId>:<extHash>`. */
+export function signupCaptureKey(sourceId: string, externalUserId: string, salt?: string): string {
+  return `signup:${sourceId}:${signupDigest("signup", externalUserId, salt)}`;
+}
+
+/** Permanent idempotency key for a product conversion event: `conversion:<sourceId>:<eventHash>`. */
+export function conversionCaptureKey(sourceId: string, eventId: string, salt?: string): string {
+  return `conversion:${sourceId}:${signupDigest("conversion", eventId, salt)}`;
 }

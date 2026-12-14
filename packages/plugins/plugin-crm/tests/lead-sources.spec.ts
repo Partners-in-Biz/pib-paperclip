@@ -454,4 +454,13 @@ describe("the setup checklist and the health check", () => {
     await handleLeadWebhook(booted.harness.ctx, delivery(lead(made.source.key), { "x-real-ip": ip(5) }));
     expect(await leadFormsHealth(booted.harness.ctx, CO)).toMatchObject({ status: "ok" });
   });
+
+  it("supports client-scoped intake='signup' sources with 1000/hr default and refuses own-company signup sources", async () => {
+    const booted = await bootLeads();
+    expect((await toolRaw(booted.harness, "create-lead-endpoint", { intake: "signup", label: "Own" })).error).toMatch(/belongs to a client/);
+    const created = await makeSourceAsPerson(booted, { client: "company:acme", intake: "signup", label: "Acme Signups", serverSecret: true });
+    expect(created.created).toBe(true);
+    expect(created.source).toMatchObject({ intake: "signup", client: "company:acme", rateLimitPerHour: 1000, embed: null });
+    expect(created.serverSecret).toMatch(/^pibs_/);
+  });
 });

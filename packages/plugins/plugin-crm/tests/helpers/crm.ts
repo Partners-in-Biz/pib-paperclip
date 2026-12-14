@@ -30,6 +30,39 @@ export const EXECUTE_ROUTES: Route[] = [
     row.tags = [...row.tags, ...missing];
     return [row];
   }],
+  // `upgradeProductSignupLead`: out-of-order conversion -> signup upgrade on client_leads.
+  [/meta->'signup'->>'missingPriorSignup'/, (p, s) => {
+    const row = (s.client_leads ?? []).find(
+      (lead) => lead.company_id === p[0] && lead.key === p[1] && Boolean(lead.meta?.signup?.missingPriorSignup),
+    );
+    if (!row) return [];
+    if (p[2] != null) row.name = p[2];
+    if (p[3] != null) row.email = p[3];
+    if (p[4] != null) row.phone = p[4];
+    if (p[5] != null) row.url = p[5];
+    if (p[6] != null) row.captured_at = p[6];
+    const meta = { ...(row.meta ?? {}) };
+    meta.attribution = JSON.parse(String(p[7]));
+    meta.verified = JSON.parse(String(p[8]));
+    meta.signup = { ...(meta.signup ?? {}), ...JSON.parse(String(p[9])) };
+    row.meta = meta;
+    return [row];
+  }],
+  // `applyProductConversionSum`: single-statement capture-derived SUM update on client_leads.
+  [/SUM\(\(c\.attribution->>'valueMinor'\)::bigint\)/, (p, s) => {
+    const row = (s.client_leads ?? []).find((lead) => lead.company_id === p[0] && lead.key === p[1]);
+    if (!row) return [];
+    const matching = (s.lead_captures ?? []).filter(
+      (cap) => cap.company_id === p[0] && cap.source_id === p[2] && cap.outcome === "conversion" && cap.attribution?.leadKey === p[1] && cap.attribution?.valueMinor != null,
+    );
+    if (row.outcome !== "lost") row.outcome = "won";
+    if (!row.outcome_at) row.outcome_at = p[3];
+    if (matching.length > 0) {
+      row.value_minor = matching.reduce((sum, cap) => sum + Number(cap.attribution.valueMinor), 0);
+    }
+    if (!row.value_currency && p[4] != null) row.value_currency = p[4];
+    return [row];
+  }],
 ];
 
 export const ROUTES: Route[] = [

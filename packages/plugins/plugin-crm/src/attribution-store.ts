@@ -172,6 +172,11 @@ export interface ClientLeadAttribution {
   valueMinor: number | null;
   currency: string | null;
   name: string | null;
+  externalUserId?: string | null;
+  referralCode?: string | null;
+  plan?: string | null;
+  verifiedKeyId?: string | null;
+  payloadSha256?: string | null;
 }
 
 interface ClientLeadDbRow {
@@ -188,6 +193,9 @@ interface ClientLeadDbRow {
 
 function mapClientLead(row: ClientLeadDbRow): ClientLeadAttribution {
   const meta = asRecord(row.meta);
+  const signup = asRecord(meta.signup);
+  const verified = asRecord(meta.verified);
+  const textVal = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
   return {
     key: row.key,
     source: row.source,
@@ -198,6 +206,11 @@ function mapClientLead(row: ClientLeadDbRow): ClientLeadAttribution {
     valueMinor: row.value_minor == null ? null : int(row.value_minor),
     currency: row.value_currency ?? null,
     name: row.name ?? null,
+    externalUserId: textVal(signup.externalUserId),
+    referralCode: textVal(signup.referralCode),
+    plan: textVal(signup.plan),
+    verifiedKeyId: textVal(verified.keyId),
+    payloadSha256: textVal(verified.payloadSha256),
   };
 }
 

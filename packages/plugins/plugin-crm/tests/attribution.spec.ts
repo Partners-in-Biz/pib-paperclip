@@ -413,3 +413,41 @@ describe("a very large company: the own report says when it did not read everyth
     expect(full.notes.join(" ")).not.toMatch(/captures|contacts/);
   });
 });
+
+describe("buildClientAttribution with product_signup", () => {
+  it("classifies product_signup leads by channel and campaign rather than unattributed", () => {
+    const report = buildClientAttribution({
+      from: FROM,
+      to: TO,
+      costs: [],
+      leads: [
+        {
+          key: "signup:s1:aaa",
+          source: "product_signup",
+          platform: null,
+          capturedAt: "2026-09-10T08:00:00Z",
+          attribution: { utmSource: "google", utmMedium: "cpc", utmCampaign: "signup-q3", gclid: "g1", landingUrl: "https://app.acme.co.za/start" },
+          outcome: "won",
+          valueMinor: 49900,
+          currency: "ZAR",
+          name: "Thabo",
+        },
+        {
+          key: "signup:s1:bbb",
+          source: "product_signup",
+          platform: null,
+          capturedAt: "2026-09-11T08:00:00Z",
+          attribution: { referrer: "https://www.google.com/", landingUrl: "https://app.acme.co.za/" },
+          outcome: "new",
+          valueMinor: null,
+          currency: null,
+          name: "Lerato",
+        },
+      ],
+    });
+    expect(report.rows.find((r) => r.channel === "unattributed")).toBeUndefined();
+    expect(report.rows.find((r) => r.channel === "paid")?.first).toMatchObject({ leads: 1, qualified: 1, won: 1, wonValue: { ZAR: 49900 }, revenue: { ZAR: 49900 } });
+    expect(report.rows.find((r) => r.channel === "organic_search")?.first).toMatchObject({ leads: 1, qualified: 0, won: 0 });
+    expect(report.campaigns).toEqual([{ campaign: "signup-q3", leads: 1 }]);
+  });
+});

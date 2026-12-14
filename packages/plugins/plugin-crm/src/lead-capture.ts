@@ -26,7 +26,7 @@
  * The host stores every delivery (body and headers) in its own webhook log, so
  * what a visitor types is also there; that log is the host's, not ours.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PLUGIN_RPC_ERROR_CODES, type PluginContext, type PluginWebhookInput } from "@paperclipai/plugin-sdk";
 import { configSaved, HANDOFF_EVENTS, isModuleEnabled, pluginEvent, PIB_PLUGINS, pluginUiBase, readConfig, SecretResolver, type ClientRef } from "@partnersinbiz/pib-plugin-kit";
 import { recordConsent } from "./consent.js";
@@ -37,6 +37,7 @@ import { curlExample, DEFAULT_CONSENT_TEXT, embedUrls, installSteps, leadSnippet
 import {
   cleanText,
   clientIp,
+  conversionCaptureKey,
   generateLeadKey,
   generateSigningSecret,
   hashIp,
@@ -53,19 +54,24 @@ import {
   MIN_FILL_MS,
   oneLine,
   parseBlockedDomains,
+  parseProductSignup,
   parseSubmission,
   reportCaptureKey,
+  signupCaptureKey,
   SOURCE_STATUSES,
   verifyLeadSignature,
   type LeadIntake,
+  type ProductSignupAttribution,
   type SourceStatus,
   type Submission,
 } from "./lead-form.js";
 import {
+  applyProductConversionSum,
   bumpSource,
   captureByKey,
   countCaptures,
   countHits,
+  DEFAULT_SIGNUP_RATE_LIMIT,
   deleteCapture,
   findLeadSourceByKey,
   getLeadSource,
@@ -79,6 +85,7 @@ import {
   saveConfirmSecret,
   saveRotatedKeys,
   saveSigningSecret,
+  upgradeProductSignupLead,
   type LeadSource,
 } from "./lead-store.js";
 import { newsletterSettings, NO_NEWSLETTER, refuseConfirmSecret, refuseNewsletterParams, touchesNewsletter } from "./lead-newsletter.js";
@@ -204,7 +211,7 @@ async function overLimit(ctx: PluginContext, source: LeadSource, ipHash: string 
   const minuteAgo = new Date(now.getTime() - 60_000).toISOString();
   const hourAgo = new Date(now.getTime() - 3_600_000).toISOString();
   const perMinute = signed ? RATE.sourcePerMinuteSigned : RATE.sourcePerMinute;
-  const perHour = source.rateLimitPerHour * (signed ? RATE.signedHourlyFactor : 1);
+  const perHour = source.intake === "signup" ? source.rateLimitPerHour : source.rateLimitPerHour * (signed ? RATE.signedHourlyFactor : 1);
   if ((await countHits(ctx, source.id, minuteAgo, perMinute)) >= perMinute) return true;
   if ((await countHits(ctx, source.id, hourAgo, perHour)) >= perHour) return true;
   if (!signed && ipHash) {
@@ -316,8 +323,10 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
     throw new LeadRejected(ERROR_GENERIC, "error");
   }
   if (!source || source.status !== "active") throw new LeadRejected(NOT_ACTIVE, "inactive");
-  // A newsletter source takes signed calls only: until a person makes its signing secret it takes nothing, and nothing is written.
-  if (source.intake === "newsletter" && !source.signingSecret) throw new LeadRejected(NOT_ACTIVE, "inactive");
+  // A product signup source is strictly client-scoped: never accepts own-company calls.
+  if (source.intake === "signup" && (!source.clientKind || !source.clientRef)) throw new LeadRejected(NOT_ACTIVE, "inactive");
+  // A newsletter or signup source takes signed calls only: until a person makes its signing secret it takes nothing, and nothing is written.
+  if ((source.intake === "newsletter" || source.intake === "signup") && !source.signingSecret) throw new LeadRejected(NOT_ACTIVE, "inactive");
   // A client's form whose client was deleted (or merged away) has nobody to hand the lead to: refuse before anything is stored, and switch the form off.
   if (source.clientKind && source.clientRef) {
     let exists: boolean;
@@ -334,6 +343,22 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
     }
   }
 
+  // Product signup sources enforce HMAC-SHA256 before any DB write so unsigned, bad-signature, or stale calls write zero rows.
+  let signupVerified: Omit<VerifiedAttestation, "eventId"> | null = null;
+  if (source.intake === "signup") {
+    const signature = headerValue(input.headers, "x-pib-signature");
+    if (!signature) throw new LeadRejected("This signup source takes signed calls only.", "unsigned");
+    const timestamp = headerValue(input.headers, "x-pib-timestamp");
+    const check = verifyLeadSignature({ secret: source.signingSecret!, timestamp, signature, rawBody: raw, now: now.getTime() });
+    if (!check.ok) throw new LeadRejected(check.reason, "bad_signature");
+    signupVerified = {
+      keyId: keyId(source.signingSecret!),
+      signedAt: new Date(Number(timestamp)).toISOString(),
+      payloadSha256: createHash("sha256").update(raw, "utf8").digest("hex"),
+      receivedAt: now.toISOString(),
+    };
+  }
+
   const ip = clientIp(input.headers);
   const salt = await ipSalt(ctx);
   const ipHash = ip ? hashIp(salt, ip) : null;
@@ -343,8 +368,8 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
   try {
     // Server-to-server callers sign the exact bytes with the source's secret.
     const signature = headerValue(input.headers, "x-pib-signature");
-    let signed = false;
-    if (signature) {
+    let signed = Boolean(signupVerified);
+    if (!signed && signature) {
       if (!source.signingSecret) throw new LeadRejected("This form has no server secret: send the request without a signature.", "bad_signature");
       const check = verifyLeadSignature({ secret: source.signingSecret, timestamp: headerValue(input.headers, "x-pib-timestamp"), signature, rawBody: raw, now: now.getTime() });
       if (!check.ok) throw new LeadRejected(check.reason, "bad_signature");
@@ -363,6 +388,7 @@ export async function handleLeadWebhook(ctx: PluginContext, input: PluginWebhook
 
     if (await overLimit(ctx, source, ipHash, signed, now)) throw new LeadRejected("Too many submissions. Please try again in a few minutes.", "rate_limited");
     if (source.intake === "newsletter") return await newsletterSignup(ctx, source, body, { now, ipHash, salt });
+    if (source.intake === "signup") return await processProductSignup(ctx, source, body, { now, ipHash, salt, verified: signupVerified! });
 
     // Bots: no reason is given.
     if (!signed && cleanText(body.hp_website, 200)) return await dropped(ctx, source, ipHash, "honeypot");
@@ -477,6 +503,197 @@ async function dropped(ctx: PluginContext, source: LeadSource, ipHash: string | 
   await recordHit(ctx, source.id, ipHash, reason);
   await bumpSource(ctx, source.id, false);
   return { status: "dropped", sourceId: source.id, reason };
+}
+
+// ---------------------------------------------------------------------------
+// Product signup & conversion intake (`intake = 'signup'`)
+// ---------------------------------------------------------------------------
+
+export interface VerifiedAttestation {
+  keyId: string;
+  signedAt: string;
+  payloadSha256: string;
+  receivedAt: string;
+  eventId: string | null;
+}
+
+function signupAttributionOf(attribution: ProductSignupAttribution): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(attribution)) if (typeof value === "string" && value) out[key] = value;
+  return out;
+}
+
+async function processProductSignup(
+  ctx: PluginContext,
+  source: LeadSource,
+  body: Record<string, unknown>,
+  info: { now: Date; ipHash: string | null; salt: string; verified: Omit<VerifiedAttestation, "eventId"> },
+): Promise<LeadWebhookResult> {
+  const parsed = parseProductSignup(body);
+  if (!parsed.ok) throw new LeadRejected(parsed.message, parsed.reason);
+  const sub = parsed.signup;
+  const client: ClientRef = { kind: source.clientKind!, id: source.clientRef! };
+  const clientText = refOf(client.kind, client.id);
+  const verified: VerifiedAttestation = { ...info.verified, eventId: sub.eventId };
+  const leadKey = signupCaptureKey(source.id, sub.externalUserId, info.salt);
+  const attr = signupAttributionOf(sub.attribution);
+
+  if (sub.eventType === "signup") {
+    const captureAttr: Record<string, unknown> = {
+      ...attr,
+      eventType: "signup",
+      leadKey,
+      externalUserId: sub.externalUserId,
+      ...(sub.plan ? { plan: sub.plan } : {}),
+      ...(sub.referralCode ? { referralCode: sub.referralCode } : {}),
+      verified,
+    };
+    const fresh = await insertCapture(ctx, {
+      companyId: source.companyId,
+      sourceId: source.id,
+      key: leadKey,
+      outcome: "stored",
+      contactId: null,
+      client,
+      attribution: captureAttr,
+      consent: false,
+      ipHash: info.ipHash,
+    });
+    if (!fresh) {
+      await recordHit(ctx, source.id, info.ipHash, "duplicate");
+      return { status: "duplicate", sourceId: source.id, client: clientText };
+    }
+    const lead: ClientLead = {
+      key: leadKey,
+      clientKind: client.kind,
+      clientRef: client.id,
+      source: "product_signup",
+      platform: null,
+      name: sub.name,
+      handle: null,
+      email: sub.email,
+      message: "",
+      url: sub.attribution.landingUrl,
+      itemId: source.id,
+      confidence: null,
+      capturedAt: sub.signedUpAt ?? info.now.toISOString(),
+      phone: sub.phone,
+      meta: {
+        sourceId: source.id,
+        sourceLabel: source.label,
+        attribution: attr,
+        signup: {
+          externalUserId: sub.externalUserId,
+          plan: sub.plan,
+          referralCode: sub.referralCode,
+          signedUpAt: sub.signedUpAt,
+          missingPriorSignup: false,
+        },
+        verified,
+      },
+      issueId: null,
+    };
+    const inserted = await insertClientLead(ctx, source.companyId, lead);
+    if (!inserted) {
+      const signupPatch: Record<string, unknown> = {
+        externalUserId: sub.externalUserId,
+        missingPriorSignup: false,
+        ...(sub.plan != null ? { plan: sub.plan } : {}),
+        ...(sub.referralCode != null ? { referralCode: sub.referralCode } : {}),
+        ...(sub.signedUpAt != null ? { signedUpAt: sub.signedUpAt } : {}),
+      };
+      await upgradeProductSignupLead(ctx, {
+        companyId: source.companyId,
+        key: leadKey,
+        name: sub.name,
+        email: sub.email,
+        phone: sub.phone,
+        url: sub.attribution.landingUrl,
+        signedUpAt: sub.signedUpAt,
+        attribution: attr,
+        verified: verified as unknown as Record<string, unknown>,
+        signupPatch,
+      });
+    }
+    await bumpSource(ctx, source.id, true);
+    await recordHit(ctx, source.id, info.ipHash, "stored");
+    return { status: "stored", sourceId: source.id, client: clientText, contactId: null };
+  }
+
+  // eventType === "conversion"
+  const convKey = conversionCaptureKey(source.id, sub.eventId!, info.salt);
+  let currency = sub.currency;
+  if (sub.valueMinor != null && !currency) {
+    const config = await readConfig(ctx, source.companyId).catch(() => ({} as Record<string, unknown>));
+    currency = typeof config.defaultCurrency === "string" && /^[A-Z]{3}$/.test(config.defaultCurrency) ? config.defaultCurrency : "ZAR";
+  }
+  const captureAttr: Record<string, unknown> = {
+    ...attr,
+    eventType: "conversion",
+    leadKey,
+    externalUserId: sub.externalUserId,
+    eventId: sub.eventId,
+    ...(sub.plan ? { plan: sub.plan } : {}),
+    ...(sub.referralCode ? { referralCode: sub.referralCode } : {}),
+    ...(sub.valueMinor != null ? { valueMinor: sub.valueMinor } : {}),
+    ...(currency ? { currency } : {}),
+    verified,
+  };
+  const fresh = await insertCapture(ctx, {
+    companyId: source.companyId,
+    sourceId: source.id,
+    key: convKey,
+    outcome: "conversion",
+    contactId: null,
+    client,
+    attribution: captureAttr,
+    consent: false,
+    ipHash: info.ipHash,
+  });
+  if (!fresh) {
+    await recordHit(ctx, source.id, info.ipHash, "duplicate");
+    return { status: "duplicate", sourceId: source.id, client: clientText };
+  }
+  await insertClientLead(ctx, source.companyId, {
+    key: leadKey,
+    clientKind: client.kind,
+    clientRef: client.id,
+    source: "product_signup",
+    platform: null,
+    name: sub.name,
+    handle: null,
+    email: sub.email,
+    message: "",
+    url: sub.attribution.landingUrl,
+    itemId: source.id,
+    confidence: null,
+    capturedAt: sub.signedUpAt ?? info.now.toISOString(),
+    phone: sub.phone,
+    meta: {
+      sourceId: source.id,
+      sourceLabel: source.label,
+      attribution: attr,
+      signup: {
+        externalUserId: sub.externalUserId,
+        plan: sub.plan,
+        referralCode: sub.referralCode,
+        signedUpAt: sub.signedUpAt,
+        missingPriorSignup: true,
+      },
+      verified,
+    },
+    issueId: null,
+  });
+  await applyProductConversionSum(ctx, {
+    companyId: source.companyId,
+    leadKey,
+    sourceId: source.id,
+    nowIso: info.now.toISOString(),
+    currency,
+  });
+  await bumpSource(ctx, source.id, true);
+  await recordHit(ctx, source.id, info.ipHash, "stored");
+  return { status: "stored", sourceId: source.id, client: clientText, contactId: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -870,7 +1087,7 @@ export async function leadSourceView(ctx: PluginContext, source: LeadSource, url
   if (source.previousKey && source.previousKeyUntil && Date.parse(source.previousKeyUntil) > now.getTime()) {
     warnings.push(`The old key stops working on ${source.previousKeyUntil.slice(0, 10)}. Put the new snippet on the site before then.`);
   }
-  if (source.status === "active" && !source.turnstileSiteKey && (await turnstileReady(ctx, source.companyId))) {
+  if (source.status === "active" && source.intake !== "signup" && !source.turnstileSiteKey && (await turnstileReady(ctx, source.companyId))) {
     warnings.push("Spam protection (Turnstile) is on for new forms but this snippet predates it: run rotate-lead-key and install the new snippet to turn it on here.");
   }
   return {
@@ -911,8 +1128,8 @@ export async function leadSourceView(ctx: PluginContext, source: LeadSource, url
     lastLeadAt: source.lastSubmissionAt,
     createdAt: source.createdAt,
     ...(warnings.length ? { warnings } : {}),
-    // A newsletter form takes signed server calls only: no browser snippet.
-    embed: source.status === "revoked" || source.intake === "newsletter" ? null : await embedFor(ctx, source, urls, siteLabel),
+    // A newsletter or signup source takes signed server calls only: no browser snippet.
+    embed: source.status === "revoked" || source.intake === "newsletter" || source.intake === "signup" ? null : await embedFor(ctx, source, urls, siteLabel),
     ...(urls ? {} : { embedNote: NO_URLS_NOTE }),
   };
 }
@@ -948,6 +1165,10 @@ export interface CreateEndpointOptions {
 export const NEWSLETTER_NO_SECRET =
   "This newsletter form has no signing secret yet, so it takes no signups: a person makes one with \"Make a signing secret\" on the client's Lead forms card (CRM, open the client, Lead forms).";
 
+/** One line on a signup source made without a signing secret (an agent always makes it so): a person adds the secret later. */
+export const SIGNUP_NO_SECRET =
+  "This product signup source has no signing secret yet, so it takes no signups or conversions: a person makes one with \"Make a signing secret\" on the client's Lead forms card (CRM, open the client, Lead forms).";
+
 export const SECRET_BY_PERSON =
   "A server signing secret is a credential, so only a person makes it, on the client's Lead forms card (CRM, open the client, Lead forms): it is shown there once. Put a Needs-you item on the client with that card's link; never ask for the secret in chat or put it in an issue.";
 
@@ -978,12 +1199,15 @@ export async function createLeadEndpoint(ctx: PluginContext, viewer: Viewer, par
   requireNamedClient(viewer, client, "A form");
   const clientName = client ? await requireClient(ctx, viewer, client) : null;
   const intake = await intakeOf(ctx, viewer.companyId, params);
+  if (intake.intake === "signup" && !client) {
+    throw new CrmError("A product signup source (intake signup) belongs to a client: pass client (company:<id> or contact:<id>).");
+  }
   if (intake.intake !== "newsletter") refuseNewsletterParams(params, intake.intake);
-  const label = text(params, "label", 80) ?? (intake.intake === "issue" ? "Report" : intake.intake === "newsletter" ? "Newsletter" : clientName ? `${clientName} website form` : "Website form");
+  const label = text(params, "label", 80) ?? (intake.intake === "issue" ? "Report" : intake.intake === "newsletter" ? "Newsletter" : intake.intake === "signup" ? (clientName ? `${clientName} product signups` : "Product signups") : clientName ? `${clientName} website form` : "Website form");
   const existing = (await listLeadSources(ctx, viewer.companyId, client ?? "own")).find((row) => row.status !== "revoked" && row.label.toLowerCase() === label.toLowerCase());
   const urls = await urlsFor(ctx, viewer.companyId);
-  if (existing && existing.intake !== intake.intake && (existing.intake === "newsletter" || intake.intake === "newsletter")) {
-    throw new CrmError(`A form with this label already exists with intake ${existing.intake}; a form never changes to or from newsletter. Use another label.`);
+  if (existing && existing.intake !== intake.intake && (existing.intake === "newsletter" || intake.intake === "newsletter" || existing.intake === "signup" || intake.intake === "signup")) {
+    throw new CrmError(`A form with this label already exists with intake ${existing.intake}; a form never changes to or from ${existing.intake === "newsletter" || intake.intake === "newsletter" ? "newsletter" : "signup"}. Use another label.`);
   }
   if (existing) return { created: false, source: await leadSourceView(ctx, existing, urls), note: "A form with this label already exists: it was not changed and no new key was made. Use rotate-lead-key for a new key." };
 
@@ -1020,8 +1244,8 @@ export async function createLeadEndpoint(ctx: PluginContext, viewer: Viewer, par
     privacyUrl: httpsUrl(params, "privacyUrl"),
     successMessage: text(params, "successMessage", 200),
     // A widget with no secret to check it would only annoy visitors: the site key is copied only when both are saved.
-    turnstileSiteKey: (await turnstileReady(ctx, viewer.companyId)) ? settings.turnstileSiteKey : null,
-    rateLimitPerHour: 120,
+    turnstileSiteKey: intake.intake === "signup" ? null : (await turnstileReady(ctx, viewer.companyId)) ? settings.turnstileSiteKey : null,
+    rateLimitPerHour: intake.intake === "signup" ? DEFAULT_SIGNUP_RATE_LIMIT : 120,
     acceptedCount: 0,
     rejectedCount: 0,
     lastSubmissionAt: null,
@@ -1041,7 +1265,9 @@ export async function createLeadEndpoint(ctx: PluginContext, viewer: Viewer, par
     ...(source.signingSecret ? { serverSecret: source.signingSecret, serverSecretNote: "Shown once. The client's server signs requests with it (X-PiB-Signature); keep it in that server's environment, never in a page or a repo." } : {}),
     next: source.intake === "newsletter"
       ? (source.signingSecret ? "The client's server signs each signup with the signing secret; there is no browser snippet." : NEWSLETTER_NO_SECRET)
-      : urls ? "Install the snippet on the client's site (see embed.steps), then send one test enquiry." : NO_URLS_NOTE,
+      : source.intake === "signup"
+        ? (source.signingSecret ? "The client's server signs each signup or conversion with the signing secret; there is no browser snippet." : SIGNUP_NO_SECRET)
+        : urls ? "Install the snippet on the client's site (see embed.steps), then send one test enquiry." : NO_URLS_NOTE,
   };
 }
 
