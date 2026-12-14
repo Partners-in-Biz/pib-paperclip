@@ -2974,6 +2974,8 @@ export * from "./types/partner-shared-projects.js";
 export * from "./validators/partner-shared-projects.js";
 export * from "./planning-canvas-format.js";
 export * from "./planning-canvas-blueprints.js";
+export * from "./planning-canvas-frame.js";
+export * from "./planning-canvas-templates.js";
 export * from "./planning-canvas-import.js";
 export * from "./canvas-cards.js";
 export * from "./planning-canvas-weblink.js";

@@ -5,6 +5,7 @@ import type {
   PersonalNote,
   PlanningCanvasData,
 } from "@paperclipai/shared";
+import { getNodesInsideFrame } from "@paperclipai/shared";
 
 export interface CanvasColorTheme {
   label: string;
@@ -124,21 +125,9 @@ export function snapToGrid(value: number, gridSize = 20): number {
 
 /**
  * Returns nodes whose center lies inside a given frame node (excluding frames themselves).
+ * Lives in `@paperclipai/shared` so the server's template snapshot uses the same rule.
  */
-export function getNodesInsideFrame(frame: CanvasNode, allNodes: CanvasNode[]): CanvasNode[] {
-  if (frame.kind !== "frame") return [];
-  return allNodes.filter((node) => {
-    if (node.id === frame.id || node.kind === "frame") return false;
-    const cx = node.x + node.width / 2;
-    const cy = node.y + node.height / 2;
-    return (
-      cx >= frame.x &&
-      cx <= frame.x + frame.width &&
-      cy >= frame.y &&
-      cy <= frame.y + frame.height
-    );
-  });
-}
+export { getNodesInsideFrame };
 
 /**
  * Computes a smooth Miro-style cubic Bezier SVG path between the closest edges of two nodes.
