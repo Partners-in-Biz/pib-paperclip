@@ -1,16 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  agents,
-  companies,
-  createDb,
-  heartbeatRuns,
-  issueRelations,
-  issues,
-  projectWorkspaces,
-  projects,
-} from "@paperclipai/db";
+import { agents, companies, createDb, heartbeatRuns, issueRelations, issues } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -103,35 +94,6 @@ describeEmbeddedPostgres("agent task hierarchy depth", () => {
       requestedParent: { id: childId, identifier: childIdentifier },
       effectiveParent: { id: rootId, identifier: rootIdentifier },
     });
-  });
-
-  it("keeps the requested parent's project and drops its agent_default mode when re-parented (PAR-19747)", async () => {
-    const { companyId } = await seedCompany();
-    const projectId = randomUUID();
-    await db.insert(projects).values({ id: projectId, companyId, name: "Site" });
-    const projectWorkspaceId = randomUUID();
-    await db.insert(projectWorkspaces).values({
-      id: projectWorkspaceId, companyId, projectId, name: "site", isPrimary: true,
-      repoUrl: "https://example.com/site.git",
-    });
-    // Like PAR-14001 -> PAR-15061: a root with no project, a CEO-owned child in the project.
-    const rootId = await seedIssue(companyId);
-    const childId = await seedIssue(companyId, {
-      parentId: rootId, projectId, projectWorkspaceId,
-      executionWorkspaceSettings: { mode: "agent_default" },
-    });
-
-    const created = await issueService(db).create(companyId, {
-      title: "Code fix found by QA",
-      parentId: childId,
-      expectedParentId: rootId,
-    });
-
-    expect(created.parentAdjusted?.reason).toBe("max_agent_depth");
-    expect(created.parentId).toBe(rootId);
-    expect(created.projectId).toBe(projectId);
-    expect(created.projectWorkspaceId).toBe(projectWorkspaceId);
-    expect((created.executionWorkspaceSettings as { mode?: string } | null)?.mode).not.toBe("agent_default");
   });
 
   it("lets board users create grandchildren", async () => {

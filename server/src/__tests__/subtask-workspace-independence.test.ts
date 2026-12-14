@@ -163,6 +163,35 @@ describeEmbeddedPostgres("subtasks never share an ancestor's execution workspace
     });
   });
 
+  // PAR-19747: a CEO-owned parent ran in its adapter scratch folder
+  // (agent_default). A code task placed beside it by the depth rule copied that
+  // mode and ran with no repo. Both entry points must take the project default.
+  it.each(["create", "createChild"] as const)(
+    "%s leaves the parent's agent_default scratch mode behind when the depth rule re-parents",
+    async (entry) => {
+      const fixture = await seedParentWithRealizedWorkspace();
+      const rootId = randomUUID();
+      await db.insert(issues).values({ id: rootId, companyId: fixture.companyId, title: "Root, no project", status: "todo", priority: "medium" });
+      await db.update(issues).set({
+        parentId: rootId, executionWorkspaceId: null, executionWorkspacePreference: null,
+        executionWorkspaceSettings: { mode: "agent_default" },
+      }).where(eq(issues.id, fixture.parentIssueId));
+
+      const child = entry === "create"
+        ? await issueService(db).create(fixture.companyId, {
+          title: "Code fix", parentId: fixture.parentIssueId, expectedParentId: rootId,
+        })
+        : (await issueService(db).createChild(fixture.parentIssueId, {
+          title: "Code fix", status: "todo", priority: "medium", expectedParentId: rootId,
+        } as Parameters<ReturnType<typeof issueService>["createChild"]>[1])).issue;
+
+      expect(child.parentId).toBe(rootId);
+      expect(child.projectId).toBe(fixture.projectId);
+      expect(child.projectWorkspaceId).toBe(fixture.projectWorkspaceId);
+      expect((child.executionWorkspaceSettings as { mode?: string } | null)?.mode ?? null).not.toBe("agent_default");
+    },
+  );
+
   it.each([undefined, "linkage", "strategy_only"] as const)(
     "createChild never reuses the parent workspace (deprecated inheritance mode %s is ignored)",
     async (mode) => {
