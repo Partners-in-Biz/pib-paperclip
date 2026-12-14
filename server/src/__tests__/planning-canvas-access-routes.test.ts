@@ -799,6 +799,23 @@ const DENIAL_ROUTES: DenialRoute[] = [
       expect(refused.status).toBe(403);
     });
 
+    it("a failed restriction read answers 503 on session start and recording, and starts or saves nothing", async () => {
+      const row = await makeBoard({ scope: "project", projectId: projectP, memberAccess: "edit" });
+      const started = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      expect(started.status, started.text).toBe(201);
+      resolverFails.on = true;
+      const refusedStart = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      const refusedSave = await recordingFor(C.restricted, row, started.body.id);
+      resolverFails.on = false;
+      for (const res of [refusedStart, refusedSave]) {
+        expect(res.status, res.text).toBe(503);
+        expect(res.body.code ?? res.body.details?.code).toBe("MEMBER_RESTRICTION_UNAVAILABLE");
+      }
+      const listed = await send(C.member, "GET", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`);
+      expect(listed.body.sessions).toHaveLength(1);
+      expect(listed.body.sessions[0].recordings).toEqual([]);
+    });
+
     it("a company board stays the unknown-id answer for him, sessions included", async () => {
       const row = await makeBoard({ scope: "company", memberAccess: "edit" });
       const res = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
