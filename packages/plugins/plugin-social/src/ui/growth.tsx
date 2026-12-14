@@ -182,7 +182,7 @@ interface CadenceDay {
   free: Array<{ time: string; accounts: string[] }>;
 }
 interface CadenceData {
-  cadence: { postsPerDay: number; perPlatform: Record<string, number>; days: number[]; windowStart: string; windowEnd: string; lookaheadDays: number } | null;
+  cadence: { postsPerDay: number; perPlatform: Record<string, number>; days: number[]; windowStart: string; windowEnd: string; lookaheadDays: number; accountIds?: string[] } | null;
   summary: string;
   days: CadenceDay[];
 }
@@ -203,6 +203,7 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
   const [start, setStart] = useState("07:00");
   const [end, setEnd] = useState("19:00");
   const [ahead, setAhead] = useState("2");
+  const [accountIds, setAccountIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const fill = (next: CadenceData) => {
     setData(next);
@@ -214,6 +215,7 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
     setStart(c.windowStart);
     setEnd(c.windowEnd);
     setAhead(String(c.lookaheadDays));
+    setAccountIds(c.accountIds ?? []);
   };
   const scopeKey = snapshot.space === "me" ? "me" : snapshot.scope ?? "own";
   useEffect(() => {
@@ -230,7 +232,7 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
     try {
       const params = clear
         ? { ...scopeParams(snapshot), clear: true }
-        : { ...scopeParams(snapshot), postsPerDay: Number(perDay), perPlatform: Object.fromEntries(Object.entries(perPlatform).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])), days, windowStart: start, windowEnd: end, lookaheadDays: Number(ahead) };
+        : { ...scopeParams(snapshot), postsPerDay: Number(perDay), perPlatform: Object.fromEntries(Object.entries(perPlatform).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])), days, windowStart: start, windowEnd: end, lookaheadDays: Number(ahead), accountIds };
       fill((await run("social.set-cadence", params)) as CadenceData);
       setSaved(clear ? "Cadence cleared." : "Cadence saved. The daily calendar check fills the gaps from tomorrow morning.");
     } catch (e) {
@@ -272,6 +274,17 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
           );
         })}
         {platforms.length ? <Muted>About {perDayTotal} account-posts a day ({platforms.length} platform{platforms.length === 1 ? "" : "s"}).</Muted> : <Muted>No connected accounts in this scope yet.</Muted>}
+      </Row>
+      <Row style={{ flexWrap: "wrap", gap: 6 }}>
+        <Muted>Counts these accounts (none picked = all):</Muted>
+        {snapshot.accounts.filter((a) => a.status !== "disabled").map((a) => {
+          const on = accountIds.includes(a.id);
+          return (
+            <button key={a.id} type="button" disabled={!isPerson} aria-pressed={on} onClick={() => setAccountIds(on ? accountIds.filter((x) => x !== a.id) : [...accountIds, a.id])} style={{ ...chipStyle(on), cursor: isPerson ? "pointer" : "default", fontFamily: "inherit" }}>
+              {platformLabel(a.platform)} ({a.displayName})
+            </button>
+          );
+        })}
       </Row>
       {isPerson ? (
         <Row>

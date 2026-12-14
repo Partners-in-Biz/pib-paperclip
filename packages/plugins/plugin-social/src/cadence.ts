@@ -25,6 +25,8 @@ export interface Cadence {
   windowEnd: string;
   /** How many days ahead the daily check fills (today's later slots included). */
   lookaheadDays: number;
+  /** Account ids the cadence counts. Empty = every connected account in the scope. */
+  accountIds: string[];
   setBy: string;
   setAt: string;
 }
@@ -67,7 +69,8 @@ export function normalizeCadence(input: Record<string, unknown>, by: string, now
   const lookaheadDays = input.lookaheadDays === undefined || input.lookaheadDays === null || input.lookaheadDays === "" ? 2 : Number(input.lookaheadDays);
   if (!Number.isInteger(lookaheadDays) || lookaheadDays < 1 || lookaheadDays > 7) throw new SocialError("Days ahead must be from 1 to 7");
   if (postsPerDay === 0 && !Object.values(perPlatform).some((n) => (n ?? 0) > 0)) throw new SocialError("Set at least one post a day, or clear the cadence");
-  return { postsPerDay, perPlatform, days, windowStart, windowEnd, lookaheadDays, setBy: by, setAt: now.toISOString() };
+  const accountIds = Array.isArray(input.accountIds) ? Array.from(new Set(input.accountIds.filter((id): id is string => typeof id === "string" && id.trim() !== "").map((id) => id.trim()))) : [];
+  return { postsPerDay, perPlatform, days, windowStart, windowEnd, lookaheadDays, accountIds, setBy: by, setAt: now.toISOString() };
 }
 
 function parse(value: unknown): Cadence | null {
@@ -164,6 +167,7 @@ export function cadenceGaps(cadence: Cadence, accounts: CadenceAccount[], posts:
     const day: DayGaps = { day: probe.day, label: `${DAY_NAMES[probe.weekday]} ${Number(probe.day.slice(8))}`, accounts: [], free: [] };
     const free = new Map<string, string[]>();
     for (const account of accounts) {
+      if (cadence.accountIds.length && !cadence.accountIds.includes(account.id)) continue;
       const target = targetFor(cadence, account.platform);
       if (target <= 0) continue;
       const times = posts
@@ -194,7 +198,7 @@ export function cadenceGaps(cadence: Cadence, accounts: CadenceAccount[], posts:
 export function cadenceSummary(cadence: Cadence): string {
   const extra = Object.entries(cadence.perPlatform).map(([p, n]) => `${PLATFORM_LABELS[p as SocialPlatform] ?? p} ${n}`);
   const days = cadence.days.length === 7 ? "every day" : cadence.days.map((d) => DAY_NAMES[d]).join(", ");
-  return `${cadence.postsPerDay} a day on every account${extra.length ? ` (${extra.join(", ")})` : ""}, ${days}, ${cadence.windowStart}–${cadence.windowEnd}`;
+  return `${cadence.postsPerDay} a day on ${cadence.accountIds.length ? `${cadence.accountIds.length} chosen account${cadence.accountIds.length === 1 ? "" : "s"}` : "every account"}${extra.length ? ` (${extra.join(", ")})` : ""}, ${days}, ${cadence.windowStart}–${cadence.windowEnd}`;
 }
 
 /** The issue section for one scope's gaps; empty when every slot is taken. Pure. */
