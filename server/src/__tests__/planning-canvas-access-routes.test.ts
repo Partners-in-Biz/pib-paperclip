@@ -33,6 +33,8 @@ import { planningCanvasSourceRoutes } from "../routes/planning-canvas-sources.js
 import { planningCanvasUnfurlRoutes } from "../routes/planning-canvas-unfurl.js";
 import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-blueprints.js";
 import { planningCanvasLinkRoutes } from "../routes/planning-canvas-links.js";
+import { planningCanvasFileRoutes } from "../routes/planning-canvas-files.js";
+import type { StorageService } from "../storage/types.js";
 import { authorizationService } from "../services/authorization.js";
 import { planningCanvasService } from "../services/planning-canvases.js";
 import { MEMBER_RESTRICTION_ROUTE_TABLE } from "../services/member-restriction/route-table.js";
@@ -78,6 +80,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/query
  *   /api/companies/:companyId/planning-canvases/:boardId/handoff
  *   /api/companies/:companyId/planning-canvases/:boardId/unfurl
+ *   /api/companies/:companyId/planning-canvases/:boardId/files
  *   /api/companies/:companyId/planning-canvases/from-blueprint
  *   /api/companies/:companyId/planning-canvases/shared-with-us
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
@@ -171,6 +174,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "POST", path: `${P}/:boardId/items/:itemKey/refresh`, url: (ctx) => `${board(ctx)}/items/n1/refresh`, body: { clientRequestId: "r1" } },
   // Link preview (PAR-14426).
   { method: "POST", path: `${P}/:boardId/unfurl`, url: (ctx) => `${board(ctx)}/unfurl`, body: { nodeId: "n1" } },
+  // Board files (PAR-19767). A JSON body carries no file: a caller who passes the access check gets 400.
+  { method: "POST", path: `${P}/:boardId/files`, url: (ctx) => `${board(ctx)}/files` },
   // C8 (PAR-13937).
   { method: "GET", path: `${P}/:boardId/refs`, url: (ctx) => `${board(ctx)}/refs` },
   { method: "POST", path: `${P}/:boardId/query`, url: (ctx) => `${board(ctx)}/query`, body: { kind: "issues", filter: {}, limit: 10 } },
@@ -286,6 +291,9 @@ const DENIAL_ROUTES: DenialRoute[] = [
     api.use(planningCanvasUnfurlRoutes(db));
     api.use(planningCanvasLinkRoutes(db));
     api.use(planningCanvasBlueprintRoutes(db));
+    // Board files (PAR-19767): every storage call fails, so a denial that wrote anything would show.
+    const noStorage = new Proxy({}, { get: () => () => { throw new Error("fixture: storage must not be reached"); } }) as StorageService;
+    api.use(planningCanvasFileRoutes(db, noStorage));
     app.use("/api", api);
     app.use(errorHandler);
 
