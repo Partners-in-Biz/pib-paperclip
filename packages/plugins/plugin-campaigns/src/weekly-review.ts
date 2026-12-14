@@ -9,6 +9,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { CAMPAIGN_MODE_LABELS, isModuleEnabled, isoWeek, type ClientScope, type KitChange, type KitExperiment } from "@partnersinbiz/pib-plugin-kit";
+import { inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
 import { listCampaigns, stepEventStats, table } from "./db.js";
 import { campaignScope, type CampaignDraft } from "./domain.js";
 import { CAMPAIGNS_CHANNEL } from "./growth-adapter.js";
@@ -51,19 +52,19 @@ const rate = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 1000)
 
 export function reviewDescription(label: string, week: string, lines: Line[], experiments: Array<Pick<KitExperiment, "hypothesis" | "id">>, changes: Array<Pick<KitChange, "diff" | "id">>): string {
   const out = [
-    `Weekly Campaign review for **${label}**, week ${week} (UTC). This issue only lists what is running; nothing is decided here.`,
+    `Weekly Campaign review for ${inlineData(label)}, week ${week} (UTC). This issue only lists what is running; nothing is decided here.`,
     "",
     "## Running campaigns",
   ];
   for (const l of lines) {
     out.push(
-      `- **${l.campaign.name}** (${CAMPAIGN_MODE_LABELS[l.campaign.autopilotMode ?? "safe"]}, \`${l.campaign.id}\`): ${l.sent} sent · ${l.replies} replies (${rate(l.replies, l.sent)}) · ${l.bounces} bounces (${rate(l.bounces, l.sent)}) · ${l.complaints} complaints · ${l.unsubscribes} opt-outs`,
+      `- ${inlineData(l.campaign.name)} (${CAMPAIGN_MODE_LABELS[l.campaign.autopilotMode ?? "safe"]}, ${inlineData(l.campaign.id)}): ${l.sent} sent · ${l.replies} replies (${rate(l.replies, l.sent)}) · ${l.bounces} bounces (${rate(l.bounces, l.sent)}) · ${l.complaints} complaints · ${l.unsubscribes} opt-outs`,
     );
   }
   out.push("", "## Open proposals");
   if (!experiments.length && !changes.length) out.push("None.");
-  for (const e of experiments) out.push(`- Experiment: ${e.hypothesis} (\`${e.id}\`)`);
-  for (const c of changes) out.push(`- Playbook change: ${c.diff} (\`${c.id}\`)`);
+  for (const e of experiments) out.push(`- Experiment: ${inlineData(e.hypothesis)} (${inlineData(e.id)})`);
+  for (const c of changes) out.push(`- Playbook change: ${inlineData(c.diff)} (${inlineData(c.id)})`);
   if (experiments.length || changes.length) out.push("", "Proposals are decided on the Growth approval issue or the Weekly review tab, not here.");
   out.push("", "Look for a campaign that needs a change (pause, a new variant, a winner) and propose it with the Campaigns tools. Close this issue when you have reviewed the week.");
   return out.join("\n");
@@ -93,7 +94,7 @@ async function reviewScope(ctx: PluginContext, companyId: string, scope: ClientS
   await openIssueOnce(ctx, {
     companyId,
     originId,
-    title: `${scope ? `[${label}] ` : ""}Weekly campaign review (${week})`,
+    title: `${scope ? `[${label.replace(/\s+/g, " ").trim().slice(0, 60)}] ` : ""}Weekly campaign review (${week})`,
     description: reviewDescription(label, week, lines, experiments, changes),
     assignee: await campaignAssignee(ctx, companyId, null),
     wakeReason: "Weekly campaign review",
@@ -135,8 +136,12 @@ async function listAllRunning(ctx: PluginContext, companyId: string): Promise<Ca
     [companyId],
   );
   const out: CampaignDraft[] = [];
+  const seen = new Set<string>();
   for (const r of rows) {
     const scope: ClientScope = r.client_ref ? { kind: r.client_kind === "contact" ? "contact" : "company", id: r.client_ref } : null;
+    // A null client_kind reads as a company, so two rows can name one scope.
+    if (seen.has(scopeKey(scope))) continue;
+    seen.add(scopeKey(scope));
     out.push(...(await listCampaigns(ctx, companyId, scope)).filter(isRunning));
   }
   return out;
