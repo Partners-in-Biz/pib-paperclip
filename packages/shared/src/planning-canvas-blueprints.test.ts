@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   PLANNING_CANVAS_BLUEPRINT_IDS,
@@ -6,14 +7,15 @@ import {
   planningCanvasBlueprint,
   planningCanvasFromBlueprintSchema,
 } from "./planning-canvas-blueprints.js";
+import { importMarkdownOutline } from "./planning-canvas-import.js";
 import { planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from "./validators/planning-canvas.js";
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
 
 describe("planning canvas blueprints (PAR-13941, C14)", () => {
-  it("has the six built-ins, one per id", () => {
+  it("has the seven built-ins, one per id", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_BLUEPRINT_IDS]);
-    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map"]);
+    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint"]);
   });
 
   describe.each(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => [blueprint.id, blueprint] as const))("%s", (_id, blueprint) => {
@@ -43,6 +45,50 @@ describe("planning canvas blueprints (PAR-13941, C14)", () => {
         const card = planningCanvasNodeFieldsSchema.safeParse({ ...fields, kind: "issue", ref: { id: AGENT } });
         expect(card.success, `${key}: ${JSON.stringify(card.error?.issues)}`).toBe(true);
       }
+    });
+  });
+
+  describe("ninety_day_sprint", () => {
+    const blueprint = planningCanvasBlueprint("ninety_day_sprint")!;
+    const nodes = blueprint.items.filter((item) => item.itemType === "node");
+
+    it("marks the three reviews, amber, and nothing else", () => {
+      expect(blueprint.issueKeys).toEqual(["review-30", "review-60", "review-90"]);
+      for (const node of nodes) {
+        if (node.itemType === "node" && node.kind === "sticky" && node.key.startsWith("review-")) expect(node.color).toBe("amber");
+      }
+      expect(nodes.filter((node) => node.itemType === "node" && node.color === "amber")).toHaveLength(3);
+    });
+
+    it("has 13 week stickies titled with the default plan line", () => {
+      const weeks = nodes.filter((node) => node.key.startsWith("week-"));
+      expect(weeks).toHaveLength(13);
+      expect(weeks[0]!.itemType === "node" && weeks[0]!.title).toBe("Week 1: Tracking, access, CRM, follow-up speed.");
+      expect(weeks[12]!.itemType === "node" && weeks[12]!.title).toBe("Week 13: Day-90 review.");
+      weeks.forEach((week, i) => expect(week.itemType === "node" && week.title.startsWith(`Week ${i + 1}: `)).toBe(true));
+    });
+
+    it("overlaps nothing outside its own frame", () => {
+      type N = Extract<(typeof blueprint.items)[number], { itemType: "node" }>;
+      const all = nodes as N[];
+      const hit = (a: N, b: N) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      const inside = (s: N, f: N) => s.x >= f.x && s.y >= f.y && s.x + s.width <= f.x + f.width && s.y + s.height <= f.y + f.height;
+      for (let i = 0; i < all.length; i++) {
+        for (let j = i + 1; j < all.length; j++) {
+          const a = all[i]!;
+          const b = all[j]!;
+          if (!hit(a, b)) continue;
+          const ok = (a.kind === "frame" && b.kind !== "frame" && inside(b, a)) || (b.kind === "frame" && a.kind !== "frame" && inside(a, b));
+          expect(ok, `${a.key} overlaps ${b.key}`).toBe(true);
+        }
+      }
+    });
+
+    it("matches the skill markdown twin: same frame and sticky titles, in order", () => {
+      const source = readFileSync(new URL("../../../skills/paperclip-canvas/references/ninety-day-sprint.md", import.meta.url), "utf8");
+      const titles = (items: typeof blueprint.items) =>
+        items.flatMap((item) => (item.itemType === "node" ? [`${item.kind}:${item.title}`] : []));
+      expect(titles(importMarkdownOutline(source))).toEqual(titles(blueprint.items));
     });
   });
 

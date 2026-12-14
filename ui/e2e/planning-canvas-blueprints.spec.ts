@@ -28,7 +28,7 @@ test("blueprint gallery, preview and apply create issues and a live board", asyn
 
   await page.getByRole("button", { name: "Blueprints", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("radio")).toHaveCount(6);
+  await expect(dialog.getByRole("radio")).toHaveCount(7);
   await expect(dialog.getByRole("img", { name: /Preview of the/ })).toBeVisible();
 
   let hits = 0;
