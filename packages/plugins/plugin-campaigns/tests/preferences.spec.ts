@@ -5,6 +5,8 @@ import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPre
 import { clearMessagingCache, messagingSetup } from "../src/messaging.js";
 
 const PAR = "co-par";
+/** Q6 defaults for the automatic pause (PAR-9249), in hundredths of a percent. */
+const AUTO_PAUSE = { autoPauseMinSends: 50, autoPauseHardBounceBp: 500, autoPauseComplaintBp: 30, autoPauseOptOutBp: 200 };
 const CLIENT = "co-client";
 const member = (companyId: string, principalId: string, membershipRole: string) =>
   ({ id: `${companyId}:${principalId}`, companyId, principalType: "user", principalId, status: "active", membershipRole, grants: [] }) as never;
@@ -26,22 +28,22 @@ describe("campaigns preferences", () => {
     clearMessagingCache();
     const ctx = boot();
     const values = await readCampaignPreferences(ctx, CLIENT);
-    expect(values).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Acme Plumbing", ownBrands: "" });
+    expect(values).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Acme Plumbing", ownBrands: "", ...AUTO_PAUSE });
     expect(JSON.stringify(values)).not.toMatch(/PiB|Partners in Biz/);
     expect((await preferencesLoad(ctx, CLIENT)).fields.map((f) => JSON.stringify(f)).join()).not.toMatch(/PiB|Partners in Biz/);
   });
 
   it("falls back to an explicitly saved host setting, and a saved preference wins over it", async () => {
     const ctx = boot({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating" });
-    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating", ownBrands: "" });
+    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Heating", ownBrands: "", ...AUTO_PAUSE });
     const saved = await preferencesSave(ctx, { companyId: CLIENT, actor: { type: "user", userId: "u-owner" } }, { defaultFromName: "Acme Plumbing Co" });
     expect(saved.ok).toBe(true);
-    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Plumbing Co", ownBrands: "" });
+    expect(await readCampaignPreferences(ctx, CLIENT)).toEqual({ timezone: "Africa/Cairo", defaultFromName: "Acme Plumbing Co", ownBrands: "", ...AUTO_PAUSE });
   });
 
   it("keeps PAR's old values: the pinned sender name, and its saved timezone", async () => {
-    expect(await readCampaignPreferences(boot(), PAR)).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Partners in Biz", ownBrands: "" });
-    expect(await readCampaignPreferences(boot({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth" }), PAR)).toEqual({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth", ownBrands: "" });
+    expect(await readCampaignPreferences(boot(), PAR)).toEqual({ timezone: "Africa/Johannesburg", defaultFromName: "Partners in Biz", ownBrands: "", ...AUTO_PAUSE });
+    expect(await readCampaignPreferences(boot({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth" }), PAR)).toEqual({ timezone: "Africa/Lagos", defaultFromName: "PiB Growth", ownBrands: "", ...AUTO_PAUSE });
   });
 
   it("the send window clock follows the preference", async () => {
@@ -70,7 +72,7 @@ describe("campaigns preferences", () => {
     expect(result).toMatchObject({ ok: false });
   });
 
-  it("only exposes the two moved fields and the list of our own brands", () => {
-    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands"]);
+  it("only exposes the two moved fields, the list of our own brands and the automatic pause limits", () => {
+    expect(Object.keys(campaignsPreferences.fields)).toEqual(["timezone", "defaultFromName", "ownBrands", ...Object.keys(AUTO_PAUSE)]);
   });
 });
