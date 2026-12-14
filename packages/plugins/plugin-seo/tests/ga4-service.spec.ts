@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import * as db from "../src/db.js";
 import { completedWeeks } from "../src/engine/analytics.js";
 import { ga4AccessItem, ga4ApiItem } from "../src/engine/items.js";
+import { buildRealtimeRequest, mapRealtimeRows } from "../src/integrations/ga4.js";
 import { companyInfo } from "../src/service/common.js";
-import { connectGa4, connectGa4Tool, ga4Daily, ga4ForSnapshot, ga4Summary, listGa4SummaryTool, propertyIdOf } from "../src/service/analytics.js";
+import { connectGa4, connectGa4Tool, ga4Daily, ga4ForSnapshot, ga4Summary, listGa4SummaryTool, propertyIdOf, runGa4RealtimeTool } from "../src/service/analytics.js";
 import { addNeedsYou, checkNeedsYouItem } from "../src/service/needs-you.js";
 import { executed, integrationRow, needsYouRoutes, SA_EMAIL, savedNeedsYouItems, seoHost, sprintRoutes, type Route } from "./helpers/seo-host.js";
 
@@ -433,5 +434,44 @@ describe("the optional Google Analytics items do not nag", () => {
     const patch = h.updates.find((u) => u.id === "ny-issue")!.patch;
     expect(String(patch.description)).toContain("**1 open** and 1 optional");
     expect(patch).not.toHaveProperty("status");
+  });
+});
+
+describe("run-ga4-realtime", () => {
+  it("builds the default request: eventName, eventCount, the last 30 minutes, no filter", () => {
+    expect(buildRealtimeRequest()).toEqual({ dimensions: [{ name: "eventName" }], metrics: [{ name: "eventCount" }], minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }], limit: 250 });
+  });
+
+  it("adds an exact eventName filter", () => {
+    const request = buildRealtimeRequest({ dimensions: ["eventName", "country"], eventName: "booked_call", startMinutesAgo: 10, endMinutesAgo: 2 });
+    expect(request.dimensionFilter).toEqual({ filter: { fieldName: "eventName", stringFilter: { matchType: "EXACT", value: "booked_call" } } });
+    expect(request.dimensions).toEqual([{ name: "eventName" }, { name: "country" }]);
+    expect(request.minuteRanges).toEqual([{ startMinutesAgo: 10, endMinutesAgo: 2 }]);
+  });
+
+  it("maps rows to named dimensions and totals the events", () => {
+    const body = { rows: [{ dimensionValues: [{ value: "page_view" }, { value: "ZA" }], metricValues: [{ value: "5" }] }, { dimensionValues: [{ value: "booked_call" }, { value: "ZA" }], metricValues: [{ value: "2" }] }] };
+    expect(mapRealtimeRows(body, ["eventName", "country"])).toEqual({ rows: [{ eventName: "page_view", country: "ZA", eventCount: 5 }, { eventName: "booked_call", country: "ZA", eventCount: 2 }], totalEventCount: 7 });
+    expect(mapRealtimeRows({}, ["eventName"])).toEqual({ rows: [], totalEventCount: 0 });
+  });
+
+  it("calls runRealtimeReport on the connected property and writes nothing", async () => {
+    const h = host([[/FROM plugin_seo_8099f8879a\.integrations/, () => [connectedRow]]], { google: (url: string, init?: RequestInit) => url.includes(":runRealtimeReport") ? new Response(JSON.stringify({ rows: [{ dimensionValues: [{ value: "booked_call" }], metricValues: [{ value: "3" }] }] }), { status: 200 }) : undefined });
+    const result = (await runGa4RealtimeTool(h.env, "co-1", { sprintId: "sp-1", eventName: "booked_call" }));
+    expect(result).toMatchObject({ propertyId: "222222222", rows: [{ eventName: "booked_call", eventCount: 3 }], totalEventCount: 3, rowCount: 1 });
+    const call = h.googleCalls.find((c) => c.url.includes(":runRealtimeReport"))!;
+    expect(call.url).toContain("/properties/222222222:runRealtimeReport");
+    expect(call.method).toBe("POST");
+    expect(executed(h, /INSERT|UPDATE/)).toHaveLength(0);
+  });
+
+  it("says so when no GA4 property is connected", async () => {
+    const h = host([[/FROM plugin_seo_8099f8879a\.integrations/, () => [integrationRow("ga4")]]], { google: google() });
+    await expect(runGa4RealtimeTool(h.env, "co-1", { sprintId: "sp-1" })).rejects.toThrow(/no GA4 property connected/);
+  });
+
+  it("explains a 403 from Google", async () => {
+    const h = host([[/FROM plugin_seo_8099f8879a\.integrations/, () => [connectedRow]]], { google: google({ dataError: DATA_ERR(403, "The caller does not have permission") }) });
+    await expect(runGa4RealtimeTool(h.env, "co-1", { sprintId: "sp-1" })).rejects.toThrow(/must be a Viewer/);
   });
 });

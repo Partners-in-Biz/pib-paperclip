@@ -123,6 +123,7 @@ export const HELD_TOOLS: Readonly<Record<string, HeldClass>> = {
   "list-ai-mentions": "allowed",
   "connect-ga4": "refused",
   "list-ga4-summary": "allowed",
+  "run-ga4-realtime": "refused",
   "detect-signals": "refused",
   "list-optimizations": "allowed",
   "approve-optimization": "refused",

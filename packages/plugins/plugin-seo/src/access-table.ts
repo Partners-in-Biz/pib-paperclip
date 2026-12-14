@@ -38,7 +38,7 @@ const HANDLER_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
     "check-robots", "check-sitemap", "check-meta", "page-diff", "page-for-keyword", "check-canonical", "validate-schema",
     "internal-link-audit", "crawler-sim", "check-soft404", "check-thin-content", "check-byline", "run-pagespeed",
     "gsc-query", "gsc-inspect-url", "get-site-link", "check-change-scope", "needs-you", "needs-you-give-prepare", "setup-checklist",
-    "audit-summary", "list-ai-mentions", "list-ga4-summary", "list-optimizations", "get-playbook",
+    "audit-summary", "list-ai-mentions", "list-ga4-summary", "run-ga4-realtime", "list-optimizations", "get-playbook",
     "list-outreach-targets", "list-scout-ideas", "bing-report", "get-topical-map", "audit-topical-map",
   ]),
   ...rows(work("create"), [

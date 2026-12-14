@@ -133,6 +133,41 @@ export async function runReport(fetchImpl: FetchLike, token: string, propertyId:
   return ga4Rows(body);
 }
 
+export interface RealtimeRequest {
+  dimensions: Array<{ name: string }>;
+  metrics: Array<{ name: string }>;
+  minuteRanges: Array<{ startMinutesAgo: number; endMinutesAgo: number }>;
+  dimensionFilter?: unknown;
+  limit?: number;
+}
+
+/** The realtime report's request: eventCount by the given dimensions over the minute range (default the last 30 minutes), optionally one exact eventName. */
+export function buildRealtimeRequest(opts: { dimensions?: string[]; eventName?: string; startMinutesAgo?: number; endMinutesAgo?: number } = {}): RealtimeRequest {
+  const dimensions = opts.dimensions && opts.dimensions.length > 0 ? opts.dimensions : ["eventName"];
+  return {
+    dimensions: dimensions.map((name) => ({ name })),
+    metrics: [{ name: "eventCount" }],
+    minuteRanges: [{ startMinutesAgo: opts.startMinutesAgo ?? 29, endMinutesAgo: opts.endMinutesAgo ?? 0 }],
+    ...(opts.eventName ? { dimensionFilter: { filter: { fieldName: "eventName", stringFilter: { matchType: "EXACT", value: opts.eventName } } } } : {}),
+    limit: 250,
+  };
+}
+
+/** Google's realtime answer as rows of named dimensions plus eventCount. */
+export function mapRealtimeRows(body: Record<string, unknown>, dimensions: string[]): { rows: Array<Record<string, string | number>>; totalEventCount: number } {
+  const rows = ga4Rows(body).map((row) => {
+    const out: Record<string, string | number> = {};
+    dimensions.forEach((name, i) => { out[name] = row.dims[i] ?? ""; });
+    out.eventCount = row.metrics[0] ?? 0;
+    return out;
+  });
+  return { rows, totalEventCount: rows.reduce((sum, row) => sum + Number(row.eventCount), 0) };
+}
+
+export async function runRealtimeReport(fetchImpl: FetchLike, token: string, propertyId: string, request: RealtimeRequest): Promise<Record<string, unknown>> {
+  return call(fetchImpl, token, "POST", `${DATA_API}/${propertyName(propertyId)}:runRealtimeReport`, "Google Analytics", request);
+}
+
 /** The smallest report there is: proves the service account can read the property and the Data API is on. */
 export async function probeGa4Property(fetchImpl: FetchLike, token: string, propertyId: string, today: string): Promise<{ sessionsLast7Days: number }> {
   const rows = await runReport(fetchImpl, token, propertyId, { dateRanges: [{ startDate: addDays(today, -7), endDate: addDays(today, -1) }], metrics: [{ name: "sessions" }], limit: 1 });
