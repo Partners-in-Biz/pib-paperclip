@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { Plus, Send, Table2, X } from "lucide-react";
+import { BarChart3, Plus, Send, Table2, X } from "lucide-react";
 import type { PlanningCanvasTableData } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { useLatestCanvas } from "@/components/planning-canvas/nodes/canvas-context";
@@ -15,6 +15,8 @@ import {
   renameColumn,
   setCell,
 } from "@/components/planning-canvas/nodes/table-edit";
+import { makeChartFromTable } from "@/components/planning-canvas/nodes/chart/make-chart";
+import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
 import { SourceBadge } from "@/components/planning-canvas/nodes/SourceBadge";
 
@@ -36,6 +38,8 @@ export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nod
     c.setSelectedNodeIds([nodeKey]);
     c.setHandoffOpen(true);
   };
+
+  const makeChart = () => makeChartFromTable(latest.current, nodeKey, data);
 
   return (
     <RefCard label={title || "Table"} icon={<Table2 className="size-3.5" />}>
@@ -99,6 +103,11 @@ export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nod
         <Button type="button" size="xs" variant="ghost" disabled={!canAddRow(data)} onClick={() => edit(addRow(data))}>
           <Plus className="size-3" /> Row
         </Button>
+        {canEditBoard(latest.current.activeBoard) ? (
+          <Button type="button" size="xs" variant="ghost" onClick={makeChart}>
+            <BarChart3 className="size-3" /> Make chart
+          </Button>
+        ) : null}
         <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={convert}>
           <Send className="size-3" /> Convert rows to issues
         </Button>
