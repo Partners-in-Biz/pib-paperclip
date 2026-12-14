@@ -59,10 +59,10 @@ describe("escalate", () => {
       await escalate(fake.ctx, withProject.id, "blocked", { companyId: "co-1", now });
       await escalate(fake.ctx, noProject.id, "blocked", { companyId: "co-1", now });
 
-      const unblocks = fake.issues.filter((i) => (i as any).originId);
+      const unblocks = fake.issues.filter((i) => i.originId);
       expect(unblocks).toHaveLength(2);
-      expect((unblocks.find((i) => (i as any).originId.includes(withProject.id)) as any).projectId).toBe("proj-1");
-      expect((unblocks.find((i) => (i as any).originId.includes(noProject.id)) as any).projectId ?? null).toBeNull();
+      expect(unblocks.find((i) => i.originId?.includes(withProject.id))?.projectId).toBe("proj-1");
+      expect(unblocks.find((i) => i.originId?.includes(noProject.id))?.projectId ?? null).toBeNull();
     });
   });
 
