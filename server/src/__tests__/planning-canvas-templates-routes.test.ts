@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import {
   authUsers,
@@ -36,7 +36,24 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  * `quinn-fixes-7a-server`); a board made from it passes the item validator.
  */
 
+const resolverFails = vi.hoisted(() => ({ on: false }));
+vi.mock("../services/member-restriction/resolver.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/member-restriction/resolver.js")>();
+  const fail = () => Promise.reject(new actual.MemberRestrictionReadError("fixture: restriction unreadable"));
+  return {
+    ...actual,
+    memberRestrictionFor: (...args: Parameters<typeof actual.memberRestrictionFor>) =>
+      resolverFails.on ? fail() : actual.memberRestrictionFor(...args),
+    memberRestrictionResolver: (db: Parameters<typeof actual.memberRestrictionResolver>[0]) =>
+      (personId: string, companyId: string) => (resolverFails.on ? fail() : actual.memberRestrictionFor(db, personId, companyId)),
+  };
+});
+
 const support = await getEmbeddedPostgresTestSupport();
+
+afterEach(() => {
+  resolverFails.on = false;
+});
 
 describe("planning canvas templates database support", () => {
   it.runIf(Boolean(process.env.CI))("runs its database tests under CI", () => {
@@ -350,5 +367,28 @@ function everyKindItems() {
     const listed = await request(app).get(`${T()}/templates`).set(as(RESTRICTED));
     expect(listed.body.templates.map((t: { id: string }) => t.id)).toContain(personal.body.id);
     expect((await request(app).post(`${T()}/from-template`).set(as(RESTRICTED)).send({ templateId: personal.body.id, idempotencyKey: "r2" })).status).toBe(201);
+  });
+  it("a failed restriction read answers 503 on every template route and writes nothing (fails closed)", async () => {
+    const own = await makeBoard({ userId: RESTRICTED }, false);
+    const made = await request(app).post(`${T()}/${own.id}/templates`).set(as(RESTRICTED)).send({ scope: "personal", name: "Before" });
+    expect(made.status).toBe(201);
+    const id = made.body.id as string;
+    resolverFails.on = true;
+    const calls = [
+      () => request(app).get(`${T()}/templates`).set(as(RESTRICTED)),
+      () => request(app).get(`${T()}/templates/${id}`).set(as(RESTRICTED)),
+      () => request(app).patch(`${T()}/templates/${id}`).set(as(RESTRICTED)).send({ name: "After" }),
+      () => request(app).post(`${T()}/templates/${id}/archive`).set(as(RESTRICTED)),
+      () => request(app).post(`${T()}/from-template`).set(as(RESTRICTED)).send({ templateId: id, idempotencyKey: "fail" }),
+      () => request(app).post(`${T()}/${own.id}/templates`).set(as(RESTRICTED)).send({ scope: "personal", name: "During" }),
+    ];
+    for (const call of calls) {
+      const res = await call();
+      expect(res.status, res.text).toBe(503);
+    }
+    resolverFails.on = false;
+    expect(await storedTemplate(id)).toMatchObject({ name: "Before", archivedAt: null });
+    const mine = await db.select().from(planningCanvasTemplates).where(eq(planningCanvasTemplates.ownerUserId, RESTRICTED));
+    expect(mine.map((t) => t.name)).not.toContain("During");
   });
 });
