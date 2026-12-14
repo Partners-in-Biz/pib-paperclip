@@ -257,6 +257,10 @@ export interface ClientLead {
   phone?: string | null;
   meta?: Record<string, unknown>;
   issueId?: string | null;
+  /** What became of the lead (set by a client report or a product conversion), read-only here. */
+  outcome?: string | null;
+  valueMinor?: number | null;
+  valueCurrency?: string | null;
 }
 
 interface ClientLeadRow {
@@ -276,6 +280,9 @@ interface ClientLeadRow {
   phone?: string | null;
   meta?: unknown;
   issue_id?: string | null;
+  outcome?: string | null;
+  value_minor?: unknown;
+  value_currency?: string | null;
 }
 
 function mapClientLead(row: ClientLeadRow): ClientLead {
@@ -296,10 +303,13 @@ function mapClientLead(row: ClientLeadRow): ClientLead {
     phone: row.phone ?? null,
     meta: asRecord(row.meta),
     issueId: row.issue_id ?? null,
+    outcome: row.outcome ?? null,
+    valueMinor: num(row.value_minor),
+    valueCurrency: row.value_currency ?? null,
   };
 }
 
-const CLIENT_LEAD_COLUMNS = "key, client_kind, client_ref, source, platform, name, handle, email, message, url, item_id, confidence, captured_at, phone, meta, issue_id";
+const CLIENT_LEAD_COLUMNS = "key, client_kind, client_ref, source, platform, name, handle, email, message, url, item_id, confidence, captured_at, phone, meta, issue_id, outcome, value_minor, value_currency";
 
 /** Stores a client's lead once per key. True when this call stored it. */
 export async function insertClientLead(ctx: PluginContext, companyId: string, lead: ClientLead): Promise<boolean> {

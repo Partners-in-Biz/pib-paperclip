@@ -5,7 +5,7 @@
  */
 import { useState, type FormEvent } from "react";
 import { Button, CircleAlert, EmptyState, Field, Form, Input, Inbox, Modal, Pill, SectionCard, Select, tokens } from "@partnersinbiz/pib-plugin-ui";
-import { formEditable, formFacts, FORM_STATUS_LABEL, formStatusTone, type CreatedLeadForm, type LeadFormView } from "./leads-view.js";
+import { formEditable, formFacts, FORM_STATUS_LABEL, formStatusTone, isSignupSource, type CreatedLeadForm, type LeadFormView } from "./leads-view.js";
 import { whenText } from "./parts.js";
 
 const muted = { margin: 0, fontSize: 12.5, color: tokens.muted, lineHeight: 1.45 } as const;
@@ -144,6 +144,7 @@ export function LeadFormsCard({
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
                 <strong style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>{form.label}</strong>
                 <Pill size="sm" tone={formStatusTone(form.status)} dot>{FORM_STATUS_LABEL[form.status]}</Pill>
+                {isSignupSource(form) ? <Pill size="sm" tone="accent">Product sign-up</Pill> : null}
                 {form.canary ? <Pill size="sm" tone="info">Canary test</Pill> : null}
               </div>
               <p style={muted}>{formFacts(form, whenText)}</p>
@@ -153,7 +154,9 @@ export function LeadFormsCard({
                   {warning}
                 </p>
               ))}
-              {form.embed ? (
+              {isSignupSource(form) ? (
+                <p style={muted}>{form.embedNote ?? "The client's server signs each signup or conversion with the signing secret; there is no browser snippet."}</p>
+              ) : form.embed ? (
                 <details>
                   <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>The snippet and how to install it</summary>
                   <div style={{ display: "grid", gap: 8, marginTop: 8 }}>

@@ -13,6 +13,8 @@ export interface LeadFormView {
   key: string;
   site: string | null;
   ownedBy: "client" | "us";
+  /** `signup` is a client-scoped product signup source: signed server calls, no browser snippet. */
+  intake?: string;
   accepted: number;
   rejected: number;
   lastLeadAt: string | null;
@@ -78,4 +80,40 @@ export function leadOrigin(meta: { sourceLabel?: string; attribution?: Record<st
   return [meta.sourceLabel, tags.length ? `via ${tags.join(" / ")}` : null, page ? `on ${page}` : null, meta.consent === true ? "marketing email ticked" : meta.consent === false ? "marketing email not ticked" : null]
     .filter((part): part is string => Boolean(part))
     .join(" · ");
+}
+
+/** Whether a source is a product signup intake (signed server calls only; it never has a browser snippet). */
+export function isSignupSource(form: Pick<LeadFormView, "intake">): boolean {
+  return form.intake === "signup";
+}
+
+export const OUTCOME_LABEL: Record<string, string> = { new: "New", contacted: "Contacted", qualified: "Qualified", won: "Won", lost: "Lost" };
+
+export interface ProductSignupLeadMeta {
+  attribution?: Record<string, string | null>;
+  signup?: { plan?: string | null; referralCode?: string | null } | null;
+  verified?: { keyId?: string | null } | null;
+}
+
+/** A product signup row's attribution, in lines: where it came from, the referral code, the plan, the result and the signature badge. */
+export function signupDetails(
+  lead: { meta?: ProductSignupLeadMeta | null; outcome?: string | null; valueMinor?: number | null; valueCurrency?: string | null },
+  money: (minor: number, currency: string) => string,
+): { origin: string; referralCode: string | null; plan: string | null; result: string | null; verified: string | null } {
+  const a = lead.meta?.attribution ?? {};
+  const tags = [a.utmSource, a.utmMedium, a.utmCampaign].filter((part): part is string => Boolean(part));
+  const landing = a.landingUrl ? a.landingUrl.replace(/^https?:\/\/(www\.)?/, "") : null;
+  const origin = [tags.length ? `via ${tags.join(" / ")}` : null, landing ? `landed on ${landing}` : null, a.referrer ? `from ${a.referrer.replace(/^https?:\/\/(www\.)?/, "")}` : null]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+  const outcome = lead.outcome && lead.outcome !== "new" ? OUTCOME_LABEL[lead.outcome] ?? lead.outcome : null;
+  const value = lead.valueMinor != null && lead.valueCurrency ? money(lead.valueMinor, lead.valueCurrency) : null;
+  const keyId = lead.meta?.verified?.keyId;
+  return {
+    origin,
+    referralCode: lead.meta?.signup?.referralCode || null,
+    plan: lead.meta?.signup?.plan || null,
+    result: [outcome, value].filter((part): part is string => Boolean(part)).join(" · ") || null,
+    verified: keyId ? `Verified (${keyId})` : null,
+  };
 }
