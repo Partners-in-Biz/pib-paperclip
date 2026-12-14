@@ -93,6 +93,7 @@ import {
   removeBillLine,
   requestBillApproval,
   updateBill,
+  presignedUpload,
   updateExpense,
   uploadUrl,
   voidExpense,
@@ -117,6 +118,7 @@ import {
   listRecurring,
   markOverdue,
   paymentsForInvoice,
+  quoteLinesFor,
   saveRecurring,
   table,
   type InvoiceRow,
@@ -195,6 +197,7 @@ import { applyCustomerCredit, settle, writeOff } from "./settle.js";
 import { billingOn, knownCompanyIds, publishAllSetupStatus, setupStatus } from "./setup.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { SKILLS } from "./skills.js";
+import { lineExtrasOut, lineSourceFileUrl } from "./line-input.js";
 import { assertOwnKey } from "./storage.js";
 import { billTime, deleteTimeEntry, listTime, logTime, startTimer, stopTimer } from "./time.js";
 import { BILLING_TOOLS } from "./tools.js";
@@ -281,6 +284,22 @@ const ACTIONS: Record<string, Handler> = {
     return fileUrl(ctx, companyId, expense.receipt_key ?? null, expense.receipt_name ?? null);
   },
   "billing.upload-url": uploadUrl,
+  // Percentage-line sources (PAR-19490): the line is bound to its document; an invoice's file is its issuer's only.
+  "billing.invoice-line-source-file": async (ctx, context, params) => {
+    const companyId = requiredCompany(context);
+    const invoice = await requireOwnInvoice(ctx, companyId, requiredString(params, "id"));
+    return lineSourceFileUrl(ctx, companyId, "invoice", invoice.id, requiredString(params, "lineId"));
+  },
+  "billing.quote-line-source-file": async (ctx, context, params) => {
+    const companyId = requiredCompany(context);
+    const quote = await requireQuote(ctx, companyId, requiredString(params, "id"));
+    return lineSourceFileUrl(ctx, companyId, "quote", quote.id, requiredString(params, "lineId"));
+  },
+  "billing.quote-line-source-upload-url": async (ctx, context, params) => {
+    const companyId = requiredCompany(context);
+    await requireQuote(ctx, companyId, requiredString(params, "quoteId"));
+    return presignedUpload(ctx, companyId, "line_source", params);
+  },
   "billing.create-recurring": (ctx, context, params) => createRecurringAction(ctx, context, params),
   "billing.list-recurring": (ctx, context, _params, limit) => listRecurringAction(ctx, context, limit),
   "billing.pause-recurring": (ctx, context, params) => setRecurringActive(ctx, context, params, false),
@@ -569,6 +588,7 @@ export const TOOL_ACTIONS: Record<string, { action: string; message: ToolMessage
   "delete-draft-invoice": { action: "billing.delete-draft-invoice", message: (d) => (d.voided ? `Draft invoice voided; number ${String(d.number)} is reserved` : `Invoice deleted`) },
   "create-quote": { action: "billing.create-quote", message: "Draft quote created. Add lines, then request-quote-send." },
   "add-quote-line": { action: "billing.add-quote-line", message: "Quote line added" },
+  "update-quote-line": { action: "billing.update-quote-line", message: "Quote line changed" },
   "remove-quote-line": { action: "billing.remove-quote-line", message: "Quote line removed" },
   "update-quote": { action: "billing.update-quote", message: "Quote changed" },
   "quote-detail": { action: "billing.quote-detail", message: "Quote loaded" },
@@ -850,6 +870,7 @@ async function invoiceDetail(ctx: PluginContext, context: PluginPerformActionCon
       vatMinor: view.lines[i]?.vatMinor ?? 0,
       grossMinor: view.lines[i]?.grossMinor ?? 0,
       fromTime: Boolean(line.time_entry_id),
+      ...lineExtrasOut(line),
     })),
     groups: view.groups,
     legacyVat: view.legacy,
@@ -888,13 +909,20 @@ async function quoteDetail(ctx: PluginContext, context: PluginPerformActionConte
   const quote = await requireQuote(ctx, companyId, requiredString(params, "quoteId"));
   const { settings } = await loadBilling(ctx, companyId);
   const view = await quoteView(ctx, quote, settings);
-  const lines = await ctx.db.query<{ id: string; description: string; quantity: number; unit_amount_minor: string | number; tax_code: string | null }>(
-    `SELECT id, description, quantity, unit_amount_minor, tax_code FROM ${table(ctx, "quote_lines")} WHERE quote_id = $1 ORDER BY created_at, id`,
-    [quote.id],
-  );
+  const lines = await quoteLinesFor(ctx, quote.id);
   return {
     quote: publicQuote(quote),
-    lines: lines.map((line, i) => ({ id: line.id, description: line.description, quantity: Number(line.quantity), unitAmountMinor: Number(line.unit_amount_minor), taxCode: line.tax_code, netMinor: view.lines[i]?.netMinor ?? 0, vatMinor: view.lines[i]?.vatMinor ?? 0, grossMinor: view.lines[i]?.grossMinor ?? 0 })),
+    lines: lines.map((line, i) => ({
+      id: line.id,
+      description: line.description,
+      quantity: Number(line.quantity),
+      unitAmountMinor: Number(line.unit_amount_minor),
+      taxCode: line.tax_code ?? null,
+      netMinor: view.lines[i]?.netMinor ?? 0,
+      vatMinor: view.lines[i]?.vatMinor ?? 0,
+      grossMinor: view.lines[i]?.grossMinor ?? 0,
+      ...lineExtrasOut(line),
+    })),
     groups: view.groups,
     legacyVat: view.legacy,
     deliveries: (await deliveriesFor(ctx, companyId, "quote", quote.id)).map((d) => ({ key: d.key, status: d.status, error: d.error, subject: d.subject, sentAt: iso(d.sent_at), createdAt: iso(d.created_at) })),

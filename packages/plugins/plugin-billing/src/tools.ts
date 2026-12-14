@@ -30,6 +30,23 @@ const dealId = str("CRM deal id this belongs to (from the CRM deal or the Deal w
 const lineDescription = str("What was sold, as the customer should read it.");
 const quantity = int("Whole units, 1 or more.");
 const unitAmountMinor = int("Price of one unit in cents (R 1,500.00 = 150000), excl. VAT unless the document has pricesIncludeVat.");
+/** Percentage lines (profit share, commission) and the source a line may carry. */
+const lineKind = oneOf(["fixed", "percentage"], "fixed (default): quantity x unitAmountMinor. percentage: ratePercent of baseAmountMinor, computed by Billing (quantity 1, no unitAmountMinor). Fixed at creation.");
+const percentageFields: Record<string, JsonSchema> = {
+  ratePercent: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Percentage lines only: the rate in percent, more than 0 and at most 100, at most 2 decimals (15, 12.5, 12.25)." },
+  baseKind: oneOf(["gross_profit", "attributed_revenue"], "Percentage lines only: what the rate applies to: gross_profit or attributed_revenue."),
+  baseAmountMinor: int("Percentage lines only: the base figure in cents (R 100,000.00 = 10000000), 0 or more. Billing computes the line amount, rounded half up."),
+};
+const sourceFields: Record<string, JsonSchema> = {
+  sourceLabel: str("Short name of the supporting source (e.g. Nov 2026 P&L), at most 200 characters. On a change: null clears it."),
+  sourceUrl: str("https:// link to the supporting source (report, dashboard), at most 2000 characters. http and other links are refused. On a change: null clears it."),
+  sourceRef: str("Reference to the supporting source (e.g. PAR-19345 or crm:deal:<id>), at most 200 characters. On a change: null clears it."),
+  sourceFileKey: str("Key of a source file uploaded through upload-url purpose line_source (invoices) or quote-line-source-upload-url (quotes). On a change: null removes the file."),
+  sourceFileName: str("File name of that source file (with sourceFileKey)."),
+  sourceFileMime: str("File type of that source file (with sourceFileKey): a PDF, image, text/csv or XLSX type."),
+  sourceFileBytes: int("Size of that source file in bytes (with sourceFileKey), at most 10 MB."),
+};
+const percentageNote = " A percentage line needs ratePercent, baseKind, baseAmountMinor and at least one source (sourceFileKey, sourceUrl or sourceRef).";
 const sendTo = str("Comma-separated emails to send to instead of the client's billing contacts in the CRM.");
 const period = oneOf(["monthly", "quarterly", "yearly"], "How often an invoice is made.");
 
@@ -67,25 +84,30 @@ export const BILLING_TOOLS: PluginToolDeclaration[] = [
   {
     name: "add-line",
     displayName: "Add invoice line",
-    description: "Add a line to a draft invoice. Returns the new totals and the lineId.",
-    parametersSchema: schema(["invoiceId", "description", "quantity", "unitAmountMinor"], {
+    description: `Add a line to a draft invoice. A fixed line needs quantity and unitAmountMinor.${percentageNote} Returns the new totals and the lineId.`,
+    parametersSchema: schema(["invoiceId", "description"], {
       invoiceId,
       description: lineDescription,
+      lineKind,
       quantity,
       unitAmountMinor,
+      ...percentageFields,
+      ...sourceFields,
       taxCode: { ...taxCode, description: "VAT code for this line. Leave out to use the invoice's code." },
     }),
   },
   {
     name: "update-line",
     displayName: "Change invoice line",
-    description: "Change a line on a draft invoice. Pass only what changes.",
+    description: "Change a line on a draft invoice. Pass only what changes; a source field set to null is cleared. A line's type (fixed or percentage) cannot change: remove it and add it again.",
     parametersSchema: schema(["invoiceId", "lineId"], {
       invoiceId,
       lineId: str("Line id (from invoice-detail or add-line)."),
       description: lineDescription,
       quantity,
       unitAmountMinor,
+      ...percentageFields,
+      ...sourceFields,
       taxCode: { ...taxCode, description: "New VAT code for this line." },
     }),
   },
@@ -183,13 +205,31 @@ export const BILLING_TOOLS: PluginToolDeclaration[] = [
   {
     name: "add-quote-line",
     displayName: "Add quote line",
-    description: "Add a line to a draft quote. Returns the new totals and the lineId.",
-    parametersSchema: schema(["quoteId", "description", "quantity", "unitAmountMinor"], {
+    description: `Add a line to a draft quote. A fixed line needs quantity and unitAmountMinor.${percentageNote} Returns the new totals and the lineId.`,
+    parametersSchema: schema(["quoteId", "description"], {
       quoteId,
+      description: lineDescription,
+      lineKind,
+      quantity,
+      unitAmountMinor,
+      ...percentageFields,
+      ...sourceFields,
+      taxCode: { ...taxCode, description: "VAT code for this line. Leave out to use the quote's code." },
+    }),
+  },
+  {
+    name: "update-quote-line",
+    displayName: "Change quote line",
+    description: "Change a line on a draft quote. Pass only what changes; a source field set to null is cleared. A line's type (fixed or percentage) cannot change: remove it and add it again.",
+    parametersSchema: schema(["quoteId", "lineId"], {
+      quoteId,
+      lineId: str("Quote line id (from quote-detail or add-quote-line)."),
       description: lineDescription,
       quantity,
       unitAmountMinor,
-      taxCode: { ...taxCode, description: "VAT code for this line. Leave out to use the quote's code." },
+      ...percentageFields,
+      ...sourceFields,
+      taxCode: { ...taxCode, description: "New VAT code for this line." },
     }),
   },
   {

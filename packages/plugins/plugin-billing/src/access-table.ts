@@ -57,7 +57,8 @@ export const SCOPED_ACTION_KEYS: readonly string[] = Object.freeze([
   "set-quote-status", "request-quote-send", "delete-draft-quote", "convert-quote", "create-quote", "credit-note-pdf", "send-credit-note",
   "statement-pdf", "send-statement", "customer-credit", "pop-file", "reject-pop", "confirm-pop", "link-pop", "cancel-payment-link",
   "start-timer", "log-time", "stop-timer", "delete-time-entry", "pause-recurring", "resume-recurring", "update-recurring",
-  "create-subscription", "set-subscription-status",
+  "create-subscription", "set-subscription-status", "invoice-line-source-file", "quote-line-source-file",
+  "quote-line-source-upload-url",
 ].map((key) => `billing.${key}`));
 
 const SCOPED = new Set(SCOPED_ACTION_KEYS);
@@ -76,6 +77,7 @@ const ACTION_ROWS: Readonly<Record<string, AccessTableEntry>> = scope({
   ...rows(invoices("view"), [
     "load", "invoice-html", "invoice-detail", "document-pdf", "invoice-pdf", "open-invoices", "invoice-payments",
     "payment-links", "list-credit-notes", "credit-note-pdf", "statement-pdf", "customer-credit", "pops", "pop-file", "dunning",
+    "invoice-line-source-file",
   ]),
   ...rows(invoices("create"), ["create-invoice", "add-line", "create-payment-link", "register-pop", "upload-url", "convert-quote", "bill-time"]),
   ...rows(invoices("edit"), [
@@ -91,8 +93,8 @@ const ACTION_ROWS: Readonly<Record<string, AccessTableEntry>> = scope({
   // Planning Canvas invoice cards (PAR-14389): reading invoices, so `view` (not prefixed `billing.`).
   ...Object.fromEntries(["canvas.cards.resolve", "canvas.cards.search", "canvas.cards.related"].map((key) => [key, invoices("view")])),
 
-  ...rows(quotes("view"), ["quote-html", "quote-detail", "list-quotes"]),
-  ...rows(quotes("create"), ["create-quote", "add-quote-line"]),
+  ...rows(quotes("view"), ["quote-html", "quote-detail", "list-quotes", "quote-line-source-file"]),
+  ...rows(quotes("create"), ["create-quote", "add-quote-line", "quote-line-source-upload-url"]),
   ...rows(quotes("edit"), ["update-quote-line", "remove-quote-line", "update-quote", "set-quote-status", "request-quote-send"]),
   ...rows(quotes("delete"), ["delete-draft-quote"]),
 
@@ -131,7 +133,7 @@ export const TOOL_ACTION_KEYS: Readonly<Record<string, string>> = Object.freeze(
   "invoice-pdf": "billing.invoice-pdf", "list-open-invoices": "billing.open-invoices", "request-invoice-send": "billing.request-send",
   "invoice-html": "billing.invoice-html", "set-invoice-tax": "billing.set-invoice-tax", "invoice-payments": "billing.invoice-payments",
   "delete-draft-invoice": "billing.delete-draft-invoice", "create-quote": "billing.create-quote", "add-quote-line": "billing.add-quote-line",
-  "remove-quote-line": "billing.remove-quote-line", "update-quote": "billing.update-quote", "quote-detail": "billing.quote-detail",
+  "update-quote-line": "billing.update-quote-line", "remove-quote-line": "billing.remove-quote-line", "update-quote": "billing.update-quote", "quote-detail": "billing.quote-detail",
   "list-quotes": "billing.list-quotes", "request-quote-send": "billing.request-quote-send", "set-quote-status": "billing.set-quote-status",
   "convert-quote": "billing.convert-quote", "quote-html": "billing.quote-html", "delete-draft-quote": "billing.delete-draft-quote",
   "request-payment-check": "billing.request-payment-check", "record-payment": "billing.record-payment",

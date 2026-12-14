@@ -81,8 +81,8 @@ export type Subject =
   | { followUp: true }
   /** `stop-timer`: `entryId`, or the running timer of the person it stops. */
   | { runningTimer: true }
-  /** `upload-url`: only a proof of payment upload (receipts and bills are company costs). */
-  | { uploadPurpose: "pop" };
+  /** `upload-url`: a proof of payment or a line source upload (receipts and bills are company costs). */
+  | { uploadPurposes: readonly ("pop" | "line_source")[] };
 
 const invoice = (param = "invoiceId", need: Need = "required"): Subject => ({ record: "invoice", param, need });
 const quote: Subject = { record: "quote", param: "quoteId" };
@@ -119,7 +119,9 @@ export const CUSTOMER_RULES: Readonly<Record<string, readonly Subject[]>> = Obje
   "billing.bill-time": [invoice(), { timeEntries: "entryIds" }],
   "billing.create-recurring": [invoice("templateInvoiceId")],
   "billing.create-invoice": [{ customer: true }],
-  "billing.upload-url": [{ uploadPurpose: "pop" }],
+  "billing.upload-url": [{ uploadPurposes: ["pop", "line_source"] }],
+  // A line's source file: the line is bound to this document in the handler.
+  "billing.invoice-line-source-file": [invoice("id")],
   // Quotes.
   ...Object.fromEntries(
     [
@@ -128,6 +130,8 @@ export const CUSTOMER_RULES: Readonly<Record<string, readonly Subject[]>> = Obje
     ].map((key) => [`billing.${key}`, [quote]]),
   ),
   "billing.create-quote": [{ customer: true }],
+  "billing.quote-line-source-file": [{ record: "quote", param: "id" }],
+  "billing.quote-line-source-upload-url": [quote],
   // Credit notes, statements, customer credit.
   "billing.credit-note-pdf": [{ record: "creditNote", param: "creditNoteId" }],
   "billing.send-credit-note": [{ record: "creditNote", param: "creditNoteId" }],
@@ -222,7 +226,7 @@ async function subjectIsHis(ctx: PluginContext, companyId: string, scope: Custom
     );
     return rows.length > 0 && rows.every((row) => seesCustomer(scope, row.customer_kind, row.customer_ref));
   }
-  return params.purpose === subject.uploadPurpose;
+  return subject.uploadPurposes.includes(params.purpose as "pop" | "line_source");
 }
 
 /**

@@ -39,7 +39,7 @@ None of these is opened for the canary (test) client (an id starting \`canary-\`
 ## 2. Quote (price not agreed in writing yet)
 
 1. \`create-quote\` (currency, customerKind, customerRef, validUntil, and \`dealId\` when it is for a CRM deal).
-2. \`add-quote-line\` per item: description, quantity, \`unitAmountMinor\` (cents, excl. VAT unless \`pricesIncludeVat\`), \`taxCode\`. Fix it with \`remove-quote-line\` and \`update-quote\`.
+2. \`add-quote-line\` per item: description, quantity, \`unitAmountMinor\` (cents, excl. VAT unless \`pricesIncludeVat\`), \`taxCode\`. Fix it with \`update-quote-line\`, \`remove-quote-line\` and \`update-quote\`.
 3. \`quote-detail\` to check it, then \`request-quote-send\`. A person approves; the Mailbox emails it with the PDF and it becomes \`sent\`.
 4. The customer replies and you get a "Quote reply" issue with the reply. Accepted: \`set-quote-status\` \`accepted\` (this tells the CRM, which marks the deal won). Declined: \`set-quote-status\` \`declined\`. A question or a change: answer with a Mailbox draft (\`partnersinbiz.mailbox:create-draft\` with \`replyToMessageId\`), then log it with \`log-follow-up\` (quoteId, note, mailDraftId); for a new price, draft a new quote with the same \`dealId\`.
 5. \`convert-quote\` makes a draft invoice with the same client, lines, VAT codes and deal. Then section 3, step 2. A quote the client signs online (CRM e-sign) is accepted and converted by Billing itself, after it checks the signed amount, client and deal against the quote: you get a \"Signed: …\" issue instead.
@@ -50,6 +50,7 @@ None of these is opened for the canary (test) client (an id starting \`canary-\`
 2. \`invoice-detail\`: check the customer, lines, VAT codes, due date and recipients.
 3. \`request-invoice-send\`. When a person marks the approval done, the Mailbox emails it with the PDF, it becomes \`sent\` and its journal goes to Accounting. Asking again returns the open issue.
 
+- Profit share or commission: \`lineKind\` \`percentage\` on \`add-line\` / \`add-quote-line\`, with \`ratePercent\` (e.g. 15 or 12.5), \`baseKind\` (\`gross_profit\` or \`attributed_revenue\`) and \`baseAmountMinor\` (cents). Billing computes the amount; never send quantity or \`unitAmountMinor\`. It needs a source: \`sourceUrl\` (https only), \`sourceRef\` (e.g. the issue or CRM deal) or an uploaded \`sourceFileKey\`, plus a \`sourceLabel\`. Use the figure from the client's report; never estimate it. The type cannot change later: remove the line and add it again.
 - Numbers are automatic (LUM-001; quotes Q-LUM-001; credit notes CN-LUM-001). Sender, bank details, VAT number and due days come from Billing settings; never type them into lines.
 - VAT codes per line: \`za_std_15\` (15%), \`za_zero\`, \`za_exempt\`, \`za_out_of_scope\` (when the company is not VAT registered), \`za_export_zero\` (exports), \`za_capital_15\`. Leave \`taxCode\` out to use the document's default. \`set-invoice-tax\` is a legacy flat rate that wipes the codes: only when a person asks.
 
