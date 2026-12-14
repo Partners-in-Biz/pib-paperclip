@@ -243,6 +243,9 @@ function issueListSearchParams(filters?: IssueListFilters) {
   if (filters?.projectId) params.set("projectId", filters.projectId);
   if (filters?.parentId) params.set("parentId", filters.parentId);
   if (filters?.parentIds) params.set("parentIds", filters.parentIds.join(","));
+  // The server requires view=index|rows with ids/parentIds, so `projection` must reach the wire.
+  if (filters?.ids) params.set("ids", filters.ids.join(","));
+  if (filters?.projection) params.set("view", filters.projection);
   if (filters?.oneChildPerParent) params.set("oneChildPerParent", "true");
   if (filters?.assigneeAgentId)
     params.set("assigneeAgentId", filters.assigneeAgentId);

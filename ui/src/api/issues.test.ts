@@ -30,6 +30,16 @@ describe("issuesApi.list", () => {
     mockApi.patch.mockResolvedValue({});
   });
 
+  it("sends view=rows with parentIds and ids so the server accepts the list", async () => {
+    await issuesApi.list("company-1", { parentIds: ["p1", "p2"], projection: "rows", limit: 100 });
+    await issuesApi.list("company-1", { ids: ["i1"], projection: "index" });
+    const [rowsUrl, indexUrl] = mockApi.get.mock.calls.map((call) => new URL(call[0], "http://x"));
+    expect(rowsUrl.searchParams.get("view")).toBe("rows");
+    expect(rowsUrl.searchParams.get("parentIds")).toBe("p1,p2");
+    expect(indexUrl.searchParams.get("view")).toBe("index");
+    expect(indexUrl.searchParams.get("ids")).toBe("i1");
+  });
+
   it("encodes a linked comment id as one path component and forwards cancellation", async () => {
     const signal = new AbortController().signal;
     await issuesApi.getComment("issue-1", "../../health?raw=true#fragment", { signal });
