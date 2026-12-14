@@ -991,12 +991,11 @@ async function queueDoc(
         if (link.length) {
           sourcesLinked = link.length;
           const links = link.map((file) => ({ name: file.name, url: presignGet(r2, file.key, MAIL_LINK_SECONDS, file.name) }));
-          body = {
-            ...content,
-            text: `${content.text}\n\nSupporting source files too large to attach (links work for 7 days):\n${links.map((l) => `${l.name}: ${l.url}`).join("\n")}`,
-            html: content.html.replace(/<\/body>/i, `<p style="margin:14px 0 6px">Supporting source files too large to attach (links work for 7 days):</p>${links.map((l) => `<p style="margin:2px 0"><a href="${esc(l.url)}">${esc(l.name)}</a></p>`).join("")}</body>`),
-          };
-          if (body.html === content.html) body.html = `${content.html}${links.map((l) => `<p><a href="${esc(l.url)}">${esc(l.name)}</a></p>`).join("")}`;
+          const heading = "Supporting source files too large to attach (links work for 7 days):";
+          const block = `<p style="margin:14px 0 6px">${esc(heading)}</p>${links.map((l) => `<p style="margin:2px 0"><a href="${esc(l.url)}">${esc(l.name)}</a></p>`).join("")}`;
+          // A replacer function, so `$&` or `$$` in a name or link is never read as a replacement pattern.
+          const html = /<\/body>/i.test(content.html) ? content.html.replace(/<\/body>/i, () => `${block}</body>`) : `${content.html}${block}`;
+          body = { ...content, text: `${content.text}\n\n${heading}\n${links.map((l) => `${l.name}: ${l.url}`).join("\n")}`, html };
         }
       }
     }

@@ -1,4 +1,5 @@
 /** Percentage lines on printed documents (PAR-19491): PDF spec, HTML, source sections and the email source plan. */
+import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { documentPdfSpec, renderDocument, type DocView } from "../src/documents.js";
 import { buildInvoiceHtml } from "../src/domain.js";
@@ -41,7 +42,7 @@ describe("PDF percentage lines", () => {
     const view = build({ percentage: true });
     const spec = documentPdfSpec(view);
     const cols = spec.columns as Array<{ key: string; label: string; width: number }>;
-    expect(cols.slice(0, 3).map((c) => [c.label, c.width])).toEqual([["Description", 44], ["Qty / Rate", 9], ["Unit / Base", 15]]);
+    expect(cols.slice(0, 3).map((c) => [c.label, c.width])).toEqual([["Description", 43], ["Qty / Rate", 9], ["Unit / Base", 16]]);
     const row = spec.rows![1] as Record<string, string>;
     expect(row.description).toBe("Profit share November\n15% of Gross profit (R 100,000.00) · Source: Nov 2026 P&L");
     expect(row.quantity).toBe("15%");
@@ -64,18 +65,32 @@ describe("PDF percentage lines", () => {
     expect(JSON.stringify(documentPdfSpec(view).sections)).not.toContain("xxxxxxxx");
   });
 
-  it("12.25% and R 9,876,543.21 do not wrap in Qty or Unit, with and without VAT", async () => {
+  it("12.25% and R 9,876,543.21 do not wrap in Qty or Unit, with and without the VAT column (measured in points)", async () => {
+    const require = createRequire(createRequire(import.meta.url).resolve("@partnersinbiz/pib-plugin-kit"));
+    // pdf-lib is the kit's own dependency; the typed shape below is all this test uses.
+    const { PDFDocument, StandardFonts } = require("pdf-lib") as {
+      PDFDocument: { create(): Promise<{ embedFont(name: unknown): Promise<{ widthOfTextAtSize(text: string, size: number): number }> }> };
+      StandardFonts: { Helvetica: unknown };
+    };
+    const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+    const printable = 595.28 - 2 * 48;
     for (const includeVat of [false, true]) {
-      const view = build({ percentage: true, includeVat, baseMinor: 987_654_321, rateBp: 1_225 });
-      const spec = documentPdfSpec(view);
-      const cols = spec.columns as Array<{ key: string; width: number }>;
-      const row = spec.rows![1] as Record<string, string>;
-      expect(row.quantity).toBe("12.25%");
-      expect(row.unit).toBe("R 9,876,543.21");
-      // Column width is in characters: the longest cell must fit.
-      expect(row.quantity.length).toBeLessThanOrEqual(cols.find((c) => c.key === "quantity")!.width);
-      expect(row.unit.length).toBeLessThanOrEqual(cols.find((c) => c.key === "unit")!.width);
-      expect(Buffer.from((await renderDocument(view)).subarray(0, 5)).toString()).toBe("%PDF-");
+      for (const vatColumn of [true, false]) {
+        const view = build({ percentage: true, includeVat, baseMinor: 987_654_321, rateBp: 1_225 });
+        if (!vatColumn) Object.assign(view, { legacy: true, vatMinor: 0 });
+        const spec = documentPdfSpec(view);
+        const cols = spec.columns as Array<{ key: string; width: number }>;
+        expect(cols.some((c) => c.key === "vat")).toBe(vatColumn);
+        const weight = cols.reduce((n, c) => n + c.width, 0);
+        const row = spec.rows![1] as Record<string, string>;
+        expect(row.quantity).toBe("12.25%");
+        expect(row.unit).toBe("R 9,876,543.21");
+        for (const key of ["quantity", "unit"]) {
+          const room = (cols.find((c) => c.key === key)!.width / weight) * printable - 12;
+          expect(font.widthOfTextAtSize(row[key]!, 9.5), `${key} (vat column ${vatColumn})`).toBeLessThanOrEqual(room);
+        }
+        expect(Buffer.from((await renderDocument(view)).subarray(0, 5)).toString()).toBe("%PDF-");
+      }
     }
   });
 });

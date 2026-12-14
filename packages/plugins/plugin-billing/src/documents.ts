@@ -5,9 +5,8 @@
  */
 import { invoiceNumberLabel } from "./invoice-number.js";
 import { formatMoneyMinor, renderDocumentPdf, type PdfDocumentSpec } from "@partnersinbiz/pib-plugin-kit";
-import { taxLabel, type TaxGroup } from "./money.js";
+import { formatRatePercent, taxLabel, type TaxGroup } from "./money.js";
 import type { TaxCode } from "@partnersinbiz/pib-plugin-kit";
-import { formatRatePercent } from "./money.js";
 import { hasPercentageLine, isPercentageLine, percentageSubline, sourceEntries, type PercentageLineFields } from "./line-render.js";
 
 /** Sender name on a document when neither the sender settings nor the company name give one. Never another company's name. */
@@ -127,9 +126,9 @@ export function documentPdfSpec(view: DocView): PdfDocumentSpec {
   const percentage = hasPercentageLine(view.lines);
   const unitLabel = view.pricesIncludeVat ? "Unit (incl. VAT)" : "Unit";
   const columns = [
-    { key: "description", label: "Description", width: percentage ? 44 : 46 },
+    { key: "description", label: "Description", width: percentage ? 43 : 46 },
     { key: "quantity", label: percentage ? "Qty / Rate" : "Qty", width: percentage ? 9 : 7, align: "right" as const },
-    { key: "unit", label: percentage ? `${unitLabel} / Base` : unitLabel, width: 15, align: "right" as const },
+    { key: "unit", label: percentage ? `${unitLabel} / Base` : unitLabel, width: percentage ? 16 : 15, align: "right" as const },
     ...(showVat && !view.legacy ? [{ key: "vat", label: "VAT", width: 14, align: "right" as const }] : []),
     { key: "amount", label: view.pricesIncludeVat ? "Amount (incl.)" : "Amount", width: 18, align: "right" as const },
   ];
