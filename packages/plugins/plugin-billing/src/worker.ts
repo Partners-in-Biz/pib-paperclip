@@ -76,6 +76,7 @@ import {
   reportingCurrency,
 } from "./config.js";
 import { FALLBACK_SENDER_NAME } from "./documents.js";
+import { percentageFieldsOf } from "./line-render.js";
 import { PREFERENCES_ACTIONS } from "./preferences.js";
 import {
   approveBillAction,
@@ -1042,7 +1043,7 @@ async function quoteHtml(ctx: PluginContext, context: PluginPerformActionContext
       currency: quote.currency,
       sender: view.sender,
       customer: view.customer,
-      lines: view.lines.map((line) => ({ description: line.description, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor })),
+      lines: view.lines.map((line) => ({ description: line.description, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor, ...percentageFieldsOf(line) })),
       taxRate: view.legacy ? Number(quote.tax_rate ?? 0) : 0,
       totals: view.legacy ? undefined : { subtotalMinor: view.subtotalMinor, vatMinor: view.vatMinor, totalMinor: view.totalMinor },
       payment: view.payment ?? null,

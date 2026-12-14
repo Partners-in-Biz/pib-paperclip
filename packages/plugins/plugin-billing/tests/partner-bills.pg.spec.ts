@@ -70,6 +70,18 @@ describe.skipIf(!available)("partner invoice to received bill (postgres)", () =>
   const billLines = async (billId: string) =>
     (await h.client.query(`SELECT description, quantity, unit_amount_minor, tax_code FROM ${NAMESPACE}.bill_lines WHERE bill_id = $1 ORDER BY description`, [billId])).rows as Array<Record<string, any>>;
 
+  it("a percentage line is mirrored with its calculation in the description and none of its source", async () => {
+    await bind({ companyId: COMPANY, partnerCompanyId: PARTNER, crmCompanyId: "crm-partner" });
+    await bind({ companyId: PARTNER, partnerCompanyId: COMPANY, crmCompanyId: "crm-pib-at-partner" });
+    const draft = await h.call<{ id: string }>("billing.create-invoice", { currency: "ZAR", customerKind: "company", customerRef: "crm-partner" });
+    await h.call("billing.add-line", { invoiceId: draft.id, lineKind: "percentage", description: "Profit share", ratePercent: 15, baseKind: "gross_profit", baseAmountMinor: 10_000_000, sourceLabel: "Nov P&L", sourceRef: "PAR-19345", sourceUrl: "https://reports.example.com/nov" });
+    await h.call("billing.mark-sent", { invoiceId: draft.id });
+    const [bill] = await bills(PARTNER);
+    const lines = await billLines(bill!.id);
+    expect(lines).toEqual([{ description: "Profit share\n15% of Gross profit (R 100,000.00)", quantity: 1, unit_amount_minor: "1500000", tax_code: "za_std_15" }]);
+    expect(JSON.stringify(lines)).not.toMatch(/PAR-19345|reports\.example|Nov P&L/);
+  });
+
   it("drafts the sent invoice as a bill in the partner workspace, once, and opens the partner's approval", async () => {
     await bind({ companyId: COMPANY, partnerCompanyId: PARTNER, crmCompanyId: "crm-partner" });
     await bind({ companyId: PARTNER, partnerCompanyId: COMPANY, crmCompanyId: "crm-pib-at-partner" });

@@ -29,6 +29,7 @@ import { defaultTaxCode, loadBilling, privateR2, type BillingSettings } from "./
 import { cancelBillRow, recomputeBill } from "./costs.js";
 import { asObject, linesFor, table, type InvoiceRow } from "./db.js";
 import { invoiceNumberLabel } from "./invoice-number.js";
+import { isPercentageLine, percentageSummary } from "./line-render.js";
 import { APPROVAL_ORIGINS } from "./origins.js";
 import { recordPop } from "./pop.js";
 import { BILL_COLUMNS, getBill, type BillRow } from "./settle.js";
@@ -188,11 +189,15 @@ async function completeMirror(
   name: string,
 ): Promise<void> {
   for (const line of await linesFor(ctx, invoice.id)) {
+    // A percentage line carries its calculation in the description; the supporting source (file, link, reference) stays with the sender.
+    const description = isPercentageLine({ lineKind: line.line_kind ?? undefined, percentRateBp: line.rate_bp, baseAmountMinor: line.base_amount_minor })
+      ? `${line.description}\n${percentageSummary({ percentRateBp: line.rate_bp, baseKind: line.base_kind, baseAmountMinor: line.base_amount_minor }, (minor) => formatMoneyMinor(minor, invoice.currency))}`
+      : line.description;
     await ctx.db.execute(
       `INSERT INTO ${table(ctx, "bill_lines")} (id, company_id, bill_id, description, quantity, unit_amount_minor, tax_code, category)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NULL)
        ON CONFLICT (id) DO NOTHING`,
-      [`${bill.id}:${line.id}`, bill.company_id, bill.id, line.description, Number(line.quantity), Number(line.unit_amount_minor), lineTaxCode(line.tax_code, invoice)],
+      [`${bill.id}:${line.id}`, bill.company_id, bill.id, description, Number(line.quantity), Number(line.unit_amount_minor), lineTaxCode(line.tax_code, invoice)],
     );
   }
   await recomputeBill(ctx, bill);

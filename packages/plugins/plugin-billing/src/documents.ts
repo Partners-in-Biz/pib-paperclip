@@ -7,17 +7,20 @@ import { invoiceNumberLabel } from "./invoice-number.js";
 import { formatMoneyMinor, renderDocumentPdf, type PdfDocumentSpec } from "@partnersinbiz/pib-plugin-kit";
 import { taxLabel, type TaxGroup } from "./money.js";
 import type { TaxCode } from "@partnersinbiz/pib-plugin-kit";
+import { formatRatePercent } from "./money.js";
+import { hasPercentageLine, isPercentageLine, percentageSubline, sourceEntries, type PercentageLineFields } from "./line-render.js";
 
 /** Sender name on a document when neither the sender settings nor the company name give one. Never another company's name. */
 export const FALLBACK_SENDER_NAME = "Workspace";
 
 export type DocKind = "invoice" | "quote" | "credit_note";
 
-export interface DocLineView {
+export interface DocLineView extends PercentageLineFields {
   description: string;
   quantity: number;
   unitAmountMinor: number;
   taxCode: TaxCode | null;
+  /** The VAT rate in basis points. A percentage line's commission rate is `percentRateBp`. */
   rateBp: number;
   netMinor: number;
   vatMinor: number;
@@ -120,17 +123,20 @@ export function documentPdfSpec(view: DocView): PdfDocumentSpec {
   if (view.kind === "credit_note" && view.againstNumber) details.push(["Credits invoice", view.againstNumber]);
   details.push(["Currency", view.currency]);
   const showVat = !view.legacy || view.vatMinor > 0;
+  // Rate and base need room and a name only when the document has a percentage line; a fixed-only document prints as it always did.
+  const percentage = hasPercentageLine(view.lines);
+  const unitLabel = view.pricesIncludeVat ? "Unit (incl. VAT)" : "Unit";
   const columns = [
-    { key: "description", label: "Description", width: 46 },
-    { key: "quantity", label: "Qty", width: 7, align: "right" as const },
-    { key: "unit", label: view.pricesIncludeVat ? "Unit (incl. VAT)" : "Unit", width: 15, align: "right" as const },
+    { key: "description", label: "Description", width: percentage ? 44 : 46 },
+    { key: "quantity", label: percentage ? "Qty / Rate" : "Qty", width: percentage ? 9 : 7, align: "right" as const },
+    { key: "unit", label: percentage ? `${unitLabel} / Base` : unitLabel, width: 15, align: "right" as const },
     ...(showVat && !view.legacy ? [{ key: "vat", label: "VAT", width: 14, align: "right" as const }] : []),
     { key: "amount", label: view.pricesIncludeVat ? "Amount (incl.)" : "Amount", width: 18, align: "right" as const },
   ];
   const rows = view.lines.map((line) => ({
-    description: line.description,
-    quantity: String(line.quantity),
-    unit: money(line.unitAmountMinor),
+    description: isPercentageLine(line) ? `${line.description}\n${percentageSubline(line, money)}` : line.description,
+    quantity: isPercentageLine(line) ? formatRatePercent(Number(line.percentRateBp)) : String(line.quantity),
+    unit: isPercentageLine(line) ? money(Number(line.baseAmountMinor)) : money(line.unitAmountMinor),
     vat: line.rateBp > 0 ? `${line.rateBp / 100}%` : line.taxCode ? taxLabel(line.taxCode, 0) : "-",
     amount: money(view.pricesIncludeVat ? line.grossMinor : line.netMinor),
   }));
@@ -159,6 +165,8 @@ export function documentPdfSpec(view: DocView): PdfDocumentSpec {
       sections.push({ heading: "Proof of payment", lines: [`Use ${invoiceNumberLabel(view.number)} as your payment reference, then reply to our email with your proof of payment.`] });
     }
   }
+  const sources = sourceEntries(view.lines);
+  if (sources.length) sections.push({ heading: "Supporting sources", lines: sources });
   if (view.kind === "credit_note" && view.reason) sections.push({ heading: "Reason", lines: [view.reason] });
   if (view.notes) sections.push({ heading: "Notes", lines: [view.notes] });
   const footerParts = [text(view.sender.name), text(view.sender.vatNumber) ? `VAT ${text(view.sender.vatNumber)}` : "", text(view.sender.registrationNumber) ? `Reg ${text(view.sender.registrationNumber)}` : ""].filter(Boolean);
