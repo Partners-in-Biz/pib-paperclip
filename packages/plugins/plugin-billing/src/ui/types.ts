@@ -96,6 +96,19 @@ export interface Line {
   vatMinor: number;
   grossMinor: number;
   fromTime?: boolean;
+  /** Percentage lines (profit share, commission). `percentRateBp` is the commission rate; VAT stays on the tax code. */
+  lineKind?: "fixed" | "percentage";
+  percentRateBp?: number | null;
+  ratePercentLabel?: string | null;
+  baseKind?: "gross_profit" | "attributed_revenue" | null;
+  baseAmountMinor?: number | null;
+  sourceLabel?: string | null;
+  sourceUrl?: string | null;
+  sourceRef?: string | null;
+  hasSourceFile?: boolean;
+  sourceFileName?: string | null;
+  sourceFileMime?: string | null;
+  sourceFileBytes?: number | null;
 }
 
 export interface TaxGroup {
