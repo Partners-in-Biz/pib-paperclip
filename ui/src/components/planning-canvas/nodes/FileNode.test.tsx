@@ -28,7 +28,7 @@ describe("FileNode (wave 2 / 13a)", () => {
   it("draws a name with markup as text on a card", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ status: 200 })));
     const name = "<script>alert(1)</script><img src=x onerror=alert(1)>.pdf";
-    const { host, done } = render(<FileNode nodeKey="f" data={{ assetId: "a", name, mime: "application/pdf", size: 2048 }} />);
+    const { host, done } = render(<FileNode nodeKey="f" data={{ assetId: "a", name, mime: "text/plain", size: 2048 }} />);
     await flush();
     expect(host.textContent).toContain(name);
     expect(host.textContent).toContain("2.0 KB");

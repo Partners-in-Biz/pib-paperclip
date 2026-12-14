@@ -1,10 +1,12 @@
-import { memo, useContext, useEffect, useState } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useState } from "react";
 import { Download, ExternalLink, File, FileImage, FileSpreadsheet, FileText, Sparkles } from "lucide-react";
 import type { PlanningCanvasFileData } from "@paperclipai/shared";
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
 import { isImageType } from "@/components/planning-canvas/files/file-rules";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
+
+const PdfPages = lazy(() => import("@/components/planning-canvas/files/PdfPages"));
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
@@ -59,6 +61,7 @@ export const FileNode = memo(function FileNode({ nodeKey, data }: { nodeKey: str
   const canvas = useContext(CanvasRefContext);
   const image = isImageType(data.mime);
   const [imageFailed, setImageFailed] = useState(false);
+  const [pdfFailed, setPdfFailed] = useState(false);
   const readable = useReadable(data.assetId, !image);
   if (!readable || imageFailed) return <Unavailable />;
   const src = fileContentPath(data.assetId);
@@ -72,6 +75,14 @@ export const FileNode = memo(function FileNode({ nodeKey, data }: { nodeKey: str
   }
 
   const editable = canvas ? canEditBoard(canvas.current.activeBoard) : false;
+  if (data.mime === "application/pdf" && !pdfFailed) {
+    const savePage = (page: number) => canvas?.current.opStore.setNodeData(nodeKey, { ...data, page });
+    return (
+      <Suspense fallback={<p className="p-3 text-xs text-muted-foreground">Loading…</p>}>
+        <PdfPages src={src} name={data.name} page={data.page} onPage={editable ? savePage : undefined} onFail={() => setPdfFailed(true)} />
+      </Suspense>
+    );
+  }
   const askForTable = () => {
     const c = canvas?.current;
     if (!c) return;
