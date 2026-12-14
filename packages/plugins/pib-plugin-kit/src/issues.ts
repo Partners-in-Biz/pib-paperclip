@@ -7,6 +7,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ownerUserFor } from "./cockpit.js";
+import { capDescription, saveFullDescription } from "./long-description.js";
 
 type CreateInput = Parameters<PluginContext["issues"]["create"]>[0];
 
@@ -42,12 +43,16 @@ export async function createWorkIssue(
   const responsible = systemOpened
     ? create.responsibleUserId ?? (await ownerUserFor(ctx, create.companyId).catch(() => ({ userId: null }))).userId
     : null;
+  // Over 3,000 characters the description is cut and the whole text goes to the `full-description` document (PAR-19459).
+  const capped = capDescription(create.description);
   const issue = await ctx.issues.create({
     status: "todo",
     ...create,
+    ...(capped.description !== undefined ? { description: capped.description } : {}),
     ...(responsible ? { responsibleUserId: responsible, systemOpened: true } : {}),
     ...(actor ? { actor } : {}),
   });
+  if (capped.full) await saveFullDescription(ctx, issue.id, create.companyId, capped.full);
   let woke = false;
   if (wake && create.assigneeAgentId) {
     try {

@@ -17,7 +17,7 @@
  * were not read instead of pretending there are none.
  */
 import type { PluginPerformActionContext } from "@paperclipai/plugin-sdk";
-import type { AccessGuard } from "@partnersinbiz/pib-plugin-kit";
+import { capDescription, saveFullDescription, type AccessGuard } from "@partnersinbiz/pib-plugin-kit";
 import { DEFAULT_APPLY_HOURS, defaultAnswer } from "./decision-rights-model.js";
 import { readDecisionRights, ROUTED_REPAIR_KIND } from "./decision-rights.js";
 import { askHardStop, getAsk, listOpenAsks, type AskRow } from "./asks.js";
@@ -401,16 +401,18 @@ export async function postOwnerDigest(env: Env, companyId: string, options: { fo
   const roles = await getRoles(ctx, companyId);
   const owner = assignableUser(roles?.ownerUserId ?? null);
   if (!owner) return { posted: false, reason: "no-owner", date };
+  const capped = capDescription(digest.body);
   const issue = await ctx.issues.create({
     companyId,
     title: digest.title,
-    description: digest.body,
+    description: capped.description,
     status: "todo",
     priority: "medium",
     assigneeUserId: owner,
     originKind: ORIGIN.digest as `plugin:${string}`,
     originId,
   });
+  if (capped.full) await saveFullDescription(ctx, issue.id, companyId, capped.full);
   await ctx.state.set(STATE(companyId), { lastDate: date, lastPostedAt: now.toISOString(), issueId: issue.id, history });
   await closePrevious(issue.id);
   return { posted: true, issueId: issue.id, identifier: (issue as { identifier?: string | null }).identifier ?? null, items: digest.items.length, date };

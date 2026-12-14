@@ -12,6 +12,7 @@ export * from "./config.js";
 export * from "./r2.js";
 export * from "./safe-fetch.js";
 export * from "./issues.js";
+export * from "./long-description.js";
 export * from "./crm-projection.js";
 export * from "./client-ref.js";
 export * from "./client-sites.js";
