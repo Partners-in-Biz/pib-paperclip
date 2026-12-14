@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { isBalanced } from "@partnersinbiz/pib-plugin-kit";
-import { allocate, computeDocument, computeLine, legacyTaxCode, parseMoneyToMinor, roundDiv, splitByGroups } from "../src/money.js";
+import { allocate, computeDocument, computeLine, computePercentageMinor, formatRatePercent, legacyTaxCode, parseMoneyToMinor, percentToBp, roundDiv, splitByGroups } from "../src/money.js";
+import { newLineInput, sourceUrlOf } from "../src/line-input.js";
+import { assertUploadable } from "../src/storage.js";
 import { balanceOutstanding, daysPastDue, deriveInvoiceStatus, type BalanceState } from "../src/domain.js";
 import { basePrefix, formatDocNumber, prefixCandidates, sequenceOf } from "../src/numbering.js";
 import { hoursLabel, minutesBetween, timeAmountMinor, timeLineDescription } from "../src/time.js";
@@ -130,5 +132,88 @@ describe("time", () => {
 
   it("is balanced when it should be (kit check sanity)", () => {
     expect(isBalanced([{ role: "ar", debitMinor: 1, creditMinor: 0 }, { role: "revenue", debitMinor: 0, creditMinor: 1 }])).toBe(true);
+  });
+});
+
+describe("percentage lines (PAR-19490)", () => {
+  it("rounds half up to a whole cent, including exact half-cent ties", () => {
+    expect(computePercentageMinor(1, 5_000)).toBe(1); // 0.5 -> 1
+    expect(computePercentageMinor(3, 5_000)).toBe(2); // 1.5 -> 2
+    expect(computePercentageMinor(5_000, 1)).toBe(1); // 0.5 -> 1
+    expect(computePercentageMinor(4_999, 1)).toBe(0); // 0.4999 -> 0
+    expect(computePercentageMinor(15_001, 1)).toBe(2); // 1.5001 -> 2
+    expect(computePercentageMinor(10_000_000, 1_500)).toBe(1_500_000); // 15% of R 100,000.00
+  });
+
+  it("handles fractional rates (12.5%, 12.25%), a zero base and bases above R 10M without losing a cent", () => {
+    expect(computePercentageMinor(333, 1_250)).toBe(42); // 41.625
+    expect(computePercentageMinor(1_234, 1_225)).toBe(151); // 151.165
+    expect(computePercentageMinor(10_000_000, 1_225)).toBe(1_225_000);
+    expect(computePercentageMinor(0, 1_500)).toBe(0);
+    expect(computePercentageMinor(1_000_000_001, 1_500)).toBe(150_000_000); // R 10,000,000.01 at 15% = 150,000,000.15
+    expect(computePercentageMinor(98_765_432_100, 1_225)).toBe(12_098_765_432); // 12,098,765,432.25
+    expect(computePercentageMinor(Number.MAX_SAFE_INTEGER, 1)).toBe(900_719_925_474); // float maths would drift here
+    expect(computePercentageMinor(Number.MAX_SAFE_INTEGER, 10_000)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("rejects a negative or fractional base and a rate out of range", () => {
+    expect(() => computePercentageMinor(-1, 1_500)).toThrow(/non-negative/);
+    expect(() => computePercentageMinor(1.5, 1_500)).toThrow(/non-negative/);
+    expect(() => computePercentageMinor(100, 0)).toThrow(/rate/);
+    expect(() => computePercentageMinor(100, 10_001)).toThrow(/rate/);
+  });
+
+  it("reads a percent into basis points: more than 0, at most 100, at most 2 decimals", () => {
+    expect([15, 12.5, 12.25, 0.01, 100, 0.29, "15"].map(percentToBp)).toEqual([1_500, 1_250, 1_225, 1, 10_000, 29, 1_500]);
+    for (const bad of [0, -1, 100.01, NaN, Infinity, "abc", null, undefined]) expect(() => percentToBp(bad), String(bad)).toThrow(/more than 0 and at most 100/);
+    for (const bad of [12.345, 0.001]) expect(() => percentToBp(bad), String(bad)).toThrow(/at most 2 decimals/);
+  });
+
+  it("formats a rate for people", () => {
+    expect([1_500, 1_250, 1_225, 1_205, 1, 10, 10_000].map(formatRatePercent)).toEqual(["15%", "12.5%", "12.25%", "12.05%", "0.01%", "0.1%", "100%"]);
+  });
+
+  it("feeds the computed amount through VAT exclusive, inclusive, out of scope and the legacy flat rate", () => {
+    const unit = computePercentageMinor(10_000_000, 1_500); // 1,500,000
+    const line = (taxCode: string | null) => [{ quantity: 1, unitAmountMinor: unit, taxCode }];
+    expect(computeDocument(line("za_std_15"), {})).toMatchObject({ subtotalMinor: 1_500_000, vatMinor: 225_000, totalMinor: 1_725_000, legacy: false });
+    expect(computeDocument(line("za_std_15"), { pricesIncludeVat: true })).toMatchObject({ subtotalMinor: 1_304_348, vatMinor: 195_652, totalMinor: 1_500_000 });
+    expect(computeDocument(line("za_out_of_scope"), {})).toMatchObject({ subtotalMinor: 1_500_000, vatMinor: 0, totalMinor: 1_500_000 });
+    expect(computeDocument(line(null), { taxRatePercent: 15 })).toMatchObject({ subtotalMinor: 1_500_000, vatMinor: 225_000, totalMinor: 1_725_000, legacy: true });
+  });
+
+  it("validates a new line: percentage fields, quantity 1, no explicit unit amount, a source", async () => {
+    const ctx = null as never; // no file key: the line is checked without storage
+    const base = { lineKind: "percentage", ratePercent: 12.5, baseKind: "gross_profit", baseAmountMinor: 333, sourceRef: "PAR-19345" };
+    await expect(newLineInput(ctx, "co", base)).resolves.toMatchObject({ quantity: 1, unitAmountMinor: 42, extras: { lineKind: "percentage", rateBp: 1_250, baseAmountMinor: 333, sourceRef: "PAR-19345" } });
+    await expect(newLineInput(ctx, "co", { ...base, quantity: 1 })).resolves.toMatchObject({ quantity: 1 });
+    await expect(newLineInput(ctx, "co", { ...base, quantity: 2 })).rejects.toThrow(/quantity 1/);
+    await expect(newLineInput(ctx, "co", { ...base, unitAmountMinor: 100 })).rejects.toThrow(/not unitAmountMinor/);
+    await expect(newLineInput(ctx, "co", { ...base, ratePercent: 100.5 })).rejects.toThrow(/at most 100/);
+    await expect(newLineInput(ctx, "co", { ...base, ratePercent: 12.555 })).rejects.toThrow(/2 decimals/);
+    await expect(newLineInput(ctx, "co", { ...base, baseAmountMinor: -1 })).rejects.toThrow(/non-negative/);
+    await expect(newLineInput(ctx, "co", { ...base, baseKind: "net_profit" })).rejects.toThrow(/baseKind/);
+    await expect(newLineInput(ctx, "co", { ...base, sourceRef: undefined })).rejects.toThrow(/needs a source/);
+    await expect(newLineInput(ctx, "co", { ...base, ratePercent: undefined })).rejects.toThrow(/ratePercent is required/);
+    await expect(newLineInput(ctx, "co", { quantity: 1, unitAmountMinor: 100, ratePercent: 15 })).rejects.toThrow(/for percentage lines/);
+    await expect(newLineInput(ctx, "co", { lineKind: "share", quantity: 1, unitAmountMinor: 100 })).rejects.toThrow(/lineKind/);
+    await expect(newLineInput(ctx, "co", { ...base, sourceFileName: "pnl.csv" })).rejects.toThrow(/sourceFileKey/);
+  });
+
+  it("accepts only https source links", () => {
+    expect(sourceUrlOf("https://reports.example.com/nov?x=1")).toBe("https://reports.example.com/nov?x=1");
+    for (const bad of ["http://reports.example.com", "javascript:alert(1)", "data:text/html,hi", "https://exa mple.com", "ftp://x.test", "https://", `https://x.test/${"a".repeat(2000)}`]) {
+      expect(() => sourceUrlOf(bad), bad).toThrow();
+    }
+  });
+
+  it("allows CSV and XLSX for a line source only, up to 10 MB", () => {
+    const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    expect(assertUploadable("text/csv", 1_000, "line_source")).toBe("csv");
+    expect(assertUploadable(xlsx, 1_000, "line_source")).toBe("xlsx");
+    expect(assertUploadable("application/pdf", 1_000, "line_source")).toBe("pdf");
+    for (const purpose of ["receipt", "pop", "bill"] as const) expect(() => assertUploadable("text/csv", 1_000, purpose)).toThrow(/PDF, JPEG/);
+    expect(() => assertUploadable("application/pdf", 10 * 1024 * 1024 + 1, "line_source")).toThrow(/10 MB/);
+    expect(assertUploadable("application/pdf", 10 * 1024 * 1024 + 1, "receipt")).toBe("pdf");
   });
 });

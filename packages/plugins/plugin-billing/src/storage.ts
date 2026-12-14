@@ -23,7 +23,17 @@ export const UPLOAD_MIME: Record<string, string> = {
   "image/gif": "gif",
 };
 
-export type StoredKind = "invoice" | "quote" | "credit_note" | "statement" | "receipt" | "pop" | "bill";
+/** Supporting sources of a percentage line may also be a spreadsheet (never a receipt, POP or bill). */
+export const LINE_SOURCE_MIME: Record<string, string> = {
+  ...UPLOAD_MIME,
+  "text/csv": "csv",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+};
+/** One supporting source file; kept under the Mailbox send limit so it can travel with the document. */
+export const LINE_SOURCE_MAX_BYTES = 10 * 1024 * 1024;
+
+export type StoredKind = "invoice" | "quote" | "credit_note" | "statement" | "receipt" | "pop" | "bill" | "line_source";
+export type UploadPurpose = "receipt" | "pop" | "bill" | "line_source";
 
 function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
@@ -88,10 +98,13 @@ export async function getObject(r2: PrivateR2, key: string, maxBytes = UPLOAD_MA
   return { bytes: buffer, mime: res.headers.get("content-type") ?? "application/octet-stream" };
 }
 
-export function assertUploadable(mime: string, bytes: number): string {
-  const ext = UPLOAD_MIME[mime];
-  if (!ext) throw new BillingError("Upload a PDF, JPEG, PNG, WebP or GIF file");
+/** The file extension for an allowed upload of this purpose; CSV and XLSX only as a line source (10 MB). */
+export function assertUploadable(mime: string, bytes: number, purpose: UploadPurpose): string {
+  const lineSource = purpose === "line_source";
+  const ext = (lineSource ? LINE_SOURCE_MIME : UPLOAD_MIME)[mime];
+  if (!ext) throw new BillingError(lineSource ? "Upload a PDF, image, CSV or XLSX file" : "Upload a PDF, JPEG, PNG, WebP or GIF file");
   if (!Number.isFinite(bytes) || bytes <= 0) throw new BillingError("File size is required");
+  if (lineSource && bytes > LINE_SOURCE_MAX_BYTES) throw new BillingError("Source files are limited to 10 MB");
   if (bytes > UPLOAD_MAX_BYTES) throw new BillingError("Files are limited to 20 MB");
   return ext;
 }

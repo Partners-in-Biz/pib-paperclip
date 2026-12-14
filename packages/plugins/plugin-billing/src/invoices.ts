@@ -21,6 +21,7 @@ import {
   insertLine,
   insertQuote,
   insertQuoteLine,
+  lineExtrasOf,
   linesFor,
   quoteLinesFor,
   saveLineAmounts,
@@ -44,7 +45,8 @@ import { mirrorInvoiceToPartner, withdrawPartnerBills } from "./partner-bills.js
 import { activePaymentLinks, ensurePaymentLinks, retireInvoiceLinks } from "./pay/links.js";
 import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
 import { offerQuoteToPartner } from "./partner-approval.js";
-import { actorLabel, currencyCode, errorMessage, integer, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
+import { changedLineInput, extrasSet, newLineInput } from "./line-input.js";
+import { actorLabel, currencyCode, errorMessage, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
 
 // ── Parties ────────────────────────────────────────────────────────────────
 
@@ -298,17 +300,16 @@ export async function addLine(ctx: PluginContext, context: PluginPerformActionCo
   const companyId = requiredCompany(context);
   const invoice = await requireOwnInvoice(ctx, companyId, requiredString(params, "invoiceId"));
   assertEditableInvoice(invoice);
-  const quantity = integer(params.quantity, "quantity");
-  const unitAmountMinor = integer(params.unitAmountMinor, "unitAmountMinor");
-  if (quantity < 1) throw new BillingError("Quantity must be a positive integer");
-  if (unitAmountMinor < 0) throw new BillingError("Unit amount must be a non-negative integer in minor units");
+  const description = requiredString(params, "description");
+  const input = await newLineInput(ctx, invoice.company_id, params);
   const lineId = await insertLine(ctx, {
     companyId: invoice.company_id,
     invoiceId: invoice.id,
-    description: requiredString(params, "description"),
-    quantity,
-    unitAmountMinor,
+    description,
+    quantity: input.quantity,
+    unitAmountMinor: input.unitAmountMinor,
     taxCode: lineTaxCode(params, invoice.default_tax_code),
+    ...input.extras,
   });
   await recomputeInvoice(ctx, invoice);
   return { ...publicInvoice(invoice), lineId };
@@ -321,14 +322,13 @@ export async function updateLine(ctx: PluginContext, context: PluginPerformActio
   const lineId = requiredString(params, "lineId");
   const line = (await linesFor(ctx, invoice.id)).find((l) => l.id === lineId);
   if (!line) throw new BillingError("Line was not found");
-  const quantity = params.quantity == null ? Number(line.quantity) : integer(params.quantity, "quantity");
-  const unit = params.unitAmountMinor == null ? Number(line.unit_amount_minor) : integer(params.unitAmountMinor, "unitAmountMinor");
-  if (quantity < 1 || unit < 0) throw new BillingError("Quantity must be positive and the unit amount not negative");
+  const input = await changedLineInput(ctx, invoice.company_id, line, params);
   const description = optionalString(params, "description") ?? line.description;
   const taxCode = "taxCode" in params ? (params.taxCode == null || params.taxCode === "" ? null : assertTaxCode(params.taxCode)) : line.tax_code ?? null;
+  const extras = extrasSet(input.extras, 7);
   await ctx.db.execute(
-    `UPDATE ${table(ctx, "invoice_lines")} SET description = $3, quantity = $4, unit_amount_minor = $5, tax_code = $6 WHERE id = $1 AND invoice_id = $2`,
-    [lineId, invoice.id, description, quantity, unit, taxCode],
+    `UPDATE ${table(ctx, "invoice_lines")} SET description = $3, quantity = $4, unit_amount_minor = $5, tax_code = $6, ${extras.sql} WHERE id = $1 AND invoice_id = $2`,
+    [lineId, invoice.id, description, input.quantity, input.unitAmountMinor, taxCode, ...extras.values],
   );
   await recomputeInvoice(ctx, invoice);
   return publicInvoice(invoice);
@@ -469,16 +469,16 @@ export async function addQuoteLine(ctx: PluginContext, context: PluginPerformAct
   const companyId = requiredCompany(context);
   const quote = await requireQuote(ctx, companyId, requiredString(params, "quoteId"));
   assertEditableQuote(quote);
-  const quantity = integer(params.quantity, "quantity");
-  const unitAmountMinor = integer(params.unitAmountMinor, "unitAmountMinor");
-  if (quantity < 1 || unitAmountMinor < 0) throw new BillingError("Quantity must be positive and the unit amount not negative");
+  const description = requiredString(params, "description");
+  const input = await newLineInput(ctx, quote.company_id, params);
   const lineId = await insertQuoteLine(ctx, {
     companyId: quote.company_id,
     quoteId: quote.id,
-    description: requiredString(params, "description"),
-    quantity,
-    unitAmountMinor,
+    description,
+    quantity: input.quantity,
+    unitAmountMinor: input.unitAmountMinor,
     taxCode: lineTaxCode(params, quote.default_tax_code),
+    ...input.extras,
   });
   await recomputeQuote(ctx, quote);
   return { ...publicQuote(quote), lineId };
@@ -491,13 +491,12 @@ export async function updateQuoteLine(ctx: PluginContext, context: PluginPerform
   const lineId = requiredString(params, "lineId");
   const line = (await quoteLinesFor(ctx, quote.id)).find((l) => l.id === lineId);
   if (!line) throw new BillingError("Line was not found");
-  const quantity = params.quantity == null ? Number(line.quantity) : integer(params.quantity, "quantity");
-  const unit = params.unitAmountMinor == null ? Number(line.unit_amount_minor) : integer(params.unitAmountMinor, "unitAmountMinor");
-  if (quantity < 1 || unit < 0) throw new BillingError("Quantity must be positive and the unit amount not negative");
+  const input = await changedLineInput(ctx, quote.company_id, line, params);
   const taxCode = "taxCode" in params ? (params.taxCode ? assertTaxCode(params.taxCode) : null) : line.tax_code ?? null;
+  const extras = extrasSet(input.extras, 7);
   await ctx.db.execute(
-    `UPDATE ${table(ctx, "quote_lines")} SET description = $3, quantity = $4, unit_amount_minor = $5, tax_code = $6 WHERE id = $1 AND quote_id = $2`,
-    [lineId, quote.id, optionalString(params, "description") ?? line.description, quantity, unit, taxCode],
+    `UPDATE ${table(ctx, "quote_lines")} SET description = $3, quantity = $4, unit_amount_minor = $5, tax_code = $6, ${extras.sql} WHERE id = $1 AND quote_id = $2`,
+    [lineId, quote.id, optionalString(params, "description") ?? line.description, input.quantity, input.unitAmountMinor, taxCode, ...extras.values],
   );
   await recomputeQuote(ctx, quote);
   return publicQuote(quote);
@@ -640,6 +639,7 @@ export async function convertQuoteRow(ctx: PluginContext, quote: QuoteRow, optio
       quantity: Number(line.quantity),
       unitAmountMinor: Number(line.unit_amount_minor),
       taxCode: line.tax_code ?? null,
+      ...lineExtrasOf(line),
     });
   }
   await recomputeInvoice(ctx, invoice);
@@ -1198,6 +1198,7 @@ export async function copyLines(ctx: PluginContext, fromInvoiceId: string, toInv
       quantity: Number(line.quantity),
       unitAmountMinor: Number(line.unit_amount_minor),
       taxCode: line.tax_code ?? null,
+      ...lineExtrasOf(line),
     });
   }
 }

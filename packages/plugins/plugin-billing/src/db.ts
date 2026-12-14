@@ -178,28 +178,108 @@ export interface LineRow {
   vat_minor?: number | string | null;
   gross_minor?: number | string | null;
   time_entry_id?: string | null;
+  line_kind?: LineKind | null;
+  rate_bp?: number | null;
+  base_kind?: BaseKind | null;
+  /** bigint comes back from pg as a string: the readers below turn it into a number. */
+  base_amount_minor?: number | null;
+  source_label?: string | null;
+  source_url?: string | null;
+  source_ref?: string | null;
+  source_file_key?: string | null;
+  source_file_name?: string | null;
+  source_file_mime?: string | null;
+  source_file_bytes?: number | null;
+}
+
+export type LineKind = "fixed" | "percentage";
+export type BaseKind = "gross_profit" | "attributed_revenue";
+
+/** The percentage and source columns of an invoice or quote line (all null on a plain fixed line). */
+export interface LineExtras {
+  lineKind?: LineKind;
+  rateBp?: number | null;
+  baseKind?: BaseKind | null;
+  baseAmountMinor?: number | null;
+  sourceLabel?: string | null;
+  sourceUrl?: string | null;
+  sourceRef?: string | null;
+  sourceFileKey?: string | null;
+  sourceFileName?: string | null;
+  sourceFileMime?: string | null;
+  sourceFileBytes?: number | null;
+}
+
+export const LINE_EXTRA_COLUMNS =
+  "line_kind, rate_bp, base_kind, base_amount_minor, source_label, source_url, source_ref, source_file_key, source_file_name, source_file_mime, source_file_bytes";
+
+function extraValues(input: LineExtras): unknown[] {
+  return [
+    input.lineKind ?? "fixed",
+    input.rateBp ?? null,
+    input.baseKind ?? null,
+    input.baseAmountMinor ?? null,
+    input.sourceLabel ?? null,
+    input.sourceUrl ?? null,
+    input.sourceRef ?? null,
+    input.sourceFileKey ?? null,
+    input.sourceFileName ?? null,
+    input.sourceFileMime ?? null,
+    input.sourceFileBytes ?? null,
+  ];
+}
+
+/** A stored line's extras, to copy it onto another document (quote conversion, recurring copy). */
+export function lineExtrasOf(line: LineRow): LineExtras {
+  return {
+    lineKind: line.line_kind === "percentage" ? "percentage" : "fixed",
+    rateBp: line.rate_bp ?? null,
+    baseKind: line.base_kind ?? null,
+    baseAmountMinor: line.base_amount_minor ?? null,
+    sourceLabel: line.source_label ?? null,
+    sourceUrl: line.source_url ?? null,
+    sourceRef: line.source_ref ?? null,
+    sourceFileKey: line.source_file_key ?? null,
+    sourceFileName: line.source_file_name ?? null,
+    sourceFileMime: line.source_file_mime ?? null,
+    sourceFileBytes: line.source_file_bytes ?? null,
+  };
+}
+
+const nullableNumber = (value: unknown): number | null => (value == null ? null : Number(value));
+
+/** Row mapper for both line tables: bigint and integer columns as numbers. */
+export function mapLineRow(row: LineRow): LineRow {
+  return {
+    ...row,
+    line_kind: row.line_kind === "percentage" ? "percentage" : "fixed",
+    rate_bp: nullableNumber(row.rate_bp),
+    base_amount_minor: nullableNumber(row.base_amount_minor),
+    source_file_bytes: nullableNumber(row.source_file_bytes),
+  };
 }
 
 export async function insertLine(
   ctx: PluginContext,
-  input: { companyId: string; invoiceId: string; description: string; quantity: number; unitAmountMinor: number; taxCode?: string | null; timeEntryId?: string | null; id?: string },
+  input: { companyId: string; invoiceId: string; description: string; quantity: number; unitAmountMinor: number; taxCode?: string | null; timeEntryId?: string | null; id?: string } & LineExtras,
 ): Promise<string> {
   const id = input.id ?? randomUUID();
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "invoice_lines")}
-      (id, company_id, invoice_id, description, quantity, unit_amount_minor, tax_code, time_entry_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [id, input.companyId, input.invoiceId, input.description, input.quantity, input.unitAmountMinor, input.taxCode ?? null, input.timeEntryId ?? null],
+      (id, company_id, invoice_id, description, quantity, unit_amount_minor, tax_code, time_entry_id, ${LINE_EXTRA_COLUMNS})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+    [id, input.companyId, input.invoiceId, input.description, input.quantity, input.unitAmountMinor, input.taxCode ?? null, input.timeEntryId ?? null, ...extraValues(input)],
   );
   return id;
 }
 
 export async function linesFor(ctx: PluginContext, invoiceId: string): Promise<LineRow[]> {
-  return ctx.db.query(
-    `SELECT id, description, quantity, unit_amount_minor, tax_code, net_minor, vat_minor, gross_minor, time_entry_id
+  const rows = await ctx.db.query<LineRow>(
+    `SELECT id, description, quantity, unit_amount_minor, tax_code, net_minor, vat_minor, gross_minor, time_entry_id, ${LINE_EXTRA_COLUMNS}
        FROM ${table(ctx, "invoice_lines")} WHERE invoice_id = $1 ORDER BY created_at, id`,
     [invoiceId],
   );
+  return rows.map(mapLineRow);
 }
 
 export async function saveLineAmounts(
@@ -435,24 +515,25 @@ export async function insertQuote(ctx: PluginContext, row: QuoteRow): Promise<vo
 
 export async function insertQuoteLine(
   ctx: PluginContext,
-  input: { companyId: string; quoteId: string; description: string; quantity: number; unitAmountMinor: number; taxCode?: string | null },
+  input: { companyId: string; quoteId: string; description: string; quantity: number; unitAmountMinor: number; taxCode?: string | null } & LineExtras,
 ): Promise<string> {
   const id = randomUUID();
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "quote_lines")}
-      (id, company_id, quote_id, description, quantity, unit_amount_minor, tax_code)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [id, input.companyId, input.quoteId, input.description, input.quantity, input.unitAmountMinor, input.taxCode ?? null],
+      (id, company_id, quote_id, description, quantity, unit_amount_minor, tax_code, ${LINE_EXTRA_COLUMNS})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+    [id, input.companyId, input.quoteId, input.description, input.quantity, input.unitAmountMinor, input.taxCode ?? null, ...extraValues(input)],
   );
   return id;
 }
 
 export async function quoteLinesFor(ctx: PluginContext, quoteId: string): Promise<LineRow[]> {
-  return ctx.db.query(
-    `SELECT id, description, quantity, unit_amount_minor, tax_code, net_minor, vat_minor, gross_minor
+  const rows = await ctx.db.query<LineRow>(
+    `SELECT id, description, quantity, unit_amount_minor, tax_code, net_minor, vat_minor, gross_minor, ${LINE_EXTRA_COLUMNS}
        FROM ${table(ctx, "quote_lines")} WHERE quote_id = $1 ORDER BY created_at, id`,
     [quoteId],
   );
+  return rows.map(mapLineRow);
 }
 
 export async function saveQuoteStatus(

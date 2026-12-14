@@ -25,7 +25,7 @@ import { openBillingApproval } from "./approvals.js";
 import { assigneeOf, workRoute } from "./routing.js";
 import { decideExpense, expenseState, extractReceipt, ruleVatClaimable, type ReceiptFields } from "./receipts.js";
 import { billColumns, billPaidMinor, BILL_COLUMNS, getBill, settleBill, type BillRow } from "./settle.js";
-import { assertOwnKey, assertUploadable, documentKey, getObject, presignGet, presignPut } from "./storage.js";
+import { assertOwnKey, assertUploadable, documentKey, getObject, presignGet, presignPut, type UploadPurpose } from "./storage.js";
 import { actorLabel, currencyCode, dayOf, integer, optionalBoolean, optionalDate, optionalInteger, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
 
 // ── Bills ──────────────────────────────────────────────────────────────────
@@ -442,16 +442,23 @@ export async function draftBillFromEmail(
 
 // ── Uploads (bills, receipts, POPs) ────────────────────────────────────────
 
+const UPLOAD_PURPOSES: readonly UploadPurpose[] = ["receipt", "pop", "bill", "line_source"];
+
 export async function uploadUrl(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>) {
   const companyId = requiredCompany(context);
   const purpose = requiredString(params, "purpose");
-  if (!["receipt", "pop", "bill"].includes(purpose)) throw new BillingError("purpose is receipt, pop or bill");
+  if (!UPLOAD_PURPOSES.includes(purpose as UploadPurpose)) throw new BillingError("purpose is receipt, pop, bill or line_source");
+  return presignedUpload(ctx, companyId, purpose as UploadPurpose, params);
+}
+
+/** A presigned PUT for one file of this company (the key comes back on the record that uses it). */
+export async function presignedUpload(ctx: PluginContext, companyId: string, purpose: UploadPurpose, params: Record<string, unknown>) {
   const mime = requiredString(params, "mime");
-  const ext = assertUploadable(mime, Number(params.bytes));
+  const ext = assertUploadable(mime, Number(params.bytes), purpose);
   const { settings, resolver } = await loadBilling(ctx, companyId);
   const r2 = await privateR2(resolver, settings);
   if (!r2) throw new BillingError("Uploads need the private R2 bucket. Fill in the R2 section of the Billing settings.");
-  const key = documentKey(r2, companyId, purpose as "receipt" | "pop" | "bill", optionalString(params, "fileName") ?? purpose, ext);
+  const key = documentKey(r2, companyId, purpose, optionalString(params, "fileName") ?? purpose, ext);
   return { uploadUrl: presignPut(r2, key), key, headers: { "Content-Type": mime }, expiresInSeconds: 900 };
 }
 
