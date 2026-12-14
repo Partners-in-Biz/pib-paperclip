@@ -17,7 +17,7 @@ const tools = vi.hoisted(() => ({
 }));
 vi.mock("../src/drive/tools.js", () => tools);
 
-import { driveFileFetch, safeName, underFolder, FETCH_DISK_MARGIN_BYTES, PARENT_CHAIN_MAX_DEPTH, type FetchDeps } from "../src/drive/fetch.js";
+import { driveFileFetch, safeName, underFolder, FETCH_DISK_MARGIN_BYTES, PARENT_CHAIN_MAX_DEPTH, PARENT_CHAIN_MAX_LOOKUPS, type FetchDeps } from "../src/drive/fetch.js";
 import { driveJobStatus, resetDriveJobsForTests, TEXTS } from "../src/drive/jobs.js";
 import { resetTransferSlotsForTests } from "../src/drive/transfer-slots.js";
 import { BrokerError, type Broker, type DriveFileInfo } from "../src/drive/broker.js";
@@ -149,6 +149,14 @@ describe("the in-project check walks the parent chain (PAR-19577)", () => {
     expect(await underFolder(look, [`d${PARENT_CHAIN_MAX_DEPTH}`], "projFolder")).toBe(false);
     const loop = async (id: string) => ({ id, name: id, mimeType: FOLDER, size: 0, parents: [id === "x" ? "y" : "x"] });
     expect(await underFolder(loop, ["x"], "projFolder")).toBe(false);
+  });
+  it("refuses when a wide multi-parent fan-out passes the look-up cap, even if a far chain would reach the folder", async () => {
+    // Level 1: many parent folders; each one's parent is the project folder. Past the cap nothing is read and it refuses.
+    const wide = Array.from({ length: PARENT_CHAIN_MAX_LOOKUPS + 1 }, (_, i) => `w${i}`);
+    const look = vi.fn(async (id: string) => ({ id, name: id, mimeType: FOLDER, size: 0, parents: ["projFolder"] }));
+    expect(await underFolder(look, wide, "projFolder")).toBe(false);
+    expect(look).not.toHaveBeenCalled();
+    expect(await underFolder(look, wide.slice(0, PARENT_CHAIN_MAX_LOOKUPS), "projFolder")).toBe(true);
   });
   it("is well under 10 s on a Velox-size project with a slow Drive (300 ms per look-up)", async () => {
     // Velox has hundreds of folders; the walk only reads the file's own chain, so its cost is depth x latency.
