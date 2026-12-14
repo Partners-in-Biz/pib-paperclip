@@ -104,7 +104,7 @@ export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nod
           <Plus className="size-3" /> Row
         </Button>
         {canEditBoard(latest.current.activeBoard) ? (
-          <Button type="button" size="xs" variant="ghost" onClick={makeChart}>
+          <Button type="button" size="xs" variant="ghost" disabled={data.columns.length < 2} onClick={makeChart}>
             <BarChart3 className="size-3" /> Make chart
           </Button>
         ) : null}

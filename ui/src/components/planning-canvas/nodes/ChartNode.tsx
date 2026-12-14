@@ -2,7 +2,7 @@ import { memo, useMemo } from "react";
 import { BarChart3 } from "lucide-react";
 import type { PlanningCanvasChartData, PlanningCanvasTableData } from "@paperclipai/shared";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
-import { buildChartModel } from "@/components/planning-canvas/nodes/chart/chart-data";
+import { buildChartModel, pieSlices } from "@/components/planning-canvas/nodes/chart/chart-data";
 import { ChartLegend, ChartSvg } from "@/components/planning-canvas/nodes/chart/ChartSvg";
 
 const EMPTY_TEXT = {
@@ -13,7 +13,11 @@ const EMPTY_TEXT = {
 
 /** A bar, line or pie chart drawn from a table node on the same board. Redraws when `table` changes. */
 export const ChartNode = memo(function ChartNode({ data, table }: { nodeKey: string; data: PlanningCanvasChartData; table?: PlanningCanvasTableData }) {
-  const model = useMemo(() => buildChartModel(table, data), [table, data]);
+  const model = useMemo(() => {
+    const built = buildChartModel(table, data);
+    // A pie needs a positive value to have an area; all zero or negative is the same as no numbers.
+    return typeof built !== "string" && data.type === "pie" && pieSlices(built).length === 0 ? "no-numbers" : built;
+  }, [table, data]);
   const title = data.title || `${data.type} chart`;
   return (
     <RefCard label="Chart" icon={<BarChart3 className="size-3.5" />}>
