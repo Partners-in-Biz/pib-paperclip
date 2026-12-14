@@ -68,6 +68,14 @@ const explicitOpenApiOperationCoverageExclusions = new Set([
   "POST /api/chat-webhooks/{publicId}/{provider}",
   "POST /api/voice-webhooks/{publicId}/events",
   "POST /api/voice-webhooks/{publicId}/tools",
+  // Outside canvas guests (PAR-19799): mounted before actorMiddleware and authenticated only by the
+  // invite token or the per-session guest Bearer, never a board or agent credential. Hosts manage
+  // invite links and sessions through the documented /planning-canvases/{boardId} routes.
+  "GET /api/canvas-guest/invites/{token}",
+  "POST /api/canvas-guest/invites/{token}/join",
+  "GET /api/canvas-guest/board",
+  "POST /api/canvas-guest/ops",
+  "POST /api/canvas-guest/leave",
 ]);
 
 function loadActualRoutes() {

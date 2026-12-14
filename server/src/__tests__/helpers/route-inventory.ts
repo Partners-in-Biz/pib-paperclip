@@ -97,6 +97,9 @@ export const apiPrefixes: Record<string, string> = {
   "planning-canvas-blueprints.ts": "/api",
   "planning-canvas-unfurl.ts": "/api",
   "planning-canvas-files.ts": "/api",
+  "planning-canvas-sessions.ts": "/api",
+  // Mounted in app.ts before actorMiddleware; guest Bearer token only (see openapi-routes.test.ts).
+  "planning-canvas-guest.ts": "/api/canvas-guest",
   "projects.ts": "/api",
   "primary-agent.ts": "/api",
   "public-mcp.ts": "/api",

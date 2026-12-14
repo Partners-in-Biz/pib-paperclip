@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +38,9 @@ import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-bluepri
 import { planningCanvasLinkRoutes } from "../routes/planning-canvas-links.js";
 import { planningCanvasFileRoutes } from "../routes/planning-canvas-files.js";
 import type { StorageService } from "../storage/types.js";
+import { planningCanvasSessionRoutes } from "../routes/planning-canvas-sessions.js";
+import { createStorageService } from "../storage/service.js";
+import { createLocalDiskStorageProvider } from "../storage/local-disk-provider.js";
 import { authorizationService } from "../services/authorization.js";
 import { planningCanvasService } from "../services/planning-canvases.js";
 import { MEMBER_RESTRICTION_ROUTE_TABLE } from "../services/member-restriction/route-table.js";
@@ -85,6 +91,13 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/shared-with-us
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId
+ *   /api/companies/:companyId/planning-canvases/:boardId/ice-servers
+ *   /api/companies/:companyId/planning-canvases/:boardId/invite-links
+ *   /api/companies/:companyId/planning-canvases/:boardId/invite-links/:linkId
+ *   /api/companies/:companyId/planning-canvases/:boardId/sessions
+ *   /api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/end
+ *   /api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/attendees/:attendeeId/crm-link
+ *   /api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/recordings
  * The partner side of the M5 routes (PAR-16414) is in planning-canvas-partner-access.test.ts.
  */
 
@@ -121,9 +134,7 @@ describe("planning canvas access database support", () => {
 
 describe("planning canvas sweep (plan D)", () => {
   it("every canvas handler calls a guard, and every handler has a member-restriction row naming this file", () => {
-    // The live-session routes have no route-table row yet (restricted members are refused by the
-    // default-closed guard), no OpenAPI entry and no denial rows: PAR-19799 adds them and removes this filter.
-    const rows = sweepPlanningCanvasRoutes().filter((row) => row.file !== "planning-canvas-sessions.ts");
+    const rows = sweepPlanningCanvasRoutes();
     expect(rows.length).toBeGreaterThanOrEqual(11);
     for (const row of rows) {
       expect(row.guards.includes("planningCanvasForRequest") || row.guards.includes("planningCanvasCompany"), `${row.method} ${row.path}`).toBe(true);
@@ -189,12 +200,29 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "GET", path: `${P}/:boardId/partner-shares`, url: (ctx) => `${board(ctx)}/partner-shares` },
   { method: "PUT", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}`, body: { access: "view" } },
   { method: "DELETE", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}` },
+  // Live sessions (PAR-19799). `grantId` doubles as the link, session and attendee id.
+  { method: "GET", path: `${P}/:boardId/ice-servers`, url: (ctx) => `${board(ctx)}/ice-servers` },
+  { method: "GET", path: `${P}/:boardId/invite-links`, url: (ctx) => `${board(ctx)}/invite-links` },
+  { method: "POST", path: `${P}/:boardId/invite-links`, url: (ctx) => `${board(ctx)}/invite-links`, body: { access: "view" } },
+  { method: "DELETE", path: `${P}/:boardId/invite-links/:linkId`, url: (ctx) => `${board(ctx)}/invite-links/${ctx.grantId}` },
+  { method: "GET", path: `${P}/:boardId/sessions`, url: (ctx) => `${board(ctx)}/sessions` },
+  { method: "POST", path: `${P}/:boardId/sessions`, url: (ctx) => `${board(ctx)}/sessions`, body: {} },
+  { method: "POST", path: `${P}/:boardId/sessions/:sessionId/end`, url: (ctx) => `${board(ctx)}/sessions/${ctx.grantId}/end`, body: {} },
+  {
+    method: "PATCH",
+    path: `${P}/:boardId/sessions/:sessionId/attendees/:attendeeId/crm-link`,
+    url: (ctx) => `${board(ctx)}/sessions/${ctx.grantId}/attendees/${ctx.grantId}/crm-link`,
+    body: { crmContactId: "c1" },
+  },
+  // A JSON body carries no file: a caller who passes the access check gets 400.
+  { method: "POST", path: `${P}/:boardId/sessions/:sessionId/recordings`, url: (ctx) => `${board(ctx)}/sessions/${ctx.grantId}/recordings` },
 ];
 
 (support.supported ? describe : describe.skip)("planning canvas access through the real middleware (plan PAR-13925 D)", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | undefined;
   let db: ReturnType<typeof createDb>;
   let app: express.Express;
+  let storageDir = "";
 
   const OWNER = `owner-${randomUUID()}`;
   const MEMBER = `member-${randomUUID()}`;
@@ -296,6 +324,8 @@ const DENIAL_ROUTES: DenialRoute[] = [
     // Board files (PAR-19767): every storage call fails, so a denial that wrote anything would show.
     const noStorage = new Proxy({}, { get: () => () => { throw new Error("fixture: storage must not be reached"); } }) as StorageService;
     api.use(planningCanvasFileRoutes(db, noStorage));
+    storageDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-canvas-access-rec-"));
+    api.use(planningCanvasSessionRoutes(db, createStorageService(createLocalDiskStorageProvider(storageDir))));
     app.use("/api", api);
     app.use(errorHandler);
 
@@ -340,6 +370,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
   afterAll(async () => {
     await db?.$client.end({ timeout: 5 });
     await tempDb?.cleanup();
+    if (storageDir) await rm(storageDir, { recursive: true, force: true });
   });
 
   /** The level the caller has, read through the real GET; `none` must be the unknown-id answer, byte for byte. */
@@ -731,6 +762,66 @@ const DENIAL_ROUTES: DenialRoute[] = [
         const [after] = await db.select().from(planningCanvases).where(eq(planningCanvases.id, ownersBoard.id));
         expect(after).toMatchObject({ title: ownersBoard.title, scope: "personal", archivedAt: null, revision: ownersBoard.revision });
       });
+    });
+  });
+
+  describe("live sessions for a restricted member (PAR-19799)", () => {
+    const recordingFor = (caller: Caller, row: { id: string }, sessionId: string) =>
+      caller.headers().then((headers) =>
+        request(app)
+          .post(`/api/companies/${Y}/planning-canvases/${row.id}/sessions/${sessionId}/recordings`)
+          .set(headers)
+          .field("title", "Walkthrough")
+          .attach("file", Buffer.from("fake-webm-bytes"), { filename: "rec.webm", contentType: "video/webm" }));
+
+    it.each([
+      ["his own personal board", () => makeBoard({ userId: RESTRICTED })],
+      ["a project board he is listed on, with edit", () => makeBoard({ scope: "project", projectId: projectP, memberAccess: "edit" })],
+    ] as const)("on %s he can start a session, save a recording and list it", async (_label, make) => {
+      const row = await make();
+      const started = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      expect(started.status, started.text).toBe(201);
+      const saved = await recordingFor(C.restricted, row, started.body.id);
+      expect(saved.status, saved.text).toBe(201);
+      expect(saved.body).toMatchObject({ title: "Walkthrough", mimeType: "video/webm", boardId: row.id });
+      const listed = await send(C.restricted, "GET", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`);
+      expect(listed.status, listed.text).toBe(200);
+      expect(listed.body.sessions[0].recordings).toHaveLength(1);
+      expect((await send(C.restricted, "GET", `/api/companies/${Y}/planning-canvases/${row.id}/ice-servers`)).status).toBe(200);
+    });
+
+    it("guest invite links need admin: his own board yes, an edit project board no", async () => {
+      const own = await makeBoard({ userId: RESTRICTED });
+      const created = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${own.id}/invite-links`, { access: "view" });
+      expect(created.status, created.text).toBe(201);
+      const project = await makeBoard({ scope: "project", projectId: projectP, memberAccess: "edit" });
+      const refused = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${project.id}/invite-links`, { access: "view" });
+      expect(refused.status).toBe(403);
+    });
+
+    it("a failed restriction read answers 503 on session start and recording, and starts or saves nothing", async () => {
+      const row = await makeBoard({ scope: "project", projectId: projectP, memberAccess: "edit" });
+      const started = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      expect(started.status, started.text).toBe(201);
+      resolverFails.on = true;
+      const refusedStart = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      const refusedSave = await recordingFor(C.restricted, row, started.body.id);
+      resolverFails.on = false;
+      for (const res of [refusedStart, refusedSave]) {
+        expect(res.status, res.text).toBe(503);
+        expect(res.body.code ?? res.body.details?.code).toBe("MEMBER_RESTRICTION_UNAVAILABLE");
+      }
+      const listed = await send(C.member, "GET", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`);
+      expect(listed.body.sessions).toHaveLength(1);
+      expect(listed.body.sessions[0].recordings).toEqual([]);
+    });
+
+    it("a company board stays the unknown-id answer for him, sessions included", async () => {
+      const row = await makeBoard({ scope: "company", memberAccess: "edit" });
+      const res = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${row.id}/sessions`, {});
+      const unknown = await send(C.restricted, "POST", `/api/companies/${Y}/planning-canvases/${randomUUID()}/sessions`, {});
+      expect(res.status).toBe(404);
+      expect(res.text).toBe(unknown.text);
     });
   });
 

@@ -621,6 +621,18 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares"],
     ["PUT", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId"],
+    // PAR-19799 (live sessions, `routes/planning-canvas-sessions.ts`): every handler asks the resolver.
+    // ICE config and the session list need view; start, end, attendee CRM link and recordings need edit;
+    // guest invite links need admin, as the partner shares above (a restricted member's own board only).
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/ice-servers"],
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/invite-links"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/invite-links"],
+    ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId/invite-links/:linkId"],
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/sessions"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/sessions"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/end"],
+    ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/attendees/:attendeeId/crm-link"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/sessions/:sessionId/recordings"],
   ] as const).map(([method, path]) => ({ method, path, class: "open" as const, test: PLANNING_CANVAS_TEST })),
   // Personal notes are strictly per-user (`req.actor.userId`) and private to each signed-in member.
   ...([
