@@ -26,9 +26,9 @@ describe("manifest 0.6", () => {
   });
 
   it("is version 0.8.8 everywhere", () => {
-    expect(manifest.version).toBe("0.29.0");
-    expect(PLUGIN_VERSION).toBe("0.29.0");
-    expect(pkg.version).toBe("0.29.0");
+    expect(manifest.version).toBe("0.30.0");
+    expect(PLUGIN_VERSION).toBe("0.30.0");
+    expect(pkg.version).toBe("0.30.0");
   });
 
   it("declares the activity.log.write capability", () => {
@@ -47,6 +47,7 @@ describe("manifest 0.6", () => {
       ["poll-messaging", "*/10 * * * *"],
       ["setup-status", "19 * * * *"],
       ["measure-experiments", "37 3 * * *"],
+      ["weekly-review", "7 5 * * 1"],
     ]);
     expect(manifest.projects).toEqual([expect.objectContaining({ projectKey: "campaigns", displayName: "Campaigns" })]);
     // No new core tables are read: client project routing and approvals need none.
