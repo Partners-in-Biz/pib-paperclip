@@ -608,6 +608,8 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh"],
     // PAR-14426 (D3 link preview): edit access and a signed-in person; reads the stored node's URL, writes nothing.
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/unfurl"],
+    // PAR-19767 (13a board files): edit access through the resolver; the read is the resolver branch of `canActorReadAssetContent`.
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/files"],
     // PAR-13937 (C8): refs and query read only what the caller may read; a handoff runs `restrictedTaskBody(..., "createIssue")` per issue.
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/refs"],
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/query"],

@@ -31,6 +31,7 @@ import {
 } from "./planning-canvas-events.js";
 import { catchUpLegacyBlobInTx, upsertPlanningCanvasItemRows } from "./planning-canvas-legacy.js";
 import { PLANNING_CANVAS_PARTNER_OP_REFUSED, planningCanvasPartnerOpRefusal } from "./planning-canvas-partner-access.js";
+import { planningCanvasForeignFileAssets } from "./planning-canvas-files.js";
 
 /**
  * Planning Canvas ops engine (plan PAR-13925 B.2-B.4, C ops, J.5).
@@ -271,6 +272,20 @@ class BatchState {
     return value;
   }
 
+  /**
+   * PAR-19767 (Quinn PAR-19781 item 2): a `file` node may name only a board file
+   * of this board with an allowed type. Checked on add and on any update that
+   * sets `kind` or `data`, so neither a swapped `assetId` nor a kind change slips in.
+   */
+  async fileAssetRefusal(fields: Record<string, unknown>): Promise<PlanningCanvasOpRejectReason | null> {
+    if (fields.kind !== "file") return null;
+    const assetId = (fields.data as { assetId?: unknown } | undefined)?.assetId;
+    // A missing or malformed id fails the field schema (`invalid_item`) later.
+    if (typeof assetId !== "string") return null;
+    const foreign = await planningCanvasForeignFileAssets(this.tx, this.board, [assetId]);
+    return foreign.size > 0 ? "file_asset_not_allowed" : null;
+  }
+
   isLiveNode(key: string) {
     const row = this.items.get(key);
     return Boolean(row && row.itemType === "node" && !row.deletedAt);
@@ -342,6 +357,8 @@ async function applyAdd(state: BatchState, op: Extract<PlanningCanvasOp, { op: "
   if (itemType === "node") {
     const sourceRefusal = stampTableSource(state, fields as Record<string, unknown>, undefined);
     if (sourceRefusal) return { result: rejected(key, sourceRefusal) };
+    const fileRefusal = await state.fileAssetRefusal(fields as Record<string, unknown>);
+    if (fileRefusal) return { result: rejected(key, fileRefusal) };
   }
   const node = itemType === "node" ? (fields as PlanningCanvasNodeFields) : null;
   const row: ItemRow = state.stamp(
@@ -398,6 +415,10 @@ async function applyUpdate(state: BatchState, op: Extract<PlanningCanvasOp, { op
   }
   const invalid = checkFields(row.itemType, merged);
   if (invalid) return { result: rejected(op.key, invalid) };
+  if (row.itemType === "node" && ("data" in op.set || "kind" in op.set)) {
+    const fileRefusal = await state.fileAssetRefusal(merged);
+    if (fileRefusal) return { result: rejected(op.key, fileRefusal) };
+  }
   if (row.itemType === "connector") {
     const connector = merged as unknown as PlanningCanvasConnectorFields;
     if (

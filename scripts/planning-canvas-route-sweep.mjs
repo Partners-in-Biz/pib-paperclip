@@ -59,6 +59,10 @@ export const PLANNING_CANVAS_KNOWN_READERS = [
   /^server\/src\/routes\/planning-canvas[a-z-]*\.ts$/,
   // The realtime hub (C11) reads the board row to re-resolve access on its sockets.
   /^server\/src\/realtime\/planning-canvas-ws\.ts$/,
+  // Board recordings and board files (PAR-19767): the asset read asks the board resolver.
+  /^server\/src\/services\/asset-content-access\.ts$/,
+  // @canvas mentions: reads the board row to write the owner's agent grant through `writePlanningCanvasAgentGrant`.
+  /^server\/src\/services\/referenced-entity-context\.ts$/,
   /^server\/src\/__tests__\/planning-canvas[a-z-]*\.test\.ts$/,
   // Test seed of the partner-share cross-tenant matrix (PAR-17003): it inserts one
   // board, comment and agent grant per tenant so the matrix can prove isolation.

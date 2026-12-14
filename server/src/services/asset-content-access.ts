@@ -67,7 +67,10 @@ export async function canActorReadAssetContent(db: Db, actor: AuthorizationActor
     ? actor.source === "local_implicit" || actor.isInstanceAdmin || actor.userId === asset.createdByUserId
     : actor.type === "agent" && actor.agentId === asset.createdByAgentId
       && (!asset.createdByUserId || actingPersonId === asset.createdByUserId))) return false;
-  if (namespace(asset) === "canvas-recordings") {
+  // Board recordings and board files (PAR-19767): the board resolver decides, also for a
+  // restricted member. Never revert this alone: board files would fall through to the
+  // company-wide read below. No board (deleted, other company): unreadable.
+  if (namespace(asset) === "canvas-recordings" || namespace(asset) === "planning-canvas") {
     const boardId = parts[1] === "assets" ? parts[3] : parts[2];
     if (!boardId || !isUuidLike(boardId)) return false;
     const [board] = await db.select().from(planningCanvases)
