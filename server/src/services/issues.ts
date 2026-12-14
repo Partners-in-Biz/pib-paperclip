@@ -196,6 +196,7 @@ import {
 import { mergeExecutionWorkspaceConfig } from "./execution-workspaces.js";
 import {
   buildIndependentTaskWorkspaceSettings,
+  buildInheritedTaskWorkspaceSettings,
   isAncestorExecutionWorkspace,
   loadAncestorIssueIds,
   mergeExplicitWorkspaceSettings,
@@ -9825,7 +9826,7 @@ export function issueService(db: Db) {
       // Only a parent realized from a project workspace has a strategy that
       // applies to the project base; a parent in its own task files does not.
       const parentStrategy = childInheritsParentProject && parent.projectWorkspaceId
-        ? buildIndependentTaskWorkspaceSettings(parent.executionWorkspaceSettings)
+        ? buildInheritedTaskWorkspaceSettings(parent.executionWorkspaceSettings)
         : null;
       const inheritedPreRealizationWorkspaceSettings =
         !hasExplicitExecutionWorkspaceOverride
@@ -10540,7 +10541,7 @@ export function issueService(db: Db) {
           // files, so the new task takes the project's defaults, exactly as a
           // top-level task in that project would.
           if (inheritsSourceProject && workspaceSource.projectWorkspaceId) {
-            inheritedIndependentSettings = buildIndependentTaskWorkspaceSettings(
+            inheritedIndependentSettings = buildInheritedTaskWorkspaceSettings(
               workspaceSource.executionWorkspaceSettings,
             );
           }

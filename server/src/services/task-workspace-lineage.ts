@@ -58,6 +58,24 @@ export function buildIndependentTaskWorkspaceSettings(
 }
 
 /**
+ * The strategy a new task takes from another task (its parent, or the source
+ * of a follow-up). Same as {@link buildIndependentTaskWorkspaceSettings}, but
+ * an `agent_default` mode stays behind: it is the source assignee's scratch
+ * folder (set, for example, for a non-code role), not a project strategy. A
+ * code task under a CEO-owned parent otherwise ran in an empty folder with no
+ * repo (PAR-19747). Without it the new task takes the project default, and a
+ * non-code assignee still gets its scratch folder at run time.
+ */
+export function buildInheritedTaskWorkspaceSettings(
+  raw: unknown,
+): Record<string, unknown> | null {
+  const settings = buildIndependentTaskWorkspaceSettings(raw);
+  if (settings?.mode !== "agent_default") return settings;
+  const { mode: _agentDefault, ...rest } = settings;
+  return Object.keys(rest).length > 0 ? rest : null;
+}
+
+/**
  * Lays a task's explicit workspace settings over the strategy it inherited, so
  * a caller that names only a mode (the New sub-task dialog does) keeps the
  * inherited base ref, branch template, commands and runtime. A different

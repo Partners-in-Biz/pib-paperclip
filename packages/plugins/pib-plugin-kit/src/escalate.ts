@@ -252,6 +252,8 @@ export async function escalate(
       title: unblockInput.title,
       description: unblockInput.description,
       assigneeAgentId: level.target.agentId,
+      // The unblocker works in the stuck issue's project, so it reaches the same repo (PAR-19747).
+      ...(stuckIssue.projectId ? { projectId: stuckIssue.projectId } : {}),
       originKind: pluginOriginKind,
       originId: unblockInput.originId,
       wake: true,
