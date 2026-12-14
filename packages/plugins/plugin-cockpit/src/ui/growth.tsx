@@ -96,15 +96,20 @@ function AgentTable({ data, loads, agents, now }: { data: GrowthPartnersResponse
   if (!projectIdsToLoad(data.partners).length) return <Muted>No growth partner has a project linked.</Muted>;
   return (
     <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
-      {loads === null || table.unknownProjects.length ? <Chip tone="warn" icon={TriangleAlert}>load unknown{table.unknownProjects.length ? ` for ${table.unknownProjects.length} of ${projectIdsToLoad(data.partners).length} projects; those are left out of the counts` : ""}</Chip> : null}
+      {loads === null || table.unknownProjects.length ? (
+        <div style={{ display: "grid", gap: 4, minWidth: 0 }}>
+          <div><Chip tone="warn" icon={TriangleAlert}>{table.unknownProjects.length ? `load unknown: ${table.unknownProjects.length} of ${projectIdsToLoad(data.partners).length} projects` : "load unknown"}</Chip></div>
+          {table.unknownProjects.length ? <Muted>Those projects are left out of the counts.</Muted> : null}
+        </div>
+      ) : null}
       {table.rows.length ? (
         <div style={{ overflowX: "auto", minWidth: 0 }}>
-          <table style={{ width: "100%", minWidth: 420, borderCollapse: "collapse" }}>
+          <table style={{ width: "100%", minWidth: 0, borderCollapse: "collapse" }}>
             <thead>
               <tr>
                 <th style={th}>Agent</th>
-                <th style={{ ...th, textAlign: "right" }}>Open issues</th>
-                <th style={{ ...th, textAlign: "right" }}>Older than 14 days</th>
+                <th style={{ ...th, textAlign: "right" }}>Open</th>
+                <th style={{ ...th, textAlign: "right" }}>Stale &gt;14 d</th>
                 <th style={th}>Flags</th>
               </tr>
             </thead>
@@ -117,7 +122,7 @@ function AgentTable({ data, loads, agents, now }: { data: GrowthPartnersResponse
                   <td style={td}>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {r.busy ? <Chip tone="warn">busy</Chip> : null}
-                      {r.spendFlag ? <Chip tone="bad">spend ≥ 80% of budget</Chip> : null}
+                      {r.spendFlag ? <Chip tone="bad">spend ≥80%</Chip> : null}
                     </div>
                   </td>
                 </tr>

@@ -9,7 +9,7 @@ import {
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
 import { teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
-import { AccessGate, Activity, Banknote, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
+import { AccessGate, Activity, Banknote, Bot, Building2, Button, EmptyState, HeartPulse, Inbox, KeyRound, Lightbulb, Megaphone, Newspaper, PageFrame, PageHeader, PageMessage, Scale, ShieldCheck, TrendingUp, Tabs, Workflow, Wrench, tokens, tone, useAccess } from "@partnersinbiz/pib-plugin-ui";
 import { MODULES } from "@partnersinbiz/pib-plugin-kit/setup";
 import { PLUGIN_KEY } from "../constants.js";
 import { KPI_GROUP_TITLES, scopedCompanyIssuesToWaiting, type IssueLite, type RunLite } from "../merge.js";
@@ -261,7 +261,7 @@ function CockpitPageBody({ context }: PluginPageProps) {
           // Owner only: the worker refuses everyone else first; a refusal means no tab (a `?tab=economics` link shows "not available").
           ...(showEconomics ? [{ id: "economics", label: "Member economics", icon: Banknote }] : []),
           // Only when the CRM's Growth Partners route answers.
-          ...(showGrowth ? [{ id: "growth", label: "Growth Partners", icon: Building2 }] : []),
+          ...(showGrowth ? [{ id: "growth", label: "Growth Partners", icon: TrendingUp }] : []),
         ]}
         active={effectiveTab}
         onChange={(id) => selectTab(id as TabId)}

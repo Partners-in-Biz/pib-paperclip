@@ -168,7 +168,7 @@ describe("growth page", () => {
     const data = response([partner("Acme Growth", 6, ["p1"]), partner("Beta", 7, ["p1"], { report: { ...report, readySource: "created" } }), partner("Cold", 5)]);
     const loads = { p1: [...Array.from({ length: 6 }, () => issue("a1", 30)), issue(null, 1, "u1"), issue(null, 2)] };
     const html = renderToStaticMarkup(createElement(GrowthBody, { data, loads, agents, now: NOW }));
-    for (const text of ["Acme Growth", "Onboarding 1 / 3", "queued: 1", "Ada", "People: 1", "Unassigned: 1", "busy", "spend ≥ 80% of budget", "2026-11", "not when it was approved"]) expect(html).toContain(text);
+    for (const text of ["Acme Growth", "Onboarding 1 / 3", "queued: 1", "Ada", "People: 1", "Unassigned: 1", "busy", "spend ≥80%", "2026-11", "not when it was approved"]) expect(html).toContain(text);
     expect(html).toContain("9 · S9");
   });
   it("renders with 0 partners", () => {
