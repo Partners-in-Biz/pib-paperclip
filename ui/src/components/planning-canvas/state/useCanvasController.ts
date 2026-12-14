@@ -3,6 +3,7 @@ import { useCanvasActions } from "@/components/planning-canvas/state/useCanvasAc
 import { useCanvasBoard } from "@/components/planning-canvas/state/useCanvasBoard";
 import { useCanvasData } from "@/components/planning-canvas/state/useCanvasData";
 import { useCanvasKeyboard } from "@/components/planning-canvas/keyboard/useCanvasKeyboard";
+import { useCanvasFiles } from "@/components/planning-canvas/files/useCanvasFiles";
 import { useCanvasPaste } from "@/components/planning-canvas/state/useCanvasPaste";
 import { useCanvasPointer } from "@/components/planning-canvas/state/useCanvasPointer";
 import { useCanvasState } from "@/components/planning-canvas/state/useCanvasState";
@@ -20,7 +21,8 @@ export function useCanvasController() {
   const pointer = useCanvasPointer({ ...data, ...state, ...board, ...actions });
   useCanvasKeyboard({ ...data, ...state, ...board, ...actions });
   useCanvasPaste({ ...data, ...state, ...actions });
-  return { ...data, ...state, ...board, ...actions, ...pointer, realtime };
+  const files = useCanvasFiles({ ...data, ...state, ...board, ...actions });
+  return { ...data, ...state, ...board, ...actions, ...pointer, ...files, realtime };
 }
 
 export type CanvasController = ReturnType<typeof useCanvasController>;
