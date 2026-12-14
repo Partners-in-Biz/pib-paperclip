@@ -15,6 +15,8 @@ import { InsertLinkPanel } from "@/components/planning-canvas/panels/InsertLinkP
 import { RelatedPanel } from "@/components/planning-canvas/panels/related/RelatedPanel";
 import { NotesDrawer } from "@/components/planning-canvas/panels/NotesDrawer";
 import { RevokedNotice } from "@/components/planning-canvas/realtime/RevokedNotice";
+import { PresentPanel } from "@/components/planning-canvas/present/PresentPanel";
+import { SlidesPanel } from "@/components/planning-canvas/panels/slides/SlidesPanel";
 import { ToolRail } from "@/components/planning-canvas/panels/ToolRail";
 import {
   ConnectHint,
@@ -48,12 +50,14 @@ export const PANEL_SLOTS: Record<PanelSlotId, PanelEntry[]> = {
     { id: "blueprints-dialog", Component: BlueprintsDialog },
     { id: "cheat-sheet", Component: CheatSheet },
     { id: "context-menu", Component: CanvasContextMenu },
+    { id: "present-mode", Component: PresentPanel },
     { id: "comment-pins", Component: CommentPins },
   ],
   right: [
     { id: "comments-panel", Component: CommentsPanel },
     { id: "board-chat", Component: ChatPanel },
     { id: "outline", Component: OutlinePanel },
+    { id: "slides", Component: SlidesPanel },
     { id: "notes-drawer", Component: NotesDrawer },
     { id: "insert-link-panel", Component: InsertLinkPanel },
     { id: "related-panel", Component: RelatedPanel },

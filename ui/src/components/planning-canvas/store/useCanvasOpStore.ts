@@ -58,6 +58,8 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
   const [linkMeta, setLinkMeta] = useState<ReadonlyMap<string, NodeLinkMeta>>(() => new Map());
   /** Typed `data` of table and markdown nodes (C16). */
   const [typedMeta, setTypedMeta] = useState<ReadonlyMap<string, TypedNodeMeta>>(() => new Map());
+  /** Slide position of each frame that has one (12b-2). Frames only; the page node shape does not carry it. */
+  const [slideOrders, setSlideOrders] = useState<ReadonlyMap<string, number>>(() => new Map());
   /** The signed-in user (undefined until the session is known): undo stacks are per user and board. */
   const owner = useRef<string | undefined>(undefined);
   owner.current = useDraftOwner();
@@ -149,6 +151,7 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
       if (meta) typed.set(key, meta);
     }
     setTypedMeta(typed);
+    setSlideOrders(slideOrdersOf(store.getItems()));
     setLoadedStore(store);
   }, [store, read.data, read.dataUpdatedAt, boardId, publish]);
 
@@ -181,6 +184,7 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
       patch(updates);
       setLinkMeta((prev) => patchLinkMeta(prev, keys, (key) => store.getItem(key)));
       setTypedMeta((prev) => patchTypedMeta(prev, keys, (key) => store.getItem(key)));
+      setSlideOrders(slideOrdersOf(store.getItems()));
     });
   }, [store, loaded, patch]);
 
@@ -308,8 +312,29 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     [store],
   );
 
+  /** Write frame slide positions (key to 0-based position) as one undo step through the item ops. */
+  const setFrameSlideOrders = useCallback(
+    (orders: ReadonlyMap<string, number>) => {
+      if (!store) return;
+      store.checkpoint();
+      const changes: Array<{ key: string; item: StoreItem }> = [];
+      for (const [key, slideOrder] of orders) {
+        const item = store.getItem(key);
+        if (item && item.itemType === "node" && item.fields.kind === "frame") {
+          changes.push({ key, item: { itemType: item.itemType, fields: { ...item.fields, slideOrder } } });
+        }
+      }
+      store.applyLocal(changes);
+      store.checkpoint();
+      setSlideOrders(slideOrdersOf(store.getItems()));
+    },
+    [store],
+  );
+
   return {
     loaded,
+    slideOrders,
+    setFrameSlideOrders,
     linkMeta,
     typedMeta,
     addItem,
@@ -338,6 +363,14 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     redo: useCallback(() => store?.redo(), [store]),
     resolveDraft: useCallback((id: string, choice: "mine" | "theirs" | "copy") => store?.resolveDraft(id, choice) ?? null, [store]),
   };
+}
+
+function slideOrdersOf(items: Iterable<[string, StoreItem]>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [key, item] of items) {
+    if (item.itemType === "node" && item.fields.kind === "frame" && typeof item.fields.slideOrder === "number") out.set(key, item.fields.slideOrder);
+  }
+  return out;
 }
 
 export type CanvasOpStoreHandle = ReturnType<typeof useCanvasOpStore>;

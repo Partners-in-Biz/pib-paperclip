@@ -58,6 +58,8 @@ export function useCanvasState(ctx: CanvasData) {
   const [blueprintsOpen, setBlueprintsOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [slidesOpen, setSlidesOpen] = useState(false);
+  const [presentOpen, setPresentOpen] = useState(false);
   /** Right-click or long-press menu (C19), in viewport client coordinates. */
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   /** "Ask about selection / this frame" (PAR-14278): keys the chat opens with. `seq` re-fires an identical ask. */
@@ -154,6 +156,10 @@ export function useCanvasState(ctx: CanvasData) {
     cheatSheetOpen,
     setCheatSheetOpen,
     outlineOpen,
+    slidesOpen,
+    setSlidesOpen,
+    presentOpen,
+    setPresentOpen,
     setOutlineOpen,
     contextMenu,
     setContextMenu,
