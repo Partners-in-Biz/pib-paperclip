@@ -5,6 +5,7 @@ import { LEAD_INTAKES, SOURCE_STATUSES } from "./lead-form.js";
 import { CARE_TOOLS } from "./care-tools.js";
 import { ESIGN_TOOLS } from "./esign-tools.js";
 import { GROWTH_TOOLS } from "./growth-tools.js";
+import { GROWTH_PARTNER_TOOLS } from "./growth-partner-tools.js";
 import { SERVICE_KEYS, SERVICES } from "./services.js";
 import { DRIVE_TOOLS } from "./drive/tools.js";
 import { CLIENT_PROJECT_KINDS } from "./sites.js";
@@ -975,5 +976,6 @@ export const CRM_TOOLS: PluginToolDeclaration[] = [
   ...CARE_TOOLS,
   ...ESIGN_TOOLS,
   ...GROWTH_TOOLS,
+  ...GROWTH_PARTNER_TOOLS,
   ...DRIVE_TOOLS,
 ];

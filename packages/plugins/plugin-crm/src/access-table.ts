@@ -160,6 +160,9 @@ const TOOL_ROWS: Readonly<Record<string, AccessTableEntry>> = Object.freeze({
   ...rows(scoped(drive("view")), ["drive_folder_resolve", "drive_project_kind_list", "drive_transfer_status", "drive_file_fetch", "drive_files_list"]),
   ...rows(scoped(drive("create")), ["drive_folder_ensure", "drive_file_save", "drive_project_kind_set"]),
   "drive_file_trash": drive("delete"),
+  // Growth Partner programme (PAR-19347): who sees the capacity view may list it; setting a stage is a settings edit.
+  "growth-partner-list": settings("view"),
+  "growth-partner-set": settings("edit"),
 });
 
 const prefixed = (prefix: string, entries: Readonly<Record<string, AccessTableEntry>>) =>
@@ -178,4 +181,5 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
   "api:record-grant": CHANGES_ACCESS(ADMIN_ONLY),
   "api:setup-status": settings("view"),
   "api:cockpit": reports("view"),
+  "api:growth-partners": settings("view"),
 });
