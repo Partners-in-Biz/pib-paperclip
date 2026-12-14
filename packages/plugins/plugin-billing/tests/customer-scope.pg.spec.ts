@@ -191,6 +191,11 @@ describe.skipIf(!available)("Billing records scoped to a limited person's own co
     expect(refused(await h.call("billing.stop-timer", { entryId: "timer-other" }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
     expect(refused(await h.call("billing.upload-url", { purpose: "receipt", mime: "application/pdf", bytes: 10 }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
     expect(refused(await h.call("billing.upload-url", { purpose: "pop", mime: "application/pdf", bytes: 10 }, as(LIMITED)).catch((error: Error) => error.message))).not.toBe(OUTSIDE_SCOPE);
+    expect(refused(await h.call("billing.upload-url", { purpose: "line_source", mime: "text/csv", bytes: 10 }, as(LIMITED)).catch((error: Error) => error.message))).not.toBe(OUTSIDE_SCOPE);
+    expect(refused(await h.call("billing.upload-url", { purpose: "bill", mime: "application/pdf", bytes: 10 }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
+    expect(refused(await h.call("billing.quote-line-source-upload-url", { quoteId: ids.quoteOther, mime: "text/csv", bytes: 10 }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
+    expect(refused(await h.call("billing.quote-line-source-file", { id: ids.quoteOther, lineId: "x" }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
+    expect(refused(await h.call("billing.invoice-line-source-file", { id: ids.other, lineId: "x" }, as(LIMITED)))).toBe(OUTSIDE_SCOPE);
   });
 
   it("time entries and recurring schedules: his lists, his records only", async () => {
