@@ -95,12 +95,10 @@ export function campaignSenderKey(campaign: Pick<CampaignDraft, "clientKind" | "
  * - `client_contacts`: contacts at the client company, narrowed by `audienceTags` when set.
  * - `client_contact`: the client contact (a sole trader) alone.
  * - `client_list`: the people on the client's own list (`audience_members`), never our CRM contacts. A draft may
- *   have it; it cannot be approved or launched until the stop paths for list members ship (Stage 4d).
+ *   is approved and launched like any audience since Stage 4d; its members have the stop paths contacts have.
  */
 export const AUDIENCE_MODES = ["tags", "client_contacts", "client_contact", "client_list"] as const;
 
-/** The refusal a `client_list` campaign gets at approval and launch until members can be sent to. */
-export const CLIENT_LIST_NOT_SENDABLE = "client lists cannot be sent to yet";
 export type AudienceMode = (typeof AUDIENCE_MODES)[number];
 
 /** The client a campaign is for, as resolved from the CRM. */

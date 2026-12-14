@@ -24,7 +24,7 @@ const audienceMode = {
   type: "string",
   enum: ["tags", "client_contacts", "client_contact", "client_list"],
   description:
-    "Who launch enrolls. tags: CRM contacts with any of audienceTags; no tags means ALL contacts, allowed only when the approval says 'All contacts (N)'. client_contacts: the contacts at the client company, narrowed by audienceTags (default for a company client). client_contact: the client contact alone (default for a contact client). client_list: the people on the client's own list, never our contacts; such a draft cannot be approved or launched yet.",
+    "Who launch enrolls. tags: CRM contacts with any of audienceTags; no tags means ALL contacts, allowed only when the approval says 'All contacts (N)'. client_contacts: the contacts at the client company, narrowed by audienceTags (default for a company client). client_contact: the client contact alone (default for a contact client). client_list: the people on the client's own list, never our contacts; each member has the stop paths a contact has.",
 } satisfies JsonSchema;
 
 /** A campaign's mode: what an agent may do on it without a person. `full` is Auto, not selectable until it ships. */

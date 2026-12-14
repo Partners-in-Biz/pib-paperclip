@@ -1,7 +1,7 @@
 /**
- * Stage 4c (plan PAR-9192 revision 2, 5.5 and 7): a client campaign may be a draft with a `client_list` audience, but
- * the check before approval (and launch) refuses it until list members have the stop paths (4d). A list never falls
- * back to our own contacts (F16). Export and erase cover a list member.
+ * Stage 4c and 4d (plan PAR-9192 revision 2, 5.5 and 7): a client campaign may have a `client_list` audience; since 4d
+ * the check before approval (and launch) no longer refuses it, because list members have the stop paths. A list never
+ * falls back to our own contacts (F16). Export and erase cover a list member.
  */
 import { describe, expect, it } from "vitest";
 import { HANDOFF_EVENTS } from "@partnersinbiz/pib-plugin-kit";
@@ -35,22 +35,24 @@ describe("client_list audience", () => {
     expect(own.error).toMatch(/needs a client/);
   });
 
-  it("the approval request is refused: client lists cannot be sent to yet", async () => {
+  it("the approval request goes through: the 4c refusal is lifted (4d)", async () => {
     const { harness, store } = await boot({ store: listStore() });
     const made = await harness.executeTool<Result>("create-campaign", { name: "Expo follow-up", client: "company:acme", audienceMode: "client_list" }, AGENT);
     const campaignId = String(made.data!.id);
     await harness.executeTool<Result>("add-campaign-step", { campaignId, subject: "Thanks for visiting", body: "Hello {{first_name|there}}, good to meet you." }, AGENT);
     const preflight = await harness.executeTool<Result>("preflight-campaign", { campaignId, links: false }, AGENT);
-    expect(preflight.data!.errors.map((e: { code: string }) => e.code)).toContain("client-list");
+    expect(preflight.data!.errors.map((e: { code: string }) => e.code)).not.toContain("client-list");
     const asked = await harness.executeTool<Result>("request-campaign-approval", { campaignId }, AGENT);
-    expect(asked.error).toMatch(/client lists cannot be sent to yet/);
-    expect(store.campaigns!.find((c) => c.id === campaignId)).toMatchObject({ status: "draft", approval_issue_id: null });
+    expect(asked.error).toBeUndefined();
+    const row = store.campaigns!.find((c) => c.id === campaignId)!;
+    expect(row.status).toBe("draft");
+    expect(row.approval_issue_id).toBeTruthy();
   });
 
-  it("the check before launch refuses it too, and it never reads our own contacts (F16)", async () => {
+  it("the check before launch passes it, and it never reads our own contacts (F16)", async () => {
     const draft = createCampaign({ companyId: CO, name: "Expo", audienceMode: "client_list", client: { kind: "company", id: "acme", name: "Acme" } });
     const facts: PreflightFacts = { campaign: draft, steps: [], email: null, emailHealth: null, mailboxOn: true, linkProblem: null, oneClick: false, channels: {}, audience: null, liveLinks: null };
-    expect(evaluatePreflight(facts).errors.find((e) => e.code === "client-list")?.message).toBe("The audience is Acme's own list, and client lists cannot be sent to yet.");
+    expect(evaluatePreflight(facts).errors.map((e) => e.code)).not.toContain("client-list");
     expect(audienceSource(draft)).toEqual({ kind: "list", client: { kind: "company", id: "acme" } });
     expect(isEveryContact(draft)).toBe(false);
     expect(audienceLine(draft, 0)).toBe("People on Acme's list (0)");
