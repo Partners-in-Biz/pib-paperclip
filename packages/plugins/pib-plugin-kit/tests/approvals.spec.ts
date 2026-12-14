@@ -182,6 +182,17 @@ describe("openApprovalIssue (the agent tool-call failure, reproduced)", () => {
     expect(fake.issues[0]!.assigneeAgentId ?? null).toBeNull();
   });
 
+  it("caps a long description on the direct-to-person path and saves the whole text (PAR-19459)", async () => {
+    const fake = fakeCtx({ companies: { "co-1": { defaultResponsibleUserId: "owner" } } });
+    setRoles(fake, "co-1", FIRST);
+    const body = ["Decide this.", ...Array.from({ length: 200 }, (_, i) => `- line ${i} ${"detail ".repeat(10)}`)].join("\n");
+    const result = await openApprovalIssue(fake.ctx, { ...input, description: body, capLongDescription: true });
+    expect(result.assignedTo).toBe("person");
+    expect(fake.issues[0]!.description!.length).toBeLessThanOrEqual(3000);
+    expect(fake.issues[0]!.description).toContain("full-description");
+    expect(fake.documents.get(`${result.id}:full-description`)).toBe(body);
+  });
+
   it("would have been unassigned before: the same copy gives no Reviewer and no owner on its own", async () => {
     const fake = fakeCtx();
     setRoles(fake, "co-1", FIRST);

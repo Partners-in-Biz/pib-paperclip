@@ -7,6 +7,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { ownerUserFor } from "./cockpit.js";
+import { capDescription, saveFullDescription } from "./long-description.js";
 
 type CreateInput = Parameters<PluginContext["issues"]["create"]>[0];
 
@@ -35,19 +36,24 @@ export function creatorActor(actingUserId: string | null | undefined): CreateInp
  */
 export async function createWorkIssue(
   ctx: PluginContext,
-  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null; wakeActor?: WakeActor | null; systemOpened?: boolean },
+  input: CreateInput & { wake?: boolean; wakeReason?: string; actingUserId?: string | null; wakeActor?: WakeActor | null; systemOpened?: boolean; fullDescription?: string | null; capLongDescription?: boolean; descriptionTail?: string },
 ): Promise<{ id: string; woke: boolean }> {
-  const { wake = true, wakeReason, actingUserId, wakeActor, systemOpened, ...create } = input;
+  const { wake = true, wakeReason, actingUserId, wakeActor, systemOpened, fullDescription, capLongDescription, descriptionTail = "", ...create } = input;
   const actor = create.actor ?? creatorActor(actingUserId);
   const responsible = systemOpened
     ? create.responsibleUserId ?? (await ownerUserFor(ctx, create.companyId).catch(() => ({ userId: null }))).userId
     : null;
+  // Opt in with `capLongDescription`: over 3,000 characters the description is cut and the whole text goes to the `full-description` document (PAR-19459).
+  // A caller that already cut its own description (keeping a tail) passes the whole text as `fullDescription`.
+  const capped = fullDescription ? { description: create.description, full: fullDescription } : capLongDescription ? capDescription(create.description, undefined, descriptionTail) : { description: typeof create.description === "string" ? `${create.description}${descriptionTail}` : create.description, full: null };
   const issue = await ctx.issues.create({
     status: "todo",
     ...create,
+    ...(capped.description !== undefined ? { description: capped.description } : {}),
     ...(responsible ? { responsibleUserId: responsible, systemOpened: true } : {}),
     ...(actor ? { actor } : {}),
   });
+  if (capped.full) await saveFullDescription(ctx, issue.id, create.companyId, capped.full);
   let woke = false;
   if (wake && create.assigneeAgentId) {
     try {

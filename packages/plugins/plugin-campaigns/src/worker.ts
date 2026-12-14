@@ -1666,6 +1666,7 @@ async function requestApproval(ctx: PluginContext, companyId: string, params: Re
     originId: approvalOrigin(campaign.id),
     projectId: await projectForCampaign(ctx, companyId, campaign),
     outward: true,
+    capLongDescription: true,
     actorUserId: campaign.ownerUserId,
     reviewerBrief: (route) =>
       `${launchReviewBrief(campaign, route.approverUserId)}\nGive the verdict with the tool \`review-campaign-approval\` (campaignId \`${campaign.id}\`, verdict pass or changes, your note): it comments and reassigns for you.`,

@@ -336,6 +336,7 @@ export async function runCalendarCheck(ctx: PluginContext, companyId: string, no
           projectId: await projectIdForRow(ctx, companyId, sample),
           title: `${clientPrefix(sample)}Social calendar check ${label}: ${counts}`,
           description,
+          capLongDescription: true,
           priority: findings.duplicates.some((g) => g.doublePublish) ? "high" : "medium",
           originKind: ORIGIN_KIND,
           originId,

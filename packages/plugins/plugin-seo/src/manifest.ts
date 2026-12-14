@@ -105,6 +105,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "access.members.read",
     "issues.read",
     "issues.create",
+    "issue.documents.write",
     "issues.update",
     "issues.wakeup",
     "issue.comments.create",

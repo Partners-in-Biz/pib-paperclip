@@ -92,6 +92,7 @@ function fakeHost(opts: { sprint?: Row; tasks?: Row[]; integration?: Row; config
   const executes: Array<{ sql: string; params: unknown[] }> = [];
   const wakeups: string[] = [];
   const issues = new Map<string, Row>();
+  const documentsSaved: Array<{ issueId: string; key: string; body: string }> = [];
 
   const applySet = (row: Row, sql: string, params: unknown[]) => {
     const set = sql.slice(sql.indexOf(" SET ") + 5, sql.indexOf(" WHERE "));
@@ -194,6 +195,7 @@ function fakeHost(opts: { sprint?: Row; tasks?: Row[]; integration?: Row; config
         comments.push({ id, body });
         return { id: "c" };
       }),
+      documents: { upsert: vi.fn(async (input: { issueId: string; key: string; body: string }) => { documentsSaved.push(input); return input; }) },
       create: vi.fn(async (input: Row) => {
         const id = `new-${issuesCreated.length + 1}`;
         issuesCreated.push({ id, ...input });
@@ -214,7 +216,9 @@ function fakeHost(opts: { sprint?: Row; tasks?: Row[]; integration?: Row; config
   } as unknown as PluginContext;
   const fetchImpl = vi.fn(opts.fetch ?? (async () => new Response("{}")));
   const env = createEnv(ctx, { now: () => new Date("2026-09-26T08:00:00Z"), fetch: fetchImpl as never, site: vi.fn(async () => ({ status: 404, text: "", url: "", redirects: [], headers: {}, ms: 1 })) as never });
-  return { env, ctx, sprint, sites, tasks, integration, digests, issuesCreated, issueUpdates, comments, executes, wakeups, fetch: fetchImpl };
+  /** What an agent can read for issue `index`: the description and, when it was cut, the `full-description` document. */
+  const fullTextOf = (index: number) => `${String(issuesCreated[index]!.description)}\n${documentsSaved.filter((d) => d.issueId === issuesCreated[index]!.id).map((d) => d.body).join("\n")}`;
+  return { env, ctx, sprint, sites, tasks, integration, digests, issuesCreated, documentsSaved, fullTextOf, issueUpdates, comments, executes, wakeups, fetch: fetchImpl };
 }
 
 const SA_CONFIG = { google: { serviceAccountJson: { type: "secret_ref", secretId: "sa" } }, bingApiKey: { type: "secret_ref", secretId: "b" } };
@@ -451,9 +455,32 @@ describe("code tasks in the site project", () => {
     const issueId = await createTaskIssue(host.env, mc(host, info, sprint), task);
     expect(issueId).toBe("new-1");
     expect(host.issuesCreated[0]).toMatchObject({ projectId: "site-proj", parentId: "root-1", assigneeAgentId: "agent-1", originKind: "plugin:partnersinbiz.seo:task", originId: "seo:task:t-1" });
-    expect(String(host.issuesCreated[0]!.description)).toContain("seo/w0-meta-tags");
-    expect(String(host.issuesCreated[0]!.description)).toContain("check-change-scope");
+    expect(host.fullTextOf(0)).toContain("seo/w0-meta-tags");
+    expect(host.fullTextOf(0)).toContain("check-change-scope");
+    expect(String(host.issuesCreated[0]!.description).length).toBeLessThanOrEqual(3000);
+    // The instruction that ends the task stays in the issue itself.
+    expect(String(host.issuesCreated[0]!.description)).toContain("partnersinbiz.seo:complete-task");
     expect(host.tasks.get("t-1")).toMatchObject({ issue_id: "new-1", issue_project_id: "site-proj" });
+  });
+
+  it("keeps a long task issue at 3,000 characters and saves the whole brief as the full-description document (PAR-19459)", async () => {
+    const host = fakeHost({ sprint: { site_access: "repo", site_project_id: "site-proj", repo_url: "https://github.com/Partners-in-Biz/partnersinbiz-web", hosting: "vercel" }, tasks: [taskRow({ context: `${"Pages found on the crawl that still miss a title or a description: /page-1. ".repeat(80)}` })] });
+    const db = await import("../src/db.js");
+    const info = await companyInfo(host.env, "co-1");
+    const sprint = await db.getSprint(host.env.ctx.db, "co-1", "sp-1");
+    const task = (await db.getTask(host.env.ctx.db, "co-1", "t-1"))!;
+    const issueId = await createTaskIssue(host.env, mc(host, info, sprint), task);
+    const description = String(host.issuesCreated[0]!.description);
+    expect(description.length).toBeLessThanOrEqual(3000);
+    expect(description).toContain("full-description");
+    expect(description).toContain("partnersinbiz.seo:complete-task");
+    expect(host.documentsSaved).toHaveLength(1);
+    const saved = host.documentsSaved[0]!;
+    expect(saved).toMatchObject({ issueId: host.issuesCreated[0]!.id, key: "full-description" });
+    expect(issueId).toBe(host.issuesCreated[0]!.id);
+    expect(saved.body.length).toBeGreaterThan(3000);
+    expect(saved.body).toContain("seo/w0-meta-tags");
+    expect(saved.body).toContain("Pages found on the crawl");
   });
 
   it("puts code tasks on Needs you (one item) while no site repo is linked", async () => {
@@ -972,7 +999,7 @@ describe("WordPress copy, checklist and Needs you item", () => {
     const sprint = (await db.getSprint(host.env.ctx.db, "co-1", "sp-1"))!;
     await createTaskIssue(host.env, { info, sprint, day: 0, agent: { id: "agent-1", status: "active" }, projectId: "seo-proj" }, (await db.getTask(host.env.ctx.db, "co-1", "t-1"))!);
     expect(host.issuesCreated[0]).toMatchObject({ projectId: "seo-proj" });
-    expect(String(host.issuesCreated[0]!.description)).toContain("partnersinbiz.crm:wp-seo");
+    expect(host.fullTextOf(0)).toContain("partnersinbiz.crm:wp-seo");
   });
 
   it("the setup checklist counts WordPress as linked and shows the Connector steps until it is connected", () => {

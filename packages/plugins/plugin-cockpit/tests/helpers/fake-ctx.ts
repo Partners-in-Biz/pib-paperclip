@@ -372,6 +372,10 @@ export function fakeCtx(options: {
           const body = documents.get(`${issueId}:${key}`);
           return body === undefined ? null : { id: `doc-${issueId}-${key}`, key, body, title: key, format: "markdown" };
         },
+        upsert: async (input: { issueId: string; key: string; body: string }) => {
+          documents.set(`${input.issueId}:${input.key}`, input.body);
+          return { id: `doc-${input.issueId}-${input.key}`, key: input.key, body: input.body, title: input.key, format: "markdown" };
+        },
       },
       relations: {
         get: async () => ({ blockedBy: [] }),

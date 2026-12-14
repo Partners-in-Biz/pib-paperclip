@@ -67,6 +67,7 @@ function world() {
   const issues: FakeIssue[] = [];
   const comments: Array<{ issueId: string; body: string }> = [];
   const wakes: string[] = [];
+  const docs: Array<{ issueId: string; key: string; body: string }> = [];
   const state = new Map<string, unknown>();
   const posts: PostRow[] = [];
   const accounts: Array<Record<string, string | null>> = [];
@@ -101,6 +102,7 @@ function world() {
       },
       update: async (id: string, patch: Partial<FakeIssue>) => Object.assign(issues.find((i) => i.id === id)!, patch),
       createComment: async (issueId: string, body: string) => void comments.push({ issueId, body }),
+      documents: { upsert: async (input: { issueId: string; key: string; body: string }) => void docs.push(input) },
       requestWakeup: async (issueId: string) => {
         wakes.push(issueId);
         return { queued: true };
@@ -112,7 +114,7 @@ function world() {
     posts.push({ id: `${id}-0000-post`, status, scheduled_at: at(hoursFromT0).toISOString(), published_at: null, body, client_kind: null, client_ref: null, client_name: null, accounts: "acc-fb", ...scope });
   const digests = () => issues.filter((i) => i.originId?.startsWith("calendar-check:"));
   const run = (hoursFromT0: number, actions: ReadinessAction[] | null = []) => runCalendarCheck(ctx, CO, at(hoursFromT0), { readiness: actions ? { actions } : null });
-  return { w, ctx, issues, comments, wakes, state, posts, accounts, addPost, digests, run };
+  return { w, ctx, issues, comments, docs, wakes, state, posts, accounts, addPost, digests, run };
 }
 
 const action = (postId: string, hoursLeft: number): ReadinessAction => ({
@@ -244,6 +246,19 @@ describe("the digest text", () => {
     expect(issue.description).toContain("`d-0000-p`");
     expect(issue.description).toContain("would open: creator issue, PiB line, Peet's card");
     expect(issue.description).toContain("missing: media, review");
+  });
+
+  it("keeps the description at 3,000 characters or less and puts the whole text in the full-description document (PAR-19459)", async () => {
+    const t = world();
+    for (let i = 0; i < 60; i += 1) t.addPost(`m${String(i).padStart(2, "0")}`, "draft", -30 - i, `Missed post number ${i}: ${"a long opening line about the launch ".repeat(3)}`);
+    expect(await t.run(6, [])).toMatchObject({ opened: 1 });
+    const issue = t.digests()[0]!;
+    expect(issue.description.length).toBeLessThanOrEqual(3000);
+    expect(issue.description).toContain("full-description");
+    expect(t.docs).toHaveLength(1);
+    expect(t.docs[0]).toMatchObject({ issueId: issue.id, key: "full-description" });
+    expect(t.docs[0]!.body.length).toBeGreaterThan(3000);
+    expect(t.docs[0]!.body).toContain("m59-0000");
   });
 
   it("the dry-run section says so when there is nothing to escalate, or the dry run did not run", async () => {

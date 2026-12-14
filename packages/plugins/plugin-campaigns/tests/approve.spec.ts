@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { boot, campaign, CO, contact, issueUpdated, seed, setIssueStatus, setRoles, step, type Harness } from "./helpers/harness.js";
 
 const OWNER = { type: "user" as const, userId: "user-owner" };
@@ -182,5 +182,29 @@ describe("campaigns.send-back", () => {
     expect(revise[0]).toMatchObject({ assigneeAgentId: "agent-camp", originId: `campaigns:revise:camp-1:${issueId}` });
     // Nothing left to approve or send back.
     await expect(sendBack(harness, MEMBER, "Again")).rejects.toThrow(/No approval is open/);
+  });
+});
+
+describe("a long approval stays under 3,000 characters (PAR-19459)", () => {
+  it("keeps the action line and the Reviewer's brief in the issue and puts the whole text in the full-description document", async () => {
+    const store = ownStore();
+    for (let i = 2; i <= 14; i += 1) store.campaign_steps!.push(step("camp-1", i, "a", `Step ${i} subject`, `Hello {{first_name}}. ${"A long paragraph about the offer and what happens next. ".repeat(12)} Reply STOP to stop these emails.`));
+    const { harness } = await boot({ store });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const upsert = vi.spyOn(harness.ctx.issues.documents, "upsert");
+    const { issueId } = await requestApproval(harness, store);
+    const issue = await harness.ctx.issues.get(issueId, CO);
+    const description = String(issue!.description);
+    expect(description.length).toBeLessThanOrEqual(3000);
+    expect(description).toContain("Mark this issue **done** to approve campaign");
+    expect(description).toContain("full-description");
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const saved = upsert.mock.calls[0]![0];
+    expect(saved).toMatchObject({ issueId, key: "full-description" });
+    expect(saved.body.length).toBeGreaterThan(3000);
+    expect(saved.body).toContain("Step 14 subject");
+    // The Reviewer's instructions are kept whole, not cut with the body.
+    expect(issue!.assigneeAgentId).toBe("agent-reviewer");
+    expect(description).toContain("review-campaign-approval");
   });
 });

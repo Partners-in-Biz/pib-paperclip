@@ -155,6 +155,20 @@ d("the owner's daily digest (Postgres)", () => {
     expect(all[1]!.description).toContain("New asks today: 0 (11-11: 0).");
   });
 
+  it("keeps a long digest at 3,000 characters, with the closing lines kept, and saves the whole list as full-description (PAR-19459)", async () => {
+    const w = await make();
+    for (let i = 0; i < 60; i += 1) await issue(w, `Decision ${i}: pick the supplier for the ${"long running project ".repeat(3)}`, { status: "in_review", ownerAssigned: true });
+    cards(w, {});
+    expect(await postOwnerDigest(w.env, A)).toMatchObject({ posted: true });
+    const posted = [...w.issues.values()].filter((i) => i.originKind === ORIGIN.digest)[0]!;
+    expect(String(posted.description).length).toBeLessThanOrEqual(3000);
+    expect(String(posted.description)).toContain("full-description");
+    expect(String(posted.description)).toContain("This list is rebuilt tomorrow at 16:00");
+    const full = w.documents.get(`${posted.id}:full-description`)!;
+    expect(full.length).toBeGreaterThan(3000);
+    expect(full).toContain("Decision 59");
+  });
+
   it("never posts twice in a day, even when the stored date is lost: the issue itself is the second guard", async () => {
     const w = await make();
     await issue(w, "Pick the logo", { status: "in_review", ownerAssigned: true });
