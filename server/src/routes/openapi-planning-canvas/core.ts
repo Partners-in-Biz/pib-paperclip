@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { PLANNING_CANVAS_BLUEPRINTS_OPENAPI_ROUTES } from "./blueprints.js";
 import { PLANNING_CANVAS_COMMENTS_OPENAPI_ROUTES } from "./comments.js";
+import { PLANNING_CANVAS_FILES_OPENAPI_ROUTES } from "./files.js";
 import { PLANNING_CANVAS_LINKS_OPENAPI_ROUTES } from "./links.js";
 import { PLANNING_CANVAS_SHARING_OPENAPI_ROUTES } from "./sharing.js";
 
@@ -104,4 +105,5 @@ export const PLANNING_CANVAS_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute[] = [
   ...PLANNING_CANVAS_COMMENTS_OPENAPI_ROUTES,
   ...PLANNING_CANVAS_LINKS_OPENAPI_ROUTES,
   ...PLANNING_CANVAS_BLUEPRINTS_OPENAPI_ROUTES,
+  ...PLANNING_CANVAS_FILES_OPENAPI_ROUTES,
 ];

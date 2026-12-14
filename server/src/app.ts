@@ -174,6 +174,7 @@ import { planningCanvasUnfurlRoutes } from "./routes/planning-canvas-unfurl.js";
 import { planningCanvasLinkRoutes } from "./routes/planning-canvas-links.js";
 import { planningCanvasBlueprintRoutes } from "./routes/planning-canvas-blueprints.js";
 import { planningCanvasSessionRoutes } from "./routes/planning-canvas-sessions.js";
+import { planningCanvasFileRoutes } from "./routes/planning-canvas-files.js";
 import { planningCanvasGuestRoutes } from "./routes/planning-canvas-guest.js";
 import { primaryAgentRoutes } from "./routes/primary-agent.js";
 import { resourceMembershipRoutes } from "./routes/resource-memberships.js";
@@ -899,6 +900,7 @@ export async function createApp(
   api.use(planningCanvasLinkRoutes(db));
   api.use(planningCanvasBlueprintRoutes(db));
   api.use(planningCanvasSessionRoutes(db, opts.storageService));
+  api.use(planningCanvasFileRoutes(db, opts.storageService));
   api.use(inboxDismissalRoutes(db));
   api.use(instanceSettingsRoutes(db, workerManager, opts.prepareIdleDatabaseBackup, opts.idleDeadlineOwners,
     input => resourceLifecycleDelivery.prepareForIdleSleep(input)));

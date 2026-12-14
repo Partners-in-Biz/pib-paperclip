@@ -9,6 +9,7 @@ import type { StorageService } from "../storage/types.js";
 import { normalizeNamespace } from "../storage/service.js";
 import { authorizationService } from "../services/authorization.js";
 import { actorRestrictedInCompany } from "../services/member-restriction/company-record.js";
+import { PLANNING_CANVAS_RESERVED_ASSET_NAMESPACES } from "../services/planning-canvas-files.js";
 import { assetService, logActivity } from "../services/index.js";
 import {
   formatAttachmentSize,
@@ -157,6 +158,12 @@ export function assetRoutes(db: Db, storage: StorageService) {
     // read side would never open it for him. Decide on the namespace as
     // storage saves it, so `_issues` or `|issues` cannot slip past.
     const [, area, issueId] = normalizeNamespace(`assets/${namespaceSuffix}`).split("/");
+    // Board namespaces are written only by the board routes, which check board access,
+    // the board-file type list and the board cap (PAR-19767, Quinn PAR-19781 item 1).
+    if ((PLANNING_CANVAS_RESERVED_ASSET_NAMESPACES as readonly string[]).includes(area ?? "")) {
+      res.status(422).json({ error: `The ${area} namespace is reserved for planning canvas boards` });
+      return;
+    }
     if (await actorRestrictedInCompany(db, req.actor, companyId)) {
       const readable = area === "issues" && !!issueId && (issueId === "drafts" || (isUuidLike(issueId)
         && (await authorizationService(db).decide({

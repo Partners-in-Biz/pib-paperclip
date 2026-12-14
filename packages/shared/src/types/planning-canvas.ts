@@ -500,6 +500,8 @@ export const PLANNING_CANVAS_OP_REJECT_REASONS = [
   "atomic_aborted",
   /** A table `source` from a writer that is not a board chat run of this board with a person (PAR-14282 s.3). */
   "source_not_allowed",
+  /** A `file` node whose `assetId` is not a board file of this board (PAR-19767). */
+  "file_asset_not_allowed",
 ] as const;
 export type PlanningCanvasOpRejectReason = (typeof PLANNING_CANVAS_OP_REJECT_REASONS)[number];
 
