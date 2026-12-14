@@ -60,7 +60,7 @@ import { failStep, personalVars } from "./mail.js";
 import { renderGaps } from "./merge.js";
 import { firstHeldLog, messagingSetup, providerPaused, readinessOf, recordProviderResult, type MessagingSetup, type OutboundMessage, type SendOutcome } from "./messaging.js";
 import { PLUGIN_ID } from "./namespace.js";
-import { resolveRecipient } from "./recipient.js";
+import { recipientKind, resolveRecipient } from "./recipient.js";
 import { resolveMessageSender } from "./sender.js";
 import { cancelStepIssue } from "./suppress.js";
 
@@ -91,7 +91,9 @@ export function clientOfSender(senderKey: string): { clientKind: "company" | "co
  */
 async function announceConsent(ctx: PluginContext, companyId: string, input: { phone: string; contactId?: string | null; granted: boolean; wording: string; recordedAt: string; senderKey: string }): Promise<void> {
   const client = clientOfSender(input.senderKey);
-  const subject = { phone: input.phone, contactId: input.contactId ?? null, clientKind: client?.clientKind ?? null, clientRef: client?.clientRef ?? null };
+  // A list member is not a CRM contact: the CRM records the consent on the number alone.
+  const contactId = input.contactId && recipientKind(input.contactId) === "contact" ? input.contactId : null;
+  const subject = { phone: input.phone, contactId, clientKind: client?.clientKind ?? null, clientRef: client?.clientRef ?? null };
   const key = consentKey(subject, "marketing_sms", input.recordedAt);
   if (!key) return;
   const payload: ConsentRecorded = { key, subject, purpose: "marketing_sms", basis: "consent", granted: input.granted, source: "reply", evidence: { wording: input.wording }, recordedAt: input.recordedAt, recordedBy: PLUGIN_ID };
@@ -133,7 +135,7 @@ export async function optOutChannel(
     }
   }
   if (input.channel === "sms" && input.announce !== false && input.reason !== "invalid_number") {
-    await announceConsent(ctx, input.companyId, { phone: input.address, contactId: input.contactIds[0] ?? null, granted: false, wording: input.wording ?? "opted out", recordedAt: new Date().toISOString(), senderKey: input.senderKey });
+    await announceConsent(ctx, input.companyId, { phone: input.address, contactId: input.contactIds.find((id) => recipientKind(id) === "contact") ?? null, granted: false, wording: input.wording ?? "opted out", recordedAt: new Date().toISOString(), senderKey: input.senderKey });
   }
   return { created, stopped, cancelledIssues };
 }
@@ -233,6 +235,8 @@ export async function sendMessagingStep(ctx: PluginContext, input: MessagingStep
     return "held";
   }
   const senderKey = sender.senderKey;
+  // A list member is only ever texted by the sender whose list holds them.
+  if (contact.senderKey && contact.senderKey !== senderKey) return stopEnrollmentHere(ctx, enrollment);
   if ((await blockedAddresses(ctx, companyId, channel, [phone], senderKey)).has(phone)) return stopEnrollmentHere(ctx, enrollment);
   if (!(await consentedAddresses(ctx, companyId, channel, [phone], senderKey)).has(phone)) return skipStep(ctx, { enrollment, steps, step }, "no opt-in on record for this sender");
 

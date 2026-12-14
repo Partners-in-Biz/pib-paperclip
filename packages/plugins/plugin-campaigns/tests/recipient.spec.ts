@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { MEMBER_PREFIX, recipientKind, recipientsByEmail, recipientsByPhone, resolveRecipient } from "../src/recipient.js";
+import { MEMBER_PREFIX, recipientKind, recipientRef, recipientsByEmail, recipientsByPhone, resolveRecipient } from "../src/recipient.js";
 import { setMessagingProvider } from "../src/messaging.js";
-import { boot, campaign, CO, contact, enrollment, PAST, PUBLIC_URL, seed, step } from "./helpers/harness.js";
+import { boot, campaign, CO, contact, enrollment, member, PAST, PUBLIC_URL, seed, step } from "./helpers/harness.js";
+
+const MIA = "+27" + "821234567";
 import { MockProvider } from "./helpers/mock-provider.js";
 
 /** Loads a CRM source file without making it part of this package's typecheck. */
@@ -39,13 +41,20 @@ describe("resolveRecipient", () => {
     expect(await resolveRecipient(harness.ctx, CO, "other")).toBeNull();
   });
 
-  it("resolves a member: id to nothing yet, even if a CRM row somehow carried that id", async () => {
+  it("resolves a member: id to its list row with the sender of its client's list, never to a CRM row that carried that id", async () => {
     const store = seed();
-    store.crm_contacts = [contact("member:m1", "Not A Contact", ["m1@x.test"], { phones: ["082 123 4567"] })];
+    store.crm_contacts = [contact("member:m1", "Not A Contact", ["fake@x.test"], { phones: ["082 000 0000"] })];
+    store.audience_members = [member("m1", { name: "Mia", email: "mia@expo.test", phone: MIA }), member("m2", { company_id: "co-2" })];
     const { harness } = await boot({ store });
     expect(recipientKind("member:m1")).toBe("member");
     expect(recipientKind("ada")).toBe("contact");
-    expect(await resolveRecipient(harness.ctx, CO, "member:m1")).toBeNull();
+    expect(await resolveRecipient(harness.ctx, CO, "member:m1")).toEqual({
+      id: "member:m1", kind: "member", name: "Mia", emails: ["mia@expo.test"], phones: [MIA], account_ids: [], senderKey: "company:acme",
+    });
+    expect(await resolveRecipient(harness.ctx, CO, "member:m2")).toBeNull();
+    expect(await resolveRecipient(harness.ctx, CO, "member:nobody")).toBeNull();
+    expect(recipientRef("member:m1")).toBe("member:m1");
+    expect(recipientRef("ada")).toBe("contact:ada");
   });
 
   it("no CRM contact id starts with member: (the CRM makes UUIDs, and canary-... for its canary)", async () => {
@@ -60,7 +69,7 @@ describe("resolveRecipient", () => {
   });
 });
 
-describe("recipientsByEmail and recipientsByPhone (contacts only in Stage 4a)", () => {
+describe("recipientsByEmail and recipientsByPhone", () => {
   it("finds contacts by email, ignoring case and spaces, never deleted or other-company rows", async () => {
     const store = seed();
     store.crm_contacts = [
@@ -83,9 +92,26 @@ describe("recipientsByEmail and recipientsByPhone (contacts only in Stage 4a)", 
     expect(await recipientsByPhone(harness.ctx, CO, "+27821234567", "+27")).toEqual([{ id: "ada", kind: "contact", name: "Ada Lovelace" }]);
     expect(await recipientsByPhone(harness.ctx, CO, "+27839999999", "+27")).toEqual([]);
   });
+
+  it("finds list members by email and by phone after the contacts, in this company only (Stage 4d)", async () => {
+    const store = seed();
+    store.crm_contacts = [contact("ada", "Ada Lovelace", ["ada@acme.test"], { phones: ["082 123 4567"] })];
+    store.audience_members = [
+      member("m1", { name: "Ada on a list", email: "ada@acme.test", phone: MIA }),
+      member("m2", { name: null, email: null, phone: MIA, client_ref: "beta" }),
+      member("m3", { email: "ada@acme.test", company_id: "co-2" }),
+    ];
+    const { harness } = await boot({ store });
+    expect(await recipientsByEmail(harness.ctx, CO, " ADA@acme.test")).toEqual([{ id: "ada", kind: "contact", name: "Ada Lovelace" }, { id: "member:m1", kind: "member", name: "Ada on a list" }]);
+    expect(await recipientsByPhone(harness.ctx, CO, MIA, "+27")).toEqual([
+      { id: "ada", kind: "contact", name: "Ada Lovelace" },
+      { id: "member:m1", kind: "member", name: "Ada on a list" },
+      { id: "member:m2", kind: "member", name: MIA },
+    ]);
+  });
 });
 
-describe("a member: enrollment on the send paths (not resolved yet)", () => {
+describe("a member: enrollment on the send paths whose list row is gone", () => {
   it("email: nothing is sent; the step goes to a person as for a contact with no address", async () => {
     const store = seed();
     store.crm_contacts = [contact("member:m1", "Not A Contact", ["m1@x.test"])];
@@ -94,7 +120,7 @@ describe("a member: enrollment on the send paths (not resolved yet)", () => {
     store.campaign_enrollments!.push(enrollment("e1", "camp-1", "member:m1", { next_due_at: PAST }));
     const { harness } = await boot({ store });
     await harness.runJob("open-due-steps");
-    expect((store.outbox ?? []).filter((row) => String(row.key ?? "").startsWith("campaigns:mail:"))).toHaveLength(0);
+    expect((store.outbox ?? []).filter((row) => row.event === "mail.send.requested")).toHaveLength(0);
     const issues = await harness.ctx.issues.list({ companyId: CO, originKind: "plugin:partnersinbiz.campaigns" });
     expect(issues).toHaveLength(1);
     expect(issues[0]!.description).toContain("no email address in the CRM");

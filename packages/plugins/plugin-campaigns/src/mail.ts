@@ -92,7 +92,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { replyOrigin, sendFailedOrigin } from "./origins.js";
 import { assigneeFields, workOwner } from "./owner.js";
 import { projectForCampaign } from "./projects.js";
-import { recipientsByEmail, resolveRecipient } from "./recipient.js";
+import { recipientRef, recipientsByEmail, resolveRecipient } from "./recipient.js";
 import { resolveEmailSender, senderDisplayName, type EmailSender } from "./sender.js";
 import { announceSuppression, suppressAddress, suppressionPayload } from "./suppress.js";
 import { saveSendRecord } from "./drive.js";
@@ -285,7 +285,8 @@ export async function sendCampaignStep(
     if (firstHeldLog(`${campaign.id}:email:no-sender`)) ctx.logger.warn("Campaign email held: no sender", { campaignId: campaign.id, senderKey: sender.senderKey });
     return "held";
   }
-  if (await isSuppressed(ctx, enrollment.companyId, to, sender.senderKey)) {
+  // A list member is only ever emailed by the sender whose list holds them; a suppressed address never.
+  if ((contact.senderKey && contact.senderKey !== sender.senderKey) || (await isSuppressed(ctx, enrollment.companyId, to, sender.senderKey))) {
     await saveEnrollment(ctx, { ...enrollment, status: "stopped", nextDueAt: null });
     return "stopped";
   }
@@ -480,7 +481,7 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
     title: `${clientPrefix(campaign?.clientRef ? campaign.clientName : null)}${what} not sent: ${step?.subject || (channel === "email" ? "Campaign step" : `${what} step ${enrollment.stepPosition}`)}: ${name}`,
     description: (channel === "email"
       ? [
-        `The Mailbox could not send this campaign email to \`contact:${enrollment.contactId}\`: ${error}`,
+        `The Mailbox could not send this campaign email to \`${recipientRef(enrollment.contactId)}\`: ${error}`,
         "",
         "Fix the cause if you can (reconnect Gmail on the Mailbox page, check the client's sending domain with list-sending-domains, or correct the address on the contact in the CRM), then send it: draft it with `partnersinbiz.mailbox:create-draft` and send it with `send-draft`, or send it from Gmail. Send the text below as written, including the last lines that say who we are and how to unsubscribe: never cut them. Mark this issue **done** to move the contact to the next step, or **cancelled** to stop the campaign for them.",
         "",
@@ -489,7 +490,7 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
           : [`**Subject:** ${hand?.subject ?? step?.subject ?? ""}`, "", hand?.text ?? step?.body ?? ""]),
       ]
       : [
-        `The ${what} message of this campaign step could not be sent to \`contact:${enrollment.contactId}\`: ${error}`,
+        `The ${what} message of this campaign step could not be sent to \`${recipientRef(enrollment.contactId)}\`: ${error}`,
         "",
         `${what} is sent by the plugin, not by hand, and it never repeats a send whose result is unknown: if the provider's log (Twilio console, Monitor, Logs, Messaging) shows it was sent, nothing more is needed. Otherwise fix the cause (the number on the contact in the CRM, or the sender in the Campaigns settings). Mark this issue **done** to move the contact to the next step, or **cancelled** to stop the campaign for them.`,
         "",
@@ -713,13 +714,13 @@ export async function handleReply(ctx: PluginContext, companyId: string, mail: M
     const logged = `\`partnersinbiz.campaigns:log-reply\` (messageId \`${mail.messageId}\``;
     const lines = followUp
       ? [
-        `${name} (\`contact:${enrollment.contactId}\`) replied to campaign "${campaign.name}" (step ${stepPosition}, variant ${variant.toUpperCase()}). Smart sorting read it as **${REPLY_KIND_LABELS[kind!]}** (${pct(confidence)} sure), so the campaign is stopped for this contact.`,
+        `${name} (\`${recipientRef(enrollment.contactId)}\`) replied to campaign "${campaign.name}" (step ${stepPosition}, variant ${variant.toUpperCase()}). Smart sorting read it as **${REPLY_KIND_LABELS[kind!]}** (${pct(confidence)} sure), so the campaign is stopped for this contact.`,
         "",
         `Answer them: read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${mail.messageId}\`), draft the reply with ${draft}, and log it with ${logged}, outcome \`answered\`, mailDraftId). Log the next step on the contact in the CRM, then mark this issue done.`,
         "When you close it, Campaigns checks the reply was answered or a decision was logged; if it reopens, finish what it lists.",
       ]
       : [
-        `${name} (\`contact:${enrollment.contactId}\`) replied to campaign "${campaign.name}". ${reason}`,
+        `${name} (\`${recipientRef(enrollment.contactId)}\`) replied to campaign "${campaign.name}". ${reason}`,
         "",
         `Read it with \`partnersinbiz.mailbox:get-message\` (messageId \`${mail.messageId}\`), then do one of these and mark this issue done:`,
         `- They ask to stop getting these emails: \`partnersinbiz.campaigns:suppress-address\` (email \`${mail.from.email}\`, reason \`unsubscribe\`${campaign.clientRef ? `, client \`${campaign.clientKind ?? "company"}:${campaign.clientRef}\`` : ""}). ${campaign.clientRef ? "Every campaign of this client stops for them" : "Every campaign of PiB's own stops for them"} and the CRM and Mailbox are told.`,
