@@ -50,6 +50,8 @@ const ROWS = [
   "GET /api/tool-gateway/tools",
   "POST /api/tool-gateway/tools/call",
   "POST /api/mcp/project-tools",
+  "GET /api/mcp/plugin-tools",
+  "POST /api/mcp/plugin-tools",
 ];
 
 it("every row of this file is named here, and each is a run row", async () => {
@@ -243,6 +245,44 @@ const manifest = (key: string) => ({
     expect(list.status, JSON.stringify(list.body)).toBe(200);
     expect(list.body.result.tools.map((tool: { name: string }) => tool.name)).toContain("list_projects");
     restricted(await request(server).post("/api/mcp/project-tools")
+      .set("x-test-user", f.users.R).send({ jsonrpc: "2.0", id: 1, method: "initialize" }));
+  });
+
+  it("GET/POST /api/mcp/plugin-tools: his run lists/calls a listed plugin and is refused on an unlisted one; his session is refused", async () => {
+    const f = await fixture();
+    const server = app();
+    const getRun = await request(server).get("/api/mcp/plugin-tools").set("authorization", f.jwt("R"));
+    expect(getRun.status).toBe(405);
+    expect(getRun.headers.allow).toBe("POST");
+    restricted(await request(server).get("/api/mcp/plugin-tools").set("x-test-user", f.users.R));
+
+    const rpc = (who: "O" | "R", body: Record<string, unknown>) => request(server)
+      .post("/api/mcp/plugin-tools")
+      .set("authorization", f.jwt(who))
+      .send({ jsonrpc: "2.0", id: 1, ...body });
+
+    const list = await rpc("R", { method: "tools/list" });
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    const crmEncoded = `${CRM.slice("partnersinbiz.".length)}__read`;
+    expect(list.body.result.tools.map((tool: { name: string }) => tool.name)).toContain(crmEncoded);
+
+    const allowed = await rpc("R", { method: "tools/call", params: { name: crmEncoded, arguments: {} } });
+    expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
+    expect(allowed.body.result.isError).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(1);
+
+    const denied = await rpc("R", { method: "tools/call", params: { name: `${WIKI}:read`, arguments: {} } });
+    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    expect(denied.body.result.isError).toBe(true);
+    expect(denied.body.result.content[0].text).toContain("MEMBER_RESTRICTED");
+    expect(call).toHaveBeenCalledTimes(1);
+
+    const ownerAllowed = await rpc("O", { method: "tools/call", params: { name: `${WIKI}:read`, arguments: {} } });
+    expect(ownerAllowed.status, JSON.stringify(ownerAllowed.body)).toBe(200);
+    expect(ownerAllowed.body.result.isError).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    restricted(await request(server).post("/api/mcp/plugin-tools")
       .set("x-test-user", f.users.R).send({ jsonrpc: "2.0", id: 1, method: "initialize" }));
   });
 });

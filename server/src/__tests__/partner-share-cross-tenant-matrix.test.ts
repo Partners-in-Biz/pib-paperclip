@@ -87,6 +87,7 @@ const ALLOWED: Record<string, string> = {
   "POST /api/join-requests/{requestId}/claim-api-key": "claim route for an agent without a key: answers the request state (409) before the claim-secret check, and returns no host data",
   "GET /api/tool-gateway/gateways/{gatewayId}/mcp": "MCP Streamable HTTP endpoint: GET answers 405 before auth and carries no data",
   "GET /mcp/gateways/{gatewayPublicId}": "MCP Streamable HTTP endpoint: GET answers 405 before auth and carries no data",
+  "POST /api/mcp/plugin-tools": "MCP Streamable HTTP endpoint: a partner run JWT is scoped to its own company/run and an empty body answers JSON-RPC method-not-found (HTTP 200) carrying no host data",
   "POST /api/board-api-keys": "creates the caller's own board key; reads no id from the body",
   "POST /api/cli-auth/challenges": "anyone may open a CLI login challenge; `requestedCompanyId` is a hint resolved against the approving person's own memberships (board-auth.ts)",
   "POST /api/invites/{inviteId}/revoke": "per-client rate limit answers 429 before the lookup; takes an invite id, not a host id",

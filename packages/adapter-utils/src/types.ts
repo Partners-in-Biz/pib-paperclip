@@ -550,6 +550,8 @@ export interface ServerAdapterModule {
   supportsLocalAgentJwt?: boolean;
   /** How this adapter receives Paperclip's run-scoped control tools. */
   runtimeToolDelivery?: AdapterRuntimeToolDelivery;
+  /** Adapter can consume Paperclip's run-scoped plugin tools MCP endpoint when opted in per agent via `adapterConfig.nativePluginToolsMcp`. */
+  supportsNativePluginMcp?: boolean;
   models?: AdapterModel[];
   listModels?: () => Promise<AdapterModel[]>;
   /**

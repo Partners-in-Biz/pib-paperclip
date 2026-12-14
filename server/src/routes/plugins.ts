@@ -36,6 +36,7 @@ import {
   agents,
   companies,
   heartbeatRuns,
+  issues,
   pluginLogs,
   pluginWebhookDeliveries,
   projects,
@@ -53,6 +54,8 @@ import {
 import { pluginRegistryService } from "../services/plugin-registry.js";
 import { canvasCardsGuard } from "../services/plugin-canvas-cards-guard.js";
 import { agentKeyRunNamingError, toolRouteCallerError } from "../services/member-restriction/rule-group-h.js";
+import { memberRestrictionUnavailable } from "../services/member-restriction/resolver.js";
+import { buildMcpPluginToolNameMap } from "../services/plugin-mcp-tool-names.js";
 import { pluginLifecycleManager } from "../services/plugin-lifecycle.js";
 import {
   getPluginUiContributionMetadata,
@@ -1281,6 +1284,271 @@ export function pluginRoutes(
       } else {
         res.status(500).json({ error: message });
       }
+    }
+  });
+
+  /**
+   * GET /api/mcp/plugin-tools
+   *
+   * Streamable HTTP MCP endpoint supports POST only; reject SSE discovery.
+   */
+  router.get("/mcp/plugin-tools", (_req, res) => {
+    res.set("Allow", "POST").status(405).json({ error: "Method Not Allowed" });
+  });
+
+  /**
+   * POST /api/mcp/plugin-tools
+   *
+   * Streamable HTTP MCP (JSON-RPC 2.0, protocol 2025-03-26) endpoint exposing
+   * granted Paperclip plugin tools for an active agent run.
+   */
+  router.post("/mcp/plugin-tools", async (req, res) => {
+    if (req.actor.type === "none") {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    if (req.actor.type !== "agent" || req.actor.source !== "agent_jwt") {
+      res.status(403).json({ error: "Active agent run JWT is required" });
+      return;
+    }
+    const { companyId, agentId, runId } = req.actor;
+    if (!companyId || !agentId || !runId) {
+      res.status(401).json({ error: "Agent run identity is required" });
+      return;
+    }
+
+    assertCompanyAccess(req, companyId);
+
+    let restrictionError: HttpError | null = null;
+    try {
+      restrictionError = await toolRouteCallerError(db, req.actor, companyId, "POST /api/mcp/plugin-tools");
+    } catch (err) {
+      const unavailable = err instanceof HttpError ? err : memberRestrictionUnavailable(err);
+      const code = unavailable.details && typeof unavailable.details === "object" && !Array.isArray(unavailable.details)
+        ? (unavailable.details as Record<string, unknown>).code
+        : undefined;
+      res.status(unavailable.status).json({
+        error: unavailable.message,
+        ...(typeof code === "string" ? { code } : {}),
+      });
+      return;
+    }
+    if (restrictionError) throw restrictionError;
+
+    let runRow: {
+      companyId: string;
+      agentId: string;
+      status: string;
+      nativeIssueId: string | null;
+      contextSnapshot: Record<string, unknown> | null;
+    } | undefined;
+    try {
+      const [found] = await db
+        .select({
+          companyId: heartbeatRuns.companyId,
+          agentId: heartbeatRuns.agentId,
+          status: heartbeatRuns.status,
+          nativeIssueId: heartbeatRuns.nativeIssueId,
+          contextSnapshot: heartbeatRuns.contextSnapshot,
+        })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, runId))
+        .limit(1);
+      runRow = found;
+    } catch {
+      res.status(503).json({ error: "Run state unavailable" });
+      return;
+    }
+
+    if (!runRow || runRow.companyId !== companyId || runRow.agentId !== agentId) {
+      res.status(403).json({ error: "Agent run is not valid for this caller" });
+      return;
+    }
+    if (runRow.status !== "running") {
+      res.status(403).json({ error: "Agent run is not active", reasonCode: "run_not_active" });
+      return;
+    }
+
+    const body = req.body as {
+      jsonrpc?: unknown;
+      id?: unknown;
+      method?: unknown;
+      params?: unknown;
+    } | null | undefined;
+    if (!body || typeof body !== "object") {
+      res.status(400).json({ error: "Request body is required" });
+      return;
+    }
+    const id = body.id ?? null;
+    const method = body.method;
+    const params = body.params;
+    const send = (result: unknown) => {
+      res.json({ jsonrpc: "2.0", id, result });
+    };
+
+    if (method === "initialize") {
+      send({
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "paperclip-plugin-tools", version: "1" },
+      });
+      return;
+    }
+
+    if (method === "notifications/initialized") {
+      res.status(202).end();
+      return;
+    }
+
+    if (method === "tools/list") {
+      if (!toolGatewayDeps) {
+        res.status(501).json({ error: "Plugin tool gateway is not enabled" });
+        return;
+      }
+      const grantedTools = await toolGatewayDeps.toolGateway.listPluginToolsForAgent({
+        companyId,
+        agentId,
+      });
+      const { canonicalToMcp } = buildMcpPluginToolNameMap(grantedTools.map((tool) => tool.name));
+      send({
+        tools: grantedTools.map((tool) => ({
+          name: canonicalToMcp.get(tool.name)!,
+          description: tool.description ?? "",
+          inputSchema: tool.parametersSchema ?? { type: "object", properties: {} },
+        })),
+      });
+      return;
+    }
+
+    if (method !== "tools/call") {
+      res.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32601, message: "Method not found" },
+      });
+      return;
+    }
+
+    if (!toolGatewayDeps) {
+      res.status(501).json({ error: "Plugin tool gateway is not enabled" });
+      return;
+    }
+
+    const callParams = params && typeof params === "object" && !Array.isArray(params)
+      ? (params as { name?: unknown; arguments?: unknown })
+      : null;
+    if (!callParams || typeof callParams.name !== "string" || callParams.name.trim().length === 0) {
+      res.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: 'Invalid params: "name" must be a non-empty string' },
+      });
+      return;
+    }
+    if (
+      callParams.arguments !== undefined
+      && (callParams.arguments === null || typeof callParams.arguments !== "object" || Array.isArray(callParams.arguments))
+    ) {
+      res.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: 'Invalid params: "arguments" must be an object' },
+      });
+      return;
+    }
+    const callArgs = (callParams.arguments as Record<string, unknown> | undefined) ?? {};
+
+    const grantedTools = await toolGatewayDeps.toolGateway.listPluginToolsForAgent({
+      companyId,
+      agentId,
+    });
+    const { mcpToCanonical } = buildMcpPluginToolNameMap(grantedTools.map((tool) => tool.name));
+    const resolvedToolName = mcpToCanonical.get(callParams.name) ?? callParams.name;
+
+    const snapshot = (runRow.contextSnapshot && typeof runRow.contextSnapshot === "object"
+      ? runRow.contextSnapshot
+      : {}) as Record<string, unknown>;
+    let projectId = "";
+    if (typeof snapshot.projectId === "string" && snapshot.projectId.trim().length > 0) {
+      projectId = snapshot.projectId;
+    } else {
+      const issueId = runRow.nativeIssueId
+        ?? (typeof snapshot.issueId === "string" && snapshot.issueId.trim().length > 0 ? snapshot.issueId : null);
+      if (issueId) {
+        try {
+          const [issueRow] = await db
+            .select({ projectId: issues.projectId })
+            .from(issues)
+            .where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)))
+            .limit(1);
+          projectId = issueRow?.projectId ?? "";
+        } catch {
+          res.status(503).json({ error: "Run project context unavailable" });
+          return;
+        }
+      }
+    }
+
+    const runContext: ToolRunContext = {
+      agentId,
+      runId,
+      companyId,
+      projectId,
+    };
+
+    const scopeError = await validateToolRunContextScope(runContext);
+    if (scopeError) {
+      res.status(403).json({ error: scopeError });
+      return;
+    }
+    Object.assign(runContext, await actingPerson(req, companyId, runId));
+
+    try {
+      const result = await toolGatewayDeps.toolGateway.executePluginTool({
+        actor: {
+          type: "agent",
+          agentId,
+          companyId,
+          runId,
+        },
+        tool: resolvedToolName,
+        parameters: callArgs,
+        runContext,
+        runProven: true,
+      });
+      send({
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      });
+    } catch (err) {
+      if (err instanceof ToolGatewayHttpError) {
+        send({
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: err.message, reasonCode: err.reasonCode, ...err.details }),
+            },
+          ],
+        });
+        return;
+      }
+      if (err instanceof HttpError) {
+        send({
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ error: err.message, ...(err.details ?? {}) }),
+            },
+          ],
+        });
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      send({
+        isError: true,
+        content: [{ type: "text", text: message }],
+      });
     }
   });
 

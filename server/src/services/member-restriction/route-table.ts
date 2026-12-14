@@ -538,6 +538,8 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
   { method: "GET", path: "/api/tool-gateway/tools", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/tool-gateway/tools/call", class: "run", test: TOOL_ROUTES_TEST },
   { method: "POST", path: "/api/mcp/project-tools", class: "run", test: TOOL_ROUTES_TEST },
+  { method: "GET", path: "/api/mcp/plugin-tools", class: "run", test: TOOL_ROUTES_TEST },
+  { method: "POST", path: "/api/mcp/plugin-tools", class: "run", test: TOOL_ROUTES_TEST },
   // Opt-in personal connectors for a restricted member's own browser session
   // (`restricted_allow_personal_connectors = true`). Every handler calls
   // `personalConnectorsBinding` / `assertPersonalConnectorForBinding` first,
