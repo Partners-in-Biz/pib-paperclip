@@ -434,7 +434,7 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
                 <div style={{ display: "grid", gap: 2 }}>
                   <span style={{ overflowWrap: "anywhere" }}>{l.description}</span>
                   <span style={{ fontSize: 12, color: tokens.muted, overflowWrap: "anywhere" }}>{lineBreakdown(l, cur, taxShort(l.taxCode, codes))}{l.fromTime ? " · from time" : ""}</span>
-                  <LineSource line={l} onView={() => viewSource(call, "billing.invoice-line-source-file", inv.id, l.id)} />
+                  <LineSource line={l} onView={detail.readOnly ? undefined : () => viewSource(call, "billing.invoice-line-source-file", inv.id, l.id)} />
                 </div>
                 <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
                   <span style={{ fontVariantNumeric: "tabular-nums" }}>{money(inv.pricesIncludeVat ? l.grossMinor : l.netMinor, cur)}</span>

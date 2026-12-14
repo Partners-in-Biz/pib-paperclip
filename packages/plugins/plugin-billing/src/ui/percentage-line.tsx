@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, Dispatch, SetStateAction } from "react";
 import { Field, Input, Select, errorText, tokens } from "@partnersinbiz/pib-plugin-ui";
 import { FilePicker, Muted, SmallButton, minorToInput, money, openUrl, toMinor, tryMinor, useBilling } from "./parts.js";
 import type { Call } from "./parts.js";
@@ -116,7 +116,7 @@ export function KindToggle({ value, onChange }: { value: "fixed" | "percentage";
 /** Base type, base amount, rate, live computed amount, and the supporting source. */
 export function PercentageFields({ draft, onChange, cur, kind, documentId, storedFile, storedFileName, disabled }: {
   draft: PercentDraft;
-  onChange: (next: PercentDraft) => void;
+  onChange: Dispatch<SetStateAction<PercentDraft>>;
   cur: string;
   kind: "invoice" | "quote";
   documentId: string;
@@ -144,7 +144,7 @@ export function PercentageFields({ draft, onChange, cur, kind, documentId, store
       </div>
       <div aria-live="polite" style={{ fontSize: 13, color: tokens.muted, ...wrap }}>
         {computed != null && bp != null
-          ? <>Line amount: <strong style={{ color: tokens.fg, fontVariantNumeric: "tabular-nums" }}>{money(computed, cur)}</strong> ({rateLabel(bp)} of {money(baseMinor ?? 0, cur)}). VAT is added by the line's VAT code.</>
+          ? <>Line amount: <strong style={{ color: tokens.fg, fontVariantNumeric: "tabular-nums" }}>{money(computed, cur)}</strong> ({rateLabel(bp)} of {money(baseMinor ?? 0, cur)}). VAT follows the line's VAT code.</>
           : "Enter the base amount and the rate to see the line amount."}
       </div>
       <div style={{ display: "grid", gap: 6, minWidth: 0 }}>
@@ -152,7 +152,7 @@ export function PercentageFields({ draft, onChange, cur, kind, documentId, store
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
           {r2 ? (
             <FilePicker label={draft.file || showStored ? "Replace file" : "Upload file"} accept={SOURCE_ACCEPT} disabled={disabled} onFile={(file) => {
-              uploadSource(call, kind, documentId, file).then((f) => onChange({ ...draft, file: f, fileMode: "replace" })).catch((error: unknown) => say(errorText(error)));
+              uploadSource(call, kind, documentId, file).then((f) => onChange((prev) => ({ ...prev, file: f, fileMode: "replace" }))).catch((error: unknown) => say(errorText(error)));
             }} />
           ) : <Muted>Set up the private R2 bucket in Billing settings to upload a file; a link or reference works without it.</Muted>}
           {draft.fileMode === "replace" && draft.file ? <span style={{ fontSize: 12, ...wrap }}>{draft.file.fileName}</span> : null}
@@ -181,7 +181,7 @@ export function lineBreakdown(l: Line, cur: string, tax: string): string {
 }
 
 /** Sources of a rendered percentage line: label, reference, a safe external link, and a "View source" button for the file. */
-export function LineSource({ line, onView }: { line: Line; onView: () => Promise<void> }) {
+export function LineSource({ line, onView }: { line: Line; onView?: () => Promise<void> }) {
   const { say } = useBilling();
   if (line.lineKind !== "percentage") return null;
   const safe = line.sourceUrl && /^https:\/\//i.test(line.sourceUrl) ? line.sourceUrl : null;
@@ -191,7 +191,7 @@ export function LineSource({ line, onView }: { line: Line; onView: () => Promise
       <span style={wrap}>Source: {name}</span>
       {line.sourceRef && line.sourceRef !== name ? <span style={wrap}>· Ref {line.sourceRef}</span> : null}
       {line.hasSourceFile && line.sourceFileName && line.sourceFileName !== name ? <span style={wrap}>· File {line.sourceFileName}</span> : null}
-      {line.hasSourceFile ? <SmallButton onClick={() => void onView().catch((e: unknown) => say(errorText(e)))}>View source</SmallButton> : null}
+      {line.hasSourceFile && onView ? <SmallButton onClick={() => void onView().catch((e: unknown) => say(errorText(e)))}>View source</SmallButton> : null}
       {safe ? <a href={safe} target="_blank" rel="noopener noreferrer" style={{ color: tokens.fg, ...wrap }}>Open link</a> : null}
     </div>
   );
