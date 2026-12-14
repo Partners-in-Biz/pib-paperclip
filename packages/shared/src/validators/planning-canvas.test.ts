@@ -37,6 +37,8 @@ const typedPayload: Partial<Record<PlanningCanvasNodeKind, Record<string, unknow
   timeline: { data: { source: { kind: "projects" }, scale: "week", range: { from: "2026-11-01", to: "2026-12-01" } } },
   embed: { data: { plugin: "pib.studio", type: "card", props: { label: "x" } } },
   weblink: { data: { url: "https://example.com/page" } },
+  file: { data: { assetId: UUID, name: "plan.pdf", mime: "application/pdf", size: 1024 } },
+  chart: { data: { type: "bar", tableKey: "table_1", labelColumnId: "c1", valueColumnIds: ["c2"] } },
   markdown: { data: { markdown: "# Plan\n\n```mermaid\nflowchart TD\nA-->B\n```" } },
 };
 
@@ -276,5 +278,57 @@ describe("planningCanvasHandoffSchema instruction (PAR-15443)", () => {
     expect(planningCanvasHandoffSchema.safeParse(base).success).toBe(true);
     expect(planningCanvasHandoffSchema.safeParse({ ...base, instruction: "x".repeat(4000) }).success).toBe(true);
     expect(planningCanvasHandoffSchema.safeParse({ ...base, instruction: "x".repeat(4001) }).success).toBe(false);
+  });
+});
+
+describe("file, chart and slideOrder (wave 2 / 0)", () => {
+  const file = (data: Record<string, unknown>) => planningCanvasItemInputSchema.safeParse(nodeItem("file", { data }));
+  const chart = (data: Record<string, unknown>) => planningCanvasItemInputSchema.safeParse(nodeItem("chart", { data }));
+  const okFile = { assetId: UUID, name: "a.png", mime: "image/png", size: 0 };
+  const okChart = { type: "pie", tableKey: "t1", labelColumnId: "c1", valueColumnIds: ["c2"] };
+
+  it("validates file data per field", () => {
+    expect(file(okFile).success).toBe(true);
+    expect(file({ ...okFile, page: 1 }).success).toBe(true);
+    expect(file({ ...okFile, assetId: "not-a-uuid" }).success).toBe(false);
+    expect(file({ ...okFile, name: "" }).success).toBe(false);
+    expect(file({ ...okFile, name: "x".repeat(256) }).success).toBe(false);
+    expect(file({ ...okFile, mime: "x".repeat(256) }).success).toBe(false);
+    expect(file({ ...okFile, size: -1 }).success).toBe(false);
+    expect(file({ ...okFile, size: 1.5 }).success).toBe(false);
+    expect(file({ ...okFile, page: 0 }).success).toBe(false);
+    expect(file({ ...okFile, url: "https://x.test/a" }).success).toBe(false);
+    expect(file({ name: "a" }).success).toBe(false);
+  });
+
+  it("validates chart data per field", () => {
+    expect(chart(okChart).success).toBe(true);
+    expect(chart({ ...okChart, title: "x".repeat(200) }).success).toBe(true);
+    expect(chart({ ...okChart, type: "radar" }).success).toBe(false);
+    expect(chart({ ...okChart, tableKey: "" }).success).toBe(false);
+    expect(chart({ ...okChart, valueColumnIds: [] }).success).toBe(false);
+    expect(chart({ ...okChart, valueColumnIds: Array.from({ length: 9 }, (_, i) => `c${i}`) }).success).toBe(false);
+    expect(chart({ ...okChart, valueColumnIds: Array.from({ length: 8 }, (_, i) => `c${i}`) }).success).toBe(true);
+    expect(chart({ ...okChart, title: "x".repeat(201) }).success).toBe(false);
+    expect(chart({ ...okChart, extra: 1 }).success).toBe(false);
+  });
+
+  it("slideOrder: int >= 0, frame only", () => {
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("frame", { slideOrder: 0 })).success).toBe(true);
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("frame", { slideOrder: 3 })).success).toBe(true);
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("frame", { slideOrder: -1 })).success).toBe(false);
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("frame", { slideOrder: 1.5 })).success).toBe(false);
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("sticky", { slideOrder: 0 })).success).toBe(false);
+    expect(planningCanvasItemInputSchema.safeParse(nodeItem("file", { data: okFile, slideOrder: 0 })).success).toBe(false);
+  });
+
+  it("leaves an existing payload unchanged (no slideOrder added, output identical)", () => {
+    const old = nodeItem("sticky", { links: [{ type: "issue", issueId: UUID }] });
+    const parsed = planningCanvasItemInputSchema.safeParse(old);
+    expect(parsed.success && JSON.stringify(parsed.data)).toBe(JSON.stringify(old));
+    const frame = nodeItem("frame");
+    const parsedFrame = planningCanvasItemInputSchema.safeParse(frame);
+    expect(parsedFrame.success && JSON.stringify(parsedFrame.data)).toBe(JSON.stringify(frame));
+    expect(parsedFrame.success && "slideOrder" in parsedFrame.data).toBe(false);
   });
 });

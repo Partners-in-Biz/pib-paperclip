@@ -8,6 +8,7 @@ import {
   PLANNING_CANVAS_ITEM_TYPES,
   PLANNING_CANVAS_LIMITS,
   PLANNING_CANVAS_MEMBER_ACCESS,
+  PLANNING_CANVAS_CHART_TYPES,
   PLANNING_CANVAS_NODE_KINDS,
   PLANNING_CANVAS_PARTNER_ACCESS,
   PLANNING_CANVAS_REF_NODE_KINDS,
@@ -242,6 +243,22 @@ export const planningCanvasWebLinkDataSchema = z.strictObject({
     .optional(),
 });
 
+export const planningCanvasFileDataSchema = z.strictObject({
+  assetId: z.string().uuid(),
+  name: z.string().min(1).max(255),
+  mime: z.string().min(1).max(255),
+  size: z.number().int().min(0),
+  page: z.number().int().min(1).optional(),
+});
+
+export const planningCanvasChartDataSchema = z.strictObject({
+  type: z.enum(PLANNING_CANVAS_CHART_TYPES),
+  tableKey: planningCanvasItemKeySchema,
+  labelColumnId: z.string().min(1).max(100),
+  valueColumnIds: z.array(z.string().min(1).max(100)).min(1).max(8),
+  title: z.string().max(200).optional(),
+});
+
 const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   table: planningCanvasTableDataSchema,
   kanban: planningCanvasKanbanDataSchema,
@@ -249,6 +266,8 @@ const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   markdown: planningCanvasMarkdownDataSchema,
   embed: planningCanvasEmbedDataSchema,
   weblink: planningCanvasWebLinkDataSchema,
+  file: planningCanvasFileDataSchema,
+  chart: planningCanvasChartDataSchema,
 };
 
 export const planningCanvasTypedDataSchema = z.union([
@@ -258,6 +277,8 @@ export const planningCanvasTypedDataSchema = z.union([
   planningCanvasMarkdownDataSchema,
   planningCanvasEmbedDataSchema,
   planningCanvasWebLinkDataSchema,
+  planningCanvasFileDataSchema,
+  planningCanvasChartDataSchema,
 ]);
 
 const pointSchema = z.strictObject({ x: z.number().finite(), y: z.number().finite() });
@@ -277,6 +298,7 @@ const nodeShape = {
   links: z.array(planningCanvasIssueLinkSchema).max(L.linksMax).optional(),
   ref: planningCanvasRefSchema.optional(),
   data: planningCanvasTypedDataSchema.optional(),
+  slideOrder: z.number().int().min(0).optional(),
   legacyId: z.unknown().optional(),
 };
 const connectorShape = {
@@ -295,7 +317,10 @@ const strokeShape = {
   legacyId: z.unknown().optional(),
 };
 
-function refineNode(node: { kind: PlanningCanvasNodeKind; ref?: unknown; data?: unknown }, ctx: z.RefinementCtx) {
+function refineNode(node: { kind: PlanningCanvasNodeKind; ref?: unknown; data?: unknown; slideOrder?: number }, ctx: z.RefinementCtx) {
+  if (node.slideOrder !== undefined && node.kind !== "frame") {
+    ctx.addIssue({ code: "custom", message: `${node.kind} node takes no slideOrder`, path: ["slideOrder"] });
+  }
   const isRefKind = (PLANNING_CANVAS_REF_NODE_KINDS as readonly string[]).includes(node.kind);
   if (isRefKind && node.ref === undefined) ctx.addIssue({ code: "custom", message: `${node.kind} node needs ref`, path: ["ref"] });
   if (!isRefKind && node.ref !== undefined) ctx.addIssue({ code: "custom", message: `${node.kind} node takes no ref`, path: ["ref"] });

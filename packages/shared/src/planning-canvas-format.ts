@@ -19,6 +19,8 @@ import {
   type PlanningCanvasTableData,
   type PlanningCanvasTimelineData,
   type PlanningCanvasWebLinkData,
+  type PlanningCanvasFileData,
+  type PlanningCanvasChartData,
   isKnownPlanningCanvasNodeKind,
 } from "./types/planning-canvas.js";
 
@@ -139,6 +141,18 @@ export function webLinkExportLabel(node: PlanningCanvasNodeFields): string {
   return webLinkUrl(node) || "(no url)";
 }
 
+/** File export label: the stored name as text. A partner read has no name, so it falls back to the untitled label. */
+function fileExportLabel(node: PlanningCanvasNodeFields): string {
+  const name = (node.data as Partial<PlanningCanvasFileData> | undefined)?.name;
+  return (typeof name === "string" && oneLine(name)) || "(untitled file)";
+}
+
+/** Chart export label: its title, else "Chart". Text only. */
+function chartExportLabel(node: PlanningCanvasNodeFields): string {
+  const title = (node.data as Partial<PlanningCanvasChartData> | undefined)?.title;
+  return (typeof title === "string" && oneLine(title)) || "Chart";
+}
+
 /** Kinds whose export shows ids or a URL only, never stored text. */
 const ID_ONLY_EXPORT_KINDS = new Set<string>(["embed", "weblink"]);
 
@@ -146,6 +160,8 @@ const ID_ONLY_EXPORT_KINDS = new Set<string>(["embed", "weblink"]);
 function exportNodeLabel(node: PlanningCanvasNodeFields, refs: PlanningCanvasRefMap): string {
   if (node.kind === "embed") return embedExportLabel(node);
   if (node.kind === "weblink") return webLinkExportLabel(node);
+  if (node.kind === "file") return fileExportLabel(node);
+  if (node.kind === "chart") return chartExportLabel(node);
   return planningCanvasNodeLabel(node, refs);
 }
 
@@ -196,6 +212,16 @@ function nodeBodyLines(node: PlanningCanvasNodeFields, quoteMarkdown = true): st
     case "weblink": {
       const url = webLinkUrl(node);
       return url ? [url] : [];
+    }
+    case "file": {
+      const data = node.data as Partial<PlanningCanvasFileData> | undefined;
+      if (typeof data?.mime !== "string" || typeof data.size !== "number") return [];
+      return [`${oneLine(data.mime)}, ${data.size} bytes`];
+    }
+    case "chart": {
+      const data = node.data as Partial<PlanningCanvasChartData> | undefined;
+      if (typeof data?.type !== "string" || typeof data.tableKey !== "string") return [];
+      return [`${oneLine(data.type)} chart of table ${codeSpan(data.tableKey)}`];
     }
     default:
       return node.content ? node.content.split(/\r?\n/) : [];
