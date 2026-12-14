@@ -98,6 +98,8 @@ export const DRIVE_TOOLS: PluginToolDeclaration[] = [
       projectId: text("The Paperclip project whose Drive folder holds the file.", 100),
       fileId: text("The Google Drive file id (from the file's Drive link), not a name or URL.", 200),
     }),
+    // PAR-19577: its checks wait on Drive (folder look-up, file and parent metadata) before the job starts.
+    timeoutMs: DRIVE_TOOL_TIMEOUT_MS,
   },
   {
     name: "drive_files_list",

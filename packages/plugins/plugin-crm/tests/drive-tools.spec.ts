@@ -63,6 +63,14 @@ describe("Drive folder tools", () => {
     expect(DRIVE_TOOLS[7].description).toContain("read-only");
   });
 
+  it("declares a 25 s timeout on every tool that waits on Drive, so the gateway uses it with no caller timeoutMs (PAR-19577)", () => {
+    const declared = Object.fromEntries(DRIVE_TOOLS.map((t) => [t.name, t.timeoutMs]));
+    // The gateway's resolveToolTimeoutMs uses a plugin tool's declared timeoutMs when the call sends none
+    // (server/src/__tests__/plugin-tool-declared-timeout.test.ts); undeclared tools get its 10 s default.
+    for (const name of ["drive_folder_ensure", "drive_file_save", "drive_file_fetch", "drive_files_list", "drive_file_trash"]) expect(declared[name], name).toBe(25_000);
+    console.log("drive_file_fetch declared timeoutMs:", declared.drive_file_fetch);
+  });
+
   it("the drive_file_save subfolder enum is the drive's own names (client first, then product), with no numbered folder anywhere in the Drive tool text", () => {
     const subfolder = (DRIVE_TOOLS[2].parametersSchema as any).properties.subfolder;
     expect(subfolder.enum).toEqual([...DRIVE_SUBFOLDERS]);
