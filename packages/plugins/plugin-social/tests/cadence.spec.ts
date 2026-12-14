@@ -69,6 +69,22 @@ describe("cadenceGaps", () => {
     expect(days[0]!.free.map((f) => f.time)).toEqual(["18:00"]);
   });
 
+  it("a scope counts only the chosen accounts: others have no target and no free slots", () => {
+    const three = [...accounts, { id: "ig", platform: "instagram", name: "Instagram (other)" }];
+    const c = base({ accountIds: ["fb", "li"] });
+    const days = cadenceGaps(c, three, [], NOW, TZ);
+    expect(days[0]!.accounts.map((a) => a.id)).toEqual(["fb", "li"]);
+    expect(days.flatMap((d) => d.free.flatMap((f) => f.accountIds))).not.toContain("ig");
+    expect(days.reduce((n, d) => n + d.free.reduce((m, f) => m + f.accountIds.length, 0), 0)).toBe(2 * 3 * days.length);
+    const onlyIg = cadenceGaps(base({ accountIds: ["zz"] }), three, [], NOW, TZ);
+    expect(onlyIg).toEqual([]);
+  });
+
+  it("an empty scope is today's behaviour", () => {
+    expect(base().accountIds).toEqual([]);
+    expect(cadenceGaps(base({ accountIds: [] }), accounts, [], NOW, TZ)).toEqual(cadenceGaps(base(), accounts, [], NOW, TZ));
+  });
+
   it("the issue section names the slots, the accounts and the rule against copies", () => {
     const c = base();
     const text = cadenceSection(c, cadenceGaps(c, accounts, [], NOW, TZ), new Map(accounts.map((a) => [a.id, a.name]))).join("\n");

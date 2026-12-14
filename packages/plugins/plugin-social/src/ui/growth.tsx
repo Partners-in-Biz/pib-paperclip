@@ -182,7 +182,7 @@ interface CadenceDay {
   free: Array<{ time: string; accounts: string[] }>;
 }
 interface CadenceData {
-  cadence: { postsPerDay: number; perPlatform: Record<string, number>; days: number[]; windowStart: string; windowEnd: string; lookaheadDays: number } | null;
+  cadence: { postsPerDay: number; perPlatform: Record<string, number>; days: number[]; windowStart: string; windowEnd: string; lookaheadDays: number; accountIds?: string[] } | null;
   summary: string;
   days: CadenceDay[];
 }
@@ -193,7 +193,7 @@ const WEEK_NAME = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
  * The scope's posting cadence: posts a day per account (a number per platform where it differs), the days and the hours.
  * The daily calendar check counts each account's posts against it and gives the Social agent the free slots.
  */
-function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) {
+export function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) {
   const [data, setData] = useState<CadenceData | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
@@ -203,10 +203,12 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
   const [start, setStart] = useState("07:00");
   const [end, setEnd] = useState("19:00");
   const [ahead, setAhead] = useState("2");
+  const [accountIds, setAccountIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const fill = (next: CadenceData) => {
     setData(next);
     const c = next.cadence;
+    setAccountIds(c?.accountIds ?? []);
     if (!c) return;
     setPerDay(String(c.postsPerDay));
     setPerPlatform(Object.fromEntries(Object.entries(c.perPlatform).map(([k, v]) => [k, String(v)])));
@@ -230,7 +232,7 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
     try {
       const params = clear
         ? { ...scopeParams(snapshot), clear: true }
-        : { ...scopeParams(snapshot), postsPerDay: Number(perDay), perPlatform: Object.fromEntries(Object.entries(perPlatform).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])), days, windowStart: start, windowEnd: end, lookaheadDays: Number(ahead) };
+        : { ...scopeParams(snapshot), postsPerDay: Number(perDay), perPlatform: Object.fromEntries(Object.entries(perPlatform).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, Number(v)])), days, windowStart: start, windowEnd: end, lookaheadDays: Number(ahead), accountIds };
       fill((await run("social.set-cadence", params)) as CadenceData);
       setSaved(clear ? "Cadence cleared." : "Cadence saved. The daily calendar check fills the gaps from tomorrow morning.");
     } catch (e) {
@@ -239,7 +241,7 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
       setBusy(false);
     }
   };
-  const perDayTotal = platforms.length ? snapshot.accounts.filter((a) => a.status !== "disabled").reduce((n, a) => n + Number(perPlatform[a.platform]?.trim() ? perPlatform[a.platform] : perDay || 0), 0) : 0;
+  const perDayTotal = platforms.length ? snapshot.accounts.filter((a) => a.status !== "disabled" && (!accountIds.length || accountIds.includes(a.id))).reduce((n, a) => n + Number(perPlatform[a.platform]?.trim() ? perPlatform[a.platform] : perDay || 0), 0) : 0;
   return (
     <Card>
       <strong style={{ fontSize: 13 }}>Posting cadence for {scopeName(snapshot)}</strong>
@@ -273,6 +275,17 @@ function CadenceCard({ snapshot, run }: { snapshot: Snapshot; run: RunAction }) 
         })}
         {platforms.length ? <Muted>About {perDayTotal} account-posts a day ({platforms.length} platform{platforms.length === 1 ? "" : "s"}).</Muted> : <Muted>No connected accounts in this scope yet.</Muted>}
       </Row>
+      {snapshot.accounts.some((a) => a.status !== "disabled") ? <Row style={{ flexWrap: "wrap", gap: 6 }}>
+        <Muted>Counts these accounts (none picked = all):</Muted>
+        {snapshot.accounts.filter((a) => a.status !== "disabled").map((a) => {
+          const on = accountIds.includes(a.id);
+          return (
+            <button key={a.id} type="button" disabled={!isPerson} aria-pressed={on} onClick={() => setAccountIds(on ? accountIds.filter((x) => x !== a.id) : [...accountIds, a.id])} style={{ ...chipStyle(on), cursor: isPerson ? "pointer" : "default", fontFamily: "inherit" }}>
+              {platformLabel(a.platform)} ({a.displayName})
+            </button>
+          );
+        })}
+      </Row> : null}
       {isPerson ? (
         <Row>
           <Button type="button" disabled={busy} onClick={() => void save(false)}>Save cadence</Button>
