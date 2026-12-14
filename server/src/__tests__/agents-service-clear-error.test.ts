@@ -68,6 +68,29 @@ describeEmbeddedPostgres("agent service clearError", () => {
     expect(run).toMatchObject({ status: "succeeded", resultJson: { summary: "history stays" } });
   });
 
+  it("keeps task sessions across a switch between two local adapters so switching back resumes them (PAR-19458)", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const config = { model: "claude-sonnet-4-6", cwd: "/tmp/adapter-round-trip" };
+    await db.insert(companies).values({ id: companyId, name: "Round trip", issuePrefix: `T${companyId.slice(0, 6).toUpperCase()}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Round trip QA", role: "engineer", adapterType: "claude_local", adapterConfig: config });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, invocationSource: "on_demand", status: "succeeded" });
+    await db.insert(agentTaskSessions).values({ companyId, agentId, adapterType: "claude_local", taskKey: "issue:round-trip", sessionDisplayId: "claude-session", lastRunId: runId });
+    await db.insert(agentRuntimeState).values({ companyId, agentId, adapterType: "claude_local", sessionId: "claude-session", stateJson: {}, lastRunId: runId });
+
+    await agentService(db).update(agentId, { adapterType: "codex_local", adapterConfig: { ...config, model: "gpt-5.4" } });
+    // Rows are keyed by adapter type, so codex_local never reads the claude_local row.
+    const [runtime] = await db.select().from(agentRuntimeState).where(eq(agentRuntimeState.agentId, agentId));
+    expect(runtime).toMatchObject({ adapterType: "codex_local", sessionId: null });
+
+    await agentService(db).update(agentId, { adapterType: "claude_local", adapterConfig: config });
+    const sessions = await db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, agentId));
+    expect(sessions).toEqual([
+      expect.objectContaining({ adapterType: "claude_local", taskKey: "issue:round-trip", sessionDisplayId: "claude-session" }),
+    ]);
+  });
+
   it("moves an error agent to idle without deleting run history or runtime diagnostics", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
