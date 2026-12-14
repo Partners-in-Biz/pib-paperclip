@@ -40,6 +40,32 @@ describe("escalate", () => {
     });
   });
 
+  describe("(a2) Unblock issue keeps the stuck issue's project (PAR-19747)", () => {
+    it("copies projectId, and leaves it off when the stuck issue has none", async () => {
+      const fake = fakeCtx({
+        companies: { "co-1": { name: "Test Co", issuePrefix: "TST" } },
+        agents: [
+          { id: "agent1", reportsTo: "agent2", status: "ok" },
+          { id: "agent2", reportsTo: null, status: "ok" },
+        ],
+      });
+      const withProject = await fake.ctx.issues.create({
+        companyId: "co-1", title: "Stuck in project", assigneeAgentId: "agent1", status: "todo", projectId: "proj-1",
+      });
+      const noProject = await fake.ctx.issues.create({
+        companyId: "co-1", title: "Stuck, no project", assigneeAgentId: "agent1", status: "todo",
+      });
+
+      await escalate(fake.ctx, withProject.id, "blocked", { companyId: "co-1", now });
+      await escalate(fake.ctx, noProject.id, "blocked", { companyId: "co-1", now });
+
+      const unblocks = fake.issues.filter((i) => (i as any).originId);
+      expect(unblocks).toHaveLength(2);
+      expect((unblocks.find((i) => (i as any).originId.includes(withProject.id)) as any).projectId).toBe("proj-1");
+      expect((unblocks.find((i) => (i as any).originId.includes(noProject.id)) as any).projectId ?? null).toBeNull();
+    });
+  });
+
   describe("(b) second call returns existing Unblock id, creates nothing new", () => {
     it("dedupe on second call for same level", async () => {
       const fake = fakeCtx({
