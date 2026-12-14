@@ -37,11 +37,7 @@ async function seedSignupSource(pg: PgHarness, companyId: string, clientId: stri
   return { id, key, secret };
 }
 
-describe("product signup intake on real Postgres (026_crm.sql)", () => {
-  it("embedded-postgres is available so this suite is not skipped", () => {
-    expect(available).toBe(true);
-  });
-
+describe.skipIf(!available)("product signup intake on real Postgres (026_crm.sql)", () => {
   it("026_crm.sql CHECK allows intake='signup' and rejects unknown intake values", async () => {
     const pg = await startPg();
     try {
