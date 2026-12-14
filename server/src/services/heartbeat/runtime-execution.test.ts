@@ -29,7 +29,7 @@ import { buildNativeExecutionInput } from "../native-runtime/native-execution-in
 import { nativeRuntimeContextFixture } from "../native-runtime/runtime-context.test-fixture.js";
 import { createHeartbeatRunState } from "./run-state.js";
 import { buildEffectiveRunSessionConfigMetadata } from "./workspaces.js";
-import { revokeHeartbeatRunGatewayTokens } from "./run-preparation.js";
+import { createAdapterRuntimeToolAccess, revokeHeartbeatRunGatewayTokens } from "./run-preparation.js";
 import { executeHeartbeatRuntime, type HeartbeatRuntimeExecutionInput } from "./runtime-execution.js";
 
 import { prepareNativeHeartbeatRun } from "../native-runtime/prepare-native-run.js";
@@ -782,4 +782,61 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
     expect(await executeHeartbeatRuntime(db, input)).toMatchObject({ dispatched: true });
     expectCleanup(input);
   });
+
+  it.each([
+    { label: "default (both absent/false)", supportsNativePluginMcp: false, nativePluginToolsMcp: undefined, expectEnabled: false },
+    { label: "capability true, flag false", supportsNativePluginMcp: true, nativePluginToolsMcp: false, expectEnabled: false },
+    { label: "capability false, flag true", supportsNativePluginMcp: false, nativePluginToolsMcp: true, expectEnabled: false },
+    { label: "capability true, flag true", supportsNativePluginMcp: true, nativePluginToolsMcp: true, expectEnabled: true },
+  ])(
+    "attaches Paperclip plugins + Paperclip connections MCP servers ONLY when both capability and flag are true: $label",
+    async ({ label, supportsNativePluginMcp, nativePluginToolsMcp, expectEnabled }) => {
+      vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "runtime-execution-mcp-gate-secret");
+      vi.stubEnv("PAPERCLIP_API_URL", "http://127.0.0.1:3100");
+      const fakeRuntimeTools = {
+        available: true,
+        bearerToken: "rt-token-123",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        mcpEndpoint: "http://127.0.0.1:3100/mcp/runtime-tools",
+        connectionsSearchUrl: "http://127.0.0.1:3100/runtime-tools/connections/search",
+        connectionRequestUrl: "http://127.0.0.1:3100/runtime-tools/connections/request",
+        guidance: "Use runtime tools",
+      };
+      vi.mocked(createAdapterRuntimeToolAccess).mockReturnValueOnce(fakeRuntimeTools);
+      const { input, adapter } = await fixture();
+      Object.assign(adapter, {
+        supportsLocalAgentJwt: true,
+        supportsNativePluginMcp,
+      });
+      input.config.runtimeConfig = nativePluginToolsMcp === undefined
+        ? {}
+        : { nativePluginToolsMcp };
+
+      const result = await executeHeartbeatRuntime(db, input);
+      expect(result, label).toMatchObject({ dispatched: true });
+      expect(adapter.execute, label).toHaveBeenCalledTimes(1);
+      const execCtx = adapter.execute.mock.calls[0]![0];
+      const servers = execCtx.runtimeMcp?.getServers() ?? [];
+      const connectionIds = servers.map((s) => s.connectionId);
+
+      if (expectEnabled) {
+        expect(connectionIds, label).toContain("paperclip-plugin-tools");
+        expect(connectionIds, label).toContain("paperclip-runtime-tools");
+        const pluginServer = servers.find((s) => s.connectionId === "paperclip-plugin-tools");
+        expect(pluginServer).toMatchObject({
+          name: "Paperclip plugins",
+          url: "http://127.0.0.1:3100/api/mcp/plugin-tools",
+          connectionId: "paperclip-plugin-tools",
+        });
+        expect(pluginServer?.token).toBeTruthy();
+        expect(execCtx.context.paperclipRuntimeTools, label).toBeUndefined();
+        expect(execCtx.runtimeTools, label).toEqual(fakeRuntimeTools);
+      } else {
+        expect(connectionIds, label).not.toContain("paperclip-plugin-tools");
+        expect(connectionIds, label).not.toContain("paperclip-runtime-tools");
+        expect(execCtx.context.paperclipRuntimeTools, label).toEqual(fakeRuntimeTools);
+        expect(execCtx.runtimeTools, label).toEqual(fakeRuntimeTools);
+      }
+    },
+  );
 });

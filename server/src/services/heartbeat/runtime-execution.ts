@@ -840,14 +840,26 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
         agent,
         runId: run.id,
       });
-      const runtimeToolDelivery =
-        adapter.runtimeToolDelivery ?? "invocation_context";
+      const nativePluginMcpEnabled = Boolean(
+        adapter.supportsNativePluginMcp && runtimeConfig.nativePluginToolsMcp === true,
+      );
+      const runtimeToolDelivery = nativePluginMcpEnabled
+        ? "native_mcp"
+        : (adapter.runtimeToolDelivery ?? "invocation_context");
       if (runtimeTools && runtimeToolDelivery === "native_mcp") {
         runtimeMcpServers.unshift({
           name: "Paperclip connections",
           url: runtimeTools.mcpEndpoint,
           token: runtimeTools.bearerToken,
           connectionId: "paperclip-runtime-tools",
+        });
+      }
+      if (nativePluginMcpEnabled && authToken && configuredPaperclipApiBaseUrl()) {
+        runtimeMcpServers.unshift({
+          name: "Paperclip plugins",
+          url: `${paperclipApiBaseUrl()}/api/mcp/plugin-tools`,
+          token: authToken,
+          connectionId: "paperclip-plugin-tools",
         });
       }
       if (authToken && configuredPaperclipApiBaseUrl() && issueRef) {

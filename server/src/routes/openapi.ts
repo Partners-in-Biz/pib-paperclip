@@ -1771,7 +1771,12 @@ function resolveOperationAuthLevel(
   if (key === "POST /api/agents/me/chat/messages") return "agent_heartbeat";
   // Agents may read their own commentary, or all of it with commentary:view; the routes enforce that.
   if (method.toUpperCase() === "GET" && path.startsWith("/api/companies/{companyId}/agent-commentary")) return "authenticated";
-  if (key === "POST /api/mcp/project-tools" || key === "POST /api/companies/{companyId}/slack/tasks/{issueId}/tools") return "agent_run";
+  if (
+    key === "POST /api/mcp/project-tools"
+    || key === "GET /api/mcp/plugin-tools"
+    || key === "POST /api/mcp/plugin-tools"
+    || key === "POST /api/companies/{companyId}/slack/tasks/{issueId}/tools"
+  ) return "agent_run";
   if (RUNTIME_TOOLS_OPERATIONS.has(key)) return "runtime_tools";
   if (INSTANCE_ADMIN_OPERATIONS.has(key)) return "instance_admin";
   if (
@@ -11499,6 +11504,36 @@ registerCurrentRoute({
     params: z.record(z.string(), z.unknown()).optional(),
   }),
   responses: { 200: r.ok(), 202: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/mcp/plugin-tools",
+  tags: ["plugins"],
+  summary: "Reject SSE discovery because the plugin tools MCP endpoint supports POST only",
+  responses: { 405: { description: "SSE stream is not supported" }, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/mcp/plugin-tools",
+  tags: ["plugins"],
+  summary: "List and call granted plugin tools through the active agent run's MCP transport",
+  body: z.object({
+    jsonrpc: z.literal("2.0"),
+    id: z.union([z.string(), z.number()]).nullable().optional(),
+    method: z.string(),
+    params: z.record(z.string(), z.unknown()).optional(),
+  }),
+  responses: {
+    200: r.ok(),
+    202: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    501: { description: "Plugin tool gateway is not enabled" },
+    503: { description: "Run state or restriction policy unavailable" },
+  },
 });
 
 registerCurrentRoute({
