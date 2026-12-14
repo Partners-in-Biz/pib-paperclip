@@ -457,7 +457,7 @@ describe("run-ga4-realtime", () => {
 
   it("calls runRealtimeReport on the connected property and writes nothing", async () => {
     const h = host([[/FROM plugin_seo_8099f8879a\.integrations/, () => [connectedRow]]], { google: (url: string, init?: RequestInit) => url.includes(":runRealtimeReport") ? new Response(JSON.stringify({ rows: [{ dimensionValues: [{ value: "booked_call" }], metricValues: [{ value: "3" }] }] }), { status: 200 }) : undefined });
-    const result = (await runGa4RealtimeTool(h.env, "co-1", { sprintId: "sp-1", eventName: "booked_call" })) as Record<string, any>;
+    const result = (await runGa4RealtimeTool(h.env, "co-1", { sprintId: "sp-1", eventName: "booked_call" }));
     expect(result).toMatchObject({ propertyId: "222222222", rows: [{ eventName: "booked_call", eventCount: 3 }], totalEventCount: 3, rowCount: 1 });
     const call = h.googleCalls.find((c) => c.url.includes(":runRealtimeReport"))!;
     expect(call.url).toContain("/properties/222222222:runRealtimeReport");
