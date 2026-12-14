@@ -19,6 +19,7 @@ import { TimelineNode } from "@/components/planning-canvas/nodes/TimelineNode";
 import { WebLinkNode } from "@/components/planning-canvas/nodes/WebLinkNode";
 import { FileNode } from "@/components/planning-canvas/nodes/FileNode";
 import { ChartNode } from "@/components/planning-canvas/nodes/ChartNode";
+import type { PlanningCanvasTableData } from "@paperclipai/shared";
 import { cardTitle, type TypedNodeMeta } from "@/components/planning-canvas/nodes/typed-meta";
 import type { NodeLinkMeta } from "@/components/planning-canvas/nodes/link-meta";
 import { nodeAriaLabel } from "@/components/planning-canvas/panels/outline/outline-order";
@@ -88,6 +89,8 @@ type NodeViewProps = {
   link: NodeLinkMeta | undefined;
   /** Typed data of a table or markdown node (C16). */
   typed: TypedNodeMeta | undefined;
+  /** The table a chart node draws from, when it exists (wave 2 / 12b-1). */
+  chartTable?: PlanningCanvasTableData;
   /** Below zoom 0.4 (C17): a plain card in the node's colours, no content, handles or queries. */
   lowDetail: boolean;
 };
@@ -105,6 +108,7 @@ const NodeView = memo(function NodeView({
   linkedNote,
   link,
   typed,
+  chartTable,
   lowDetail,
 }: NodeViewProps) {
   const latest = useLatestCanvas();
@@ -170,7 +174,7 @@ const NodeView = memo(function NodeView({
       ) : typed?.kind === "file" ? (
         <FileNode nodeKey={node.id} data={typed.data} />
       ) : typed?.kind === "chart" ? (
-        <ChartNode nodeKey={node.id} data={typed.data} />
+        <ChartNode nodeKey={node.id} data={typed.data} table={chartTable} />
       ) : (
         <Render node={node} isEditing={isEditing} theme={theme} linkedNote={linkedNote} c={latest.current} />
       )}
@@ -195,6 +199,8 @@ export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, edi
       {nodes.map((node) => {
         const isSelected = selectedNodeIds.includes(node.id);
         const isEditing = editingNodeId === node.id;
+        const typed = typedMeta?.get(node.id);
+        const source = typed?.kind === "chart" ? typedMeta?.get(typed.data.tableKey) : undefined;
         return (
           <NodeView
             key={node.id}
@@ -205,7 +211,8 @@ export const NodesLayer = memo(function NodesLayer({ nodes, selectedNodeIds, edi
             showConnectHandles={isSelected && selectedNodeIds.length === 1 && !isEditing}
             linkedNote={node.noteId ? notesById.get(node.noteId) : null}
             link={linkMeta.get(node.id)}
-            typed={typedMeta?.get(node.id)}
+            typed={typed}
+            chartTable={source?.kind === "table" ? source.data : undefined}
             lowDetail={lowDetail && !isEditing}
           />
         );
