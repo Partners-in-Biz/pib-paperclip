@@ -6,12 +6,14 @@ import plugin from "../src/worker.js";
 import { NAMESPACE, PLUGIN_VERSION } from "../src/namespace.js";
 import { setupStatus } from "../src/setup-status.js";
 import { createFakeDb, type Route, type Row, type Store } from "./helpers/fake-db.js";
+import { AUTO_PAUSE_ROUTES } from "./helpers/harness.js";
 
 const CO = "co-1";
 const SETUP_EVENT = "plugin.partnersinbiz.setup.modules.updated";
 const UUID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 
 const ROUTES: Route[] = [
+  ...AUTO_PAUSE_ROUTES,
   [/SELECT DISTINCT company_id/, (_p, s) => [...new Set((s.campaigns ?? []).map((row) => row.company_id))].map((company_id) => ({ company_id }))],
   [/campaign_id IN \(SELECT id FROM/, (_p, s) => {
     const active = new Set((s.campaigns ?? []).filter((c) => c.status === "active").map((c) => c.id));

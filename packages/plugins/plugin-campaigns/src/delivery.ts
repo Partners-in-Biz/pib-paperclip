@@ -29,6 +29,7 @@ import { MAIL_DELIVERY_TYPES, MAIL_EVENTS, PIB_PLUGINS, receiveOnce, suppression
 import { resolveRecipient } from "./recipient.js";
 import { enrollmentById, getCampaign, insertStepEventOnce, sentEventByKey, type StepEventType } from "./db.js";
 import { campaignAddress, campaignSenderKey } from "./domain.js";
+import { afterNegativeEvent } from "./auto-pause.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { suppressAddress } from "./suppress.js";
 
@@ -128,6 +129,10 @@ export async function handleDelivery(ctx: PluginContext, companyId: string, deli
     sourceKey: `delivery:${kind}:${delivery.sendKey}`,
     meta: { sendKey: delivery.sendKey, deliveryKey: delivery.key, type: delivery.type, provider: delivery.provider || null, at: delivery.at, ...(delivery.recipient ? { to: delivery.recipient } : {}), ...(delivery.bounce ? { bounceKind: delivery.bounce.kind, bounceSubType: delivery.bounce.subType } : {}) },
   });
+  // A hard bounce or complaint, however late it arrives, runs the automatic pause check.
+  // A soft bounce reported as `bounced` is recorded as a bounce event marked soft: it is not a hard bounce, so no check.
+  const hard = kind === "bounce" && delivery.bounce?.kind !== "soft";
+  if (out.recorded && (hard || kind === "complaint")) await afterNegativeEvent(ctx, companyId, campaign.id);
 
   // A hard bounce or a complaint stops the address, once. The address is the send's own (the single recipient the event names, else what the
   // send went to); an event whose recipient is not who we emailed changes the report and nothing else.

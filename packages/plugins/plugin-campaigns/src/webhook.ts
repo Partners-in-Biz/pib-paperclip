@@ -25,6 +25,21 @@ import { checkUnsubscribeToken } from "./links.js";
 import { PLUGIN_ID } from "./namespace.js";
 import { announceSuppression, suppressAddress, suppressionPayload } from "./suppress.js";
 import { WEBHOOK_KEYS, WEBHOOKS } from "./webhook-keys.js";
+import { recordOptOutEvent } from "./auto-pause.js";
+import { enrollmentById, getCampaign, sendsToAddress } from "./db.js";
+import { campaignSenderKey } from "./domain.js";
+
+/** An opt-out by link counts against the latest campaign of that sender that emailed the address (last 180 days). */
+async function countLinkOptOut(ctx: PluginContext, payload: UnsubscribePayload): Promise<void> {
+  const since = new Date(Date.now() - 180 * 86_400_000).toISOString();
+  for (const sent of await sendsToAddress(ctx, payload.companyId, payload.email, since).catch(() => [])) {
+    const enrollment = await enrollmentById(ctx, sent.enrollmentId);
+    const campaign = enrollment ? await getCampaign(ctx, enrollment.campaignId) : null;
+    if (!campaign || campaign.companyId !== payload.companyId || campaignSenderKey(campaign) !== payload.senderKey) continue;
+    await recordOptOutEvent(ctx, { companyId: payload.companyId, enrollmentId: sent.enrollmentId, stepPosition: sent.stepPosition, via: "link" });
+    return;
+  }
+}
 
 export { WEBHOOKS, WEBHOOK_KEYS };
 
@@ -51,6 +66,7 @@ function clientOf(senderKey: string): { clientKind: "company" | "contact" | null
 export async function unsubscribeByLink(ctx: PluginContext, payload: UnsubscribePayload): Promise<void> {
   const outcome = await suppressAddress(ctx, { companyId: payload.companyId, email: payload.email, reason: "unsubscribe", scope: "marketing", source: PLUGIN_ID, senderKey: payload.senderKey });
   await announceSuppression(ctx, payload.companyId, suppressionPayload({ email: payload.email, reason: "unsubscribe", scope: "marketing", senderKey: payload.senderKey, ...clientOf(payload.senderKey) }));
+  await countLinkOptOut(ctx, payload);
   // The address is never logged.
   ctx.logger.info("Unsubscribed through a link", { companyId: payload.companyId, senderKey: payload.senderKey, added: outcome.created, stopped: outcome.stoppedContacts });
 }

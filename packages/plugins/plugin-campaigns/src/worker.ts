@@ -18,6 +18,7 @@ import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
 import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
+import { mayStillSend } from "./auto-pause.js";
 import {
   definePlugin,
   runWorker,
@@ -1434,6 +1435,7 @@ async function openDueSteps(ctx: PluginContext) {
   const due = await dueEnrollments(ctx);
   const campaigns = new Map<string, Promise<CampaignDraft | null>>();
   const enabled = new Map<string, Promise<boolean>>();
+  const sendable = new Map<string, Promise<boolean>>();
   for (const enrollment of due) {
     try {
       if (!enabled.has(enrollment.companyId)) enabled.set(enrollment.companyId, isModuleEnabled(ctx, enrollment.companyId, PLUGIN_ID));
@@ -1444,6 +1446,9 @@ async function openDueSteps(ctx: PluginContext) {
       if (!step) continue;
       if (!campaigns.has(enrollment.campaignId)) campaigns.set(enrollment.campaignId, getCampaign(ctx, enrollment.campaignId));
       const campaign = await campaigns.get(enrollment.campaignId)!;
+      // Before the batch: the automatic pause check, once per campaign and run (plan 5.3). A trip pauses it here.
+      if (!sendable.has(enrollment.campaignId)) sendable.set(enrollment.campaignId, mayStillSend(ctx, enrollment.companyId, enrollment.campaignId));
+      if (!(await sendable.get(enrollment.campaignId))) continue;
       const openIssue = async (note?: string) => {
         const contact = await projectedContact(ctx, ctx.db.namespace, enrollment.companyId, enrollment.contactId);
         // The subject and body with this contact's name and company filled in, and the footer that says who we

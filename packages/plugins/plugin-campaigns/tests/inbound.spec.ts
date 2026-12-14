@@ -6,6 +6,13 @@ import { INBOUND_READ_CAP, setMessagingProvider } from "../src/messaging.js";
 import { boot, campaign, CO, contact, enrollment, PUBLIC_URL, seed, seedIssue, step } from "./helpers/harness.js";
 import { MockProvider, reply } from "./helpers/mock-provider.js";
 import type { Store } from "./helpers/fake-db.js";
+import * as autoPause from "../src/auto-pause.js";
+
+// The automatic pause hooks (PAR-9249): the real functions, spied on, so each hook can be seen to fire.
+vi.mock("../src/auto-pause.js", async (original) => {
+  const real = await original<typeof import("../src/auto-pause.js")>();
+  return { ...real, afterNegativeEvent: vi.fn(real.afterNegativeEvent), recordOptOutEvent: vi.fn(real.recordOptOutEvent) };
+});
 
 const TZ = "Africa/Johannesburg";
 const ADA = "+27821234567";
@@ -16,6 +23,8 @@ const OPEN = { weekdays: "00:00-24:00", saturday: "00:00-24:00", sunday: "00:00-
 const SECRET = "0123456789abcdef-shared-secret";
 
 afterEach(() => {
+  vi.mocked(autoPause.afterNegativeEvent).mockClear();
+  vi.mocked(autoPause.recordOptOutEvent).mockClear();
   setMessagingProvider(null);
   vi.unstubAllGlobals();
 });
@@ -216,6 +225,18 @@ describe("other replies", () => {
     await harness.runJob("poll-messaging");
     expect(s.channel_suppressions).toEqual([expect.objectContaining({ address: ADA, sender_key: "company:acme" })]);
     expect(s.campaign_enrollments!.find((row) => row.id === "e-own")).toMatchObject({ status: "running" });
+    // The opt-out event runs the automatic pause check for that campaign.
+    expect(autoPause.afterNegativeEvent).toHaveBeenCalledWith(expect.anything(), CO, "camp-acme");
+  });
+
+  it("a STOP word counts as an opt-out of the campaign that last texted them, for the automatic pause", async () => {
+    const s = store();
+    s.campaign_enrollments!.push(enrollment("e-acme", "camp-acme", "ada"));
+    s.channel_messages!.push(sentMessage("e-acme", "camp-acme", ADA, "company:acme"));
+    const { harness, mock } = await bootInbound({ store: s });
+    mock.inboundQueue.push(reply(ADA, CLIENT_NUMBER, "STOP", "SMstop9"));
+    await harness.runJob("poll-messaging");
+    expect(autoPause.recordOptOutEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ companyId: CO, enrollmentId: "e-acme", stepPosition: 1, via: "stop_word" }));
   });
 
   it("belong to the sender whose number was texted: a reply to PiB's number is not an answer to a client's campaign", async () => {

@@ -412,7 +412,38 @@ async function waitingItems(ctx: PluginContext, companyId: string): Promise<Wait
       ORDER BY i.created_at LIMIT 20`,
     [companyId],
   );
-  return approvalWaiting(rows);
+  const paused = await part(ctx, "auto-paused", () => ctx.db.query<AutoPausedRow>(
+    `SELECT c.id, c.name, c.client_name, c.client_ref, c.client_kind, c.updated_at::text AS updated_at,
+            (SELECT ch.reason FROM ${t(ctx, "campaign_changes")} ch
+              WHERE ch.campaign_id = c.id AND ch.kind = 'pause' AND ch.proposed_by = 'auto' ORDER BY ch.created_at DESC LIMIT 1) AS reason
+       FROM ${t(ctx, "campaigns")} c
+      WHERE c.company_id = $1 AND c.status = 'paused' AND c.paused_by = 'auto'
+      ORDER BY c.updated_at LIMIT 20`,
+    [companyId],
+  ), [] as AutoPausedRow[]);
+  return [...autoPausedWaiting(paused), ...approvalWaiting(rows)];
+}
+
+interface AutoPausedRow {
+  id: string;
+  name: string;
+  client_name: string | null;
+  client_ref: string | null;
+  client_kind?: string | null;
+  updated_at: string | null;
+  reason: string | null;
+}
+
+/** A campaign the automatic pause stopped (plan 5.3): only a person resumes it, so it waits on the owner. */
+export function autoPausedWaiting(rows: AutoPausedRow[]): WaitingItem[] {
+  return rows.map((row) => ({
+    key: `auto-pause:${row.id}`,
+    title: `${clientPrefix(row.client_ref ? row.client_name : null)}Campaign ${row.name} paused automatically`,
+    why: `${row.reason ?? "Paused automatically: too many hard bounces, complaints or opt-outs."} Open the campaign, check the numbers, then resume or complete it.`,
+    href: withClientParam(`/campaigns?campaign=${row.id}`, campaignScope({ clientKind: row.client_kind === "contact" ? "contact" : "company", clientRef: row.client_ref })),
+    kind: "judgement",
+    since: row.updated_at,
+  }));
 }
 
 const EVENT_TEXT: Record<string, (count: number, name: string) => string> = {

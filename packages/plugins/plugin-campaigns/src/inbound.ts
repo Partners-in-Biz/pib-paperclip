@@ -43,6 +43,7 @@ import { replyOrigin } from "./origins.js";
 import { projectForCampaign } from "./projects.js";
 import { knownCompanies } from "./setup-status.js";
 import { optInChannel, optOutChannel } from "./sms.js";
+import { afterNegativeEvent, recordOptOutEvent } from "./auto-pause.js";
 
 export interface InboundOutcome extends Record<string, unknown> {
   intent: InboundIntent;
@@ -77,6 +78,9 @@ async function processInbound(ctx: PluginContext, companyId: string, msg: Inboun
   const contactIds = contacts.map((contact) => contact.id);
   if (intent === "stop") {
     await optOutChannel(ctx, { companyId, channel: msg.channel, address: msg.from, senderKey, reason: "stop_keyword", source: PLUGIN_ID, contactIds, wording: "texted a stop word" });
+    // Counted against the campaign that last texted them (Results and the automatic pause).
+    const lastSent = await latestMessageFor(ctx, companyId, msg.from, msg.channel, senderKey || null).catch(() => null);
+    if (lastSent) await recordOptOutEvent(ctx, { companyId, enrollmentId: lastSent.enrollment_id, stepPosition: lastSent.step_position, via: "stop_word", meta: { channel: msg.channel, providerId: msg.providerId } });
     return { intent, matched: contactIds.length > 0, optedOut: true };
   }
   if (intent === "start") {
@@ -104,7 +108,8 @@ async function processInbound(ctx: PluginContext, companyId: string, msg: Inboun
 
   const stepPosition = last.step_position;
   if (plan.event) {
-    await insertStepEventOnce(ctx, { companyId, campaignId: campaign.id, enrollmentId: enrollment.id, stepPosition, eventType: plan.event, variant: enrollment.variant, sourceKey: `${plan.event}:${msg.providerId}`, meta: { channel: msg.channel, providerId: msg.providerId, kind, confidence, ...(plan.event === "reply" && msg.body ? { snippet: msg.body.replace(/\s+/g, " ").trim().slice(0, 500) } : {}) } });
+    const recorded = await insertStepEventOnce(ctx, { companyId, campaignId: campaign.id, enrollmentId: enrollment.id, stepPosition, eventType: plan.event, variant: enrollment.variant, sourceKey: `${plan.event}:${msg.providerId}`, meta: { channel: msg.channel, providerId: msg.providerId, kind, confidence, ...(plan.event === "reply" && msg.body ? { snippet: msg.body.replace(/\s+/g, " ").trim().slice(0, 500) } : {}) } });
+    if (recorded && plan.event !== "reply") await afterNegativeEvent(ctx, companyId, campaign.id);
   }
   if (plan.suppress === "unsubscribe") {
     await optOutChannel(ctx, { companyId, channel: msg.channel, address: msg.from, senderKey: last.sender_key, reason: "stop_keyword", source: PLUGIN_ID, contactIds: [...new Set([enrollment.contactId, ...contactIds])], campaignId: campaign.id, wording: "asked to stop in their own words" });

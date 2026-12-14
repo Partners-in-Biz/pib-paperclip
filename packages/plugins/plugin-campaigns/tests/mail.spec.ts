@@ -22,6 +22,13 @@ import {
 } from "../src/domain.js";
 import { createFakeDb, type Route, type Row, type Store } from "./helpers/fake-db.js";
 import { SWEEP_ROUTES } from "./helpers/harness.js";
+import * as autoPause from "../src/auto-pause.js";
+
+// The automatic pause hooks (PAR-9249): the real functions, spied on, so each hook can be seen to fire.
+vi.mock("../src/auto-pause.js", async (original) => {
+  const real = await original<typeof import("../src/auto-pause.js")>();
+  return { ...real, afterNegativeEvent: vi.fn(real.afterNegativeEvent), recordOptOutEvent: vi.fn(real.recordOptOutEvent) };
+});
 import { splitSqlStatements, validateMigrationStatement } from "./helpers/sql-guard.js";
 
 const CO = "co-1";
@@ -398,6 +405,8 @@ describe("campaign replies", () => {
     expect(store.campaign_enrollments!.filter((row) => row.contact_id === "ada").every((row) => row.status === "stopped")).toBe(true);
     expect(store.campaign_enrollments!.find((row) => row.id === "e-bob")!.status).toBe("running");
     expect(store.suppressions).toEqual([expect.objectContaining({ email: "ada@acme.test", reason: "unsubscribe", contact_id: "ada" })]);
+    // The opt-out event runs the automatic pause check for that campaign (PAR-9249).
+    expect(autoPause.afterNegativeEvent).toHaveBeenCalledWith(expect.anything(), CO, "camp-mail");
     expect(store.campaign_step_events!.map((row) => row.event_type).sort()).toEqual(["sent", "unsubscribe"]);
   });
 

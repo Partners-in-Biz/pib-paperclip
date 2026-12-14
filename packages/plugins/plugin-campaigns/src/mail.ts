@@ -95,6 +95,7 @@ import { projectForCampaign } from "./projects.js";
 import { recipientRef, recipientsByEmail, resolveRecipient } from "./recipient.js";
 import { resolveEmailSender, senderDisplayName, type EmailSender } from "./sender.js";
 import { announceSuppression, suppressAddress, suppressionPayload } from "./suppress.js";
+import { afterNegativeEvent } from "./auto-pause.js";
 import { saveSendRecord } from "./drive.js";
 
 const ORIGIN = `plugin:${PLUGIN_ID}` as const;
@@ -661,7 +662,7 @@ export async function handleReply(ctx: PluginContext, companyId: string, mail: M
   const stepPosition = sent?.stepPosition ?? enrollment.stepPosition;
   const variant = sent?.variant ?? enrollment.variant;
   if (plan.event) {
-    await insertStepEventOnce(ctx, {
+    const recorded = await insertStepEventOnce(ctx, {
       companyId,
       campaignId: campaign.id,
       enrollmentId: enrollment.id,
@@ -671,6 +672,7 @@ export async function handleReply(ctx: PluginContext, companyId: string, mail: M
       sourceKey: `${plan.event}:${mail.messageId}`,
       meta: { messageId: mail.messageId, threadId: mail.threadId || null, kind, confidence, ...(plan.event === "reply" && mail.snippet ? { snippet: mail.snippet.replace(/\s+/g, " ").trim().slice(0, 500) } : {}), ...(via ? { matchedBy: via } : {}), ...(via === "reply-to" && typeof sent?.meta.key === "string" ? { sendKey: sent.meta.key } : {}) },
     });
+    if (recorded && plan.event !== "reply") await afterNegativeEvent(ctx, companyId, campaign.id);
   }
 
   if (plan.suppress) {
