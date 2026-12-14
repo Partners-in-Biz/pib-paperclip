@@ -36,6 +36,7 @@ import { prepareNativeHeartbeatRun } from "../native-runtime/prepare-native-run.
 import { buildNativeCompletionContract } from "../native-runtime/completion-contracts.js";
 import { currentNativeControllerIdentity } from "../native-runtime/native-restart-recovery.js";
 import { CONTROL_PLANE_CONFORMANCE_RESULT } from "../../vendor/paperclip-runner/testing.js";
+import type { AdapterRuntimeToolAccess } from "@paperclipai/adapter-utils";
 import type { ControlPlanePort, NativeExecutionInputV1 } from "@paperclipai/paperclip-runner";
 const postResultProvider = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock("../../vendor/paperclip-runner/index.js", async original => ({
@@ -793,14 +794,17 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
     async ({ label, supportsNativePluginMcp, nativePluginToolsMcp, expectEnabled }) => {
       vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "runtime-execution-mcp-gate-secret");
       vi.stubEnv("PAPERCLIP_API_URL", "http://127.0.0.1:3100");
-      const fakeRuntimeTools = {
-        available: true,
+      const fakeRuntimeTools: AdapterRuntimeToolAccess = {
+        version: 1,
+        guidance: "Use runtime tools",
+        mcpEndpoint: "http://127.0.0.1:3100/mcp/runtime-tools",
+        rest: {
+          connectionsSearch: "http://127.0.0.1:3100/runtime-tools/connections/search",
+          connectionRequest: "http://127.0.0.1:3100/runtime-tools/connections/request",
+        },
         bearerToken: "rt-token-123",
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        mcpEndpoint: "http://127.0.0.1:3100/mcp/runtime-tools",
-        connectionsSearchUrl: "http://127.0.0.1:3100/runtime-tools/connections/search",
-        connectionRequestUrl: "http://127.0.0.1:3100/runtime-tools/connections/request",
-        guidance: "Use runtime tools",
+        tools: ["connections_search", "connection_request"],
       };
       vi.mocked(createAdapterRuntimeToolAccess).mockReturnValueOnce(fakeRuntimeTools);
       const { input, adapter } = await fixture();
