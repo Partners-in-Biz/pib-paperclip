@@ -55,7 +55,9 @@ describe("client_list audience", () => {
     expect(isEveryContact(draft)).toBe(false);
     expect(audienceLine(draft, 0)).toBe("People on Acme's list (0)");
     const { harness } = await boot({ store: listStore() });
-    expect(await audienceContacts(harness.ctx, CO, draft)).toEqual([]);
+    // Stage 4d: the people on that client's lists, as member: ids; never a CRM contact, never another client's list.
+    expect((await audienceContacts(harness.ctx, CO, draft)).map((c) => c.id).sort()).toEqual(["member:m-ada", "member:m-bob"]);
+    expect(await audienceContacts(harness.ctx, CO, { ...draft, clientRef: null })).toEqual([]);
   });
 });
 

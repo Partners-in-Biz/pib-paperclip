@@ -158,6 +158,14 @@ export function campaign(id: string, extra: Row = {}): Row {
   };
 }
 
+/** A row of `audience_members`: on Acme's "Expo" list unless changed. */
+export function member(id: string, extra: Row = {}): Row {
+  return {
+    id, company_id: CO, client_kind: "company", client_ref: "acme", list_name: "Expo", name: id, email: `${id}@expo.test`, phone: null, source: "expo sheet",
+    lawful_basis: "consent", added_by: "user-peet", added_at: "2026-11-20T08:00:00Z", crm_lead_id: null, ...extra,
+  };
+}
+
 export function step(campaignId: string, position: number, variant: "a" | "b", subject: string, body: string, delayDays = 0): Row {
   return { id: `${campaignId}-${position}${variant}`, company_id: CO, campaign_id: campaignId, position, delay_days: delayDays, subject, body, html_body: null, variant };
 }

@@ -737,8 +737,8 @@ export interface AudienceContact {
  */
 export async function audienceContacts(ctx: PluginContext, companyId: string, campaign: CampaignDraft): Promise<AudienceContact[]> {
   const source = audienceSource(campaign);
-  // A client list is never our CRM contacts. Members cannot be enrolled before Stage 4d.
-  if (source.kind === "list") return [];
+  // A client list is never our CRM contacts: its members, as `member:<id>`, and nobody without a client (F16).
+  if (source.kind === "list") return source.client ? audienceMemberContacts(ctx, companyId, source.client) : [];
   if (source.kind === "contact") return crmContactsByIds(ctx, companyId, [source.contactId]);
   if (source.kind === "company-contacts") {
     const rows = await listCrmContactsAtCompany(ctx, ctx.db.namespace, companyId, source.crmCompanyId);
@@ -1836,6 +1836,18 @@ export async function audienceMembersOf(
     for (const row of rows) found.set(row.id, toMember(row));
   }
   return [...found.values()];
+}
+
+/** One list row of this company by its id, or null. */
+export async function audienceMemberById(ctx: PluginContext, companyId: string, id: string): Promise<AudienceMember | null> {
+  const rows = await ctx.db.query<AudienceMemberRow>(`SELECT ${MEMBER_COLUMNS} FROM ${table(ctx, "audience_members")} WHERE company_id = $1 AND id = $2`, [companyId, id]);
+  return rows[0] ? toMember(rows[0]) : null;
+}
+
+/** The people on one client's lists (every list), as launch enrolls them: `member:<id>`, never a CRM contact. */
+export async function audienceMemberContacts(ctx: PluginContext, companyId: string, client: { kind: "company" | "contact"; id: string }): Promise<AudienceContact[]> {
+  const members = await listAudienceMembers(ctx, companyId, client, null, 5000);
+  return members.map((member) => ({ id: `member:${member.id}`, name: member.name ?? "", tags: [], emails: member.email ? [member.email] : [], phones: member.phone ? [member.phone] : [] }));
 }
 
 /** Deletes one list row of this company. True when it was there. */

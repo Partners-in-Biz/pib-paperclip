@@ -200,6 +200,7 @@ import { CAMPAIGN_DONE_CHECKS } from "./donechecks.js";
 import { approverUserId, assigneeFields, companyOwnerUserId, workOwner } from "./owner.js";
 import { approvalOrigin, handSentKey, reviseOrigin, stepOrigin } from "./origins.js";
 import { announceSuppression, onContactSuppressed, reannounceSuppressions, suppressAddress, suppressionEvents, suppressionPayload } from "./suppress.js";
+import { recipientRef } from "./recipient.js";
 
 type Owner = { userId?: string | null; agentId?: string | null };
 
@@ -1458,7 +1459,7 @@ async function openDueSteps(ctx: PluginContext) {
         const how = [
           "",
           "---",
-          `Campaign step ${step.position}${step.variant === "b" ? " (variant B)" : ""} for \`contact:${enrollment.contactId}\`. Send this email as written (subject: the issue title before the colon), including the last lines that say who we are and how to unsubscribe: never cut them. Then mark this issue **done**: that moves them to the next step. Cancel the issue to stop the campaign for this contact.`,
+          `Campaign step ${step.position}${step.variant === "b" ? " (variant B)" : ""} for \`${recipientRef(enrollment.contactId)}\`. Send this email as written (subject: the issue title before the colon), including the last lines that say who we are and how to unsubscribe: never cut them. Then mark this issue **done**: that moves them to the next step. Cancel the issue to stop the campaign for this contact.`,
         ].join("\n");
         // Explicit companyId: jobs have no invocation scope; the host allows the
         // call only for a company with saved Campaigns settings.
