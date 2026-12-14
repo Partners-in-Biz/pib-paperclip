@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formEditable, formFacts, FORM_STATUS_LABEL, formStatusTone, leadOrigin, leadReach, leadsLine, type LeadFormView } from "../src/ui/leads-view.js";
+import { formEditable, formFacts, isSignupSource, signupDetails, FORM_STATUS_LABEL, formStatusTone, leadOrigin, leadReach, leadsLine, type LeadFormView } from "../src/ui/leads-view.js";
 import { stateTone, STATE_LABEL } from "../src/ui/checklist-view.js";
 import { anyProfileField, missingFields, type ClientProfileView } from "../src/ui/profile-view.js";
 
@@ -62,5 +62,34 @@ describe("the client profile card", () => {
     expect(anyProfileField({ ...empty, primaryColor: "#112233" })).toBe(true);
     expect(anyProfileField({ ...empty, fonts: ["Inter"] })).toBe(true);
     expect(anyProfileField({ ...empty, brandVoice: "Warm" })).toBe(true);
+  });
+});
+
+describe("product sign-up sources and rows", () => {
+  const money = (minor: number, currency: string) => `${currency} ${(minor / 100).toFixed(2)}`;
+
+  it("flags only signup sources (so the card hides the browser snippet)", () => {
+    expect(isSignupSource(form({ intake: "signup" }))).toBe(true);
+    expect(isSignupSource(form({ intake: "lead" }))).toBe(false);
+    expect(isSignupSource(form())).toBe(false);
+  });
+
+  it("words a product sign-up's origin, referral, plan, result and verified badge", () => {
+    const d = signupDetails({
+      meta: {
+        attribution: { utmSource: "google", utmMedium: "cpc", utmCampaign: "summer", landingUrl: "https://www.acme.co.za/pricing", referrer: "https://news.example.com/x" },
+        signup: { plan: "pro", referralCode: "FRIEND-10" },
+        verified: { keyId: "ab12cd34" },
+      },
+      outcome: "won", valueMinor: 129900, valueCurrency: "ZAR",
+    }, money);
+    expect(d).toEqual({
+      origin: "via google / cpc / summer · landed on acme.co.za/pricing · from news.example.com/x",
+      referralCode: "FRIEND-10", plan: "pro", result: "Won · ZAR 1299.00", verified: "Verified (ab12cd34)",
+    });
+  });
+
+  it("stays quiet when a sign-up has nothing extra", () => {
+    expect(signupDetails({ meta: null, outcome: "new" }, money)).toEqual({ origin: "", referralCode: null, plan: null, result: null, verified: null });
   });
 });

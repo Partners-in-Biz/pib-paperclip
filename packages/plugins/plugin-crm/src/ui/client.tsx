@@ -19,11 +19,12 @@ import {
   Sparkles,
   TextArea,
   tokens,
+  formatMoney,
   tone,
 } from "@partnersinbiz/pib-plugin-ui";
 import { SERVICES, serviceLabel } from "../services.js";
 import { toggleOwned } from "./crm-view.js";
-import { leadOrigin, leadReach } from "./leads-view.js";
+import { leadOrigin, leadReach, signupDetails } from "./leads-view.js";
 import { FieldList, whenText } from "./parts.js";
 import { anyProfileField, BRAND_LABELS, missingFields, PROFILE_LABELS, type ClientProfileView } from "./profile-view.js";
 
@@ -41,7 +42,11 @@ export interface ClientLeadView {
   capturedAt: string | null;
   /** Public form leads carry a phone and where they came from. */
   phone?: string | null;
-  meta?: { sourceLabel?: string; attribution?: Record<string, string | null>; consent?: boolean } | null;
+  meta?: { sourceLabel?: string; attribution?: Record<string, string | null>; consent?: boolean; signup?: { plan?: string | null; referralCode?: string | null } | null; verified?: { keyId?: string | null } | null } | null;
+  /** Product sign-ups: what became of the lead and its value (cents). */
+  outcome?: string | null;
+  valueMinor?: number | null;
+  valueCurrency?: string | null;
 }
 
 const muted = { margin: 0, fontSize: 12.5, color: tokens.muted, lineHeight: 1.45 } as const;
@@ -333,7 +338,7 @@ export function ClientProfileCard({ profile, onSave, onReadBrand }: {
   );
 }
 
-const SOURCE_LABEL: Record<string, string> = { social: "Social", email: "Email", form: "Form", other: "Other" };
+const SOURCE_LABEL: Record<string, string> = { social: "Social", email: "Email", form: "Form", other: "Other", product_signup: "Product sign-up" };
 
 /** Leads that came in on the client's own channels: theirs, never our contacts. */
 export function ClientLeadsCard({ leads }: { leads: ClientLeadView[] }) {
@@ -347,7 +352,9 @@ export function ClientLeadsCard({ leads }: { leads: ClientLeadView[] }) {
         <p style={muted}>None yet. When someone asks about buying in a DM or comment on this client's connected accounts, or sends their website form, it shows here.</p>
       ) : (
         <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 10 }}>
-          {leads.map((lead) => (
+          {leads.map((lead) => {
+            const signup = lead.source === "product_signup" ? signupDetails(lead, formatMoney) : null;
+            return (
             <li key={lead.key} style={{ display: "grid", gap: 4, padding: 10, borderRadius: 10, border: `1px solid ${tokens.border}`, minWidth: 0 }}>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
                 <Pill size="sm" tone="info">{lead.platform ? lead.platform.charAt(0).toUpperCase() + lead.platform.slice(1) : SOURCE_LABEL[lead.source] ?? lead.source}</Pill>
@@ -358,9 +365,20 @@ export function ClientLeadsCard({ leads }: { leads: ClientLeadView[] }) {
               {lead.source === "form" && leadReach(lead) ? <span style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>{leadReach(lead)}</span> : null}
               {lead.message ? <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45, overflowWrap: "anywhere" }}>{lead.message}</p> : null}
               {lead.source === "form" && leadOrigin(lead.meta) ? <p style={muted}>{leadOrigin(lead.meta)}</p> : null}
-              {lead.url && lead.source !== "form" ? <span style={{ fontSize: 12 }}>{externalLink(lead.url)}</span> : null}
+              {signup ? (
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+                  {leadReach(lead) ? <span style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>{leadReach(lead)}</span> : null}
+                  {signup.plan ? <Pill size="sm" tone="neutral">Plan: {signup.plan}</Pill> : null}
+                  {signup.referralCode ? <Pill size="sm" tone="neutral" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>Referral: {signup.referralCode}</Pill> : null}
+                  {signup.result ? <Pill size="sm" tone="ok">{signup.result}</Pill> : null}
+                  {signup.verified ? <Pill size="sm" tone="info" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{signup.verified}</Pill> : null}
+                </div>
+              ) : null}
+              {signup && signup.origin ? <p style={{ ...muted, overflowWrap: "anywhere" }}>{[lead.meta?.sourceLabel, signup.origin].filter(Boolean).join(" · ")}</p> : null}
+              {lead.url && lead.source !== "form" && !signup ? <span style={{ fontSize: 12 }}>{externalLink(lead.url)}</span> : null}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </SectionCard>
