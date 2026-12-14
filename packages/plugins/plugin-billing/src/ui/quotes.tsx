@@ -141,10 +141,13 @@ function QuoteDrawer({ quoteId, onClose, onOpenInvoice }: { quoteId: string; onC
             <KindToggle value={lineKind} onChange={setLineKind} />
             {lineKind === "percentage" ? (
               <>
-                <ResponsiveGrid columns="3fr 150px auto" narrowColumns={1} gap={6} alignItems="end">
+                <ResponsiveGrid columns="3fr 150px" narrowColumns={1} gap={6} alignItems="end">
                   <Field label="Description"><Input value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} placeholder="Profit share, Nov 2026" /></Field>
                   <TaxCodeSelect value={line.taxCode} onChange={(taxCode) => setLine({ ...line, taxCode })} allowDefault={`Default (${taxShort(qt.defaultTaxCode ?? null, codes)})`} />
-                  <SmallButton variant="primary" style={{ height: 36 }} disabled={busy} onClick={() => {
+                </ResponsiveGrid>
+                <PercentageFields draft={pct} onChange={setPct} cur={cur} kind="quote" documentId={qt.id} disabled={busy} />
+                <Row>
+                  <SmallButton variant="primary" disabled={busy} onClick={() => {
                     const problem = percentProblem(pct);
                     if (problem) { say(problem); return; }
                     void act(async () => {
@@ -153,8 +156,7 @@ function QuoteDrawer({ quoteId, onClose, onOpenInvoice }: { quoteId: string; onC
                       setLine({ description: "", quantity: "1", unit: "", taxCode: line.taxCode });
                     }, "Line added");
                   }}>Add</SmallButton>
-                </ResponsiveGrid>
-                <PercentageFields draft={pct} onChange={setPct} cur={cur} kind="quote" documentId={qt.id} disabled={busy} />
+                </Row>
               </>
             ) : (
           <ResponsiveGrid columns="3fr 70px 120px 150px auto" narrowColumns={2} spanFirst gap={6} alignItems="end">

@@ -424,8 +424,8 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
                 <Field label={inv.pricesIncludeVat ? "Unit (incl.)" : "Unit (excl.)"}><Input value={edit.unit} onChange={(e) => setEdit({ ...edit, unit: e.target.value })} /></Field>
                 <TaxCodeSelect value={edit.taxCode} onChange={(taxCode) => setEdit({ ...edit, taxCode })} allowDefault={detail.legacyVat ? `Invoice rate (${inv.taxRate ?? 0}%)` : undefined} />
                 <Row>
-                  <SmallButton variant="primary" onClick={() => void act(() => call("billing.update-line", { invoiceId: inv.id, lineId: l.id, description: edit.description, quantity: Number(edit.quantity), unitAmountMinor: toMinor(edit.unit), taxCode: edit.taxCode || null }).then(() => setEditing(null)), "Line changed")}>Save</SmallButton>
-                  <SmallButton onClick={() => setEditing(null)}>Cancel</SmallButton>
+                    <SmallButton variant="primary" onClick={() => void act(() => call("billing.update-line", { invoiceId: inv.id, lineId: l.id, description: edit.description, quantity: Number(edit.quantity), unitAmountMinor: toMinor(edit.unit), taxCode: edit.taxCode || null }).then(() => setEditing(null)), "Line changed")}>Save</SmallButton>
+                    <SmallButton onClick={() => setEditing(null)}>Cancel</SmallButton>
                 </Row>
               </ResponsiveGrid>
               )
@@ -452,10 +452,13 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
             <KindToggle value={lineKind} onChange={setLineKind} />
             {lineKind === "percentage" ? (
               <>
-                <ResponsiveGrid columns="3fr 150px auto" narrowColumns={1} gap={6} alignItems="end">
+                <ResponsiveGrid columns="3fr 150px" narrowColumns={1} gap={6} alignItems="end">
                   <Field label="Description"><Input value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} placeholder="Profit share, Nov 2026" /></Field>
                   <TaxCodeSelect value={line.taxCode} onChange={(taxCode) => setLine({ ...line, taxCode })} allowDefault={detail.legacyVat && detail.lines.length > 0 ? `Invoice rate (${inv.taxRate ?? 0}%)` : `Default (${taxShort(inv.defaultTaxCode ?? null, codes)})`} />
-                  <SmallButton variant="primary" style={{ height: 36 }} disabled={busy} onClick={() => {
+                </ResponsiveGrid>
+                <PercentageFields draft={pct} onChange={setPct} cur={cur} kind="invoice" documentId={inv.id} disabled={busy} />
+                <Row>
+                  <SmallButton variant="primary" disabled={busy} onClick={() => {
                     const problem = percentProblem(pct);
                     if (problem) { say(problem); return; }
                     void act(async () => {
@@ -464,8 +467,7 @@ export function InvoiceDrawer({ invoiceId, onClose }: { invoiceId: string; onClo
                       setLine({ description: "", quantity: "1", unit: "", taxCode: line.taxCode });
                     }, "Line added");
                   }}>Add</SmallButton>
-                </ResponsiveGrid>
-                <PercentageFields draft={pct} onChange={setPct} cur={cur} kind="invoice" documentId={inv.id} disabled={busy} />
+                </Row>
               </>
             ) : (
           <ResponsiveGrid columns="3fr 70px 120px 150px auto" narrowColumns={2} spanFirst gap={6} alignItems="end">
