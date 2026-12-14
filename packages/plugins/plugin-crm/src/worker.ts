@@ -261,6 +261,8 @@ import { refuseOwnColumns, refuseOwnFields } from "./own-fields.js";
 import { companyPrefix, crmLink, refOf } from "./refs.js";
 import { contactAssignee } from "./mail.js";
 import { onNewsletterSendResult, purgeSettledSignupMails } from "./newsletter-send-result.js";
+import { GROWTH_PARTNERS_ROUTE } from "./growth-partner-tools.js";
+import { GROWTH_PARTNER_TOOL_NAMES, growthPartnersSnapshot, includeExitedQuery, runGrowthPartnerTool } from "./growth-partners-store.js";
 import { publishAllSetupStatus, recordFullShare, rememberCompany, setupStatus } from "./setup-status.js";
 import { getClientProfile, handoffCompanies, heldLeadStats, listClientLeads } from "./store.js";
 import {
@@ -340,6 +342,9 @@ const plugin = definePlugin({
     // The manifest's API routes, each through the guard (`api:<routeKey>` rows).
     guard.apiRoute(SETUP_STATUS_ROUTE.routeKey, (input, check) => withAccessCheck(check, async () => ({ status: 200, body: await setupStatus(ctx, input.companyId) })));
     guard.apiRoute(COCKPIT_ROUTE.routeKey, (input, check) => withAccessCheck(check, async () => ({ status: 200, body: await cockpitSnapshot(ctx, input.companyId) })));
+    guard.apiRoute(GROWTH_PARTNERS_ROUTE.routeKey, (input, check) =>
+      withAccessCheck(check, async () => ({ status: 200, body: await growthPartnersSnapshot(ctx, input.companyId, { includeExited: includeExitedQuery(input.query) }) })),
+    );
     guard.apiRoute("record-grant", (input, check) => withAccessCheck(check, () => acceptPartnerGrant(ctx, input)));
     registerAction("crm.load", async (params, context) => {
       // The page reports /_plugins/<installation uuid>/ui/ so Setup can link the settings page.
@@ -926,6 +931,7 @@ async function dispatch(
       if (isCareTool(name)) return runCareTool(ctx, viewer, name, body, source);
       if (isEsignTool(name)) return runEsignTool(ctx, viewer, name, body, source);
       if (isGrowthTool(name)) return runGrowthTool(ctx, viewer, name, body, source);
+      if (GROWTH_PARTNER_TOOL_NAMES.includes(name)) return runGrowthPartnerTool(ctx, viewer, name, body);
       throw new CrmError(`Unknown CRM tool ${name}`);
   }
 }

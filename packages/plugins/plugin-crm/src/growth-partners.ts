@@ -8,6 +8,8 @@
  * including the rule that a holiday falling on a Sunday moves to the Monday.
  */
 
+import { periodBounds, previousPeriod } from "./report-render.js";
+
 export const REPORT_DUE_WORKING_DAY = 3;
 
 const SAST_OFFSET_MS = 2 * 3_600_000;
@@ -102,6 +104,142 @@ export function reportDueDate(period: string): string {
 
 /** The instant a period's report is due: the end of its due day in SAST (exclusive bound, 00:00 SAST next day). */
 export function reportDueAt(period: string): Date {
-  const [y, m, d] = reportDueDate(period).split("-").map(Number);
+  const [y, m, d] = reportDueDate(period).split("-").map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d + 1) - SAST_OFFSET_MS);
+}
+
+/** SA working days after the due day, up to and including the SAST day of `at` (at least 1: `at` is past due). */
+function workingDaysAfterDue(period: string, at: Date): number {
+  const due = reportDueAt(period).getTime();
+  // Noon SAST of each day after the due day, through the SAST day `at` falls in.
+  const lastDay = ymd(new Date(at.getTime() + SAST_OFFSET_MS));
+  let count = 0;
+  for (let cursor = due + 10 * 3_600_000; ymd(new Date(cursor + SAST_OFFSET_MS)) <= lastDay; cursor += DAY_MS) {
+    if (isSaWorkingDay(new Date(cursor))) count += 1;
+  }
+  return Math.max(1, count);
+}
+
+// ---------------------------------------------------------------------------
+// Stages, cap and report timeliness (plan Q6-Q8, Q16-Q17; frozen route contract)
+// ---------------------------------------------------------------------------
+
+export const STAGES = [
+  "Lead",
+  "Health Check",
+  "First call",
+  "Paid diagnostic",
+  "Offer",
+  "Contract",
+  "Onboarding",
+  "90-day sprint",
+  "Monthly rhythm",
+  "Review",
+] as const;
+export type Stage = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export const ONBOARDING_STAGE = 6;
+export const QUEUED_STAGE = 5;
+export const DELIVERY_STAGES: readonly number[] = [7, 8, 9];
+export const ONBOARDING_CAP = 3;
+export const LEVELS = ["A", "B", "C"] as const;
+export type Level = (typeof LEVELS)[number];
+
+export type CapState = "green" | "amber" | "red";
+export type ReportStatus = "not_applicable" | "pending" | "on_time" | "late" | "overdue" | "dry_run" | "skipped";
+
+export interface GrowthPartnerReport {
+  period: string;
+  status: ReportStatus;
+  dueAt: string | null;
+  readyAt: string | null;
+  readySource: "approval" | "sent" | "created" | null;
+  sentAt: string | null;
+  workingDaysLate: number | null;
+}
+
+export function stageName(stage: number): string {
+  return STAGES[stage] ?? `Stage ${stage}`;
+}
+
+export function isStage(value: unknown): value is Stage {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 9;
+}
+
+/** Green below the cap, amber at it, red above it (plan Q8). */
+export function capState(onboardingCount: number): CapState {
+  if (onboardingCount < ONBOARDING_CAP) return "green";
+  return onboardingCount === ONBOARDING_CAP ? "amber" : "red";
+}
+
+/** The client_reports row of the evaluated period, if any. */
+export interface ReportFacts {
+  status: string;
+  sentAt: string | null;
+  createdAt: string | null;
+}
+
+/** The care_approvals row the report points at (`client_reports.approval_id`), if any. */
+export interface ApprovalFacts {
+  status: string;
+  decidedAt: string | null;
+}
+
+export interface TimelinessInput {
+  stage: number;
+  deliverySince: string | null;
+  report: ReportFacts | null;
+  approval: ApprovalFacts | null;
+  now: Date;
+}
+
+const APPROVED_STATUSES = new Set(["approved", "sent", "failed"]);
+
+/**
+ * When the report counted as built and approved (plan Q16), in order:
+ * 1. an approval approved / sent / failed with a decision time: that time;
+ * 2. any other approval (refused, still open), or no approval and a report not sent: not ready;
+ * 3. no approval and the report sent: its send time, else its created time.
+ */
+export function reportReadyAt(report: ReportFacts | null, approval: ApprovalFacts | null): { readyAt: string; readySource: "approval" | "sent" | "created" } | null {
+  if (!report) return null;
+  if (approval) {
+    if (APPROVED_STATUSES.has(approval.status) && approval.decidedAt) return { readyAt: approval.decidedAt, readySource: "approval" };
+    return null;
+  }
+  if (report.status !== "sent") return null;
+  if (report.sentAt) return { readyAt: report.sentAt, readySource: "sent" };
+  return report.createdAt ? { readyAt: report.createdAt, readySource: "created" } : null;
+}
+
+/**
+ * The report chip for one partner (plan Q9, Q16, Q17). The period is always the month before `now` (SAST); only partners
+ * in delivery (stage 7-9) since the start of that month owe one.
+ */
+export function reportTimeliness(input: TimelinessInput): GrowthPartnerReport {
+  const period = previousPeriod(input.now);
+  const sentAt = input.report?.sentAt ?? null;
+  const owes =
+    DELIVERY_STAGES.includes(input.stage) && input.deliverySince != null && new Date(input.deliverySince).getTime() <= new Date(periodBounds(period).from).getTime();
+  if (!owes) return { period, status: "not_applicable", dueAt: null, readyAt: null, readySource: null, sentAt, workingDaysLate: null };
+  const due = reportDueAt(period);
+  const dueAt = due.toISOString();
+  if (input.report && (input.report.status === "dry_run" || input.report.status === "skipped")) {
+    return { period, status: input.report.status, dueAt, readyAt: null, readySource: null, sentAt, workingDaysLate: null };
+  }
+  const ready = reportReadyAt(input.report, input.approval);
+  if (ready) {
+    const readyDate = new Date(ready.readyAt);
+    const late = readyDate.getTime() >= due.getTime();
+    return {
+      period,
+      status: late ? "late" : "on_time",
+      dueAt,
+      readyAt: readyDate.toISOString(),
+      readySource: ready.readySource,
+      sentAt,
+      workingDaysLate: late ? workingDaysAfterDue(period, readyDate) : null,
+    };
+  }
+  const overdue = input.now.getTime() >= due.getTime();
+  return { period, status: overdue ? "overdue" : "pending", dueAt, readyAt: null, readySource: null, sentAt, workingDaysLate: overdue ? workingDaysAfterDue(period, input.now) : null };
 }

@@ -6,6 +6,7 @@ import { CARD_COMPANY, CARD_CONTACT } from "./card-types.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { SKILLS } from "./skills.js";
 import { CRM_TOOLS } from "./tools.js";
+import { GROWTH_PARTNERS_ROUTE } from "./growth-partner-tools.js";
 
 const instanceConfigSchema: JsonSchema = {
   type: "object",
@@ -281,6 +282,7 @@ const manifest: PaperclipPluginManifestV1 = {
     },
     { ...SETUP_STATUS_ROUTE },
     { ...COCKPIT_ROUTE },
+    { ...GROWTH_PARTNERS_ROUTE },
   ],
   ui: {
     slots: [
