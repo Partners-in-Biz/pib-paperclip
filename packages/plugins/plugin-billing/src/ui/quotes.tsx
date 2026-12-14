@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { DataTable } from "@paperclipai/plugin-sdk/ui";
 import { Button, CompactRows, EmptyState, Field, Input, ResponsiveGrid, Toolbar, errorText, tokens, useIsNarrow } from "@partnersinbiz/pib-plugin-ui";
 import { Card, DeliveryNote, Drawer, Muted, Row, SmallButton, Status, TaxCodeSelect, Totals, dayInput, fmtDate, money, openBase64Pdf, statusLabel, taxShort, toMinor, useBilling } from "./parts.js";
+import { EMPTY_PERCENT, KindToggle, LineSource, PercentageFields, lineBreakdown, percentAddParams, percentDraftOf, percentEditParams, percentProblem, viewSource, type PercentDraft } from "./percentage-line.js";
 import type { QuoteDetail } from "./types.js";
 
 /** The quote list. "+ Draft quote" is the page header's action; the empty state offers it only when the header does not. */
@@ -51,6 +52,11 @@ function QuoteDrawer({ quoteId, onClose, onOpenInvoice }: { quoteId: string; onC
   const { call, snapshot, run, say } = useBilling();
   const [detail, setDetail] = useState<QuoteDetail | null>(null);
   const [line, setLine] = useState({ description: "", quantity: "1", unit: "", taxCode: "" });
+  const [lineKind, setLineKind] = useState<"fixed" | "percentage">("fixed");
+  const [pct, setPct] = useState<PercentDraft>(EMPTY_PERCENT);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [edit, setEdit] = useState({ description: "", taxCode: "" });
+  const [editPct, setEditPct] = useState<PercentDraft>(EMPTY_PERCENT);
   const [validUntil, setValidUntil] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -98,19 +104,59 @@ function QuoteDrawer({ quoteId, onClose, onOpenInvoice }: { quoteId: string; onC
       </>}
     >
       <Card title="Lines">
-        {detail.lines.length === 0 ? <Muted>No lines yet.</Muted> : detail.lines.map((l) => (
-          <div key={l.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10, padding: "8px 10px", borderRadius: 8, background: tokens.secondary, fontSize: 13 }}>
-            <div style={{ display: "grid", gap: 2 }}>
-              <span>{l.description}</span>
-              <span style={{ fontSize: 12, color: tokens.muted }}>{l.quantity} × {money(l.unitAmountMinor, cur)} · {taxShort(l.taxCode, codes)}</span>
+        {detail.lines.length === 0 ? <Muted>No lines yet.</Muted> : detail.lines.map((l) => editing === l.id ? (
+          <div key={l.id} style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <ResponsiveGrid columns="3fr 150px" narrowColumns={1} gap={6} alignItems="end">
+              <Field label="Description"><Input value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} /></Field>
+              <TaxCodeSelect value={edit.taxCode} onChange={(taxCode) => setEdit({ ...edit, taxCode })} allowDefault={`Default (${taxShort(qt.defaultTaxCode ?? null, codes)})`} />
+            </ResponsiveGrid>
+            <PercentageFields draft={editPct} onChange={setEditPct} cur={cur} kind="quote" documentId={qt.id} storedFile={l.hasSourceFile} storedFileName={l.sourceFileName} disabled={busy} />
+            <Row>
+              <SmallButton variant="primary" onClick={() => {
+                const problem = percentProblem(editPct, Boolean(l.hasSourceFile));
+                if (problem) { say(problem); return; }
+                void act(() => call("billing.update-quote-line", { quoteId: qt.id, lineId: l.id, description: edit.description, taxCode: edit.taxCode || null, ...percentEditParams(editPct) }).then(() => setEditing(null)), "Line changed");
+              }}>Save</SmallButton>
+              <SmallButton onClick={() => setEditing(null)}>Cancel</SmallButton>
+            </Row>
+          </div>
+        ) : (
+          <div key={l.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: 10, padding: "8px 10px", borderRadius: 8, background: tokens.secondary, fontSize: 13 }}>
+            <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
+              <span style={{ overflowWrap: "anywhere" }}>{l.description}</span>
+              <span style={{ fontSize: 12, color: tokens.muted, overflowWrap: "anywhere" }}>{lineBreakdown(l, cur, taxShort(l.taxCode, codes))}</span>
+              <LineSource line={l} onView={() => viewSource(call, "billing.quote-line-source-file", qt.id, l.id)} />
             </div>
             <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
-              <span>{money(qt.pricesIncludeVat ? l.grossMinor : l.netMinor, cur)}</span>
-              {editable ? <SmallButton onClick={() => void act(() => call("billing.remove-quote-line", { quoteId: qt.id, lineId: l.id }), "Line removed")}>Remove</SmallButton> : null}
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{money(qt.pricesIncludeVat ? l.grossMinor : l.netMinor, cur)}</span>
+              {editable ? <Row style={{ gap: 4 }}>
+                {l.lineKind === "percentage" ? <SmallButton onClick={() => { setEditing(l.id); setEdit({ description: l.description, taxCode: l.taxCode ?? "" }); setEditPct(percentDraftOf(l)); }}>Edit</SmallButton> : null}
+                <SmallButton onClick={() => void act(() => call("billing.remove-quote-line", { quoteId: qt.id, lineId: l.id }), "Line removed")}>Remove</SmallButton>
+              </Row> : null}
             </div>
           </div>
         ))}
         {editable ? (
+          <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <KindToggle value={lineKind} onChange={setLineKind} />
+            {lineKind === "percentage" ? (
+              <>
+                <ResponsiveGrid columns="3fr 150px auto" narrowColumns={1} gap={6} alignItems="end">
+                  <Field label="Description"><Input value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} placeholder="Profit share, Nov 2026" /></Field>
+                  <TaxCodeSelect value={line.taxCode} onChange={(taxCode) => setLine({ ...line, taxCode })} allowDefault={`Default (${taxShort(qt.defaultTaxCode ?? null, codes)})`} />
+                  <SmallButton variant="primary" style={{ height: 36 }} disabled={busy} onClick={() => {
+                    const problem = percentProblem(pct);
+                    if (problem) { say(problem); return; }
+                    void act(async () => {
+                      await call("billing.add-quote-line", { quoteId: qt.id, description: line.description, ...percentAddParams(pct), ...(line.taxCode ? { taxCode: line.taxCode } : {}) });
+                      setPct(EMPTY_PERCENT);
+                      setLine({ description: "", quantity: "1", unit: "", taxCode: line.taxCode });
+                    }, "Line added");
+                  }}>Add</SmallButton>
+                </ResponsiveGrid>
+                <PercentageFields draft={pct} onChange={setPct} cur={cur} kind="quote" documentId={qt.id} disabled={busy} />
+              </>
+            ) : (
           <ResponsiveGrid columns="3fr 70px 120px 150px auto" narrowColumns={2} spanFirst gap={6} alignItems="end">
             <Field label="Description"><Input value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} /></Field>
             <Field label="Qty"><Input value={line.quantity} onChange={(e) => setLine({ ...line, quantity: e.target.value })} /></Field>
@@ -121,6 +167,8 @@ function QuoteDrawer({ quoteId, onClose, onOpenInvoice }: { quoteId: string; onC
               setLine({ description: "", quantity: "1", unit: "", taxCode: line.taxCode });
             }, "Line added")}>Add</SmallButton>
           </ResponsiveGrid>
+            )}
+          </div>
         ) : null}
         <Totals rows={[
           { label: "Subtotal (excl. VAT)", value: money(qt.subtotalMinor, cur) },
