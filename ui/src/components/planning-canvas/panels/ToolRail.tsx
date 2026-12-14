@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { FileUploadButton } from "@/components/planning-canvas/files/FileUploadButton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -167,6 +168,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
       >
         <Globe className="size-4" />
       </button>
+      <FileUploadButton c={c} />
       <button
         type="button"
         title="Add live issue, agent, project or goal card"
