@@ -3,7 +3,7 @@
  * fixture with an active and a draft `client_list` campaign (and a paused one, a completed one and a tag campaign that
  * must stay as they are). After it, the older code can neither send their due steps, resume, approve nor launch them.
  * The guards checked here (dueEnrollments, assertCanLaunch, the resume rule, campaignByApprovalIssue) are unchanged
- * from 0.29.0, the version the patch is built on (rollback/README.md).
+ * from 0.30.0, the version the patch is built on (rollback/README.md).
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
