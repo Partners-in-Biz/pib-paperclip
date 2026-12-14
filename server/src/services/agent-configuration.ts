@@ -141,7 +141,15 @@ export async function completeAgentConfiguration(txDb: Db, existing: AgentConfig
     ));
   if (changedExecution) {
     await notifyExternalConversationSettlement(txDb, { companyId: existing.companyId });
-    await txDb.delete(agentTaskSessions).where(and(eq(agentTaskSessions.companyId, existing.companyId), eq(agentTaskSessions.agentId, id)));
+    // Task sessions are keyed by adapter type, so after a switch between two
+    // local adapters the new one never reads the old rows. Keep them: an
+    // operator who switches back (e.g. during a provider outage) resumes the
+    // same sessions, and the config-freshness check still resets any whose
+    // configuration changed. Runner changes keep the full reset (PAR-19458).
+    const runnerInvolved = existing.adapterType === "paperclip_runner" || updated.adapterType === "paperclip_runner";
+    if (runnerInvolved) {
+      await txDb.delete(agentTaskSessions).where(and(eq(agentTaskSessions.companyId, existing.companyId), eq(agentTaskSessions.agentId, id)));
+    }
     await txDb.update(agentRuntimeState).set({ adapterType: updated.adapterType, sessionId: null, stateJson: {}, updatedAt: new Date() })
       .where(and(eq(agentRuntimeState.companyId, existing.companyId), eq(agentRuntimeState.agentId, id)));
   }
