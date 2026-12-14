@@ -242,7 +242,7 @@ describe("refusals before a job", () => {
   });
   it("a parent that is not a folder (a shortcut or file id), even one whose own parent is inside", async () => {
     folders.fake = ["subFolder"];
-    (broker.fileMeta as any).mockImplementation(async (id: string) => (id === "fake" ? { id, name: "s", mimeType: "application/vnd.google-apps.shortcut", size: 0, parents: ["subFolder"] } : id === ID ? meta : folderMeta(id)));
+    vi.mocked(broker.fileMeta!).mockImplementation(async (id: string) => (id === "fake" ? { id, name: "s", mimeType: "application/vnd.google-apps.shortcut", size: 0, parents: ["subFolder"] } : id === ID ? meta : folderMeta(id)));
     meta = { ...meta, parents: ["fake"] };
     expect(await fetchFile()).toMatchObject({ status: "not_in_project_folder" });
   });
