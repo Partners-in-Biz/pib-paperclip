@@ -64,6 +64,7 @@ export function fakeCtx(options: FakeOptions = {}) {
   const handlers = new Map<string, Array<(event: PluginEvent) => Promise<void>>>();
   const emitted: Array<{ name: string; companyId: string; payload: Record<string, unknown> }> = [];
   const issues: FakeIssue[] = [];
+  const documents = new Map<string, string>();
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const comments: Array<{ issueId: string; body: string; authorAgentId?: string }> = [];
   const wakeups: string[] = [];
@@ -192,6 +193,12 @@ export function fakeCtx(options: FakeOptions = {}) {
         if (issue) Object.assign(issue, patch);
         return issue;
       },
+      documents: {
+        upsert: async (input: { issueId: string; key: string; body: string }) => {
+          documents.set(`${input.issueId}:${input.key}`, input.body);
+          return { id: `doc-${input.issueId}-${input.key}`, key: input.key, body: input.body };
+        },
+      },
       createComment: async (issueId: string, body: string) => void comments.push({ issueId, body }),
       listComments: async (issueId: string, _companyId: string) => {
         const seeded = seedComments[issueId] ?? [];
@@ -223,7 +230,7 @@ export function fakeCtx(options: FakeOptions = {}) {
     for (const fn of handlers.get(name) ?? []) await fn({ eventType: name, companyId, payload, occurredAt: new Date().toISOString() } as unknown as PluginEvent);
   };
 
-  return { ctx, state, handlers, emitted, issues, updates, comments, wakeups, jobs, resets, hostCalls, deliver, denied, grantStore, grantWrites };
+  return { ctx, state, handlers, emitted, issues, documents, updates, comments, wakeups, jobs, resets, hostCalls, deliver, denied, grantStore, grantWrites };
 }
 
 /** A roles copy as the Cockpit broadcasts it. */

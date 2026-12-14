@@ -153,11 +153,21 @@ export async function createTaskIssue(env: Env, mc: MaterialiseContext, task: db
       site: siteCopyFor(sprint, task),
       ...(split ? { extra: parentSplitSection(split) } : {}),
     });
+    // Over 3,000 characters the playbook is cut and kept whole in the `full-description` document; the closing
+    // instructions (which tool call ends the task) stay in the issue.
+    // A split task's page-group section stays with them: it is what the coordinating agent acts on.
+    const splitText = split ? parentSplitSection(split).join("\n") : "";
+    const splitAt = splitText ? description.indexOf(splitText) : -1;
+    const body = splitAt >= 0 ? `${description.slice(0, splitAt)}${description.slice(splitAt + splitText.length)}` : description;
+    const closeAt = body.lastIndexOf("\n## Close it");
+    const keep = `${splitAt >= 0 ? `\n${splitText}` : ""}${closeAt > 0 ? body.slice(closeAt) : ""}`;
     const created = await openIssue(env, {
       companyId: sprint.companyId,
       sprint,
       title: taskIssueTitle(task, sprint),
-      description,
+      description: closeAt > 0 ? body.slice(0, closeAt) : body,
+      descriptionTail: keep,
+      capLongDescription: true,
       originKind: ORIGIN.task,
       originId: taskOriginId(task.id),
       projectId,

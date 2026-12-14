@@ -401,7 +401,9 @@ export async function postOwnerDigest(env: Env, companyId: string, options: { fo
   const roles = await getRoles(ctx, companyId);
   const owner = assignableUser(roles?.ownerUserId ?? null);
   if (!owner) return { posted: false, reason: "no-owner", date };
-  const capped = capDescription(digest.body);
+  // The last paragraph (what was not read, how the list is rebuilt) stays in the short description.
+  const split = digest.body.lastIndexOf("\n\n");
+  const capped = split > 0 ? capDescription(digest.body.slice(0, split), undefined, digest.body.slice(split)) : capDescription(digest.body);
   const issue = await ctx.issues.create({
     companyId,
     title: digest.title,

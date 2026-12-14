@@ -281,8 +281,9 @@ d("the skill-policy plan (Postgres)", () => {
 });
 
 describe("what the eval harness needs from the host", () => {
-  it("declares the one new capability, to read the harness task's output document, and not the write", () => {
+  it("declares the capability to read the harness task's output document, and the write the digest's full-description document needs", () => {
     expect(manifest.capabilities).toContain("issue.documents.read");
-    expect(manifest.capabilities).not.toContain("issue.documents.write");
+    // The write is for the `full-description` document of a long digest (PAR-19459), not for the eval harness.
+    expect(manifest.capabilities).toContain("issue.documents.write");
   });
 });

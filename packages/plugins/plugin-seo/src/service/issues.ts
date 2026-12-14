@@ -15,6 +15,10 @@ type UpdatePatch = Parameters<PluginContext["issues"]["update"]>[1];
 
 export interface OpenIssueInput {
   companyId: string;
+  /** Keep the description at 3,000 characters or less; the whole text goes to the `full-description` document. */
+  capLongDescription?: boolean;
+  /** Text that stays whole after the cut (the closing instructions). Joined to `description` when it is not cut. */
+  descriptionTail?: string;
   /**
    * The sprint the issue is for. Required so no path can forget the rehearsal rule: a rehearsal sprint (a fixture site or the
    * canary client, engine/rehearsal.ts) never gets an issue. Each path checks first and skips quietly; this is the net under them.
@@ -50,6 +54,7 @@ export async function openIssue(env: Env, input: OpenIssueInput): Promise<{ id: 
     companyId: input.companyId,
     title: input.title.slice(0, 250),
     description: input.description,
+    ...(input.capLongDescription ? { capLongDescription: true, descriptionTail: input.descriptionTail ?? "" } : {}),
     status: "todo",
     originKind: input.originKind,
     originId: input.originId,

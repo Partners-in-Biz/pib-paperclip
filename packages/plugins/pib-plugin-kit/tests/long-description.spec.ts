@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { capDescription, createWorkIssue, FULL_DESCRIPTION_KEY, MAX_ISSUE_DESCRIPTION, saveFullDescription } from "../src/index.js";
 import { fakeCtx } from "./helpers/fake-ctx.js";
 
@@ -26,25 +26,47 @@ describe("capDescription", () => {
 });
 
 describe("createWorkIssue with a long description", () => {
+  const make = () => fakeCtx({ companies: { "co-1": { name: "Co", issuePrefix: "TST" } } });
+
   it("creates a capped issue and saves the whole text as a document", async () => {
-    const fake = fakeCtx({ companies: { "co-1": { name: "Co", issuePrefix: "TST" } } });
-    const docs: any[] = [];
-    (fake.ctx.issues as any).documents = { upsert: async (input: any) => { docs.push(input); return input; } };
+    const fake = make();
     const body = longBody(150);
-    const result = await createWorkIssue(fake.ctx, { companyId: "co-1", title: "T", description: body, wake: false });
-    expect(fake.issues[0].description!.length).toBeLessThanOrEqual(3000);
-    expect(docs).toHaveLength(1);
-    expect(docs[0]).toMatchObject({ issueId: result.id, companyId: "co-1", key: FULL_DESCRIPTION_KEY, body });
+    const result = await createWorkIssue(fake.ctx, { companyId: "co-1", title: "T", description: body, wake: false, capLongDescription: true });
+    expect(fake.issues[0]!.description!.length).toBeLessThanOrEqual(3000);
+    expect(fake.documents.get(`${result.id}:${FULL_DESCRIPTION_KEY}`)).toBe(body);
+  });
+  it("leaves a long description alone unless the caller opts in", async () => {
+    const fake = make();
+    const body = longBody(150);
+    await createWorkIssue(fake.ctx, { companyId: "co-1", title: "T", description: body, wake: false });
+    expect(fake.issues[0]!.description).toBe(body);
+    expect(fake.documents.size).toBe(0);
   });
   it("still creates the issue when the document cannot be saved", async () => {
-    const fake = fakeCtx({ companies: { "co-1": { name: "Co", issuePrefix: "TST" } } });
-    (fake.ctx.issues as any).documents = { upsert: async () => { throw new Error("no capability"); } };
-    await createWorkIssue(fake.ctx, { companyId: "co-1", title: "T", description: longBody(150), wake: false });
+    const fake = make();
+    vi.spyOn(fake.ctx.issues.documents, "upsert").mockRejectedValue(new Error("no capability"));
+    await createWorkIssue(fake.ctx, { companyId: "co-1", title: "T", description: longBody(150), wake: false, capLongDescription: true });
     expect(fake.issues).toHaveLength(1);
-    expect(fake.issues[0].description!.length).toBeLessThanOrEqual(3000);
+    expect(fake.issues[0]!.description!.length).toBeLessThanOrEqual(3000);
   });
   it("saveFullDescription reports false when documents are unavailable", async () => {
-    const fake = fakeCtx();
+    const fake = make();
+    vi.spyOn(fake.ctx.issues.documents, "upsert").mockRejectedValue(new Error("no capability"));
     expect(await saveFullDescription(fake.ctx, "i", "c", "x")).toBe(false);
+  });
+});
+
+describe("capDescription with a tail that must survive", () => {
+  it("keeps the tail whole after the pointer and returns body + tail as the full text", () => {
+    const tail = "\n> Reviewer: give the verdict with `review-campaign-approval`.";
+    const body = longBody(200);
+    const { description, full } = capDescription(body, MAX_ISSUE_DESCRIPTION, tail);
+    expect(description!.length).toBeLessThanOrEqual(MAX_ISSUE_DESCRIPTION);
+    expect(description!.endsWith(tail.trim())).toBe(true);
+    expect(description).toContain(FULL_DESCRIPTION_KEY);
+    expect(full).toBe(`${body}${tail}`);
+  });
+  it("joins a short body and a tail without a pointer", () => {
+    expect(capDescription("a", 100, "\nb")).toEqual({ description: "a\nb", full: null });
   });
 });
