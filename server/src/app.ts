@@ -161,6 +161,7 @@ import { serverVersion } from "./version.js";
 import { workspacePreferenceRoutes } from "./routes/workspace-preferences.js";
 import { personalNoteRoutes } from "./routes/personal-notes.js";
 import { planningCanvasRoutes } from "./routes/planning-canvases.js";
+import { planningCanvasTemplateRoutes } from "./routes/planning-canvas-templates.js";
 import { planningCanvasSharingRoutes } from "./routes/planning-canvas-sharing.js";
 import { partnerShareRoutes } from "./routes/partner-shares.js";
 import { partnerSharedProjectReadRoutes } from "./routes/partner-shared-project-reads.js";
@@ -886,6 +887,8 @@ export async function createApp(
   api.use(primaryAgentRoutes(db));
   api.use(workspacePreferenceRoutes(db));
   api.use(personalNoteRoutes(db));
+  // Above `planningCanvasRoutes`: its `GET .../planning-canvases/:boardId` would catch `.../templates` (PAR-19772).
+  api.use(planningCanvasTemplateRoutes(db));
   api.use(planningCanvasRoutes(db));
   api.use(planningCanvasSharingRoutes(db));
   api.use(partnerShareRoutes(db));
