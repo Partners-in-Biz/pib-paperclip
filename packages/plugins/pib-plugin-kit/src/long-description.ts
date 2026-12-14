@@ -21,13 +21,14 @@ export function capDescription(description: string | null | undefined, max: numb
   const whole = `${description}${tail}`;
   if (whole.length <= max) return { description: whole, full: null };
   const keepTail = tail.length <= max * 0.8 ? tail : "";
-  const room = Math.max(0, max - POINTER.length - keepTail.length);
+  const tailChunk = keepTail ? (keepTail.startsWith("\n") ? keepTail : `\n\n${keepTail}`) : "";
+  const room = Math.max(0, max - POINTER.length - tailChunk.length);
   const source = keepTail ? description : whole;
   const head = source.slice(0, room);
   const lastBreak = head.lastIndexOf("\n");
   // Cut at the last line break; a single huge line is cut hard.
   const kept = (lastBreak > room / 2 ? head.slice(0, lastBreak) : head).trimEnd();
-  return { description: `${kept}${POINTER}${keepTail ? (keepTail.startsWith("\n") ? keepTail : `\n\n${keepTail}`) : ""}`.slice(0, max), full: whole };
+  return { description: `${kept}${POINTER}${tailChunk}`.slice(0, max), full: whole };
 }
 
 /** Stores the long body as an issue document. Never throws: the issue already exists and its description points here. */

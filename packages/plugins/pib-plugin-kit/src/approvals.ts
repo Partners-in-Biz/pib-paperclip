@@ -176,8 +176,8 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
   if (route.reviewerAgentId) {
     attempts.push({ to: "reviewer", ...withTail(input.reviewerBrief ? `\n${input.reviewerBrief(route)}` : ""), assignee: { assigneeAgentId: route.reviewerAgentId }, wake: true });
   }
-  if (route.approverUserId) attempts.push({ to: "person", description: input.description, assignee: { assigneeUserId: route.approverUserId }, wake: false });
-  if (fallbackUserId) attempts.push({ to: "person", description: input.description, assignee: { assigneeUserId: fallbackUserId }, wake: false });
+  if (route.approverUserId) attempts.push({ to: "person", ...withTail(""), assignee: { assigneeUserId: route.approverUserId }, wake: false });
+  if (fallbackUserId) attempts.push({ to: "person", ...withTail(""), assignee: { assigneeUserId: fallbackUserId }, wake: false });
   if (route.escalationAgentId) attempts.push({ to: "operator", ...withTail(unroutedNote(route, "operator")), assignee: { assigneeAgentId: route.escalationAgentId }, wake: true });
   attempts.push({ to: "nobody", ...withTail(unroutedNote(route, "nobody")), assignee: {}, wake: false });
 

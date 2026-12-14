@@ -66,6 +66,12 @@ describe("capDescription with a tail that must survive", () => {
     expect(description).toContain(FULL_DESCRIPTION_KEY);
     expect(full).toBe(`${body}${tail}`);
   });
+  it("keeps a tail without a leading line break whole, at the cap", () => {
+    const tail = "TAIL-END-MARKER";
+    const { description } = capDescription(longBody(200), MAX_ISSUE_DESCRIPTION, tail);
+    expect(description!.length).toBeLessThanOrEqual(MAX_ISSUE_DESCRIPTION);
+    expect(description!.endsWith(tail)).toBe(true);
+  });
   it("joins a short body and a tail without a pointer", () => {
     expect(capDescription("a", 100, "\nb")).toEqual({ description: "a\nb", full: null });
   });
