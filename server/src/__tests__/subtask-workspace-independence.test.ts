@@ -21,7 +21,10 @@ import {
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { issueService } from "../services/issues.ts";
 import { executionWorkspaceService } from "../services/execution-workspaces.ts";
-import { buildIndependentTaskWorkspaceSettings } from "../services/task-workspace-lineage.ts";
+import {
+  buildIndependentTaskWorkspaceSettings,
+  buildInheritedTaskWorkspaceSettings,
+} from "../services/task-workspace-lineage.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -53,6 +56,18 @@ describe("buildIndependentTaskWorkspaceSettings", () => {
     });
     expect(buildIndependentTaskWorkspaceSettings({ mode: "reuse_existing" })).toBeNull();
     expect(buildIndependentTaskWorkspaceSettings({ mode: "operator_branch" })).toBeNull();
+  });
+});
+
+describe("buildInheritedTaskWorkspaceSettings", () => {
+  it("leaves the source assignee's agent_default scratch mode behind (PAR-19747)", () => {
+    expect(buildInheritedTaskWorkspaceSettings({ mode: "agent_default" })).toBeNull();
+    expect(buildInheritedTaskWorkspaceSettings({
+      mode: "agent_default",
+      networkEgress: { allowFqdns: ["api.example.com"], allowCidrs: [] },
+    })).toEqual({ networkEgress: { allowFqdns: ["api.example.com"], allowCidrs: [] } });
+    expect(buildInheritedTaskWorkspaceSettings({ mode: "isolated_workspace" })).toEqual({ mode: "isolated_workspace" });
+    expect(buildInheritedTaskWorkspaceSettings(null)).toBeNull();
   });
 });
 
