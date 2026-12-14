@@ -13,7 +13,8 @@ import {
   companySkillVersions, connectionGrantDelegations, connectionGrants, costEvents, decisionTrainingExamples, documentRevisions,
   documents, environmentLeases, executionWorkspaces, folders, goals, heartbeatRuns, invites, issueAccessGrants,
   issueAttachments, issueComments, issueDocuments, issues, issueThreadInteractions, issueTreeHolds, issueWorkProducts,
-  issueExternalShares, issuePartnerComments, joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases, plugins,
+  issueExternalShares, issuePartnerComments, joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases,
+  planningCanvasInviteLinks, planningCanvasSessionAttendees, planningCanvasSessions, plugins,
   projectAccessMembers, projectPartnerShares, projectPartnerTaskRequests, projects, projectWorkspaces, routineRevisions, routines, routineTriggers,
   statusCards, toolActionRequests, toolApplications, toolConnections, toolGatewaySessions, toolInvocations,
   toolMcpGateways, toolMcpGatewayTokens, toolPolicies, toolProfileEntries, toolProfiles, toolRuntimeSlots,
@@ -328,6 +329,13 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
   const boardComment = await one(db.insert(planningCanvasComments).values({ companyId, boardId: board.id, body: "mx" }).returning());
   const boardGrant = await one(db.insert(planningCanvasAgentGrants).values({ companyId, boardId: board.id, agentId, issueId,
     grantedByUserId: hostUser, source: "mention" }).returning());
+  // Live sessions (PAR-19799): one guest invite link, session and attendee on the board.
+  const boardInviteLink = await one(db.insert(planningCanvasInviteLinks).values({ companyId, boardId: board.id,
+    tokenHash: sha(`link-${tag}`), createdByUserId: hostUser }).returning());
+  const boardSession = await one(db.insert(planningCanvasSessions).values({ companyId, boardId: board.id,
+    startedByUserId: hostUser }).returning());
+  const boardAttendee = await one(db.insert(planningCanvasSessionAttendees).values({ companyId, sessionId: boardSession.id,
+    boardId: board.id, kind: "member", userId: hostUser }).returning());
   const folder = await one(db.insert(folders).values({ companyId, kind: "skill", name: "mx", slug: `mx-${tag}` }).returning());
   const note = await one(db.insert(personalNotes).values({ companyId, userId: hostUser, title: "mx" }).returning());
   const event = await one(db.insert(costEvents).values({ companyId, provider: "anthropic", model: "mx", costCents: 1,
@@ -417,7 +425,8 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
     agentCommentary: commentary.id, routine: routine.id, routineTrigger: routineTrigger.id, routineTriggerPublic: routineTrigger.publicId!,
     routineRevision: routineRevision.id, workflow: workflow.id, statusCard: statusCard.id, executionWorkspace: executionWorkspace.id,
     workspace: workspace.id, operation: operation.id, lease: lease.id, projectMember: projectMember.id, board: board.id,
-    boardComment: boardComment.id, boardGrant: boardGrant.id, folder: folder.id, note: note.id, event: event.id, incident: incident.id,
+    boardComment: boardComment.id, boardGrant: boardGrant.id,
+    boardInviteLink: boardInviteLink.id, boardSession: boardSession.id, boardAttendee: boardAttendee.id, folder: folder.id, note: note.id, event: event.id, incident: incident.id,
     definition: definition.id, secretProposal: secretProposal.id, secretProviderConfig: secretProviderConfig.id,
     decisionTraining: decisionTraining.id, invite: invite.id, joinRequest: joinRequest.id,
     skill: skill.id, skillVersion: skillVersion.id, skillComment: skillComment.id, skillInput: skillInput.id,

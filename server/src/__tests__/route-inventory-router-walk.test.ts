@@ -132,6 +132,8 @@ const PATHLESS_MIDDLEWARE = [
   ...Array<string>(9).fill("/ <anonymous>"), "/ databaseOperationMiddleware", "/ errorHandler", "/ idleAdmissionMiddleware",
   "/ oauthErrors", "/ oauthErrors", "/ result", "/ skillAccessRequestContext", ...Array<string>(4).fill("/api <anonymous>"),
   "/api agentmailErrorHandler", "/api memberRestrictionRoutes", "/api skillAccessRequestContext", "/api skillAccessRequestContext",
+  // Canvas guest routes (PAR-19799): the no-store header in front of /api/canvas-guest; calls next().
+  "/api/canvas-guest <anonymous>",
   "/api/customer-success/v1 <anonymous>", "/api/customer-success/v1 <anonymous>",
 ];
 
