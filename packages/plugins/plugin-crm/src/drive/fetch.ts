@@ -65,13 +65,13 @@ export async function driveFileFetch(ctx: PluginContext, viewer: Viewer, params:
   try {
     broker = await (deps.brokerFor ?? createBrokerForCompany)(ctx, viewer.companyId);
     if (!broker) return { status: "drive_not_bound", hint: "Bind Drive in CRM settings (drive.sharedDriveId)." };
-    const folders = await projectFolderIds(ctx, viewer, projectId);
-    if (!("ids" in folders)) return folders;
+    const root = await projectFolderId(ctx, viewer, projectId);
+    if (!("id" in root)) return root;
     if (!broker.fileMeta || !broker.downloadStream) return { status: "not_supported", hint: "This Drive connection can't fetch files." };
     meta = await broker.fileMeta(fileId);
     if (!meta) return { status: "not_found", hint: TEXTS.notFound };
-    // The access rule: the file sits in the project's folder or one of its sub-folders (as Studio's read, read.ts).
-    if (!meta.parents.some((p) => folders.ids.includes(p))) return { status: "not_in_project_folder", hint: "That file is not in this project's Drive folder or its sub-folders." };
+    // The access rule: the file sits in the project's folder or one of its sub-folders.
+    if (!(await underFolder(broker.fileMeta.bind(broker), meta.parents, root.id))) return { status: "not_in_project_folder", hint: "That file is not in this project's Drive folder or its sub-folders." };
   } catch (e) {
     if (e instanceof DriveNotBoundError) return { status: "drive_not_bound", hint: "Bind Drive in CRM settings (drive.sharedDriveId)." };
     const err = jobErrorFor("fetch", e);
@@ -109,16 +109,47 @@ export async function driveFileFetch(ctx: PluginContext, viewer: Viewer, params:
   return started.status === "busy" ? started : { ...started, hint: STARTED_HINT };
 }
 
-/** The project folder and its sub-folders, looked up fresh (a fetch copies bytes). */
-async function projectFolderIds(ctx: PluginContext, viewer: Viewer, projectId: string): Promise<{ ids: string[] } | FetchRefusal> {
-  const res = (await driveFolderEnsure(ctx, viewer, { entity_type: "project", entity_id: projectId, include_tree: true })) as {
-    status?: string; hint?: string; folder_id?: string; path?: string; tree?: Array<{ path?: string; folderId?: string }>;
-  };
+/**
+ * The project's folder id. No tree (PAR-19577): listing the whole tree took 24-30 s on a big project, past the gateway's
+ * budget; the file's parent chain is walked up instead (underFolder).
+ */
+async function projectFolderId(ctx: PluginContext, viewer: Viewer, projectId: string): Promise<{ id: string } | FetchRefusal> {
+  const res = (await driveFolderEnsure(ctx, viewer, { entity_type: "project", entity_id: projectId })) as { status?: string; hint?: string; folder_id?: string };
   if (res?.status === "not_found") return { status: "project_not_found" };
   if (res?.status !== "created" && res?.status !== "exists") return { status: res?.status ?? "transfer_failed", hint: res?.hint ?? TEXTS.failed };
   if (!res.folder_id) return { status: "transfer_failed", hint: TEXTS.failed };
-  const below = `${res.path}/`;
-  return { ids: [res.folder_id, ...(res.tree ?? []).filter((e) => e.folderId && e.path?.startsWith(below)).map((e) => e.folderId!)] };
+  return { id: res.folder_id };
+}
+
+const FOLDER_MIME = "application/vnd.google-apps.folder";
+/** Folder levels walked up from the file's parents; deeper than this is refused, never assumed inside. */
+export const PARENT_CHAIN_MAX_DEPTH = 12;
+/** Folder look-ups one check may make (several parents fan out); past this the file is refused. */
+export const PARENT_CHAIN_MAX_LOOKUPS = 40;
+
+/**
+ * True only when one of `parents` is `rootId` or a folder below it. Each step reads the folder's own metadata: a folder on
+ * another drive, in the trash or unknown (fileMeta null) ends that branch, and so does anything that is not a folder (a
+ * shortcut is never a parent). A file with several parents is inside when one chain reaches the root, as before. Hitting
+ * the depth or look-up cap refuses (fail closed).
+ */
+export async function underFolder(fileMeta: (id: string) => Promise<DriveFileInfo | null>, parents: string[], rootId: string): Promise<boolean> {
+  const seen = new Set<string>();
+  let level = [...new Set(parents)];
+  let lookups = 0;
+  for (let depth = 0; depth <= PARENT_CHAIN_MAX_DEPTH && level.length; depth++) {
+    if (level.includes(rootId)) return true;
+    if (depth === PARENT_CHAIN_MAX_DEPTH) return false;
+    level = level.filter((id) => !seen.has(id));
+    level.forEach((id) => seen.add(id));
+    lookups += level.length;
+    if (lookups > PARENT_CHAIN_MAX_LOOKUPS) return false;
+    const metas = await Promise.all(level.map((id) => fileMeta(id)));
+    const next = new Set<string>();
+    for (const m of metas) if (m && m.mimeType === FOLDER_MIME) for (const p of m.parents) if (!seen.has(p)) next.add(p);
+    level = [...next];
+  }
+  return false;
 }
 
 /**

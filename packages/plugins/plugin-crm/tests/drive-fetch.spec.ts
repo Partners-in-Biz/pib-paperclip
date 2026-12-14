@@ -17,7 +17,7 @@ const tools = vi.hoisted(() => ({
 }));
 vi.mock("../src/drive/tools.js", () => tools);
 
-import { driveFileFetch, safeName, FETCH_DISK_MARGIN_BYTES, type FetchDeps } from "../src/drive/fetch.js";
+import { driveFileFetch, safeName, underFolder, FETCH_DISK_MARGIN_BYTES, PARENT_CHAIN_MAX_DEPTH, type FetchDeps } from "../src/drive/fetch.js";
 import { driveJobStatus, resetDriveJobsForTests, TEXTS } from "../src/drive/jobs.js";
 import { resetTransferSlotsForTests } from "../src/drive/transfer-slots.js";
 import { BrokerError, type Broker, type DriveFileInfo } from "../src/drive/broker.js";
@@ -53,6 +53,10 @@ const viewer = (runId: string | null = RUN) => ({ companyId: CO, userId: null, a
 
 let meta: DriveFileInfo;
 let body: Buffer;
+// The fake Drive's folders (PAR-19577): id -> parents. projFolder is the project's folder; "root" stands for the drive root.
+const FOLDER = "application/vnd.google-apps.folder";
+let folders: Record<string, string[]>;
+const folderMeta = (id: string): DriveFileInfo | null => (folders[id] ? { id, name: id, mimeType: FOLDER, size: 0, parents: folders[id] } : null);
 let broker: Broker;
 const stream = (bytes: Buffer, piece = 1 * MiB) => {
   let at = 0;
@@ -73,9 +77,10 @@ beforeEach(() => {
   Object.assign(run, { status: "running", env: null, scratch });
   logs.length = 0;
   body = BODY;
+  folders = { root: [], projFolder: ["clients"], clients: ["root"], subFolder: ["projFolder"], a: ["projFolder"], b: ["a"], c: ["b"], elsewhere: ["clients"], other: ["root"] };
   meta = { id: ID, name: "2026-11-11 test video v01.mp4", mimeType: "video/mp4", size: BODY.length, parents: ["subFolder"], sha256: SHA };
   broker = {
-    fileMeta: vi.fn(async (id: string) => (id === ID ? meta : null)),
+    fileMeta: vi.fn(async (id: string) => (id === ID ? meta : folderMeta(id))),
     downloadStream: vi.fn(async () => ({ body: stream(body), size: null })),
   } as unknown as Broker;
 });
@@ -124,6 +129,42 @@ describe("drive_file_fetch: the happy path", () => {
   it("takes a file in the project folder itself, and one with no stored sha256", async () => {
     meta = { ...meta, parents: ["projFolder"], sha256: undefined };
     expect((await settle((await fetchFile()).jobId)).status).toBe("done");
+  });
+});
+
+describe("the in-project check walks the parent chain (PAR-19577)", () => {
+  it("takes a file three folders below the project folder", async () => {
+    meta = { ...meta, parents: ["c"] };
+    expect(await fetchFile()).toMatchObject({ status: "started" });
+  });
+  it("takes a multi-parent file when one parent is inside", async () => {
+    meta = { ...meta, parents: ["elsewhere", "c"] };
+    expect(await fetchFile()).toMatchObject({ status: "started" });
+  });
+  it("refuses past the depth cap and survives a parent loop", async () => {
+    const chain: Record<string, string[]> = { projFolder: ["root"] };
+    for (let i = 0; i <= PARENT_CHAIN_MAX_DEPTH; i++) chain[`d${i}`] = [i === 0 ? "projFolder" : `d${i - 1}`];
+    const look = async (id: string) => (chain[id] ? { id, name: id, mimeType: FOLDER, size: 0, parents: chain[id] } : null);
+    expect(await underFolder(look, [`d${PARENT_CHAIN_MAX_DEPTH - 2}`], "projFolder")).toBe(true);
+    expect(await underFolder(look, [`d${PARENT_CHAIN_MAX_DEPTH}`], "projFolder")).toBe(false);
+    const loop = async (id: string) => ({ id, name: id, mimeType: FOLDER, size: 0, parents: [id === "x" ? "y" : "x"] });
+    expect(await underFolder(loop, ["x"], "projFolder")).toBe(false);
+  });
+  it("is well under 10 s on a Velox-size project with a slow Drive (300 ms per look-up)", async () => {
+    // Velox has hundreds of folders; the walk only reads the file's own chain, so its cost is depth x latency.
+    const big: Record<string, string[]> = { projFolder: ["root"] };
+    for (let i = 0; i < 600; i++) big[`f${i}`] = [i < 20 ? "projFolder" : `f${Math.floor(i / 20) - 1}`];
+    let calls = 0;
+    const slow = async (id: string) => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 300));
+      return big[id] ? { id, name: id, mimeType: FOLDER, size: 0, parents: big[id] } : null;
+    };
+    const t0 = Date.now();
+    expect(await underFolder(slow, ["f599"], "projFolder")).toBe(true);
+    const ms = Date.now() - t0;
+    console.log(`in-project check: ${calls} look-ups, ${ms} ms`);
+    expect(ms).toBeLessThan(3_000);
   });
 });
 
@@ -186,6 +227,25 @@ describe("refusals before a job", () => {
   it("a file outside the project folder and its sub-folders", async () => {
     meta = { ...meta, parents: ["elsewhere"] };
     expect(await fetchFile()).toMatchObject({ status: "not_in_project_folder" });
+  });
+  it("a file with several parents, none of them inside the project folder", async () => {
+    meta = { ...meta, parents: ["elsewhere", "other", "clients"] };
+    expect(await fetchFile()).toMatchObject({ status: "not_in_project_folder" });
+  });
+  it("a parent that is not a folder (a shortcut or file id), even one whose own parent is inside", async () => {
+    folders.fake = ["subFolder"];
+    (broker.fileMeta as any).mockImplementation(async (id: string) => (id === "fake" ? { id, name: "s", mimeType: "application/vnd.google-apps.shortcut", size: 0, parents: ["subFolder"] } : id === ID ? meta : folderMeta(id)));
+    meta = { ...meta, parents: ["fake"] };
+    expect(await fetchFile()).toMatchObject({ status: "not_in_project_folder" });
+  });
+  it("a parent folder off this Shared Drive or trashed (fileMeta null)", async () => {
+    meta = { ...meta, parents: ["unknownFolder"] };
+    expect(await fetchFile()).toMatchObject({ status: "not_in_project_folder" });
+  });
+  it("never lists the project's tree", async () => {
+    tools.driveFolderEnsure.mockClear();
+    await fetchFile();
+    expect(tools.driveFolderEnsure).toHaveBeenCalledWith(ctx, expect.anything(), { entity_type: "project", entity_id: "p1" });
   });
   it("a Google Docs file", async () => {
     meta = { ...meta, mimeType: "application/vnd.google-apps.document", size: 0 };
