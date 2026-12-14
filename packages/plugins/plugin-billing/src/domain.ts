@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { formatRatePercent } from "./money.js";
+import { hasPercentageLine, isPercentageLine, percentageSubline, sourceEntries, type PercentageLineFields } from "./line-render.js";
 import { formatMoneyMinor, type CrmCompanyBilling } from "@partnersinbiz/pib-plugin-kit";
 
 export class BillingError extends Error {
@@ -199,7 +201,7 @@ export function nextNumber(prefix: string, existing: string[]): string {
   return `${prefix}-${String(max + 1).padStart(4, "0")}`;
 }
 
-export interface InvoiceHtmlLine {
+export interface InvoiceHtmlLine extends PercentageLineFields {
   description: string;
   quantity: number;
   unitAmountMinor: number;
@@ -307,13 +309,16 @@ export function buildInvoiceHtml(input: InvoiceHtmlInput): string {
   const subtotal = input.totals ? input.totals.subtotalMinor : input.lines.reduce((sum, line) => sum + line.quantity * line.unitAmountMinor, 0);
   const taxMinor = input.totals ? input.totals.vatMinor : computed.taxMinor;
   const totalMinor = input.totals ? input.totals.totalMinor : computed.totalMinor;
+  const percentage = hasPercentageLine(input.lines);
   const rows = input.lines
     .map((line) => {
       const lineTotal = line.quantity * line.unitAmountMinor;
+      const isPct = isPercentageLine(line);
+      const sub = isPct ? `<br /><small>${esc(percentageSubline(line, (minor) => money(minor, input.currency)))}</small>` : "";
       return `<tr>
-        <td>${esc(line.description)}</td>
-        <td class="num">${line.quantity}</td>
-        <td class="num">${money(line.unitAmountMinor, input.currency)}</td>
+        <td>${esc(line.description)}${sub}</td>
+        <td class="num">${isPct ? esc(formatRatePercent(Number(line.percentRateBp))) : line.quantity}</td>
+        <td class="num">${money(isPct ? Number(line.baseAmountMinor) : line.unitAmountMinor, input.currency)}</td>
         <td class="num">${money(lineTotal, input.currency)}</td>
       </tr>`;
     })
@@ -325,6 +330,8 @@ export function buildInvoiceHtml(input: InvoiceHtmlInput): string {
         .join("")
     : "";
   const reference = `<tr><th>Reference</th><td>${esc(input.number)}</td></tr>`;
+  const sources = sourceEntries(input.lines);
+  const sourcesHtml = sources.length ? `<div class="notes"><strong>Supporting sources</strong>${sources.map((entry) => `<div>${esc(entry)}</div>`).join("")}</div>` : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -372,7 +379,7 @@ export function buildInvoiceHtml(input: InvoiceHtmlInput): string {
     <div class="party"><h3>To</h3><p>${partyLines(input.customer, "Customer")}</p></div>
   </div>
   <table class="lines">
-    <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Amount</th></tr></thead>
+    <thead><tr><th>Description</th><th class="num">${percentage ? "Qty / Rate" : "Qty"}</th><th class="num">${percentage ? "Unit / Base" : "Unit"}</th><th class="num">Amount</th></tr></thead>
     <tbody>
         ${rows}
     </tbody>
@@ -383,6 +390,7 @@ export function buildInvoiceHtml(input: InvoiceHtmlInput): string {
     <tr class="grand"><td>Total</td><td class="num">${money(totalMinor, input.currency)}</td></tr>
   </table>
   ${paymentRows ? `<div class="pay"><h3>Payment details (EFT)</h3><table>${paymentRows}${reference}</table></div>` : ""}
+  ${sourcesHtml}
   ${input.notes ? `<div class="notes">${esc(input.notes)}</div>` : ""}
 </div>
 </body>

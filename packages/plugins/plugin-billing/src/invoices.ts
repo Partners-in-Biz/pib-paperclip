@@ -32,9 +32,10 @@ import {
   type LineRow,
   type QuoteRow,
 } from "./db.js";
+import { distinctSourceFiles, planSourceFiles } from "./line-sources.js";
 import { docFileName, FALLBACK_SENDER_NAME, renderDocument, type DocKind, type DocView } from "./documents.js";
 import { BillingError, buildInvoiceHtml, canSeeInvoice, isOpenStatus, markSent, mergeCustomer, nextRunDate, type InvoiceState, type RecurringFrequency } from "./domain.js";
-import { getDelivery, invoiceEmail, mailKey, parseAddresses, queueMail, quoteEmail, type EmailContent, type MailKind } from "./mail.js";
+import { esc, getDelivery, invoiceEmail, mailKey, parseAddresses, queueMail, quoteEmail, type EmailContent, type MailKind } from "./mail.js";
 import { assertTaxCode, computeDocument, isTaxCodeValue, type DocumentTotals } from "./money.js";
 import { ensureInvoiceNumber, nextDocumentNumber } from "./numbering.js";
 import { emitQuoteAccepted } from "./handoff.js";
@@ -43,7 +44,8 @@ import { postInvoiceIssue, postInvoiceVoid } from "./posting.js";
 import { isCanaryEmail } from "./canary.js";
 import { mirrorInvoiceToPartner, withdrawPartnerBills } from "./partner-bills.js";
 import { activePaymentLinks, ensurePaymentLinks, retireInvoiceLinks } from "./pay/links.js";
-import { documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
+import { percentageFieldsOf } from "./line-render.js";
+import { assertOwnKey, documentKey, MAIL_LINK_SECONDS, presignGet, putObject } from "./storage.js";
 import { offerQuoteToPartner } from "./partner-approval.js";
 import { changedLineInput, extrasSet, newLineInput } from "./line-input.js";
 import { actorLabel, currencyCode, errorMessage, optionalBoolean, optionalDate, optionalString, requiredCompany, requiredString, requirePerson } from "./util.js";
@@ -696,6 +698,18 @@ function lineViews(lines: LineRow[], totals: DocumentTotals): DocView["lines"] {
       netMinor: amounts.netMinor,
       vatMinor: amounts.vatMinor,
       grossMinor: amounts.grossMinor,
+      ...(line.line_kind === "percentage"
+        ? {
+            lineKind: "percentage" as const,
+            percentRateBp: line.rate_bp == null ? null : Number(line.rate_bp),
+            baseKind: line.base_kind ?? null,
+            baseAmountMinor: line.base_amount_minor == null ? null : Number(line.base_amount_minor),
+            sourceLabel: line.source_label ?? null,
+            sourceUrl: line.source_url ?? null,
+            sourceRef: line.source_ref ?? null,
+            sourceFileName: line.source_file_name ?? null,
+          }
+        : {}),
     };
   });
 }
@@ -846,6 +860,8 @@ export interface SendOutcome {
   to?: MailAddress[];
   attached: boolean;
   note?: string;
+  /** Supporting source files that did not fit the email's size budget and went as 7-day links in the body. */
+  sourcesLinked?: number;
 }
 
 export class InvoiceSendError extends BillingError {}
@@ -909,7 +925,7 @@ export async function startInvoiceSend(ctx: PluginContext, invoiceId: string, cr
     // No email goes out without its PDF.
     const pdf = await requirePdf(ctx, invoice.company_id, "invoice", invoice.id, view, settings, resolver);
     const content = invoiceEmail(view, { hasAttachment: true, signature: settings.email?.signature });
-    const key = await queueDoc(ctx, invoice.company_id, "invoice", invoice.id, seq, to, content, pdf, settings, invoice, createdBy);
+    const { key, sourcesLinked } = await queueDoc(ctx, invoice.company_id, "invoice", invoice.id, seq, to, content, pdf, settings, invoice, createdBy);
     await markQueued(key);
     // Fire-and-forget: save to Drive after the send is queued, never fail the send on Drive errors
     if (pdf.data) {
@@ -923,7 +939,7 @@ export async function startInvoiceSend(ctx: PluginContext, invoiceId: string, cr
         customerRef: invoice.customer_ref,
       });
     }
-    return { mode: "queued", key, to, attached: true };
+    return { mode: "queued", key, to, attached: true, sourcesLinked };
   } catch (error) {
     const message = errorMessage(error);
     const key = mailKey("invoice", invoice.id, seq);
@@ -945,6 +961,7 @@ export async function startInvoiceSend(ctx: PluginContext, invoiceId: string, cr
   }
 }
 
+/** The PDF, then each distinct source file of a percentage line within the size budget; the rest as links in the body. */
 async function queueDoc(
   ctx: PluginContext,
   companyId: string,
@@ -957,8 +974,33 @@ async function queueDoc(
   settings: BillingSettings,
   doc: { customer_kind: string; customer_ref: string },
   createdBy: string | null,
-): Promise<string> {
-  return queueMail(ctx, companyId, {
+): Promise<{ key: string; sourcesLinked: number }> {
+  const attachments: Array<{ url: string; filename: string; mime: string; bytes: number }> = pdf ? [{ url: pdf.url, filename: pdf.filename, mime: "application/pdf", bytes: pdf.bytes }] : [];
+  let body = content;
+  let sourcesLinked = 0;
+  if (kind === "invoice" || kind === "quote") {
+    const lines = kind === "invoice" ? await linesFor(ctx, docId) : await quoteLinesFor(ctx, docId);
+    const files = distinctSourceFiles(lines);
+    if (files.length) {
+      const { resolver } = await loadBilling(ctx, companyId);
+      const r2 = await privateR2(resolver, settings).catch(() => null);
+      const own = r2 ? files.filter((file) => { try { assertOwnKey(r2, companyId, file.key, "line_source"); return true; } catch { return false; } }) : [];
+      if (r2 && own.length) {
+        const { attach, link } = planSourceFiles(own, pdf?.bytes ?? 0);
+        for (const file of attach) attachments.push({ url: presignGet(r2, file.key, MAIL_LINK_SECONDS, file.name), filename: file.name, mime: file.mime, bytes: file.bytes });
+        if (link.length) {
+          sourcesLinked = link.length;
+          const links = link.map((file) => ({ name: file.name, url: presignGet(r2, file.key, MAIL_LINK_SECONDS, file.name) }));
+          const heading = "Supporting source files too large to attach (links work for 7 days):";
+          const block = `<p style="margin:14px 0 6px">${esc(heading)}</p>${links.map((l) => `<p style="margin:2px 0"><a href="${esc(l.url)}">${esc(l.name)}</a></p>`).join("")}`;
+          // A replacer function, so `$&` or `$$` in a name or link is never read as a replacement pattern.
+          const html = /<\/body>/i.test(content.html) ? content.html.replace(/<\/body>/i, () => `${block}</body>`) : `${content.html}${block}`;
+          body = { ...content, text: `${content.text}\n\n${heading}\n${links.map((l) => `${l.name}: ${l.url}`).join("\n")}`, html };
+        }
+      }
+    }
+  }
+  const key = await queueMail(ctx, companyId, {
     kind,
     docId,
     seq,
@@ -966,12 +1008,13 @@ async function queueDoc(
     cc: parseAddresses(settings.email?.cc ?? ""),
     bcc: parseAddresses(settings.email?.bcc ?? ""),
     from: settings.email?.from?.trim() || null,
-    content,
-    attachments: pdf ? [{ url: pdf.url, filename: pdf.filename, mime: "application/pdf", bytes: pdf.bytes }] : [],
+    content: body,
+    attachments,
     clientKind: doc.customer_kind,
     clientRef: doc.customer_ref,
     createdBy,
   });
+  return { key, sourcesLinked };
 }
 
 export async function startQuoteSend(ctx: PluginContext, quoteId: string, createdBy: string | null): Promise<SendOutcome> {
@@ -998,7 +1041,7 @@ export async function startQuoteSend(ctx: PluginContext, quoteId: string, create
   // No email goes out without its PDF.
   const pdf = await requirePdf(ctx, quote.company_id, "quote", quote.id, view, settings, resolver);
   const seq = Number(quote.mail_seq ?? 0) + 1;
-  const key = await queueDoc(ctx, quote.company_id, "quote", quote.id, seq, to, quoteEmail(view, { hasAttachment: true, signature: settings.email?.signature }), pdf, settings, quote, createdBy);
+  const { key, sourcesLinked } = await queueDoc(ctx, quote.company_id, "quote", quote.id, seq, to, quoteEmail(view, { hasAttachment: true, signature: settings.email?.signature }), pdf, settings, quote, createdBy);
   await ctx.db.execute(
     `UPDATE ${table(ctx, "quotes")} SET delivery_key = $2, delivery_status = 'queued', delivery_error = NULL, mail_seq = $3, pending_action = NULL, updated_at = now() WHERE id = $1`,
     [quote.id, key, seq],
@@ -1015,7 +1058,7 @@ export async function startQuoteSend(ctx: PluginContext, quoteId: string, create
       customerRef: quote.customer_ref,
     });
   }
-  return { mode: "queued", key, to, attached: true };
+  return { mode: "queued", key, to, attached: true, sourcesLinked };
 }
 
 /** A person marks a draft invoice sent without email (sent by hand or on WhatsApp). */
@@ -1055,7 +1098,7 @@ export async function retrySend(ctx: PluginContext, context: PluginPerformAction
     // No email goes out without its PDF.
     const pdf = await requirePdf(ctx, companyId, "invoice", invoice.id, view, settings, resolver);
     const seq = Number(invoice.mail_seq ?? 0) + 1;
-    const key = await queueDoc(ctx, companyId, "invoice", invoice.id, seq, to, invoiceEmail(view, { hasAttachment: true, signature: settings.email?.signature }), pdf, settings, invoice, createdBy);
+    const { key, sourcesLinked } = await queueDoc(ctx, companyId, "invoice", invoice.id, seq, to, invoiceEmail(view, { hasAttachment: true, signature: settings.email?.signature }), pdf, settings, invoice, createdBy);
     await ctx.db.execute(`UPDATE ${table(ctx, "invoices")} SET delivery_key = $2, delivery_status = 'queued', delivery_error = NULL, mail_seq = $3 WHERE id = $1`, [invoice.id, key, seq]);
     // Fire-and-forget: save to Drive after the send is queued, never fail the send on Drive errors
     if (pdf.data) {
@@ -1069,7 +1112,7 @@ export async function retrySend(ctx: PluginContext, context: PluginPerformAction
         customerRef: invoice.customer_ref,
       });
     }
-    return { mode: "queued", key, to, attached: true };
+    return { mode: "queued", key, to, attached: true, sourcesLinked };
   }
   if (kind === "quote") {
     const quote = await requireQuote(ctx, companyId, requiredString(params, "id"));
@@ -1233,7 +1276,7 @@ export function invoiceHtmlFrom(invoice: InvoiceRow, view: DocView): string {
     currency: invoice.currency,
     sender: view.sender,
     customer: view.customer,
-    lines: view.lines.map((line) => ({ description: line.description, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor })),
+    lines: view.lines.map((line) => ({ description: line.description, quantity: line.quantity, unitAmountMinor: line.unitAmountMinor, ...percentageFieldsOf(line) })),
     taxRate: view.legacy ? Number(invoice.tax_rate ?? 0) : 0,
     totals: view.legacy ? undefined : { subtotalMinor: view.subtotalMinor, vatMinor: view.vatMinor, totalMinor: view.totalMinor },
     payment: view.payment ?? null,
