@@ -3112,6 +3112,12 @@ function renderApiAccessNote(env: Record<string, string>): string {
   } else {
     lines.push("Use a real issue id from the current context before making issue write requests.");
   }
+  lines.push(
+    "Plugin tools (list granted tools via GET /api/plugins/tools; optional ?pluginId=<id>):",
+    `  curl -s -H "Authorization: Bearer $PAPERCLIP_API_KEY" "$PAPERCLIP_API_BASE/api/plugins/tools"`,
+    "Execute a plugin tool via POST /api/plugins/tools/execute (runContext requires agentId, runId, companyId; projectId is optional):",
+    `  curl -s -X POST -H "Authorization: Bearer $PAPERCLIP_API_KEY" -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -d "{\\"tool\\":\\"plugin.key:tool-name\\",\\"parameters\\":{},\\"runContext\\":{\\"agentId\\":\\"$PAPERCLIP_AGENT_ID\\",\\"runId\\":\\"$PAPERCLIP_RUN_ID\\",\\"companyId\\":\\"$PAPERCLIP_COMPANY_ID\\"}}" "$PAPERCLIP_API_BASE/api/plugins/tools/execute"`,
+  );
   return lines.join("\n");
 }
 
