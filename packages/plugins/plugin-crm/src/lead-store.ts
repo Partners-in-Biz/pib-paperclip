@@ -30,6 +30,8 @@ export { LEAD_INTAKES, SOURCE_STATUSES, type LeadIntake, type SourceStatus };
 
 /** Confirmation mails a newsletter source sends in 24 hours unless set otherwise; the column default of migration 023. */
 export const DEFAULT_CONFIRM_DAILY_CAP = 300;
+/** Default hourly rate limit for a product signup source (`intake = 'signup'`). */
+export const DEFAULT_SIGNUP_RATE_LIMIT = 1000;
 
 export interface LeadSource {
   id: string;
@@ -146,7 +148,7 @@ function mapSource(row: SourceRow): LeadSource {
     lastSubmissionAt: iso(row.last_submission_at),
     createdBy: row.created_by ?? null,
     createdAt: iso(row.created_at),
-    intake: row.intake === "issue" || row.intake === "newsletter" ? row.intake : "lead",
+    intake: (LEAD_INTAKES as readonly string[]).includes(row.intake ?? "") ? (row.intake as LeadIntake) : "lead",
     targetProjectId: row.target_project_id ?? null,
     targetAgentId: row.target_agent_id ?? null,
     applyTags: tagList(row.apply_tags),
@@ -453,6 +455,96 @@ export async function recentCaptures(ctx: PluginContext, companyId: string, sour
     [companyId, sourceId],
   );
   return rows.map(mapCapture);
+}
+
+/**
+ * Out-of-order upgrade for a product signup whose conversion arrived first (`meta.signup.missingPriorSignup === true`).
+ * Upgrades attribution, referralCode, plan, signedUpAt, contact fields, and verified attestation while preserving
+ * `outcome`, `value_minor`, `value_currency`, and `outcome_at`.
+ */
+export async function upgradeProductSignupLead(
+  ctx: PluginContext,
+  input: {
+    companyId: string;
+    key: string;
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+    url: string | null;
+    signedUpAt: string | null;
+    attribution: Record<string, unknown>;
+    verified: Record<string, unknown>;
+    signupPatch: Record<string, unknown>;
+  },
+): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "client_leads")}
+        SET name = COALESCE($3, name),
+            email = COALESCE($4, email),
+            phone = COALESCE($5, phone),
+            url = COALESCE($6, url),
+            captured_at = COALESCE($7::timestamptz, captured_at),
+            meta = jsonb_set(
+              jsonb_set(
+                jsonb_set(meta, '{attribution}', $8::jsonb, true),
+                '{verified}', $9::jsonb, true
+              ),
+              '{signup}',
+              COALESCE(meta->'signup', '{}'::jsonb) || $10::jsonb,
+              true
+            )
+      WHERE company_id = $1
+        AND key = $2
+        AND COALESCE((meta->'signup'->>'missingPriorSignup')::boolean, false) = true`,
+    [
+      input.companyId,
+      input.key,
+      input.name,
+      input.email,
+      input.phone,
+      input.url,
+      input.signedUpAt,
+      JSON.stringify(input.attribution),
+      JSON.stringify(input.verified),
+      JSON.stringify(input.signupPatch),
+    ],
+  );
+  return (res?.rowCount ?? 0) > 0;
+}
+
+/**
+ * Single-statement capture-derived SUM update for a product conversion: computes `value_minor` directly from
+ * `lead_captures` (no `meta.conversions[]`, no JS read-modify-write) and preserves a human-set `lost` outcome.
+ */
+export async function applyProductConversionSum(
+  ctx: PluginContext,
+  input: {
+    companyId: string;
+    leadKey: string;
+    sourceId: string;
+    nowIso: string;
+    currency: string | null;
+  },
+): Promise<boolean> {
+  const res = await ctx.db.execute(
+    `UPDATE ${table(ctx, "client_leads")}
+        SET outcome = CASE WHEN outcome = 'lost' THEN 'lost' ELSE 'won' END,
+            outcome_at = COALESCE(outcome_at, $4::timestamptz),
+            value_minor = COALESCE((
+              SELECT SUM((c.attribution->>'valueMinor')::bigint)::bigint
+                FROM ${table(ctx, "lead_captures")} c
+               WHERE c.company_id = $1
+                 AND c.source_id = $3
+                 AND c.outcome = 'conversion'
+                 AND c.attribution->>'leadKey' = $2
+                 AND c.attribution->>'valueMinor' IS NOT NULL
+            ), value_minor),
+            value_currency = COALESCE(value_currency, $5)
+      WHERE company_id = $1
+        AND key = $2`,
+    [input.companyId, input.leadKey, input.sourceId, input.nowIso, input.currency],
+  );
+  return (res?.rowCount ?? 0) > 0;
 }
 
 // ---------------------------------------------------------------------------

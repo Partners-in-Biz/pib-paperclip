@@ -269,7 +269,7 @@ export function buildClientAttribution(input: ClientInput): Omit<AttributionRepo
     if (!inRange(lead.capturedAt, input.from, input.to)) continue;
     let first: ChannelOrUnattributed;
     let last: ChannelOrUnattributed;
-    if (lead.source === "form") {
+    if (lead.source === "form" || lead.source === "product_signup") {
       const touches = leadTouches(lead.attribution, hosts);
       first = touches.first ?? UNATTRIBUTED;
       last = touches.last ?? UNATTRIBUTED;
@@ -462,8 +462,28 @@ export async function listClientLeadsTool(ctx: PluginContext, viewer: Viewer, pa
     period: range.label,
     count: leads.length,
     leads: leads.slice(-100).reverse().map((lead) => {
-      const touches = lead.source === "form" ? leadTouches(lead.attribution) : null;
-      return { key: lead.key, at: lead.capturedAt, from: lead.source === "form" ? "website form" : lead.source, firstTouch: touches?.first ?? channelOfSource(lead.source) ?? UNATTRIBUTED, lastTouch: touches?.last ?? channelOfSource(lead.source) ?? UNATTRIBUTED, name: lead.name, outcome: lead.outcome, value: lead.valueMinor != null && lead.currency ? formatMoneyMinor(lead.valueMinor, lead.currency) : null };
+      const touches = lead.source === "form" || lead.source === "product_signup" ? leadTouches(lead.attribution) : null;
+      return {
+        key: lead.key,
+        at: lead.capturedAt,
+        from: lead.source === "form" ? "website form" : lead.source,
+        firstTouch: touches?.first ?? channelOfSource(lead.source) ?? UNATTRIBUTED,
+        lastTouch: touches?.last ?? channelOfSource(lead.source) ?? UNATTRIBUTED,
+        name: lead.name,
+        outcome: lead.outcome,
+        value: lead.valueMinor != null && lead.currency ? formatMoneyMinor(lead.valueMinor, lead.currency) : null,
+        valueMinor: lead.valueMinor,
+        currency: lead.currency,
+        ...(lead.source === "product_signup"
+          ? {
+            externalUserId: lead.externalUserId ?? null,
+            referralCode: lead.referralCode ?? null,
+            plan: lead.plan ?? null,
+            verifiedKeyId: lead.verifiedKeyId ?? null,
+            payloadSha256: lead.payloadSha256 ?? null,
+          }
+          : {}),
+      };
     }),
     next: "When the client tells you what became of an enquiry, record-lead-outcome (key, outcome, and the value in cents when won). That is what lets the report show which channel brought work.",
   };
