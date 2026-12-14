@@ -189,8 +189,9 @@ export function LineSource({ line, onView }: { line: Line; onView: () => Promise
   return (
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12, color: tokens.muted, minWidth: 0 }}>
       <span style={wrap}>Source: {name}</span>
-      {line.sourceRef && line.sourceRef !== name ? <span style={wrap}>· {line.sourceRef}</span> : null}
-      {line.hasSourceFile ? <SmallButton onClick={() => void onView().catch((e: unknown) => say(errorText(e)))}>View source{line.sourceFileName ? `: ${line.sourceFileName}` : ""}</SmallButton> : null}
+      {line.sourceRef && line.sourceRef !== name ? <span style={wrap}>· Ref {line.sourceRef}</span> : null}
+      {line.hasSourceFile && line.sourceFileName && line.sourceFileName !== name ? <span style={wrap}>· File {line.sourceFileName}</span> : null}
+      {line.hasSourceFile ? <SmallButton onClick={() => void onView().catch((e: unknown) => say(errorText(e)))}>View source</SmallButton> : null}
       {safe ? <a href={safe} target="_blank" rel="noopener noreferrer" style={{ color: tokens.fg, ...wrap }}>Open link</a> : null}
     </div>
   );
