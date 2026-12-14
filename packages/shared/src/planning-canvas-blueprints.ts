@@ -3,7 +3,7 @@ import type { CanvasNodeColor, CanvasShapeVariant, PlanningCanvasItemInput } fro
 import { planningCanvasItemKeySchema } from "./validators/planning-canvas.js";
 
 /**
- * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Six built-in
+ * Planning Canvas blueprints (plan PAR-13925 G, J.4, Q11; C14). Seven built-in
  * boards. Applying one (`POST /companies/:companyId/planning-canvases/from-blueprint`)
  * creates a personal board with these items, an optional parent issue and one
  * issue per chosen marked node, and turns those nodes into `issue` cards.
@@ -17,6 +17,7 @@ export const PLANNING_CANVAS_BLUEPRINT_IDS = [
   "retro",
   "launch_checklist",
   "agent_workflow_map",
+  "ninety_day_sprint",
 ] as const;
 export type PlanningCanvasBlueprintId = (typeof PLANNING_CANVAS_BLUEPRINT_IDS)[number];
 
@@ -100,6 +101,50 @@ const LAUNCH_DAY: Array<[string, string, string]> = [
 const LAUNCH_AFTER: Array<[string, string, string]> = [
   ["after-feedback", "Collect feedback", "Gather what users say in the first week."],
   ["after-review", "Launch review", "What worked, what did not, what next."],
+];
+
+const SPRINT_FUNNEL: Array<[string, string, string]> = [
+  ["funnel-followup", "Follow-up", ""],
+  ["funnel-offer", "Offer", ""],
+  ["funnel-website", "Website", ""],
+  ["funnel-conversion", "Conversion", ""],
+];
+const SPRINT_TRAFFIC: Array<[string, string, string]> = [
+  ["traffic-seo", "SEO", ""],
+  ["traffic-social", "Social", ""],
+  ["traffic-ads", "Ads", ""],
+  ["traffic-referrals", "Referrals and partners", ""],
+];
+const SPRINT_WEEK_LINES = [
+  "Tracking, access, CRM, follow-up speed.",
+  "Tracking, access, CRM, follow-up speed.",
+  "Sequences, offer and pricing page, form and mobile fixes.",
+  "Sequences, offer and pricing page, form and mobile fixes.",
+  "Conversion fixes, reviews, Google listing.",
+  "Conversion fixes, reviews, Google listing.",
+  "SEO and social.",
+  "SEO and social.",
+  "Capped ads.",
+  "Capped ads.",
+  "Scale and prep the review pack.",
+  "Scale and prep the review pack.",
+  "Day-90 review.",
+];
+const SPRINT_WEEKS: Array<[string, string, string]> = SPRINT_WEEK_LINES.map((line, i) => [
+  `week-${i + 1}`,
+  `Week ${i + 1}: ${line}`,
+  "Max 3 priorities, one owner each, issue link.",
+]);
+const SPRINT_REVIEWS: Array<[string, string, string]> = [
+  ["review-30", "Day 30 review", "Review progress against the baseline and targets. Date: ..."],
+  ["review-60", "Day 60 review", "Review progress against the baseline and targets. Date: ..."],
+  ["review-90", "Day 90 review", "Full review and the review pack. Date: ..."],
+];
+const SPRINT_BASELINE: Array<[string, string, string]> = [
+  ["setup", "Level, term, start date", "Growth Partner level, term, start date (free text)."],
+  ["baseline-numbers", "Baseline numbers", "From the diagnostic."],
+  ["targets", "90-day targets", "3 numbers max: metric, baseline, target."],
+  ...SPRINT_REVIEWS,
 ];
 
 const AGENT_STEPS: Array<[string, string, string]> = [
@@ -191,6 +236,24 @@ export const PLANNING_CANVAS_BLUEPRINTS: readonly PlanningCanvasBlueprint[] = [
       edge("e-approval", "approval", "outcome", "approved"),
     ],
     issueKeys: keysOf(AGENT_STEPS),
+  },
+  {
+    id: "ninety_day_sprint",
+    title: "90-day sprint",
+    description: "Playbook 90-day Growth Partner sprint: baseline and goals, funnel fixes, traffic, Week 1-13 priorities. Day 30/60/90 reviews become issues.",
+    items: [
+      // `column()` takes one colour per frame, so the review stickies get amber after the call.
+      ...column("baseline", 0, 0, "Baseline and goals", "blue", SPRINT_BASELINE).map((item) =>
+        item.itemType === "node" && keysOf(SPRINT_REVIEWS).includes(item.key) ? { ...item, color: "amber" as const } : item,
+      ),
+      ...column("funnel", 540, 0, "Funnel fixes (weeks 1 to 6, first)", "yellow", SPRINT_FUNNEL),
+      ...column("traffic", 1080, 0, "Traffic (weeks 5 to 12, only after funnel fixes are live)", "yellow", SPRINT_TRAFFIC),
+      ...column("weekly", 0, 560, "Weekly priorities", "yellow", SPRINT_WEEKS),
+      ...column("done", 540, 560, "Done this month", "emerald", [["done-1", "Done", ""]]),
+      ...column("blocked", 540, 820, "Blocked and waiting on client", "rose", [["blocked-1", "Waiting on", ""]]),
+      ...column("decisions", 1080, 560, "Decisions needed", "violet", [["decision-1", "Decision", ""]]),
+    ],
+    issueKeys: keysOf(SPRINT_REVIEWS),
   },
 ];
 

@@ -31,8 +31,8 @@ afterEach(() => {
 });
 
 describe("blueprints", () => {
-  it("lays out all six built-ins", () => {
-    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(6);
+  it("lays out all seven built-ins", () => {
+    expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(7);
     for (const bp of PLANNING_CANVAS_BLUEPRINTS) {
       const layout = blueprintLayout(bp);
       expect(layout.width).toBeGreaterThan(0);
@@ -69,5 +69,36 @@ describe("blueprints", () => {
     expect(sent.issues).toEqual([{ key: "story-1", assigneeAgentId: agentId }, { key: "story-3" }, { key: "story-4" }]);
     expect(setActiveBoardId).toHaveBeenCalledWith("b-new");
     expect(setBlueprintsOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("applies the 90-day sprint with a client title", async () => {
+    const board = { id: "b-sprint", title: "Acme: 90-day sprint" };
+    fromBlueprint.mockResolvedValue({ replayed: false, blueprintId: "ninety_day_sprint", board, parentIssue: null, issues: [] });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const c = {
+      blueprintsOpen: true,
+      setBlueprintsOpen: vi.fn(),
+      selectedCompanyId: "c1",
+      agents: [],
+      pushToast: vi.fn(),
+      queryClient: client,
+      setActiveBoardId: vi.fn(),
+    } as never;
+    await act(async () => root.render(<QueryClientProvider client={client}><BlueprintsDialog c={c} /></QueryClientProvider>));
+    const body = document.body;
+    const radio = [...body.querySelectorAll<HTMLElement>('[role="radio"]')].find((r) => r.textContent?.includes("90-day sprint"))!;
+    await act(async () => radio.click());
+    const input = body.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Acme: 90-day sprint");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const create = [...body.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Create board"))!;
+    await act(async () => create.click());
+    await flush();
+    const sent = fromBlueprint.mock.calls[0]![1];
+    expect(planningCanvasFromBlueprintSchema.safeParse(sent).success).toBe(true);
+    expect(sent.blueprintId).toBe("ninety_day_sprint");
+    expect(sent.title).toBe("Acme: 90-day sprint");
   });
 });
