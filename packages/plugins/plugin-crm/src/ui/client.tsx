@@ -368,10 +368,10 @@ export function ClientLeadsCard({ leads }: { leads: ClientLeadView[] }) {
               {signup ? (
                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
                   {leadReach(lead) ? <span style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>{leadReach(lead)}</span> : null}
-                  {signup.plan ? <Pill size="sm" tone="neutral">Plan: {signup.plan}</Pill> : null}
-                  {signup.referralCode ? <Pill size="sm" tone="neutral" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>Referral: {signup.referralCode}</Pill> : null}
-                  {signup.result ? <Pill size="sm" tone="ok">{signup.result}</Pill> : null}
-                  {signup.verified ? <Pill size="sm" tone="info" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}>{signup.verified}</Pill> : null}
+                  {signup.plan ? <Pill size="sm" tone="neutral" style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={`Plan: ${signup.plan}`}>Plan: {signup.plan}</Pill> : null}
+                  {signup.result ? <Pill size="sm" tone="ok" style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={signup.result}>{signup.result}</Pill> : null}
+                  {signup.verified ? <Pill size="sm" tone="info" style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={signup.verified}>{signup.verified}</Pill> : null}
+                  {signup.referralCode ? <span style={{ fontSize: 12, color: tokens.muted, overflowWrap: "anywhere", minWidth: 0 }}>Referral: {signup.referralCode}</span> : null}
                 </div>
               ) : null}
               {signup && signup.origin ? <p style={{ ...muted, overflowWrap: "anywhere" }}>{[lead.meta?.sourceLabel, signup.origin].filter(Boolean).join(" · ")}</p> : null}
