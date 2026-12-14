@@ -1,6 +1,6 @@
 import { MOBILE_TAP_H, MOBILE_TAP_SIZE } from "@/components/planning-canvas/canvas-constants";
 import { cardTitle } from "@/components/planning-canvas/nodes/typed-meta";
-import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, Menu, NotebookPen, Plus, Redo2, Search, TriangleAlert, Undo2 } from "lucide-react";
+import { Check, CloudOff, FileDown, Grid2x2, LayoutTemplate, Loader2, Menu, NotebookPen, Plus, Presentation, Redo2, Search, TriangleAlert, Undo2 } from "lucide-react";
 import { PresenceAvatars } from "@/components/planning-canvas/realtime/PresenceAvatars";
 import { BoardVoiceSessionControls } from "@/components/planning-canvas/voice/BoardVoiceSessionControls";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
@@ -67,6 +67,7 @@ export function BoardBar({ c }: { c: CanvasController }) {
     templatesOpen,
     setTemplatesOpen,
     setBlueprintsOpen,
+    setPresentOpen,
     boardSearch,
     setBoardSearch,
     createBoardMutation,
@@ -217,6 +218,19 @@ export function BoardBar({ c }: { c: CanvasController }) {
             ))}
           </PopoverContent>
         </Popover>
+
+        <Button
+          type="button"
+          size="xs"
+          className={MOBILE_TAP_H}
+          variant="outline"
+          title="Present frames as slides"
+          disabled={!activeBoard}
+          onClick={() => setPresentOpen(true)}
+        >
+          <Presentation className="size-3.5" />
+          <span className="max-lg:sr-only">Present</span>
+        </Button>
 
         <Button
           type="button"

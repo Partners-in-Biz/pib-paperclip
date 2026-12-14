@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Shapes, StickyNote, Type, X } from "lucide-react";
+import { ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -76,6 +76,8 @@ export function ToolRail({ c }: { c: CanvasController }) {
     setInsertPanelOpen,
     insertTypedNode,
     outlineOpen,
+    slidesOpen,
+    setSlidesOpen,
     setOutlineOpen,
     setCheatSheetOpen,
     insertWebLinkNode,
@@ -213,6 +215,19 @@ export function ToolRail({ c }: { c: CanvasController }) {
         )}
       >
         <ListTree className="size-4" />
+      </button>
+      <button
+        type="button"
+        title="Slides"
+        aria-label="Slides"
+        aria-pressed={slidesOpen}
+        onClick={() => setSlidesOpen((o) => !o)}
+        className={cn(
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
+          slidesOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <Presentation className="size-4" />
       </button>
       <button
         type="button"

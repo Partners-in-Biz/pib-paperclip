@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { CanvasNode } from "@paperclipai/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { orderFrames, presentActionForKey, reorderFrames } from "@/components/planning-canvas/present/frame-order";
+import { PresentMode } from "@/components/planning-canvas/present/PresentMode";
+import { FrameOrderList } from "@/components/planning-canvas/panels/slides/FrameOrderList";
+
+const frame = (id: string, x: number, y: number, title = id): CanvasNode =>
+  ({ id, kind: "frame", x, y, width: 300, height: 200, zIndex: 1, color: "slate", title, content: "" }) as CanvasNode;
+const nodes = [frame("c", 0, 400), frame("a", 0, 0), frame("b", 400, 0), { ...frame("n", 0, 0), kind: "sticky" } as CanvasNode];
+
+let root: Root;
+let el: HTMLDivElement;
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  el = document.createElement("div");
+  document.body.appendChild(el);
+  root = createRoot(el);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  el.remove();
+});
+
+describe("frame order", () => {
+  it("lists frames by position when none has slideOrder", () => {
+    expect(orderFrames(nodes, new Map()).map((f) => f.id)).toEqual(["a", "b", "c"]);
+  });
+  it("puts slideOrder first, then the rest by position", () => {
+    expect(orderFrames(nodes, new Map([["c", 0], ["b", 1]])).map((f) => f.id)).toEqual(["c", "b", "a"]);
+  });
+  it("reorders into a full 0-based map", () => {
+    const ordered = orderFrames(nodes, new Map());
+    expect([...reorderFrames(ordered, "c", 0)]).toEqual([["c", 0], ["a", 1], ["b", 2]]);
+  });
+  it("maps keys to actions", () => {
+    expect(["ArrowRight", " ", "PageDown"].map(presentActionForKey)).toEqual(["next", "next", "next"]);
+    expect(["ArrowLeft", "PageUp"].map(presentActionForKey)).toEqual(["prev", "prev"]);
+    expect(presentActionForKey("Escape")).toBe("exit");
+    expect(presentActionForKey("a")).toBeNull();
+  });
+});
+
+describe("PresentMode", () => {
+  const frames = orderFrames(nodes, new Map());
+  const mount = (onExit = vi.fn()) => {
+    act(() => root.render(<PresentMode frames={frames} onExit={onExit} renderFrame={(f) => <div data-testid="slide">{f.id}</div>} />));
+    return onExit;
+  };
+  const key = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+  const shown = () => el.querySelector('[data-testid="slide"]')?.textContent;
+
+  it("starts on the first frame", () => {
+    mount();
+    expect(shown()).toBe("a");
+    expect(el.querySelector('[data-testid="present-position"]')?.textContent).toBe("1 / 3");
+  });
+  it.each([["ArrowRight"], [" "], ["PageDown"]])("%j goes next, and stops at the end", (k) => {
+    mount();
+    key(k);
+    expect(shown()).toBe("b");
+    key(k);
+    key(k);
+    expect(shown()).toBe("c");
+  });
+  it.each([["ArrowLeft"], ["PageUp"]])("%s goes back, and stops at the start", (k) => {
+    mount();
+    key("ArrowRight");
+    key(k);
+    expect(shown()).toBe("a");
+    key(k);
+    expect(shown()).toBe("a");
+  });
+  it("Esc exits", () => {
+    const onExit = mount();
+    key("Escape");
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+  it("swipes: left goes next, right goes back", () => {
+    mount();
+    const dialog = el.querySelector('[role="dialog"]')!;
+    const touch = (type: string, x: number) =>
+      act(() => {
+        const ev = new Event(type, { bubbles: true });
+        Object.assign(ev, { touches: [{ clientX: x, clientY: 0 }], changedTouches: [{ clientX: x, clientY: 0 }] });
+        dialog.dispatchEvent(ev);
+      });
+    touch("touchstart", 300);
+    touch("touchend", 100);
+    expect(shown()).toBe("b");
+    touch("touchstart", 100);
+    touch("touchend", 300);
+    expect(shown()).toBe("a");
+  });
+  it("says so when there are no frames", () => {
+    act(() => root.render(<PresentMode frames={[]} onExit={() => {}} renderFrame={() => null} />));
+    expect(el.textContent).toContain("no frames");
+  });
+});
+
+describe("FrameOrderList", () => {
+  const frames = orderFrames(nodes, new Map());
+  it("an editor reorders with the buttons", () => {
+    const onReorder = vi.fn();
+    act(() => root.render(<FrameOrderList frames={frames} canReorder onReorder={onReorder} />));
+    act(() => (el.querySelector('[aria-label="Move c up"]') as HTMLElement).click());
+    expect([...onReorder.mock.calls[0]![0]]).toEqual([["a", 0], ["c", 1], ["b", 2]]);
+  });
+  it("an editor reorders by drag and drop", () => {
+    const onReorder = vi.fn();
+    act(() => root.render(<FrameOrderList frames={frames} canReorder onReorder={onReorder} />));
+    const rows = el.querySelectorAll("li");
+    act(() => void rows[2]!.dispatchEvent(new Event("dragstart", { bubbles: true })));
+    act(() => void rows[0]!.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })));
+    expect([...onReorder.mock.calls[0]![0]]).toEqual([["c", 0], ["a", 1], ["b", 2]]);
+  });
+  it("view access lists frames but cannot reorder", () => {
+    const onReorder = vi.fn();
+    act(() => root.render(<FrameOrderList frames={frames} canReorder={false} onReorder={onReorder} />));
+    expect(el.querySelectorAll("li")).toHaveLength(3);
+    expect(el.querySelector("button")).toBeNull();
+    expect(el.querySelector("li")!.getAttribute("draggable")).toBe("false");
+    const rows = el.querySelectorAll("li");
+    act(() => void rows[2]!.dispatchEvent(new Event("dragstart", { bubbles: true })));
+    act(() => void rows[0]!.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })));
+    expect(onReorder).not.toHaveBeenCalled();
+  });
+});
