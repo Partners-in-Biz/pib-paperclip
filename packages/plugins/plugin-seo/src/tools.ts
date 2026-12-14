@@ -1033,6 +1033,19 @@ export const SEO_TOOL_DECLARATIONS: SeoToolDeclaration[] = [
       "Needs Google Analytics switched on for the sprint (get-switches); otherwise it says it is off. Weekly sessions, engaged sessions and key events from GA4, the Organic Search channel, and how much organic traffic and how many key events landed on the pages this sprint made or targets (live content, keyword targets, approved optimizations) against every other page. Also AI-assistant referrals, key events by name and top sources. Use it in the weekly review and the day-90 report; never quote a number it did not return.",
     parametersSchema: schema(["sprintId"], { sprintId, weeks: int("Weeks to return (default 8, at most 26)") }),
   },
+  {
+    group: "Google Analytics",
+    name: "run-ga4-realtime",
+    displayName: "GA4 realtime events",
+    description:
+      "Read only. Needs Google Analytics switched on and connected for the sprint (connect-ga4); writes nothing. Runs GA4's realtime report on the sprint's property and returns the eventCount by dimension (default eventName) for the last 30 minutes. Use it to check that a key event such as a booking just fired. Returns propertyId, the request sent, rows, totalEventCount and rowCount. Errors clearly when no property is connected or Google refuses access (403).",
+    parametersSchema: schema(["sprintId"], {
+      sprintId,
+      dimensions: list("Realtime dimensions (default eventName), e.g. eventName, unifiedScreenName, country"),
+      eventName: text("Only this event (exact match on eventName)"),
+      minuteRange: { type: "object", description: "Default the last 30 minutes: { startMinutesAgo: 29, endMinutesAgo: 0 }. Both 0 to 29.", properties: { startMinutesAgo: int("Minutes ago the range starts (0 to 29, default 29)"), endMinutesAgo: int("Minutes ago the range ends (0 to 29, default 0)") }, additionalProperties: false },
+    }),
+  },
 
   // Optimization
   { group: "Optimization", name: "detect-signals", displayName: "Detect SEO signals", description: "Run the detectors now and update sprint health. propose: true also records capped proposals and puts them on the owner's approval issue.", parametersSchema: schema(["sprintId"], { sprintId, propose: flag("Also record capped proposals on the owner's approval issue (default false)") }) },

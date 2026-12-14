@@ -21,9 +21,9 @@ import {
 import { ga4AccessItem, ga4ApiItem } from "../engine/items.js";
 import { offMessage } from "../engine/switches.js";
 import { daysBetween } from "../engine/time.js";
-import { discoverGa4Property, fetchGa4Weeks, GA4_SCOPE, Ga4Error, ga4StreamHosts, parseGa4PropertyId, probeGa4Property, propertyName, siteHostOf, streamsMatchSite, type Ga4Discovery } from "../integrations/ga4.js";
+import { buildRealtimeRequest, discoverGa4Property, fetchGa4Weeks, mapRealtimeRows, runRealtimeReport, GA4_SCOPE, Ga4Error, ga4StreamHosts, parseGa4PropertyId, probeGa4Property, propertyName, siteHostOf, streamsMatchSite, type Ga4Discovery } from "../integrations/ga4.js";
 import { serviceAccountToken } from "../integrations/google-sa.js";
-import { actorId, companyInfo, errorMessage, num, reqStr, SeoError, str, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
+import { actorId, companyInfo, errorMessage, num, reqStr, SeoError, str, strList, type Actor, type CompanyInfo, type Env, type Params } from "./common.js";
 import { requireSprint } from "./context.js";
 import { loadServiceAccount } from "./google-access.js";
 import { addNeedsYou, resolveNeedsYou } from "./needs-you.js";
@@ -355,4 +355,34 @@ export async function listGa4SummaryTool(env: Env, companyId: string, params: Pa
     topSources: summary.topSources,
     howToRead: "Organic = GA4's Organic Search channel. Key events are what the property marks as key events (leads, sign-ups, purchases). attribution splits the last four weeks' organic sessions between the pages this sprint made or targets (live content, keyword targets, approved optimizations) and every other page; landingCoverage below about 0.8 means the per-page rows undercount the long tail. A week with no sessions is a zero, not a gap. Never quote a number this tool did not return.",
   };
+}
+
+/**
+ * Read-only: GA4 realtime events (last 30 minutes by default) for the sprint's connected property. Writes nothing:
+ * no integration row is created and no Needs you item is raised; a missing property or a 403 is an error that says so.
+ */
+export async function runGa4RealtimeTool(env: Env, companyId: string, params: Params) {
+  const sprint = await requireSprint(env, companyId, reqStr(params, "sprintId"));
+  requireOn(sprint, "ga4", offMessage("ga4"));
+  const propertyId = propertyIdOf(await db.getIntegration(env.ctx.db, companyId, sprint.id, "ga4"));
+  if (!propertyId) throw new SeoError("This sprint has no GA4 property connected: call connect-ga4 first.");
+  const range = params.minuteRange && typeof params.minuteRange === "object" && !Array.isArray(params.minuteRange) ? (params.minuteRange as Params) : {};
+  const startMinutesAgo = num(range, "startMinutesAgo", { integer: true, min: 0, max: 29 }) ?? 29;
+  const endMinutesAgo = num(range, "endMinutesAgo", { integer: true, min: 0, max: 29 }) ?? 0;
+  if (endMinutesAgo > startMinutesAgo) throw new SeoError("minuteRange.endMinutesAgo cannot be larger than startMinutesAgo.");
+  const dimensions = strList(params, "dimensions", { max: 9, itemMax: 100 });
+  const request = buildRealtimeRequest({ dimensions, eventName: str(params, "eventName", { max: 200 }), startMinutesAgo, endMinutesAgo });
+  const info = await companyInfo(env, companyId);
+  const access = await ga4Access(env, info);
+  if (!access) throw new SeoError("No Google service account key is set yet, so Google Analytics cannot be read.");
+  try {
+    const body = await runRealtimeReport(env.fetch, access.token, propertyId, request);
+    const { rows, totalEventCount } = mapRealtimeRows(body, request.dimensions.map((d) => d.name));
+    return { propertyId, request, rows, totalEventCount, rowCount: rows.length };
+  } catch (error) {
+    if (error instanceof Ga4Error && (error.kind === "no_access" || error.kind === "api_disabled")) {
+      throw new SeoError(`Google refused the realtime report for property ${propertyId} (${error.message}). The service account ${access.email} must be a Viewer on it and the Analytics Data API must be on.`);
+    }
+    throw error;
+  }
 }

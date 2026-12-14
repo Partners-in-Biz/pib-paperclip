@@ -160,6 +160,7 @@ export const HANDLERS: Record<string, Handler> = {
   "list-ai-mentions": (env, c, _a, p) => geo.listAiMentionsTool(env, c, p),
   "connect-ga4": (env, c, a, p) => analytics.connectGa4Tool(env, c, a, p),
   "list-ga4-summary": (env, c, _a, p) => analytics.listGa4SummaryTool(env, c, p),
+  "run-ga4-realtime": (env, c, _a, p) => analytics.runGa4RealtimeTool(env, c, p),
   // Optimization
   "detect-signals": (env, c, _a, p) => optimize.detectSignalsTool(env, c, p),
   "list-optimizations": (env, c, _a, p) => optimize.listOptimizationsTool(env, c, p),
