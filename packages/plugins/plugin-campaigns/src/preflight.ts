@@ -26,7 +26,7 @@ import { CLAIM_TERMS, isModuleEnabled, PIB_PLUGINS, safeFetch, scoreCreative, CR
 import { CHANNEL_LABELS, isMessagingChannel, smsLength, SMS_MAX_CHARS, SMS_SEGMENT_WARN, hasOptOutInstruction, withOptOutLine, WHATSAPP_SESSION_MAX, WHATSAPP_TEMPLATE_MAX, type Channel, type MessagingChannel } from "./channels.js";
 import { launchAudience, channelsUsed, type LaunchAudience } from "./audience.js";
 import { campaignMergeValues, listSenderIdentityRows } from "./db.js";
-import { BUILT_IN_MERGE_KEYS, CLIENT_LIST_NOT_SENDABLE, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
+import { BUILT_IN_MERGE_KEYS, MERGE_TOKEN_SOURCE, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
 import { extractLinks, linkConfig, unsubscribeLinkProblem } from "./links.js";
 import { mergeGaps, namesLine, normalizeTokens, type MergeValues } from "./merge.js";
 import { messagingSetup, readinessOf } from "./messaging.js";
@@ -154,10 +154,8 @@ export function evaluatePreflight(facts: PreflightFacts): PreflightResult {
   const automatic = campaign.delivery !== "issue";
 
   if (steps.length === 0) add("error", "no-steps", "The campaign has no steps.", "add-campaign-step");
-  // Stage 4c: a client list can be built, not sent to, until its members have the stop paths contacts have (4d).
-  if (campaign.audienceMode === "client_list") {
-    add("error", "client-list", `The audience is ${campaign.clientName ?? "the client"}'s own list, and ${CLIENT_LIST_NOT_SENDABLE}.`, "Keep it as a draft, or change audienceMode with update-campaign");
-  }
+  // Stage 4d: a client list is sent to like any audience; its members have the stop paths contacts have (unsubscribe,
+  // bounce, STOP, reply matching), so the 4c refusal is gone. Rolling back is not a reinstall: see rollback/README.md.
 
   for (const step of steps) {
     const channel = stepChannel(step);
