@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
-const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false }));
+const cfg = vi.hoisted(() => ({ readinessEscalation: false, cadenceThrows: false, cadence: null as unknown }));
 vi.mock("../src/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/config.js")>()),
   loadSocialConfig: async () => ({ timezone: "Africa/Johannesburg", readinessEscalation: cfg.readinessEscalation }),
@@ -15,7 +15,7 @@ vi.mock("../src/cadence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/cadence.js")>()),
   getCadence: async () => {
     if (cfg.cadenceThrows) throw new Error("cadence read failed");
-    return null;
+    return cfg.cadence as never;
   },
 }));
 vi.mock("../src/oauth/flow.js", async (importOriginal) => ({
@@ -28,6 +28,7 @@ vi.mock("../src/issues.js", async (importOriginal) => ({
   projectIdForRow: async () => "project-social",
 }));
 
+const { normalizeCadence } = await import("../src/cadence.js");
 const { digestOrigin, digestScopeOf, runCalendarCheck, slotOf } = await import("../src/calendar-check.js");
 const { ORIGIN_KIND } = await import("../src/issues.js");
 type ReadinessAction = import("../src/readiness-escalation.js").ReadinessAction;
@@ -64,6 +65,7 @@ interface PostRow {
 function world() {
   cfg.readinessEscalation = false;
   cfg.cadenceThrows = false;
+  cfg.cadence = null;
   const issues: FakeIssue[] = [];
   const comments: Array<{ issueId: string; body: string }> = [];
   const wakes: string[] = [];
@@ -185,6 +187,36 @@ describe("the digest twice a day", () => {
     expect(t.issues.find((i) => i.id === "old-client")!.status).toBe("done");
     expect(t.comments.find((c) => c.issueId === "old-client")!.body).toBe("The 2026-12-10 06:00 calendar check found nothing to report for this scope. Closing this issue.");
     expect(t.issues.find((i) => i.id === "other")!.status).toBe("todo");
+  });
+
+  describe("a cadence with an account scope (PAR-19664)", () => {
+    const acct = (id: string, platform: string, name: string) => ({ id, platform, display_name: name, client_kind: null, client_ref: null, client_name: null });
+    const five = [acct("a1", "facebook", "PIB"), acct("a2", "instagram", "partners_in_biz"), acct("a3", "linkedin", "Partners in Biz"), acct("x1", "instagram", "Other IG"), acct("x2", "linkedin", "Peet")];
+    const scoped = () => normalizeCadence({ postsPerDay: 3, windowStart: "08:00", windowEnd: "18:00", lookaheadDays: 1, accountIds: ["a1", "a2", "a3"] }, "u1", at(6));
+
+    it("the digest counts and lists only the in-scope accounts", async () => {
+      const t = world();
+      t.accounts.push(...five);
+      cfg.cadence = scoped();
+      expect(await t.run(6)).toMatchObject({ ran: true, opened: 1 });
+      const text = t.digests()[0]!.description;
+      expect(text).toContain("3 a day on 3 chosen accounts");
+      expect(text).toContain("Facebook (PIB) 0/3");
+      expect(text).toContain("Instagram (partners_in_biz) 0/3");
+      expect(text).toContain("LinkedIn (Partners in Biz) 0/3");
+      expect(text).not.toContain("Other IG");
+      expect(text).not.toContain("Peet");
+    });
+
+    it("no digest when the in-scope accounts are full, even with the excluded ones empty", async () => {
+      const t = world();
+      t.accounts.push(...five);
+      cfg.cadence = scoped();
+      // 08:00, 13:00 and 18:00 local (06:00, 11:00 and 16:00Z) today and tomorrow for the three in-scope accounts.
+      [0, 24].flatMap((d) => [7.8833, 12.8833, 17.8833].map((h) => h + d)).forEach((h, i) => t.addPost(`p${i}`, "scheduled", h, `Slot ${i}: a distinct line about ${["maths", "design", "email", "pricing", "tools", "habits"][i]} for owners.`, { accounts: "a1,a2,a3" }));
+      expect(await t.run(6)).toMatchObject({ ran: true, opened: 0 });
+      expect(t.digests()).toHaveLength(0);
+    });
   });
 
   it("a scope whose run failed keeps its older digest open", async () => {
