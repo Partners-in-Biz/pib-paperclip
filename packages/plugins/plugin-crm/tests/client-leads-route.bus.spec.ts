@@ -4,12 +4,18 @@
  * check, consent per lead and paging run for real.
  */
 import { describe, it, expect, vi } from "vitest";
-import { CLIENT_LEADS_EVENTS, decodeCursor, registerClientLeadsRoute, type ClientLeadsDeps } from "../src/client-leads-route.js";
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { CLIENT_LEADS_EVENTS, decodeCursor, registerClientLeadsRoute, type ClientLeadForCampaign, type ClientLeadsDeps } from "../src/client-leads-route.js";
 import type { ConsentRow } from "../src/lead-store.js";
 import type { ClientLead } from "../src/store.js";
 
+interface BusEvent {
+  companyId: string;
+  payload?: Record<string, unknown>;
+}
+type Handler = (event: BusEvent) => Promise<void> | void;
 interface ScopedBus {
-  subscribe(pattern: string, fn: (event: any) => Promise<void> | void): void;
+  subscribe(pattern: string, fn: Handler): void;
   emit(name: string, companyId: string, payload: unknown): Promise<{ errors: unknown[] }>;
 }
 interface HostBus {
@@ -22,12 +28,14 @@ async function hostBus(): Promise<HostBus> {
   return mod.createPluginEventBus();
 }
 
-function pluginCtx(bus: HostBus, pluginId: string) {
+type RouteCtx = Pick<PluginContext, "events" | "logger">;
+
+function pluginCtx(bus: HostBus, pluginId: string): RouteCtx {
   const scoped = bus.forPlugin(pluginId);
   return {
     events: {
       on: (name: string, ...rest: unknown[]) => {
-        scoped.subscribe(name, rest[rest.length - 1] as (event: any) => Promise<void>);
+        scoped.subscribe(name, rest[rest.length - 1] as Handler);
         return () => undefined;
       },
       emit: async (name: string, companyId: string, payload: unknown) => {
@@ -35,17 +43,18 @@ function pluginCtx(bus: HostBus, pluginId: string) {
       },
     },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  } as any;
+  } as unknown as RouteCtx;
 }
 
 /** Sends a request as `pluginId` and waits for the CRM's answer (or none). */
 async function ask(bus: HostBus, pluginId: string, companyId: string, payload: Record<string, unknown>, timeoutMs = 300) {
   const ctx = pluginCtx(bus, pluginId);
   const requestId = `r-${Math.random().toString(36).slice(2)}`;
-  const answer = new Promise<{ name: string; payload: Record<string, any>; companyId: string } | null>((resolve) => {
+  const answer = new Promise<{ name: string; payload: Record<string, unknown> & { leads?: ClientLeadForCampaign[]; nextCursor?: string | null }; companyId: string } | null>((resolve) => {
     for (const name of [CLIENT_LEADS_EVENTS.read, CLIENT_LEADS_EVENTS.failed]) {
-      ctx.events.on(`plugin.partnersinbiz.crm.${name}`, (event: any) => {
-        if (event.payload?.requestId === requestId) resolve({ name, payload: event.payload, companyId: event.companyId });
+      ctx.events.on(`plugin.partnersinbiz.crm.${name}` as `plugin.${string}`, async (event) => {
+        const body = (event.payload ?? {}) as Record<string, unknown>;
+        if (body.requestId === requestId) resolve({ name, payload: body, companyId: event.companyId ?? "" });
       });
     }
     setTimeout(() => resolve(null), timeoutMs);
@@ -96,11 +105,11 @@ describe("client-leads route on the host event bus (PAR-9246)", () => {
     expect(deps.readConsent).toHaveBeenCalledWith(expect.anything(), "company-a", "company:co-a", ["email:ada@example.test", "email:bob@example.test", "phone:+27820001111"], ["marketing_email", "marketing_sms"]);
     const body = out!.payload;
     expect(body).toMatchObject({ clientKind: "company", clientRef: "co-a", sender: "company:co-a", nextCursor: null });
-    const [ada, bob, cy] = body.leads;
+    const [ada, bob, cy] = body.leads!;
     expect(ada).toMatchObject({ leadId: "form:1", email: "Ada@Example.test", reachable: true, unreachableReason: null, consent: { email: { granted: true, active: true, basis: "consent" }, sms: null } });
     // Bob: email consent expired, SMS withdrawn.
-    expect(bob.consent.email).toMatchObject({ granted: true, active: false });
-    expect(bob.consent.sms).toMatchObject({ granted: false, active: false, source: "unsubscribe_link" });
+    expect(bob!.consent.email).toMatchObject({ granted: true, active: false });
+    expect(bob!.consent.sms).toMatchObject({ granted: false, active: false, source: "unsubscribe_link" });
     expect(cy).toMatchObject({ leadId: "dm:3", handle: "@cy", reachable: false, unreachableReason: "social_only", consent: { email: null, sms: null } });
     expect(JSON.stringify(body)).not.toContain("Private message");
     expect(JSON.stringify(body)).not.toContain("\"h\"");
@@ -109,10 +118,10 @@ describe("client-leads route on the host event bus (PAR-9246)", () => {
   it("pages with a cursor until the last page", async () => {
     const { bus } = await setup();
     const first = await ask(bus, "partnersinbiz.campaigns", "company-a", { clientKind: "company", clientRef: "co-a", limit: 2 }, 2_000);
-    expect(first!.payload.leads.map((l: any) => l.leadId)).toEqual(["form:1", "form:2"]);
-    expect(decodeCursor(first!.payload.nextCursor)).toEqual({ capturedAt: "2026-12-02T10:00:00.000Z", key: "form:2" });
+    expect(first!.payload.leads!.map((l) => l.leadId)).toEqual(["form:1", "form:2"]);
+    expect(decodeCursor(first!.payload.nextCursor!)).toEqual({ capturedAt: "2026-12-02T10:00:00.000Z", key: "form:2" });
     const second = await ask(bus, "partnersinbiz.campaigns", "company-a", { clientKind: "company", clientRef: "co-a", limit: 2, cursor: first!.payload.nextCursor }, 2_000);
-    expect(second!.payload.leads.map((l: any) => l.leadId)).toEqual(["dm:3"]);
+    expect(second!.payload.leads!.map((l) => l.leadId)).toEqual(["dm:3"]);
     expect(second!.payload.nextCursor).toBeNull();
   });
 
