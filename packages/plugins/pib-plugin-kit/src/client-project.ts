@@ -128,8 +128,11 @@ export function registerClientProjectWatch(ctx: PluginContext): void {
   });
 }
 
-/** The project links the CRM linked to the client, with their kinds (empty for own work or an unlinked client). */
-export async function clientProjectLinks(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<ClientProjectLink[]> {
+/**
+ * The project links the CRM linked to the client, with their kinds (empty for own work or an unlinked client).
+ * A state read error gives `[]` by default; with `throwOnError` it is thrown, so a caller can tell a failed read from a client with no links.
+ */
+export async function clientProjectLinks(ctx: PluginContext, companyId: string, scope: ClientScope, options: { throwOnError?: boolean } = {}): Promise<ClientProjectLink[]> {
   if (!scope) return [];
   try {
     const stored = (await ctx.state.get(clientProjectsState(companyId, scope))) as StoredClientProjects | null;
@@ -156,7 +159,8 @@ export async function clientProjectLinks(ctx: PluginContext, companyId: string, 
     }
 
     return [];
-  } catch {
+  } catch (error) {
+    if (options.throwOnError) throw error;
     return [];
   }
 }

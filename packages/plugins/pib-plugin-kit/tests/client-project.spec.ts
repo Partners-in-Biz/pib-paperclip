@@ -31,6 +31,18 @@ describe("the CRM's client-to-project links", () => {
   });
 });
 
+describe("clientProjectLinks throwOnError", () => {
+  it("returns [] on a state error by default and throws with throwOnError", async () => {
+    const fake = fakeCtx();
+    (fake.ctx.state as { get: unknown }).get = async () => {
+      throw new Error("state down");
+    };
+    expect(await clientProjectLinks(fake.ctx, "co-1", acme)).toEqual([]);
+    await expect(clientProjectLinks(fake.ctx, "co-1", acme, { throwOnError: true })).rejects.toThrow("state down");
+    expect(await clientProjectLinks(fake.ctx, "co-1", null, { throwOnError: true })).toEqual([]);
+  });
+});
+
 describe("resolveClientProjectId", () => {
   it("opens a client's work in the client's own project", async () => {
     const fake = fakeCtx({ projects: { "p-acme": {}, "social-managed": {} } });
