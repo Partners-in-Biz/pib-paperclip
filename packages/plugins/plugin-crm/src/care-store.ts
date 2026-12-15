@@ -146,6 +146,8 @@ export interface ReportNarrative {
   summary: string;
   highlights: string[];
   next: string[];
+  /** Agreed open work and next priorities, for the client's "Outstanding" section (older reports have none). */
+  outstanding?: string[];
 }
 
 export interface ReportRecord {
@@ -191,6 +193,7 @@ export function asNarrative(value: unknown): ReportNarrative {
     summary: typeof v.summary === "string" ? v.summary : "",
     highlights: asStringList(v.highlights),
     next: asStringList(v.next),
+    outstanding: asStringList(v.outstanding),
   };
 }
 

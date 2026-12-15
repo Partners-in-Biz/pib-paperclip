@@ -11,7 +11,11 @@
  *   { clientKind: "company" | "contact", clientRef, period?: "YYYY-MM",
  *     headline?: [{ label, value, delta? }], bullets?: [text],
  *     health?: { score?: 0-100, overdueCount?, overdueMinor?, currency?, note? },
+ *     openInvoices?: [{ number, amountMinor, currency, dueDate?: "YYYY-MM-DD" }],
  *     note?, updatedAt? }
+ *
+ * `openInvoices` (Billing only) are the client's unpaid invoices, for the report's "Outstanding" section;
+ * an empty list means Billing was checked and nothing is open.
  *
  * `period` empty means the client's current state (the health inputs); a month
  * is that month's numbers for the report. Where a module does not send it yet,
@@ -55,7 +59,7 @@ export const MODULE_TOOLS: Record<string, { plugin: string; tools: string[]; ask
   seo: { plugin: "partnersinbiz.seo", tools: ["get-sprint", "list-keywords", "keyword-history", "gsc-query", "audit-summary", "list-ga4-summary"], ask: "positions gained or lost, impressions and clicks against last month, tasks done, and the sprint health" },
   social: { plugin: "partnersinbiz.social", tools: ["list-posts", "account-analytics", "post-analytics", "performance-review"], ask: "posts published and their engagement, followers gained, the best post" },
   campaigns: { plugin: "partnersinbiz.campaigns", tools: ["list-campaigns", "campaign-stats"], ask: "emails sent, opens, clicks and replies for the campaigns that ran" },
-  billing: { plugin: "partnersinbiz.billing", tools: ["list-open-invoices", "billing-report", "invoice-detail"], ask: "invoices sent and paid this month and what is overdue" },
+  billing: { plugin: "partnersinbiz.billing", tools: ["list-open-invoices", "billing-report", "invoice-detail"], ask: "invoices sent and paid this month and what is overdue; put every unpaid invoice in openInvoices (number, amountMinor, currency, dueDate)" },
   mailbox: { plugin: "partnersinbiz.mailbox", tools: ["list-threads", "mail-status"], ask: "how many messages they sent us and how fast we answered" },
 };
 
@@ -82,11 +86,40 @@ export interface SignalHealth {
   note?: string;
 }
 
+/** One unpaid invoice of the client, as Billing's `list-open-invoices` shows it. */
+export interface OpenInvoice {
+  number: string;
+  /** What is still to pay, in minor units (cents). */
+  amountMinor: number;
+  currency: string;
+  /** `YYYY-MM-DD`, or null when the invoice has no due date. */
+  dueDate: string | null;
+}
+
 export interface SignalPayload {
   headline: SignalLine[];
   bullets: string[];
   health?: SignalHealth;
+  openInvoices?: OpenInvoice[];
   note?: string;
+}
+
+const MAX_OPEN_INVOICES = 20;
+
+function parseOpenInvoices(input: unknown[]): OpenInvoice[] {
+  return input
+    .map(asRecord)
+    .map((v) => {
+      const due = typeof v.dueDate === "string" ? v.dueDate.trim().slice(0, 10) : "";
+      return {
+        number: clean(v.number, 40),
+        amountMinor: intOrUndefined(v.amountMinor, 0, Number.MAX_SAFE_INTEGER) ?? -1,
+        currency: typeof v.currency === "string" && /^[A-Z]{3}$/.test(v.currency) ? v.currency : "ZAR",
+        dueDate: /^\d{4}-\d{2}-\d{2}$/.test(due) && Number.isFinite(Date.parse(due)) ? due : null,
+      };
+    })
+    .filter((inv) => inv.number && inv.amountMinor > 0)
+    .slice(0, MAX_OPEN_INVOICES);
 }
 
 function intOrUndefined(value: unknown, min: number, max: number): number | undefined {
@@ -115,9 +148,11 @@ export function parseSignalPayload(input: unknown): SignalPayload | null {
   const healthNote = clean(h.note, 240);
   if (healthNote) health.note = healthNote;
   const note = clean(v.note, 400);
+  // An empty list is kept: it says Billing was checked and nothing is open.
+  const openInvoices = Array.isArray(v.openInvoices) ? parseOpenInvoices(v.openInvoices) : undefined;
   const hasHealth = Object.keys(health).length > 0;
-  if (headline.length === 0 && bullets.length === 0 && !hasHealth && !note) return null;
-  return { headline, bullets, ...(hasHealth ? { health } : {}), ...(note ? { note } : {}) };
+  if (headline.length === 0 && bullets.length === 0 && !hasHealth && !note && !openInvoices) return null;
+  return { headline, bullets, ...(hasHealth ? { health } : {}), ...(openInvoices ? { openInvoices } : {}), ...(note ? { note } : {}) };
 }
 
 /** `YYYY-MM` or empty. */
@@ -177,7 +212,8 @@ export async function recordClientSignalTool(ctx: PluginContext, viewer: Viewer,
   const period = periodOrEmpty(params.period);
   if (period === null) throw new CrmError("period must be YYYY-MM (the month the numbers are for), or empty for the client's current state");
   const body = parseSignalPayload(params);
-  if (!body) throw new CrmError("Send at least one headline line (label and value), a bullet, health figures or a note");
+  if (!body) throw new CrmError("Send at least one headline line (label and value), a bullet, health figures, open invoices or a note");
+  if (body.openInvoices && module !== "billing") throw new CrmError("openInvoices belong to module billing");
   const stored = await upsertSignal(ctx, {
     companyId: viewer.companyId,
     client,
