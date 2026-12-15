@@ -42,6 +42,7 @@ import { planningCanvasLiveItems, upsertPlanningCanvasItemRows, type PlanningCan
  */
 
 export const PLANNING_CANVAS_TEMPLATE_NOT_FOUND = "Planning canvas template not found";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type TemplateRow = typeof planningCanvasTemplates.$inferSelect;
 type BoardRow = typeof planningCanvases.$inferSelect;
@@ -132,6 +133,8 @@ function boardAnswer(board: BoardRow): PlanningCanvasFromTemplateResult["board"]
 
 export function planningCanvasTemplatesService(db: Db) {
   async function findReadable(companyId: string, caller: PlanningCanvasTemplateCaller, templateId: string, opts: { archived?: boolean } = {}) {
+    // A malformed id is the unknown-id answer, never a Postgres uuid cast error (500).
+    if (!UUID.test(templateId)) throw planningCanvasTemplateNotFound();
     const [row] = await db
       .select()
       .from(planningCanvasTemplates)

@@ -391,4 +391,18 @@ function everyKindItems() {
     const mine = await db.select().from(planningCanvasTemplates).where(eq(planningCanvasTemplates.ownerUserId, RESTRICTED));
     expect(mine.map((t) => t.name)).not.toContain("During");
   });
+  it("a malformed template id answers the unknown-id 404, not a 500, on every :templateId route", async () => {
+    const notFound = JSON.stringify({ error: "Planning canvas template not found" });
+    for (const bad of ["not-a-uuid", "1", "00000000-0000-4000-8000-00000000000g"]) {
+      const calls = [
+        () => request(app).get(`${T()}/templates/${bad}`).set(as(OWNER)),
+        () => request(app).patch(`${T()}/templates/${bad}`).set(as(OWNER)).send({ name: "x" }),
+        () => request(app).post(`${T()}/templates/${bad}/archive`).set(as(OWNER)),
+      ];
+      for (const call of calls) {
+        const res = await call();
+        expect({ bad, status: res.status, body: res.text }).toEqual({ bad, status: 404, body: notFound });
+      }
+    }
+  });
 });
