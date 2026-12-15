@@ -88,7 +88,7 @@ const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
 function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onToggle: () => void }) {
   return (
     <tr>
-      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}{r.usageSplit?.flagged ? <div style={{ marginTop: 4 }}><Chip tone="warn" icon={TriangleAlert}>{pct(r.usageSplit.noWorkSharePct, 0)} of tokens went to no client or project</Chip></div> : null}</td>
+      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}{r.usageSplit?.flagged ? <div style={{ marginTop: 4 }}><Callout>{pct(r.usageSplit.noWorkSharePct, 0)} of tokens went to no client or project</Callout></div> : null}</td>
       <td style={num}>{count(r.tokens)}</td>
       <td style={num}>{count(r.runs)}</td>
       <td style={num}>
@@ -143,6 +143,11 @@ function Split({ r }: { r: EconomicsRow }) {
   );
 }
 
+/** A warning that wraps (a Chip does not), for messages longer than a few words. */
+function Callout({ children }: { children: React.ReactNode }) {
+  return <div role="status" style={{ display: "flex", gap: 6, alignItems: "flex-start", border: `1px solid ${tokens.tones.warn.border}`, background: tokens.tones.warn.soft, color: tokens.tones.warn.fg, borderRadius: 8, padding: "6px 10px", fontSize: 12, lineHeight: 1.4, whiteSpace: "normal", overflowWrap: "anywhere", minWidth: 0 }}><TriangleAlert size={14} style={{ flexShrink: 0, marginTop: 2 }} /><span style={{ minWidth: 0 }}>{children}</span></div>;
+}
+
 function Th({ children, right }: { children: React.ReactNode; right?: boolean }) {
   return <th style={{ ...th, textAlign: right ? "right" : "left" }}>{children}</th>;
 }
@@ -195,6 +200,14 @@ function ProjectView({ data, windowKey }: { data: EconomicsData; windowKey: Wind
               ))}
             </Fragment>
           ))}
+          <tr>
+            <td style={{ ...td, fontWeight: 600 }}>External, no project cut<div style={{ fontSize: 11.5, color: tokens.muted, fontWeight: 400 }}>Studio and plugin spend</div></td>
+            <td style={num} />
+            <td style={num} />
+            <td style={num}>{zar(Math.round(usage.externalNoProjectCents * data.usdRate) / 100)}<div style={{ fontSize: 11.5, color: tokens.muted }}>{usd(usage.externalNoProjectCents / 100)} external</div></td>
+            <td style={num} />
+            <td style={num} />
+          </tr>
         </tbody>
       </table>
     </div>
@@ -205,7 +218,7 @@ function CompanyView({ data, windowKey }: { data: EconomicsData; windowKey: Wind
   const window = data.windows.find((w) => w.window.key === windowKey) ?? data.windows[0]!;
   const company = window.usage?.byCompany;
   if (!window.usage) return <Muted>Usage could not be read for this window.</Muted>;
-  if (!company) return <Chip tone="warn" icon={TriangleAlert}>Client links are still loading, so usage cannot be grouped by company yet.</Chip>;
+  if (!company) return (data.linksPending ? null : <Callout>Client links are not available, so usage cannot be grouped by company.</Callout>);
   const rate = data.usdRate;
   return (
     <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
@@ -244,7 +257,9 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
   const rows = sortRows(view.rows, sort.key, sort.dir);
   const k = view.kpis;
   const prior = PRIOR_LABELS[windowKey];
-  const usageNote = { externalZar: data.windows.find((w) => w.window.key === windowKey)?.usage ? Math.round((data.windows.find((w) => w.window.key === windowKey)!.usage!.externalNoProjectCents) * data.usdRate) / 100 : null };
+  const windowUsage = data.windows.find((w) => w.window.key === windowKey)?.usage ?? null;
+  const externalZar = windowUsage ? Math.round(windowUsage.externalNoProjectCents * data.usdRate) / 100 : null;
+  const unattributed = windowUsage?.unattributedUsage ?? null;
   const clickSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "desc" ? "asc" : "desc" } : { key, dir: key === "member" ? "asc" : "desc" }));
   return (
     <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
@@ -280,7 +295,7 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
           </div>
         }
       >
-        {data.linksPending ? <div style={{ marginBottom: 8 }}><Chip tone="warn" icon={TriangleAlert}>Client links pending: usage by client and the split by where usage went are hidden until they load.</Chip></div> : data.linksStale ? <div style={{ marginBottom: 8 }}><Chip tone="warn" icon={TriangleAlert}>Client links are stale: the last known project-to-client map is shown while it refreshes.</Chip></div> : null}
+        {data.linksPending ? <div style={{ marginBottom: 8 }}><Callout>Client links pending: usage by client and the split by where usage went are hidden until they load.</Callout></div> : data.linksStale ? <div style={{ marginBottom: 8 }}><Callout>Client links are stale: the last known project-to-client map is shown while it refreshes.</Callout></div> : null}
         {usageView === "project" ? <ProjectView data={data} windowKey={windowKey} /> : usageView === "company" ? <CompanyView data={data} windowKey={windowKey} /> : <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
           <table style={{ width: "100%", minWidth: 960, borderCollapse: "collapse" }}>
             <thead>
@@ -312,12 +327,12 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
           <Muted>Billed cost is cash and credits (LLM API plus studio and plugin spend), converted at R{data.usdRate} per USD. Notional is the flat-plan list price, not billed, and is never part of billed cost, net contribution or the ratios.{view.notionalUnpriced ? ` ${view.notionalUnpriced} flat-plan runs have no readable price and are not counted.` : ""}</Muted>
           <Muted>Cost trend compares with an equal-length window just before; revenue trend compares with {prior}. vs team avg is billed cost against the average of members with spend.</Muted>
           <Muted>Originated by is the revenue of clients a member closed first. It is information only and never adds to a total.</Muted>
-          <Muted>Attribution: a run counts for the person who ran it. Runs that have no person are Unattributed{view.rows.some((r) => r.house) ? ` (the Unassigned / House row)` : ""}, and runs by people who left are under Former users. Runs are per person, so a run two people took part in counts once for each.</Muted>
-          <Muted>No project: usage with no project is listed as "No project" and never given to a client.</Muted>
-          <Muted>External, no project cut: studio and plugin spend has no project, so it is in the billed cost above but in no project or client line{usageNote.externalZar != null ? ` (${zar(usageNote.externalZar)} this window)` : ""}.</Muted>
+          <Muted>Cost follows the run's responsible person. Revenue follows the client's current Account Owner, so changing an owner moves that client's past revenue too, while its stored cost stays where it was.{unattributed ? ` Unattributed cost: ${zar(Math.round(unattributed.billedCents * data.usdRate) / 100)} and ${count(unattributed.tokens)} tokens.` : ""} Runs are counted per person, so a run two people took part in counts once for each.</Muted>
+          <Muted>No project: usage whose project is empty or not in this company is listed as "No project" and never given to a client. The host Costs page may differ.</Muted>
+          <Muted>External, no project cut: studio and plugin spend has no project, so it is in the billed cost above but in no project or client line{externalZar != null ? ` (${zar(externalZar)} this window)` : ""}.</Muted>
           <Muted>Billed LLM only: the project and client views, and their trend against {prior}, count billed LLM spend only. They leave out studio and plugin spend, and they never include the notional flat-plan price.</Muted>
           {data.linksPending ? <Muted>Client links pending: the client view and the split are hidden until the project-to-client map has loaded.</Muted> : data.linksStale ? <Muted>Client links stale: the project-to-client map shown is the last one read and is being refreshed.</Muted> : null}
-          {data.multiProjectRunShare != null && data.multiProjectRunShare > 0 ? <Muted>Multi-project runs: {pct(data.multiProjectRunShare)} of runs touched more than one project; their usage is shared between those projects.</Muted> : null}
+          {data.multiProjectRunShare != null && data.multiProjectRunShare >= 1 ? <Muted>{pct(data.multiProjectRunShare, 0)} of runs touch more than one project; their runs and notional count under the first one.</Muted> : null}
           {view.otherCurrencies.length ? <Muted>Paid in other currencies, listed and not converted: {currencyText(view.otherCurrencies)}.</Muted> : null}
         </div>
       </Card>

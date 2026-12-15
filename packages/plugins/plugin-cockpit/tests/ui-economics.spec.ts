@@ -190,12 +190,26 @@ describe("Member Economics usage views (T5)", () => {
     expect(out).toContain("Client links stale");
   });
   it("multi-project note shows only when the share is present", () => {
-    expect(html(withUsage({ multiProjectRunShare: 12.5 }))).toContain("12.5% of runs touched more than one project");
-    expect(html(withUsage())).not.toContain("Multi-project runs");
+    expect(html(withUsage({ multiProjectRunShare: 12 }))).toContain("12% of runs touch more than one project; their runs and notional count under the first one.");
+    expect(html(withUsage())).not.toContain("touch more than one project");
+    expect(html(withUsage({ multiProjectRunShare: 0.4 }))).not.toContain("touch more than one project");
   });
   it("notes: attribution, No project, external with no project cut, billed LLM only", () => {
     const out = html(withUsage());
-    for (const text of ["Attribution:", "Unattributed", "No project:", "External, no project cut", "R222.12", "Billed LLM only"]) expect(out).toContain(text);
+    for (const text of [
+      "Cost follows the run&#x27;s responsible person. Revenue follows the client&#x27;s current Account Owner, so changing an owner moves that client&#x27;s past revenue too, while its stored cost stays where it was.",
+      "Unattributed cost: R0.00 and 0 tokens.",
+      "The host Costs page may differ.",
+      "External, no project cut", "R222.12", "Billed LLM only",
+    ]) expect(out).toContain(text);
+  });
+  it("pending and stale states are wrapping callouts, one message each, not clipped chips", () => {
+    const pending = withUsage({ linksPending: true });
+    pending.windows = pending.windows.map((w) => ({ ...w, usage: { ...w.usage!, byCompany: null } }));
+    const out = renderToStaticMarkup(createElement(EconomicsBody, { data: pending }));
+    expect(out).toContain("Client links pending: usage by client");
+    expect(out.match(/role="status"/g)?.length).toBe(1);
+    expect(out).toContain("white-space:normal");
   });
   it("groups projects under their client, then No client, then No project", () => {
     expect(projectGroups(usage(), false, 18).map((g) => `${g.kind}:${g.clientName ?? ""}`)).toEqual(["client:Acme", "noClient:", "noProject:"]);
