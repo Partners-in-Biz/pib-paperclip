@@ -138,7 +138,7 @@ const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const TELEMETRY_EVENT_NAME_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
 /**
- * PAR-16728: the plugin keys that may call `costs.byUser`, whatever their manifest declares.
+ * PAR-16728: the plugin keys that may call `costs.byUser` (and `costs.byUserProject`), whatever their manifest declares.
  * The report is every member's spend, so declaring `costs.by-user.read` is not enough: a plugin
  * installed from a zip could declare it. Plugin keys are unique per instance. Adding a key here
  * is a product decision (PAR-16278), not a code fix.
@@ -2066,6 +2066,21 @@ export function buildHostServices(
         if (from && to && from > to) throw unprocessable("from must not be after to");
         await ensurePluginAvailableForCompany(companyId);
         return costService(db).byUser(companyId, from || to ? { from, to } : undefined);
+      },
+      // PAR-20142 (plan PAR-20114 Q14, Q15): byUser's report plus the (person, project) cells,
+      // one snapshot. Same gate, same checks as byUser; no HTTP route serves it.
+      async byUserProject(params) {
+        if (!COSTS_BY_USER_PLUGIN_KEYS.has(pluginKey)) {
+          throw forbidden(`Plugin ${pluginKey} may not read spend per member`);
+        }
+        const input = (params ?? {}) as unknown as Record<string, unknown>;
+        const companyId = typeof input.companyId === "string" ? input.companyId.trim() : "";
+        if (!companyId) throw unprocessable("companyId is required");
+        const from = parsePluginCostDate("from", input.from);
+        const to = parsePluginCostDate("to", input.to);
+        if (from && to && from > to) throw unprocessable("from must not be after to");
+        await ensurePluginAvailableForCompany(companyId);
+        return costService(db).byUserProject(companyId, from || to ? { from, to } : undefined);
       },
     },
 

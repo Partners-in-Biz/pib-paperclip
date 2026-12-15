@@ -86,6 +86,8 @@ import type {
   PluginFinanceEventResult,
   PluginCostsByUserParams,
   PluginCostsByUserReport,
+  PluginCostsByUserProjectParams,
+  PluginCostsByUserProjectReport,
 } from "./types.js";
 import type {
   PluginHealthDiagnostics,
@@ -1830,6 +1832,12 @@ export interface WorkerToHostMethods {
   "costs.byUser": [
     params: PluginCostsByUserParams,
     result: PluginCostsByUserReport,
+  ];
+
+  // Costs (PAR-20142): byUser's report + (person, project) cells + project prior, one snapshot.
+  "costs.byUserProject": [
+    params: PluginCostsByUserProjectParams,
+    result: PluginCostsByUserProjectReport,
   ];
 
   // Telemetry

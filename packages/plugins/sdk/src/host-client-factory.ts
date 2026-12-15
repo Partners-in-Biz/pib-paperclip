@@ -204,11 +204,14 @@ export interface HostServices {
     write(params: WorkerToHostMethods["metrics.write"][0]): Promise<void>;
   };
 
-  /** Provides `costs.byUser`. */
+  /** Provides `costs.byUser` and `costs.byUserProject`. */
   costs: {
     byUser(
       params: WorkerToHostMethods["costs.byUser"][0],
     ): Promise<WorkerToHostMethods["costs.byUser"][1]>;
+    byUserProject(
+      params: WorkerToHostMethods["costs.byUserProject"][0],
+    ): Promise<WorkerToHostMethods["costs.byUserProject"][1]>;
   };
 
   /** Provides `finance.recordEvent`. */
@@ -485,6 +488,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Costs
   "costs.byUser": "costs.by-user.read",
+  "costs.byUserProject": "costs.by-user.read",
 
   // Telemetry
   "telemetry.track": "telemetry.track",
@@ -896,6 +900,13 @@ export function createHostClientHandlers(
       }
       const companyId = resolveRequiredCompanyId("costs.byUser", params, context);
       return services.costs.byUser({ ...params, companyId });
+    }),
+    "costs.byUserProject": gated("costs.byUserProject", async (params, context) => {
+      if (!readNonEmptyString(isRecord(params) ? params.companyId : null)) {
+        throw missingCompanyContextError("costs.byUserProject", null, context);
+      }
+      const companyId = resolveRequiredCompanyId("costs.byUserProject", params, context);
+      return services.costs.byUserProject({ ...params, companyId });
     }),
 
     // Telemetry

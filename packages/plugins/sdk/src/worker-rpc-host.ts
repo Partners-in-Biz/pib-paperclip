@@ -1552,6 +1552,9 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         async byUser(params) {
           return callHost("costs.byUser", params);
         },
+        async byUserProject(params) {
+          return callHost("costs.byUserProject", params);
+        },
       },
 
       telemetry: {
