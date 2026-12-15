@@ -17,10 +17,12 @@ export interface ChangeRecord {
   reason?: unknown;
   evidence?: Record<string, unknown> | null;
   detail?: Record<string, unknown>;
+  /** Default applied. The undo of a B version writes its own row as undone (Stage 5b). */
+  state?: "applied" | "undone";
 }
 
 /**
- * Writes one applied change row. Never throws: a pause or a lowered mode must not look failed because the record could
+ * Writes one applied (or undone) change row. Never throws: a pause or a lowered mode must not look failed because the record could
  * not be written, so a failure is logged and reported as `null`.
  */
 export async function recordCampaignChange(ctx: PluginContext, change: ChangeRecord): Promise<string | null> {
@@ -29,7 +31,7 @@ export async function recordCampaignChange(ctx: PluginContext, change: ChangeRec
       companyId: change.companyId,
       campaignId: change.campaignId,
       kind: change.kind,
-      state: "applied",
+      state: change.state ?? "applied",
       proposedBy: change.actor ? actorRef(change.actor) : "unknown",
       reason: typeof change.reason === "string" ? change.reason : null,
       evidence: change.evidence ?? null,

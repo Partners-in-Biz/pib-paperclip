@@ -46,8 +46,14 @@ export function describeChange(change: CampaignChange): string {
   const label = (value: unknown) => (typeof value === "string" ? MODE_LABELS[value] ?? value : "?");
   let text: string;
   switch (change.kind) {
-    case "b_version": text = `${actor} ${change.state === "proposed" ? "proposed" : "added"} a B version${step}`; break;
-    case "winner": text = `${actor} declared version ${variant(detail.winner) ?? "?"} the winner`; break;
+    case "b_version":
+      // The undo writes its own row (Stage 5b): `undoes` names the B version it removed.
+      if ("undoes" in detail) return `${actor} undid the B version${step}: new people get A again${change.reason ? `. ${change.reason}` : ""}`;
+      text = `${actor} ${change.state === "proposed" ? "proposed" : "added"} a B version${step}`;
+      break;
+    case "winner":
+      text = detail.winner == null ? `${actor} cleared the winner (was version ${variant(detail.before) ?? "?"})` : `${actor} declared version ${variant(detail.winner) ?? "?"} the winner`;
+      break;
     case "pause": text = `${actor === "automatic pause" ? "campaign paused (automatic pause)" : `${actor} paused the campaign`}`; break;
     case "resume": text = `${actor} resumed the campaign`; break;
     case "complete": text = `${actor} completed the campaign`; break;

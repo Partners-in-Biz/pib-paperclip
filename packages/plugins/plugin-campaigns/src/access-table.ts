@@ -39,7 +39,8 @@ const SCOPED = new Set([
   "tool:stop-enrollment", "tool:suppress-address", "tool:suppress-phone", "tool:record-channel-consent", "tool:log-reply",
   "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
   "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:launch-campaign", "tool:resume-campaign",
-  "tool:review-campaign-approval", "tool:set-campaign-mode",
+  "tool:review-campaign-approval", "tool:set-campaign-mode", "tool:undo-ab-variant", "tool:clear-ab-winner",
+  "campaigns.undo-variant", "campaigns.clear-winner",
   "api:client-summary",
 ]);
 
@@ -60,6 +61,8 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   ...rows(VIEW, ["campaigns.audience-preview", "campaigns.audience-members", "campaigns.audience-contacts", "campaigns.audience-leads"]),
   ...rows(EDIT, ["campaigns.audience-import", "campaigns.audience-add", "campaigns.audience-tick", "campaigns.audience-pick-leads"]),
   ...rows(EDIT, ["campaigns.add-step", "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner", "campaigns.move"]),
+  // Stage 5b: undoing a live B version only narrows what is sent; clearing a winner re-splits between approved versions.
+  ...rows(EDIT, ["campaigns.undo-variant", "campaigns.clear-winner"]),
   // Launching or resuming sends to people; approving, sending back, a campaign's mode and the Growth Lab decisions are decisions.
   ...rows(APPROVE, [
     "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode",
@@ -82,7 +85,7 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
     "tool:update-campaign", "tool:add-campaign-step", "tool:pause-campaign", "tool:complete-campaign", "tool:enroll-contact",
     "tool:stop-enrollment", "tool:suppress-address", "tool:suppress-phone", "tool:record-channel-consent", "tool:log-reply",
     "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
-    "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:propose-playbook-change",
+    "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:propose-playbook-change", "tool:undo-ab-variant", "tool:clear-ab-winner",
     // A campaign's own merge fields (PAR-15826): the values tie a code to a person, so reading them is `edit` too. Not scoped.
     "tool:set-campaign-merge-values", "tool:list-campaign-merge-values",
   ]),

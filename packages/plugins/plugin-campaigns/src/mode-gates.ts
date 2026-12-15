@@ -65,6 +65,13 @@ export async function assertAgentMay(
       );
     }
   }
+  if (decision.condition === "variant-limits") {
+    // Q2's limits (the Reviewer's pass, the mechanical check, at most half of later enrollments) are checked from Stage 5b
+    // PR 3 (PAR-9254). Until then nothing lets an agent's B version go live on its own.
+    throw new CampaignError(
+      `In ${CAMPAIGN_MODE_LABELS[mode]} mode an agent's B version on a running campaign needs the Reviewer's pass and the mechanical check, which are not built yet. Say so on the campaign's task; a person adds it.`,
+    );
+  }
   if (decision.condition === "all-enrollments-finished") {
     const { running } = await campaignStats(ctx, campaign.id);
     if (running > 0) {

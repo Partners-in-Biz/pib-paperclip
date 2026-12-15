@@ -59,6 +59,8 @@ export interface StepRow {
   channel?: string | null;
   template_ref?: string | null;
   template_vars?: unknown;
+  live_from?: unknown;
+  retired_at?: unknown;
 }
 
 export interface EnrollmentRow {
@@ -74,10 +76,11 @@ export interface EnrollmentRow {
   sending_key?: string | null;
   mail_thread_id?: string | null;
   mail_last_message_id?: string | null;
+  created_at?: unknown;
 }
 
 const ENROLLMENT_COLUMNS =
-  "id, company_id, campaign_id, contact_id, status, step_position, variant, next_due_at, open_issue_id, sending_key, mail_thread_id, mail_last_message_id";
+  "id, company_id, campaign_id, contact_id, status, step_position, variant, next_due_at, open_issue_id, sending_key, mail_thread_id, mail_last_message_id, created_at";
 
 function asStringList(value: unknown): string[] {
   const source = typeof value === "string" ? parseJson(value) : value;
@@ -155,6 +158,7 @@ function mapEnrollment(row: EnrollmentRow): EnrollmentDraft {
     sendingKey: row.sending_key ?? null,
     mailThreadId: row.mail_thread_id ?? null,
     mailLastMessageId: row.mail_last_message_id ?? null,
+    enrolledAt: asIso(row.created_at),
   };
 }
 
@@ -335,6 +339,15 @@ export async function insertCampaignChange(
   return id;
 }
 
+/** Marks an applied change undone (the undo of a B version added while running). False when it is not applied. */
+export async function markChangeUndone(ctx: PluginContext, companyId: string, changeId: string): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_changes")} SET state = 'undone', updated_at = now() WHERE company_id = $1 AND id = $2 AND state = 'applied'`,
+    [companyId, changeId],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 /** One campaign's changes in this company, newest first. */
 export async function listCampaignChanges(ctx: PluginContext, companyId: string, campaignId: string, limit = 100): Promise<CampaignChange[]> {
   const rows = await ctx.db.query<CampaignChangeRow>(
@@ -488,7 +501,7 @@ export async function approvedDrafts(ctx: PluginContext, limit = 50): Promise<Ar
 export async function closedStepIssues(ctx: PluginContext, limit = 200): Promise<Array<EnrollmentDraft & { issueStatus: string }>> {
   const rows = await ctx.db.query<EnrollmentRow & { issue_status: string }>(
     `SELECT e.id, e.company_id, e.campaign_id, e.contact_id, e.status, e.step_position, e.variant, e.next_due_at, e.open_issue_id,
-            e.sending_key, e.mail_thread_id, e.mail_last_message_id, i.status AS issue_status
+            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, i.status AS issue_status
        FROM ${table(ctx, "campaign_enrollments")} e JOIN public.issues i ON i.id::text = e.open_issue_id
       WHERE e.status = 'running' AND i.status IN ('done', 'cancelled')
       LIMIT ${Math.max(1, Math.min(limit, 500))}`,
@@ -498,7 +511,7 @@ export async function closedStepIssues(ctx: PluginContext, limit = 200): Promise
 
 export async function listSteps(ctx: PluginContext, campaignId: string): Promise<CampaignStepDraft[]> {
   const rows = await ctx.db.query<StepRow>(
-    `SELECT id, company_id, campaign_id, position, delay_days, subject, body, html_body, variant, channel, template_ref, template_vars
+    `SELECT id, company_id, campaign_id, position, delay_days, subject, body, html_body, variant, channel, template_ref, template_vars, live_from, retired_at
        FROM ${table(ctx, "campaign_steps")} WHERE campaign_id = $1 ORDER BY position, variant`,
     [campaignId],
   );
@@ -512,6 +525,8 @@ export async function listSteps(ctx: PluginContext, campaignId: string): Promise
     channel: row.channel === "sms" || row.channel === "whatsapp" ? row.channel : "email",
     templateRef: row.template_ref ?? null,
     templateVars: asStringList(row.template_vars),
+    liveFrom: asIso(row.live_from),
+    retiredAt: asIso(row.retired_at),
   }));
 }
 
@@ -520,19 +535,33 @@ export async function deleteCampaignRow(ctx: PluginContext, companyId: string, c
   await ctx.db.execute(`DELETE FROM ${table(ctx, "campaigns")} WHERE company_id = $1 AND id = $2`, [companyId, campaignId]);
 }
 
+/** `live`: a B version added to a running campaign, which reaches only people enrolled from now (`live_from`, Stage 5b). */
 export async function insertStep(
   ctx: PluginContext,
-  input: { companyId: string; campaignId: string; step: CampaignStepDraft },
+  input: { companyId: string; campaignId: string; step: CampaignStepDraft; live?: boolean },
 ): Promise<void> {
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaign_steps")}
-      (id, company_id, campaign_id, position, delay_days, subject, body, html_body, variant, channel, template_ref, template_vars)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+      (id, company_id, campaign_id, position, delay_days, subject, body, html_body, variant, channel, template_ref, template_vars, live_from)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, ${input.live ? "now()" : "NULL"})`,
     [
       randomUUID(), input.companyId, input.campaignId, input.step.position, input.step.delayDays, input.step.subject, input.step.body, input.step.htmlBody, input.step.variant,
       input.step.channel ?? "email", input.step.templateRef ?? null, JSON.stringify(input.step.templateVars ?? []),
     ],
   );
+}
+
+/**
+ * The undo of a B version added while running: from now new people get A at this step, people already on B finish on
+ * B (`bVersionReaches`). The row stays for them. False when the step has no such live B version.
+ */
+export async function retireRunningBVersion(ctx: PluginContext, companyId: string, campaignId: string, position: number): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_steps")} SET retired_at = now()
+      WHERE company_id = $1 AND campaign_id = $2 AND position = $3 AND variant = 'b' AND live_from IS NOT NULL AND retired_at IS NULL`,
+    [companyId, campaignId, position],
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function enrollmentsForContact(ctx: PluginContext, campaignId: string, contactId: string): Promise<EnrollmentDraft[]> {
@@ -1257,7 +1286,7 @@ export async function abEvents(
 export async function enrollmentsWithFailedSend(ctx: PluginContext): Promise<Array<EnrollmentDraft & { lastError: string | null }>> {
   const rows = await ctx.db.query<EnrollmentRow & { last_error: string | null }>(
     `SELECT e.id, e.company_id, e.campaign_id, e.contact_id, e.status, e.step_position, e.variant, e.next_due_at, e.open_issue_id,
-            e.sending_key, e.mail_thread_id, e.mail_last_message_id, o.last_error
+            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, o.last_error
        FROM ${table(ctx, "campaign_enrollments")} e
        JOIN ${table(ctx, "outbox")} o ON o.key = e.sending_key
       WHERE e.status = 'running' AND o.status = 'failed'

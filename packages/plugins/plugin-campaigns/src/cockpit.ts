@@ -485,7 +485,7 @@ async function qualityMetrics(ctx: PluginContext, companyId: string): Promise<Qu
     const campaigns = await ctx.db.query<{ id: string }>(
       `SELECT c.id FROM ${t(ctx, "campaigns")} c
         WHERE c.company_id = $1 AND c.status = 'active' AND c.winner_variant IS NULL
-          AND EXISTS (SELECT 1 FROM ${t(ctx, "campaign_steps")} s WHERE s.campaign_id = c.id AND s.variant = 'b')
+          AND EXISTS (SELECT 1 FROM ${t(ctx, "campaign_steps")} s WHERE s.campaign_id = c.id AND s.variant = 'b' AND s.retired_at IS NULL)
         ORDER BY c.updated_at DESC LIMIT 10`,
       [companyId],
     );

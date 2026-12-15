@@ -121,6 +121,10 @@ export interface CampaignStepDraft {
   templateRef?: string | null;
   /** The merge tokens that fill the template's numbered variables, in order, e.g. `["{{first_name}}"]`. */
   templateVars?: string[];
+  /** A B version added to a running campaign: it reaches only people enrolled from this moment (Stage 5b). Null: from the draft, for everyone. */
+  liveFrom?: string | null;
+  /** When the B version was undone: people enrolled from then on get A again; people already on B finish on B. */
+  retiredAt?: string | null;
 }
 
 export function stepChannel(step: Pick<CampaignStepDraft, "channel">): Channel {
@@ -161,6 +165,8 @@ export interface EnrollmentDraft {
   sendingKey?: string | null;
   mailThreadId?: string | null;
   mailLastMessageId?: string | null;
+  /** When the enrollment started (its row's `created_at`); decides which B versions added while running reach it. */
+  enrolledAt?: string | null;
 }
 
 export function assertVariant(value: string): "a" | "b" {
@@ -543,25 +549,43 @@ export function campaignClientSummary(counts: { total: number; active: number; e
 
 /**
  * The arm a new enrollment gets: the declared winner, else an even split by
- * a stable hash of campaign and recipient id when any step has a B version, else A.
+ * a stable hash of campaign and recipient id when any step has a live B version, else A.
+ * An undone B version no longer counts, so new people get A again.
  * The id is hashed as the enrollment stores it, so a `member:` id splits the same way.
  */
 export function pickVariant(
   campaign: Pick<CampaignDraft, "id" | "winnerVariant">,
-  steps: Array<Pick<CampaignStepDraft, "variant">>,
+  steps: Array<Pick<CampaignStepDraft, "variant" | "retiredAt">>,
   recipientId: string,
 ): "a" | "b" {
   if (campaign.winnerVariant) return campaign.winnerVariant;
-  if (!steps.some((step) => step.variant === "b")) return "a";
+  if (!steps.some((step) => step.variant === "b" && !step.retiredAt)) return "a";
   const byte = createHash("sha256").update(`${campaign.id}:${recipientId}`).digest()[0]!;
   return byte % 2 === 0 ? "a" : "b";
 }
 
-/** The step to send at a position for an arm; falls back to A when the position has no B version. */
-export function stepFor(steps: CampaignStepDraft[], position: number, variant: "a" | "b"): CampaignStepDraft | null {
-  return steps.find((step) => step.position === position && step.variant === variant)
-    ?? steps.find((step) => step.position === position && step.variant === "a")
-    ?? null;
+/**
+ * Whether a B version reaches an enrollment that started at `enrolledAt` (plan PAR-9192 rev. 2, 4 C2 and 5.3): one from
+ * the draft reaches everyone on B; one added while running only people enrolled from `liveFrom`, and after an undo only
+ * those enrolled before `retiredAt`. An unknown start time gets A: nobody gets new copy by accident.
+ */
+export function bVersionReaches(step: Pick<CampaignStepDraft, "liveFrom" | "retiredAt">, enrolledAt: string | null | undefined): boolean {
+  if (!step.liveFrom && !step.retiredAt) return true;
+  const at = enrolledAt ? Date.parse(enrolledAt) : Number.NaN;
+  if (Number.isNaN(at)) return false;
+  if (step.liveFrom && at < Date.parse(step.liveFrom)) return false;
+  if (step.retiredAt && at >= Date.parse(step.retiredAt)) return false;
+  return true;
+}
+
+/**
+ * The step to send at a position for an arm; falls back to A when the position has no B version, or has one that does
+ * not reach this enrollment (`bVersionReaches`).
+ */
+export function stepFor(steps: CampaignStepDraft[], position: number, variant: "a" | "b", enrolledAt?: string | null): CampaignStepDraft | null {
+  const own = steps.find((step) => step.position === position && step.variant === variant);
+  if (own && (variant === "a" || bVersionReaches(own, enrolledAt))) return own;
+  return steps.find((step) => step.position === position && step.variant === "a") ?? null;
 }
 
 export function campaignMailKey(enrollmentId: string, position: number): string {

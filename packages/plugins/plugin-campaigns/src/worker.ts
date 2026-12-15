@@ -17,6 +17,7 @@ import {
 import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
 import { campaignChangesAction, recordCampaignChange } from "./changes.js";
+import { addRunningVariant, bVersionStep, clearWinner, isRunning, undoRunningVariant } from "./running-variant.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
 import { mayStillSend } from "./auto-pause.js";
 import {
@@ -314,6 +315,11 @@ const plugin = definePlugin({
     registerCanvasCards({ register: g.action, kinds: [campaignCardKind(ctx)] });
     act("campaigns.ab-suggestion", (params, context) => suggestWinner(ctx, requiredCompany(context), params, actionActor(context)));
     act("campaigns.declare-winner", (params, context) => declareWinner(ctx, requiredCompany(context), params, actionActor(context)));
+    // Stage 5b: undo a live B version added while running (people on B finish on B), and clear a declared winner.
+    act("campaigns.undo-variant", async (params, context) =>
+      undoRunningVariant(ctx, requiredCompany(context), await requireCampaign(ctx, requiredCompany(context), requiredString(params, "campaignId")), params, actionActor(context)));
+    act("campaigns.clear-winner", async (params, context) =>
+      clearWinner(ctx, requiredCompany(context), await requireCampaign(ctx, requiredCompany(context), requiredString(params, "campaignId")), params, actionActor(context)));
     // Adding people (Stage 4c): preview, import, add one, tick own contacts, a client list with its reach. Never a send.
     act("campaigns.audience-preview", (params, context) => audienceAction(ctx, context, params, "preview"));
     act("campaigns.audience-import", (params, context) => audienceAction(ctx, context, params, "import"));
@@ -522,6 +528,8 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "list-campaign-templates") return listTemplatesAction(ctx, companyId);
   if (name === "create-campaign-from-template") return createFromTemplate(ctx, companyId, body, { agentId: run.agentId }, toolActor(run));
   if (name === "declare-ab-winner") return declareWinner(ctx, companyId, body, toolActor(run));
+  if (name === "undo-ab-variant") return undoRunningVariant(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(body, "campaignId")), body, toolActor(run));
+  if (name === "clear-ab-winner") return clearWinner(ctx, companyId, await requireCampaign(ctx, companyId, requiredString(body, "campaignId")), body, toolActor(run));
   if (name === "suggest-ab-winner") return suggestWinner(ctx, companyId, body, toolActor(run));
   throw new CampaignError(`Unknown campaign tool ${name}`);
 }
@@ -1465,7 +1473,7 @@ async function openDueSteps(ctx: PluginContext) {
       if (!(await enabled.get(enrollment.companyId))) continue;
       const steps = await listSteps(ctx, enrollment.campaignId);
       // The contact's A/B arm; a position without a B version sends A.
-      const step = stepFor(steps, enrollment.stepPosition, enrollment.variant);
+      const step = stepFor(steps, enrollment.stepPosition, enrollment.variant, enrollment.enrolledAt);
       if (!step) continue;
       if (!campaigns.has(enrollment.campaignId)) campaigns.set(enrollment.campaignId, getCampaign(ctx, enrollment.campaignId));
       const campaign = await campaigns.get(enrollment.campaignId)!;
@@ -1543,7 +1551,7 @@ async function closeStep(ctx: PluginContext, enrollment: EnrollmentDraft, status
     enrollmentId: enrollment.id,
     stepPosition: enrollment.stepPosition,
     eventType: "sent",
-    variant: stepFor(steps, enrollment.stepPosition, enrollment.variant)?.variant ?? "a",
+    variant: stepFor(steps, enrollment.stepPosition, enrollment.variant, enrollment.enrolledAt)?.variant ?? "a",
     sourceKey: handSentKey(enrollment.id, enrollment.stepPosition),
     meta: { by: "task" },
   }).catch((error) => ctx.logger.warn("A hand-sent campaign step could not be counted", { enrollmentId: enrollment.id, error: error instanceof Error ? error.message : String(error) }));
@@ -1752,32 +1760,13 @@ export function launchReviewBrief(campaign: Pick<CampaignDraft, "name" | "delive
 
 async function createAbVariant(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
-  if (campaign.status !== "draft") throw new CampaignError("A/B variants can only be added to a draft campaign");
+  // Stage 5b: on an active or paused campaign the B version reaches only people enrolled from then on.
+  if (isRunning(campaign)) return addRunningVariant(ctx, companyId, campaign, params, actor);
+  if (campaign.status !== "draft") throw new CampaignError("A/B variants can only be added to a draft, active or paused campaign");
   await assertAgentMay(ctx, companyId, campaign, actor, "edit-draft");
   const position = integer(params.position, "position");
-  const existing = await listSteps(ctx, campaign.id);
-  const original = existing.find((step) => step.position === position && step.variant === "a");
-  if (!original) {
-    throw new CampaignError("There is no A variant at that position");
-  }
-  if (existing.some((step) => step.position === position && step.variant === "b")) {
-    throw new CampaignError("A B variant already exists at that position");
-  }
   // A B version goes out on the same channel as its A version.
-  const channel = stepChannel(original);
-  const body = optionalString(params, "body") ?? "";
-  if (channel !== "email" && !body) throw new CampaignError("An SMS or WhatsApp step needs body text.");
-  const step: CampaignStepDraft = {
-    position,
-    delayDays: 0,
-    subject: channel === "email" ? requiredString(params, "subject") : optionalString(params, "subject") ?? "",
-    body,
-    htmlBody: null,
-    variant: "b",
-    channel,
-    templateRef: original.templateRef ?? null,
-    templateVars: original.templateVars ?? [],
-  };
+  const step = bVersionStep(await listSteps(ctx, campaign.id), position, params);
   await insertStep(ctx, { companyId, campaignId: campaign.id, step });
   await markEdited(ctx, campaign.id);
   const approvalReset = await invalidateApproval(ctx, companyId, campaign, `a B version of step ${position} was added`);
