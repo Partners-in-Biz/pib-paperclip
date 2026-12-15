@@ -1,7 +1,8 @@
 /**
  * Add people (Stage 4c, plan 5.5): one button on the campaign screen. Import a file (upload, map columns, preview the
  * counts, say where they came from and why we may contact them, confirm), Add one, and, for our own campaign, Pick from
- * the CRM (tick contacts or take a tag; they get the campaign's tag). Adding never enrolls or sends. Also the list of
+ * the CRM (tick contacts or take a tag; they get the campaign's tag). For a client campaign, Pick from CRM ticks that
+ * client's CRM leads (Stage 4e): a lead without consent or reach is shown but cannot be ticked. Adding never enrolls or sends. Also the list of
  * a client's people on a draft, and "N new people match this audience" on a launched campaign.
  * No host hooks: the page passes `AddPeopleApi`.
  */
@@ -16,6 +17,11 @@ export interface ApplyResult extends PreviewResult { added: number; cannotText: 
 export interface PickContact { id: string; name: string | null; email: string | null; tagged: boolean }
 export interface PickResult { tag: string; tags: string[]; contacts: PickContact[] }
 export interface ListMember { id?: string; name: string | null; email: string | null; phone: string | null; reach: { email: boolean; sms: boolean; whatsapp: boolean } }
+export interface ClientLeadView {
+  leadId: string; name: string | null; email: string | null; phone: string | null; handle: string | null; source: string;
+  pickable: boolean; blocked: "not_reachable" | "no_consent" | "consent_inactive" | null; added: boolean;
+}
+export interface ClientLeadsResult { listName: string; leads: ClientLeadView[]; nextCursor: string | null }
 export interface NewPerson { contactId: string; name: string | null; email: string | null }
 
 export interface Provenance { source: string; lawfulBasis: string }
@@ -30,6 +36,9 @@ export interface AddPeopleApi {
   /** The CRM call an own campaign's result carries (import, or the bulk tag). */
   runCrm: (call: CrmCall) => Promise<unknown>;
   members: () => Promise<{ members: ListMember[] }>;
+  /** A client campaign's CRM leads, one page (Stage 4e). Without it a client campaign has no Pick from CRM. */
+  leads?: (input: { cursor: string | null }) => Promise<ClientLeadsResult>;
+  pickLeads?: (leadIds: string[]) => Promise<{ added: number; counts: ImportCounts; listName: string }>;
 }
 
 /**
@@ -307,13 +316,104 @@ function PickFromCrm({ api, onDone }: { api: AddPeopleApi; onDone: (message: str
   );
 }
 
+const BLOCKED_TEXT: Record<NonNullable<ClientLeadView["blocked"]>, string> = {
+  not_reachable: "Not reachable: social only",
+  no_consent: "No consent on record",
+  consent_inactive: "Consent withdrawn or expired",
+};
+
+/** A client campaign's Pick from CRM: that client's leads, ticked ones copied to the client's list. Leads never join our contacts. */
+function PickClientLeads({ api, onDone }: { api: Required<Pick<AddPeopleApi, "leads" | "pickLeads">>; onDone: (message: string) => void }) {
+  const [leads, setLeads] = useState<ClientLeadView[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  /** The first page failed: no list, no "no leads" claim, only the error and Try again. */
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    setLeads(null); setLoadFailed(false); setError("");
+    api.leads({ cursor: null }).then((page) => { if (live) { setLeads(page.leads); setCursor(page.nextCursor); } }).catch((e) => { if (live) { setLoadFailed(true); setError(errorText(e)); } });
+    return () => { live = false; };
+  }, [api, attempt]);
+
+  async function more() {
+    setBusy(true); setError("");
+    try {
+      const page = await api.leads({ cursor });
+      setLeads((current) => [...(current ?? []), ...page.leads]);
+      setCursor(page.nextCursor);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  async function pick() {
+    setBusy(true); setError("");
+    try {
+      const answer = await api.pickLeads([...ticked]);
+      const skipped = ticked.size - answer.added;
+      onDone(`${plural(answer.added, "lead")} added to ${answer.listName}${skipped > 0 ? `. ${skipped} already on the list or on the do-not-contact list` : ""}.`);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  const word = query.trim().toLowerCase();
+  const all = leads ?? [];
+  const shown = word ? all.filter((lead) => [lead.name, lead.email, lead.phone, lead.handle].some((v) => v?.toLowerCase().includes(word))) : all;
+  const open = shown.filter((lead) => lead.pickable && !lead.added);
+  const notPickable = all.filter((lead) => !lead.pickable).length;
+  const toggle = (id: string) => setTicked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  return (
+    <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
+      <Field label="Search"><Input value={query} placeholder="Name, email or mobile" onChange={(event) => setQuery(event.target.value)} /></Field>
+      <p style={{ margin: 0, fontSize: 12.5, color: tokens.muted }}>The client's leads from the CRM. Ticked leads go on the client's list only, never into our contacts. Only leads with consent on record can be ticked{notPickable ? `: ${notPickable} cannot` : ""}.</p>
+      {loadFailed ? (
+        <>
+          {error ? <Notice kind="bad">{error}</Notice> : null}
+          <div><Button type="button" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></div>
+        </>
+      ) : (
+      <>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {leads && open.length > 0 ? <Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} onClick={() => setTicked(new Set(open.map((lead) => lead.leadId)))}>Tick all {open.length} with consent</Button> : null}
+        {ticked.size ? <Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} onClick={() => setTicked(new Set())}>Clear</Button> : null}
+      </div>
+      <div style={{ maxHeight: 300, overflow: "auto", border: `1px solid ${tokens.border}`, borderRadius: 10 }}>
+        {!leads ? <p style={{ margin: 0, padding: 10, fontSize: 13, color: tokens.muted }}>Loading the client's leads…</p> : shown.length === 0 ? <p style={{ margin: 0, padding: 10, fontSize: 13, color: tokens.muted }}>{all.length ? "No lead matches." : "This client has no leads in the CRM."}</p> : (
+          <ul style={{ margin: 0, padding: 0, listStyle: "none" }}>
+            {shown.map((lead) => {
+              const locked = !lead.pickable || lead.added;
+              return (
+                <li key={lead.leadId} style={{ borderBottom: `1px solid ${tokens.border}` }}>
+                  <label style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "6px 10px", fontSize: 13, minWidth: 0, cursor: locked ? "default" : "pointer", color: lead.pickable ? undefined : tokens.muted }}>
+                    <input type="checkbox" aria-label={lead.name ?? lead.email ?? lead.leadId} checked={lead.added || ticked.has(lead.leadId)} disabled={locked} onChange={() => toggle(lead.leadId)} />
+                    <span style={{ minWidth: 0, overflowWrap: "anywhere", flex: "1 1 180px" }}>{lead.name ?? "(no name)"} <span style={{ color: tokens.muted }}>{[lead.email, lead.phone, lead.email || lead.phone ? null : lead.handle].filter(Boolean).join(" · ")}</span></span>
+                    {lead.added ? <span style={{ fontSize: 12, color: tokens.muted }}>already in</span> : lead.blocked ? <Pill tone={lead.blocked === "not_reachable" ? "neutral" : "warn"}>{BLOCKED_TEXT[lead.blocked]}</Pill> : null}
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      {cursor ? <div><Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} disabled={busy} onClick={() => void more()}>Show more leads</Button></div> : null}
+      {error ? <Notice kind="bad">{error}</Notice> : null}
+      <div><Button type="button" disabled={ticked.size === 0 || busy} onClick={() => void pick()}>{busy && ticked.size ? "Adding…" : ticked.size ? `Add ${plural(ticked.size, "lead")}` : "Tick leads to add"}</Button></div>
+      </>
+      )}
+    </div>
+  );
+}
+
 type Way = "file" | "one" | "crm";
 
-/** The one button. Pick from CRM is for our own campaigns only: a client's people never join our contacts. */
+/** The one button. Pick from CRM: our own contacts (tagged) for our campaign, the client's CRM leads (copied to its list) for a client's. */
 export function AddPeople({ api, own, disabled, onChanged }: { api: AddPeopleApi; own: boolean; disabled?: boolean; onChanged: (message: string) => void }) {
   const [open, setOpen] = useState(false);
   const [way, setWay] = useState<Way>("file");
-  const ways = [{ id: "file", label: "Import a file" }, { id: "one", label: "Add one" }, ...(own ? [{ id: "crm", label: "Pick from CRM" }] : [])];
+  const leadsApi = useMemo(() => (api.leads && api.pickLeads ? { leads: api.leads, pickLeads: api.pickLeads } : null), [api]);
+  const crm = own || leadsApi !== null;
+  const ways = [{ id: "file", label: "Import a file" }, { id: "one", label: "Add one" }, ...(crm ? [{ id: "crm", label: "Pick from CRM" }] : [])];
   const done = (message: string) => { setOpen(false); setWay("file"); onChanged(message); };
   return (
     <>
@@ -324,6 +424,7 @@ export function AddPeople({ api, own, disabled, onChanged }: { api: AddPeopleApi
           {way === "file" ? <ImportFile api={api} own={own} onDone={done} /> : null}
           {way === "one" ? <AddOne api={api} own={own} onDone={done} /> : null}
           {way === "crm" && own ? <PickFromCrm api={api} onDone={done} /> : null}
+          {way === "crm" && !own && leadsApi ? <PickClientLeads api={leadsApi} onDone={done} /> : null}
         </div>
       </Modal>
     </>

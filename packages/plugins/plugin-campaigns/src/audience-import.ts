@@ -9,11 +9,14 @@
  *   CRM stays the one list of our contacts. A person already in the CRM is a duplicate and gets the tag that way.
  * - The person states the source and the lawful basis; both go on every row. Suppressed people are not added.
  * - People without an opt-in are added and marked: `reach.sms` / `reach.whatsapp` false ("cannot receive SMS/WhatsApp").
+ * - A client campaign may also pick from that client's CRM leads (Stage 4e): only leads with consent on file, copied
+ *   with the CRM lead id so a CRM erase deletes the copy.
  * - Adding people is never a send: nothing here enrolls, launches or opens a step.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { senderKeyOf, textArrayParam } from "@partnersinbiz/pib-plugin-kit";
 import { normalizePhone } from "./channels.js";
+import { LEADS_PAGE, leadsFailureText, pickability, type ClientLeadsReader, type CrmClientLead } from "./client-leads.js";
 import { addAudienceMember, blockedAddresses, consentedAddresses, LAWFUL_BASES, listAudienceMembers, suppressedEmails, table, type LawfulBasisValue } from "./db.js";
 import { CampaignError, type CampaignDraft } from "./domain.js";
 
@@ -294,4 +297,57 @@ export async function pickableContacts(ctx: PluginContext, companyId: string, ca
     [companyId],
   );
   return { tag: target.tag, tags: tags.map((row) => row.tag), contacts: contacts.map((row) => ({ id: row.id, name: row.name, email: row.emails?.[0] ?? null, tagged: (row.tags ?? []).some((t) => t.toLowerCase() === target.tag.toLowerCase()) })) };
+}
+
+const BLOCK_TEXT = { not_reachable: "not reachable (no email or mobile)", no_consent: "no consent on record", consent_inactive: "consent withdrawn or expired" } as const;
+
+/** One page of a client's CRM leads for "Pick from CRM" (Stage 4e): each marked pickable or why not, and whether it is on the list already. */
+export async function clientLeadsForPicker(ctx: PluginContext, companyId: string, campaign: CampaignDraft, cursor: unknown, read: ClientLeadsReader) {
+  const target = importTarget(campaign);
+  if (target.own) throw new CampaignError("Our own campaign picks CRM contacts; a client's leads are for that client's campaign");
+  const page = await read(companyId, target.client, typeof cursor === "string" && cursor ? cursor : null);
+  if (page.status !== "read") throw new CampaignError(leadsFailureText(page));
+  const copied = new Set((await listAudienceMembers(ctx, companyId, target.client, target.listName, 5000)).map((m) => m.crmLeadId).filter(Boolean));
+  return { listName: target.listName, leads: page.leads.map((lead) => ({ ...pickability(lead), added: copied.has(lead.leadId) })), nextCursor: page.nextCursor };
+}
+
+/**
+ * Copies ticked leads to the client's list with the CRM lead id. The CRM is read again here: consent is checked on its
+ * answer, never on what the page sent. One lead without consent (or not reachable) refuses the whole pick.
+ */
+export async function pickClientLeads(ctx: PluginContext, companyId: string, campaign: CampaignDraft, leadIds: string[], addedBy: string | null, read: ClientLeadsReader) {
+  const target = importTarget(campaign);
+  if (target.own) throw new CampaignError("Our own campaign picks CRM contacts; a client's leads are for that client's campaign");
+  const wanted = [...new Set(leadIds.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()))];
+  if (wanted.length === 0) throw new CampaignError("Tick at least one lead");
+  if (wanted.length > MAX_IMPORT_ROWS) throw new CampaignError(`At most ${MAX_IMPORT_ROWS} leads at once`);
+  const want = new Set(wanted);
+  const found = new Map<string, CrmClientLead>();
+  let cursor: string | null = null;
+  for (let pages = 0; pages < Math.ceil(MAX_IMPORT_ROWS / LEADS_PAGE) && found.size < want.size; pages += 1) {
+    const page = await read(companyId, target.client, cursor);
+    if (page.status !== "read") throw new CampaignError(leadsFailureText(page));
+    for (const lead of page.leads) if (want.has(lead.leadId)) found.set(lead.leadId, lead);
+    if (!page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  const missing = wanted.filter((id) => !found.has(id));
+  if (missing.length) throw new CampaignError(`Not a lead of this client: ${missing.slice(0, 5).join(", ")}`);
+  const leads = wanted.map((id) => found.get(id)!);
+  const views = leads.map(pickability);
+  const blocked = views.filter((view) => !view.pickable);
+  if (blocked.length) {
+    throw new CampaignError(`Cannot pick ${blocked.slice(0, 5).map((view) => `${view.name ?? view.email ?? view.leadId} (${BLOCK_TEXT[view.blocked!]})`).join(", ")}${blocked.length > 5 ? ` and ${blocked.length - 5} more` : ""}`);
+  }
+  // Only the channels with consent go on the row.
+  const people = leads.map((lead, i) => person(i + 1, lead.name, views[i]!.channels.email ? lead.email : "", views[i]!.channels.sms ? lead.phone : ""));
+  const { rows, counts } = classify(people, await loadFacts(ctx, companyId, target, people));
+  let added = 0;
+  for (const row of rows) {
+    if (row.status !== "new") continue;
+    const lead = leads[row.line - 1]!;
+    const copy = { companyId, client: target.client, listName: target.listName, name: row.name, email: row.email, phone: row.phone, source: `CRM lead: ${lead.source}`.slice(0, 200), lawfulBasis: "consent" as const, addedBy, crmLeadId: lead.leadId };
+    if (await addAudienceMember(ctx, copy)) added += 1;
+  }
+  return { counts, added, rows: rows.slice(0, 200), listName: target.listName };
 }

@@ -52,7 +52,7 @@ import { clientSummaryModel, type ClientSummaryRow } from "../client-link.js";
 import { approvalState, DELIVERY_LABEL, deliveryLabel, modeChoices, modeOf } from "../detail.js";
 import { CampaignsOverview, STATUS_LABEL, StatusPill, awaitingApproval, percent } from "./overview.js";
 import { WeeklyReview } from "./weekly-review.js";
-import { runCrmAction, type AddPeopleApi, type ApplyResult, type CrmCall, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
+import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
 import type { ResultsPayload } from "./results.js";
 import type { CampaignState } from "../attention.js";
@@ -277,6 +277,8 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const audienceTick = useCampaignsAction("campaigns.audience-tick");
   const audienceMembers = useCampaignsAction("campaigns.audience-members");
   const audienceContacts = useCampaignsAction("campaigns.audience-contacts");
+  const audienceLeads = useCampaignsAction("campaigns.audience-leads");
+  const audiencePickLeads = useCampaignsAction("campaigns.audience-pick-leads");
   const [ab, setAb] = useState<AbSuggestion | null>(null);
   const [delivery, setDelivery] = useState<"issue" | "email" | "auto">("issue");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -552,9 +554,11 @@ function CampaignsPageBody({ context }: PluginPageProps) {
       contacts: (input) => audienceContacts({ campaignId, ...input }) as Promise<PickResult>,
       tick: (contactIds) => audienceTick({ campaignId, contactIds }) as Promise<{ tag: string; count: number; crm: CrmCall }>,
       members: () => audienceMembers({ campaignId }) as Promise<{ members: ListMember[] }>,
+      leads: ({ cursor }) => audienceLeads({ campaignId, cursor }) as Promise<ClientLeadsResult>,
+      pickLeads: (leadIds) => audiencePickLeads({ campaignId, leadIds }) as Promise<{ added: number; counts: ImportCounts; listName: string }>,
       runCrm: (call) => runCrmAction(companyId, call),
     };
-  }, [openCampaignId, context.companyId, audiencePreview, audienceImport, audienceAdd, audienceContacts, audienceTick, audienceMembers]);
+  }, [openCampaignId, context.companyId, audiencePreview, audienceImport, audienceAdd, audienceContacts, audienceTick, audienceMembers, audienceLeads, audiencePickLeads]);
 
   const body = (
     <>
