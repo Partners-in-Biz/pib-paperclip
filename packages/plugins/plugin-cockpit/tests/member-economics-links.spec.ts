@@ -3,10 +3,10 @@
  * crm_companies table stand in for the host: no Postgres needed.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { CLIENT_PROJECT_EVENTS, CRM_PLUGIN_ID, rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
+import { CLIENT_PROJECT_EVENTS, CRM_PLUGIN_ID, registerClientProjectWatch, rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { LINK_LIMITS } from "../src/client-cost.js";
 import type { Env } from "../src/env.js";
-import { readMemberEconomicsLinks, registerMemberEconomicsLinkWatch } from "../src/member-economics-links.js";
+import { onClientProjectsUpdated, readMemberEconomicsLinks } from "../src/member-economics-links.js";
 
 const CO = "co-1";
 const HOUR = 60 * 60_000;
@@ -33,10 +33,11 @@ function world(rows: Array<{ id: string }>) {
     logger: { info: () => undefined },
   };
   const env = { ctx, now: () => new Date(clock.t) } as unknown as Env;
+  registerClientProjectWatch(ctx as never, { onUpdated: (companyId, payload) => onClientProjectsUpdated(env, companyId, payload) });
   const link = (id: string, projectIds: string[], at = "2026-12-15T09:00:00.000Z") =>
     rememberClientProjects(ctx as never, CO, { clientKind: "company", clientRef: id, projectIds, updatedAt: at });
-  const fire = (clientRef: string, kind = "company") =>
-    Promise.all(handlers.filter((h) => h.name === `plugin.${CRM_PLUGIN_ID}.${CLIENT_PROJECT_EVENTS.updated}`).map((h) => h.fn({ companyId: CO, payload: { clientKind: kind, clientRef } })));
+  const fire = (clientRef: string, projectIds: string[], kind = "company") =>
+    Promise.all(handlers.filter((h) => h.name === `plugin.${CRM_PLUGIN_ID}.${CLIENT_PROJECT_EVENTS.updated}`).map((h) => h.fn({ companyId: CO, payload: { clientKind: kind, clientRef, projectIds, updatedAt: "2026-12-15T09:30:00.000Z" } })));
   return { env, clock, link, fire, failing, reads: () => reads, rows };
 }
 
@@ -70,14 +71,13 @@ describe("member economics link reader", () => {
 
   it("keeps an empty list for 1 h and drops it on the client's event", async () => {
     const w = world([{ id: "a" }]);
-    registerMemberEconomicsLinkWatch(w.env);
     expect((await readMemberEconomicsLinks(w.env, CO)).map.size).toBe(0);
     await w.link("a", ["p1"]);
     w.clock.t += 59 * 60_000; // inside the hour: the empty list stands (no 60 s empty TTL)
     expect((await readMemberEconomicsLinks(w.env, CO)).map.size).toBe(0);
-    await w.fire("a", "contact"); // a contact event is not this client
+    await w.fire("a", ["p1"], "contact"); // a contact event is not this client
     expect((await readMemberEconomicsLinks(w.env, CO)).map.size).toBe(0);
-    await w.fire("a");
+    await w.fire("a", ["p1"]);
     expect([...(await readMemberEconomicsLinks(w.env, CO)).map.keys()]).toEqual(["p1"]);
   });
 

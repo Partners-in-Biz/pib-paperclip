@@ -3,14 +3,14 @@
  * keeps its own reader. The differences from that one:
  * - the clients are Member Economics' own `crm_companies` rows (`deleted = false`), with no cap, minus canary clients;
  * - each client's links are kept for 1 h, an empty list too, and a last good list is never thrown away on an error;
- * - a `client.projects.updated` event drops that one client's entry (`registerMemberEconomicsLinkWatch`), so a new
+ * - a `client.projects.updated` event drops that one client's entry (`onClientProjectsUpdated`), so a new
  *   link is seen on the next load without a short empty TTL;
  * - a state read error is not "no links": the kit's `throwOnError` makes it visible, and the client then keeps its
  *   last good list (`stale`) or stays unread (`pending`). It is never counted as "No client".
  * Companies only. Contacts are not linked here (Q3).
  */
-import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { CLIENT_PROJECT_EVENTS, CRM_PLUGIN_ID, clientProjectLinks } from "@partnersinbiz/pib-plugin-kit";
+import type { PluginContext } from "@paperclipai/plugin-sdk";
+import { clientProjectLinks } from "@partnersinbiz/pib-plugin-kit";
 import { isCanaryClientRef } from "./acceptance-model.js";
 import { LINK_LIMITS } from "./client-cost.js";
 import type { Env } from "./env.js";
@@ -47,13 +47,14 @@ export function dropClientLinks(env: Env, companyId: string, clientId: string): 
   caches.get(env)?.delete(keyOf(companyId, clientId));
 }
 
-/** Drops a client's entry when the CRM says its project list changed (call once in `setup`, beside the kit's watch). */
-export function registerMemberEconomicsLinkWatch(env: Env): void {
-  env.ctx.events.on(`plugin.${CRM_PLUGIN_ID}.${CLIENT_PROJECT_EVENTS.updated}`, async (event: PluginEvent) => {
-    const payload = event.payload as { clientKind?: unknown; clientRef?: unknown } | undefined;
-    if (!event.companyId || payload?.clientKind !== "company" || typeof payload.clientRef !== "string" || !payload.clientRef) return;
-    dropClientLinks(env, event.companyId, payload.clientRef);
-  });
+/**
+ * Drops a client's entry when the CRM says its project list changed. Passed to the kit's `registerClientProjectWatch`
+ * as `onUpdated`: the event has one handler, and the drop runs after the kit stored the new list. Companies only.
+ * An event that lands while that client's read is in flight can be overwritten by the older read (cached up to 1 h).
+ */
+export function onClientProjectsUpdated(env: Env, companyId: string, payload: { clientKind?: unknown; clientRef?: unknown }): void {
+  if (payload.clientKind !== "company" || typeof payload.clientRef !== "string" || !payload.clientRef) return;
+  dropClientLinks(env, companyId, payload.clientRef);
 }
 
 /** Every live, non-canary CRM company id of the company. No row cap. */
