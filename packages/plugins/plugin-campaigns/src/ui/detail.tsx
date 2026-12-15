@@ -10,6 +10,7 @@ import { ApprovalBar, type ApproveInput } from "./approval-bar.js";
 import { StatusPill } from "./overview.js";
 import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type NewPerson } from "./add-people.js";
 import { PeopleTab, type AudiencePerson } from "./people.js";
+import type { CampaignChange } from "../db.js";
 import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
 import type { CampaignState } from "../attention.js";
 import type { CampaignResults, PersonView, ReplyView } from "../people.js";
@@ -104,6 +105,8 @@ export interface DetailActions {
   onMove?: (client: string | null) => void;
   /** Reads the Results numbers for a date range. */
   onResults?: (range: ResultsRange) => Promise<ResultsPayload>;
+  /** Reads the campaign's timeline of changes. */
+  onChanges?: () => Promise<{ changes: CampaignChange[] }>;
   /** Add people (Stage 4c). Absent from a host that cannot reach the worker's audience actions. */
   addPeople?: AddPeopleApi;
   onPeopleAdded?: (message: string) => void;
@@ -390,7 +393,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
         </>
       ) : null}
 
-      {tab === "results" ? <ResultsTab results={data.results ?? null} replies={data.replies} load={actions.onResults} draft={draft} delivery={deliveryKey(campaign.delivery)} /> : null}
+      {tab === "results" ? <ResultsTab results={data.results ?? null} replies={data.replies} load={actions.onResults} loadChanges={actions.onChanges} draft={draft} delivery={deliveryKey(campaign.delivery)} /> : null}
     </div>
   );
 }

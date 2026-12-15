@@ -54,6 +54,7 @@ import { CampaignsOverview, STATUS_LABEL, StatusPill, awaitingApproval, percent 
 import { WeeklyReview } from "./weekly-review.js";
 import { runCrmAction, type AddPeopleApi, type ApplyResult, type ClientLeadsResult, type CrmCall, type ImportCounts, type ListMember, type PickResult, type PreviewResult } from "./add-people.js";
 import { CampaignDetail, ModePill, audienceText, type CampaignDetailData } from "./detail.js";
+import type { CampaignChange } from "../db.js";
 import type { ResultsPayload } from "./results.js";
 import type { CampaignState } from "../attention.js";
 
@@ -251,6 +252,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const load = useCampaignsAction("campaigns.load");
   const loadDetail = useCampaignsAction("campaigns.detail");
   const loadResults = useCampaignsAction("campaigns.results");
+  const loadChanges = useCampaignsAction("campaigns.changes");
   const loadClientSummary = useCampaignsAction("campaigns.client-summary");
   const [clientRows, setClientRows] = useState<ClientSummaryRow[]>([]);
   const [clientError, setClientError] = useState<string | null>(null);
@@ -597,6 +599,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
               addPeople: addPeopleApi,
               onPeopleAdded: (text) => void run(async () => undefined, text),
               onEnrollPerson: (contactId) => void run(() => enrollPerson({ campaignId: detail.campaign.id, contactId }), "Enrolled. Their first email follows the campaign's timing."),
+              onChanges: () => loadChanges({ campaignId: detail.campaign.id }) as Promise<{ changes: CampaignChange[] }>,
               onResults: (range) => loadResults({ campaignId: detail.campaign.id, ...range }) as Promise<ResultsPayload>,
               onApprove: (input) => void run(() => approveCampaign({ campaignId: detail.campaign.id, ...input }), approvedMessage),
               onSendBack: (note) => void run(() => sendBackCampaign({ campaignId: detail.campaign.id, note }), "Sent back. The campaign's agent has a task to fix it."),
