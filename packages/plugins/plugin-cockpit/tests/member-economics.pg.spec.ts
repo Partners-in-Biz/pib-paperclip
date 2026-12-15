@@ -4,7 +4,7 @@
  * isolation, and the owner gate that refuses before any db call.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent } from "@partnersinbiz/pib-plugin-kit";
+import { HANDOFF_EVENTS, PIB_PLUGINS, pluginEvent, rememberClientProjects } from "@partnersinbiz/pib-plugin-kit";
 import { recordPayment } from "../src/client-cost.js";
 import { MEMBER_ECONOMICS_KEY } from "../src/member-economics.js";
 import { NAMESPACE } from "../src/namespace.js";
@@ -24,6 +24,7 @@ const MEMBERS = [
   { principalType: "user", principalId: "u-viewer", status: "active", membershipRole: "viewer" },
   { principalType: "user", principalId: "u-gone", status: "suspended", membershipRole: "member" },
 ];
+type WindowRow = { usage?: { total?: unknown } | null };
 const ownerCtx = { actor: { onBehalfOfUserId: "u-owner", onBehalfOfRestricted: false } };
 
 d("member economics (Postgres)", () => {
@@ -135,7 +136,7 @@ d("member economics (Postgres)", () => {
     expect(byUserCalls).toBe(0);
     expect(calls.every((c) => typeof c.from === "string" && typeof c.to === "string")).toBe(true);
     expect(Object.keys(ok.cost).sort()).toEqual(["30d", "90d", "month"]);
-    expect(ok.windows.every((x: any) => x.usage?.total)).toBe(true);
+    expect(ok.windows.every((x: WindowRow) => x.usage?.total)).toBe(true);
     expect(typeof ok.linksPending).toBe("boolean");
     expect(typeof ok.linksStale).toBe("boolean");
     expect(ok.usdRate).toBeGreaterThan(0);
@@ -145,6 +146,89 @@ d("member economics (Postgres)", () => {
     expect(failed.cost["30d"]).toBeNull();
     expect(failed.costError).toMatch(/not granted/);
     expect(failed.windows).toHaveLength(3);
-    expect(failed.windows.every((x: any) => x.usage == null)).toBe(true);
+    expect(failed.windows.every((x: WindowRow) => x.usage == null)).toBe(true);
+  });
+
+  // The registered handler with the real link reader (PAR-20144 review): a map, a failed read, a stale list.
+  const cell = (userId: string | null, projectId: string | null) => ({
+    userId, projectId, projectName: projectId, eventCount: 1, estimatedEventCount: 0, unpricedEventCount: 0, costCents: 100, costCentsExact: "100",
+    inputTokens: 10, cachedInputTokens: 0, outputTokens: 0, runCount: 1, notionalCents: 0, notionalCentsExact: "0", notionalUnpricedRunCount: 0,
+  });
+  const costsWith = (w: Hybrid) => {
+    const row = { userId: "u-owner", userName: "Owner", userImage: null, eventCount: 1, estimatedEventCount: 0, unpricedEventCount: 0, costCents: 100, costCentsExact: "100", inputTokens: 10, cachedInputTokens: 0, outputTokens: 0, runCount: 1, notionalCents: 0, notionalUnpricedRunCount: 0, externalCostCents: 0, externalEstimatedCents: 0, externalByBiller: [], totalBilledCents: 100, shareOfBilledPct: 0, shareOfTokensPct: 0, prevPeriodBilledCents: null };
+    const members = { activeUserCount: 1, rows: [row], team: {} };
+    (w.ctx as unknown as { costs: unknown }).costs = { byUserProject: async () => ({ members, projects: [cell("u-owner", "p1"), cell("u-owner", "p9")], projectPrior: [] }) };
+  };
+  const link = (w: Hybrid, id: string, projectIds: string[]) => rememberClientProjects(w.ctx as never, A, { clientKind: "company", clientRef: id, projectIds, updatedAt: NOW });
+  const failLinkReads = (w: Hybrid) => {
+    const state = w.ctx.state as unknown as { get: (...a: unknown[]) => Promise<unknown> };
+    const real = state.get.bind(state);
+    state.get = async (...a: unknown[]) => {
+      if (String((a[0] as { stateKey?: string })?.stateKey).startsWith("client-projects:")) throw new Error("state down");
+      return real(...a);
+    };
+  };
+  type UsageRead = { linksPending: boolean; linksStale: boolean; windows: Array<{ usage: { byCompany: { clients: Array<{ clientRef: string }> } | null; byProject: Array<{ projectId: string | null; clientRef: string | null }> }; members: Array<{ key: string; usageSplit?: unknown }> }> };
+
+  it("a linked project reads as that client through the handler: links not pending, company row and clientRef set", async () => {
+    const w = await make();
+    await company(w, A, "c1", "u-owner");
+    await link(w, "c1", ["p1"]);
+    costsWith(w);
+    const r = (await read(w)) as UsageRead;
+    expect([r.linksPending, r.linksStale]).toEqual([false, false]);
+    const u = r.windows[0]!.usage;
+    expect(u.byProject.find((p) => p.projectId === "p1")!.clientRef).toBe("company:c1");
+    expect(u.byProject.find((p) => p.projectId === "p9")!.clientRef).toBeNull();
+    expect(u.byCompany!.clients.map((c) => c.clientRef)).toEqual(["company:c1"]);
+    expect(r.windows[0]!.members.find((m) => m.key === "u-owner")!.usageSplit).toBeTruthy();
+  });
+
+  it("a failed link read is pending through the handler: no company view, no split, no project reads as a client", async () => {
+    const w = await make();
+    await company(w, A, "c1", "u-owner");
+    await link(w, "c1", ["p1"]);
+    costsWith(w);
+    failLinkReads(w);
+    const r = (await read(w)) as UsageRead;
+    expect(r.linksPending).toBe(true);
+    for (const win of r.windows) {
+      expect(win.usage.byCompany).toBeNull();
+      expect(win.members.every((m) => m.usageSplit == null)).toBe(true);
+      expect(win.usage.byProject.every((p) => p.clientRef === null)).toBe(true);
+    }
+  });
+
+  it("an expired list whose re-read fails is stale, not pending, through the handler", async () => {
+    const w = await make();
+    await company(w, A, "c1", "u-owner");
+    await link(w, "c1", ["p1"]);
+    costsWith(w);
+    expect(((await read(w)) as UsageRead).linksPending).toBe(false);
+    w.clock.set("2026-10-15T14:00:00.000Z");
+    failLinkReads(w);
+    const r = (await read(w)) as UsageRead;
+    expect([r.linksPending, r.linksStale]).toEqual([false, true]);
+    expect(r.windows[0]!.usage.byProject.find((p) => p.projectId === "p1")!.clientRef).toBe("company:c1");
+  });
+
+  it("a link reader that throws (its client list read fails) is pending, never an empty map", async () => {
+    const w = await make();
+    await company(w, A, "c1", "u-owner");
+    costsWith(w);
+    const real = w.ctx.db;
+    let companyReads = 0;
+    // The first crm_companies read is the report's own; the second is the link reader's.
+    (w.ctx as unknown as { db: unknown }).db = {
+      query: (sql: string, ...rest: unknown[]) => {
+        if (/crm_companies/.test(sql) && ++companyReads === 2) throw new Error("db down");
+        return (real.query as any)(sql, ...rest);
+      },
+      execute: (...a: unknown[]) => (real.execute as any)(...a),
+    };
+    const r = (await read(w)) as UsageRead;
+    expect(companyReads).toBe(2);
+    expect(r.linksPending).toBe(true);
+    expect(r.windows[0]!.usage.byCompany).toBeNull();
   });
 });
