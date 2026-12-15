@@ -185,6 +185,23 @@ describe("Add people", () => {
     expect(picked.every((id) => Number(id.slice(1)) % 4 === 0 && id !== "l0")).toBe(true);
     expect(onChanged).toHaveBeenCalledWith("49 leads added to Expo.");
   });
+
+  it("a failed lead load shows the error and Try again, never \"no leads\"", async () => {
+    const leads = vi.fn()
+      .mockRejectedValueOnce(new Error("The CRM did not answer."))
+      .mockResolvedValueOnce({ listName: "Expo", leads: [{ leadId: "l1", name: "Ada", email: "a@x.test", phone: null, handle: null, source: "form", pickable: true, blocked: null, added: false }], nextCursor: null });
+    const api = fakeApi({ leads, pickLeads: vi.fn(async () => ({ added: 0, counts: COUNTS, listName: "Expo" })) });
+    await act(async () => { root.render(createElement(AddPeople, { api, own: false, onChanged: vi.fn() })); });
+    await click(/^Add people$/);
+    await click(/Pick from CRM/);
+    expect(document.body.textContent).toContain("The CRM did not answer.");
+    expect(document.body.textContent).not.toContain("no leads");
+    expect(button(/Tick all/)).toBeUndefined();
+    await click(/^Try again$/);
+    expect(leads).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain("The CRM did not answer.");
+    expect(button(/Tick all 1 with consent/)).toBeTruthy();
+  });
 });
 
 describe("new people on a launched campaign", () => {

@@ -330,12 +330,16 @@ function PickClientLeads({ api, onDone }: { api: Required<Pick<AddPeopleApi, "le
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** The first page failed: no list, no "no leads" claim, only the error and Try again. */
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
-    api.leads({ cursor: null }).then((page) => { if (live) { setLeads(page.leads); setCursor(page.nextCursor); } }).catch((e) => { if (live) { setLeads([]); setError(errorText(e)); } });
+    setLeads(null); setLoadFailed(false); setError("");
+    api.leads({ cursor: null }).then((page) => { if (live) { setLeads(page.leads); setCursor(page.nextCursor); } }).catch((e) => { if (live) { setLoadFailed(true); setError(errorText(e)); } });
     return () => { live = false; };
-  }, [api]);
+  }, [api, attempt]);
 
   async function more() {
     setBusy(true); setError("");
@@ -363,8 +367,15 @@ function PickClientLeads({ api, onDone }: { api: Required<Pick<AddPeopleApi, "le
     <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
       <Field label="Search"><Input value={query} placeholder="Name, email or mobile" onChange={(event) => setQuery(event.target.value)} /></Field>
       <p style={{ margin: 0, fontSize: 12.5, color: tokens.muted }}>The client's leads from the CRM. Ticked leads go on the client's list only, never into our contacts. Only leads with consent on record can be ticked{notPickable ? `: ${notPickable} cannot` : ""}.</p>
+      {loadFailed ? (
+        <>
+          {error ? <Notice kind="bad">{error}</Notice> : null}
+          <div><Button type="button" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></div>
+        </>
+      ) : (
+      <>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} disabled={open.length === 0} onClick={() => setTicked(new Set(open.map((lead) => lead.leadId)))}>Tick all {open.length} with consent</Button>
+        {leads && open.length > 0 ? <Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} onClick={() => setTicked(new Set(open.map((lead) => lead.leadId)))}>Tick all {open.length} with consent</Button> : null}
         {ticked.size ? <Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} onClick={() => setTicked(new Set())}>Clear</Button> : null}
       </div>
       <div style={{ maxHeight: 300, overflow: "auto", border: `1px solid ${tokens.border}`, borderRadius: 10 }}>
@@ -388,6 +399,8 @@ function PickClientLeads({ api, onDone }: { api: Required<Pick<AddPeopleApi, "le
       {cursor ? <div><Button type="button" variant="secondary" style={{ height: 28, fontSize: 12.5 }} disabled={busy} onClick={() => void more()}>Show more leads</Button></div> : null}
       {error ? <Notice kind="bad">{error}</Notice> : null}
       <div><Button type="button" disabled={ticked.size === 0 || busy} onClick={() => void pick()}>{busy && ticked.size ? "Adding…" : ticked.size ? `Add ${plural(ticked.size, "lead")}` : "Tick leads to add"}</Button></div>
+      </>
+      )}
     </div>
   );
 }
