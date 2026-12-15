@@ -36,6 +36,14 @@ function newIdempotencyKey() {
 /** Set once a send answers `canvas_chat_disabled`; the gallery then hides "Fill with AI" for the session. */
 const CHAT_OFF_KEY = ["planning-canvas-gallery", "chat-off"] as const;
 
+/** The server sends `{ error: <text>, code, details: { code } }`; `ApiError.code` holds the text, so read the body too. */
+function isChatDisabled(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  const disabled = PLANNING_CANVAS_CHAT_ERROR_CODES.disabled;
+  const body = err.body as { code?: unknown; details?: { code?: unknown } } | null;
+  return err.code === disabled || body?.code === disabled || body?.details?.code === disabled;
+}
+
 function nodeTitles(blueprint: PlanningCanvasBlueprint) {
   const titles = new Map<string, string>();
   for (const item of blueprint.items) if (item.itemType === "node") titles.set(item.key, item.title || item.key);
@@ -142,7 +150,7 @@ export function BlueprintsDialog({ c }: { c: CanvasController }) {
           clientRequestId: chatRequestId,
         });
       } catch (err) {
-        if (err instanceof ApiError && err.code === PLANNING_CANVAS_CHAT_ERROR_CODES.disabled) {
+        if (isChatDisabled(err)) {
           queryClient.setQueryData(CHAT_OFF_KEY, true);
           fillError = "Board chat is switched off.";
         } else {

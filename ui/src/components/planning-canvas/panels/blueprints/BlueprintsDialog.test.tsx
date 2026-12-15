@@ -153,7 +153,11 @@ describe("blueprints", () => {
 
   it("hides Fill with AI once chat answers that it is off", async () => {
     fromBlueprint.mockResolvedValue({ replayed: false, blueprintId: "sprint_plan", board: { id: "b-new", title: "t" }, parentIssue: null, issues: [] });
-    sendChat.mockRejectedValue(new ApiError("Board chat is switched off", 403, { error: PLANNING_CANVAS_CHAT_ERROR_CODES.disabled }));
+    sendChat.mockRejectedValue(new ApiError("Board chat is switched off", 403, {
+        error: "Board chat is switched off",
+        code: PLANNING_CANVAS_CHAT_ERROR_CODES.disabled,
+        details: { code: PLANNING_CANVAS_CHAT_ERROR_CODES.disabled },
+      }));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await mountDialog({ queryClient });
     await type(document.body.querySelector<HTMLTextAreaElement>("#gallery-fill-prompt")!, "Plan a launch");
