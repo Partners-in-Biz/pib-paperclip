@@ -57,7 +57,7 @@ export async function addRunningVariant(ctx: PluginContext, companyId: string, c
   const step = bVersionStep(await listSteps(ctx, campaign.id), position, params);
   await insertStep(ctx, { companyId, campaignId: campaign.id, step, live: true });
   await logCampaignActivity(ctx, { companyId, actor, action: "add-variant", summary: `added a live B version of step ${position} to`, campaign, details: { position, running: true } });
-  const changeId = await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "b_version", actor, reason: params.reason, detail: { position, subject: step.subject } });
+  const changeId = await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "b_version", actor, reason: params.reason, detail: { step: position, subject: step.subject } });
   return { campaignId: campaign.id, step, live: true, reaches: "people enrolled from now on", changeId };
 }
 
@@ -73,10 +73,10 @@ export async function undoRunningVariant(ctx: PluginContext, companyId: string, 
     throw new CampaignError(`Step ${position} has no live B version added while the campaign ran. A B version from the approved draft stays; a person declares a winner instead.`);
   }
   const added = (await listCampaignChanges(ctx, companyId, campaign.id, 500).catch(() => []))
-    .find((change) => change.kind === "b_version" && change.state === "applied" && change.detail.position === position);
+    .find((change) => change.kind === "b_version" && change.state === "applied" && change.detail.step === position);
   if (added) await markChangeUndone(ctx, companyId, added.id).catch(() => false);
   await logCampaignActivity(ctx, { companyId, actor, action: "undo-variant", summary: `undid the live B version of step ${position} on`, campaign, details: { position, changeId: added?.id ?? null } });
-  const changeId = await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "b_version", state: "undone", actor, reason: params.reason, detail: { position, undoes: added?.id ?? null } });
+  const changeId = await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "b_version", state: "undone", actor, reason: params.reason, detail: { step: position, undoes: added?.id ?? null } });
   return { campaignId: campaign.id, position, undone: true, newPeople: "a", peopleOnB: "finish on B", changeId };
 }
 

@@ -98,7 +98,7 @@ describe("a B version on a running campaign", () => {
     expect((await titles()).find((t) => t.includes("Uma"))).toMatch(/Two A/);
 
     // One change row for the B version (now undone) and one for the undo.
-    const changes = (s.campaign_changes ?? []).map((c) => ({ kind: c.kind, state: c.state, by: c.proposed_by, position: c.detail.position }));
+    const changes = (s.campaign_changes ?? []).map((c) => ({ kind: c.kind, state: c.state, by: c.proposed_by, position: c.detail.step }));
     expect(changes).toEqual([
       { kind: "b_version", state: "undone", by: "user:user-peet", position: 2 },
       { kind: "b_version", state: "undone", by: "agent:agent-camp", position: 2 },

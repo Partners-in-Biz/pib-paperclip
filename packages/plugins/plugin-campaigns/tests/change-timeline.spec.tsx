@@ -34,6 +34,12 @@ describe("change timeline", () => {
     expect(describeChange(change("x", { proposedBy: "auto", reason: "Bounce rate doubled" }))).toBe("campaign paused (automatic pause): Bounce rate doubled");
   });
 
+  it("describes a B version added while running, its undo and a cleared winner (Stage 5b, PAR-9253)", () => {
+    expect(describeChange(change("u0", { kind: "b_version", state: "undone", detail: { step: 2, subject: "Two B" } }))).toBe("agent added a B version of step 2 (undone)");
+    expect(describeChange(change("u1", { kind: "b_version", state: "undone", reason: "Replies fell", detail: { step: 2, undoes: "u0" } }))).toBe("agent undid the B version of step 2: new people get A again. Replies fell");
+    expect(describeChange(change("w", { kind: "winner", proposedBy: "user:peet", detail: { winner: null, before: "b" } }))).toBe("a person cleared the winner (was version B)");
+  });
+
   it("lists the rows oldest first", () => {
     act(() => root.render(createElement(ChangeTimeline, { changes: ROWS })));
     const items = [...container.querySelectorAll("li")].map((li) => li.textContent ?? "");
