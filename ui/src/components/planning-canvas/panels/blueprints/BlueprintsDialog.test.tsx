@@ -2,14 +2,29 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PLANNING_CANVAS_BLUEPRINTS, planningCanvasFromBlueprintSchema } from "@paperclipai/shared";
+import {
+  PLANNING_CANVAS_BLUEPRINTS,
+  PLANNING_CANVAS_CHAT_ERROR_CODES,
+  planningCanvasChatMessageSchema,
+  planningCanvasFromBlueprintSchema,
+} from "@paperclipai/shared";
+import { ApiError } from "@/api/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BlueprintsDialog } from "./BlueprintsDialog";
 import { blueprintLayout } from "./BlueprintPreview";
 import { stubSearchableSelectDom, pickSearchableOption } from "@/test-utils/searchable-select";
 
 const fromBlueprint = vi.hoisted(() => vi.fn());
-vi.mock("@/api/planningCanvases", () => ({ planningCanvasesApi: { fromBlueprint } }));
+const sendChat = vi.hoisted(() => vi.fn());
+const listTemplates = vi.hoisted(() => vi.fn());
+const createFromTemplate = vi.hoisted(() => vi.fn());
+vi.mock("@/api/planningCanvases", () => ({ planningCanvasesApi: { fromBlueprint, sendChat } }));
+vi.mock("@/api/planning-canvas-templates", () => ({ planningCanvasTemplatesApi: { list: listTemplates, createBoard: createFromTemplate } }));
+
+const TEMPLATES = [
+  { id: "t-mine", scope: "personal", name: "Weekly retro", description: "Looking back", tags: ["team", "ritual"], itemCount: 12 },
+  { id: "t-co", scope: "company", name: "Client onboarding", description: "First two weeks", tags: ["sales"], itemCount: 30 },
+];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -22,6 +37,10 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   fromBlueprint.mockReset();
+  sendChat.mockReset();
+  createFromTemplate.mockReset();
+  listTemplates.mockReset();
+  listTemplates.mockResolvedValue({ templates: TEMPLATES });
   stubSearchableSelectDom();
 });
 afterEach(() => {
@@ -31,6 +50,125 @@ afterEach(() => {
 });
 
 describe("blueprints", () => {
+  const mountDialog = async (over: Record<string, unknown> = {}) => {
+    const client = (over.queryClient as QueryClient | undefined) ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const c = {
+      blueprintsOpen: true,
+      setBlueprintsOpen: vi.fn(),
+      selectedCompanyId: "c1",
+      agents: [{ id: agentId, name: "Sam", status: "idle" }],
+      pushToast: vi.fn(),
+      queryClient: client,
+      setActiveBoardId: vi.fn(),
+      ...over,
+    };
+    await act(async () => root.render(<QueryClientProvider client={client}><BlueprintsDialog c={c as never} /></QueryClientProvider>));
+    await flush();
+    return c;
+  };
+  const radios = () => [...document.body.querySelectorAll<HTMLElement>('[role="radio"]')].map((r) => r.textContent ?? "");
+  const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) =>
+    act(async () => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const button = (label: string) => [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim().startsWith(label))!;
+
+  it("lists the seven blueprints plus the saved templates in one gallery", async () => {
+    await mountDialog();
+    expect(radios()).toHaveLength(PLANNING_CANVAS_BLUEPRINTS.length + TEMPLATES.length);
+    expect(radios().some((t) => t.includes("Weekly retro") && t.includes("Mine"))).toBe(true);
+    expect(radios().some((t) => t.includes("Client onboarding") && t.includes("Company"))).toBe(true);
+  });
+
+  it("filters by chip", async () => {
+    await mountDialog();
+    await act(async () => button("Blueprints").click());
+    expect(radios()).toHaveLength(7);
+    await act(async () => button("Mine").click());
+    expect(radios()).toEqual([expect.stringContaining("Weekly retro")]);
+    await act(async () => button("Company").click());
+    expect(radios()).toEqual([expect.stringContaining("Client onboarding")]);
+  });
+
+  it("searches name, description and tags, and says when nothing matches", async () => {
+    await mountDialog();
+    const box = document.body.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await type(box, "weekly");
+    expect(radios()).toEqual([expect.stringContaining("Weekly retro")]);
+    await type(box, "FIRST two");
+    expect(radios()).toEqual([expect.stringContaining("Client onboarding")]);
+    await type(box, "ritual");
+    expect(radios()).toEqual([expect.stringContaining("Weekly retro")]);
+    await type(box, "zzzz");
+    expect(radios()).toHaveLength(0);
+    expect(document.body.textContent).toContain("Nothing matches");
+  });
+
+  it("creates a board from a template", async () => {
+    createFromTemplate.mockResolvedValue({ board: { id: "nb", title: "x" }, templateId: "t-mine", itemCount: 12, replayed: false });
+    const c = await mountDialog();
+    await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="radio"]')].find((r) => r.textContent?.includes("Weekly retro"))!.click());
+    await act(async () => button("Create board").click());
+    await flush();
+    expect(createFromTemplate).toHaveBeenCalledWith("c1", expect.objectContaining({ templateId: "t-mine" }));
+    expect(fromBlueprint).not.toHaveBeenCalled();
+    expect(sendChat).not.toHaveBeenCalled();
+    expect(c.setActiveBoardId).toHaveBeenCalledWith("nb");
+  });
+
+  it("Fill with AI creates the board, then sends exactly one message with one clientRequestId", async () => {
+    fromBlueprint.mockResolvedValue({ replayed: false, blueprintId: "sprint_plan", board: { id: "b-new", title: "t" }, parentIssue: null, issues: [] });
+    sendChat.mockResolvedValue({ threadIssueId: "th" });
+    const c = await mountDialog();
+    const fill = button("Fill with AI");
+    expect(fill.disabled).toBe(true);
+    await type(document.body.querySelector<HTMLTextAreaElement>("#gallery-fill-prompt")!, "Plan a launch");
+    await act(async () => {
+      button("Fill with AI").click();
+      button("Fill with AI").click(); // double click before the pending state renders
+    });
+    await flush();
+    expect(fromBlueprint).toHaveBeenCalledTimes(1);
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    const [companyId, boardId, sent] = sendChat.mock.calls[0]!;
+    expect([companyId, boardId]).toEqual(["c1", "b-new"]);
+    expect(sent).toMatchObject({ agentId, body: "Plan a launch", context: { itemKeys: [] } });
+    expect(sent.clientRequestId).toEqual(expect.any(String));
+    expect(planningCanvasChatMessageSchema.safeParse(sent).success).toBe(true);
+    expect(c.setActiveBoardId).toHaveBeenCalledWith("b-new");
+  });
+
+  it("keeps the board and says so when the message fails", async () => {
+    fromBlueprint.mockResolvedValue({ replayed: false, blueprintId: "sprint_plan", board: { id: "b-new", title: "t" }, parentIssue: null, issues: [] });
+    sendChat.mockRejectedValue(new Error("Agent is busy"));
+    const c = await mountDialog();
+    await type(document.body.querySelector<HTMLTextAreaElement>("#gallery-fill-prompt")!, "Plan a launch");
+    await act(async () => button("Fill with AI").click());
+    await flush();
+    expect(c.setActiveBoardId).toHaveBeenCalledWith("b-new");
+    expect(c.pushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: "error", body: "Agent is busy" }));
+  });
+
+  it("hides Fill with AI once chat answers that it is off", async () => {
+    fromBlueprint.mockResolvedValue({ replayed: false, blueprintId: "sprint_plan", board: { id: "b-new", title: "t" }, parentIssue: null, issues: [] });
+    sendChat.mockRejectedValue(new ApiError("Board chat is switched off", 403, { error: PLANNING_CANVAS_CHAT_ERROR_CODES.disabled }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await mountDialog({ queryClient });
+    await type(document.body.querySelector<HTMLTextAreaElement>("#gallery-fill-prompt")!, "Plan a launch");
+    await act(async () => button("Fill with AI").click());
+    await flush();
+    await mountDialog({ queryClient });
+    expect(document.body.querySelector("#gallery-fill-prompt")).toBeNull();
+  });
+
+  it("hides Fill with AI when there is no agent to pick", async () => {
+    await mountDialog({ agents: [{ id: agentId, name: "Gone", status: "terminated" }] });
+    expect(document.body.querySelector("#gallery-fill-prompt")).toBeNull();
+    expect(radios()).toHaveLength(9);
+  });
+
   it("lays out all seven built-ins", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS).toHaveLength(7);
     for (const bp of PLANNING_CANVAS_BLUEPRINTS) {
