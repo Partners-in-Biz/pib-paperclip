@@ -126,6 +126,8 @@ describe("the report as documents", () => {
   });
 });
 
+type BuiltSummary = { missing: Array<{ module: string }> };
+
 describe("the Outstanding section", () => {
   const narrative = { summary: "A steady month with every request answered the same day and no surprises.", highlights: [], next: ["Launch the new landing page"], outstanding: ["Booking form on the contact page, agreed in November"] };
   const invoices = [
@@ -164,16 +166,16 @@ describe("the Outstanding section", () => {
   it("build-client-report takes the invoices Billing listed, marks the overdue one, and keeps Billing missing until they are checked", async () => {
     const booted = await bootReport();
     const { harness, store } = booted;
-    const before = await tool<Record<string, any>>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
-    expect(before.missing.map((m: any) => m.module)).toContain("billing");
+    const before = await tool<BuiltSummary>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(before.missing.map((m) => m.module)).toContain("billing");
     expect(store.client_reports![0]!.markdown).toContain("## Outstanding\nNothing outstanding.");
     await tool(harness, "record-client-signal", { client: "company:acme", module: "billing", period: PERIOD, headline: [{ label: "Invoices open", value: "2" }], openInvoices: [
       { number: "INV-0041", amountMinor: 230_000, currency: "ZAR", dueDate: "2020-01-15" },
       { number: "INV-0042", amountMinor: 150_000, currency: "ZAR", dueDate: "2099-01-31" },
     ] });
     await tool(harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary: "A steady month with every request answered the same day and no surprises.", outstanding: ["Booking form on the contact page"] });
-    const after = await tool<Record<string, any>>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
-    expect(after.missing.map((m: any) => m.module)).not.toContain("billing");
+    const after = await tool<BuiltSummary>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(after.missing.map((m) => m.module)).not.toContain("billing");
     const md = store.client_reports![0]!.markdown;
     expect(md).toContain("- Invoice INV-0041: R 2,300.00, due 15 January 2020 (overdue)");
     expect(md).toContain("- Invoice INV-0042: R 1,500.00, due 31 January 2099\n- Booking form on the contact page");
@@ -184,8 +186,8 @@ describe("the Outstanding section", () => {
   it("an empty openInvoices list means Billing was checked: nothing is missing and nothing is outstanding", async () => {
     const booted = await bootReport();
     await tool(booted.harness, "record-client-signal", { client: "company:acme", module: "billing", period: PERIOD, openInvoices: [] });
-    const built = await tool<Record<string, any>>(booted.harness, "build-client-report", { client: "company:acme", period: PERIOD });
-    expect(built.missing.map((m: any) => m.module)).not.toContain("billing");
+    const built = await tool<BuiltSummary>(booted.harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(built.missing.map((m) => m.module)).not.toContain("billing");
     expect(booted.store.client_reports![0]!.markdown).toContain("## Outstanding\nNothing outstanding.");
     await expect(toolRaw(booted.harness, "record-client-signal", { client: "company:acme", module: "seo", period: PERIOD, openInvoices: [] })).resolves.toMatchObject({ error: expect.stringMatching(/belong to module billing/) });
   });
