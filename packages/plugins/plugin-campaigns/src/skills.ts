@@ -72,8 +72,9 @@ A campaign's own field (one value per person, such as an offer code): write its 
 The weekly "Campaign review" issue (one per scope and ISO week) and an automatic pause wake you. Per running campaign:
 1. **Measure**: \`campaign-step-analytics\`, \`suggest-ab-winner\`.
 2. **Propose**: at most one open change per campaign, on the review issue: step, expected effect, the numbers.
-3. **Apply**: when \`suggest-ab-winner\` names a winner, in Auto \`declare-ab-winner\` with it and a reason; in Safe propose it for a person. Record the result in the playbook (Growth Lab tools).
-4. **Stop or ask** on the review issue, changing nothing, when: the automatic pause tripped; a test ran 21 days without a result; the mode needs a person; under 50 sends. Never write new copy for a running campaign here.
+3. **Test**: new copy on a running campaign is only a step's B version, for people enrolled later. A person decides; in Auto (own, no clients) the check and \`review-campaign-change\`. \`undo-ab-variant\` ends it. More: references/growth-lab.md.
+4. **Apply**: when \`suggest-ab-winner\` names a winner, in Auto \`declare-ab-winner\` with it and a reason; in Safe propose it for a person. Record the result in the playbook (Growth Lab tools).
+5. **Stop or ask** on the review issue, changing nothing, when: the automatic pause tripped; a test ran 21 days without a result; the mode needs a person; under 50 sends.
 
 ## Replies
 - With Jev: interested or a question stops this campaign for them and opens "Reply from" for you: answer, then log it in the CRM. Not now stops it. Unsubscribe stops that sender's campaigns and adds the address to the do-not-email list. A bounce stops and suppresses. Out of office moves the next step 5 days.
@@ -97,7 +98,7 @@ When you close an issue this module opened, it checks the work; if it reopens, i
 - \`seed-canary-results-fixture\` (canary client only, no send: a campaign with replies, a bounce, a complaint, an opt-out and an A/B step, to check the Results numbers against).
 - \`get-campaign-steps\` (read only): every step of a campaign with its subject, text body and html, one entry per version (A and B). Read it before you edit a step.
 - \`campaign-stats\`, \`campaign-funnel\`, \`campaign-step-analytics\`, \`campaign-results\` (per step; campaign-results also splits A and B and takes a from and to date; per step: sent, delivered, replies, hard and soft bounces, complaints, unsubscribes, opens, clicks). \`record-step-event\` only for an open or click from a real report; never estimate. Replies, bounces, unsubscribes and SMS delivery are captured; for email through the email provider so are delivered, soft bounces, complaints and, only when tracking is on for the sending domain at the provider, opens and clicks (nothing here switches tracking on).
-- A/B: \`suggest-ab-winner\` (20 sends each, else inconclusive); a person picks with \`declare-ab-winner\` or clears with \`clear-ab-winner\`. A live B you add is a proposal (one open per campaign): a person approves, or in Auto (own, no client) a clean check and the Reviewer's \`review-campaign-change\` pass put it live. \`undo-ab-variant\` ends a live B.
+- A/B: \`suggest-ab-winner\` (20 sends each, else inconclusive); a person picks with \`declare-ab-winner\` or clears with \`clear-ab-winner\`.
 
 ## Never
 - Never mark an approval issue done, email or text a suppressed address, text anyone without a recorded opt-in, send a client's message from the company's own account, launch to all contacts without the approval saying so, invent numbers, or copy mailbox credentials or the Twilio token into an issue.

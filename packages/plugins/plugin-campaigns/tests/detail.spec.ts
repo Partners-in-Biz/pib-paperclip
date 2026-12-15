@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { approvalState, bodyPreview, deliveryLabel, modeChoices, modeOf, nextSend, orderedSteps, stepTiming } from "../src/detail.js";
+import type { CampaignChange } from "../src/db.js";
 import { boot, campaign, CO, contact, enrollment, FUTURE, PAST, seed, seedIssue, step } from "./helpers/harness.js";
 
 const BOARD = { type: "user" as const, userId: "user-peet" };
@@ -98,6 +99,21 @@ describe("campaigns.detail", () => {
     ]);
     expect(detail.enrolled.sample[0]).toMatchObject({ waiting: true });
     expect(detail.next).toEqual({ at: new Date(FUTURE).toISOString(), stepPosition: 2, contacts: 1, waitingOnAgent: 1, sending: 0 });
+  });
+
+  it("returns the campaign's change rows (open proposals, live B versions) for the campaign screen, this company only (PAR-9255)", async () => {
+    const store = seed();
+    store.campaigns!.push(campaign("camp-3", { status: "active", delivery: "issue" }));
+    store.campaign_steps!.push(step("camp-3", 1, "a", "Hello", "Quick hello"));
+    store.campaign_changes = [
+      { id: "chg-old", company_id: CO, campaign_id: "camp-3", kind: "b_version", state: "applied", proposed_by: "agent:a1", detail: { step: 1 }, created_at: "2026-12-01T09:00:00.000Z" },
+      { id: "chg-new", company_id: CO, campaign_id: "camp-3", kind: "b_version", state: "proposed", proposed_by: "agent:a1", reason: "Shorter", detail: { step: 1, subject: "Hi" }, created_at: "2026-12-02T09:00:00.000Z" },
+      { id: "chg-leak", company_id: "co-other", campaign_id: "camp-3", kind: "pause", state: "applied", proposed_by: "user:u", detail: {}, created_at: "2026-12-03T09:00:00.000Z" },
+    ];
+    const { harness } = await boot({ store });
+    const detail = await harness.performAction<{ changes: CampaignChange[] }>("campaigns.detail", { campaignId: "camp-3" }, { companyId: CO, actor: BOARD });
+    expect(detail.changes.map((c) => [c.id, c.state])).toEqual([["chg-new", "proposed"], ["chg-old", "applied"]]);
+    expect(detail.changes[0]).toMatchObject({ kind: "b_version", proposedBy: "agent:a1", reason: "Shorter", detail: { step: 1, subject: "Hi" } });
   });
 
   it("refuses another company's campaign", async () => {
