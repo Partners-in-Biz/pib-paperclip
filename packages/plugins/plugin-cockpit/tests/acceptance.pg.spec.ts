@@ -1372,6 +1372,19 @@ d("acceptance runs (Postgres)", () => {
     expect(duplicated).toEqual([]);
   });
 
+  it("the project-updated event has one handler, and it still drops Member Economics' cached links for that client", async () => {
+    const w = await make();
+    const name = `plugin.partnersinbiz.crm.client.projects.updated`;
+    expect(w.handlers.get(name)?.length).toBe(1);
+    const cache = await import("../src/member-economics-links.js");
+    await w.client.query(`INSERT INTO ${NAMESPACE}.crm_companies (id, company_id, name, lifecycle, updated_at) VALUES ('lnk1', $1, 'Link Co', 'customer', now())`, [A]);
+    const event = (ids: string[], at: string) => ({ companyId: A, payload: { clientKind: "company", clientRef: "lnk1", projectIds: ids, updatedAt: at } });
+    await w.fire(name, event([], "2026-10-03T10:00:00.000Z"));
+    expect((await cache.readMemberEconomicsLinks(w.env, A)).map.size).toBe(0);
+    await w.fire(name, event(["p-lnk"], "2026-10-03T11:00:00.000Z"));
+    expect([...(await cache.readMemberEconomicsLinks(w.env, A)).map.entries()]).toEqual([["p-lnk", "company:lnk1"]]);
+  });
+
   it("every journey can be started, and a journey that changed under an open run aborts it", async () => {
     const w = await make();
     // One open run per company: each journey starts once the previous one is over.

@@ -92,6 +92,7 @@ import { runPushDigest } from "./push/digest.js";
 import { reviewRoundsCheck } from "./register-w1c-rounds.js";
 import { registerW1cEdge } from "./register-w1c-edge.js";
 import { registerBrowserStatus } from "./browser-status.js";
+import { onClientProjectsUpdated } from "./member-economics-links.js";
 import { MEMBER_ECONOMICS_KEY, memberEconomicsData } from "./member-economics.js";
 import { BROWSER_LIVE_ROUTE_KEY, handleBrowserLiveRoute, registerBrowserLive } from "./browser-live.js";
 import { registerBrowserTakeover } from "./browser-takeover.js";
@@ -226,7 +227,8 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   // Every CRM client (name, domain) for company memory, asks and onboarding.
   registerCrmProjection(ctx, NAMESPACE, { companies: true, contacts: true, companyManagers: true });
   // Which Paperclip projects the CRM linked to each client, for effort against revenue (Q1b-14).
-  registerClientProjectWatch(ctx);
+  // Also drops Member Economics' cached links for that client (PAR-20114 Q18): one handler per event.
+  registerClientProjectWatch(ctx, { onUpdated: (companyId, payload) => onClientProjectsUpdated(env, companyId, payload) });
   // The effects the Cockpit handles itself, and the results other plugins send back for answered asks (RC5).
   registerCockpitEffects(env);
   registerAskEffectResults(ctx, async (companyId, result) => {
