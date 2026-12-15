@@ -273,6 +273,103 @@ describe("openApprovalIssue with a named approver (a client's manager, stage B-D
   });
 });
 
+describe("openApprovalIssue responsibleIsApprover (opt-in: the named approver is the responsible person)", () => {
+  const input = { companyId: "co-1", title: "Approve client action", description: "Check it.", originKind: "plugin:partnersinbiz.test", originId: "crm:approval:a1", outward: true };
+  /** Every input the host's `issues.create` receives, in order. */
+  function spyCreates(fake: ReturnType<typeof fakeCtx>) {
+    const seen: Array<Record<string, unknown>> = [];
+    const create = fake.ctx.issues.create.bind(fake.ctx.issues);
+    fake.ctx.issues.create = (async (i: Record<string, unknown>) => (seen.push(i), create(i as never))) as never;
+    return seen;
+  }
+  const responsible = (i: Record<string, unknown>) => ({ responsibleUserId: i.responsibleUserId, systemOpened: i.systemOpened });
+
+  it("the Reviewer attempt carries the named person as responsible", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy());
+    const seen = spyCreates(fake);
+    const result = await openApprovalIssue(fake.ctx, { ...input, approverUserId: "manager-1", responsibleIsApprover: true });
+    expect(result.assignedTo).toBe("reviewer");
+    expect(responsible(seen[0]!)).toEqual({ responsibleUserId: "manager-1", systemOpened: true });
+  });
+
+  it("the person attempt carries him when there is no Reviewer", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy({ reviewOutward: false }));
+    const seen = spyCreates(fake);
+    const result = await openApprovalIssue(fake.ctx, { ...input, approverUserId: "manager-1", responsibleIsApprover: true });
+    expect(result.assignedTo).toBe("person");
+    expect(fake.issues[0]).toMatchObject({ assigneeUserId: "manager-1", responsibleUserId: "manager-1", systemOpened: true });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("when the host refuses him, the owner, Operator and nobody attempts carry no responsible person", async () => {
+    const fake = fakeCtx({ refusedUsers: ["manager-1", "owner"] });
+    setRoles(fake, "co-1", rolesCopy({ reviewOutward: false }));
+    const seen = spyCreates(fake);
+    const result = await openApprovalIssue(fake.ctx, { ...input, approverUserId: "manager-1", responsibleIsApprover: true });
+    expect(result.assignedTo).toBe("operator");
+    expect(seen.map((i) => i.assigneeUserId ?? i.assigneeAgentId)).toEqual(["manager-1", "owner", "op"]);
+    expect(responsible(seen[0]!)).toEqual({ responsibleUserId: "manager-1", systemOpened: true });
+    for (const i of seen.slice(1)) expect(Object.keys(i)).not.toEqual(expect.arrayContaining(["responsibleUserId"]));
+    for (const i of seen.slice(1)) expect(i).not.toHaveProperty("systemOpened");
+  });
+
+  it("the nobody attempt carries neither", async () => {
+    const fake = fakeCtx({ refusedUsers: ["manager-1", "owner"] });
+    setRoles(fake, "co-1", rolesCopy({ reviewOutward: false, operatorAgentId: null }));
+    const seen = spyCreates(fake);
+    const result = await openApprovalIssue(fake.ctx, { ...input, approverUserId: "manager-1", responsibleIsApprover: true });
+    expect(result.assignedTo).toBe("nobody");
+    expect(seen[seen.length - 1]).not.toHaveProperty("responsibleUserId");
+    expect(seen[seen.length - 1]).not.toHaveProperty("systemOpened");
+  });
+
+  it("with no named approver the flag changes nothing", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy({ reviewOutward: false }));
+    const seen = spyCreates(fake);
+    await openApprovalIssue(fake.ctx, { ...input, responsibleIsApprover: true });
+    expect(seen[0]).not.toHaveProperty("responsibleUserId");
+    expect(seen[0]).not.toHaveProperty("systemOpened");
+  });
+
+  it("flag absent: the create input is exactly today's, for a named approver, no approver, a reviewer route and an owner route", async () => {
+    const shapes: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["named approver", { approverUserId: "manager-1" }, rolesCopy({ reviewOutward: false })],
+      ["no approver", {}, rolesCopy({ reviewOutward: false })],
+      ["reviewer route", {}, rolesCopy()],
+      ["owner route", { approverUserId: null }, rolesCopy({ reviewOutward: false })],
+    ];
+    for (const [name, extra, roles] of shapes) {
+      const fake = fakeCtx();
+      setRoles(fake, "co-1", roles);
+      const seen = spyCreates(fake);
+      await openApprovalIssue(fake.ctx, { ...input, ...extra });
+      const reviewer = name === "reviewer route";
+      expect(seen[0], name).toEqual({
+        companyId: "co-1", title: input.title, originKind: input.originKind, originId: input.originId,
+        description: "Check it.", ...(reviewer ? { assigneeAgentId: "rev" } : { assigneeUserId: name === "named approver" ? "manager-1" : "owner" }),
+        status: "todo",
+      });
+    }
+  });
+
+  it("the Reviewer's hand-off and a reopen send no responsible person", async () => {
+    const fake = fakeCtx();
+    setRoles(fake, "co-1", rolesCopy({ reviewOutward: false }));
+    const stale = "2026-10-03T09:00:00.000Z";
+    fake.issues.push({ id: "un-1", companyId: "co-1", status: "backlog", title: "Approve x", originKind: "plugin:partnersinbiz.test", createdAt: stale } as never);
+    await repairUnroutedApprovals(fake.ctx, "co-1", { now: Date.parse("2026-10-03T12:00:00.000Z") });
+    expect(fake.updates.length).toBeGreaterThan(0);
+    for (const u of fake.updates) expect(u.patch).not.toHaveProperty("responsibleUserId");
+    fake.updates.length = 0;
+    await reopenApprovalForPerson(fake.ctx, { issueId: "un-1", companyId: "co-1", userId: "manager-1" });
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.updates[0]!.patch).toEqual({ status: "todo", assigneeAgentId: null, assigneeUserId: "manager-1" });
+  });
+});
+
 describe("unroutedApprovalsCheck", () => {
   const now = Date.parse("2026-10-03T12:00:00.000Z");
   const issue = (patch: Record<string, unknown>) => ({ companyId: "co-1", status: "todo", originKind: "plugin:partnersinbiz.test", createdAt: "2026-10-03T09:00:00.000Z", ...patch });
