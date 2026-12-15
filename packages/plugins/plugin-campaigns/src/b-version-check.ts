@@ -27,7 +27,15 @@ export interface BVersionCheck {
   differences: BVersionDifference[];
 }
 
-const LINK = /(?:https?:\/\/|www\.)[^\s<>"')\]]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|za|online|app|dev|me)\b(?:\/[^\s<>"')\]]*)?/gi;
+const LINK = new RegExp(
+  [
+    "(?<=href\\s*=\\s*[\"'])[^\"'\\s>]+",
+    "(?:mailto:)?[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+",
+    "(?:https?:\\/\\/|www\\.)[^\\s<>\"')\\]]+",
+    "\\b[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:com|net|org|io|co|za|online|app|dev|me)\\b(?:\\/[^\\s<>\"')\\]]*)?",
+  ].join("|"),
+  "gi",
+);
 const MONTH = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
 const DATE = new RegExp(
   [
@@ -58,7 +66,7 @@ const squash = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 
 function tokens(c: BVersionContent): Record<Exclude<BVersionDifferenceKind, "sender">, string[]> {
   const text = `${c.subject ?? ""}\n${c.body ?? ""}`;
-  const link = take(text, LINK, (s) => s.toLowerCase().replace(/[.,;:!?]+$/, "").replace(/\/+$/, ""));
+  const link = take(text, LINK, (s) => s.toLowerCase().replace(/^mailto:/, "").replace(/[.,;:!?]+$/, "").replace(/\/+$/, ""));
   const date = take(link.rest, DATE, squash);
   const amount = take(date.rest, AMOUNT, squash);
   const number = take(amount.rest, NUMBER, (s) => s);
