@@ -112,4 +112,15 @@ describe("BoardMenu", () => {
     await pickSearchableOption(document.body, "Board project", "No project (only me)");
     expect(setSharing).toHaveBeenCalledWith("c1", "b1", { scope: "personal" });
   });
+
+  it("offers frame save only when a frame is selected", async () => {
+    await mountAndOpenMenu();
+    expect(document.body.textContent).toContain("Save board as template");
+    expect(document.body.textContent).not.toContain("Save selected frame as template");
+  });
+
+  it("offers frame save for a selected frame", async () => {
+    await mountAndOpenMenu({ primarySelectedNode: { id: "f1", kind: "frame", title: "Phase" } });
+    expect(document.body.textContent).toContain("Save selected frame as template");
+  });
 });

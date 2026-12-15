@@ -9,6 +9,7 @@ import {
 import { planningCanvasesApi } from "@/api/planningCanvases";
 import type { PlanningCanvasBoard } from "@paperclipai/shared";
 import { BlueprintPreview } from "@/components/planning-canvas/panels/blueprints/BlueprintPreview";
+import { TemplateStarter } from "@/components/planning-canvas/panels/templates/TemplateStarter";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -95,6 +96,16 @@ export function BlueprintsDialog({ c }: { c: CanvasController }) {
           <DialogTitle>Start from a blueprint</DialogTitle>
           <DialogDescription>Pick a layout. It opens as a new board; the nodes you tick become issues.</DialogDescription>
         </DialogHeader>
+        <TemplateStarter
+          companyId={selectedCompanyId}
+          open={blueprintsOpen}
+          onCreated={(board, replayed) => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.planningCanvases.list(selectedCompanyId!) });
+            pushToast({ title: replayed ? "Board already created" : "Board created from template", tone: "success" });
+            setActiveBoardId(board.id);
+            setBlueprintsOpen(false);
+          }}
+        />
         <div className="grid gap-4 md:grid-cols-3">
           <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Blueprint">
             {PLANNING_CANVAS_BLUEPRINTS.map((option) => (
