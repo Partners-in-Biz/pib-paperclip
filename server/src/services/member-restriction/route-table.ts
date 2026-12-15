@@ -593,6 +593,12 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/templates/:templateId/archive"],
     ["POST", "/api/companies/:companyId/planning-canvases/from-template"],
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/templates"],
+    // PAR-19775 (17 Sidekicks): also before the `:boardId` rows. Signed-in people only; every member reads the list
+    // (restricted included), only an unrestricted company owner or admin writes a preset.
+    ["GET", "/api/companies/:companyId/planning-canvases/sidekicks"],
+    ["POST", "/api/companies/:companyId/planning-canvases/sidekicks"],
+    ["PATCH", "/api/companies/:companyId/planning-canvases/sidekicks/:sidekickId"],
+    ["POST", "/api/companies/:companyId/planning-canvases/sidekicks/:sidekickId/archive"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId"],
