@@ -1042,6 +1042,24 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     expect(deps.executeRun).toHaveBeenCalledExactlyOnceWith(run.id);
   });
 
+  it("cancels a queued automation run at claim when its person cannot read the private task (PAR-19108)", async () => {
+    const [owner, other] = await db.insert(authUsers).values([
+      { id: "queue-private-owner", name: "Owner", email: "queue-private-owner@paperclip.test", createdAt: new Date(), updatedAt: new Date() },
+      { id: "queue-private-other", name: "Other", email: "queue-private-other@paperclip.test", createdAt: new Date(), updatedAt: new Date() },
+    ]).onConflictDoNothing().returning();
+    const { run, agent, issue, wake, company } = await fixture("queued");
+    await db.insert(companyMemberships).values([owner, other].map(u => ({ companyId: company.id, principalType: "user", principalId: u.id, status: "active", membershipRole: "member" })));
+    await db.update(issues).set({ visibility: "private", createdByUserId: owner.id, responsibleUserId: owner.id }).where(eq(issues.id, issue.id));
+    await db.update(heartbeatRuns).set({ invocationSource: "automation", responsibleUserId: other.id }).where(eq(heartbeatRuns.id, run.id));
+    const deps = callbacks(db);
+    deps.getAgent.mockResolvedValue(agent);
+    expect(await createHeartbeatQueue(db, deps).startNextQueuedRunForAgent(agent.id)).toEqual([]);
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0])
+      .toMatchObject({ status: "cancelled", errorCode: "deny_issue_private", startedAt: null });
+    expect(deps.setWakeupStatus).toHaveBeenCalledWith(wake.id, "skipped", expect.objectContaining({ error: expect.any(String) }));
+    expect(deps.executeRun).not.toHaveBeenCalled();
+  });
+
   it("rechecks the connection hold when Stop races the queue scan", async () => {
     const { run, agent } = await fixture("queued");
     const deps = { ...callbacks(db), canStartNewExternalBotWork: vi.fn(async () => false) };
