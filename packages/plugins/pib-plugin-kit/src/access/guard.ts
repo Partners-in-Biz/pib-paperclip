@@ -285,6 +285,19 @@ export function routeCaller(actor: Partial<PluginApiRequestInput["actor"]> | nul
 /** A refused API route: 403 with the refusal form, so a page `fetch` does not read it as data. */
 export const routeRefusal = (reason: string, code?: string): PluginApiResponse => ({ status: 403, body: code ? refusalOf({ code, message: reason }) : permissionRefusal(reason) });
 
+/**
+ * The tool refusal text (PAR-19884). A run carries everyone on its tasks, not only the person it works for: when
+ * someone else on that list is the one refused, the text names him (user id), so nobody reads it as the run's own
+ * person (an owner) being limited. The fix then is the other person's access, or an owner taking the task over.
+ */
+export function toolRefusalText(r: { refused: string; userId?: string | null }, caller: AccessCaller): string {
+  const runPerson = caller.onBehalfOf?.userId ?? null;
+  if (r.userId && caller.onBehalfOf?.people && r.userId !== runPerson) {
+    return `Access refused: another person on this run's tasks (user ${r.userId}) may not do this (${r.refused}). An owner can take the task over to remove him from it, or change his access in Setup under People.`;
+  }
+  return `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.`;
+}
+
 export const toolCaller = (run: ToolRunContext): AccessCaller =>
   withHostPerson({ type: "agent", userId: null, agentId: run?.agentId || null, runId: run?.runId || null }, run);
 
@@ -368,7 +381,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
    * The decision for one call: `refused` means answer the refusal with that reason.
    * `strictKey` (API routes): a key with no table entry is refused under `report` too.
    */
-  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string; code?: string }> {
+  async function check(companyId: string | null, key: string, caller: AccessCaller, strictKey = false): Promise<{ check: AccessCheck } | { refused: string; code?: string; userId?: string | null }> {
     if (!companyId) {
       // Only an instance admin reaches an action with no company (the bridge checks it); there is no switch to read.
       const admin = caller.type === "system" || (caller.type === "user" && caller.userId !== null);
@@ -403,7 +416,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
     if (verdict.ok && mode === "enforce") verdict = await withLinkedCompanies(companyId, verdict);
     if (verdict.ok) return { check: { mode, caller, decision: mode === "enforce" ? verdict.decision : ALL } };
     await reportAccessRefusal(ctx, mode, { companyId, pluginKey, userId: verdict.userId, key, permission: permissionOf(entry), viaAgentId }, { now: options.now });
-    return mode === "enforce" ? { refused: verdict.reason, ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
+    return mode === "enforce" ? { refused: verdict.reason, userId: verdict.userId, ...(verdict.code ? { code: verdict.code } : {}) } : { check: { mode, caller, decision: ALL } };
   }
 
   /** `access.me` for one caller. A read that failed keeps the page open: the guard still refuses behind it. */
@@ -457,9 +470,7 @@ export function createAccessGuard(ctx: PluginContext, options: AccessGuardOption
         declaration,
         guarded(async (params: unknown, run: ToolRunContext) => {
           const r = await check(run?.companyId || null, key, toolCaller(run));
-          if ("refused" in r) {
-            return normalizeToolResult({ error: `Access refused: the person this run works for may not do this (${r.refused}). An owner can change it in Setup under People.` });
-          }
+          if ("refused" in r) return normalizeToolResult({ error: toolRefusalText(r, toolCaller(run)) });
           const p = probe();
           return p ? (p.reached(key, r.check) as ToolResult) : currentCheck.run(r.check, () => handler(params, run, r.check));
         }),
