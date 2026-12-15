@@ -3,6 +3,9 @@ import { agentWakeupRequests, agents, issueComments, issues, planningCanvasItems
 import {
   PLANNING_CANVAS_CHAT_ERROR_CODES as CODES,
   PLANNING_CANVAS_LIMITS,
+  PLANNING_CANVAS_SIDEKICK_ERROR_CODES,
+  PLANNING_CANVAS_SIDEKICK_LIMITS,
+  planningCanvasSidekickChatText,
   type PlanningCanvasChatMessage,
   type PlanningCanvasChatMessageResult,
 } from "@paperclipai/shared";
@@ -20,6 +23,7 @@ import {
   writePlanningCanvasAgentGrant,
   type PlanningCanvasChatAgentAccess,
 } from "./planning-canvas-access.js";
+import { planningCanvasSidekicksService } from "./planning-canvas-sidekicks.js";
 import {
   PLANNING_CANVAS_ISSUE_ORIGIN_KIND,
   planningCanvasBoardLink,
@@ -132,6 +136,7 @@ export function planningCanvasChatCommentBody(
 
 export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDeps = {}) {
   const issueSvc = issueService(db);
+  const sidekicks = planningCanvasSidekicksService(db);
   let heartbeat = deps.heartbeat;
   const wakeups = () => (heartbeat ??= heartbeatService(db));
 
@@ -282,7 +287,15 @@ export function planningCanvasChatService(db: Db, deps: PlanningCanvasCommentsDe
       if (!agent) throw codeError(422, "Agent not found in this company", CODES.unknownAgent, { field: "agentId" });
       const context = await checkContext(board, input.context);
       const link = planningCanvasBoardLink(ctx.issuePrefix, board.id);
-      const body = planningCanvasChatCommentBody(input.body, link, context);
+      // PAR-19775: a Sidekick puts its quoted preset text before the person's text. No `sidekickId`: the body is unchanged.
+      const sidekick = input.sidekickId ? await sidekicks.resolveForChat(board.companyId, input.sidekickId) : null;
+      const body = planningCanvasChatCommentBody(sidekick ? planningCanvasSidekickChatText(sidekick, input.body) : input.body, link, context);
+      if (sidekick && body.length > PLANNING_CANVAS_SIDEKICK_LIMITS.chatCommentBodyMaxLength) {
+        // Refuse, never cut: the person's text and the preset both stay whole.
+        throw codeError(422, "The message with this Sidekick is too long; shorten the message", PLANNING_CANVAS_SIDEKICK_ERROR_CODES.bodyTooLong, {
+          limit: PLANNING_CANVAS_SIDEKICK_LIMITS.chatCommentBodyMaxLength,
+        });
+      }
       const newThread = threadBody(board, agent.id, link, input.assigneeAdapterOverrides);
       // The same guards as an issue create of this body: company access, the
       // restricted-member body check, `tasks:assign` and the agent list.

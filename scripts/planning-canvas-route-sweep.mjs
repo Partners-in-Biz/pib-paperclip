@@ -70,7 +70,7 @@ export const PLANNING_CANVAS_KNOWN_READERS = [
   /^scripts\/planning-canvas-[a-z-]*\.(ts|mjs)$/,
 ];
 
-const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches|_partner_shares|_templates)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches|PartnerShares|Templates)\b/;
+const TABLE_NAMES = /\bplanning_canvas(es|_items|_comments|_agent_grants|_op_batches|_partner_shares|_templates|_sidekicks)\b|\bplanningCanvas(es|Items|Comments|AgentGrants|OpBatches|PartnerShares|Templates|Sidekicks)\b/;
 
 function walk(dir, out) {
   for (const entry of readdirSync(dir)) {

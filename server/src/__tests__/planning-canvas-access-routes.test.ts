@@ -38,6 +38,7 @@ import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-bluepri
 import { planningCanvasLinkRoutes } from "../routes/planning-canvas-links.js";
 import { planningCanvasFileRoutes } from "../routes/planning-canvas-files.js";
 import { planningCanvasTemplateRoutes } from "../routes/planning-canvas-templates.js";
+import { planningCanvasSidekickRoutes } from "../routes/planning-canvas-sidekicks.js";
 import type { StorageService } from "../storage/types.js";
 import { planningCanvasSessionRoutes } from "../routes/planning-canvas-sessions.js";
 import { createStorageService } from "../storage/service.js";
@@ -95,6 +96,9 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/templates/:templateId/archive
  *   /api/companies/:companyId/planning-canvases/from-template
  *   /api/companies/:companyId/planning-canvases/:boardId/templates
+ *   /api/companies/:companyId/planning-canvases/sidekicks
+ *   /api/companies/:companyId/planning-canvases/sidekicks/:sidekickId
+ *   /api/companies/:companyId/planning-canvases/sidekicks/:sidekickId/archive
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId
  *   /api/companies/:companyId/planning-canvases/:boardId/ice-servers
@@ -211,6 +215,11 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "POST", path: `${P}/templates/:templateId/archive`, url: (ctx) => `${base(ctx)}/templates/${TEMPLATE_ID}/archive` },
   { method: "POST", path: `${P}/from-template`, url: (ctx) => `${base(ctx)}/from-template`, body: { templateId: "00000000-0000-4000-8000-000000000000", idempotencyKey: "k" } },
   { method: "POST", path: `${P}/:boardId/templates`, url: (ctx) => `${board(ctx)}/templates`, body: { scope: "personal", name: "T" } },
+  // 17 Sidekicks (PAR-19775).
+  { method: "GET", path: `${P}/sidekicks`, url: (ctx) => `${base(ctx)}/sidekicks` },
+  { method: "POST", path: `${P}/sidekicks`, url: (ctx) => `${base(ctx)}/sidekicks`, body: { name: "S", icon: "sparkles", instruction: "i" } },
+  { method: "PATCH", path: `${P}/sidekicks/:sidekickId`, url: (ctx) => `${base(ctx)}/sidekicks/${TEMPLATE_ID}`, body: { name: "x" } },
+  { method: "POST", path: `${P}/sidekicks/:sidekickId/archive`, url: (ctx) => `${base(ctx)}/sidekicks/${TEMPLATE_ID}/archive` },
   { method: "GET", path: `${P}/:boardId/partner-shares`, url: (ctx) => `${board(ctx)}/partner-shares` },
   { method: "PUT", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}`, body: { access: "view" } },
   { method: "DELETE", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}` },
@@ -328,6 +337,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
     const api = express.Router();
     api.use(memberRestrictionRouteGuard(db));
     api.use(planningCanvasTemplateRoutes(db));
+    api.use(planningCanvasSidekickRoutes(db));
     api.use(planningCanvasRoutes(db));
     api.use(planningCanvasSharingRoutes(db));
     api.use(planningCanvasCommentRoutes(db));

@@ -18,6 +18,7 @@ import {
   type PlanningCanvasNodeKind,
 } from "../types/planning-canvas.js";
 import { planningCanvasWebLinkUrlProblem } from "../planning-canvas-weblink.js";
+import { planningCanvasSidekickIdSchema } from "../planning-canvas-sidekicks.js";
 import { issueAssigneeAdapterOverridesSchema } from "./issue.js";
 
 export const canvasNodeSchema = z.object({
@@ -497,6 +498,8 @@ export const planningCanvasChatMessageSchema = z.strictObject({
       frameKey: planningCanvasItemKeySchema.optional(),
     })
     .optional(),
+  /** PAR-19775: a built-in Sidekick key or a preset of this company; the server resolves it (422 when unknown). */
+  sidekickId: planningCanvasSidekickIdSchema.optional(),
   clientRequestId: z.string().trim().min(1).max(L.chatClientRequestIdMaxLength),
   assigneeAdapterOverrides: issueAssigneeAdapterOverridesSchema.optional().nullable(),
 });
