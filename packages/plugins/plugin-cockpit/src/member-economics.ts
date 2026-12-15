@@ -3,11 +3,13 @@
  * 30 days, the calendar month and 90 days (each with its prior window), the deal closer
  * beside it, and the owner gate every read passes first. The sums are in the pure model.
  */
-import type { PluginActingPersonContext, PluginContext, PluginCostsByUserReport as CostByUserReport } from "@paperclipai/plugin-sdk";
+import type { PluginActingPersonContext, PluginContext, PluginCostsByUserProjectReport, PluginCostsByUserReport as CostByUserReport } from "@paperclipai/plugin-sdk";
 import { actingPersonOf } from "@partnersinbiz/pib-plugin-kit";
 import { isCanaryClientRef } from "./acceptance-model.js";
 import { effortSettings } from "./client-cost.js";
 import { buildMemberEconomics, revenueWindows, type ClientInfo, type MemberInfo, type PaidAggregate, type WindowKey } from "./member-economics-model.js";
+import type { Env } from "./env.js";
+import { readMemberEconomicsLinks, type MemberEconomicsLinks } from "./member-economics-links.js";
 import { NAMESPACE } from "./namespace.js";
 
 const REVENUE = `${NAMESPACE}.client_revenue`;
@@ -51,14 +53,14 @@ export async function assertOwner(ctx: PluginContext, companyId: string, actor: 
  * not a thrown error: the host turns a worker error into a 502, which the page retries for about
  * 30 s on "Loading". The gate still runs first, so a refusal reads nothing else.
  */
-export async function memberEconomicsData(ctx: PluginContext, companyId: string, actor: Actor, now: Date) {
+export async function memberEconomicsData(ctx: PluginContext, companyId: string, actor: Actor, now: Date, env?: Env) {
   try {
     await assertOwner(ctx, companyId, actor);
   } catch (error) {
     if (error instanceof OwnerOnlyError) return { allowed: false as const };
     throw error;
   }
-  return { allowed: true as const, ...(await memberEconomics(ctx, companyId, now)) };
+  return { allowed: true as const, ...(await memberEconomics(ctx, companyId, now, env)) };
 }
 
 /** First write wins: a later first win, or a re-sent event, never changes the closer. True when stored. */
@@ -83,7 +85,7 @@ async function paid(ctx: PluginContext, companyId: string, from: string, to: str
 }
 
 /** The member-economics report for one company. Call after `assertOwner`. */
-export async function memberEconomics(ctx: PluginContext, companyId: string, now: Date) {
+export async function memberEconomics(ctx: PluginContext, companyId: string, now: Date, env?: Env) {
   const accessMembers = await ctx.access.members.list({ companyId });
   const members: MemberInfo[] = accessMembers
     .filter((m) => m.principalType === "user" && m.status === "active")
@@ -102,16 +104,30 @@ export async function memberEconomics(ctx: PluginContext, companyId: string, now
     payments[w.key] = { current: await paid(ctx, companyId, w.from, w.to), prior: await paid(ctx, companyId, w.priorFrom, w.priorTo) };
   }
   const { usdRate } = await effortSettings(ctx, companyId);
-  // The cost side: the host's per-member report for each window. A failed read leaves the revenue standing and says why.
+  // The cost side: one host read per window (`byUserProject`: members, project cells and project prior from one snapshot).
+  // A failed read leaves the revenue standing and says why. `cost` keeps the byUser shape the page reads.
+  const usage = {} as Record<WindowKey, PluginCostsByUserProjectReport | null>;
   const cost = {} as Record<WindowKey, CostByUserReport | null>;
   let costError: string | null = null;
   for (const w of revenueWindows(now)) {
     try {
-      cost[w.key] = (await ctx.costs.byUser({ companyId, from: w.from, to: w.to })) as CostByUserReport;
+      const report = await ctx.costs.byUserProject({ companyId, from: w.from, to: w.to });
+      usage[w.key] = report;
+      cost[w.key] = report.members;
     } catch (error) {
+      usage[w.key] = null;
       cost[w.key] = null;
       costError = error instanceof Error ? error.message : String(error);
     }
   }
-  return { generatedAt: now.toISOString(), usdRate, cost, costError, ...buildMemberEconomics({ now, members, clients, closers, payments }) };
+  // Project -> client links. A failed read is "pending" (views hidden), never "No client".
+  let links: MemberEconomicsLinks | undefined;
+  if (env) {
+    try {
+      links = await readMemberEconomicsLinks(env, companyId);
+    } catch {
+      links = undefined;
+    }
+  }
+  return { generatedAt: now.toISOString(), usdRate, cost, costError, ...buildMemberEconomics({ now, members, clients, closers, payments, usage, links }) };
 }

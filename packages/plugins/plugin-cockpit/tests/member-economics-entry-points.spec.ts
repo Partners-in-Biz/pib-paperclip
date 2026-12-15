@@ -12,7 +12,7 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const read = (f: string) => readFileSync(join(SRC, f), "utf8");
 
 // Imports of the economics modules, and the cost-per-member field names, are the only ways in.
-const FORBIDDEN = /member-economics|memberEconomics|economics-model|costsByUser|CostsByUser|totalBilledCents|billedUsd|billedZar|externalByBiller|notionalCents|shareOfBilledPct|originatedZar/;
+const FORBIDDEN = /member-economics|memberEconomics|economics-model|costsByUser|CostsByUser|totalBilledCents|billedUsd|billedZar|externalByBiller|notionalCents|shareOfBilledPct|originatedZar|byUserProject|byProject|byCompany|linksPending|usageSplit/;
 
 const ENTRY_POINTS = readdirSync(SRC).filter((f) => /^(brief|digest|digest-model|agent-tools|agent-read-tools|tools|acceptance-tools|eval-tools|growth-tools|ops-tools)\.ts$/.test(f));
 
@@ -32,6 +32,12 @@ describe("member economics stays off every other entry point", () => {
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     expect(reg.slice(start, end)).not.toMatch(FORBIDDEN);
+  });
+  it("only member-economics.ts reads costs.byUser or byUserProject anywhere in src/", () => {
+    const files = (readdirSync(SRC, { recursive: true }) as string[]).filter((f) => /\.(ts|tsx)$/.test(f));
+    expect(files.length).toBeGreaterThan(20);
+    const hits = files.filter((f) => /costs\.byUser/.test(read(f)));
+    expect(hits).toEqual(["member-economics.ts"]);
   });
   it("only the owner-checked data key registers member economics in register.ts", () => {
     const reg = read("register.ts");
