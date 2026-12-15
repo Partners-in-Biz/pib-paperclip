@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { FolderKanban, MoreHorizontal, Trash2 } from "lucide-react";
+import { FolderKanban, MoreHorizontal, Save, Trash2 } from "lucide-react";
 import { planningCanvasesApi, type PlanningCanvasListItem } from "@/api/planningCanvases";
 import { OptionSelect } from "@/components/OptionSelect";
 import { MOBILE_TAP_H } from "@/components/planning-canvas/canvas-constants";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { SaveTemplateDialog } from "@/components/planning-canvas/panels/templates/SaveTemplateDialog";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { queryKeys } from "@/lib/queryKeys";
@@ -14,7 +16,9 @@ import { queryKeys } from "@/lib/queryKeys";
  * people (same rule as Share): a personal board keeps its edit access when it joins one.
  */
 export function BoardMenu({ c }: { c: CanvasController }) {
-  const { selectedCompanyId, activeBoard, boards, projects, boardTitle, setBoardTitle, setDirty, deleteBoardMutation, queryClient, pushToast } = c;
+  const { selectedCompanyId, activeBoard, boards, projects, boardTitle, setBoardTitle, setDirty, deleteBoardMutation, queryClient, pushToast, primarySelectedNode } = c;
+  const [templateFor, setTemplateFor] = useState<"board" | "frame" | null>(null);
+  const frame = primarySelectedNode?.kind === "frame" ? primarySelectedNode : null;
   const board = activeBoard as PlanningCanvasListItem | null;
   const projectId = board?.scope === "project" ? (board.projectId ?? "") : "";
   const projectName = projects.find((p) => p.id === projectId)?.name ?? null;
@@ -37,6 +41,7 @@ export function BoardMenu({ c }: { c: CanvasController }) {
 
   if (!board || !selectedCompanyId) return null;
   return (
+    <>
     <Popover>
       <PopoverTrigger asChild>
         <Button type="button" size="xs" variant="outline" className={MOBILE_TAP_H} aria-label="Board menu" title={projectName ? `${projectName} — Rename, project, delete` : "Rename, project, delete"}>
@@ -75,6 +80,16 @@ export function BoardMenu({ c }: { c: CanvasController }) {
             triggerClassName="h-8 px-2 text-sm font-normal"
           />
         </div>
+        <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => setTemplateFor("board")}>
+          <Save className="size-3.5" />
+          Save board as template
+        </Button>
+        {frame ? (
+          <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => setTemplateFor("frame")}>
+            <Save className="size-3.5" />
+            Save selected frame as template
+          </Button>
+        ) : null}
         {boards.length > 1 ? (
           <Button type="button" size="xs" variant="ghost" className="justify-start text-destructive" onClick={() => deleteBoardMutation.mutate(board.id)}>
             <Trash2 className="size-3.5" />
@@ -83,5 +98,16 @@ export function BoardMenu({ c }: { c: CanvasController }) {
         ) : null}
       </PopoverContent>
     </Popover>
+    <SaveTemplateDialog
+      open={templateFor !== null}
+      onOpenChange={(open) => !open && setTemplateFor(null)}
+      companyId={selectedCompanyId}
+      boardId={board.id}
+      boardTitle={board.title}
+      boardScope={board.scope ?? "personal"}
+      frame={templateFor === "frame" && frame ? { key: frame.id, title: frame.title ?? "" } : null}
+      onSaved={(name) => pushToast({ title: `Template "${name}" saved`, tone: "success" })}
+    />
+    </>
   );
 }
