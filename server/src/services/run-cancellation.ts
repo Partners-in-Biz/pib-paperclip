@@ -1,4 +1,5 @@
-import type { heartbeatRuns } from "@paperclipai/db";
+import { heartbeatRuns } from "@paperclipai/db";
+import { and, eq, sql } from "drizzle-orm";
 
 type Run = Pick<typeof heartbeatRuns.$inferSelect, "status" | "startedAt" | "finishedAt" | "runtimeMode" | "errorCode" | "error" | "resultJson">;
 const SOURCES = ["operator", "queued_message", "shutdown", "provider", "transport", "control_plane", "controller_lease", "unknown"] as const;
@@ -24,6 +25,28 @@ export function readRunCancellation(result: Run["resultJson"] | undefined): RunC
     initiator: { type: initiator.type as RunCancellation["initiator"]["type"],
       ...(typeof initiator.id === "string" ? { id: initiator.id } : {}) },
     reason: entry.reason.slice(0, 512), recordedAt: entry.recordedAt };
+}
+
+/**
+ * The control plane stopped this legacy turn to hand the task to another owner
+ * (reassignment, review hand-back, case handoff) and recorded the confirmed Stop.
+ * The handoff ended the turn, not a failure: the next owner continues from the
+ * issue itself, so the stopped actions need no board reconciliation (PAR-19831).
+ * Only the server-written receipt qualifies; the error code alone does not.
+ */
+export function isConfirmedReassignmentStop(run: Pick<Run, "runtimeMode" | "status" | "errorCode" | "resultJson">): boolean {
+  return run.runtimeMode === "legacy" && run.status === "cancelled" && run.errorCode === "issue_reassigned" &&
+    run.resultJson?.reassignmentStopConfirmed === true && readRunCancellation(run.resultJson)?.expected === true;
+}
+
+/** SQL form of {@link isConfirmedReassignmentStop} over `heartbeat_runs`. */
+export function confirmedReassignmentStopPredicate() {
+  return and(
+    eq(heartbeatRuns.runtimeMode, "legacy"), eq(heartbeatRuns.status, "cancelled"),
+    eq(heartbeatRuns.errorCode, "issue_reassigned"),
+    sql`coalesce(${heartbeatRuns.resultJson}->'reassignmentStopConfirmed' = 'true'::jsonb
+      and ${heartbeatRuns.resultJson}->'cancellation'->'expected' = 'true'::jsonb, false)`,
+  )!;
 }
 
 export function requestedRunCancellation(result: Run["resultJson"], reason: string): RunCancellation {
