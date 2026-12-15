@@ -30,7 +30,7 @@ describe("campaign mode (autopilot_mode)", () => {
     expect(listed.data.campaigns.find((c) => c.id === "camp-1")).toMatchObject({ autopilotMode: "safe", pausedBy: null });
   });
 
-  it("a new campaign starts in Safe; in Off a person creates it, an agent never (0.22.0); nobody creates in Auto yet", async () => {
+  it("a new campaign starts in Safe; in Off a person creates it, an agent never (0.22.0); nobody creates in Auto", async () => {
     const { harness, store } = await boot();
     const made = await harness.executeTool<{ data: { id: string; autopilotMode: string } }>("create-campaign", { name: "Spring" }, AGENT);
     expect(made.data.autopilotMode).toBe("safe");
@@ -42,7 +42,7 @@ describe("campaign mode (autopilot_mode)", () => {
     const auto = await harness.executeTool<{ error?: string }>("create-campaign", { name: "Loud", autopilotMode: "full" }, AGENT);
     expect(auto.error).toMatch(/agent cannot create a campaign in Auto/);
     await expect(harness.performAction("campaigns.create-campaign", { name: "Loud", autopilotMode: "full" }, asAgentOnPage)).rejects.toThrow(/agent cannot create a campaign in Auto/);
-    await expect(harness.performAction("campaigns.create-campaign", { name: "Loud", autopilotMode: "full" }, asPerson)).rejects.toThrow(/Auto mode arrives in a later release/);
+    await expect(harness.performAction("campaigns.create-campaign", { name: "Loud", autopilotMode: "full" }, asPerson)).rejects.toThrow(/a person raises it to Auto on the campaign screen/);
     expect(store.campaigns!.map((c) => c.name)).toEqual(["Spring", "Quiet"]);
     // One entry per campaign made, none for a refusal.
     expect(harness.activity.map((a) => [a.metadata?.actor, a.metadata?.action, a.metadata?.mode])).toEqual([["agent:agent-camp", "create", "safe"], ["user:user-peet", "create", "off"]]);
@@ -76,14 +76,23 @@ describe("campaign mode (autopilot_mode)", () => {
     expect(harness.activity).toHaveLength(0);
   });
 
-  it("a person sets Off and Safe on the page; Auto is refused with a sentence that it comes later", async () => {
+  it("a person sets Off, Safe and Auto on the page (0.32.0, Stage 5a); each change writes one entry and one change row", async () => {
     const { harness, store } = await bootWith({ autopilot_mode: "off" });
     expect(await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "safe" }, asPerson)).toMatchObject({ mode: "safe", previousMode: "off", changed: true });
     expect(row(store).autopilot_mode).toBe("safe");
-    expect(await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "off" }, asPerson)).toMatchObject({ mode: "off", changed: true });
-    await expect(harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "full" }, asPerson)).rejects.toThrow(/Auto mode arrives in a later release/);
+    expect(await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "full" }, asPerson)).toMatchObject({ mode: "full", previousMode: "safe", changed: true });
+    expect(row(store).autopilot_mode).toBe("full");
+    expect(await harness.performAction("campaigns.set-mode", { campaignId: "camp-1", mode: "off" }, asPerson)).toMatchObject({ mode: "off", previousMode: "full", changed: true });
     expect(row(store).autopilot_mode).toBe("off");
-    expect(harness.activity.map((a) => [a.metadata?.actor, a.metadata?.mode])).toEqual([["user:user-peet", "safe"], ["user:user-peet", "off"]]);
+    expect(harness.activity.map((a) => [a.metadata?.actor, a.metadata?.mode])).toEqual([["user:user-peet", "safe"], ["user:user-peet", "full"], ["user:user-peet", "off"]]);
+    expect(store.campaign_changes!.map((r) => [r.kind, r.detail])).toEqual([["mode", { from: "off", to: "safe" }], ["mode", { from: "safe", to: "full" }], ["mode", { from: "full", to: "off" }]]);
+  });
+
+  it("an agent lowers Auto to Safe through the tool, then cannot raise it back", async () => {
+    const { harness, store } = await bootWith({ autopilot_mode: "full" });
+    expect((await harness.executeTool<{ data: { mode: string } }>("set-campaign-mode", { campaignId: "camp-1", mode: "safe", reason: "Complaints rose." }, AGENT)).data).toMatchObject({ mode: "safe", previousMode: "full" });
+    expect((await harness.executeTool<{ error?: string }>("set-campaign-mode", { campaignId: "camp-1", mode: "full" }, AGENT)).error).toMatch(/not raise it \(Safe to Auto\)/);
+    expect(row(store).autopilot_mode).toBe("safe");
   });
 
   it("the same mode again changes nothing and writes no entry; an unknown mode or caller is refused", async () => {

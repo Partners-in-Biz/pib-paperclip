@@ -93,7 +93,7 @@ export interface DetailActions {
   onAddStep: () => void;
   onPause: () => void;
   /** A person changes the mode (Off or Safe; Auto is not chosen yet). */
-  onSetMode?: (mode: "off" | "safe") => void;
+  onSetMode?: (mode: "off" | "safe" | "full") => void;
   onResume: () => void;
   onEnrollNew: () => void;
   onComplete: () => void;
@@ -158,8 +158,8 @@ export function ModePill({ campaign }: { campaign: { autopilotMode?: "off" | "sa
   return <Pill tone={mode === "off" ? "neutral" : mode === "full" ? "warn" : "info"} title={modeTitle(mode)}>{`Mode: ${label}`}</Pill>;
 }
 
-/** The campaign screen's mode chip: Off, Safe, and Auto shown but not selectable. */
-export function ModeChip({ campaign, busy, onSetMode }: { campaign: { autopilotMode?: "off" | "safe" | "full" | null }; busy: boolean; onSetMode?: (mode: "off" | "safe") => void }) {
+/** The campaign screen's mode chip: Off, Safe and Auto. */
+export function ModeChip({ campaign, busy, onSetMode }: { campaign: { autopilotMode?: "off" | "safe" | "full" | null }; busy: boolean; onSetMode?: (mode: "off" | "safe" | "full") => void }) {
   const current = modeOf(campaign);
   return (
     <div role="group" aria-label="What agents may do on this campaign" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", minWidth: 0 }}>
@@ -173,9 +173,9 @@ export function ModeChip({ campaign, busy, onSetMode }: { campaign: { autopilotM
           title={choice.title}
           aria-pressed={choice.mode === current}
           disabled={busy || !choice.selectable || !onSetMode}
-          onClick={() => { if (choice.selectable && choice.mode !== current) onSetMode?.(choice.mode as "off" | "safe"); }}
+          onClick={() => { if (choice.selectable && choice.mode !== current) onSetMode?.(choice.mode); }}
         >
-          {choice.label}{choice.selectable ? "" : " (arrives later)"}
+          {choice.label}
         </Button>
       ))}
     </div>

@@ -120,9 +120,12 @@ describe("add-campaign-step numbering", () => {
 });
 
 describe("mode chip", () => {
-  it("shows Off, Safe and Auto; Auto cannot be chosen yet", () => {
-    expect(modeChoices().map((c) => [c.label, c.selectable])).toEqual([["Off", true], ["Safe", true], ["Auto", false]]);
-    expect(modeChoices().find((c) => c.mode === "full")!.title).toMatch(/arrives later/);
+  it("shows Off, Safe and Auto; all three can be chosen (0.32.0), Auto's title says what an agent may do", () => {
+    expect(modeChoices().map((c) => [c.label, c.selectable])).toEqual([["Off", true], ["Safe", true], ["Auto", true]]);
+    const title = modeChoices().find((c) => c.mode === "full")!.title;
+    expect(title).toMatch(/A\/B winner when the significance rule names it/);
+    expect(title).toMatch(/resumes its own pause/);
+    expect(title).toMatch(/A person still launches/);
   });
 
   it("reads a campaign with no mode as Safe", () => {

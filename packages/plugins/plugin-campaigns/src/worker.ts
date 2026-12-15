@@ -904,8 +904,8 @@ async function enrollAction(ctx: PluginContext, context: PluginPerformActionCont
   return enroll(ctx, requiredCompany(context), params, actionActor(context));
 }
 
-/** Auto (`full`) cannot be chosen until it ships (plan Stage 5a). */
-const AUTO_LATER = "Auto mode arrives in a later release. For now a campaign runs in Off or Safe.";
+/** Nobody creates a campaign in Auto: it starts in Safe or Off and a person raises it on the campaign screen (plan 5.2). */
+const NO_CREATE_IN_AUTO = "A new campaign starts in Safe or Off. Create it, then a person raises it to Auto on the campaign screen.";
 
 /** The mode a new campaign starts in: Safe unless the call names Off or Safe. Nobody creates in Auto (an agent never may). */
 function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMode | undefined {
@@ -916,7 +916,7 @@ function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMo
     const rule = agentMayCreateIn(mode);
     if (!rule.allowed) throw new CampaignError(rule.reason);
   }
-  if (mode === "full") throw new CampaignError(AUTO_LATER);
+  if (mode === "full") throw new CampaignError(NO_CREATE_IN_AUTO);
   return mode;
 }
 
@@ -1368,7 +1368,7 @@ async function setStatus(ctx: PluginContext, companyId: string, params: Record<s
 
 /**
  * `set-campaign-mode` (tool) and `campaigns.set-mode` (page). An agent may keep or lower the mode, never raise it; a
- * person may choose Off or Safe. Auto (`full`) is refused for everyone until it ships. A change applies from now on.
+ * person may choose Off, Safe or Auto (`full`, since 0.32.0, Stage 5a). A change applies from now on.
  */
 async function setMode(ctx: PluginContext, companyId: string, params: Record<string, unknown>, actor: CampaignActor | null) {
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
@@ -1380,7 +1380,6 @@ async function setMode(ctx: PluginContext, companyId: string, params: Record<str
     const rule = agentMaySetMode(from, mode);
     if (!rule.allowed) throw new CampaignError(rule.reason);
   }
-  if (mode === "full") throw new CampaignError(AUTO_LATER);
   if (mode === from) return { campaignId: campaign.id, mode, previousMode: from, changed: false };
   if (!(await setCampaignMode(ctx, campaign, mode))) throw new CampaignError(`Campaign ${campaign.id} was not found.`);
   await logCampaignActivity(ctx, { companyId, actor, action: "set-mode", summary: `set the mode to ${CAMPAIGN_MODE_LABELS[mode]} (was ${CAMPAIGN_MODE_LABELS[from]}) on`, campaign, mode, details: { from } });

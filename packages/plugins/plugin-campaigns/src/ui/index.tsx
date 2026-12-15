@@ -583,7 +583,7 @@ function CampaignsPageBody({ context }: PluginPageProps) {
               onLaunch: () => void run(() => launch({ campaignId: detail.campaign.id }), "Campaign launched"),
               onAddStep: () => openAddStep(detail.campaign.id),
               onPause: () => void run(() => pause({ campaignId: detail.campaign.id }), "Campaign paused"),
-              onSetMode: (mode) => void run(() => setMode({ campaignId: detail.campaign.id, mode }), `Agent mode set to ${mode === "off" ? "Off" : "Safe"}`),
+              onSetMode: (mode) => void run(() => setMode({ campaignId: detail.campaign.id, mode }), `Agent mode set to ${mode === "off" ? "Off" : mode === "full" ? "Auto" : "Safe"}`),
               onResume: () => void run(() => resume({ campaignId: detail.campaign.id }), "Campaign resumed"),
               onEnrollNew: () => void run(() => launch({ campaignId: detail.campaign.id }), "New audience contacts enrolled and the campaign is running"),
               onComplete: () => {
