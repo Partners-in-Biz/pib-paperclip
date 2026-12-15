@@ -5,6 +5,7 @@ import { registerCallNotedSubscriber } from "./call-noted.js";
 import { emitAllOwnMetrics } from "./own-metrics.js";
 import { registerDriveReadRoutes } from "./drive/read.js";
 import { registerBrandKitRoute } from "./brand-kit-route.js";
+import { registerClientLeadsRoute } from "./client-leads-route.js";
 import {
   definePlugin,
   runWorker,
@@ -652,6 +653,9 @@ const plugin = definePlugin({
 
     // A client's brand kit for producer plugins (kit's requestBrandKit, PAR-8134): that client's profile in this company only.
     registerBrandKitRoute(ctx);
+
+    // A client's leads with their consent for Campaigns only (PAR-9246): that client in this company only, paged.
+    registerClientLeadsRoute(ctx);
 
     // Subscribe to Setup plugin's drive.binding.set event
     ctx.events.on(pluginEvent(PIB_PLUGINS.setup, "drive.binding.set"), async (event: PluginEvent) => {

@@ -378,6 +378,33 @@ export async function listClientLeads(ctx: PluginContext, companyId: string, kin
   return rows.map(mapClientLead);
 }
 
+/**
+ * One page of a client's leads, newest first, for the `client-leads` route (PAR-9246). Keyset paging on (captured_at, key):
+ * `after` is the last row of the previous page, so a lead that arrives meanwhile neither repeats nor shifts a page.
+ */
+export async function clientLeadsPage(
+  ctx: PluginContext,
+  companyId: string,
+  kind: ClientKind,
+  ref: string,
+  limit: number,
+  after: { capturedAt: string; key: string } | null,
+): Promise<ClientLead[]> {
+  const size = Math.max(1, Math.min(Math.trunc(limit), 200));
+  const rows = after
+    ? await ctx.db.query<ClientLeadRow>(
+        `SELECT ${CLIENT_LEAD_COLUMNS} FROM ${table(ctx, "client_leads")}
+          WHERE company_id = $1 AND client_kind = $2 AND client_ref = $3 AND (captured_at, key) < ($4::timestamptz, $5)
+          ORDER BY captured_at DESC, key DESC LIMIT ${size}`,
+        [companyId, kind, ref, after.capturedAt, after.key],
+      )
+    : await ctx.db.query<ClientLeadRow>(
+        `SELECT ${CLIENT_LEAD_COLUMNS} FROM ${table(ctx, "client_leads")} WHERE company_id = $1 AND client_kind = $2 AND client_ref = $3 ORDER BY captured_at DESC, key DESC LIMIT ${size}`,
+        [companyId, kind, ref],
+      );
+  return rows.map(mapClientLead);
+}
+
 /** One client lead by its key (a lead whose client was deleted: nobody to hand it to). */
 export async function deleteClientLeadByKey(ctx: PluginContext, companyId: string, key: string): Promise<void> {
   await ctx.db.execute(`DELETE FROM ${table(ctx, "client_leads")} WHERE company_id = $1 AND key = $2`, [companyId, key]);

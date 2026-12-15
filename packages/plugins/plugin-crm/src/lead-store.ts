@@ -636,6 +636,16 @@ export async function consentsOfSubject(ctx: PluginContext, companyId: string, s
   return rows.map(mapConsent);
 }
 
+/** The records of one sender for many subjects and purposes at once (a page of a client's leads, PAR-9246). */
+export async function consentsForSubjects(ctx: PluginContext, companyId: string, senderKey: string, subjectKeys: readonly string[], purposes: readonly string[]): Promise<ConsentRow[]> {
+  if (!subjectKeys.length || !purposes.length) return [];
+  const rows = await ctx.db.query<ConsentDbRow>(
+    `SELECT ${CONSENT_COLUMNS} FROM ${table(ctx, "consent_records")} WHERE company_id = $1 AND sender_key = $2 AND subject_key = ANY(ARRAY(SELECT jsonb_array_elements_text($3::jsonb))) AND purpose = ANY(ARRAY(SELECT jsonb_array_elements_text($4::jsonb))) LIMIT 1000`,
+    [companyId, senderKey, JSON.stringify([...new Set(subjectKeys)]), JSON.stringify([...purposes])],
+  );
+  return rows.map(mapConsent);
+}
+
 /** Inserts or replaces the record for (company, sender, subject, purpose). The caller has already checked the new one is not older. */
 export async function putConsent(ctx: PluginContext, row: Omit<ConsentRow, "id"> & { id?: string }): Promise<void> {
   const existing = await getConsent(ctx, row.companyId, row.senderKey, row.subjectKey, row.purpose);
