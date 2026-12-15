@@ -32,6 +32,8 @@ import {
 import { parseIssueExecutionState } from "./issue-execution-policy.js";
 import { isSupersededConversationRun } from "./agent-conversations.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
+import { hasUnrestoredRemoteWorkspace } from "./legacy-workspace-restore-recovery.js";
+import { isConfirmedReassignmentStop } from "./run-cancellation.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { readSystemRecovery } from "./system-recovery-state.js";
 import { alias } from "drizzle-orm/pg-core";
@@ -638,6 +640,26 @@ export async function settleUnrecoverableExecutions(
             !coordinator.failureDetail?.replacementDenied)
         )
           return;
+        // PAR-19831: a confirmed reassignment Stop (review hand-back) is a planned
+        // handoff. A hold the previous release recorded for it is a false positive:
+        // close it without blocking the task. Workspace repair obligations stay held.
+        if (action.cause === "legacy_execution_requires_reconciliation" && isConfirmedReassignmentStop(run) &&
+            !hasWorkspaceRestoreFailure(run.resultJson) && !hasRequiredWorkspaceRecovery(run.resultJson) &&
+            !hasWorkspaceRestoreFailure(action.evidence) && !hasRequiredWorkspaceRecovery(action.evidence) &&
+            !(await hasUnrestoredRemoteWorkspace(tx as unknown as Db, run))) {
+          const note = "The run was stopped to hand the task to its next owner; there are no provider actions to reconcile.";
+          await notifyUnsafeWorkspaceExportRecovery(tx, { companyId: task.companyId, issueId: task.id });
+          await tx.update(issueRecoveryActions).set({ status: "resolved", outcome: "false_positive",
+            resolvedAt: now, updatedAt: now, wakePolicy: null, monitorPolicy: null, resolutionNote: note,
+          }).where(eq(issueRecoveryActions.id, action.id));
+          await persistActivity(tx as unknown as Db, { companyId: run.companyId, actorType: "system",
+            actorId: "execution-recovery", action: "issue.execution_recovery_settled", entityType: "issue",
+            entityId: task.id, runId: run.id,
+            details: { recoveryActionId: action.id, outcome: "false_positive", reason: "confirmed_reassignment_stop" },
+          });
+          await notifyExecutionRunWork(tx, { companyId: run.companyId });
+          return;
+        }
         const current =
           !isSupersededConversationRun(task, run) &&
           action.returnOwnerAgentId !== null &&

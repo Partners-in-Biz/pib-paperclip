@@ -5,7 +5,7 @@ import { and, desc, eq, gt, inArray, isNull, ne, not, notInArray, or, sql, type 
 import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker } from "./conversation-continuation.js";
 import { z } from "zod";
 import { agentWakeupRequests, chatConversations, chatEndpoints, environmentLeases, heartbeatRunEvents, heartbeatRuns, issueComments, issues, issueRecoveryActions, nativeRunFinalizations, nativeRunResults, toolConnections, workspaceOperations, type Db } from "@paperclipai/db";
-import { canContinueCancelledRun, readRunCancellation } from "./run-cancellation.js";
+import { canContinueCancelledRun, confirmedReassignmentStopPredicate, readRunCancellation } from "./run-cancellation.js";
 import { canRetryStoppedRun } from "./cancelled-native-startup.js";
 import { queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
 import { EXECUTION_RECONCILIATION_CAUSES, type ExecutionBlocker } from "@paperclipai/shared";
@@ -113,6 +113,8 @@ const SETTLED_RECOVERY_OUTCOMES = ["restored", "handed_back"] as const;
  * disposition (resolved with outcome "blocked" or "cancelled") deliberately keeps blocking
  * until verified evidence arrives. A cancelled row, or a resolved row that was restored or
  * handed back, is settled, so its stale `replay: "blocked"` marker must not block wakes.
+ * A legacy hold whose run never started, or was stopped by a confirmed reassignment
+ * (a planned handoff such as a review hand-back, PAR-19831), has nothing to reconcile.
  */
 export function executionBlockerPredicate() {
   return and(
@@ -124,8 +126,9 @@ export function executionBlockerPredicate() {
         and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
         and ${issueRecoveryActions.sourceIssueId} = ${canonicalExecutionUuid(sql`${heartbeatRuns.contextSnapshot}->>'issueId'`)}
         and (${heartbeatRuns.issueId} is null or ${heartbeatRuns.issueId} = ${issueRecoveryActions.sourceIssueId})
-        and ${neverStartedDispatchCancellationPredicate()}
-        and ${heartbeatRuns.errorCode} <> 'issue_continuation_waiting_on_review'
+        and ((${neverStartedDispatchCancellationPredicate()}
+            and ${heartbeatRuns.errorCode} <> 'issue_continuation_waiting_on_review')
+          or ${confirmedReassignmentStopPredicate()})
         and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}
     ))`,
