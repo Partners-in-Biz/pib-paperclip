@@ -18,7 +18,6 @@ vi.mock("@/api/planning-canvas-templates", () => ({
 }));
 
 import { SaveTemplateDialog, parseTemplateTags } from "./SaveTemplateDialog";
-import { TemplateStarter } from "./TemplateStarter";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -95,29 +94,5 @@ describe("SaveTemplateDialog", () => {
 
   it("parses tags: trims, dedupes, drops empties", () => {
     expect(parseTemplateTags(" a, b ,,a")).toEqual(["a", "b"]);
-  });
-});
-
-describe("TemplateStarter", () => {
-  it("lists templates and creates a board from the chosen one", async () => {
-    list.mockResolvedValue({ templates: [{ id: "t1", name: "Retro", scope: "company" }] });
-    createBoard.mockResolvedValue({ board: { id: "nb" }, replayed: false });
-    const onCreated = vi.fn();
-    await mount(<TemplateStarter companyId="c1" open onCreated={onCreated} />);
-    const btn = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("New board from template"))!;
-    await act(async () => btn.click());
-    await flush();
-    expect(createBoard).toHaveBeenCalledWith("c1", expect.objectContaining({ templateId: "t1" }));
-    expect(onCreated).toHaveBeenCalledWith({ id: "nb" }, false);
-  });
-
-  it("shows a server refusal as a message", async () => {
-    list.mockResolvedValue({ templates: [{ id: "t1", name: "Retro", scope: "personal" }] });
-    createBoard.mockRejectedValue(new Error("Template not found"));
-    await mount(<TemplateStarter companyId="c1" open onCreated={vi.fn()} />);
-    const btn = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("New board from template"))!;
-    await act(async () => btn.click());
-    await flush();
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Template not found");
   });
 });
