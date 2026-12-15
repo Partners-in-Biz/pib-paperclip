@@ -9,7 +9,9 @@ import { onCareApprovalIssue } from "../src/care-approvals.js";
 import { APPROVAL_KINDS, type ApprovalKind, type ClientKey } from "../src/care-store.js";
 import { repairApprovalIssues, requestApproval } from "../src/outbound.js";
 import { clientManagerApprover, HARD_STOP_APPROVAL_KINDS, MANAGER_APPROVAL_KINDS } from "../src/routing.js";
-import { bootCare, CO, OWNER, type Harness } from "./helpers/care.js";
+import { openReportCards } from "../src/report-batch.js";
+import { currentPeriod, periodLabel } from "../src/report-render.js";
+import { bootCare, CO, issuesWith, OWNER, type Harness } from "./helpers/care.js";
 
 const JAN = "user-jan";
 const ADMIN = "user-admin";
@@ -190,5 +192,102 @@ describe("today's route is kept", () => {
     harness.ctx.access.members.list = async () => { throw new Error("members down"); };
     expect(await clientManagerApprover(harness.ctx, CO, "client_action", ACME)).toBeNull();
     expect((await ask(harness, "client_action", ACME)).issue?.assigneeUserId).toBe(OWNER);
+  });
+});
+
+describe("the restricted manager is the responsible person on his client's approval (PAR-20133)", () => {
+  const PERIOD = currentPeriod(new Date());
+  const SUMMARY = "A good month: more people found you on Google and every support request was answered the same day.";
+
+  /** An agent run working for the owner (not limited), so the enforce guard lets the report tools through. */
+  async function asOwner(harness: Harness, name: string, params: Record<string, unknown>) {
+    const result = await harness.executeTool<{ data?: Record<string, any>; error?: string }>(name, params, {
+      companyId: CO, agentId: "agent-1", runId: "run-1", onBehalfOfUserId: OWNER, onBehalfOfRestricted: false, onBehalfOfKind: "person", onBehalfOfPeople: [OWNER],
+    } as never);
+    if (result.error) throw new Error(result.error);
+    return result.data as Record<string, any>;
+  }
+  async function sendReport(harness: Harness, client: string) {
+    await asOwner(harness, "build-client-report", { client, period: PERIOD });
+    await asOwner(harness, "set-report-narrative", { client, period: PERIOD, summary: SUMMARY });
+    return asOwner(harness, "send-client-report", { client, period: PERIOD });
+  }
+  const perClient = async (harness: Harness) => (await issuesWith(harness, "crm:approval:")).filter((i) => String(i.title).startsWith("Approve report email to"));
+  const resp = (issue: Record<string, any> | null | undefined) => issue?.responsibleUserId ?? null;
+
+  it("a report to his client: the per-client issue has him as responsible and no project", async () => {
+    const { harness } = await world();
+    const sent = await sendReport(harness, "company:acme");
+    const issues = await perClient(harness);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.title).toContain(`: ${periodLabel(PERIOD)}`);
+    expect(issues[0]).toMatchObject({ assigneeUserId: JAN, responsibleUserId: JAN });
+    expect(issues[0]!.projectId ?? null).toBeNull();
+    expect(sent.approvalIssueId).toBe(issues[0]!.id);
+  });
+
+  it("an unmanaged client goes on the month's card, with no responsible person", async () => {
+    const { harness } = await world();
+    await sendReport(harness, "company:globex");
+    expect(await perClient(harness)).toHaveLength(0);
+    const cards = await issuesWith(harness, "crm:report-batch:");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.title).toBe(`Approve client reports: ${periodLabel(PERIOD)}`);
+    expect(resp(cards[0])).toBeNull();
+  });
+
+  it("a month with both: one card plus one per-client issue, each with one responsible person", async () => {
+    const { harness } = await world();
+    await sendReport(harness, "company:acme");
+    await sendReport(harness, "company:globex");
+    await openReportCards(harness.ctx, CO);
+    const issues = await perClient(harness);
+    const cards = await issuesWith(harness, "crm:report-batch:");
+    expect(issues).toHaveLength(1);
+    expect(cards).toHaveLength(1);
+    expect(resp(issues[0])).toBe(JAN);
+    expect(resp(cards[0])).toBeNull();
+  });
+
+  it("a restricted manager plus an owner/admin manager: the restricted one is responsible", async () => {
+    const { harness, store } = await world();
+    store.companies!.find((row) => row.id === "acme")!.manager_user_ids = [ADMIN];
+    await sendReport(harness, "company:acme");
+    expect(resp((await perClient(harness))[0])).toBe(JAN);
+  });
+
+  it.each([["off"], ["report"]] as const)("mode %s: today's input (no responsible person), and the issue is still created", async (mode) => {
+    const { harness } = await world({ mode });
+    const { issue } = await ask(harness, "client_action", ACME);
+    expect(issue).toBeTruthy();
+    expect(issue?.assigneeUserId).toBe(OWNER);
+    expect(resp(issue)).toBeNull();
+  });
+
+  it("the managers read throwing: today's input, and the issue is still created", async () => {
+    const { harness } = await world();
+    harness.ctx.access.members.list = async () => { throw new Error("members down"); };
+    noteAccessReceived(harness.ctx, CO);
+    const { issue } = await ask(harness, "client_action", ACME);
+    expect(issue?.assigneeUserId).toBe(OWNER);
+    expect(resp(issue)).toBeNull();
+  });
+
+  it("ask() for his client: responsible is him", async () => {
+    const { harness } = await world();
+    expect(resp((await ask(harness, "client_action", ACME)).issue)).toBe(JAN);
+  });
+
+  it("repairApprovalIssues on a managed approval passes him", async () => {
+    const { harness, store } = await world();
+    const create = harness.ctx.issues.create;
+    harness.ctx.issues.create = async () => { throw new Error("host down"); };
+    const { opened } = await ask(harness, "client_action", ACME);
+    harness.ctx.issues.create = create;
+    const row = store.care_approvals!.find((a) => a.id === opened.approvalId)!;
+    const approval = { ...row, companyId: CO, kind: row.kind, client: { kind: row.client_kind, id: row.client_ref }, issueId: null, status: "open", payload: row.payload } as never;
+    expect(await repairApprovalIssues(harness.ctx, CO, [approval])).toBe(1);
+    const [issue] = (await harness.ctx.issues.list({ companyId: CO })).filter((i) => String(i.originId ?? "").includes("approval"));
+    expect(resp(issue)).toBe(JAN);
   });
 });

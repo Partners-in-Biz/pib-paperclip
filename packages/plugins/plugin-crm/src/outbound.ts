@@ -146,6 +146,8 @@ async function openApprovalIssueFor(
       outward: input.outward,
       actorUserId: input.actorUserId,
       approverUserId: input.approverUserId,
+      // A restricted manager decides this one, so he is also its responsible person (his run passes the task check).
+      responsibleIsApprover: true,
       ...(input.projectId ? { projectId: input.projectId } : {}),
       reviewerBrief: (route) => approvalReviewerBrief(route, draft ? "an email to a client before it is sent" : "an approval before it is carried out", checks),
       wakeReason: input.wakeReason ?? "An approval needs checking",

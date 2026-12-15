@@ -86,6 +86,43 @@ describe.skipIf(!available)("SEO weekly growth approval", () => {
   });
 });
 
+describe.skipIf(!available)("SEO weekly growth review: the restricted manager is the responsible person (PAR-20133)", () => {
+  const responsible = (w: Awaited<ReturnType<typeof world>>) => w.created.map((i) => ({ assignee: i.assigneeUserId ?? null, responsibleUserId: i.responsibleUserId ?? null, systemOpened: i.systemOpened ?? null }));
+  const ACTOR = (): GrowthActor => ({ companyId: "co-1", userId: null, agentId: "agent-1", isAgent: true });
+
+  it("a client managed by the restricted member: he is responsible and assignee", async () => {
+    const w = await world();
+    await w.run(ACTOR(), `company:${w.ids.acme}`);
+    expect(responsible(w)).toEqual([{ assignee: JAN, responsibleUserId: JAN, systemOpened: true }]);
+    expect(w.created[0]).not.toHaveProperty("projectId");
+  });
+
+  it("no client: today's input and the review is still created", async () => {
+    const w = await world();
+    await w.run(ACTOR(), null);
+    expect(responsible(w)).toEqual([{ assignee: OWNER, responsibleUserId: null, systemOpened: null }]);
+  });
+
+  it("a client the owner manages: the owner, no responsible person", async () => {
+    const w = await world();
+    await w.run(ACTOR(), `company:${w.ids.other}`);
+    expect(responsible(w)).toEqual([{ assignee: OWNER, responsibleUserId: null, systemOpened: null }]);
+  });
+
+  it.each([["off"], ["report"]] as const)("mode %s: today's input and the review is still created", async (mode) => {
+    const w = await world({ mode });
+    await w.run(ACTOR(), `company:${w.ids.acme}`);
+    expect(responsible(w)).toEqual([{ assignee: OWNER, responsibleUserId: null, systemOpened: null }]);
+  });
+
+  it("the managers lookup throwing: today's input and the review is still created", async () => {
+    const w = await world();
+    (w.ctx.access as unknown as { members: { list: () => Promise<never> } }).members.list = async () => { throw new Error("members down"); };
+    await w.run(ACTOR(), `company:${w.ids.acme}`);
+    expect(responsible(w)).toEqual([{ assignee: OWNER, responsibleUserId: null, systemOpened: null }]);
+  });
+});
+
 describe("SEO kind classes, every kind of the real tables", () => {
   const ask = (kind: string) =>
     copyClientApproverUserId(clientApproverCtx(), "plugin_x", { companyId: "co-1", kind, classes: SEO_APPROVAL_CLASSES, scope: { kind: "company", id: "acme" } });

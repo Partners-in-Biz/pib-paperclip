@@ -341,6 +341,7 @@ export function seoGrowthEnv(ctx: PluginContext, companyId: string, store: Growt
         originId: `growth:${program.id}:${week}`,
         outward: false,
         actorUserId: program.ownerUserId,
+        responsibleIsApprover: true,
         approverUserId: await copyClientApproverUserId(ctx, NAMESPACE, { companyId: program.companyId, kind: "growth_review", classes: SEO_APPROVAL_CLASSES, scope: program.clientRef ? { kind: program.clientKind ?? "company", id: program.clientRef } : null, requesterUserId: program.ownerUserId }),
       };
     },

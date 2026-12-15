@@ -130,6 +130,12 @@ export interface ApprovalIssueInput {
    * when the host refuses him, the company's own approver chain follows. Leave out for today's route.
    */
   approverUserId?: string | null;
+  /**
+   * Opt-in: the named approver is also the task's responsible person (so his run, and the Reviewer's run on his behalf,
+   * pass the host's task check). Only the Reviewer and named-person tries carry it; the owner, Operator and unrouted
+   * tries keep today's responsible person. Leave out and the create input is unchanged.
+   */
+  responsibleIsApprover?: boolean;
 }
 
 export type ApprovalAssignedTo = "reviewer" | "person" | "operator" | "nobody";
@@ -166,7 +172,9 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
   const fallbackUserId = route.approverUserId !== resolved.approverUserId ? resolved.approverUserId : null;
   const base = { companyId: input.companyId, title: input.title, originKind: input.originKind, originId: input.originId } as unknown as CreateInput;
   const extras: Partial<CreateInput> = { ...(input.projectId ? { projectId: input.projectId } : {}), ...(input.priority ? { priority: input.priority } : {}) };
-  const attempts: Array<{ to: ApprovalAssignedTo; description: string; full?: string; assignee: Partial<CreateInput>; wake: boolean }> = [];
+  const attempts: Array<{ to: ApprovalAssignedTo; description: string; full?: string; assignee: Partial<CreateInput>; wake: boolean; responsible?: Record<string, unknown> }> = [];
+  // Only a named approver can be made responsible, and only when the caller opts in.
+  const responsible = input.responsibleIsApprover === true && named && route.approverUserId === named ? { responsibleUserId: named, systemOpened: true } : undefined;
   // The Reviewer's brief and the unrouted note stay whole in the 3k description; the cut falls on the body (PAR-19459).
   const withTail = (tail: string) => {
     if (!input.capLongDescription) return { description: `${input.description}${tail}` };
@@ -174,9 +182,9 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
     return { description: capped.description ?? "", ...(capped.full ? { full: capped.full } : {}) };
   };
   if (route.reviewerAgentId) {
-    attempts.push({ to: "reviewer", ...withTail(input.reviewerBrief ? `\n${input.reviewerBrief(route)}` : ""), assignee: { assigneeAgentId: route.reviewerAgentId }, wake: true });
+    attempts.push({ to: "reviewer", ...withTail(input.reviewerBrief ? `\n${input.reviewerBrief(route)}` : ""), assignee: { assigneeAgentId: route.reviewerAgentId }, wake: true, ...(responsible ? { responsible } : {}) });
   }
-  if (route.approverUserId) attempts.push({ to: "person", ...withTail(""), assignee: { assigneeUserId: route.approverUserId }, wake: false });
+  if (route.approverUserId) attempts.push({ to: "person", ...withTail(""), assignee: { assigneeUserId: route.approverUserId }, wake: false, ...(responsible ? { responsible } : {}) });
   if (fallbackUserId) attempts.push({ to: "person", ...withTail(""), assignee: { assigneeUserId: fallbackUserId }, wake: false });
   if (route.escalationAgentId) attempts.push({ to: "operator", ...withTail(unroutedNote(route, "operator")), assignee: { assigneeAgentId: route.escalationAgentId }, wake: true });
   attempts.push({ to: "nobody", ...withTail(unroutedNote(route, "nobody")), assignee: {}, wake: false });
@@ -184,7 +192,7 @@ export async function openApprovalIssue(ctx: PluginContext, input: ApprovalIssue
   let lastError: unknown = null;
   for (const attempt of attempts) {
     try {
-      const created = await createWorkIssue(ctx, { ...base, ...extras, description: attempt.description, ...(attempt.full ? { fullDescription: attempt.full } : {}), ...attempt.assignee, wake: attempt.wake, actingUserId: input.createdByUserId ?? null, wakeActor: input.wakeActor ?? null, ...(input.wakeReason ? { wakeReason: input.wakeReason } : {}) } as CreateInput & { wake?: boolean; wakeReason?: string });
+      const created = await createWorkIssue(ctx, { ...base, ...extras, description: attempt.description, ...(attempt.full ? { fullDescription: attempt.full } : {}), ...attempt.assignee, ...(attempt.responsible ?? {}), wake: attempt.wake, actingUserId: input.createdByUserId ?? null, wakeActor: input.wakeActor ?? null, ...(input.wakeReason ? { wakeReason: input.wakeReason } : {}) } as CreateInput & { wake?: boolean; wakeReason?: string });
       if (attempt.to === "operator" || attempt.to === "nobody") {
         ctx.logger.warn("Approval opened without a person to decide it", { companyId: input.companyId, issueId: created.id, title: input.title, assignedTo: attempt.to, notes: route.notes });
       }
