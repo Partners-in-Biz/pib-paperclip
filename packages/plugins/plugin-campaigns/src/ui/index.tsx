@@ -272,6 +272,10 @@ function CampaignsPageBody({ context }: PluginPageProps) {
   const setOwnBrand = useCampaignsAction("campaigns.set-own-brand");
   const abSuggestion = useCampaignsAction("campaigns.ab-suggestion");
   const declareWinner = useCampaignsAction("campaigns.declare-winner");
+  const approveChange = useCampaignsAction("campaigns.approve-change");
+  const rejectChange = useCampaignsAction("campaigns.reject-change");
+  const undoVariant = useCampaignsAction("campaigns.undo-variant");
+  const clearWinner = useCampaignsAction("campaigns.clear-winner");
   const enrollPerson = useCampaignsAction("campaigns.enroll");
   const audiencePreview = useCampaignsAction("campaigns.audience-preview");
   const audienceImport = useCampaignsAction("campaigns.audience-import");
@@ -596,6 +600,14 @@ function CampaignsPageBody({ context }: PluginPageProps) {
                 if (window.confirm(`Complete ${detail.campaign.name}? Nobody gets its later emails after this.`)) void run(() => complete({ campaignId: detail.campaign.id }), "Campaign completed");
               },
               onAb: () => openAb(detail.campaign.id),
+              onApproveChange: (changeId, input) => void run(() => approveChange({ campaignId: detail.campaign.id, changeId, ...input }), "Approved. The new version is live for people enrolled from now."),
+              onRejectChange: (changeId, note) => void run(() => rejectChange({ campaignId: detail.campaign.id, changeId, note }), "Rejected. The agent sees your note."),
+              onUndoVariant: (position) => {
+                if (window.confirm("Undo this B version? New people get A again; people already on B finish on B.")) void run(() => undoVariant({ campaignId: detail.campaign.id, position }), "Undone. New people get A again.");
+              },
+              onClearWinner: () => {
+                if (window.confirm("Clear the declared winner? New people are split between A and B again.")) void run(() => clearWinner({ campaignId: detail.campaign.id }), "Winner cleared. New people are split between A and B again.");
+              },
               addPeople: addPeopleApi,
               onPeopleAdded: (text) => void run(async () => undefined, text),
               onEnrollPerson: (contactId) => void run(() => enrollPerson({ campaignId: detail.campaign.id, contactId }), "Enrolled. Their first email follows the campaign's timing."),

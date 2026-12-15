@@ -88,6 +88,13 @@ Campaigns learns from its own A/B steps. The unit is a campaign step with an A a
 4. Tie the campaign to the experiment: pass \`experimentId\` on \`create-campaign\` or \`update-campaign\` (same client). The daily \`measure-experiments\` job scores batches of 5 sends per version, 7 days after each send, once the experiment's \`minPerArm\` batches per version exist: win at +15% on the median with 60% of batches ahead, else loss, no change or inconclusive. 21 days after the start it closes as inconclusive.
 5. \`propose-playbook-change\` with a reason, then \`decide-playbook-change\` to keep (new version) or discard. \`list-experiments\` shows arms and verdicts.
 
+## New copy on a running campaign (Stage 5b)
+
+- Only as a B version of one step: \`create-ab-variant\` (campaignId, position, subject, body, reason) on an active or paused campaign. It reaches only people enrolled from then on, split evenly with A; people already enrolled keep their copy. One B version per step, also after an undo. Not while a winner is declared.
+- It is a proposal, at most one open per campaign. Safe: a person approves or rejects it on the campaign screen (a client campaign: the company owner, with the client's yes). Auto, own campaign reaching no current client: the mechanical check runs first (a changed number, amount, date, link or sender goes to a person), then the Reviewer's \`review-campaign-change\` pass puts it live. Auto refuses it on a client campaign or an own campaign reaching clients: propose it in Safe. Off refuses it.
+- Refused, or a change already open: say so on the review issue and wait. Never mark the approval issue done.
+- \`undo-ab-variant\` (campaignId, position, reason) ends a live B version in any mode: new people get A again, people on B finish on B. Use it when B brings more bounces, opt-outs or complaints, or fewer replies. A person can also Undo, and clear a winner, on the campaign screen.
+
 ## Rules
 
 - Never approve, reject or decide your own proposal unless the scope's autopilot allows it for you.

@@ -12,12 +12,18 @@ import { AddPeople, ClientListMembers, NewPeoplePanel, type AddPeopleApi, type N
 import { PeopleTab, type AudiencePerson } from "./people.js";
 import type { CampaignChange } from "../db.js";
 import { ResultsTab, type ResultsPayload, type ResultsRange } from "./results.js";
+import { LiveChanges, type LiveChangesActions } from "./live-changes.js";
 import type { CampaignState } from "../attention.js";
 import type { CampaignResults, PersonView, ReplyView } from "../people.js";
 
 export type DetailTab = "summary" | "people" | "emails" | "results";
 
-export interface DetailStep { position: number; delayDays: number; subject: string; body: string; htmlBody?: string | null; variant?: "a" | "b"; channel?: "email" | "sms" | "whatsapp" }
+export interface DetailStep {
+  position: number; delayDays: number; subject: string; body: string; htmlBody?: string | null; variant?: "a" | "b"; channel?: "email" | "sms" | "whatsapp";
+  /** A B version added while the campaign ran: from when it reaches new people, and when it was undone. */
+  liveFrom?: string | null;
+  retiredAt?: string | null;
+}
 
 export interface PreflightFindingView { level: "error" | "warning"; code: string; message: string; fix?: string }
 
@@ -83,11 +89,13 @@ export interface CampaignDetailData {
   results?: CampaignResults | null;
   /** The latest replies with their text. Null when they could not be read. */
   replies?: ReplyView[] | null;
+  /** The latest change rows, newest first: open proposals and B versions added while running. Null when not read. */
+  changes?: CampaignChange[] | null;
   /** Where a person may move this draft: our own work or one of our own brands (`client` null is our own). Empty when it cannot move. */
   moveTargets?: Array<{ client: string | null; name: string }>;
 }
 
-export interface DetailActions {
+export interface DetailActions extends Omit<LiveChangesActions, "busy"> {
   busy: boolean;
   onRequestApproval: () => void;
   onLaunch: () => void;
@@ -255,6 +263,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
             It was approved but could not launch: {campaign.launchError}. Fix that, then approve again on {issueLink ? <a {...issueLink} style={{ color: "inherit", fontWeight: 600 }}>{issueName}</a> : issueName}.
           </Callout>
         ) : null}
+        <LiveChanges campaign={campaign} changes={data.changes} numbers={numbers} actions={actions} linkFor={linkFor} />
         {main || secondary.length ? (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             {main}
@@ -383,7 +392,7 @@ export function CampaignDetail({ data, actions, linkFor, now = new Date(), initi
                   <span style={{ fontSize: 12.5, color: tokens.muted, display: "inline-flex", gap: 4, alignItems: "center" }}><Clock size={12} aria-hidden="true" />{step.timing}</span>
                 </div>
                 <Email label={step.b ? "Version A" : null} subject={step.a.subject} body={step.a.body} html={Boolean(step.a.htmlBody)} channel={step.a.channel} />
-                {step.b ? <Email label="Version B (A/B test)" subject={step.b.subject} body={step.b.body} html={Boolean(step.b.htmlBody)} channel={step.b.channel} /> : null}
+                {step.b ? <Email label={step.b.retiredAt ? "Version B (undone: people already on it finish on it)" : step.b.liveFrom ? `Version B (since ${formatShortDate(step.b.liveFrom, now)}, for people enrolled from then)` : "Version B (A/B test)"} subject={step.b.subject} body={step.b.body} html={Boolean(step.b.htmlBody)} channel={step.b.channel} /> : null}
               </li>
             ))}
           </ol>

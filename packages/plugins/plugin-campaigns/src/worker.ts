@@ -195,7 +195,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { campaignsGrowthStore, campaignsGrowthToolsHost } from "./growth-host.js";
 import { linkCampaignToExperiment, measureExperimentsJob } from "./growth-measure.js";
 import { weeklyReviewJob } from "./weekly-review.js";
-import { campaignMergeValues, enrolledContactIds, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
+import { campaignMergeValues, enrolledContactIds, listCampaignChanges, enrollmentsWithFailedSend, eventCounts, eventDays, runningEnrollments } from "./db.js";
 import { ownClientCounts } from "./client-summary.js";
 import { eventTotals, weeklySends } from "./series.js";
 import { knownCompanies, publishAllSetupStatus, rememberCompany, setupStatus } from "./setup-status.js";
@@ -758,6 +758,8 @@ async function campaignDetail(ctx: PluginContext, companyId: string, params: Rec
       clientYes: campaign.clientYesRef ? { ref: campaign.clientYesRef, by: campaign.clientYesBy ?? null, at: campaign.clientYesAt ?? null } : null,
       ownBrand: !forClient && Boolean(campaign.clientRef),
     },
+    // Open proposals and B versions added while running (Stage 5b): Approve / Reject and Undo on the campaign screen.
+    changes: await listCampaignChanges(ctx, companyId, campaign.id, 100).catch(() => null),
     // Where a person may move it: our own work or one of our own brands. Empty when it cannot move.
     moveTargets: await moveTargets(ctx, companyId, campaign),
     sender: preflight ? { sentAs: preflight.sentAs, channels: preflight.channels } : null,
