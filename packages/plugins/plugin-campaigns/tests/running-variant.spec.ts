@@ -112,11 +112,10 @@ describe("a B version on a running campaign", () => {
     expect(again.error).toMatch(/no live B version added while the campaign ran/);
   });
 
+  // Safe and Auto make a proposal instead (PAR-9254): change-proposals.spec.ts.
   it.each([
     ["off", /may not add a new version to a running campaign in Off mode/i],
-    ["safe", /Safe/],
-    ["full", /needs the Reviewer's pass and the mechanical check/],
-  ] as const)("an agent's B version in %s is refused and changes nothing (Q2's limits come in PR 3)", async (mode, refusal) => {
+  ] as const)("an agent's B version in %s is refused and changes nothing", async (mode, refusal) => {
     const { harness, store: s } = await boot({ store: store({ autopilot_mode: mode }) });
     const before = JSON.stringify(s.campaign_steps);
     const result = await harness.executeTool<{ error?: string }>("create-ab-variant", B_PARAMS, AGENT);

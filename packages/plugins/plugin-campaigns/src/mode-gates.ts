@@ -12,7 +12,7 @@ import { actorRef, type CampaignActor } from "./activity.js";
 import { customerCount } from "./approval-audience.js";
 import { launchAudience } from "./audience.js";
 import { isClientCampaign } from "./brands.js";
-import { campaignStats, listSteps } from "./db.js";
+import { campaignStats, enrolledContactIds, listSteps } from "./db.js";
 import { CampaignError, type CampaignDraft } from "./domain.js";
 import { abSuggestionFor } from "./mail.js";
 
@@ -26,18 +26,28 @@ export function resumeRule(campaign: Pick<CampaignDraft, "pausedBy">, actor: Cam
 }
 
 /**
- * Client campaign, and whether an own campaign reaches a current client. Only the launch rows name the approver from
- * it (person, or the owner); the other rows in this module do not read the scope.
+ * Client campaign, and whether an own campaign reaches a current client (Q7): anyone in its audience now, or already
+ * enrolled, with CRM lifecycle `customer`. A read that fails counts as reaching clients, the stricter answer, for a new
+ * version of a running campaign (it must never go live by itself on a doubt); for a launch it keeps the earlier answer.
  */
-async function scopeFor(ctx: PluginContext, companyId: string, campaign: CampaignDraft, action: CampaignAgentAction): Promise<CampaignScope> {
-  const isClient = await isClientCampaign(ctx, companyId, campaign).catch(() => false);
-  if (action !== "first-launch" || isClient) return { isClient, reachesClients: false };
+export async function campaignScope(ctx: PluginContext, companyId: string, campaign: CampaignDraft, onDoubt = false): Promise<CampaignScope> {
+  const isClient = await isClientCampaign(ctx, companyId, campaign).catch(() => onDoubt);
+  if (isClient) return { isClient, reachesClients: false };
   const reachesClients = await (async () => {
     const steps = await listSteps(ctx, campaign.id);
     const { eligible } = await launchAudience(ctx, companyId, campaign, steps, []);
-    return (await customerCount(ctx, companyId, eligible.map((contact) => contact.id))) > 0;
-  })().catch(() => false);
+    const ids = new Set(eligible.map((contact) => contact.id));
+    if (campaign.status !== "draft") for (const id of await enrolledContactIds(ctx, campaign.id)) ids.add(id);
+    return (await customerCount(ctx, companyId, [...ids])) > 0;
+  })().catch(() => onDoubt);
   return { isClient, reachesClients };
+}
+
+/** Only the launch and new-version rows name the approver from the scope (person, or the owner); the others do not read it. */
+async function scopeFor(ctx: PluginContext, companyId: string, campaign: CampaignDraft, action: CampaignAgentAction): Promise<CampaignScope> {
+  if (action === "first-launch") return campaignScope(ctx, companyId, campaign);
+  if (action === "add-running-variant") return campaignScope(ctx, companyId, campaign, true);
+  return { isClient: await isClientCampaign(ctx, companyId, campaign).catch(() => false), reachesClients: false };
 }
 
 /**
@@ -66,10 +76,10 @@ export async function assertAgentMay(
     }
   }
   if (decision.condition === "variant-limits") {
-    // Q2's limits (the Reviewer's pass, the mechanical check, at most half of later enrollments) are checked from Stage 5b
-    // PR 3 (PAR-9254). Until then nothing lets an agent's B version go live on its own.
+    // Q2's limits (the mechanical check, the Reviewer's pass) run in change-proposals.ts: `addRunningVariant` sends an
+    // agent there. Any other path that names this action is refused, so nothing goes live by itself around them.
     throw new CampaignError(
-      `In ${CAMPAIGN_MODE_LABELS[mode]} mode an agent's B version on a running campaign needs the Reviewer's pass and the mechanical check, which are not built yet. Say so on the campaign's task; a person adds it.`,
+      `In ${CAMPAIGN_MODE_LABELS[mode]} mode an agent's B version on a running campaign goes through the mechanical check and the Reviewer's pass: use create-ab-variant.`,
     );
   }
   if (decision.condition === "all-enrollments-finished") {

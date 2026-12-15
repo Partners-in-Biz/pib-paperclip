@@ -17,6 +17,8 @@ export const CAMPAIGN_ORIGINS = {
   reply: "campaigns:reply:",
   /** The launch approval, a person's decision (never done-checked): `campaigns:approval:<campaignId>`. */
   approval: "campaigns:approval:",
+  /** A proposed change to a running campaign, for the Reviewer or a person (never done-checked): `campaigns:change:<changeId>`. */
+  change: "campaigns:change:",
 } as const;
 
 export const stepOrigin = (enrollmentId: string, position: number) => `${CAMPAIGN_ORIGINS.step}${enrollmentId}:${position}`;
@@ -26,6 +28,7 @@ export const replyOrigin = (enrollmentId: string, messageId: string) => `${CAMPA
 /** The source key of the `sent` step event for a step an agent sent from its task: one per person and step. */
 export const handSentKey = (enrollmentId: string, position: number) => `hand:step:${enrollmentId}:${position}`;
 export const approvalOrigin = (campaignId: string) => `${CAMPAIGN_ORIGINS.approval}${campaignId}`;
+export const changeOrigin = (changeId: string) => `${CAMPAIGN_ORIGINS.change}${changeId}`;
 
 /** `<prefix><enrollmentId>:<position>` → its parts, or null. */
 export function parseStepOrigin(originId: string | null | undefined, prefix: string): { enrollmentId: string; position: number } | null {

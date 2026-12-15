@@ -315,6 +315,8 @@ function jsonObject(value: unknown): Record<string, unknown> | null {
 export async function insertCampaignChange(
   ctx: PluginContext,
   input: {
+    /** Given when the caller needs the id first (a proposal's approval issue is named after it). */
+    id?: string;
     companyId: string;
     campaignId: string;
     kind: CampaignChangeKind;
@@ -325,7 +327,7 @@ export async function insertCampaignChange(
     detail?: Record<string, unknown>;
   },
 ): Promise<string> {
-  const id = randomUUID();
+  const id = input.id ?? randomUUID();
   const decided = input.state === "proposed" ? null : input.proposedBy;
   await ctx.db.execute(
     `INSERT INTO ${table(ctx, "campaign_changes")}
@@ -346,6 +348,43 @@ export async function markChangeUndone(ctx: PluginContext, companyId: string, ch
     [companyId, changeId],
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Decides a proposal (Stage 5b): applied or rejected, with who decided and the detail as it now stands. Only a row still
+ * `proposed` changes, so two deciders at once get one true and one false.
+ */
+export async function decideCampaignChange(
+  ctx: PluginContext,
+  companyId: string,
+  changeId: string,
+  state: "applied" | "rejected",
+  decidedBy: string,
+  detail: Record<string, unknown>,
+): Promise<boolean> {
+  const result = await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_changes")} SET state = $3, decided_by = $4, detail = $5::jsonb, decided_at = now(), updated_at = now()
+      WHERE company_id = $1 AND id = $2 AND state = 'proposed'`,
+    [companyId, changeId, state, decidedBy, JSON.stringify(detail)],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/** Puts an applied proposal back to proposed, when its B version could not be written after the decision. */
+export async function reopenCampaignChange(ctx: PluginContext, companyId: string, changeId: string): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_changes")} SET state = 'proposed', decided_by = NULL, decided_at = NULL, updated_at = now()
+      WHERE company_id = $1 AND id = $2 AND state = 'applied'`,
+    [companyId, changeId],
+  );
+}
+
+/** Replaces an open proposal's detail (its approval issue, who it waits for). */
+export async function setProposedChangeDetail(ctx: PluginContext, companyId: string, changeId: string, detail: Record<string, unknown>): Promise<void> {
+  await ctx.db.execute(
+    `UPDATE ${table(ctx, "campaign_changes")} SET detail = $3::jsonb, updated_at = now() WHERE company_id = $1 AND id = $2 AND state = 'proposed'`,
+    [companyId, changeId, JSON.stringify(detail)],
+  );
 }
 
 /** One campaign's changes in this company, newest first. */

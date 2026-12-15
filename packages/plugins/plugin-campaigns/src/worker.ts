@@ -18,6 +18,7 @@ import type { WakeActor } from "@partnersinbiz/pib-plugin-kit";
 import { actionActor, actorRef, logCampaignActivity, toolActor, type CampaignActor } from "./activity.js";
 import { campaignChangesAction, recordCampaignChange } from "./changes.js";
 import { addRunningVariant, bVersionStep, clearWinner, isRunning, undoRunningVariant } from "./running-variant.js";
+import { decideChangeAction, reviewChangeTool } from "./change-proposals.js";
 import { assertAgentMay, resumeRule } from "./mode-gates.js";
 import { mayStillSend } from "./auto-pause.js";
 import {
@@ -318,6 +319,9 @@ const plugin = definePlugin({
     // Stage 5b: undo a live B version added while running (people on B finish on B), and clear a declared winner.
     act("campaigns.undo-variant", async (params, context) =>
       undoRunningVariant(ctx, requiredCompany(context), await requireCampaign(ctx, requiredCompany(context), requiredString(params, "campaignId")), params, actionActor(context)));
+    // An agent's proposed B version: a person approves or rejects it (PAR-9254).
+    act("campaigns.approve-change", (params, context) => decideChangeAction(ctx, context, params, true));
+    act("campaigns.reject-change", (params, context) => decideChangeAction(ctx, context, params, false));
     act("campaigns.clear-winner", async (params, context) =>
       clearWinner(ctx, requiredCompany(context), await requireCampaign(ctx, requiredCompany(context), requiredString(params, "campaignId")), params, actionActor(context)));
     // Adding people (Stage 4c): preview, import, add one, tick own contacts, a client list with its reach. Never a send.
@@ -511,6 +515,7 @@ async function dispatch(ctx: PluginContext, name: string, body: Record<string, u
   if (name === "request-campaign-approval") return requestApproval(ctx, companyId, body, toolActor(run));
   if (name === "create-feed-digest") return createFeedDigest(ctx, companyId, body, { agentId: run.agentId }, (c, co, p) => requestApproval(c, co, p, toolActor(run)));
   if (name === "review-campaign-approval") return reviewApprovalTool(ctx, companyId, run.agentId, body, APPROVAL_PATHS);
+  if (name === "review-campaign-change") return reviewChangeTool(ctx, companyId, run.agentId, body);
   if (name === "create-ab-variant") return createAbVariant(ctx, companyId, body, toolActor(run));
   if (name === "campaign-funnel") return funnel(ctx, companyId, body, toolActor(run));
   if (name === "record-step-event") return recordStepEvent(ctx, companyId, body);
