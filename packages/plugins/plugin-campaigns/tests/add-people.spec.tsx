@@ -151,6 +151,40 @@ describe("Add people", () => {
     expect(api.runCrm).toHaveBeenCalledWith({ plugin: "partnersinbiz.crm", action: "crm.bulk-tag-contacts", params: { contactIds: ["c1"] } });
     expect(onChanged).toHaveBeenCalledWith("1 contact tagged expo.");
   });
+
+  it("a client campaign picks from the client's leads: 200 leads, long names, mixed consent; only leads with consent can be ticked", async () => {
+    const blocked = [null, "no_consent", "consent_inactive", "not_reachable"] as const;
+    const leads = Array.from({ length: 200 }, (_, i) => {
+      const b = blocked[i % 4]!;
+      return { leadId: `l${i}`, name: `Lead ${i} ${"Longname".repeat(12)}`, email: b === "not_reachable" ? null : `l${i}@acme.test`, phone: null, handle: b === "not_reachable" ? `@lead${i}` : null, source: "form", pickable: b === null, blocked: b, added: i === 0 };
+    });
+    const api = fakeApi({
+      leads: vi.fn(async () => ({ listName: "Expo", leads, nextCursor: "p2" })),
+      pickLeads: vi.fn(async (ids: string[]) => ({ added: ids.length, counts: COUNTS, listName: "Expo" })),
+    });
+    const onChanged = vi.fn();
+    await act(async () => { root.render(createElement(AddPeople, { api, own: false, onChanged })); });
+    await click(/^Add people$/);
+    await click(/Pick from CRM/);
+    expect(api.contacts).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("No consent on record");
+    expect(document.body.textContent).toContain("Consent withdrawn or expired");
+    expect(document.body.textContent).toContain("Not reachable: social only");
+    expect(document.body.textContent).toContain("150 cannot");
+    const box = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
+    expect(box(leads[1]!.name).disabled).toBe(true);
+    expect(box(leads[3]!.name).disabled).toBe(true);
+    expect(box(leads[0]!.name)).toMatchObject({ disabled: true, checked: true });
+    expect(box(leads[4]!.name).disabled).toBe(false);
+    // 50 with consent, one already on the list.
+    await click(/Tick all 49 with consent/);
+    expect(button(/Show more leads/)).toBeTruthy();
+    await click(/^Add 49 leads$/);
+    const picked = (api.pickLeads as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string[];
+    expect(picked).toHaveLength(49);
+    expect(picked.every((id) => Number(id.slice(1)) % 4 === 0 && id !== "l0")).toBe(true);
+    expect(onChanged).toHaveBeenCalledWith("49 leads added to Expo.");
+  });
 });
 
 describe("new people on a launched campaign", () => {

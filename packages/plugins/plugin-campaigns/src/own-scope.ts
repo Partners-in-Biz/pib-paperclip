@@ -42,6 +42,7 @@ const CAMPAIGN_KEYS = [
   "campaigns.request-approval", "campaigns.pause", "campaigns.complete", "campaigns.enroll", "campaigns.declare-winner",
   "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode",
   "campaigns.audience-preview", "campaigns.audience-import", "campaigns.audience-add", "campaigns.audience-members",
+  "campaigns.audience-leads", "campaigns.audience-pick-leads",
   "tool:update-campaign", "tool:add-campaign-step", "tool:launch-campaign", "tool:pause-campaign", "tool:set-campaign-mode",
   "tool:resume-campaign", "tool:complete-campaign", "tool:campaign-stats", "tool:enroll-contact", "tool:preflight-campaign",
   "tool:request-campaign-approval", "tool:review-campaign-approval", "tool:create-ab-variant", "tool:campaign-funnel",

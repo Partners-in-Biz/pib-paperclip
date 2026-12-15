@@ -135,7 +135,8 @@ import { campaignState, failedByCampaign, openReviseCampaigns, type CampaignFact
 import { isClientCampaign, isOwnBrandCampaign, ownBrands, withBrand, type OwnBrand } from "./brands.js";
 import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepNumbers, stepTaskCounts, type TaskCounts } from "./people.js";
 import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
-import { applyImport, listMembersWithReach, person, pickableContacts, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
+import { applyImport, clientLeadsForPicker, listMembersWithReach, person, pickableContacts, pickClientLeads, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
+import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registerClientLeadsReplies } from "./client-leads.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
@@ -243,6 +244,16 @@ const plugin = definePlugin({
     // POPIA: erase one approved person, and keep consent records (opt-ins gate SMS and WhatsApp).
     registerEraseReceiver(ctx, { plugin: PLUGIN_ID, erase: (request, companyId) => eraseSubject(ctx, request, companyId) });
     registerConsentReceiver(ctx, { plugin: PLUGIN_ID, onConsent: (companyId, consent) => onConsentRecorded(ctx, companyId, consent) });
+    // Stage 4e: a client's leads come from the CRM on request; a CRM erase deletes the list rows copied from those leads.
+    // The erase runs with the module off too: POPIA does not wait for a setting.
+    registerClientLeadsReplies(ctx);
+    ctx.events.on(pluginEvent(PIB_PLUGINS.crm, CLIENT_LEADS_EVENTS.erased), async (event) => {
+      try {
+        await onClientLeadsErased(ctx, event);
+      } catch (error) {
+        ctx.logger.error("Deleting list rows of erased CRM leads failed; the CRM re-sends within the hour", { error: error instanceof Error ? error.message : String(error) });
+      }
+    });
     // The Mailbox may report how a sender's domain is set up; the preflight uses it when present.
     ctx.events.on(pluginEvent(PIB_PLUGINS.mailbox, SENDER_HEALTH_EVENT), async (event) => {
       if (event.companyId) await rememberSenderHealth(ctx, event.companyId, event.payload).catch(() => false);
@@ -310,6 +321,9 @@ const plugin = definePlugin({
     g.action("campaigns.audience-tick", (params, context) => audienceAction(ctx, context, params, "tick"));
     act("campaigns.audience-members", (params, context) => audienceAction(ctx, context, params, "members"));
     act("campaigns.audience-contacts", (params, context) => audienceAction(ctx, context, params, "contacts"));
+    // Stage 4e: a client campaign's Pick from CRM lists that client's leads and copies the ticked ones.
+    act("campaigns.audience-leads", (params, context) => audienceAction(ctx, context, params, "leads"));
+    act("campaigns.audience-pick-leads", (params, context) => audienceAction(ctx, context, params, "pick-leads"));
     ctx.jobs.register("open-due-steps", () => trackJob(ctx, "open-due-steps", async () => {
       // Catch up on approvals and step issues whose events were missed (delivery is at-most-once).
       await catchUpApprovals(ctx);
@@ -921,12 +935,17 @@ function creationMode(params: Record<string, unknown>, owner: Owner): CampaignMo
 }
 
 /** The page's Add people (audience-import.ts). An own campaign's result carries the CRM call the page makes next. */
-async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts") {
+async function audienceAction(ctx: PluginContext, context: PluginPerformActionContext, params: Record<string, unknown>, step: "preview" | "import" | "add" | "tick" | "members" | "contacts" | "leads" | "pick-leads") {
   const companyId = requiredCompany(context);
   const campaign = await requireCampaign(ctx, companyId, requiredString(params, "campaignId"));
   if (step === "members") return listMembersWithReach(ctx, companyId, campaign, params.listName);
   if (step === "contacts") return pickableContacts(ctx, companyId, campaign, params.query, params.tag);
   if (step === "tick") return tickContacts(ctx, companyId, campaign, stringList(params, "contactIds") ?? []);
+  if (step === "leads") return clientLeadsForPicker(ctx, companyId, campaign, params.cursor, crmClientLeadsReader(ctx));
+  if (step === "pick-leads") {
+    const addedBy = actorLabel({ agentId: context.actor.agentId ?? "", userId: context.actor.userId });
+    return pickClientLeads(ctx, companyId, campaign, stringList(params, "leadIds") ?? [], addedBy, crmClientLeadsReader(ctx));
+  }
   const people = step === "add" ? [person(1, params.name, params.email, params.phone)] : readCsvPeople(requiredString(params, "csv"), columnMapOf(params.columns)).people;
   if (step === "preview") return previewImport(ctx, companyId, campaign, people, params.listName);
   const result = await applyImport(ctx, companyId, campaign, people, readProvenance(params, actorLabel({ agentId: context.actor.agentId ?? "", userId: context.actor.userId })), params.listName);
