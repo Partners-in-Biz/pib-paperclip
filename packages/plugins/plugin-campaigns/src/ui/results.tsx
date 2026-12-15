@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Field, Input, KpiCard, Pill, fluidColumns, formatDate, tokens } from "@partnersinbiz/pib-plugin-ui";
 import { rangeParams, type ResultsRange } from "../range.js";
+import { ChangeTimelineLoader, type ChangesPayload } from "./change-timeline.js";
 import type { CampaignResults, ReplyView, ResultCounts } from "../people.js";
 
 export type { ResultsRange };
@@ -46,13 +47,15 @@ function Row({ label, sub, counts, tracked, provider }: { label: string; sub?: s
   );
 }
 
-export function ResultsTab({ results: first, replies: firstReplies, draft, delivery, load }: {
+export function ResultsTab({ results: first, replies: firstReplies, draft, delivery, load, loadChanges }: {
   results: CampaignResults | null;
   replies?: ReplyView[] | null;
   draft: boolean;
   delivery: string;
   /** Reads the numbers for a date range. Absent: no range picker. */
   load?: (range: ResultsRange) => Promise<ResultsPayload>;
+  /** Reads the campaign's change rows for the timeline. Absent: no timeline. */
+  loadChanges?: () => Promise<ChangesPayload>;
 }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -133,6 +136,8 @@ export function ResultsTab({ results: first, replies: firstReplies, draft, deliv
       ) : null}
 
       <Replies replies={replies} />
+
+      {loadChanges ? <ChangeTimelineLoader load={loadChanges} /> : null}
 
       <div style={{ display: "grid", gap: 4 }}>
         <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
