@@ -30,6 +30,7 @@ import { ProfilePanel } from "./profile.js";
 import { NotificationsPage } from "./NotificationsPage.js";
 import { GrowthView, growthAllowed, useGrowthPartners } from "./growth.js";
 import { EconomicsView, economicsAllowed, useMemberEconomics } from "./economics.js";
+import { tabAfterGates } from "./economics-model.js";
 import { HostedView, hostedAllowed, useHostedUsage } from "./hosted.js";
 import { PaperPanel } from "./paper.js";
 import { DecidePanel } from "./decide.js";
@@ -179,11 +180,10 @@ function CockpitPageBody({ context }: PluginPageProps) {
   const view = data.view;
   const isScoped = Boolean(data.raw?.load?.scoped);
   const scopedTab: TabId = isScoped && !(["overview", "paper", "notifications"] as readonly string[]).includes(tab) ? "overview" : tab;
-  // Not the owner: no Member Economics section, even from a `?tab=economics` link (PAR-16398).
-  const economicsGone = scopedTab === "economics" && economics.state.status === "refused";
+  // Not the owner: no nav tab, but a `?tab=economics` link shows a "Not available" card, not Overview (PAR-20254).
   // No Growth Partners route (CRM absent or refused): no tab, even from a `?tab=growth` link, once the answer is in.
   const growthGone = scopedTab === "growth" && growth.state.status === "absent";
-  const effectiveTab: TabId = economicsGone || growthGone ? "overview" : scopedTab;
+  const effectiveTab: TabId = tabAfterGates(scopedTab, { growthGone });
   const memoryTab = effectiveTab === "memory";
   const profileTab = effectiveTab === "profile";
   const maintenanceTab = effectiveTab === "maintenance";

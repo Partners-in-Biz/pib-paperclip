@@ -335,3 +335,11 @@ export function sortRows(rows: EconomicsRow[], key: SortKey, dir: "asc" | "desc"
   });
   return [...people, ...house];
 }
+
+/**
+ * The tab to show once the data gates are answered. A refused economics read keeps the economics tab so
+ * its "Not available" card shows; only an absent Growth route falls back to Overview (PAR-20254).
+ */
+export function tabAfterGates<T extends string>(tab: T, gates: { growthGone: boolean }): T | "overview" {
+  return tab === "growth" && gates.growthGone ? "overview" : tab;
+}

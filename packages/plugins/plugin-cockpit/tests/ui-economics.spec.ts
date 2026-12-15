@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { MEMBER_ECONOMICS_KEY } from "../src/member-economics.js";
 import { revenueWindows, type Bucket, type UsageTotals, type WindowKey, type WindowResult, type WindowUsage } from "../src/member-economics-model.js";
 import { ECONOMICS_DATA_KEY, EconomicsBody, EconomicsView, economicsAllowed, economicsState, isOwnerRefusal, pct, zar } from "../src/ui/economics.js";
-import { economicsView, projectGroups, sortRows, splitView, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
+import { economicsView, projectGroups, sortRows, splitView, tabAfterGates, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
 
 const NOW = new Date("2026-10-15T12:00:00.000Z");
 const bucket = (key: string, zar: number, prior = 0, orig = { clients: 0, zarMinor: 0 }): Bucket => ({ key, zarMinor: zar * 100, priorZarMinor: prior * 100, otherCurrencies: [], clients: [], originated: { clients: orig.clients, zarMinor: orig.zarMinor * 100 } });
@@ -115,6 +115,10 @@ describe("Member Economics page", () => {
     d.cost = { "30d": null, month: null, "90d": null };
     expect(html(d)).toContain("Cost could not be read: costs.by-user.read is not granted");
   });
+  it("a refused read keeps the economics tab so the Not available card shows", () => {
+    expect(tabAfterGates("economics", { growthGone: false })).toBe("economics");
+    expect(tabAfterGates("growth", { growthGone: true })).toBe("overview");
+  });
   it("owner refusal renders only 'not available' and hides the tab", () => {
     const out = renderToStaticMarkup(createElement(EconomicsView, { state: { status: "refused" }, onRetry: () => {} }));
     expect(out).toContain("Not available");
@@ -173,8 +177,9 @@ describe("Member Economics usage views (T5)", () => {
   it("flags a member whose no-client + no-project tokens are over 50%, and not one at or under it", () => {
     expect(splitView({ managedClients: ut(500), otherClients: ut(0), noClient: ut(250), noProject: ut(250), managedRevenueZarMinor: 0 }, 18).flagged).toBe(false);
     expect(splitView({ managedClients: ut(499), otherClients: ut(0), noClient: ut(250), noProject: ut(251), managedRevenueZarMinor: 0 }, 18).flagged).toBe(true);
-    expect(html(withUsage({}, true))).toContain("of tokens went to no client or project");
-    expect(html(withUsage())).not.toContain("went to no client or project");
+    expect(html(withUsage({}, true))).toContain("of tokens went to no client");
+    expect(html(withUsage({}, true))).not.toContain("no client or project");
+    expect(html(withUsage())).not.toContain("went to no client");
   });
   it("pending links: says so, hides the split and the company grouping", () => {
     const d = withUsage({ linksPending: true });

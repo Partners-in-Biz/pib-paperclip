@@ -88,7 +88,7 @@ const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
 function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onToggle: () => void }) {
   return (
     <tr>
-      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}{r.usageSplit?.flagged ? <div style={{ marginTop: 4 }}><Callout>{pct(r.usageSplit.noWorkSharePct, 0)} of tokens went to no client or project</Callout></div> : null}</td>
+      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}{r.usageSplit?.flagged ? <div style={{ marginTop: 4 }}><Callout>{pct(r.usageSplit.noWorkSharePct, 0)} of tokens went to no client</Callout></div> : null}</td>
       <td style={num}>{count(r.tokens)}</td>
       <td style={num}>{count(r.runs)}</td>
       <td style={num}>
@@ -137,7 +137,7 @@ function Split({ r }: { r: EconomicsRow }) {
             })}
           </div>
         ) : null}
-        {r.usageSplit ? <div style={{ fontSize: 11.5, color: tokens.muted, marginTop: 6 }}>Revenue of the clients {r.name} manages: {zar(r.usageSplit.managedRevenueZar)}, shown beside the usage and never added to it.{r.usageSplit.flagged ? ` Over ${NO_WORK_FLAG_PCT}% of tokens went to no client or project.` : ""}</div> : null}
+        {r.usageSplit ? <div style={{ fontSize: 11.5, color: tokens.muted, marginTop: 6 }}>Revenue of the clients {r.name} manages: {zar(r.usageSplit.managedRevenueZar)}, shown beside the usage and never added to it.{r.usageSplit.flagged ? ` Over ${NO_WORK_FLAG_PCT}% of tokens went to no client.` : ""}</div> : null}
       </td>
     </tr>
   );
