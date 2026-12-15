@@ -121,20 +121,30 @@ d("member economics (Postgres)", () => {
     expect(calls).toBe(0);
   });
 
-  it("adds the host's cost report per window and the rate; a failed cost read keeps the revenue and says why", async () => {
+  it("reads cost with one byUserProject call per window and none to byUser; a failed read keeps the revenue and says why", async () => {
     const w = await make();
     const calls: Array<Record<string, unknown>> = [];
-    (w.ctx as unknown as { costs: unknown }).costs = { byUser: async (p: Record<string, unknown>) => (calls.push(p), { activeUserCount: 1, rows: [], team: {} }) };
+    let byUserCalls = 0;
+    const empty = { activeUserCount: 1, rows: [], team: {} };
+    (w.ctx as unknown as { costs: unknown }).costs = {
+      byUser: async () => (byUserCalls++, empty),
+      byUserProject: async (p: Record<string, unknown>) => (calls.push(p), { members: empty, projects: [], projectPrior: [] }),
+    };
     const ok = await read(w);
     expect(calls.map((c) => c.companyId)).toEqual([A, A, A]);
+    expect(byUserCalls).toBe(0);
     expect(calls.every((c) => typeof c.from === "string" && typeof c.to === "string")).toBe(true);
     expect(Object.keys(ok.cost).sort()).toEqual(["30d", "90d", "month"]);
+    expect(ok.windows.every((x: any) => x.usage?.total)).toBe(true);
+    expect(typeof ok.linksPending).toBe("boolean");
+    expect(typeof ok.linksStale).toBe("boolean");
     expect(ok.usdRate).toBeGreaterThan(0);
     expect(ok.costError).toBeNull();
-    (w.ctx as unknown as { costs: unknown }).costs = { byUser: async () => { throw new Error("costs.by-user.read is not granted"); } };
+    (w.ctx as unknown as { costs: unknown }).costs = { byUser: async () => empty, byUserProject: async () => { throw new Error("costs.by-user.read is not granted"); } };
     const failed = await read(w);
     expect(failed.cost["30d"]).toBeNull();
     expect(failed.costError).toMatch(/not granted/);
     expect(failed.windows).toHaveLength(3);
+    expect(failed.windows.every((x: any) => x.usage == null)).toBe(true);
   });
 });

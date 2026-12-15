@@ -263,7 +263,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   // Anyone else gets `{ allowed: false }`, not an error the host would turn into a 502 (PAR-16398).
   ctx.data.register(MEMBER_ECONOMICS_KEY, async (params, context) => {
     const companyId = typeof params.companyId === "string" ? params.companyId : "";
-    return memberEconomicsData(ctx, companyId, context?.actor, env.now());
+    return memberEconomicsData(ctx, companyId, context?.actor, env.now(), env);
   });
   registerBrowserTakeover(env, guard);
 
