@@ -243,7 +243,7 @@ export async function setCampaignStatus(ctx: PluginContext, campaign: Pick<Campa
   );
 }
 
-/** Sets the mode. Only the caller's rule check (kit `agentMaySetMode`, `full` refused until it ships) stands in front of it. */
+/** Sets the mode. Only the caller's rule check (kit `agentMaySetMode`: an agent only lowers) stands in front of it. */
 export async function setCampaignMode(ctx: PluginContext, campaign: Pick<CampaignDraft, "id" | "companyId">, mode: CampaignMode): Promise<boolean> {
   const result = await ctx.db.execute(
     `UPDATE ${table(ctx, "campaigns")} SET autopilot_mode = $3, updated_at = now() WHERE id = $1 AND company_id = $2`,
