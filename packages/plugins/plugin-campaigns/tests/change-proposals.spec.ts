@@ -3,7 +3,8 @@
  * Safe: a proposal a person approves or rejects. Auto, own, no current client: the mechanical check, then the Reviewer's
  * pass, then live; a failed check or no Reviewer goes to a person. Auto on client work refuses. One open change per campaign.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { CAMPAIGNS_ACCESS_TABLE } from "../src/access-table.js";
 import { boot, campaign, CO, enrollment, seed, setRoles, step, type Harness } from "./helpers/harness.js";
 
 const AGENT = { companyId: CO, agentId: "agent-camp" };
@@ -14,7 +15,7 @@ const AGENT_ON_PAGE = { companyId: CO, actor: { type: "agent" as const, agentId:
 const AGENTS = [{ id: "agent-camp", status: "idle" }, { id: "agent-reviewer", status: "idle" }];
 
 type Store = ReturnType<typeof seed>;
-type ToolResult = { data?: Record<string, any>; error?: string };
+type ToolResult = { data?: Record<string, unknown>; error?: string };
 
 /** camp-r: active, by task, tag vip (Ada, Bob, Uma), steps 1 and 2 (A only), Ada enrolled. */
 function running(extra: Record<string, unknown> = {}): Store {
@@ -172,6 +173,26 @@ describe("Auto refuses an agent's B version on client work (Q3, Q7)", () => {
     expect(result.error).toMatch(refusal);
     expect(bRows(s)).toEqual([]);
     expect(s.campaign_changes ?? []).toEqual([]);
+  });
+
+  it("a failed audience read counts as reaching clients: refused, nothing written (fail closed)", async () => {
+    const { harness, store } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const query = harness.ctx.db.query.bind(harness.ctx.db);
+    vi.spyOn(harness.ctx.db, "query").mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("crm_contacts")) throw new Error("CRM read failed");
+      return query(sql, params);
+    });
+    const result = await create(harness, WORDING);
+    expect(result.error).toMatch(/may not add a new version to a running campaign in Auto mode/);
+    expect(bRows(store)).toEqual([]);
+    expect(store.campaign_changes ?? []).toEqual([]);
+  });
+
+  it("deciding and reviewing a change are approve-tier rows", () => {
+    for (const key of ["campaigns.approve-change", "campaigns.reject-change", "tool:review-campaign-change"]) {
+      expect(CAMPAIGNS_ACCESS_TABLE[key], key).toEqual({ resource: "campaigns.campaigns", action: "approve", scoped: true });
+    }
   });
 
   it("a client campaign in Safe: the owner approves only with the client's yes recorded", async () => {
