@@ -584,6 +584,15 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases"],
     // PAR-16414 (M5): before `GET .../:boardId`, which would match it too. A restricted member gets an empty list.
     ["GET", "/api/companies/:companyId/planning-canvases/shared-with-us"],
+    // PAR-19772 (7a templates): also before the `:boardId` rows. Signed-in people only; a personal template is its
+    // owner's alone (404 for everyone else), a restricted member sees and writes only his own personal templates,
+    // and saving a board needs view access through the resolver.
+    ["GET", "/api/companies/:companyId/planning-canvases/templates"],
+    ["GET", "/api/companies/:companyId/planning-canvases/templates/:templateId"],
+    ["PATCH", "/api/companies/:companyId/planning-canvases/templates/:templateId"],
+    ["POST", "/api/companies/:companyId/planning-canvases/templates/:templateId/archive"],
+    ["POST", "/api/companies/:companyId/planning-canvases/from-template"],
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/templates"],
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["PATCH", "/api/companies/:companyId/planning-canvases/:boardId"],
     ["DELETE", "/api/companies/:companyId/planning-canvases/:boardId"],

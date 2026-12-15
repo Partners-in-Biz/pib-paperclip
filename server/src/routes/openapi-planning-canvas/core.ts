@@ -14,6 +14,7 @@ import { PLANNING_CANVAS_FILES_OPENAPI_ROUTES } from "./files.js";
 import { PLANNING_CANVAS_LINKS_OPENAPI_ROUTES } from "./links.js";
 import { PLANNING_CANVAS_SESSIONS_OPENAPI_ROUTES } from "./sessions.js";
 import { PLANNING_CANVAS_SHARING_OPENAPI_ROUTES } from "./sharing.js";
+import { PLANNING_CANVAS_TEMPLATES_OPENAPI_ROUTES } from "./templates.js";
 
 /**
  * OpenAPI entries of the Planning Canvas routes (plan PAR-13925 G). One file
@@ -108,4 +109,5 @@ export const PLANNING_CANVAS_OPENAPI_ROUTES: PlanningCanvasOpenApiRoute[] = [
   ...PLANNING_CANVAS_BLUEPRINTS_OPENAPI_ROUTES,
   ...PLANNING_CANVAS_FILES_OPENAPI_ROUTES,
   ...PLANNING_CANVAS_SESSIONS_OPENAPI_ROUTES,
+  ...PLANNING_CANVAS_TEMPLATES_OPENAPI_ROUTES,
 ];

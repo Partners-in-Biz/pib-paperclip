@@ -3298,6 +3298,13 @@
       "when": 1796968000000,
       "tag": "0472_planning_canvas_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 473,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0473_planning_canvas_templates",
+      "breakpoints": true
     }
   ]
 }

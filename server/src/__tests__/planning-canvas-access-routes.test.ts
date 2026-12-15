@@ -37,6 +37,7 @@ import { planningCanvasUnfurlRoutes } from "../routes/planning-canvas-unfurl.js"
 import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-blueprints.js";
 import { planningCanvasLinkRoutes } from "../routes/planning-canvas-links.js";
 import { planningCanvasFileRoutes } from "../routes/planning-canvas-files.js";
+import { planningCanvasTemplateRoutes } from "../routes/planning-canvas-templates.js";
 import type { StorageService } from "../storage/types.js";
 import { planningCanvasSessionRoutes } from "../routes/planning-canvas-sessions.js";
 import { createStorageService } from "../storage/service.js";
@@ -89,6 +90,11 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/files
  *   /api/companies/:companyId/planning-canvases/from-blueprint
  *   /api/companies/:companyId/planning-canvases/shared-with-us
+ *   /api/companies/:companyId/planning-canvases/templates
+ *   /api/companies/:companyId/planning-canvases/templates/:templateId
+ *   /api/companies/:companyId/planning-canvases/templates/:templateId/archive
+ *   /api/companies/:companyId/planning-canvases/from-template
+ *   /api/companies/:companyId/planning-canvases/:boardId/templates
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares
  *   /api/companies/:companyId/planning-canvases/:boardId/partner-shares/:partnerCompanyId
  *   /api/companies/:companyId/planning-canvases/:boardId/ice-servers
@@ -158,6 +164,7 @@ const base = (ctx: Ctx) => `/api/companies/${ctx.companyId}/planning-canvases`;
 const board = (ctx: Ctx) => `${base(ctx)}/${ctx.boardId}`;
 const P = "/api/companies/:companyId/planning-canvases";
 const opBody = { ops: [{ op: "add", item: { itemType: "node", key: "n1", kind: "sticky", x: 0, y: 0, width: 100, height: 80, zIndex: 1, color: "yellow", title: "x", content: "" } }] };
+const TEMPLATE_ID = "00000000-0000-4000-8000-0000000000a7";
 /** Every canvas route. The sweep test proves this list equals the handlers. */
 const DENIAL_ROUTES: DenialRoute[] = [
   { method: "GET", path: P, url: base },
@@ -197,6 +204,13 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "POST", path: `${P}/from-blueprint`, url: (ctx) => `${base(ctx)}/from-blueprint`, body: { blueprintId: "retro", idempotencyKey: "k" } },
   // M5 partner Canvases (PAR-16414). `grantId` doubles as the partner company id.
   { method: "GET", path: `${P}/shared-with-us`, url: (ctx) => `${base(ctx)}/shared-with-us` },
+  // 7a templates (PAR-19772). A fixed template id: the collection contexts have no `grantId`.
+  { method: "GET", path: `${P}/templates`, url: (ctx) => `${base(ctx)}/templates` },
+  { method: "GET", path: `${P}/templates/:templateId`, url: (ctx) => `${base(ctx)}/templates/${TEMPLATE_ID}` },
+  { method: "PATCH", path: `${P}/templates/:templateId`, url: (ctx) => `${base(ctx)}/templates/${TEMPLATE_ID}`, body: { name: "x" } },
+  { method: "POST", path: `${P}/templates/:templateId/archive`, url: (ctx) => `${base(ctx)}/templates/${TEMPLATE_ID}/archive` },
+  { method: "POST", path: `${P}/from-template`, url: (ctx) => `${base(ctx)}/from-template`, body: { templateId: "00000000-0000-4000-8000-000000000000", idempotencyKey: "k" } },
+  { method: "POST", path: `${P}/:boardId/templates`, url: (ctx) => `${board(ctx)}/templates`, body: { scope: "personal", name: "T" } },
   { method: "GET", path: `${P}/:boardId/partner-shares`, url: (ctx) => `${board(ctx)}/partner-shares` },
   { method: "PUT", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}`, body: { access: "view" } },
   { method: "DELETE", path: `${P}/:boardId/partner-shares/:partnerCompanyId`, url: (ctx) => `${board(ctx)}/partner-shares/${ctx.grantId}` },
@@ -313,6 +327,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
     }));
     const api = express.Router();
     api.use(memberRestrictionRouteGuard(db));
+    api.use(planningCanvasTemplateRoutes(db));
     api.use(planningCanvasRoutes(db));
     api.use(planningCanvasSharingRoutes(db));
     api.use(planningCanvasCommentRoutes(db));

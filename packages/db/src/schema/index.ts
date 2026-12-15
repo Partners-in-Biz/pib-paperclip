@@ -288,6 +288,7 @@ export { planningCanvasComments } from "./planning_canvas_comments.js";
 export { planningCanvasAgentGrants } from "./planning_canvas_agent_grants.js";
 export { planningCanvasOpBatches } from "./planning_canvas_op_batches.js";
 export { planningCanvasPartnerShares } from "./planning_canvas_partner_shares.js";
+export { planningCanvasTemplates } from "./planning_canvas_templates.js";
 export {
   planningCanvasInviteLinks,
   planningCanvasSessions,
