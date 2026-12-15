@@ -126,6 +126,71 @@ describe("the report as documents", () => {
   });
 });
 
+describe("the Outstanding section", () => {
+  const narrative = { summary: "A steady month with every request answered the same day and no surprises.", highlights: [], next: ["Launch the new landing page"], outstanding: ["Booking form on the contact page, agreed in November"] };
+  const invoices = [
+    { number: "INV-0041", amount: "R 2,300.00", dueDate: "2026-11-30", overdue: true },
+    { number: "INV-0042", amount: "R 1,500.00", dueDate: "2026-12-31", overdue: false },
+  ];
+
+  it("lists the open and the overdue invoice and the agreed open work, in Markdown and HTML", () => {
+    const md = renderClientMarkdown(data({ outstandingInvoices: invoices }), narrative);
+    expect(md).toContain("## Outstanding\n- Invoice INV-0041: R 2,300.00, due 30 November 2026 (overdue)\n- Invoice INV-0042: R 1,500.00, due 31 December 2026\n- Booking form on the contact page, agreed in November\n");
+    expect(md).not.toContain("INV-0042: R 1,500.00, due 31 December 2026 (overdue)");
+    expect(md).not.toContain("Nothing outstanding.");
+    const html = renderHtml(data({ outstandingInvoices: invoices }), narrative);
+    expect(html).toContain(">Outstanding</h2>");
+    expect(html).toContain("Invoice INV-0041: R 2,300.00, due 30 November 2026 (overdue)");
+    expect(html).toContain("Invoice INV-0042: R 1,500.00, due 31 December 2026</li>");
+    expect(html).toContain("Booking form on the contact page");
+  });
+
+  it("is always there: with no open invoice and no agreed work it says Nothing outstanding.", () => {
+    expect(renderClientMarkdown(data({ outstandingInvoices: [] }), EMPTY_NARRATIVE)).toContain("## Outstanding\nNothing outstanding.");
+    // A report stored before the section existed has neither field.
+    expect(renderClientMarkdown(data(), { summary: "", highlights: [], next: [] })).toContain("## Outstanding\nNothing outstanding.");
+    expect(renderHtml(data(), EMPTY_NARRATIVE)).toMatch(/>Outstanding<\/h2><p[^>]*>Nothing outstanding\.<\/p>/);
+  });
+
+  it("never carries internal data: ticket titles, costs, tokens, health or what is missing stay out of the client copy", () => {
+    const md = renderClientMarkdown(data({ outstandingInvoices: invoices }), narrative);
+    const html = renderHtml(data({ outstandingInvoices: invoices }), narrative);
+    const outstanding = md.slice(md.indexOf("## Outstanding"));
+    for (const doc of [md, html, outstanding]) expect(doc).not.toMatch(/PAR-12|PAR-14|Fix the header menu|New landing page|\$3\.50|tokens|62 of 100|Email campaigns|list-campaigns/);
+    // The internal copy still has them, after the client part.
+    expect(renderInternalMarkdown(data({ outstandingInvoices: invoices }), narrative)).toMatch(/## Outstanding[\s\S]*## Internal: not sent to the client[\s\S]*PAR-12/);
+  });
+
+  it("build-client-report takes the invoices Billing listed, marks the overdue one, and keeps Billing missing until they are checked", async () => {
+    const booted = await bootReport();
+    const { harness, store } = booted;
+    const before = await tool<Record<string, any>>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(before.missing.map((m: any) => m.module)).toContain("billing");
+    expect(store.client_reports![0]!.markdown).toContain("## Outstanding\nNothing outstanding.");
+    await tool(harness, "record-client-signal", { client: "company:acme", module: "billing", period: PERIOD, headline: [{ label: "Invoices open", value: "2" }], openInvoices: [
+      { number: "INV-0041", amountMinor: 230_000, currency: "ZAR", dueDate: "2020-01-15" },
+      { number: "INV-0042", amountMinor: 150_000, currency: "ZAR", dueDate: "2099-01-31" },
+    ] });
+    await tool(harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary: "A steady month with every request answered the same day and no surprises.", outstanding: ["Booking form on the contact page"] });
+    const after = await tool<Record<string, any>>(harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(after.missing.map((m: any) => m.module)).not.toContain("billing");
+    const md = store.client_reports![0]!.markdown;
+    expect(md).toContain("- Invoice INV-0041: R 2,300.00, due 15 January 2020 (overdue)");
+    expect(md).toContain("- Invoice INV-0042: R 1,500.00, due 31 January 2099\n- Booking form on the contact page");
+    expect(md).not.toContain("PAR-12");
+    expect(store.client_reports![0]!.html).toContain("INV-0041: R 2,300.00, due 15 January 2020 (overdue)");
+  });
+
+  it("an empty openInvoices list means Billing was checked: nothing is missing and nothing is outstanding", async () => {
+    const booted = await bootReport();
+    await tool(booted.harness, "record-client-signal", { client: "company:acme", module: "billing", period: PERIOD, openInvoices: [] });
+    const built = await tool<Record<string, any>>(booted.harness, "build-client-report", { client: "company:acme", period: PERIOD });
+    expect(built.missing.map((m: any) => m.module)).not.toContain("billing");
+    expect(booted.store.client_reports![0]!.markdown).toContain("## Outstanding\nNothing outstanding.");
+    await expect(toolRaw(booted.harness, "record-client-signal", { client: "company:acme", module: "seo", period: PERIOD, openInvoices: [] })).resolves.toMatchObject({ error: expect.stringMatching(/belong to module billing/) });
+  });
+});
+
 describe("the client's own form notifications", () => {
   it("are recognised, and real mail is not", () => {
     for (const body of ["New enquiry from Willem Prinsloo Name: Willem Email: w@x.test", "New contact form submission\n\nName: x", "Contact form: Jane", "Website enquiry from Jane", "New lead from your website", "New message from your website"]) expect(isFormNotification(body), body).toBe(true);
@@ -170,7 +235,8 @@ describe("build-client-report", () => {
     expect(result).toMatchObject({ status: "built", created: true, period: PERIOD, narrativeWritten: false, workDone: 2 });
     const titles = result.sections.map((s: any) => s.title);
     expect(titles).toEqual(expect.arrayContaining(["Support", "Enquiries for your business", "Billing", "Our work together"]));
-    expect(result.missing.map((m: any) => m.module)).toEqual(["seo", "social"]);
+    // Billing stays missing until its open invoices are checked, even when the CRM saw a payment (the Outstanding section).
+    expect(result.missing.map((m: any) => m.module)).toEqual(["seo", "social", "billing"]);
     expect(result.missing[0]).toMatchObject({ plugin: "partnersinbiz.seo", tools: expect.arrayContaining(["get-sprint", "gsc-query"]) });
     const rec = booted.store.client_reports![0]!;
     expect(rec).toMatchObject({ client_kind: "company", client_ref: "acme", period: PERIOD, status: "built" });
@@ -396,7 +462,7 @@ describe("writing and sending the report", () => {
     expect((await toolRaw(booted.harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary: "Good." })).error).toMatch(/at least 40 characters/);
     const saved = await tool<Record<string, any>>(booted.harness, "set-report-narrative", { client: "company:acme", period: PERIOD, summary, highlights: ["Position 4"], next: ["Landing page"] });
     expect(saved).toMatchObject({ narrativeSaved: true });
-    expect(booted.store.client_reports![0]!.narrative).toEqual({ summary, highlights: ["Position 4"], next: ["Landing page"] });
+    expect(booted.store.client_reports![0]!.narrative).toEqual({ summary, highlights: ["Position 4"], next: ["Landing page"], outstanding: [] });
     expect(booted.store.client_reports![0]!.html).toContain("September was a strong month");
   });
 

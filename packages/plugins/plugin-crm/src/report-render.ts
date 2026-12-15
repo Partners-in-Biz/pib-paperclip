@@ -42,13 +42,15 @@ export interface ReportData {
   missing: MissingModule[];
   /** Requests the client still owes us, for "what we need from you". */
   waitingOnClient: Array<{ title: string; days: number }>;
+  /** The client's unpaid invoices from Billing, for "Outstanding"; overdue when the due date had passed at build time. Older reports have none. */
+  outstandingInvoices?: Array<{ number: string; amount: string; dueDate: string | null; overdue: boolean }>;
   /** Internal only. */
   workDone: { count: number; titles: string[] };
   effort: { issues: number; costCents: number; inputTokens: number; outputTokens: number } | null;
   health: { score: number; band: string } | null;
 }
 
-export const EMPTY_NARRATIVE: ReportNarrative = { summary: "", highlights: [], next: [] };
+export const EMPTY_NARRATIVE: ReportNarrative = { summary: "", highlights: [], next: [], outstanding: [] };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -95,6 +97,14 @@ export function currentPeriod(now: Date): string {
 
 const line = (l: SignalLine) => `${l.label}: ${l.value}${l.delta ? ` (${l.delta})` : ""}`;
 
+export const NOTHING_OUTSTANDING = "Nothing outstanding.";
+
+/** The lines of the always-present "Outstanding" section: unpaid invoices first, then the agreed open work the agent wrote. */
+export function outstandingLines(data: ReportData, narrative: ReportNarrative): string[] {
+  const invoices = (data.outstandingInvoices ?? []).map((inv) => `Invoice ${inv.number}: ${inv.amount}${inv.dueDate ? `, due ${formatExpiryDate(inv.dueDate) ?? inv.dueDate}` : ""}${inv.overdue ? " (overdue)" : ""}`);
+  return [...invoices, ...(narrative.outstanding ?? [])];
+}
+
 /** Up to six numbers from the sections, one or two per section, for the top of the report. */
 export function atAGlance(sections: ReportSection[]): SignalLine[] {
   const out: SignalLine[] = [];
@@ -124,6 +134,8 @@ export function renderClientMarkdown(data: ReportData, narrative: ReportNarrativ
     out.push("");
   }
   if (data.waitingOnClient.length) out.push("## What we need from you", ...data.waitingOnClient.map((w) => `- ${w.title} (asked ${w.days} day${w.days === 1 ? "" : "s"} ago)`), "");
+  const outstanding = outstandingLines(data, narrative);
+  out.push("## Outstanding", ...(outstanding.length ? outstanding.map((o) => `- ${o}`) : [NOTHING_OUTSTANDING]), "");
   if (narrative.next.length) out.push("## Next month", ...narrative.next.map((n) => `- ${n}`), "");
   out.push("Questions about any of this? Reply to this email and we will answer within a working day.");
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
@@ -142,7 +154,7 @@ export function renderInternalMarkdown(data: ReportData, narrative: ReportNarrat
       out.push(`- **${m.title}** (${m.plugin}): call ${m.tools.map((t) => `\`${t}\``).join(", ")} for this client and this month: ${m.ask}. Then \`record-client-signal\` with module \`${m.module}\`, period \`${data.period}\`, the headline numbers and a few bullets.`);
     }
   }
-  if (!narrative.summary.trim()) out.push("", "### The summary is not written", "Write 3 to 5 plain sentences on how the month went, then `set-report-narrative` (summary, highlights, next).");
+  if (!narrative.summary.trim()) out.push("", "### The summary is not written", "Write 3 to 5 plain sentences on how the month went, then `set-report-narrative` (summary, highlights, next, outstanding).");
   if (data.workDone.count) {
     out.push("", `### Work completed in the client's project (${data.workDone.count})`, ...data.workDone.titles.map((t) => `- ${t}`));
     if (data.workDone.count > data.workDone.titles.length) out.push(`- ... and ${data.workDone.count - data.workDone.titles.length} more`);
@@ -181,6 +193,7 @@ function heading(text: string): string {
 /** The branded page: a header band, the summary, the numbers in tiles, one block per module. Inline styles only. */
 export function renderHtml(data: ReportData, narrative: ReportNarrative): string {
   const glance = atAGlance(data.sections);
+  const outstanding = outstandingLines(data, narrative);
   const tiles = glance
     .map((l) => `<td style="width:33%;padding:6px"><div style="background:#f6f8fa;border-radius:8px;padding:12px 14px"><div style="font-size:12px;color:${MUTED}">${escapeHtml(l.label)}</div><div style="font-size:22px;font-weight:700;color:${NAVY};margin-top:2px">${escapeHtml(l.value)}</div>${l.delta ? `<div style="font-size:12px;color:${ACCENT};margin-top:2px">${escapeHtml(l.delta)}</div>` : ""}</div></td>`);
   const rows: string[] = [];
@@ -199,6 +212,7 @@ export function renderHtml(data: ReportData, narrative: ReportNarrative): string
     narrative.highlights.length ? `${heading("Highlights")}${ul(narrative.highlights)}` : "",
     sections,
     data.waitingOnClient.length ? `${heading("What we need from you")}${ul(data.waitingOnClient.map((w) => `${w.title} (asked ${w.days} day${w.days === 1 ? "" : "s"} ago)`))}` : "",
+    `${heading("Outstanding")}${outstanding.length ? ul(outstanding) : `<p style="margin:6px 0 0;font-size:14px;color:${INK}">${NOTHING_OUTSTANDING}</p>`}`,
     narrative.next.length ? `${heading("Next month")}${ul(narrative.next)}` : "",
     `<p style="margin:26px 0 0;font-size:13px;color:${MUTED}">Questions about any of this? Reply to this email and we will answer within a working day.</p>`,
     `</div></div></div>`,

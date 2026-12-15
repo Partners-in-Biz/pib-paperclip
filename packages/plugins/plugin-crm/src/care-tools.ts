@@ -54,7 +54,7 @@ export const CARE_TOOLS: PluginToolDeclaration[] = [
     name: "record-client-signal",
     displayName: "Record client signal",
     description:
-      "Put a module's numbers for one client in the monthly report (and, with no period, in the health score). Read them with that module's own tools first (the report issue names which), then record the headline numbers and a few plain bullets. Use period for a month's report; leave it out for the client's current state (SEO sprint health 0-100, overdue invoices).",
+      "Put a module's numbers for one client in the monthly report (and, with no period, in the health score). Read them with that module's own tools first (the report issue names which), then record the headline numbers and a few plain bullets. Use period for a month's report; leave it out for the client's current state (SEO sprint health 0-100, overdue invoices). For module billing always send openInvoices from partnersinbiz.billing:list-open-invoices (an empty list when nothing is open): they fill the report's Outstanding section, overdue ones marked.",
     parametersSchema: schema(["client", "module"], {
       client: P.client,
       module: oneOf([...REPORT_MODULES, "other"], "Which module the numbers are from."),
@@ -65,6 +65,11 @@ export const CARE_TOOLS: PluginToolDeclaration[] = [
         type: "object",
         description: "Health inputs for the score: seo sprint health score (0-100, 100 best), billing overdueCount and overdueMinor.",
         properties: { score: int("0 to 100, 100 best (SEO sprint health).", { minimum: 0, maximum: 100 }), overdueCount: int("Invoices overdue now.", { minimum: 0 }), overdueMinor: int("Amount overdue in minor units (cents).", { minimum: 0 }), currency: text("3-letter currency code."), note: text("One line of context.") },
+      } as JsonSchema,
+      openInvoices: {
+        type: "array",
+        description: "Module billing only: every unpaid invoice of this client (up to 20), for the report's Outstanding section. An empty list means none is open.",
+        items: { type: "object", required: ["number", "amountMinor"], properties: { number: text("Invoice number, e.g. INV-0042."), amountMinor: int("What is still to pay, in minor units (cents).", { minimum: 1 }), currency: text("3-letter currency code (default ZAR)."), dueDate: text("Due date, YYYY-MM-DD.") } },
       } as JsonSchema,
       note: text("One line shown under the section."),
     }),
@@ -84,13 +89,14 @@ export const CARE_TOOLS: PluginToolDeclaration[] = [
     name: "set-report-narrative",
     displayName: "Write the report summary",
     description:
-      "Write the words of the report: a summary of how the month went (3 to 5 plain, honest sentences), the highlights the client will care about, and what happens next month. Never paste internal ticket titles or costs. The report is re-rendered with it.",
+      "Write the words of the report: a summary of how the month went (3 to 5 plain, honest sentences), the highlights the client will care about, what happens next month, and the agreed open work for the always-present Outstanding section (unpaid invoices come from Billing via record-client-signal openInvoices; with neither the section says \"Nothing outstanding.\"). Never paste internal ticket titles, costs or agent names. The report is re-rendered with it.",
     parametersSchema: schema(["client", "summary"], {
       client: P.client,
       period: P.period,
       summary: text("3 to 5 plain sentences on how the month went for the client. At least 40 characters."),
       highlights: textList("Up to 6 things that went well or mattered, each one sentence."),
       next: textList("Up to 6 things planned for next month, each one sentence."),
+      outstanding: textList("Up to 8 lines for the Outstanding section: work agreed with the client that is still open, and the next priorities, each one plain sentence. Not invoices (those come from Billing). Leave out when nothing is open."),
     }),
   },
   {

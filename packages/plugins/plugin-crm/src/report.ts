@@ -21,7 +21,7 @@
  * role and serving the CRM's reports would need new infrastructure. The report travels in the email.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { wakeIssue } from "@partnersinbiz/pib-plugin-kit";
+import { formatMoneyMinor, wakeIssue } from "@partnersinbiz/pib-plugin-kit";
 import { saveReportCopy } from "./report-copy.js";
 import { isCanaryId } from "./canary-flag.js";
 import { clientContacts, clientInfo, clientProjectOf, customerClients, hasActiveService, isInternalClient, logOnClient, pickRecipient, type ClientInfo } from "./care-clients.js";
@@ -224,10 +224,16 @@ export async function gatherReportData(ctx: PluginContext, companyId: string, in
     sections.push({ module: "contact", title: "Our work together", source: "crm", headline: [...(contactKinds ? [{ label: "Calls and meetings", value: String(contactKinds), delta: null as string | null }] : []), ...(emails ? [{ label: "Emails exchanged", value: String(emails), delta: null as string | null }] : [])], bullets: [] });
   }
 
+  // Outstanding: the unpaid invoices Billing listed (this month's signal, else the client's current state). Billing counts as
+  // missing until someone checked them, even when the CRM saw payments, so every report's Outstanding section is filled.
+  const openInvoices = signalFor(signals, "billing", period)?.payload.openInvoices ?? signalFor(signals, "billing", "")?.payload.openInvoices;
+  const today = new Date(now.getTime() + 2 * 3_600_000).toISOString().slice(0, 10);
+  const outstandingInvoices = (openInvoices ?? []).map((inv) => ({ number: inv.number, amount: formatMoneyMinor(inv.amountMinor, inv.currency), dueDate: inv.dueDate, overdue: inv.dueDate !== null && inv.dueDate < today }));
+
   // What the services say should have numbers but nobody sent.
   const expected = expectedModules(profile?.services ?? []);
   const missing: MissingModule[] = expected
-    .filter((module) => !have.has(module) && MODULE_TOOLS[module])
+    .filter((module) => (!have.has(module) || (module === "billing" && !openInvoices)) && MODULE_TOOLS[module])
     .map((module) => ({ module, title: MODULE_TITLES[module] ?? module, plugin: MODULE_TOOLS[module]!.plugin, tools: MODULE_TOOLS[module]!.tools, ask: MODULE_TOOLS[module]!.ask }));
 
   const waitingOnClient = actions.filter((a) => a.status === "waiting" || a.status === "replied").map((a) => ({ title: a.title, days: Math.max(0, Math.floor((now.getTime() - Date.parse(a.requestedAt ?? now.toISOString())) / DAY_MS)) }));
@@ -265,6 +271,7 @@ export async function gatherReportData(ctx: PluginContext, companyId: string, in
     sections,
     missing,
     waitingOnClient,
+    outstandingInvoices,
     workDone: work,
     effort,
     health: health ? { score: health.score, band: health.band } : null,
@@ -429,7 +436,7 @@ export async function setReportNarrativeTool(ctx: PluginContext, viewer: Viewer,
   const period = periodParam(params.period, new Date());
   const summary = typeof params.summary === "string" ? params.summary.trim().slice(0, 1500) : "";
   const list = (value: unknown, max: number) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").map((item) => item.trim().slice(0, 300)).filter(Boolean).slice(0, max) : []);
-  const narrative: ReportNarrative = { summary, highlights: list(params.highlights, 6), next: list(params.next, 6) };
+  const narrative: ReportNarrative = { summary, highlights: list(params.highlights, 6), next: list(params.next, 6), outstanding: list(params.outstanding, 8) };
   if (summary.length < 40) throw new CrmError("summary is the heart of the report: write 3 to 5 plain sentences (at least 40 characters) on how the month went for the client");
   const existing = await getReport(ctx, viewer.companyId, client, period);
   if (existing && (existing.status === "sent" || existing.status === "dry_run")) throw new CrmError("This report was already sent; its words cannot change.");
@@ -673,7 +680,8 @@ function reportIssueDescription(data: ReportData, info: ClientInfo, link: string
     "**Your steps:**",
     `1. Record the missing numbers above (\`record-client-signal\`), or leave a module out when the client does not use it.`,
     `2. \`build-client-report\` (client, period \`${data.period}\`) to pull them in. Add \`dryRun\` true to look first; it is safe to run again.`,
-    "3. Write the summary with `set-report-narrative`: 3 to 5 plain sentences on how the month went, highlights the client will care about, and what happens next month. Honest, no jargon, no internal ticket titles.",
+    "3. Write the summary with `set-report-narrative`: 3 to 5 plain sentences on how the month went, highlights the client will care about, what happens next month, and `outstanding`: the work agreed with the client that is still open and the next priorities, in plain words. Honest, no jargon, no internal ticket titles, costs or agent names.",
+    "   The report always has an **Outstanding** section: the unpaid invoices from Billing (record them with `record-client-signal`, module `billing`, `openInvoices` from `partnersinbiz.billing:list-open-invoices`; an empty list when nothing is open) and your `outstanding` lines. With neither it says \"Nothing outstanding.\"",
     "4. `send-client-report`. It drafts the email with the report as its body and opens an approval; a person approves, then the Mailbox sends it. You cannot send it yourself.",
     "5. When you are told it was sent, mark this issue done. If there is genuinely nothing to report, `skip-client-report` with the reason.",
     "",
