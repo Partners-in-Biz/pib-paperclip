@@ -14,6 +14,7 @@ import {
   issueComments,
   issues,
   planningCanvases,
+  planningCanvasItems,
   planningCanvasSidekicks,
   principalPermissionGrants,
 } from "@paperclipai/db";
@@ -60,6 +61,7 @@ describe("planning canvas sidekicks database support", () => {
   const ADMIN = `admin-${randomUUID()}`;
   const MEMBER = `member-${randomUUID()}`;
   const RESTRICTED = `restricted-${randomUUID()}`;
+  const RESTRICTED_ADMIN = `restricted-admin-${randomUUID()}`;
   const OTHERCO = `otherco-${randomUUID()}`;
 
   const as = (userId: string) => ({ "x-test-session": userId, origin: "http://localhost" });
@@ -116,7 +118,7 @@ describe("planning canvas sidekicks database support", () => {
     Y = y!.id;
     X = x!.id;
     const now = new Date();
-    const people = [OWNER, ADMIN, MEMBER, RESTRICTED, OTHERCO];
+    const people = [OWNER, ADMIN, MEMBER, RESTRICTED, RESTRICTED_ADMIN, OTHERCO];
     await db.insert(authUsers).values(people.map((id) => ({ id, name: id, email: `${id}@example.test`, emailVerified: true, createdAt: now, updatedAt: now })));
     const [a] = await db.insert(agents).values({ companyId: Y, name: "Agent A", role: "engineer", adapterType: "process", status: "idle" }).returning();
     agentA = a!.id;
@@ -125,6 +127,7 @@ describe("planning canvas sidekicks database support", () => {
       { companyId: Y, principalType: "user", principalId: ADMIN, status: "active", membershipRole: "admin" },
       { companyId: Y, principalType: "user", principalId: MEMBER, status: "active", membershipRole: "operator" },
       { companyId: Y, principalType: "user", principalId: RESTRICTED, status: "active", membershipRole: "operator", restricted: true, restrictedAgentIds: [agentA] },
+      { companyId: Y, principalType: "user", principalId: RESTRICTED_ADMIN, status: "active", membershipRole: "admin", restricted: true },
       { companyId: X, principalType: "user", principalId: OTHERCO, status: "active", membershipRole: "owner" },
     ]);
     await db.insert(principalPermissionGrants).values([OWNER, ADMIN, MEMBER].map((principalId) => ({
@@ -175,6 +178,7 @@ describe("planning canvas sidekicks database support", () => {
       ["admin", () => ADMIN, 201],
       ["member", () => MEMBER, 403],
       ["restricted member", () => RESTRICTED, 403],
+      ["restricted admin", () => RESTRICTED_ADMIN, 403],
     ] as const)("create: %s", async (_label, who, expected) => {
       const before = await db.select().from(planningCanvasSidekicks).where(eq(planningCanvasSidekicks.companyId, Y));
       const res = await request(app).post(S()).set(as(who())).send(valid());
@@ -192,6 +196,7 @@ describe("planning canvas sidekicks database support", () => {
       ["admin", () => ADMIN, 200],
       ["member", () => MEMBER, 403],
       ["restricted member", () => RESTRICTED, 403],
+      ["restricted admin", () => RESTRICTED_ADMIN, 403],
     ] as const)("edit and archive: %s", async (_label, who, expected) => {
       const row = await preset({ name: `Edit ${randomUUID().slice(0, 4)}` });
       const patch = await request(app).patch(`${S()}/${row.id}`).set(as(who())).send({ name: "Renamed", defaultFormat: "table" });
@@ -212,6 +217,7 @@ describe("planning canvas sidekicks database support", () => {
       const headers = { authorization: `Bearer ${createLocalAgentJwt(agentA, Y, "process", run!.id, OWNER)}` };
       const row = await preset();
       for (const res of [
+        await request(app).get(S()).set(headers),
         await request(app).post(S()).set(headers).send(valid()),
         await request(app).patch(`${S()}/${row.id}`).set(headers).send({ name: "x" }),
         await request(app).post(`${S()}/${row.id}/archive`).set(headers),
@@ -309,22 +315,25 @@ describe("planning canvas sidekicks database support", () => {
       expect(await storedComments(board.id)).toEqual([]);
     });
 
-    it("instruction plus text over the comment limit is 422, never cut", async () => {
-      const row = await preset({ instruction: "x\n".repeat(1000).trim() });
+    it("instruction plus text plus context keys over the comment limit is 422, never cut", async () => {
+      // 2,000-character instruction of 1,999 quoted lines (~6,000), 9,990-character text, 50 keys of 100 characters (~5,200): ~21,400.
+      const row = await preset({ instruction: `a${"\n".repeat(1998)}a` });
       const board = await makeBoard();
-      // 9,990 characters pass the chat schema alone; the quote (2 characters a line) pushes the whole over 20,000.
+      const keys = Array.from({ length: 50 }, (_, n) => `${String(n).padStart(2, "0")}${"k".repeat(98)}`);
+      const now = new Date();
+      await db.insert(planningCanvasItems).values(keys.map((itemKey, n) => ({
+        companyId: Y, boardId: board.id, itemKey, itemType: "node" as const, kind: "sticky" as const,
+        data: { kind: "sticky", x: n, y: 0, width: 100, height: 80, zIndex: n, color: "yellow", title: "t", content: "" } as never,
+        zIndex: n, revision: 1, createdAt: now, updatedAt: now,
+      })));
       const text = "t".repeat(9990);
-      const over = await chat(MEMBER, board.id, { sidekickId: row.id, body: text });
-      const composed = planningCanvasChatCommentBody(planningCanvasSidekickChatText(row, text), "x".repeat(60), { itemKeys: [], frameKey: null });
-      if (composed.length > PLANNING_CANVAS_SIDEKICK_LIMITS.chatCommentBodyMaxLength) {
-        expect(over.status, over.text).toBe(422);
-        expect(over.body.details.code).toBe("canvas_chat_body_too_long");
-        expect(await storedComments(board.id)).toEqual([]);
-      } else {
-        expect(over.status, over.text).toBe(201);
-      }
-      // The same text without a Sidekick is unchanged (the schema cap alone).
-      expect((await chat(MEMBER, board.id, { body: text })).status).toBe(201);
+      const over = await chat(MEMBER, board.id, { sidekickId: row.id, body: text, context: { itemKeys: keys } });
+      expect(over.status, over.text).toBe(422);
+      expect(over.body.details.code).toBe("canvas_chat_body_too_long");
+      expect(await storedComments(board.id)).toEqual([]);
+      // The same text and keys without a Sidekick are unchanged (under the cap).
+      const plain = await chat(MEMBER, board.id, { body: text, context: { itemKeys: keys } });
+      expect(plain.status, plain.text).toBe(201);
     });
   });
 });
