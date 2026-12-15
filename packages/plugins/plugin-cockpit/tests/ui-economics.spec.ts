@@ -2,9 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MEMBER_ECONOMICS_KEY } from "../src/member-economics.js";
-import { revenueWindows, type Bucket, type WindowKey, type WindowResult } from "../src/member-economics-model.js";
+import { revenueWindows, type Bucket, type UsageTotals, type WindowKey, type WindowResult, type WindowUsage } from "../src/member-economics-model.js";
 import { ECONOMICS_DATA_KEY, EconomicsBody, EconomicsView, economicsAllowed, economicsState, isOwnerRefusal, pct, zar } from "../src/ui/economics.js";
-import { economicsView, sortRows, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
+import { economicsView, projectGroups, sortRows, splitView, trendOf, type EconomicsData } from "../src/ui/economics-model.js";
 
 const NOW = new Date("2026-10-15T12:00:00.000Z");
 const bucket = (key: string, zar: number, prior = 0, orig = { clients: 0, zarMinor: 0 }): Bucket => ({ key, zarMinor: zar * 100, priorZarMinor: prior * 100, otherCurrencies: [], clients: [], originated: { clients: orig.clients, zarMinor: orig.zarMinor * 100 } });
@@ -140,5 +140,78 @@ describe("Member Economics page", () => {
     expect(zar(-5245)).toBe("-R5,245.00");
     expect(pct(null)).toBe("n/a");
     expect(pct(12.345)).toBe("12.3%");
+  });
+});
+
+
+const ut = (tokens: number, runs = 1, billedCents = 0): UsageTotals => ({ inputTokens: tokens, cachedInputTokens: 0, outputTokens: 0, tokens, runs, billedCents, notionalCents: 0 });
+const usage = (): WindowUsage => ({
+  byProject: [
+    { projectId: "p1", projectName: "Alpha", clientRef: "company:c1", clientName: "Acme", usage: ut(900, 3, 500), priorBilledCents: 250 },
+    { projectId: "p2", projectName: "Loose", clientRef: null, clientName: null, usage: ut(300, 2, 100), priorBilledCents: 0 },
+    { projectId: null, projectName: null, clientRef: null, clientName: null, usage: ut(100, 1, 50), priorBilledCents: null },
+  ],
+  byCompany: { clients: [{ clientRef: "company:c1", name: "Acme", accountOwner: "u1", revenueZarMinor: 500_000, projectCount: 1, usage: ut(900, 3, 500), carriedBy: [{ userId: "u1", usage: ut(900, 3, 500) }] }], noClient: ut(300, 2, 100), noProject: ut(100, 1, 50) },
+  total: ut(1300, 6, 650), formerUsage: ut(0, 0), unattributedUsage: ut(0, 0), externalNoProjectCents: 1234, priorBilledCents: 250,
+});
+const withUsage = (over: Partial<EconomicsData> = {}, noWork = false): EconomicsData => {
+  const d = data(over);
+  d.windows = d.windows.map((w) => ({
+    ...w,
+    usage: usage(),
+    members: w.members.map((m) => (m.key === "u1" ? { ...m, usageSplit: { managedClients: ut(noWork ? 100 : 800), otherClients: ut(50), noClient: ut(noWork ? 600 : 100), noProject: ut(noWork ? 250 : 50), managedRevenueZarMinor: m.zarMinor } } : m)),
+  }));
+  return d;
+};
+
+describe("Member Economics usage views (T5)", () => {
+  const html = (d: EconomicsData) => renderToStaticMarkup(createElement(EconomicsBody, { data: d }));
+  it("offers the three-view toggle and the tokens and per-person runs columns", () => {
+    const out = html(withUsage());
+    for (const text of ["By member", "By project", "By company", "Tokens", "Runs (per person)"]) expect(out).toContain(text);
+  });
+  it("flags a member whose no-client + no-project tokens are over 50%, and not one at or under it", () => {
+    expect(splitView({ managedClients: ut(500), otherClients: ut(0), noClient: ut(250), noProject: ut(250), managedRevenueZarMinor: 0 }, 18).flagged).toBe(false);
+    expect(splitView({ managedClients: ut(499), otherClients: ut(0), noClient: ut(250), noProject: ut(251), managedRevenueZarMinor: 0 }, 18).flagged).toBe(true);
+    expect(html(withUsage({}, true))).toContain("of tokens went to no client or project");
+    expect(html(withUsage())).not.toContain("went to no client or project");
+  });
+  it("pending links: says so, hides the split and the company grouping", () => {
+    const d = withUsage({ linksPending: true });
+    d.windows = d.windows.map((w) => ({ ...w, usage: { ...w.usage!, byCompany: null }, members: w.members.map((m) => ({ ...m, usageSplit: null })) }));
+    const out = html(d);
+    expect(out).toContain("Client links pending");
+    expect(out).not.toContain("Managed clients");
+    expect(projectGroups(d.windows[0]!.usage!, true, 18).map((g) => g.kind)).toEqual(["flat"]);
+  });
+  it("stale links: shows the last map with a stale note", () => {
+    const out = html(withUsage({ linksStale: true }));
+    expect(out).toContain("Client links are stale");
+    expect(out).toContain("Client links stale");
+  });
+  it("multi-project note shows only when the share is present", () => {
+    expect(html(withUsage({ multiProjectRunShare: 12 }))).toContain("12% of runs touch more than one project; their runs and notional count under the first one.");
+    expect(html(withUsage())).not.toContain("touch more than one project");
+    expect(html(withUsage({ multiProjectRunShare: 0.4 }))).not.toContain("touch more than one project");
+  });
+  it("notes: attribution, No project, external with no project cut, billed LLM only", () => {
+    const out = html(withUsage());
+    for (const text of [
+      "Cost follows the run&#x27;s responsible person. Revenue follows the client&#x27;s current Account Owner, so changing an owner moves that client&#x27;s past revenue too, while its stored cost stays where it was.",
+      "Unattributed cost: R0.00 and 0 tokens.",
+      "The host Costs page may differ.",
+      "External, no project cut", "R222.12", "Billed LLM only",
+    ]) expect(out).toContain(text);
+  });
+  it("pending and stale states are wrapping callouts, one message each, not clipped chips", () => {
+    const pending = withUsage({ linksPending: true });
+    pending.windows = pending.windows.map((w) => ({ ...w, usage: { ...w.usage!, byCompany: null } }));
+    const out = renderToStaticMarkup(createElement(EconomicsBody, { data: pending }));
+    expect(out).toContain("Client links pending: usage by client");
+    expect(out.match(/role="status"/g)?.length).toBe(1);
+    expect(out).toContain("white-space:normal");
+  });
+  it("groups projects under their client, then No client, then No project", () => {
+    expect(projectGroups(usage(), false, 18).map((g) => `${g.kind}:${g.clientName ?? ""}`)).toEqual(["client:Acme", "noClient:", "noProject:"]);
   });
 });
