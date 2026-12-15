@@ -1,0 +1,190 @@
+/**
+ * Stage 5b, PR 3 (PAR-9254; plan PAR-9192 rev. 2, 5.2, 5.3 and 7): an agent's B version on a running campaign.
+ * Safe: a proposal a person approves or rejects. Auto, own, no current client: the mechanical check, then the Reviewer's
+ * pass, then live; a failed check or no Reviewer goes to a person. Auto on client work refuses. One open change per campaign.
+ */
+import { describe, expect, it } from "vitest";
+import { boot, campaign, CO, enrollment, seed, setRoles, step, type Harness } from "./helpers/harness.js";
+
+const AGENT = { companyId: CO, agentId: "agent-camp" };
+const REVIEWER = { companyId: CO, agentId: "agent-reviewer" };
+const OWNER = { companyId: CO, actor: { type: "user" as const, userId: "user-owner", companyId: CO } };
+const MEMBER = { companyId: CO, actor: { type: "user" as const, userId: "user-member", companyId: CO } };
+const AGENT_ON_PAGE = { companyId: CO, actor: { type: "agent" as const, agentId: "agent-camp", companyId: CO } };
+const AGENTS = [{ id: "agent-camp", status: "idle" }, { id: "agent-reviewer", status: "idle" }];
+
+type Store = ReturnType<typeof seed>;
+type ToolResult = { data?: Record<string, any>; error?: string };
+
+/** camp-r: active, by task, tag vip (Ada, Bob, Uma), steps 1 and 2 (A only), Ada enrolled. */
+function running(extra: Record<string, unknown> = {}): Store {
+  const s = seed();
+  s.campaigns!.push(campaign("camp-r", { delivery: "issue", audience_tags: ["vip"], owner_user_id: "user-owner", autopilot_mode: "safe", ...extra }));
+  s.campaign_steps!.push(
+    step("camp-r", 1, "a", "Quick question", "Hello. Reply STOP to stop these emails."),
+    step("camp-r", 2, "a", "Following up", "Again, one more note. Reply STOP to stop these emails."),
+  );
+  s.campaign_enrollments!.push(enrollment("e-ada", "camp-r", "ada", { step_position: 1 }));
+  return s;
+}
+
+/** Same numbers, links and dates as A: only the wording changes, so the mechanical check passes. */
+const WORDING = { campaignId: "camp-r", position: 2, subject: "Still interested?", body: "A shorter note. Reply STOP to stop these emails.", reason: "Shorter follow-up." };
+/** Adds a price: the mechanical check sends it to a person. */
+const PRICE = { ...WORDING, body: "Now only R499 a month. Reply STOP to stop these emails." };
+
+const create = (h: Harness, params: Record<string, unknown>, as = AGENT) => h.executeTool<ToolResult>("create-ab-variant", params, as);
+const bRows = (s: Store) => s.campaign_steps!.filter((r) => r.campaign_id === "camp-r" && r.variant === "b");
+const changes = (s: Store) => (s.campaign_changes ?? []).map((c) => ({ state: c.state, by: c.proposed_by, decided: c.decided_by ?? null, awaiting: c.detail.awaiting }));
+
+describe("Safe: the agent's B version waits for a person", () => {
+  it("proposes, refuses a second open change, and goes live only when a person approves", async () => {
+    const { harness, store: s } = await boot({ store: running(), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner" });
+    const proposed = await create(harness, WORDING);
+    expect(proposed.error).toBeUndefined();
+    expect(proposed.data).toMatchObject({ proposed: true, live: false, awaiting: "person" });
+    expect(bRows(s)).toEqual([]);
+    expect(changes(s)).toEqual([{ state: "proposed", by: "agent:agent-camp", decided: null, awaiting: "person" }]);
+    const issue = await harness.ctx.issues.get(String(proposed.data!.approvalIssueId), CO);
+    expect(issue).toMatchObject({ assigneeUserId: "user-owner", originId: `campaigns:change:${proposed.data!.changeId}` });
+
+    // At most one open change per campaign, on any step.
+    const second = await create(harness, { ...WORDING, position: 1 });
+    expect(second.error).toMatch(/at most one/);
+    expect(s.campaign_changes).toHaveLength(1);
+
+    // An agent cannot approve, neither through the page action nor by the Reviewer tool (it waits for a person).
+    const ids = { campaignId: "camp-r", changeId: String(proposed.data!.changeId) };
+    await expect(harness.performAction("campaigns.approve-change", ids, AGENT_ON_PAGE)).rejects.toThrow(/Only a person/);
+    expect((await harness.executeTool<ToolResult>("review-campaign-change", { ...ids, verdict: "pass", note: "ok" }, REVIEWER)).error).toMatch(/Only the company's Reviewer/);
+
+    const approved = await harness.performAction<Record<string, unknown>>("campaigns.approve-change", ids, OWNER);
+    expect(approved).toMatchObject({ state: "applied", live: true });
+    expect(bRows(s)).toHaveLength(1);
+    expect(bRows(s)[0]).toMatchObject({ position: 2, subject: "Still interested?" });
+    expect(bRows(s)[0]!.live_from).toBeTruthy();
+    expect(changes(s)).toEqual([{ state: "applied", by: "agent:agent-camp", decided: "user:user-owner", awaiting: "person" }]);
+    expect((await harness.ctx.issues.get(String(proposed.data!.approvalIssueId), CO))?.status).toBe("done");
+    await expect(harness.performAction("campaigns.approve-change", ids, OWNER)).rejects.toThrow(/already applied/);
+
+    // The slot is free again once decided.
+    expect((await create(harness, { ...WORDING, position: 1 })).data).toMatchObject({ proposed: true });
+  });
+
+  it("a person rejects with a note; nothing goes live", async () => {
+    const { harness, store: s } = await boot({ store: running(), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner" });
+    const { data } = await create(harness, WORDING);
+    const ids = { campaignId: "camp-r", changeId: String(data!.changeId) };
+    await expect(harness.performAction("campaigns.reject-change", ids, MEMBER)).rejects.toThrow(/note is required/);
+    expect(await harness.performAction("campaigns.reject-change", { ...ids, note: "Keep the original." }, MEMBER)).toMatchObject({ state: "rejected" });
+    expect(bRows(s)).toEqual([]);
+    expect(changes(s)[0]).toMatchObject({ state: "rejected", decided: "user:user-member" });
+    expect((await harness.ctx.issues.get(String(data!.approvalIssueId), CO))?.status).toBe("cancelled");
+  });
+
+  it("an own campaign that reaches a current client: only the owner approves", async () => {
+    const s = running();
+    s.crm_contacts!.find((row) => row.id === "bob")!.lifecycle = "customer";
+    const { harness, store } = await boot({ store: s, agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner" });
+    const { data } = await create(harness, WORDING);
+    expect(store.campaign_changes![0]!.detail.approver).toBe("owner");
+    const ids = { campaignId: "camp-r", changeId: String(data!.changeId) };
+    await expect(harness.performAction("campaigns.approve-change", ids, MEMBER)).rejects.toThrow(/only the company owner/);
+    expect(await harness.performAction("campaigns.approve-change", ids, OWNER)).toMatchObject({ state: "applied" });
+  });
+});
+
+describe("Auto: an own campaign to leads only", () => {
+  it("a clean mechanical check goes to the Reviewer, and its pass puts the version live", async () => {
+    const { harness, store: s } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const { data } = await create(harness, WORDING);
+    expect(data).toMatchObject({ proposed: true, awaiting: "reviewer", check: { needsPerson: false } });
+    expect((await harness.ctx.issues.get(String(data!.approvalIssueId), CO))?.assigneeAgentId).toBe("agent-reviewer");
+    const ids = { campaignId: "camp-r", changeId: String(data!.changeId) };
+    expect((await harness.executeTool<ToolResult>("review-campaign-change", { ...ids, verdict: "pass", note: "ok" }, AGENT)).error).toMatch(/Only the company's Reviewer/);
+    const pass = await harness.executeTool<ToolResult>("review-campaign-change", { ...ids, verdict: "pass", note: "On brand, opt-out kept." }, REVIEWER);
+    expect(pass.data).toMatchObject({ state: "applied", live: true });
+    expect(bRows(s)).toHaveLength(1);
+    expect(bRows(s)[0]!.live_from).toBeTruthy();
+    expect(changes(s)).toEqual([{ state: "applied", by: "agent:agent-camp", decided: "agent:agent-reviewer", awaiting: "reviewer" }]);
+  });
+
+  it("the Reviewer's changes verdict rejects it", async () => {
+    const { harness, store: s } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const { data } = await create(harness, WORDING);
+    const review = await harness.executeTool<ToolResult>("review-campaign-change", { campaignId: "camp-r", changeId: data!.changeId, verdict: "changes", note: "Too pushy." }, REVIEWER);
+    expect(review.data).toMatchObject({ state: "rejected" });
+    expect(bRows(s)).toEqual([]);
+  });
+
+  it("a failed mechanical check goes to a person whatever the Reviewer says", async () => {
+    const { harness, store: s } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const { data } = await create(harness, PRICE);
+    expect(data).toMatchObject({ awaiting: "person", check: { needsPerson: true } });
+    expect((await harness.ctx.issues.get(String(data!.approvalIssueId), CO))?.assigneeUserId).toBe("user-owner");
+    const review = await harness.executeTool<ToolResult>("review-campaign-change", { campaignId: "camp-r", changeId: data!.changeId, verdict: "pass", note: "ok" }, REVIEWER);
+    expect(review.error).toMatch(/waits for a person/);
+    expect(bRows(s)).toEqual([]);
+  });
+
+  it("no Reviewer: a person decides", async () => {
+    const { harness } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner" });
+    expect((await create(harness, WORDING)).data).toMatchObject({ awaiting: "person", check: { needsPerson: false } });
+  });
+
+  it("a pass after the mode was lowered to Safe goes to a person, not live", async () => {
+    const { harness, store: s } = await boot({ store: running({ autopilot_mode: "full" }), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const { data } = await create(harness, WORDING);
+    s.campaigns![0]!.autopilot_mode = "safe";
+    const pass = await harness.executeTool<ToolResult>("review-campaign-change", { campaignId: "camp-r", changeId: data!.changeId, verdict: "pass", note: "ok" }, REVIEWER);
+    expect(pass.data).toMatchObject({ state: "proposed", awaiting: "person" });
+    expect(bRows(s)).toEqual([]);
+  });
+});
+
+describe("Auto refuses an agent's B version on client work (Q3, Q7)", () => {
+  function client(): Store {
+    const s = running({ autopilot_mode: "full", audience_tags: [], audience_mode: "client_contacts", client_kind: "company", client_ref: "acme", client_name: "Acme Plumbing" });
+    s.sender_identities = [{ company_id: CO, sender_key: "company:acme", from_address: "hello@acme.test", from_name: "Acme", reply_to: null, sms_from: null, whatsapp_from: null }];
+    return s;
+  }
+  function reachesClients(): Store {
+    const s = running({ autopilot_mode: "full" });
+    s.crm_contacts!.find((row) => row.id === "bob")!.lifecycle = "customer";
+    return s;
+  }
+  it.each([
+    ["a client campaign", client, /client's written yes/],
+    ["an own campaign that reaches a current client", reachesClients, /company owner/],
+  ] as const)("%s", async (_name, make, refusal) => {
+    const { harness, store: s } = await boot({ store: make(), agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner", reviewerAgentId: "agent-reviewer", reviewOutward: true });
+    const result = await create(harness, WORDING);
+    expect(result.error).toMatch(/may not add a new version to a running campaign in Auto mode/);
+    expect(result.error).toMatch(refusal);
+    expect(bRows(s)).toEqual([]);
+    expect(s.campaign_changes ?? []).toEqual([]);
+  });
+
+  it("a client campaign in Safe: the owner approves only with the client's yes recorded", async () => {
+    const s = client();
+    s.campaigns![0]!.autopilot_mode = "safe";
+    const { harness, store } = await boot({ store: s, agents: AGENTS });
+    await setRoles(harness, { ownerUserId: "user-owner" });
+    const { data } = await create(harness, WORDING);
+    expect(data).toMatchObject({ proposed: true });
+    const ids = { campaignId: "camp-r", changeId: String(data!.changeId) };
+    await expect(harness.performAction("campaigns.approve-change", ids, OWNER)).rejects.toThrow(/Record the client's yes/);
+    const ok = await harness.performAction("campaigns.approve-change", { ...ids, clientYesRef: "https://mail.test/yes", clientYesSeen: true }, OWNER);
+    expect(ok).toMatchObject({ state: "applied" });
+    expect(store.campaign_changes![0]!.detail).toMatchObject({ clientYesRef: "https://mail.test/yes", clientYesBy: "user-owner" });
+  });
+});

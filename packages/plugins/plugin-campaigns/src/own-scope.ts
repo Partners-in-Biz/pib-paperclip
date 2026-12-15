@@ -48,7 +48,7 @@ const CAMPAIGN_KEYS = [
   "tool:request-campaign-approval", "tool:review-campaign-approval", "tool:create-ab-variant", "tool:campaign-funnel",
   "tool:campaign-step-analytics", "tool:campaign-results", "tool:get-campaign-steps", "tool:set-step-html", "tool:edit-campaign-step",
   "tool:declare-ab-winner", "tool:suggest-ab-winner", "tool:undo-ab-variant", "tool:clear-ab-winner",
-  "campaigns.undo-variant", "campaigns.clear-winner",
+  "campaigns.undo-variant", "campaigns.clear-winner", "campaigns.approve-change", "campaigns.reject-change", "tool:review-campaign-change",
 ];
 
 /** Every key a limited person may reach in Campaigns, by how its client is found. */

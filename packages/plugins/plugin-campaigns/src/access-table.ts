@@ -40,7 +40,7 @@ const SCOPED = new Set([
   "tool:request-campaign-approval", "tool:create-ab-variant", "tool:record-step-event", "tool:set-step-html",
   "tool:edit-campaign-step", "tool:declare-ab-winner", "tool:launch-campaign", "tool:resume-campaign",
   "tool:review-campaign-approval", "tool:set-campaign-mode", "tool:undo-ab-variant", "tool:clear-ab-winner",
-  "campaigns.undo-variant", "campaigns.clear-winner",
+  "campaigns.undo-variant", "campaigns.clear-winner", "campaigns.approve-change", "campaigns.reject-change", "tool:review-campaign-change",
   "api:client-summary",
 ]);
 
@@ -66,6 +66,7 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
   // Launching or resuming sends to people; approving, sending back, a campaign's mode and the Growth Lab decisions are decisions.
   ...rows(APPROVE, [
     "campaigns.launch", "campaigns.resume", "campaigns.approve", "campaigns.send-back", "campaigns.set-mode",
+    "campaigns.approve-change", "campaigns.reject-change",
     "campaigns.growth-approve-experiment", "campaigns.growth-reject-experiment", "campaigns.growth-decide-change",
   ]),
   "campaigns.preferences-load": settings("view"),
@@ -90,7 +91,7 @@ export const CAMPAIGNS_ACCESS_TABLE: AccessTable = withScoped({
     "tool:set-campaign-merge-values", "tool:list-campaign-merge-values",
   ]),
   ...rows(APPROVE, [
-    "tool:launch-campaign", "tool:resume-campaign", "tool:review-campaign-approval", "tool:set-campaign-mode",
+    "tool:launch-campaign", "tool:resume-campaign", "tool:review-campaign-approval", "tool:review-campaign-change", "tool:set-campaign-mode",
     "tool:decide-playbook-change", "tool:approve-experiment", "tool:reject-experiment",
   ]),
   "tool:list-sender-identities": settings("view"),

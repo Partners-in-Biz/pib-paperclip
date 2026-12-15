@@ -304,13 +304,25 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "create-ab-variant",
     displayName: "Create A/B variant",
     description:
-      "Add a B version of a step (same channel as its A version, one per step); contacts are split evenly between A and B. On a draft it cancels a pending approval (ask again). On an active or paused campaign it reaches only people enrolled from then on (undo-ab-variant removes it); not while a winner is declared.",
+      "Add a B version of a step (same channel as its A version, one per step); contacts are split evenly between A and B. On a draft it cancels a pending approval (ask again). On an active or paused campaign it reaches only people enrolled from then on (undo-ab-variant removes it); not while a winner is declared. An agent's B version on a running campaign is a proposal: in Safe a person approves it; in Auto on an own campaign that reaches no current client, the mechanical check and then the Reviewer's pass put it live; refused in Off and on client work in Auto. One open change per campaign.",
     parametersSchema: schema(["campaignId", "position"], {
       campaignId,
       position: int("Step number to add a B version to (1 is the first step).", 1),
       subject: stepSubject,
       body: stepBody,
       reason,
+    }),
+  },
+  {
+    name: "review-campaign-change",
+    displayName: "Review campaign change",
+    description:
+      "The Reviewer's verdict on an agent's new B version of a running campaign in Auto, assigned to it (the Reviewer agent only). pass: it goes live for people enrolled from then on, if the campaign is still Auto, reaches no current client and the mechanical check is clean; else it goes to a person. changes: the change is rejected with your note.",
+    parametersSchema: schema(["campaignId", "changeId", "verdict", "note"], {
+      campaignId,
+      changeId: str("The proposed change's id (from the review issue)."),
+      verdict: { type: "string", enum: ["pass", "changes"], description: "pass: it goes live (limits still hold). changes: reject it." },
+      note: str("What you checked (pass) or what to change (changes). Goes on the review issue."),
     }),
   },
   {

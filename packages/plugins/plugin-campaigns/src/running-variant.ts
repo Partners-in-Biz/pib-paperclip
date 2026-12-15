@@ -8,6 +8,7 @@
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 import { logCampaignActivity, type CampaignActor } from "./activity.js";
+import { agentVariantRoute, proposeRunningVariant } from "./change-proposals.js";
 import { recordCampaignChange } from "./changes.js";
 import { insertStep, listCampaignChanges, listSteps, markChangeUndone, retireRunningBVersion, saveCampaign } from "./db.js";
 import { assertCanDeclareWinner, CampaignError, stepChannel, type CampaignDraft, type CampaignStepDraft } from "./domain.js";
@@ -49,12 +50,15 @@ export function bVersionStep(steps: CampaignStepDraft[], position: number, param
 /** `create-ab-variant` on an active or paused campaign: live for people enrolled from now; people already enrolled keep their copy. */
 export async function addRunningVariant(ctx: PluginContext, companyId: string, campaign: CampaignDraft, params: Record<string, unknown>, actor: CampaignActor | null) {
   if (!isRunning(campaign)) throw new CampaignError("A B version is added to a draft, or to an active or paused campaign");
-  await assertAgentMay(ctx, companyId, campaign, actor, "add-running-variant");
+  // An agent (or an unknown caller) never puts it live here: refused, or a proposal (PAR-9254, change-proposals.ts).
+  const route = isGatedCaller(actor) ? await agentVariantRoute(ctx, companyId, campaign, actor) : null;
   if (campaign.winnerVariant) {
     throw new CampaignError(`Version ${campaign.winnerVariant.toUpperCase()} is the declared winner, so new people get only it. A person clears the winner first (clear-ab-winner), then add the B version.`);
   }
   const position = integer(params.position, "position");
-  const step = bVersionStep(await listSteps(ctx, campaign.id), position, params);
+  const steps = await listSteps(ctx, campaign.id);
+  const step = bVersionStep(steps, position, params);
+  if (route) return proposeRunningVariant(ctx, companyId, campaign, steps, step, params, actor, route);
   await insertStep(ctx, { companyId, campaignId: campaign.id, step, live: true });
   await logCampaignActivity(ctx, { companyId, actor, action: "add-variant", summary: `added a live B version of step ${position} to`, campaign, details: { position, running: true } });
   const changeId = await recordCampaignChange(ctx, { companyId, campaignId: campaign.id, kind: "b_version", actor, reason: params.reason, detail: { step: position, subject: step.subject } });
