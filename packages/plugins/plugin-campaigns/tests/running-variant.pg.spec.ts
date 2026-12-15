@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { insertCampaign, insertEnrollment, insertStep, listSteps, retireRunningBVersion, enrollmentById } from "../src/db.js";
+import { closedStepIssues, enrollmentById, enrollmentsWithFailedSend, insertCampaign, insertEnrollment, insertStep, listSteps, retireRunningBVersion } from "../src/db.js";
 import { createCampaign, stepFor, type CampaignStepDraft } from "../src/domain.js";
 import { NAMESPACE } from "../src/namespace.js";
 import { embeddedAvailable, startPg, type PgHarness } from "./helpers/pg.js";
@@ -78,6 +78,19 @@ describe.skipIf(!available)("live B versions (postgres)", () => {
     expect((await listSteps(h.ctx, id)).find((s) => s.variant === "b")).toMatchObject({ liveFrom: null, retiredAt: null });
   });
 
+  it("the catch-up and failed-send reads carry the enrollment's start, so a live B version still reaches it there", async () => {
+    const id = await running();
+    const issueId = "00000000-0000-4000-8000-000000000001";
+    await insertEnrollment(h.ctx, { id: "e-closed", companyId: "c", campaignId: id, contactId: "ada", status: "running", stepPosition: 1, variant: "b", nextDueAt: null, openIssueId: issueId });
+    await insertEnrollment(h.ctx, { id: "e-failed", companyId: "c", campaignId: id, contactId: "bob", status: "running", stepPosition: 1, variant: "b", nextDueAt: null, openIssueId: null });
+    await q(`UPDATE ${NAMESPACE}.campaign_enrollments SET sending_key = 'k-1' WHERE id = 'e-failed'`);
+    await q(`INSERT INTO public.issues (id, company_id, status) VALUES ($1, $2, 'done')`, [issueId, "00000000-0000-4000-8000-0000000000c0"]);
+    await q(`INSERT INTO ${NAMESPACE}.outbox (key, company_id, event, payload, status, last_error) VALUES ('k-1', 'c', 'mail.send.requested', '{}'::jsonb, 'failed', 'Gmail not connected')`);
+    const starts = new Map(((await q(`SELECT id, created_at FROM ${NAMESPACE}.campaign_enrollments`)).rows as Array<{ id: string; created_at: Date }>).map((r) => [r.id, r.created_at.toISOString()]));
+    expect((await closedStepIssues(h.ctx)).map((e) => [e.id, e.enrolledAt, e.issueStatus])).toEqual([["e-closed", starts.get("e-closed"), "done"]]);
+    expect((await enrollmentsWithFailedSend(h.ctx)).map((e) => [e.id, e.enrolledAt, e.lastError])).toEqual([["e-failed", starts.get("e-failed"), "Gmail not connected"]]);
+  });
+
   it("a live B version reaches only enrollments that start after it; the undo keeps it for them", async () => {
     const id = await running();
     await insertEnrollment(h.ctx, { id: "e-old", companyId: "c", campaignId: id, contactId: "ada", status: "running", stepPosition: 1, variant: "b", nextDueAt: null, openIssueId: null });
@@ -99,5 +112,18 @@ describe.skipIf(!available)("live B versions (postgres)", () => {
     expect(stepFor(steps, 1, "b", fresh.enrolledAt)?.subject).toBe("One B");
     await insertEnrollment(h.ctx, { id: "e-late", companyId: "c", campaignId: id, contactId: "uma", status: "running", stepPosition: 1, variant: "b", nextDueAt: null, openIssueId: null });
     expect(stepFor(steps, 1, "b", (await enrollmentById(h.ctx, "e-late"))!.enrolledAt)?.subject).toBe("One A");
+  });
+});
+
+describe("every read that maps an enrollment selects its start", () => {
+  it("db.ts: each SELECT feeding mapEnrollment uses ENROLLMENT_COLUMNS or names created_at", () => {
+    const src = readFileSync(join(import.meta.dirname, "../src/db.ts"), "utf8");
+    // Each function body that calls mapEnrollment.
+    const bodies = src.split(/\nexport async function |\nasync function /).filter((body) => body.includes("mapEnrollment") && !body.startsWith("mapEnrollment") && /SELECT/.test(body));
+    expect(bodies.length).toBeGreaterThan(5);
+    for (const body of bodies) {
+      const name = body.slice(0, body.indexOf("("));
+      expect(/\$\{ENROLLMENT_COLUMNS\}|\bcreated_at\b/.test(body), name).toBe(true);
+    }
   });
 });

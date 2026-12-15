@@ -501,7 +501,7 @@ export async function approvedDrafts(ctx: PluginContext, limit = 50): Promise<Ar
 export async function closedStepIssues(ctx: PluginContext, limit = 200): Promise<Array<EnrollmentDraft & { issueStatus: string }>> {
   const rows = await ctx.db.query<EnrollmentRow & { issue_status: string }>(
     `SELECT e.id, e.company_id, e.campaign_id, e.contact_id, e.status, e.step_position, e.variant, e.next_due_at, e.open_issue_id,
-            e.sending_key, e.mail_thread_id, e.mail_last_message_id, i.status AS issue_status
+            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, i.status AS issue_status
        FROM ${table(ctx, "campaign_enrollments")} e JOIN public.issues i ON i.id::text = e.open_issue_id
       WHERE e.status = 'running' AND i.status IN ('done', 'cancelled')
       LIMIT ${Math.max(1, Math.min(limit, 500))}`,
@@ -1286,7 +1286,7 @@ export async function abEvents(
 export async function enrollmentsWithFailedSend(ctx: PluginContext): Promise<Array<EnrollmentDraft & { lastError: string | null }>> {
   const rows = await ctx.db.query<EnrollmentRow & { last_error: string | null }>(
     `SELECT e.id, e.company_id, e.campaign_id, e.contact_id, e.status, e.step_position, e.variant, e.next_due_at, e.open_issue_id,
-            e.sending_key, e.mail_thread_id, e.mail_last_message_id, o.last_error
+            e.sending_key, e.mail_thread_id, e.mail_last_message_id, e.created_at, o.last_error
        FROM ${table(ctx, "campaign_enrollments")} e
        JOIN ${table(ctx, "outbox")} o ON o.key = e.sending_key
       WHERE e.status = 'running' AND o.status = 'failed'

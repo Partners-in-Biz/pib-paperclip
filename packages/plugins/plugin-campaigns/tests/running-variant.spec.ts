@@ -156,3 +156,51 @@ describe("clearing a winner", () => {
     await expect(harness.performAction("campaigns.clear-winner", { campaignId: "camp-i" }, asPerson)).rejects.toThrow(/no declared winner/);
   });
 });
+
+/**
+ * Each `stepFor` call site passes the enrollment's start (Vera, PAR-9253 review): a person enrolled after a live B
+ * version gets B on every path, so dropping `enrollment.enrolledAt` at any call site fails one of these. The SQL that
+ * feeds `enrolledAt` on the joined reads is checked on real Postgres in running-variant.pg.spec.ts.
+ */
+describe("every send path honours a live B version", () => {
+  /** camp-x in `delivery`, step 2 has a live B version from T.live; e-new (Bob) enrolled after it on arm B, at step 2. */
+  function liveStore(delivery: string, extra: Record<string, unknown> = {}) {
+    const s = seed();
+    s.campaigns!.push(campaign("camp-x", { delivery, audience_tags: ["vip"], owner_user_id: "user-peet" }));
+    s.campaign_steps!.push(
+      step("camp-x", 1, "a", "One A", "Hello. Reply STOP to stop these emails."),
+      step("camp-x", 2, "a", "Two A", "Again. Reply STOP to stop these emails."),
+      { ...step("camp-x", 2, "b", "Two B", "Shorter. Reply STOP to stop these emails."), live_from: T.live },
+    );
+    s.campaign_enrollments!.push(enrollment("e-new", "camp-x", "bob", { variant: "b", step_position: 2, created_at: T.mid, ...extra }));
+    return s;
+  }
+  const sentVariant = (s: ReturnType<typeof seed>) => s.campaign_step_events!.find((e) => e.event_type === "sent" && e.enrollment_id === "e-new")?.variant;
+
+  it("a hand-sent step closed through the catch-up counts as B (closeStep)", async () => {
+    const s = liveStore("issue", { open_issue_id: "iss-1", next_due_at: null });
+    s.issues!.push({ id: "iss-1", status: "done", assignee_agent_id: null, assignee_user_id: null, created_at: T.mid });
+    const { harness } = await boot({ store: s });
+    await harness.runJob("open-due-steps");
+    expect(sentVariant(s)).toBe("b");
+  });
+
+  it("a Mailbox send result counts as B (applySendResult)", async () => {
+    const key = "campaigns:step:e-new:2";
+    const s = liveStore("email", { sending_key: key, next_due_at: null });
+    s.outbox!.push({ key, company_id: CO, event: "mail.send.requested", payload: { to: [{ email: "bob@beta.test" }], subject: "Two B" }, status: "pending", attempts: 1, last_error: null, result: null });
+    const { harness } = await boot({ store: s });
+    await harness.emit("plugin.partnersinbiz.mailbox.mail.send.result" as `plugin.${string}`, { key, status: "sent", messageId: "gm-1", threadId: "th-1", context: { plugin: "partnersinbiz.campaigns", kind: "campaign_step", id: "e-new" } }, { companyId: CO });
+    expect(sentVariant(s)).toBe("b");
+  });
+
+  it("the task for a failed send carries the B copy (failStep)", async () => {
+    const key = "campaigns:step:e-new:2";
+    const s = liveStore("email", { sending_key: key, next_due_at: PAST });
+    s.outbox!.push({ key, company_id: CO, event: "mail.send.requested", payload: {}, status: "failed", attempts: 20, last_error: "Gmail not connected", result: null });
+    const { harness } = await boot({ store: s });
+    await harness.runJob("redeliver-mail");
+    const issue = (await harness.ctx.issues.list({ companyId: CO })).find((i) => i.originId === "campaigns:send-failed:e-new:2");
+    expect(issue?.description).toContain("**Subject:** Two B");
+  });
+});
