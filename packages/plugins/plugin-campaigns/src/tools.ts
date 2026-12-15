@@ -132,7 +132,7 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
     name: "set-campaign-mode",
     displayName: "Set campaign mode",
     description:
-      "Set what agents may do on a campaign without a person: off or safe. An agent may lower the mode (safe to off), never raise it: a person raises it on the campaign screen. full (Auto) is refused until it ships. The change applies from now on: what was sent or enrolled stays.",
+      "Set what agents may do on a campaign without a person: off, safe or full (Auto). An agent may lower the mode (full to safe, safe to off), never raise it: a person raises it on the campaign screen. The change applies from now on: what was sent or enrolled stays.",
     parametersSchema: schema(["campaignId", "mode"], { campaignId, mode: autopilotMode, reason }),
   },
   {

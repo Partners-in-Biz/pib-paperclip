@@ -163,13 +163,13 @@ export function nextSend(rows: RunningEnrollment[]): NextSend {
   };
 }
 
-/** One choice of the campaign mode chip: Auto shows but cannot be chosen yet (plan 5.2). */
+/** One choice of the campaign mode chip (plan 5.2). Auto is selectable since 0.32.0 (Stage 5a). */
 export interface ModeChoice { mode: "off" | "safe" | "full"; label: string; selectable: boolean; title: string }
 
 const MODE_TITLES = {
   off: "Off: an agent may only pause, stop an enrollment or suppress.",
   safe: "Safe: an agent may draft, edit and ask for approval. A person launches, resumes, completes and picks the winner.",
-  full: "Auto arrives later.",
+  full: "Auto: as Safe, and an agent also picks the A/B winner when the significance rule names it, resumes its own pause and completes once every enrollment is finished. A person still launches, enrolls into a running campaign and resumes an automatic pause.",
 } as const;
 
 /** The mode shown on the list and the campaign screen. An older worker sends none: that is Safe. */
@@ -181,7 +181,7 @@ export function modeChoices(): ModeChoice[] {
   return [
     { mode: "off", label: "Off", selectable: true, title: MODE_TITLES.off },
     { mode: "safe", label: "Safe", selectable: true, title: MODE_TITLES.safe },
-    { mode: "full", label: "Auto", selectable: false, title: MODE_TITLES.full },
+    { mode: "full", label: "Auto", selectable: true, title: MODE_TITLES.full },
   ];
 }
 

@@ -65,8 +65,16 @@ A campaign's own field (one value per person, such as an offer code): write its 
 - \`issue\` delivery: each due step opens an issue for you with the email filled in for that contact, ending with who we are and their own unsubscribe link (the footer): send it whole. Send it (\`partnersinbiz.mailbox:create-draft\`, then \`send-draft\` when your delegation allows), then mark the issue **done**: that moves them to the next step. **Cancel** the issue to stop the campaign for that contact.
 - \`email\` and \`auto\` delivery: the plugin sends each due step. A failed send opens "Email not sent" (or "SMS not sent") for you: fix the cause, then mark it done (or cancel to stop). An SMS or WhatsApp result that is unknown is never repeated by itself: check the Twilio log first.
 - \`pause-campaign\`, \`resume-campaign\`, \`complete-campaign\` control the whole campaign. A pause records that you paused it.
-- Each campaign has a mode (Off, Safe; Auto comes later). New campaigns start in Safe. \`set-campaign-mode\` may lower it (Safe to Off), never raise it: ask a person to raise it on the campaign screen.
-- What the mode lets you do: in Off only pause, \`stop-enrollment\` and suppress; in Safe also create and edit drafts, enroll into a draft, ask for approval and read results. A person always launches, resumes after a pause that is not yours, completes, picks the A/B winner and enrolls into a running campaign. When a call is refused, say so on the campaign's task and stop: a person does it on the campaign screen.
+- Each campaign has a mode: Off, Safe or Auto. New campaigns start in Safe and nobody creates one in Auto. \`set-campaign-mode\` may lower it (Auto to Safe, Safe to Off), never raise it: ask a person to raise it on the campaign screen.
+- What the mode lets you do: in Off only pause, \`stop-enrollment\` and suppress; in Safe also create and edit drafts, enroll into a draft, ask for approval and read results. In Auto also: \`declare-ab-winner\` only for the version \`suggest-ab-winner\` names; \`resume-campaign\` only after your own pause; \`complete-campaign\` only when no enrollment is still running. In every mode a person launches (also a client's or a paused campaign), resumes after a person's or an automatic pause and enrolls into a running campaign. When a call is refused, say so on the campaign's task and stop: a person does it on the campaign screen.
+- Give a \`reason\` (one sentence) on pause, resume, complete, winner and mode calls: it goes into the campaign's record of changes.
+
+## The weekly loop
+The weekly "Campaign review" issue (one per scope and ISO week) and an automatic pause wake you. Per running campaign:
+1. **Measure**: \`campaign-step-analytics\`, \`suggest-ab-winner\`.
+2. **Propose**: at most one open change per campaign, on the review issue: step, expected effect, the numbers.
+3. **Apply**: when \`suggest-ab-winner\` names a winner, in Auto \`declare-ab-winner\` with it and a reason; in Safe propose it for a person. Record the result in the playbook (Growth Lab tools).
+4. **Stop or ask** on the review issue, changing nothing, when: the automatic pause tripped; a test ran 21 days without a result; the mode needs a person; under 50 sends. Never write new copy for a running campaign here.
 
 ## Replies
 - With Jev: interested or a question stops this campaign for them and opens "Reply from" for you: answer, then log it in the CRM. Not now stops it. Unsubscribe stops that sender's campaigns and adds the address to the do-not-email list. A bounce stops and suppresses. Out of office moves the next step 5 days.
