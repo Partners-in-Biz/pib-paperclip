@@ -14,7 +14,7 @@ import {
   documents, environmentLeases, executionWorkspaces, folders, goals, heartbeatRuns, invites, issueAccessGrants,
   issueAttachments, issueComments, issueDocuments, issues, issueThreadInteractions, issueTreeHolds, issueWorkProducts,
   issueExternalShares, issuePartnerComments, joinRequests, labels, personalNotes, planningCanvasAgentGrants, planningCanvasComments, planningCanvases,
-  planningCanvasInviteLinks, planningCanvasSessionAttendees, planningCanvasSessions, plugins,
+  planningCanvasInviteLinks, planningCanvasSessionAttendees, planningCanvasSessions, planningCanvasTemplates, plugins,
   projectAccessMembers, projectPartnerShares, projectPartnerTaskRequests, projects, projectWorkspaces, routineRevisions, routines, routineTriggers,
   statusCards, toolActionRequests, toolApplications, toolConnections, toolGatewaySessions, toolInvocations,
   toolMcpGateways, toolMcpGatewayTokens, toolPolicies, toolProfileEntries, toolProfiles, toolRuntimeSlots,
@@ -336,6 +336,9 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
     startedByUserId: hostUser }).returning());
   const boardAttendee = await one(db.insert(planningCanvasSessionAttendees).values({ companyId, sessionId: boardSession.id,
     boardId: board.id, kind: "member", userId: hostUser }).returning());
+  // Templates (PAR-19772): one company template, so the template routes reach a host row for the owner.
+  const template = await one(db.insert(planningCanvasTemplates).values({ companyId, scope: "company", ownerUserId: hostUser,
+    name: `mx-template-${tag}`, sourceScope: "company" }).returning());
   const folder = await one(db.insert(folders).values({ companyId, kind: "skill", name: "mx", slug: `mx-${tag}` }).returning());
   const note = await one(db.insert(personalNotes).values({ companyId, userId: hostUser, title: "mx" }).returning());
   const event = await one(db.insert(costEvents).values({ companyId, provider: "anthropic", model: "mx", costCents: 1,
@@ -426,7 +429,7 @@ async function seedHostRows(db: Db, host: { hostId: string; hostUser: string; ag
     routineRevision: routineRevision.id, workflow: workflow.id, statusCard: statusCard.id, executionWorkspace: executionWorkspace.id,
     workspace: workspace.id, operation: operation.id, lease: lease.id, projectMember: projectMember.id, board: board.id,
     boardComment: boardComment.id, boardGrant: boardGrant.id,
-    boardInviteLink: boardInviteLink.id, boardSession: boardSession.id, boardAttendee: boardAttendee.id, folder: folder.id, note: note.id, event: event.id, incident: incident.id,
+    boardInviteLink: boardInviteLink.id, boardSession: boardSession.id, boardAttendee: boardAttendee.id, template: template.id, folder: folder.id, note: note.id, event: event.id, incident: incident.id,
     definition: definition.id, secretProposal: secretProposal.id, secretProviderConfig: secretProviderConfig.id,
     decisionTraining: decisionTraining.id, invite: invite.id, joinRequest: joinRequest.id,
     skill: skill.id, skillVersion: skillVersion.id, skillComment: skillComment.id, skillInput: skillInput.id,
