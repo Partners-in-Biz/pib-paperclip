@@ -377,6 +377,32 @@ describe("carrying out an approved erasure", () => {
     expect((await harness.runJob("client-care").then(() => booted.emit.mock.calls.filter((call) => call[0] === "contact.erase.requested").length)) >= 2).toBe(true);
   });
 
+  it("announces the erased client leads by CRM lead id, as a hand-off, and nothing on a second run (PAR-9246)", async () => {
+    const booted = await bootPerson();
+    const person = await findPerson(booted.harness.ctx, CO, { contactId: "ada" });
+    await eraseSubjectInCrm(booted.harness.ctx, CO, person, "all");
+    const erased = booted.emit.mock.calls.filter((call) => call[0] === "client-lead.erased");
+    expect(erased).toHaveLength(1);
+    expect(erased[0]![1]).toBe(CO);
+    const payload = erased[0]![2] as Record<string, any>;
+    expect([...payload.leadIds].sort()).toEqual(["dm:2", "form:1"]);
+    expect(payload.key).toMatch(/^client-lead\.erased:/);
+    // No address or name travels with it.
+    expect(JSON.stringify(payload)).not.toMatch(/ada@|Ada/);
+    expect(booted.store.handoffs!.filter((row) => row.event === "client-lead.erased")).toHaveLength(1);
+    await eraseSubjectInCrm(booted.harness.ctx, CO, { contacts: [], emails: person.emails, phones: person.phones }, "all");
+    expect(booted.emit.mock.calls.filter((call) => call[0] === "client-lead.erased")).toHaveLength(1);
+  });
+
+  it("marketing only announces the form enquiries it removed, not the social lead it keeps (PAR-9246)", async () => {
+    const booted = await bootPerson();
+    const person = await findPerson(booted.harness.ctx, CO, { contactId: "ada" });
+    await eraseSubjectInCrm(booted.harness.ctx, CO, person, "marketing_only");
+    const erased = booted.emit.mock.calls.filter((call) => call[0] === "client-lead.erased").map((call) => (call[2] as Record<string, any>).leadIds);
+    expect(erased).toEqual([["form:1"]]);
+    expect(booted.store.client_leads!.map((row) => row.key).sort()).toEqual(["dm:2", "form:3"]);
+  });
+
   it("is safe to run again: the second run finds nothing", async () => {
     const booted = await bootPerson();
     const person = await findPerson(booted.harness.ctx, CO, { contactId: "ada" });

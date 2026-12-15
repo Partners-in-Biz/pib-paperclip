@@ -46,6 +46,7 @@ import {
   listFeedback,
   type ApprovalRecord,
 } from "./care-store.js";
+import { announceClientLeadsErased } from "./client-leads-route.js";
 import { recordConsent } from "./consent.js";
 import { contactsByEmail, getAccount, getContact, listDeals, listSequences, sequenceDelivery, enrollmentsForSequence, asRecord, table } from "./db.js";
 import { CrmError, type ContactDraft, type Viewer } from "./domain.js";
@@ -486,6 +487,8 @@ export async function eraseSubjectInCrm(ctx: PluginContext, companyId: string, p
     let told = 0;
     for (const email of person.emails) if (await emitSuppressed(ctx, companyId, { email, reason: "unsubscribed" }).catch(() => false)) told += 1;
     add("addresses_opted_out", told);
+    // The form enquiries eraseFormData removed above: Campaigns drops the list rows it copied from them.
+    await announceErased(ctx, companyId, data.clientLeads.filter((lead) => lead.source === "form").map((lead) => lead.key));
     return { counts, retained };
   }
 
@@ -523,7 +526,14 @@ export async function eraseSubjectInCrm(ctx: PluginContext, companyId: string, p
   // The contacts last, so everything above could still find them.
   add("contacts", await removeRows(ctx, "contacts", "id", companyId, contactIds));
   for (const contactId of contactIds) await emitContactDeleted(ctx, companyId, contactId).catch(() => undefined);
+  await announceErased(ctx, companyId, data.clientLeads.map((lead) => lead.key));
   return { counts, retained };
+}
+
+/** `client-lead.erased` for the client leads an erasure removed (PAR-9246). A failed announcement never fails the erasure. */
+async function announceErased(ctx: PluginContext, companyId: string, keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  await announceClientLeadsErased(ctx, companyId, keys).catch((error) => ctx.logger.info("CRM client-lead erase announcement deferred", { error: error instanceof Error ? error.message : String(error) }));
 }
 
 const REASONS: readonly ErasureReason[] = ["data_subject_request", "retention_expired", "client_offboarding", "withdrawn_consent"];
