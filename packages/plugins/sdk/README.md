@@ -459,7 +459,7 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | | `goals.update` |
 | | `activity.read` |
 | | `costs.read` |
-| | `costs.by-user.read` |
+| | `costs.by-user.read` (`ctx.costs.byUser`, `ctx.costs.byUserProject`; the host allows Cockpit only) |
 | | `issues.orchestration.read` |
 | | `access.members.read` |
 | | `access.invites.read` |

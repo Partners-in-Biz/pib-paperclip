@@ -160,6 +160,51 @@ export interface CostByUserReport {
   team: CostByUserTeamSummary;
 }
 
+/** One (person, project) cell of `costs.byUserProject` (PAR-20114 Q12). Same person
+ * fold as `CostByUser`: `userId: null` is Unattributed. `projectId: null` is No
+ * project (no project id, or one not in this company). Per person, the cells sum
+ * exactly to that person's `CostByUser` row for cost, tokens, runCount and notional.
+ * External (finance) spend has no project cut and is only on the member rows. */
+export interface CostByUserProjectRow {
+  userId: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  /** LLM events, cost and tokens count at the event's own project. */
+  eventCount: number;
+  estimatedEventCount: number;
+  unpricedEventCount: number;
+  costCents: number;
+  costCentsExact: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  /** Runs of this person placed at their home project (earliest in-company project
+   * event in the window). Summing over people counts a run once per person, so a
+   * project total is "runs (per person)", not distinct runs. */
+  runCount: number;
+  /** Flat-plan list price of the person's subscription runs at their home project. Not billed. */
+  notionalCents: number;
+  notionalCentsExact: string;
+  notionalUnpricedRunCount: number;
+}
+
+/** Billed LLM per project in the prior window (no external spend): "billed LLM only". */
+export interface CostByUserProjectPriorRow {
+  projectId: string | null;
+  projectName: string | null;
+  costCents: number;
+  costCentsExact: string;
+}
+
+/** `costs.byUserProject`: all read in one snapshot so the three views reconcile (PAR-20114 Q15). */
+export interface CostByUserProjectReport {
+  /** The same report `costs.byUser` returns for the range. */
+  members: CostByUserReport;
+  projects: CostByUserProjectRow[];
+  /** byUser's prior window (equal length, exclusive end); null when the range is not bounded. */
+  projectPrior: CostByUserProjectPriorRow[] | null;
+}
+
 export interface CostByAgent {
   agentId: string | null;
   agentName: string | null;

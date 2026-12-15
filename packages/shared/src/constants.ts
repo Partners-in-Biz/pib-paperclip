@@ -1391,7 +1391,9 @@ export const PLUGIN_CAPABILITIES = [
   "activity.read",
   "costs.read",
   // Read the per-member cost report (CostByUserReport) for the invocation's
-  // company through ctx.costs.byUser. Money data per person: the host refuses
+  // company through ctx.costs.byUser, and the same report with spend per
+  // (member, project) through ctx.costs.byUserProject (one snapshot, no HTTP
+  // route). Money data per person: the host refuses
   // every plugin key outside COSTS_BY_USER_PLUGIN_KEYS in
   // server/src/services/plugin-host-services.ts (Cockpit only), even when it
   // declares this. Not granted by costs.read.

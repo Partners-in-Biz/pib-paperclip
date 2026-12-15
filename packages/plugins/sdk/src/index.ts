@@ -308,6 +308,8 @@ export type {
   PluginCostsClient,
   PluginCostsByUserParams,
   PluginCostsByUserReport,
+  PluginCostsByUserProjectParams,
+  PluginCostsByUserProjectReport,
   PluginTelemetryClient,
   PluginLogger,
   PluginTracer,

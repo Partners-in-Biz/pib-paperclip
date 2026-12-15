@@ -59,6 +59,7 @@ import type {
   FinanceDirection,
   FinanceUnit,
   CostByUserReport,
+  CostByUserProjectReport,
 } from "@paperclipai/shared";
 import type { PluginDataContext, PluginPerformActionContext } from "./protocol.js";
 
@@ -1292,6 +1293,16 @@ export interface PluginCostsByUserParams {
 /** Same shape as `GET /companies/:companyId/costs/by-user`. */
 export type PluginCostsByUserReport = CostByUserReport;
 
+/** Parameters of `ctx.costs.byUserProject`; the same as `byUser`. */
+export type PluginCostsByUserProjectParams = PluginCostsByUserParams;
+
+/**
+ * `{ members, projects, projectPrior }`, read in one snapshot: `members` is the
+ * `byUser` report, `projects` the (person, project) cells, `projectPrior` billed
+ * LLM per project in the prior window. No HTTP route serves this shape.
+ */
+export type PluginCostsByUserProjectReport = CostByUserProjectReport;
+
 /**
  * `ctx.costs` — read the company's cost reports.
  *
@@ -1304,6 +1315,13 @@ export interface PluginCostsClient {
    * plugin that shows this report must check the viewer is an owner itself.
    */
   byUser(params: PluginCostsByUserParams): Promise<PluginCostsByUserReport>;
+
+  /**
+   * The `byUser` report plus spend per (member, project) and the project prior,
+   * all from one read snapshot, so the per-member, per-project and per-client
+   * views reconcile. Same range rules, gate and owner duty as `byUser`.
+   */
+  byUserProject(params: PluginCostsByUserProjectParams): Promise<PluginCostsByUserProjectReport>;
 }
 
 /**

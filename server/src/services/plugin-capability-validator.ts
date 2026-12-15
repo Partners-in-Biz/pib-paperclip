@@ -111,6 +111,7 @@ const OPERATION_CAPABILITIES: Record<string, readonly PluginCapability[]> = {
   "metrics.write": ["metrics.write"],
   "finance.recordEvent": ["finance.events.create"],
   "costs.byUser": ["costs.by-user.read"],
+  "costs.byUserProject": ["costs.by-user.read"],
   "telemetry.track": ["telemetry.track"],
   "db.migrate": ["database.namespace.migrate"],
   "db.execute": ["database.namespace.write"],

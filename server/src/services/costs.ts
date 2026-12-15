@@ -1,5 +1,5 @@
 import { receiptFingerprint } from "./receipt-fingerprint.js";
-import { agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, type MoneyInput, type CostByUserReport } from "@paperclipai/shared";
+import { addCents, agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, type MoneyInput, type CostByUserReport, type CostByUserProjectReport, type CostByUserProjectRow, type CostByUserProjectPriorRow } from "@paperclipai/shared";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
@@ -11,7 +11,7 @@ import { withAccountingReadSnapshot, withOperationAccountingTransaction } from "
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 import { normalizedNumericCents } from "./budget-exposure.js";
-import { assembleCostByUserReport } from "./cost-by-user-report.js";
+import { assembleCostByUserReport, type ByUserLlmRow, type ByUserNotionalRow } from "./cost-by-user-report.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
 export type { CostDateRange } from "./cost-date-range.js";
@@ -179,12 +179,19 @@ function memberJoin(companyId: string, person: SQL | typeof heartbeatRuns.respon
 }
 
 /** D1 per-run list price in cents: the first readable of the three price
- * fields; null for a malformed value or a session-cumulative counter. */
-const runListPriceCents = sql`case when coalesce(${heartbeatRuns.usageJson}->>'usageSource', 'per_run') <> 'session_cumulative'
-  and coalesce(${heartbeatRuns.usageJson}->>'usageBasis', 'per_run') <> 'session_cumulative' then
-  coalesce(${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'cacheAdjustedCostUsd'`, true)},
-  ${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'costUsdExact'`, true)},
-  ${normalizedNumericCents(sql`${heartbeatRuns.usageJson}->>'costUsd'`, true)}) else null end`;
+ * fields; null for a malformed value or a session-cumulative counter.
+ * PAR-20142: the five fields are read once with `jsonb_to_record` (same text
+ * as `->>`). Each `->>` decompresses the whole `usage_json`, and the price
+ * expression names each field several times: ~40 decompressions per run took
+ * ~2 s for 25k runs on live data. */
+const runUsage = sql.raw(`run_usage`);
+const runListPriceCents = sql`(select case when coalesce(${runUsage}."usageSource", 'per_run') <> 'session_cumulative'
+  and coalesce(${runUsage}."usageBasis", 'per_run') <> 'session_cumulative' then
+  coalesce(${normalizedNumericCents(sql`${runUsage}."cacheAdjustedCostUsd"`, true)},
+  ${normalizedNumericCents(sql`${runUsage}."costUsdExact"`, true)},
+  ${normalizedNumericCents(sql`${runUsage}."costUsd"`, true)}) else null end
+  from jsonb_to_record(case when jsonb_typeof(${heartbeatRuns.usageJson}) = 'object' then ${heartbeatRuns.usageJson} end)
+    as ${runUsage}("usageSource" text, "usageBasis" text, "cacheAdjustedCostUsd" text, "costUsdExact" text, "costUsd" text))`;
 
 /** Same net as `finance.summary`: USD only, provider cost reports excluded. */
 const signedFinanceAmount = sql`case when ${financeEvents.direction} = 'debit' then ${financeEvents.amountCents}
@@ -196,6 +203,285 @@ function externalConditions(companyId: string, window: ByUserWindow) {
     sql`${financeEvents.metadataJson}->>'source' is distinct from 'provider_cost_report'`,
     ...windowConditions(financeEvents.occurredAt, window),
   );
+}
+
+/** byUser's current window (inclusive `to`) and its prior: the equal-length
+ * window just before `from`, with an exclusive end; null when unbounded. */
+function byUserWindows(range?: CostDateRange): { window: ByUserWindow; prior: ByUserWindow | null } {
+  const bounds = resolveCostDateRange(range);
+  const window: ByUserWindow = { from: bounds.from, to: bounds.to };
+  // A bounded range compares with the equal-length window just before it.
+  // The prior window ends before `from`, so no event counts in both.
+  const prior: ByUserWindow | null = bounds.from && bounds.to && !bounds.allTime
+    ? { from: new Date(2 * bounds.from.getTime() - bounds.to.getTime()), to: bounds.from, toExclusive: true }
+    : null;
+  return { window, prior };
+}
+
+/** The body of `costs.byUser`, run inside the caller's read snapshot so
+ * `costs.byUserProject` can share it (PAR-20114 Q15). No behaviour change.
+ * `perPerson`: the LLM and notional rows already read in this snapshot (the
+ * per-person sums of the byUserProject cells), so they are not read twice. */
+async function byUserInSnapshot(
+  tx: Db, companyId: string, range?: CostDateRange,
+  perPerson?: { llm: ByUserLlmRow[]; notional: ByUserNotionalRow[] },
+): Promise<CostByUserReport> {
+  // Keep membership, identity and every bucket in one non-blocking read snapshot.
+  const members = await tx.select({
+    userId: companyMemberships.principalId,
+    status: companyMemberships.status,
+    userName: authUsers.name,
+    userImage: authUsers.image,
+  }).from(companyMemberships)
+    .leftJoin(authUsers, eq(authUsers.id, companyMemberships.principalId))
+    .where(and(
+      eq(companyMemberships.companyId, companyId),
+      eq(companyMemberships.principalType, "user"),
+      ne(companyMemberships.principalId, "local-board"),
+    ));
+
+  const { window, prior } = byUserWindows(range);
+
+  const llm = perPerson ? perPerson.llm : await tx.select({
+    userId: companyMemberships.principalId,
+    eventCount: sql<number>`count(*)::int`,
+    estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
+    unpricedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int`,
+    costCentsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
+    inputTokens: sumAsNumber(ordinaryInputTokens),
+    cachedInputTokens: sumAsNumber(costEvents.cachedInputTokens),
+    outputTokens: sumAsNumber(costEvents.outputTokens),
+    runCount: sql<number>`count(distinct ${heartbeatRuns.id})::int`,
+  }).from(costEvents)
+    .leftJoin(heartbeatRuns, costEventRunJoin)
+    .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
+    .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, window)))
+    .groupBy(companyMemberships.principalId);
+
+  // D1: each run with a flat-plan event in the window counts once, at its
+  // own per-run list price. Session-cumulative counters are never summed.
+  // The price is computed inside the DISTINCT subquery (never inlined), so it is
+  // read once per row there rather than once per aggregate below (PAR-20142).
+  const subscriptionRuns = tx.selectDistinct({
+    runId: sql<string>`${heartbeatRuns.id}`.as("run_id"),
+    responsibleUserId: sql<string | null>`${heartbeatRuns.responsibleUserId}`.as("run_responsible_user_id"),
+    listPriceCents: sql<string | null>`${runListPriceCents}`.as("list_price_cents"),
+  }).from(costEvents)
+    .innerJoin(heartbeatRuns, costEventRunJoin)
+    .where(and(
+      eq(costEvents.companyId, companyId),
+      inArray(costEvents.billingType, [...SUBSCRIPTION_BILLING_TYPES]),
+      ...windowConditions(costEvents.occurredAt, window),
+    ))
+    .as("subscription_runs");
+  const notional = perPerson ? perPerson.notional : await tx.select({
+    userId: companyMemberships.principalId,
+    notionalCentsExact: sql<string>`coalesce(sum(${subscriptionRuns.listPriceCents}), 0)::text`,
+    unpricedRunCount: sql<number>`count(*) filter (where ${subscriptionRuns.listPriceCents} is null)::int`,
+  }).from(subscriptionRuns)
+    .leftJoin(companyMemberships, memberJoin(companyId, sql`${subscriptionRuns.responsibleUserId}`))
+    .groupBy(companyMemberships.principalId);
+
+  const external = await tx.select({
+    userId: companyMemberships.principalId,
+    biller: financeEvents.biller,
+    netCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text`,
+    estimatedNetCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}) filter (where ${financeEvents.estimated}), 0)::text`,
+    estimated: sql<boolean>`coalesce(bool_or(${financeEvents.estimated}), false)`,
+  }).from(financeEvents)
+    .leftJoin(heartbeatRuns, financeEventRunJoin)
+    .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
+    .where(externalConditions(companyId, window))
+    .groupBy(companyMemberships.principalId, financeEvents.biller);
+
+  const priorRows = prior ? {
+    llm: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text` })
+      .from(costEvents)
+      .leftJoin(heartbeatRuns, costEventRunJoin)
+      .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
+      .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, prior)))
+      .groupBy(companyMemberships.principalId),
+    external: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text` })
+      .from(financeEvents)
+      .leftJoin(heartbeatRuns, financeEventRunJoin)
+      .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
+      .where(externalConditions(companyId, prior))
+      .groupBy(companyMemberships.principalId),
+  } : null;
+
+  return assembleCostByUserReport({ members, llm, notional, external, prior: priorRows });
+}
+
+// --- costs.byUserProject (PAR-20142, plan PAR-20114 Q12) ------------------------
+
+interface ProjectCellSqlRow extends Record<string, unknown> {
+  user_id: string | null; project_id: string | null; project_name: string | null;
+  event_count: number | null; estimated_event_count: number | null; unpriced_event_count: number | null;
+  cost_cents_exact: string | null; input_tokens: number | null; cached_input_tokens: number | null; output_tokens: number | null;
+  run_count: number | null; notional_cents_exact: string | null; notional_unpriced_run_count: number | null;
+}
+
+/** The (person, project) cells of one window, with byUser's person fold.
+ * - LLM (events, cost, tokens): per event, at the event's own project when that
+ *   project is in this company, else No project (N1).
+ * - Runs and notional: at the run's home project, the project of its earliest
+ *   event in the window whose project is in this company (ties on event id).
+ *   A foreign or missing project id is never a home.
+ * - runCount is byUser's distinct runs per person, spread over homes, so a
+ *   project total is the sum of per-person counts, not distinct runs.
+ * - LLM, runs and notional are keyed on (person, project) and merged by a full
+ *   outer join, so a notional cell can exist where the person has no LLM cell.
+ * Per person, the cells sum exactly to the byUser row (LLM, tokens, runs, notional). */
+async function byUserProjectRowsInSnapshot(tx: Db, companyId: string, window: ByUserWindow): Promise<{
+  rows: CostByUserProjectRow[];
+  perPerson: { llm: ByUserLlmRow[]; notional: ByUserNotionalRow[] };
+}> {
+  const inWindow = and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, window));
+  const ownProject = and(eq(projects.id, costEvents.projectId), eq(projects.companyId, companyId));
+  // Full joins need hash- or merge-joinable keys, so null person / project become text keys.
+  const userKey = sql`coalesce('u:' || ${companyMemberships.principalId}, 'none')`;
+  const result = await tx.execute<ProjectCellSqlRow>(sql`
+    with home as (
+      select distinct on (${costEvents.heartbeatRunId}) ${costEvents.heartbeatRunId} as run_id, ${projects.id} as project_id
+      from ${costEvents}
+      inner join ${heartbeatRuns} on ${costEventRunJoin}
+      inner join ${projects} on ${ownProject}
+      where ${inWindow}
+      order by ${costEvents.heartbeatRunId}, ${costEvents.occurredAt}, ${costEvents.id}
+    ),
+    llm as (
+      select ${userKey} as uk, coalesce(${projects.id}::text, 'none') as pk,
+        ${companyMemberships.principalId} as user_id, ${projects.id} as project_id,
+        count(*)::int as event_count,
+        count(*) filter (where ${costEvents.costStatus} = 'estimated')::int as estimated_event_count,
+        count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int as unpriced_event_count,
+        coalesce(sum(${costEvents.costCents}), 0)::text as cost_cents_exact,
+        ${sumAsNumber(ordinaryInputTokens)} as input_tokens,
+        ${sumAsNumber(costEvents.cachedInputTokens)} as cached_input_tokens,
+        ${sumAsNumber(costEvents.outputTokens)} as output_tokens
+      from ${costEvents}
+      left join ${heartbeatRuns} on ${costEventRunJoin}
+      left join ${companyMemberships} on ${memberJoin(companyId, costEventPerson)}
+      left join ${projects} on ${ownProject}
+      where ${inWindow}
+      group by ${companyMemberships.principalId}, ${projects.id}
+    ),
+    runs as (
+      select ${userKey} as uk, coalesce(home.project_id::text, 'none') as pk,
+        ${companyMemberships.principalId} as user_id, home.project_id as project_id,
+        count(distinct ${heartbeatRuns.id})::int as run_count
+      from ${costEvents}
+      inner join ${heartbeatRuns} on ${costEventRunJoin}
+      left join ${companyMemberships} on ${memberJoin(companyId, costEventPerson)}
+      left join home on home.run_id = ${heartbeatRuns.id}
+      where ${inWindow}
+      group by ${companyMemberships.principalId}, home.project_id
+    ),
+    subscription_runs as (
+      select distinct ${heartbeatRuns.id} as run_id, ${heartbeatRuns.responsibleUserId} as responsible_user_id,
+        ${runListPriceCents} as list_price_cents
+      from ${costEvents}
+      inner join ${heartbeatRuns} on ${costEventRunJoin}
+      where ${inWindow} and ${inArray(costEvents.billingType, [...SUBSCRIPTION_BILLING_TYPES])}
+    ),
+    notional as (
+      select ${userKey} as uk, coalesce(home.project_id::text, 'none') as pk,
+        ${companyMemberships.principalId} as user_id, home.project_id as project_id,
+        coalesce(sum(subscription_runs.list_price_cents), 0)::text as notional_cents_exact,
+        count(*) filter (where subscription_runs.list_price_cents is null)::int as notional_unpriced_run_count
+      from subscription_runs
+      left join ${companyMemberships} on ${memberJoin(companyId, sql`subscription_runs.responsible_user_id`)}
+      left join home on home.run_id = subscription_runs.run_id
+      group by ${companyMemberships.principalId}, home.project_id
+    ),
+    cells as (
+      select coalesce(llm.user_id, runs.user_id, notional.user_id) as user_id,
+        coalesce(llm.project_id, runs.project_id, notional.project_id) as project_id,
+        llm.event_count, llm.estimated_event_count, llm.unpriced_event_count, llm.cost_cents_exact,
+        llm.input_tokens, llm.cached_input_tokens, llm.output_tokens, runs.run_count,
+        notional.notional_cents_exact, notional.notional_unpriced_run_count
+      from llm
+      full join runs using (uk, pk)
+      full join notional using (uk, pk)
+    )
+    select cells.*, cell_project.name as project_name
+    from cells
+    left join ${projects} as cell_project on cell_project.id = cells.project_id
+    order by cells.user_id nulls last, cells.project_id nulls last
+  `);
+  const raw = Array.from(result as Iterable<ProjectCellSqlRow>);
+  const rows = raw.map((row): CostByUserProjectRow => {
+    const costCentsExact = normalizeCents(row.cost_cents_exact ?? 0);
+    const notionalCentsExact = normalizeCents(row.notional_cents_exact ?? 0);
+    return {
+      userId: row.user_id ?? null,
+      projectId: row.project_id ?? null,
+      projectName: row.project_name ?? null,
+      eventCount: Number(row.event_count ?? 0),
+      estimatedEventCount: Number(row.estimated_event_count ?? 0),
+      unpricedEventCount: Number(row.unpriced_event_count ?? 0),
+      costCents: Number(costCentsExact),
+      costCentsExact,
+      inputTokens: Number(row.input_tokens ?? 0),
+      cachedInputTokens: Number(row.cached_input_tokens ?? 0),
+      outputTokens: Number(row.output_tokens ?? 0),
+      runCount: Number(row.run_count ?? 0),
+      notionalCents: Number(notionalCentsExact),
+      notionalCentsExact,
+      notionalUnpricedRunCount: Number(row.notional_unpriced_run_count ?? 0),
+    };
+  });
+  // byUser's per-person rows are the sums of these cells: an LLM row for each
+  // person with an event, a notional row for each person with a flat-plan run.
+  const llm = new Map<string | null, ByUserLlmRow>();
+  const notional = new Map<string | null, ByUserNotionalRow>();
+  raw.forEach((source, index) => {
+    const row = rows[index]!;
+    if (source.event_count !== null || source.run_count !== null) {
+      const found = llm.get(row.userId);
+      llm.set(row.userId, found ? {
+        ...found,
+        eventCount: found.eventCount + row.eventCount,
+        estimatedEventCount: found.estimatedEventCount + row.estimatedEventCount,
+        unpricedEventCount: found.unpricedEventCount + row.unpricedEventCount,
+        costCentsExact: addCents(found.costCentsExact, row.costCentsExact),
+        inputTokens: found.inputTokens + row.inputTokens,
+        cachedInputTokens: found.cachedInputTokens + row.cachedInputTokens,
+        outputTokens: found.outputTokens + row.outputTokens,
+        runCount: found.runCount + row.runCount,
+      } : {
+        userId: row.userId, eventCount: row.eventCount, estimatedEventCount: row.estimatedEventCount,
+        unpricedEventCount: row.unpricedEventCount, costCentsExact: row.costCentsExact, inputTokens: row.inputTokens,
+        cachedInputTokens: row.cachedInputTokens, outputTokens: row.outputTokens, runCount: row.runCount,
+      });
+    }
+    if (source.notional_unpriced_run_count !== null) {
+      const found = notional.get(row.userId);
+      notional.set(row.userId, {
+        userId: row.userId,
+        notionalCentsExact: found ? addCents(found.notionalCentsExact, row.notionalCentsExact) : row.notionalCentsExact,
+        unpricedRunCount: (found?.unpricedRunCount ?? 0) + row.notionalUnpricedRunCount,
+      });
+    }
+  });
+  return { rows, perPerson: { llm: [...llm.values()], notional: [...notional.values()] } };
+}
+
+/** Billed LLM per event project (N1) in byUser's prior window; no external (Q16). */
+async function projectPriorInSnapshot(tx: Db, companyId: string, prior: ByUserWindow): Promise<CostByUserProjectPriorRow[]> {
+  const rows = await tx.select({
+    projectId: projects.id,
+    projectName: projects.name,
+    costCentsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
+  }).from(costEvents)
+    .leftJoin(projects, and(eq(projects.id, costEvents.projectId), eq(projects.companyId, companyId)))
+    .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, prior)))
+    .groupBy(projects.id, projects.name)
+    .orderBy(sql`${projects.id} nulls last`);
+  return rows.map(row => {
+    const costCentsExact = normalizeCents(row.costCentsExact);
+    return { projectId: row.projectId, projectName: row.projectName, costCents: Number(costCentsExact), costCentsExact };
+  });
 }
 
 export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
@@ -402,93 +688,19 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       };
     },
 
-    byUser: (companyId: string, range?: CostDateRange): Promise<CostByUserReport> => withAccountingReadSnapshot(db, companyId, async tx => {
-      // Keep membership, identity and every bucket in one non-blocking read snapshot.
-      const members = await tx.select({
-        userId: companyMemberships.principalId,
-        status: companyMemberships.status,
-        userName: authUsers.name,
-        userImage: authUsers.image,
-      }).from(companyMemberships)
-        .leftJoin(authUsers, eq(authUsers.id, companyMemberships.principalId))
-        .where(and(
-          eq(companyMemberships.companyId, companyId),
-          eq(companyMemberships.principalType, "user"),
-          ne(companyMemberships.principalId, "local-board"),
-        ));
+    byUser: (companyId: string, range?: CostDateRange): Promise<CostByUserReport> =>
+      withAccountingReadSnapshot(db, companyId, tx => byUserInSnapshot(tx, companyId, range)),
 
-      const bounds = resolveCostDateRange(range);
-      const window: ByUserWindow = { from: bounds.from, to: bounds.to };
-      // A bounded range compares with the equal-length window just before it.
-      // The prior window ends before `from`, so no event counts in both.
-      const prior: ByUserWindow | null = bounds.from && bounds.to && !bounds.allTime
-        ? { from: new Date(2 * bounds.from.getTime() - bounds.to.getTime()), to: bounds.from, toExclusive: true }
-        : null;
-
-      const llm = await tx.select({
-        userId: companyMemberships.principalId,
-        eventCount: sql<number>`count(*)::int`,
-        estimatedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'estimated')::int`,
-        unpricedEventCount: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced' and ${costEvents.billingType} <> 'subscription_included')::int`,
-        costCentsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text`,
-        inputTokens: sumAsNumber(ordinaryInputTokens),
-        cachedInputTokens: sumAsNumber(costEvents.cachedInputTokens),
-        outputTokens: sumAsNumber(costEvents.outputTokens),
-        runCount: sql<number>`count(distinct ${heartbeatRuns.id})::int`,
-      }).from(costEvents)
-        .leftJoin(heartbeatRuns, costEventRunJoin)
-        .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
-        .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, window)))
-        .groupBy(companyMemberships.principalId);
-
-      // D1: each run with a flat-plan event in the window counts once, at its
-      // own per-run list price. Session-cumulative counters are never summed.
-      const subscriptionRuns = tx.selectDistinct({ runId: sql<string>`${heartbeatRuns.id}`.as("run_id") }).from(costEvents)
-        .innerJoin(heartbeatRuns, costEventRunJoin)
-        .where(and(
-          eq(costEvents.companyId, companyId),
-          inArray(costEvents.billingType, [...SUBSCRIPTION_BILLING_TYPES]),
-          ...windowConditions(costEvents.occurredAt, window),
-        ))
-        .as("subscription_runs");
-      const notional = await tx.select({
-        userId: companyMemberships.principalId,
-        notionalCentsExact: sql<string>`coalesce(sum(${runListPriceCents}), 0)::text`,
-        unpricedRunCount: sql<number>`count(*) filter (where ${runListPriceCents} is null)::int`,
-      }).from(subscriptionRuns)
-        .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, subscriptionRuns.runId))
-        .leftJoin(companyMemberships, memberJoin(companyId, heartbeatRuns.responsibleUserId))
-        .groupBy(companyMemberships.principalId);
-
-      const external = await tx.select({
-        userId: companyMemberships.principalId,
-        biller: financeEvents.biller,
-        netCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text`,
-        estimatedNetCentsExact: sql<string>`coalesce(sum(${signedFinanceAmount}) filter (where ${financeEvents.estimated}), 0)::text`,
-        estimated: sql<boolean>`coalesce(bool_or(${financeEvents.estimated}), false)`,
-      }).from(financeEvents)
-        .leftJoin(heartbeatRuns, financeEventRunJoin)
-        .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
-        .where(externalConditions(companyId, window))
-        .groupBy(companyMemberships.principalId, financeEvents.biller);
-
-      const priorRows = prior ? {
-        llm: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${costEvents.costCents}), 0)::text` })
-          .from(costEvents)
-          .leftJoin(heartbeatRuns, costEventRunJoin)
-          .leftJoin(companyMemberships, memberJoin(companyId, costEventPerson))
-          .where(and(eq(costEvents.companyId, companyId), ...windowConditions(costEvents.occurredAt, prior)))
-          .groupBy(companyMemberships.principalId),
-        external: await tx.select({ userId: companyMemberships.principalId, centsExact: sql<string>`coalesce(sum(${signedFinanceAmount}), 0)::text` })
-          .from(financeEvents)
-          .leftJoin(heartbeatRuns, financeEventRunJoin)
-          .leftJoin(companyMemberships, memberJoin(companyId, financeEventPerson))
-          .where(externalConditions(companyId, prior))
-          .groupBy(companyMemberships.principalId),
-      } : null;
-
-      return assembleCostByUserReport({ members, llm, notional, external, prior: priorRows });
-    }),
+    // PAR-20142 (plan PAR-20114 Q12, Q15, Q16): the members report, the (person, project)
+    // cells and the project prior, all from one read snapshot so the views cannot drift.
+    byUserProject: (companyId: string, range?: CostDateRange): Promise<CostByUserProjectReport> =>
+      withAccountingReadSnapshot(db, companyId, async tx => {
+        const { window, prior } = byUserWindows(range);
+        const cells = await byUserProjectRowsInSnapshot(tx, companyId, window);
+        const members = await byUserInSnapshot(tx, companyId, range, cells.perPerson);
+        const projectPrior = prior ? await projectPriorInSnapshot(tx, companyId, prior) : null;
+        return { members, projects: cells.rows, projectPrior };
+      }),
 
     byAgent: async (companyId: string, range?: CostDateRange) => {
       range = resolveCostDateRange(range);
