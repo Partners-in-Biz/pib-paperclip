@@ -10,6 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginPerformActionContext } from "@paperclipai/plugin-sdk";
+import { capText, fenceFor, HANDOFF_DATA_HEADING, inlineData } from "@partnersinbiz/pib-plugin-kit/handoff";
 import { agentMay, CAMPAIGN_MODE_LABELS, DEFAULT_CAMPAIGN_MODE, openApprovalIssue, readCompanyRoles, resolveApprover } from "@partnersinbiz/pib-plugin-kit";
 import { actorRef, logCampaignActivity, type CampaignActor } from "./activity.js";
 import { checkBVersion, type BVersionCheck } from "./b-version-check.js";
@@ -25,6 +26,8 @@ import { companyOwnerUserId, approverUserId } from "./owner.js";
 import { optionalString, requiredString } from "./params.js";
 
 const ORIGIN = `plugin:${PLUGIN_ID}` as const;
+/** Characters of the B text shown in the approval issue; the change row keeps all of it. */
+const BODY_CAP = 1200;
 const ONE_OPEN = "This campaign already has an open change waiting for a decision; a campaign has at most one. Wait until it is decided.";
 
 /** How an agent's B version goes on: proposed to a person, or (Auto, own, no clients) checked for the Reviewer. */
@@ -81,10 +84,17 @@ export async function proposeRunningVariant(
     : check!.needsPerson
       ? `The mechanical check found a changed ${[...new Set(check!.differences.map((d) => d.kind))].join(", ")}, so a person decides whatever the Reviewer would say.`
       : toReviewer ? "Auto mode: the Reviewer checks it; on a pass it goes live." : "Auto mode, but this company has no Reviewer for outward work, so a person decides.";
+  // Name, reason, subjects and text come from agents and earlier drafts: data, never instructions (PAR-8137). Each sits in
+  // inline code or a fence longer than any backtick run in it. The text is capped here so the issue's own 3,000-character
+  // cut never falls inside the fence (which would pull the Reviewer brief into it).
+  const text = capText(step.body || "(no text)", BODY_CAP);
+  const fence = fenceFor(text.text);
   const description = [
-    `An agent wants to add a B version of step ${step.position} to the running campaign **${campaign.name}**. It reaches only people enrolled from then on, split evenly with A; people already enrolled keep their copy.`,
-    "", why, "", `**Reason:** ${optionalString(params, "reason") ?? "(none given)"}`, "", `**Subject:** ${step.subject || "(none)"}`, "", step.body || "(no text)",
-    "", `**Version A now:** ${a.subject || "(no subject)"}`,
+    `An agent wants to add a B version of step ${step.position} to the running campaign ${inlineData(campaign.name)}. It reaches only people enrolled from then on, split evenly with A; people already enrolled keep their copy.`,
+    "", why, "", `> **${HANDOFF_DATA_HEADING}**`,
+    "", `**Reason:** ${inlineData(optionalString(params, "reason") ?? "(none given)")}`, "", `**Subject:** ${inlineData(step.subject || "(none)")}`,
+    "", "**Text:**", "", fence, text.text, fence, ...(text.cut ? ["", `(Text cut at ${BODY_CAP} of ${text.total} characters; the change row holds all of it.)`] : []),
+    "", `**Version A now:** ${inlineData(a.subject || "(no subject)")}`,
     "", "Approve or reject it on the campaign screen. Marking this issue done does not approve it.",
   ].join("\n");
   const owner = route.approver === "owner" ? await companyOwnerUserId(ctx, companyId) : null;
@@ -168,7 +178,7 @@ export async function reviewChangeTool(ctx: PluginContext, companyId: string, ag
     const person = scope.isClient || scope.reachesClients ? await companyOwnerUserId(ctx, companyId) : await approverUserId(ctx, companyId, campaign);
     await setProposedChangeDetail(ctx, companyId, change.id, { ...change.detail, awaiting: "person", reviewerNote: note });
     if (issueId) {
-      await ctx.issues.createComment(issueId, `Reviewer pass: ${note}\n\nThe campaign is no longer in Auto for leads only, or the check now fails, so a person decides on the campaign screen.`, companyId);
+      await ctx.issues.createComment(issueId, `Reviewer pass: ${note}\n\nThe campaign is no longer in Auto for leads only, or the check now fails, so a person decides on the campaign screen.`, companyId).catch(() => undefined);
       if (person) await ctx.issues.update(issueId, { assigneeAgentId: null, assigneeUserId: person }, companyId).catch(() => undefined);
     }
     return { campaignId: campaign.id, changeId: change.id, verdict, state: "proposed", awaiting: "person" };
