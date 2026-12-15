@@ -74,7 +74,7 @@ describe.skipIf(!available)("live B versions (postgres)", () => {
     await run(OLD.insert, ["old-b", "c", id, 1, 0, "One B", "Hey", null, "b", "email", null, "[]"]);
     await run(OLD.html, ["c", id, 1, "b", "<p>Hey</p>"]);
     await run(OLD.edit, ["c", id, 1, "b", "One B2"]);
-    expect((await h.ctx.db.query(OLD.list, [id])).map((r: any) => [r.variant, r.subject, r.html_body])).toEqual([["a", "One A", null], ["b", "One B2", "<p>Hey</p>"]]);
+    expect((await h.ctx.db.query<{ variant: string; subject: string; html_body: string | null }>(OLD.list, [id])).map((r) => [r.variant, r.subject, r.html_body])).toEqual([["a", "One A", null], ["b", "One B2", "<p>Hey</p>"]]);
     expect((await listSteps(h.ctx, id)).find((s) => s.variant === "b")).toMatchObject({ liveFrom: null, retiredAt: null });
   });
 
