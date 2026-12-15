@@ -402,7 +402,7 @@ async function applySendResult(ctx: PluginContext, row: OutboxRow, result: MailS
     return "failed";
   }
 
-  const sentStep = stepFor(steps, enrollment.stepPosition, enrollment.variant);
+  const sentStep = stepFor(steps, enrollment.stepPosition, enrollment.variant, enrollment.enrolledAt);
   const payload = record(row.payload);
   const to = Array.isArray(payload.to) ? record(payload.to[0]).email : null;
   // Where a reply arrives (the Mailbox says what the message carried; else what we asked for), and what the email was about: a send through the email
@@ -462,7 +462,7 @@ export async function failStep(ctx: PluginContext, enrollment: EnrollmentDraft, 
     getCampaign(ctx, enrollment.campaignId),
     resolveRecipient(ctx, enrollment.companyId, enrollment.contactId).catch(() => null),
   ]);
-  const raw = stepFor(steps, enrollment.stepPosition, enrollment.variant);
+  const raw = stepFor(steps, enrollment.stepPosition, enrollment.variant, enrollment.enrolledAt);
   const vars = raw ? await personalVars(ctx, enrollment.companyId, campaign, contact) : null;
   const filled = raw && vars ? personalStep(raw, vars) : null;
   const name = contact?.name ?? enrollment.contactId;

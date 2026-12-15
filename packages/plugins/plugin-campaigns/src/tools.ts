@@ -303,12 +303,25 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
   {
     name: "create-ab-variant",
     displayName: "Create A/B variant",
-    description: "Add a B version of a draft's step (same channel as its A version); contacts are split evenly between A and B. Cancels a pending approval (ask again).",
+    description:
+      "Add a B version of a step (same channel as its A version, one per step); contacts are split evenly between A and B. On a draft it cancels a pending approval (ask again). On an active or paused campaign it reaches only people enrolled from then on (undo-ab-variant removes it); not while a winner is declared.",
     parametersSchema: schema(["campaignId", "position"], {
       campaignId,
       position: int("Step number to add a B version to (1 is the first step).", 1),
       subject: stepSubject,
       body: stepBody,
+      reason,
+    }),
+  },
+  {
+    name: "undo-ab-variant",
+    displayName: "Undo A/B variant",
+    description:
+      "Remove a B version that was added while the campaign ran: people enrolled from now get A at that step again; people already on B finish on B. Allowed in every mode. A B version from the approved draft cannot be undone.",
+    parametersSchema: schema(["campaignId", "position"], {
+      campaignId,
+      position: int("Step number whose live B version to remove.", 1),
+      reason,
     }),
   },
   {
@@ -447,6 +460,12 @@ export const CAMPAIGN_TOOLS: PluginToolDeclaration[] = [
       winner: { type: "string", enum: ["a", "b"], description: "The variant a person chose." },
       reason,
     }),
+  },
+  {
+    name: "clear-ab-winner",
+    displayName: "Clear A/B winner",
+    description: "Clear a declared winner, so new enrollments are split between A and B again. Only a person, on the campaign screen; an agent is refused in every mode.",
+    parametersSchema: schema(["campaignId"], { campaignId, reason }),
   },
   {
     name: "suggest-ab-winner",
