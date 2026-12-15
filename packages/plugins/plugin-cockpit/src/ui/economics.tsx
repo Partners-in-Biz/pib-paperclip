@@ -9,7 +9,7 @@ import { usePluginData } from "@paperclipai/plugin-sdk/ui";
 import { Button, EmptyState, Field, Select, TriangleAlert, tokens } from "@partnersinbiz/pib-plugin-ui";
 import type { CurrencyTotal, WindowKey } from "../member-economics-model.js";
 import { Card, Chip, Muted } from "./components.js";
-import { economicsView, sortRows, type EconomicsData, type EconomicsRow, type SortKey, type Trend } from "./economics-model.js";
+import { NO_WORK_FLAG_PCT, economicsView, personName, projectGroups, sortRows, totalsView, type EconomicsData, type EconomicsRow, type SortKey, type Trend, type UsageTotalsView, type UsageViewKey } from "./economics-model.js";
 
 /** The worker's data key (tests check it equals `MEMBER_ECONOMICS_KEY`; the worker module is not bundled into the page). */
 export const ECONOMICS_DATA_KEY = "member-economics";
@@ -68,8 +68,14 @@ function Bars({ rows }: { rows: EconomicsRow[] }) {
   );
 }
 
+const VIEWS: Array<{ key: UsageViewKey; label: string }> = [{ key: "member", label: "By member" }, { key: "project", label: "By project" }, { key: "company", label: "By company" }];
+const count = (value: number): string => value.toLocaleString("en-US");
+const RUNS_LABEL = "Runs (per person)";
+
 const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
   { key: "member", label: "Member", right: false },
+  { key: "tokens", label: "Tokens", right: true },
+  { key: "runs", label: RUNS_LABEL, right: true },
   { key: "paid", label: "Paid revenue (ZAR)", right: true },
   { key: "billed", label: "Billed cost (ZAR / USD)", right: true },
   { key: "notional", label: "Notional, not billed", right: true },
@@ -82,7 +88,9 @@ const COLUMNS: Array<{ key: SortKey; label: string; right: boolean }> = [
 function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onToggle: () => void }) {
   return (
     <tr>
-      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}</td>
+      <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{r.name}{r.house ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Clients without an owner</div> : null}{r.former ? <div style={{ fontSize: 11.5, color: tokens.muted }}>Removed or suspended members</div> : null}{r.usageSplit?.flagged ? <div style={{ marginTop: 4 }}><Chip tone="warn" icon={TriangleAlert}>{pct(r.usageSplit.noWorkSharePct, 0)} of tokens went to no client or project</Chip></div> : null}</td>
+      <td style={num}>{count(r.tokens)}</td>
+      <td style={num}>{count(r.runs)}</td>
       <td style={num}>
         {zar(r.paidZar)}
         {r.otherCurrencies.length ? <div style={{ fontSize: 11.5, color: tokens.muted, whiteSpace: "normal" }}>+ {currencyText(r.otherCurrencies)}, not converted</div> : null}
@@ -109,14 +117,120 @@ function RowCells({ r, open, onToggle }: { r: EconomicsRow; open: boolean; onTog
 function Split({ r }: { r: EconomicsRow }) {
   return (
     <tr>
-      <td colSpan={9} style={{ ...td, background: tokens.track }}>
+      <td colSpan={11} style={{ ...td, background: tokens.track }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12 }}>
           <span>LLM {usd(r.llmUsd)}</span>
           {r.billers.map((b) => <span key={b.biller}>{b.biller} {usd(b.usd)}{b.estimated ? " est." : ""}</span>)}
           {!r.billers.length ? <span style={{ color: tokens.muted }}>No studio or plugin spend</span> : null}
         </div>
+        {r.usageSplit ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8, marginTop: 8 }} aria-label={`Where ${r.name}'s usage went`}>
+            {r.usageSplit.buckets.map((b) => {
+              const hot = r.usageSplit!.flagged && (b.key === "noClient" || b.key === "noProject");
+              return (
+                <div key={b.key} data-flagged={hot ? "true" : undefined} style={{ border: `1px solid ${hot ? tokens.tones.warn.border : tokens.border}`, borderRadius: 8, padding: 8, display: "grid", gap: 2, minWidth: 0, background: hot ? tokens.tones.warn.soft : tokens.card }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: tokens.muted }}>{b.label}</span>
+                  <span style={{ fontSize: 12.5, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>{count(b.tokens)} tokens · {count(b.runs)} runs</span>
+                  <span style={{ fontSize: 11.5, color: tokens.muted, fontVariantNumeric: "tabular-nums" }}>{zar(b.billedZar)} billed · {zar(b.notionalZar)} not billed</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {r.usageSplit ? <div style={{ fontSize: 11.5, color: tokens.muted, marginTop: 6 }}>Revenue of the clients {r.name} manages: {zar(r.usageSplit.managedRevenueZar)}, shown beside the usage and never added to it.{r.usageSplit.flagged ? ` Over ${NO_WORK_FLAG_PCT}% of tokens went to no client or project.` : ""}</div> : null}
       </td>
     </tr>
+  );
+}
+
+function Th({ children, right }: { children: React.ReactNode; right?: boolean }) {
+  return <th style={{ ...th, textAlign: right ? "right" : "left" }}>{children}</th>;
+}
+
+function UsageCells({ u }: { u: UsageTotalsView }) {
+  return (
+    <>
+      <td style={num}>{count(u.tokens)}<div style={{ fontSize: 11.5, color: tokens.muted }}>{count(u.inputTokens + u.cachedInputTokens)} in · {count(u.outputTokens)} out</div></td>
+      <td style={num}>{count(u.runs)}</td>
+      <td style={num}>{zar(u.billedZar)}<div style={{ fontSize: 11.5, color: tokens.muted }}>{usd(u.billedUsd)} billed LLM</div></td>
+      <td style={{ ...num, color: tokens.muted }}>{zar(u.notionalZar)}<div style={{ fontSize: 11.5 }}>not billed</div></td>
+    </>
+  );
+}
+
+const UsageHead = () => (
+  <>
+    <Th right>Tokens</Th>
+    <Th right>{RUNS_LABEL}</Th>
+    <Th right>Billed LLM (ZAR / USD)</Th>
+    <Th right>Notional, not billed</Th>
+  </>
+);
+
+function ProjectView({ data, windowKey }: { data: EconomicsData; windowKey: WindowKey }) {
+  const window = data.windows.find((w) => w.window.key === windowKey) ?? data.windows[0]!;
+  const usage = window.usage;
+  if (!usage) return <Muted>Usage could not be read for this window.</Muted>;
+  const groups = projectGroups(usage, Boolean(data.linksPending), data.usdRate);
+  if (!groups.length) return <Muted>No usage in this window.</Muted>;
+  return (
+    <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
+      <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}>
+        <thead><tr><Th>Project</Th><UsageHead /><Th right>Billed LLM, window before</Th></tr></thead>
+        <tbody>
+          {groups.map((g) => (
+            <Fragment key={g.clientRef ?? g.kind}>
+              {g.kind !== "flat" ? (
+                <tr><td colSpan={6} style={{ ...td, background: tokens.track, fontWeight: 600, overflowWrap: "anywhere" }}>
+                  {g.kind === "client" ? g.clientName : g.kind === "noClient" ? "No client" : "No project"}
+                  {g.kind === "client" ? <span style={{ fontWeight: 400, color: tokens.muted }}> · paid {zar(g.revenueZar ?? 0)} · {count(g.usage.tokens)} tokens</span> : null}
+                </td></tr>
+              ) : null}
+              {g.lines.map((l) => (
+                <tr key={l.projectId ?? "none"}>
+                  <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{l.projectId === null ? "No project" : l.projectName ?? l.projectId}</td>
+                  <UsageCells u={totalsView(l.usage, data.usdRate)} />
+                  <td style={{ ...num, color: tokens.muted }}>{l.priorBilledCents == null ? "n/a" : zar(Math.round(l.priorBilledCents * data.usdRate) / 100)}</td>
+                </tr>
+              ))}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function CompanyView({ data, windowKey }: { data: EconomicsData; windowKey: WindowKey }) {
+  const window = data.windows.find((w) => w.window.key === windowKey) ?? data.windows[0]!;
+  const company = window.usage?.byCompany;
+  if (!window.usage) return <Muted>Usage could not be read for this window.</Muted>;
+  if (!company) return <Chip tone="warn" icon={TriangleAlert}>Client links are still loading, so usage cannot be grouped by company yet.</Chip>;
+  const rate = data.usdRate;
+  return (
+    <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
+      <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}>
+        <thead><tr><Th>Client</Th><Th right>Paid revenue (ZAR)</Th><UsageHead /><Th>Carried by</Th></tr></thead>
+        <tbody>
+          {company.clients.map((c) => (
+            <tr key={c.clientRef}>
+              <td style={{ ...td, minWidth: 110, overflowWrap: "anywhere" }}>{c.name}<div style={{ fontSize: 11.5, color: tokens.muted }}>{c.projectCount} {c.projectCount === 1 ? "project" : "projects"}</div></td>
+              <td style={num}>{zar(c.revenueZarMinor / 100)}</td>
+              <UsageCells u={totalsView(c.usage, rate)} />
+              <td style={{ ...td, fontSize: 11.5, overflowWrap: "anywhere" }}>{c.carriedBy.length ? c.carriedBy.map((w) => `${personName(data, windowKey, w.userId)} ${count(w.usage.tokens)}`).join(" · ") : "no usage"}</td>
+            </tr>
+          ))}
+          {([["No client", company.noClient], ["No project", company.noProject]] as const).map(([label, u]) => (
+            <tr key={label}>
+              <td style={{ ...td, fontWeight: 600 }}>{label}</td>
+              <td style={num}>n/a</td>
+              <UsageCells u={totalsView(u, rate)} />
+              <td style={td} />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -125,10 +239,12 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
   const [windowKey, setWindowKey] = useState<WindowKey>(initialWindow);
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "billed", dir: "desc" });
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [usageView, setUsageView] = useState<UsageViewKey>("member");
   const view = economicsView(data, windowKey);
   const rows = sortRows(view.rows, sort.key, sort.dir);
   const k = view.kpis;
   const prior = PRIOR_LABELS[windowKey];
+  const usageNote = { externalZar: data.windows.find((w) => w.window.key === windowKey)?.usage ? Math.round((data.windows.find((w) => w.window.key === windowKey)!.usage!.externalNoProjectCents) * data.usdRate) / 100 : null };
   const clickSort = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: s.dir === "desc" ? "asc" : "desc" } : { key, dir: key === "member" ? "asc" : "desc" }));
   return (
     <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
@@ -154,9 +270,19 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
       <Card title="Cost against revenue" subtitle="Paid and billed in ZAR, on one scale.">
         <Bars rows={rows} />
       </Card>
-      <Card title="Per member">
-        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
-          <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse" }}>
+      <Card
+        title={usageView === "member" ? "Per member" : usageView === "project" ? "Per project" : "Per company"}
+        actions={
+          <div role="group" aria-label="Group usage by" style={{ display: "inline-flex", border: `1px solid ${tokens.border}`, borderRadius: 8, overflow: "hidden", flexWrap: "wrap" }}>
+            {VIEWS.map((v) => (
+              <button key={v.key} type="button" aria-pressed={usageView === v.key} onClick={() => setUsageView(v.key)} style={{ appearance: "none", border: "none", minHeight: 36, padding: "6px 14px", fontSize: 13, fontWeight: 600, fontFamily: "inherit", cursor: "pointer", background: usageView === v.key ? tokens.secondary : "transparent", color: usageView === v.key ? tokens.fg : tokens.muted }}>{v.label}</button>
+            ))}
+          </div>
+        }
+      >
+        {data.linksPending ? <div style={{ marginBottom: 8 }}><Chip tone="warn" icon={TriangleAlert}>Client links pending: usage by client and the split by where usage went are hidden until they load.</Chip></div> : data.linksStale ? <div style={{ marginBottom: 8 }}><Chip tone="warn" icon={TriangleAlert}>Client links are stale: the last known project-to-client map is shown while it refreshes.</Chip></div> : null}
+        {usageView === "project" ? <ProjectView data={data} windowKey={windowKey} /> : usageView === "company" ? <CompanyView data={data} windowKey={windowKey} /> : <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", minWidth: 0 }}>
+          <table style={{ width: "100%", minWidth: 960, borderCollapse: "collapse" }}>
             <thead>
               <tr>
                 {COLUMNS.map((c) => (
@@ -176,7 +302,7 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
               ))}
             </tbody>
           </table>
-        </div>
+        </div>}
       </Card>
       <Card title="Notes">
         <div style={{ display: "grid", gap: 6 }}>
@@ -186,6 +312,12 @@ export function EconomicsBody({ data, initialWindow = "30d" }: { data: Economics
           <Muted>Billed cost is cash and credits (LLM API plus studio and plugin spend), converted at R{data.usdRate} per USD. Notional is the flat-plan list price, not billed, and is never part of billed cost, net contribution or the ratios.{view.notionalUnpriced ? ` ${view.notionalUnpriced} flat-plan runs have no readable price and are not counted.` : ""}</Muted>
           <Muted>Cost trend compares with an equal-length window just before; revenue trend compares with {prior}. vs team avg is billed cost against the average of members with spend.</Muted>
           <Muted>Originated by is the revenue of clients a member closed first. It is information only and never adds to a total.</Muted>
+          <Muted>Attribution: a run counts for the person who ran it. Runs that have no person are Unattributed{view.rows.some((r) => r.house) ? ` (the Unassigned / House row)` : ""}, and runs by people who left are under Former users. Runs are per person, so a run two people took part in counts once for each.</Muted>
+          <Muted>No project: usage with no project is listed as "No project" and never given to a client.</Muted>
+          <Muted>External, no project cut: studio and plugin spend has no project, so it is in the billed cost above but in no project or client line{usageNote.externalZar != null ? ` (${zar(usageNote.externalZar)} this window)` : ""}.</Muted>
+          <Muted>Billed LLM only: the project and client views, and their trend against {prior}, count billed LLM spend only. They leave out studio and plugin spend, and they never include the notional flat-plan price.</Muted>
+          {data.linksPending ? <Muted>Client links pending: the client view and the split are hidden until the project-to-client map has loaded.</Muted> : data.linksStale ? <Muted>Client links stale: the project-to-client map shown is the last one read and is being refreshed.</Muted> : null}
+          {data.multiProjectRunShare != null && data.multiProjectRunShare > 0 ? <Muted>Multi-project runs: {pct(data.multiProjectRunShare)} of runs touched more than one project; their usage is shared between those projects.</Muted> : null}
           {view.otherCurrencies.length ? <Muted>Paid in other currencies, listed and not converted: {currencyText(view.otherCurrencies)}.</Muted> : null}
         </div>
       </Card>

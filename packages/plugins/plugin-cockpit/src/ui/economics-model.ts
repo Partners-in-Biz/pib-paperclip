@@ -6,7 +6,7 @@
  * "Originated by" figure never enters a total; only ZAR revenue is summed.
  */
 import type { PluginCostsByUserReport as CostReport } from "@paperclipai/plugin-sdk";
-import type { Bucket, CurrencyTotal, WindowKey, WindowResult } from "../member-economics-model.js";
+import type { Bucket, CurrencyTotal, ProjectLine, UsageSplit, UsageTotals, WindowKey, WindowResult, WindowUsage } from "../member-economics-model.js";
 
 export interface EconomicsData {
   generatedAt: string;
@@ -14,9 +14,15 @@ export interface EconomicsData {
   windows: WindowResult[];
   cost: Record<WindowKey, CostReport | null>;
   costError: string | null;
+  /** The client map is still being read (cold cache): the company view and the usage split are hidden (Q18). */
+  linksPending?: boolean;
+  /** A last-good client map is shown while it refreshes. */
+  linksStale?: boolean;
+  /** Percent (0 to 100) of runs that touch more than one project (Q17); absent when the host did not measure it. */
+  multiProjectRunShare?: number | null;
 }
 
-export type SortKey = "member" | "paid" | "billed" | "notional" | "net" | "ratio" | "share" | "vsTeam";
+export type SortKey = "member" | "tokens" | "runs" | "paid" | "billed" | "notional" | "net" | "ratio" | "share" | "vsTeam";
 export const HOUSE_KEY = "house";
 export const FORMER_KEY = "former";
 export const FORMER_LABEL = "Former users";
@@ -47,6 +53,107 @@ export interface EconomicsRow {
   originatedZar: number;
   originatedClients: number;
   otherCurrencies: CurrencyTotal[];
+  /** Tokens (input + cached input + output) and runs of this person, from the cost report. Runs are per person. */
+  tokens: number;
+  runs: number;
+  /** Where this member's usage went; null for House and Former users, with no cost read, or while the links are pending. */
+  usageSplit: UsageSplitView | null;
+}
+
+/** The share of a member's tokens that went to no client and no project, above which the row is flagged . */
+export const NO_WORK_FLAG_PCT = 50;
+
+export type SplitKey = "managedClients" | "otherClients" | "noClient" | "noProject";
+export const SPLIT_LABELS: Record<SplitKey, string> = { managedClients: "Managed clients", otherClients: "Other clients", noClient: "No client", noProject: "No project" };
+
+export interface SplitBucketView {
+  key: SplitKey;
+  label: string;
+  tokens: number;
+  runs: number;
+  billedZar: number;
+  notionalZar: number;
+}
+
+export interface UsageSplitView {
+  buckets: SplitBucketView[];
+  totalTokens: number;
+  /** No client + no project tokens, as a percent of the member's tokens; null with no tokens. */
+  noWorkSharePct: number | null;
+  flagged: boolean;
+  /** Paid ZAR of the clients this member manages, beside the usage. */
+  managedRevenueZar: number;
+}
+
+const zarOf = (usdCents: number, rate: number): number => Math.round(usdCents * rate) / 100;
+
+/** Buckets and the over-50% flag of one member's split. Pure. */
+export function splitView(split: UsageSplit, rate: number): UsageSplitView {
+  const keys: SplitKey[] = ["managedClients", "otherClients", "noClient", "noProject"];
+  const buckets = keys.map((key): SplitBucketView => ({ key, label: SPLIT_LABELS[key], tokens: split[key].tokens, runs: split[key].runs, billedZar: zarOf(split[key].billedCents, rate), notionalZar: zarOf(split[key].notionalCents, rate) }));
+  const totalTokens = buckets.reduce((s, b) => s + b.tokens, 0);
+  const noWork = split.noClient.tokens + split.noProject.tokens;
+  const noWorkSharePct = totalTokens > 0 ? (noWork / totalTokens) * 100 : null;
+  return { buckets, totalTokens, noWorkSharePct, flagged: noWorkSharePct != null && noWorkSharePct > NO_WORK_FLAG_PCT, managedRevenueZar: major(split.managedRevenueZarMinor) };
+}
+
+export type UsageViewKey = "member" | "project" | "company";
+
+export interface UsageTotalsView {
+  tokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  runs: number;
+  billedZar: number;
+  billedUsd: number;
+  notionalZar: number;
+}
+
+export function totalsView(t: UsageTotals, rate: number): UsageTotalsView {
+  return { tokens: t.tokens, inputTokens: t.inputTokens, cachedInputTokens: t.cachedInputTokens, outputTokens: t.outputTokens, runs: t.runs, billedZar: zarOf(t.billedCents, rate), billedUsd: major(t.billedCents), notionalZar: zarOf(t.notionalCents, rate) };
+}
+
+/** A person's display name in one window's cost report; null for Unattributed. */
+export function personName(data: EconomicsData, windowKey: WindowKey, userId: string | null): string {
+  if (!userId) return "Unattributed";
+  const row = data.cost[windowKey]?.rows.find((r) => r.userId === userId);
+  return row?.userName?.trim() || "Former user";
+}
+
+export interface ProjectGroup {
+  kind: "client" | "noClient" | "noProject" | "flat";
+  clientRef: string | null;
+  clientName: string | null;
+  /** The client's own paid ZAR, shown once on the group header (Q4); null when not a client. */
+  revenueZar: number | null;
+  lines: ProjectLine[];
+  usage: UsageTotalsView;
+}
+
+/** Projects grouped under their client (Q4). With the links pending there are no client names, so one flat group. */
+export function projectGroups(usage: WindowUsage, pending: boolean, rate: number): ProjectGroup[] {
+  const sum = (lines: ProjectLine[]): UsageTotalsView => {
+    const t: UsageTotals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, tokens: 0, runs: 0, billedCents: 0, notionalCents: 0 };
+    for (const l of lines) for (const k of Object.keys(t) as Array<keyof UsageTotals>) t[k] += l.usage[k];
+    return totalsView(t, rate);
+  };
+  const real = usage.byProject.filter((l) => l.projectId !== null);
+  const none = usage.byProject.filter((l) => l.projectId === null);
+  if (pending) return [{ kind: "flat", clientRef: null, clientName: null, revenueZar: null, lines: [...real, ...none], usage: sum(usage.byProject) }];
+  const revenue = new Map((usage.byCompany?.clients ?? []).map((c) => [c.clientRef, major(c.revenueZarMinor)]));
+  const groups = new Map<string, ProjectGroup>();
+  const noClient: ProjectLine[] = [];
+  for (const l of real) {
+    if (!l.clientRef) { noClient.push(l); continue; }
+    let g = groups.get(l.clientRef);
+    if (!g) groups.set(l.clientRef, (g = { kind: "client", clientRef: l.clientRef, clientName: l.clientName ?? l.clientRef, revenueZar: revenue.get(l.clientRef) ?? 0, lines: [], usage: totalsView({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, tokens: 0, runs: 0, billedCents: 0, notionalCents: 0 }, rate) }));
+    g.lines.push(l);
+  }
+  const out = [...groups.values()].map((g) => ({ ...g, usage: sum(g.lines) })).sort((a, b) => b.usage.tokens - a.usage.tokens || (a.clientName ?? "").localeCompare(b.clientName ?? ""));
+  if (noClient.length) out.push({ kind: "noClient", clientRef: null, clientName: null, revenueZar: null, lines: noClient, usage: sum(noClient) });
+  if (none.length) out.push({ kind: "noProject", clientRef: null, clientName: null, revenueZar: null, lines: none, usage: sum(none) });
+  return out;
 }
 
 export interface Trend {
@@ -110,6 +217,10 @@ export function economicsView(data: EconomicsData, windowKey: WindowKey, nameOf:
       userId: null, userName: null, userImage: null,
       totalBilledCents: sum((r) => r.totalBilledCents),
       costCents: sum((r) => r.costCents),
+      inputTokens: sum((r) => r.inputTokens),
+      cachedInputTokens: sum((r) => r.cachedInputTokens),
+      outputTokens: sum((r) => r.outputTokens),
+      runCount: sum((r) => r.runCount),
       notionalCents: sum((r) => r.notionalCents),
       notionalUnpricedRunCount: sum((r) => r.notionalUnpricedRunCount),
       shareOfBilledPct: sum((r) => r.shareOfBilledPct),
@@ -150,6 +261,9 @@ export function economicsView(data: EconomicsData, windowKey: WindowKey, nameOf:
       originatedZar: major(bucket.originated.zarMinor),
       originatedClients: bucket.originated.clients,
       otherCurrencies: bucket.otherCurrencies,
+      tokens: (cost?.inputTokens ?? 0) + (cost?.cachedInputTokens ?? 0) + (cost?.outputTokens ?? 0),
+      runs: cost?.runCount ?? 0,
+      usageSplit: !house && !former && bucket.usageSplit ? splitView(bucket.usageSplit, rate) : null,
     };
   };
 
@@ -194,6 +308,8 @@ export function economicsView(data: EconomicsData, windowKey: WindowKey, nameOf:
 }
 
 const SORT_VALUE: Record<Exclude<SortKey, "member">, (r: EconomicsRow) => number | null> = {
+  tokens: (r) => r.tokens,
+  runs: (r) => r.runs,
   paid: (r) => r.paidZar,
   billed: (r) => r.billedUsd,
   notional: (r) => r.notionalUsd,
