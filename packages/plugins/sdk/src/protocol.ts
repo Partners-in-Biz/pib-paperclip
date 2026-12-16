@@ -70,6 +70,8 @@ import type {
   PluginJobContext,
   PluginExecutionWorkspaceMetadata,
   PluginWorkspace,
+  PluginClientProjectEnsureInput,
+  PluginClientProjectEnsureResult,
   PluginActingPersonContext,
   ToolRunContext,
   ToolResult,
@@ -1927,6 +1929,10 @@ export interface WorkerToHostMethods {
   "projects.managed.reset": [
     params: { projectKey: string; companyId: string },
     result: PluginManagedProjectResolution,
+  ];
+  "projects.clients.ensure": [
+    params: PluginClientProjectEnsureInput,
+    result: PluginClientProjectEnsureResult,
   ];
   "routines.managed.get": [
     params: { routineKey: string; companyId: string },

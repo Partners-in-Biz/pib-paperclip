@@ -381,6 +381,17 @@ recoverable binding, or returns the existing resource. `reset()` reapplies the
 manifest defaults when the operator wants to restore the plugin's suggested
 configuration.
 
+`ctx.projects.clients.ensure({ companyId, clientKey, kind, name, userIds })`
+(also `projects.managed`) gives the plugin its own project for one client and
+kind, for clients a restricted member manages. The host keeps only the
+`userIds` that are active, restricted members; with none it creates nothing
+and returns `status: "skipped"`. Otherwise it finds or creates the project
+(bound per plugin, client and kind, so a repeat call creates nothing) and adds
+a project access row for each of them on that project only, never on a shared
+or manifest-declared project. Partners-in-Biz plugins reach it through the
+kit's `resolveClientProjectId(..., { restricted })` or
+`ensureRestrictedClientProject`.
+
 Declare dependencies between managed resources with refs. A routine can point
 at a managed agent through `assigneeRef` and at a managed project through
 `projectRef`. Reconcile the referenced agent and project before reconciling the

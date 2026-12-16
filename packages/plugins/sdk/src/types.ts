@@ -414,6 +414,30 @@ export interface PluginEntityQuery {
  * @see PLUGIN_SPEC.md §7 — Project Workspaces
  * @see PLUGIN_SPEC.md §20 — Local Tooling
  */
+/** Input of `ctx.projects.clients.ensure` (PAR-20351). */
+export interface PluginClientProjectEnsureInput {
+  companyId: string;
+  /** The client, as `company:<id>` or `contact:<id>` (the CRM ref). */
+  clientKey: string;
+  /** The plugin's work kind for this client, for example `social`, `seo`, `campaigns` or `ads`. */
+  kind: string;
+  /** The project name used when the project has to be created, for example `Humanaut · Social`. */
+  name: string;
+  /** The people who manage the client. Only those who are active, restricted members of the company count. */
+  userIds: string[];
+}
+
+/** Result of `ctx.projects.clients.ensure`. */
+export interface PluginClientProjectEnsureResult {
+  /** `skipped`: none of `userIds` is a restricted member, so nothing was created or granted. */
+  status: "created" | "resolved" | "skipped";
+  projectId: string | null;
+  /** The restricted members among `userIds`; each has a project access row once the call returns. */
+  restrictedUserIds: string[];
+  /** The restricted members this call gave a new project access row. */
+  addedUserIds: string[];
+}
+
 export interface PluginWorkspace {
   /** UUID primary key. */
   id: string;
@@ -978,6 +1002,17 @@ export interface PluginProjectsClient {
     get(projectKey: string, companyId: string): Promise<PluginManagedProjectResolution>;
     reconcile(projectKey: string, companyId: string): Promise<PluginManagedProjectResolution>;
     reset(projectKey: string, companyId: string): Promise<PluginManagedProjectResolution>;
+  };
+
+  /**
+   * The plugin's own project for one client and kind, for clients managed by a restricted member
+   * (PAR-20351). Requires `projects.managed`. When at least one of `userIds` is an active, restricted
+   * member, the host finds or creates the project and gives each of them a project access row on it,
+   * and only on it: never on a shared or manifest-declared project. Otherwise it does nothing.
+   * Idempotent: a second call creates nothing new.
+   */
+  clients: {
+    ensure(input: PluginClientProjectEnsureInput): Promise<PluginClientProjectEnsureResult>;
   };
 }
 

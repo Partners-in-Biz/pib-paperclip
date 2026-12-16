@@ -265,6 +265,7 @@ export interface HostServices {
     getManaged(params: WorkerToHostMethods["projects.managed.get"][0]): Promise<WorkerToHostMethods["projects.managed.get"][1]>;
     reconcileManaged(params: WorkerToHostMethods["projects.managed.reconcile"][0]): Promise<WorkerToHostMethods["projects.managed.reconcile"][1]>;
     resetManaged(params: WorkerToHostMethods["projects.managed.reset"][0]): Promise<WorkerToHostMethods["projects.managed.reset"][1]>;
+    ensureClient(params: WorkerToHostMethods["projects.clients.ensure"][0]): Promise<WorkerToHostMethods["projects.clients.ensure"][1]>;
   };
 
   /** Provides `executionWorkspaces.get`. */
@@ -516,6 +517,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "projects.managed.get": "projects.managed",
   "projects.managed.reconcile": "projects.managed",
     "projects.managed.reset": "projects.managed",
+    "projects.clients.ensure": "projects.managed",
     "routines.managed.get": "routines.managed",
     "routines.managed.reconcile": "routines.managed",
     "routines.managed.reset": "routines.managed",
@@ -990,6 +992,9 @@ export function createHostClientHandlers(
     }),
     "projects.managed.reset": gated("projects.managed.reset", async (params) => {
       return services.projects.resetManaged(params);
+    }),
+    "projects.clients.ensure": gated("projects.clients.ensure", async (params) => {
+      return services.projects.ensureClient(params);
     }),
 
     // Routines
