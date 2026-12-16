@@ -39,7 +39,7 @@ import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import { companyService } from "./companies.js";
 import { agentService } from "./agents.js";
-import { projectService } from "./projects.js";
+import { ensureProjectAccessMember, projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { issueService } from "./issues.js";
 import { resolvePluginIssueWindow } from "./plugin-issue-window.js";
@@ -783,6 +783,14 @@ const PLUGIN_FINANCE_EVENT_FIELDS = [
 
 /** Same dates the cost routes accept (routes/costs.ts reportDateSchema): ISO date, or ISO timestamp with offset. */
 const costReportDateSchema = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
+
+/** `projects.clients.ensure` input (PAR-20351). The client key is a CRM ref; the kind is a plugin's work kind. */
+const pluginClientProjectEnsureSchema = z.object({
+  clientKey: z.string().regex(/^(company|contact):[A-Za-z0-9_-]{1,128}$/, "clientKey must be company:<id> or contact:<id>"),
+  kind: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, "kind must be a short lowercase key"),
+  name: z.string().trim().min(1).max(120),
+  userIds: z.array(z.string().max(200)).max(50),
+});
 
 function parsePluginCostDate(name: "from" | "to", value: unknown): Date | undefined {
   if (value === undefined || value === null) return undefined;
@@ -2284,6 +2292,71 @@ export function buildHostServices(
           projectKey: params.projectKey,
           reset: true,
         });
+      },
+      async ensureClient(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const parsed = pluginClientProjectEnsureSchema.safeParse(params);
+        if (!parsed.success) throw badRequest(parsed.error.issues[0]?.message ?? "Invalid client project input");
+        const input = parsed.data;
+        const userIds = [...new Set(input.userIds.map((id) => id.trim()).filter((id) => id.length > 0))];
+        // Core decides who is restricted (PAR-12608 4.3 is unchanged): only active, restricted members count.
+        const restrictedUserIds = userIds.length === 0 ? [] : await db
+          .select({ userId: companyMemberships.principalId })
+          .from(companyMemberships)
+          .where(and(
+            eq(companyMemberships.companyId, companyId),
+            eq(companyMemberships.principalType, "user"),
+            eq(companyMemberships.status, "active"),
+            eq(companyMemberships.restricted, true),
+            inArray(companyMemberships.principalId, userIds),
+          ))
+          .then((rows) => [...new Set(rows.map((row) => row.userId))].sort());
+        if (restrictedUserIds.length === 0) {
+          return { status: "skipped" as const, projectId: null, restrictedUserIds: [], addedUserIds: [] };
+        }
+        // Only ever the plugin's own per-client project: a shared or manifest-declared project is never granted.
+        const ensured = await projects.ensurePluginClientProject({
+          companyId,
+          pluginId,
+          pluginKey,
+          clientKey: input.clientKey,
+          kind: input.kind,
+          name: input.name.trim(),
+        });
+        const source = { source: "plugin_client_project", clientKey: input.clientKey, kind: input.kind };
+        if (ensured.created) {
+          await logActivity(db, {
+            companyId,
+            actorType: "plugin",
+            actorId: pluginId,
+            action: "project.created",
+            entityType: "project",
+            entityId: ensured.projectId,
+            details: { ...source, name: input.name.trim() },
+          });
+        }
+        const addedUserIds: string[] = [];
+        for (const userId of restrictedUserIds) {
+          const row = await ensureProjectAccessMember(db, { companyId, projectId: ensured.projectId, subjectType: "user", subjectId: userId });
+          if (!row) continue;
+          addedUserIds.push(userId);
+          await logActivity(db, {
+            companyId,
+            actorType: "plugin",
+            actorId: pluginId,
+            action: "project.access_member_added",
+            entityType: "project",
+            entityId: ensured.projectId,
+            details: { ...source, subjectType: "user", subjectId: userId },
+          });
+        }
+        return {
+          status: ensured.created ? "created" as const : "resolved" as const,
+          projectId: ensured.projectId,
+          restrictedUserIds,
+          addedUserIds,
+        };
       },
     },
 

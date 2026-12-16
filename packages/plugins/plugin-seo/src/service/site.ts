@@ -4,9 +4,9 @@
  * changes through the PiB Connector, and the change policy.
  */
 import { sameSite } from "@partnersinbiz/pib-plugin-kit/client-sites";
-import { resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
+import { ensureRestrictedClientProject, resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
 import { plural } from "../engine/plain.js";
-import { PLUGIN_ID } from "../namespace.js";
+import { NAMESPACE, PLUGIN_ID } from "../namespace.js";
 import * as db from "../db.js";
 import type { CrmSiteRow } from "@partnersinbiz/pib-plugin-kit";
 import {
@@ -144,7 +144,12 @@ export async function findSeoClientProject(env: Env, sprint: db.Sprint): Promise
 export async function autoLinkClientProject(env: Env, sprint: db.Sprint): Promise<db.Sprint> {
   if (sprint.clientProjectId || !sprint.clientRef) return sprint;
   try {
-    const id = await findSeoClientProject(env, sprint);
+    // A client a restricted member manages gets SEO's own project for it, never the shared SEO project (PAR-20351).
+    const id =
+      (await findSeoClientProject(env, sprint)) ??
+      (sprint.clientKind
+        ? await ensureRestrictedClientProject(env.ctx, sprint.companyId, { kind: sprint.clientKind, id: sprint.clientRef }, { namespace: NAMESPACE, kind: "seo", label: "SEO" })
+        : null);
     if (!id) return sprint;
     await db.updateSprint(env.ctx.db, sprint.companyId, sprint.id, { client_project_id: id, project_id: id });
     return { ...sprint, clientProjectId: id, projectId: id };

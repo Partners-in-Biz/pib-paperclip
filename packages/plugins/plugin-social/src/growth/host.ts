@@ -22,7 +22,7 @@ import { approvalIssueDescription, approvalIssueTitle, changeLines, experimentLi
 import { socialApprovalIssues, socialScopes, type SocialApprovalIssuePort, type SocialScopeResolver } from "./ports.js";
 import { sqlGrowthStore } from "./sql.js";
 import type { Experiment, GrowthStore, PlaybookChange, Program } from "./store.js";
-import { DEFAULT_OBJECTIVE } from "@partnersinbiz/pib-plugin-kit";
+import { DEFAULT_OBJECTIVE, isClientOwnProject } from "@partnersinbiz/pib-plugin-kit";
 
 /**
  * Who decides a Social approval about one client's company (G11): growth experiments and playbook changes go to the
@@ -184,7 +184,7 @@ function wrapKitEnv(env: GrowthEnv, ownName = "Your company"): any {
       const project = await projectChoiceFor(env.ctx, program.companyId, scope);
       const assignee = await growthApprovalAssignee(env.ctx, program.companyId, program);
       // His run passes the host's task check only in his own client project (PAR-20109); in a shared project the usual responsible person stays.
-      const his = project.source === "client-link" ? await growthApprover(env.ctx, program.companyId, program) : undefined;
+      const his = isClientOwnProject(project.source) ? await growthApprover(env.ctx, program.companyId, program) : undefined;
       const hisOwnProject = Boolean(his) && assignee.assigneeUserId === his;
       return {
         companyId: program.companyId,

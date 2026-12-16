@@ -786,6 +786,12 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             return callHost("projects.managed.reset", { projectKey, companyId });
           },
         },
+
+        clients: {
+          async ensure(input) {
+            return callHost("projects.clients.ensure", input);
+          },
+        },
       },
 
       executionWorkspaces: {

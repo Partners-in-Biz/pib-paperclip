@@ -96,6 +96,14 @@ export interface TestHarnessOptions {
   actionableCompanyIds?: string[];
 }
 
+/** A `project_access_members` row in the test host. */
+export interface TestHarnessProjectAccessRow {
+  companyId: string;
+  projectId: string;
+  subjectType: "user";
+  subjectId: string;
+}
+
 export interface TestHarnessLogEntry {
   level: "info" | "warn" | "error" | "debug";
   message: string;
@@ -148,7 +156,13 @@ export interface TestHarness {
     costsByUser?: Array<{ companyId: string; report: PluginCostsByUserReport }>;
     /** What `ctx.costs.byUserProject` answers per company; an unseeded company gets an empty report. */
     costsByUserProject?: Array<{ companyId: string; report: PluginCostsByUserProjectReport }>;
+    /** Active, restricted members, as core marks them; `ctx.projects.clients.ensure` acts only for these. */
+    restrictedMembers?: Array<{ companyId: string; userId: string }>;
+    /** Existing project access rows (`project_access_members`), for example on a shared plugin project. */
+    projectAccessRows?: TestHarnessProjectAccessRow[];
   }): void;
+  /** Every project access row: seeded ones and the ones `ctx.projects.clients.ensure` added. */
+  projectAccessRows(projectId?: string): TestHarnessProjectAccessRow[];
   setConfig(config: Record<string, unknown>): void;
   /**
    * Set the companies `ctx.companies.list({ actionableOnly: true })` returns;
@@ -573,6 +587,9 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
   const agents = new Map<string, Agent>();
   const goals = new Map<string, Goal>();
   const accessMembers = new Map<string, PluginAccessMember>();
+  const restrictedMembers = new Set<string>();
+  const projectAccess: TestHarnessProjectAccessRow[] = [];
+  const clientProjectBindings = new Map<string, string>();
   const principalGrants = new Map<string, PrincipalPermissionGrant[]>();
 
   function principalGrantsKey(companyId: string, principalType: PrincipalType, principalId: string) {
@@ -1259,6 +1276,57 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         async reset(projectKey, companyId) {
           const resolved = await this.get(projectKey, companyId);
           return { ...resolved, status: resolved.project ? "reset" : resolved.status };
+        },
+      },
+      clients: {
+        // Mirrors the host (PAR-20351): only restricted members count; grants land only on the plugin's own client project.
+        async ensure(input) {
+          requireCapability(manifest, capabilitySet, "projects.managed");
+          const restrictedUserIds = [...new Set(input.userIds)]
+            .filter((userId) => restrictedMembers.has(`${input.companyId}|${userId}`))
+            .sort();
+          if (restrictedUserIds.length === 0) return { status: "skipped", projectId: null, restrictedUserIds: [], addedUserIds: [] };
+          const bindingKey = `${input.companyId}|${input.clientKey}:${input.kind}`;
+          const boundId = clientProjectBindings.get(bindingKey);
+          const bound = boundId ? projects.get(boundId) : null;
+          let project = bound && !bound.archivedAt ? bound : null;
+          const created = !project;
+          if (!project) {
+            const now = new Date();
+            project = {
+              id: randomUUID(),
+              companyId: input.companyId,
+              urlKey: input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+              goalId: null,
+              goalIds: [],
+              goals: [],
+              name: input.name,
+              description: null,
+              status: "in_progress",
+              leadAgentId: null,
+              targetDate: null,
+              color: null,
+              icon: null,
+              env: null,
+              pauseReason: null,
+              pausedAt: null,
+              executionWorkspacePolicy: null,
+              workspaces: [],
+              primaryWorkspace: null,
+              archivedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            } as unknown as Project;
+            projects.set(project.id, project);
+            clientProjectBindings.set(bindingKey, project.id);
+          }
+          const addedUserIds: string[] = [];
+          for (const userId of restrictedUserIds) {
+            if (projectAccess.some((row) => row.projectId === project!.id && row.subjectId === userId)) continue;
+            projectAccess.push({ companyId: input.companyId, projectId: project.id, subjectType: "user", subjectId: userId });
+            addedUserIds.push(userId);
+          }
+          return { status: created ? "created" : "resolved", projectId: project.id, restrictedUserIds, addedUserIds };
         },
       },
     },
@@ -2786,11 +2854,16 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       }
       for (const row of input.executionWorkspaces ?? []) executionWorkspaces.set(row.id, row);
       for (const row of input.accessMembers ?? []) accessMembers.set(row.id, row);
+      for (const row of input.restrictedMembers ?? []) restrictedMembers.add(`${row.companyId}|${row.userId}`);
+      for (const row of input.projectAccessRows ?? []) projectAccess.push({ ...row });
       for (const row of input.principalGrants ?? []) {
         const list = principalGrants.get(principalGrantsKey(row.companyId, row.principalType, row.principalId)) ?? [];
         list.push(row);
         principalGrants.set(principalGrantsKey(row.companyId, row.principalType, row.principalId), list);
       }
+    },
+    projectAccessRows(projectId) {
+      return projectAccess.filter((row) => projectId === undefined || row.projectId === projectId).map((row) => ({ ...row }));
     },
     setConfig(config) {
       currentConfig = { ...config };

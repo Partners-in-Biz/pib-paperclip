@@ -26,6 +26,10 @@ export interface WorldOptions {
   clientProjects?: string[];
   /** Projects the host reports as archived (needs the projects.read capability). */
   archivedProjects?: string[];
+  /** The client company's CRM "Managed by" (PAR-20351). */
+  managers?: { ownerUserId: string | null; managerUserIds: string[] } | null;
+  /** Users core marks as restricted members; `projects.clients.ensure` acts only for them. */
+  restrictedUsers?: string[];
   /** The Account Manager agent in the Cockpit team roles (who drafts the client's email). */
   accountManager?: string | null;
   config?: Record<string, unknown>;
@@ -50,6 +54,9 @@ export function account(id: string, extra: Partial<AccountRow> = {}): AccountRow
 
 export function approvalWorld(opts: WorldOptions = {}) {
   const client = opts.client === undefined ? { kind: "company" as const, id: "c1", name: "Acme" } : opts.client;
+  /** Per-client projects the host made and the project access rows it added (PAR-20351). The shared Social project starts with the owner's row. */
+  const clientProjectsMade: Array<{ projectId: string; name: string }> = [];
+  const accessRows: Array<{ projectId: string; userId: string }> = [{ projectId: "proj-social", userId: "owner-1" }];
   let post: Record<string, unknown> = {
     id: "p1", company_id: "co", body: "Spring sale starts Friday. Come and see.", overrides: {}, media: [], status: "review", scheduled_at: opts.scheduledAt ?? null, scope: "org",
     owner_user_id: "owner-1", client_kind: client?.kind ?? null, client_ref: client?.id ?? null, client_name: client?.name ?? null, first_comment: null, source: "agent",
@@ -120,6 +127,19 @@ export function approvalWorld(opts: WorldOptions = {}) {
       projects: {
         managed: { get: vi.fn(async () => ({ projectId: "proj-social" })) },
         get: vi.fn(async (id: string) => ({ id, archivedAt: opts.archivedProjects?.includes(id) ? "2026-09-01T00:00:00Z" : null })),
+        // The host's rule (PAR-20351): only restricted members count; access lands on the plugin's own client project only.
+        clients: {
+          ensure: vi.fn(async (input: { clientKey: string; kind: string; name: string; userIds: string[] }) => {
+            const restrictedUserIds = input.userIds.filter((u) => opts.restrictedUsers?.includes(u));
+            if (restrictedUserIds.length === 0) return { status: "skipped", projectId: null, restrictedUserIds: [], addedUserIds: [] };
+            const projectId = `proj-${input.clientKey.replace(":", "-")}-${input.kind}`;
+            const isNew = !clientProjectsMade.some((p) => p.projectId === projectId);
+            if (isNew) clientProjectsMade.push({ projectId, name: input.name });
+            const addedUserIds = restrictedUserIds.filter((u) => !accessRows.some((r) => r.projectId === projectId && r.userId === u));
+            for (const userId of addedUserIds) accessRows.push({ projectId, userId });
+            return { status: isNew ? "created" : "resolved", projectId, restrictedUserIds, addedUserIds };
+          }),
+        },
       },
       http: { fetch: vi.fn(async () => (opts.pageOk === false ? new Response("down", { status: 502 }) : new Response("ok", { status: 200 }))) },
       issues: {
@@ -172,6 +192,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
           return outcomes.filter((o) => o.post_id === params[0]).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.round) - Number(a.round));
         }
         if (sql.includes(`FROM ${T("crm_contacts")}`)) return (opts.contacts ?? []).filter((c) => (sql.includes("= ANY(account_ids)") ? c.account_ids.includes(String(params[1])) : sql.includes("id = ANY") ? params[1] != null && String(params[1]).includes(c.id) : true));
+        if (sql.includes(`SELECT managers FROM ${T("crm_companies")}`)) return opts.managers ? [{ managers: opts.managers }] : [];
         if (sql.includes(`FROM ${T("crm_companies")}`)) return client?.kind === "company" ? [{ id: client.id, name: client.name, domain: "acme.test", lifecycle: "customer", services: ["social"] }] : [];
         if (sql.includes(`FROM ${T("client_approvals")}`) && sql.includes("status = 'pending' AND content_hash = $3")) {
           return [{ n: String(links.filter((l) => l.post_id === params[0] && l.status === "pending" && l.content_hash === params[2] && Date.parse(String(l.expires_at)) > Date.now()).length) }];
@@ -378,7 +399,7 @@ export function approvalWorld(opts: WorldOptions = {}) {
     l.answered_at = new Date().toISOString();
     l.notified_at = null;
   };
-  return { ctx, post, outcomes, links, created, updates, comments, wakeups, logs, answer, reviewIssueId: () => reviewIssue, policy: () => policy, setIssueStatus: (id: string, status: string) => void (issueStatus[id] = status), destinations };
+  return { ctx, post, outcomes, links, created, clientProjectsMade, accessRows, updates, comments, wakeups, logs, answer, reviewIssueId: () => reviewIssue, policy: () => policy, setIssueStatus: (id: string, status: string) => void (issueStatus[id] = status), destinations };
 }
 
 export const PERSON = { companyId: "co", userId: "owner-1", agentId: null, runId: null, isAgent: false } as const;

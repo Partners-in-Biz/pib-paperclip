@@ -12,11 +12,17 @@ import { JAN, OWNER, approvalHost, clientApproverCtx } from "./helpers/client-ap
 
 const program = (clientRef: string | null) => ({ companyId: "co-1", id: "p1", clientKind: clientRef ? "company" : null, clientRef, clientName: clientRef, ownerUserId: null, autopilot: "safe" }) as never;
 
-function world(linked: boolean) {
+function world(linked: boolean, ensureClientProject?: string) {
   clearProjectCache();
   const base = {
     db: clientApproverCtx().db,
-    projects: { managed: { get: async () => ({ projectId: "proj-shared" }), reconcile: async () => ({ projectId: "proj-shared" }) } },
+    projects: {
+      managed: { get: async () => ({ projectId: "proj-shared" }), reconcile: async () => ({ projectId: "proj-shared" }) },
+      // PAR-20351: the host's per-client project for a client a restricted member manages.
+      ...(ensureClientProject
+        ? { clients: { ensure: async () => ({ status: "created", projectId: ensureClientProject, restrictedUserIds: [JAN], addedUserIds: [JAN] }) } }
+        : {}),
+    },
   };
   const host = approvalHost(base);
   const state = host.ctx.state;
@@ -45,6 +51,12 @@ describe("Campaigns weekly growth approval: responsible person", () => {
     expect(input).not.toHaveProperty("responsibleIsApprover");
     expect(issue.projectId).toBe("proj-shared");
     expect(issue.responsibleUserId).not.toBe(JAN);
+  });
+
+  it("a client with no link but a restricted manager: opens in the client's own new project, responsible = his (PAR-20351)", async () => {
+    const { input, issue } = await world(false, "proj-acme-campaigns").open("acme");
+    expect(input).toMatchObject({ projectId: "proj-acme-campaigns", responsibleIsApprover: true, approverUserId: JAN });
+    expect(issue).toMatchObject({ projectId: "proj-acme-campaigns", responsibleUserId: JAN });
   });
 
   it("own-company program: unchanged (shared project, owner, no override)", async () => {

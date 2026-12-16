@@ -74,6 +74,9 @@ type CreateWorkspaceInput = {
 };
 type UpdateWorkspaceInput = Partial<CreateWorkspaceInput>;
 
+/** `plugin_managed_resources.resource_kind` of a plugin's per-client project (PAR-20351). Apart from `project`, which is manifest-declared. */
+export const PLUGIN_CLIENT_PROJECT_RESOURCE_KIND = "client_project";
+
 export async function ensureProjectAccessMember(
   dbOrTx: any,
   input: {
@@ -934,6 +937,75 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
         project: hydrated as import("@paperclipai/shared").Project | null,
         status: "created",
       };
+    },
+
+    /**
+     * A plugin's own project for one client and kind (PAR-20351), bound in `plugin_managed_resources`
+     * under resource kind `client_project`. Idempotent: the bound project is reused while it exists and is
+     * not archived. Two racing callers both create a project, but the unique binding index lets one win;
+     * the loser's fresh project is archived at once and the winner's is returned.
+     */
+    ensurePluginClientProject: async (input: {
+      companyId: string;
+      pluginId: string;
+      pluginKey: string;
+      clientKey: string;
+      kind: string;
+      name: string;
+    }): Promise<{ projectId: string; created: boolean }> => {
+      const resourceKey = `${input.clientKey}:${input.kind}`;
+      const bindingWhere = and(
+        eq(pluginManagedResources.companyId, input.companyId),
+        eq(pluginManagedResources.pluginId, input.pluginId),
+        eq(pluginManagedResources.resourceKind, PLUGIN_CLIENT_PROJECT_RESOURCE_KIND),
+        eq(pluginManagedResources.resourceKey, resourceKey),
+      );
+      const readBinding = () => db.select().from(pluginManagedResources).where(bindingWhere).then((rows) => rows[0] ?? null);
+      const liveProjectId = async (projectId: string) => db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(eq(projects.companyId, input.companyId), eq(projects.id, projectId), isNull(projects.archivedAt)))
+        .then((rows) => rows[0]?.id ?? null);
+
+      const binding = await readBinding();
+      if (binding) {
+        const live = await liveProjectId(binding.resourceId);
+        if (live) return { projectId: live, created: false };
+      }
+
+      const defaults = { clientKey: input.clientKey, kind: input.kind, displayName: input.name };
+      const project = await createProject(input.companyId, { name: input.name, status: "in_progress" });
+      if (binding) {
+        // The bound project was archived or deleted by a person: bind the new one in its place.
+        const moved = await db
+          .update(pluginManagedResources)
+          .set({ resourceId: project.id, defaultsJson: defaults, updatedAt: new Date() })
+          .where(and(bindingWhere, eq(pluginManagedResources.resourceId, binding.resourceId)))
+          .returning({ id: pluginManagedResources.id });
+        if (moved.length > 0) return { projectId: project.id, created: true };
+      } else {
+        const inserted = await db
+          .insert(pluginManagedResources)
+          .values({
+            companyId: input.companyId,
+            pluginId: input.pluginId,
+            pluginKey: input.pluginKey,
+            resourceKind: PLUGIN_CLIENT_PROJECT_RESOURCE_KIND,
+            resourceKey,
+            resourceId: project.id,
+            defaultsJson: defaults,
+          })
+          .onConflictDoNothing()
+          .returning({ id: pluginManagedResources.id });
+        if (inserted.length > 0) return { projectId: project.id, created: true };
+      }
+
+      // Lost a race: another call bound its project first. Archive ours (it holds nothing yet) and use the winner.
+      await db.update(projects).set({ archivedAt: new Date(), updatedAt: new Date() }).where(eq(projects.id, project.id));
+      const winner = await readBinding();
+      const live = winner ? await liveProjectId(winner.resourceId) : null;
+      if (!live) throw conflict("Client project binding changed while it was being created; try again");
+      return { projectId: live, created: false };
     },
 
     /** `attachedByUserId`: set only for a restricted member's own session (PAR-17397 4.2): the stamp makes the repository his. */

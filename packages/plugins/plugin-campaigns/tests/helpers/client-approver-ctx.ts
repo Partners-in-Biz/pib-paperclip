@@ -43,6 +43,11 @@ export function clientApproverCtx(options: { mode?: Mode; jan?: { role?: string;
           const m = managers[String(params[1])];
           return m ? [{ owner: m.ownerUserId, managers: m.managerUserIds }] : [];
         }
+        // The kit's per-client project lookup (PAR-20351) reads the whole managers object.
+        if (/SELECT managers FROM .*crm_companies/.test(sql)) {
+          const m = managers[String(params[1])];
+          return m ? [{ managers: m }] : [];
+        }
         if (/FROM .*crm_companies/.test(sql)) {
           const user = String(params[1]);
           return Object.entries(managers).filter(([, m]) => m.ownerUserId === user || m.managerUserIds.includes(user)).map(([id]) => ({ id }));
