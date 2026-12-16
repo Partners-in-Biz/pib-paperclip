@@ -246,6 +246,56 @@ describeEmbeddedPostgres("blocked issue sweeper", () => {
     expect(wakeup).toHaveBeenCalledTimes(2);
   });
 
+  describe("repeat sweeps of an issue with nothing new on it", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    async function seedSwept(daysAgo: number[]) {
+      const ctx = await seedCompany();
+      const issueId = await seedIssue(ctx);
+      await db.insert(activityLog).values(
+        daysAgo.map((days) => ({
+          companyId: ctx.companyId,
+          actorType: "system",
+          actorId: "blocked_issue_sweeper",
+          action: "issue.blocked_swept_to_todo",
+          entityType: "issue",
+          entityId: issueId,
+          details: { reason: "owner_agent_idle" },
+          createdAt: new Date(now.getTime() - days * DAY),
+        })),
+      );
+      return { ctx, issueId };
+    }
+
+    it.each([
+      ["a day after the first", [1.1], 1],
+      ["two days after the second", [4, 2], 0],
+      ["three days after the second", [6, 3.1], 1],
+      ["six days after the third", [12, 9, 6], 0],
+      ["a week after the third", [15, 12, 7.1], 1],
+    ])("sweeps %s: %j", async (_label, daysAgo, moved) => {
+      await seedSwept(daysAgo as number[]);
+      expect((await makeSweeper().sweeper.sweep(now)).moved).toBe(moved);
+    });
+
+    it.each([
+      ["a person comments", "user", 1],
+      ["only the agent comments", "agent", 0],
+    ])("starts over when %s", async (_label, actorType, moved) => {
+      const { ctx, issueId } = await seedSwept([4, 2]);
+      await db.insert(activityLog).values({
+        companyId: ctx.companyId,
+        actorType,
+        actorId: "someone",
+        action: "issue.comment_added",
+        entityType: "issue",
+        entityId: issueId,
+        createdAt: new Date(now.getTime() - DAY),
+      });
+      expect((await makeSweeper().sweeper.sweep(now)).moved).toBe(moved);
+    });
+  });
+
   it("moves an issue with no blockers to todo when its assignee is idle", async () => {
     const ctx = await seedCompany("idle");
     const issueId = await seedIssue(ctx);
