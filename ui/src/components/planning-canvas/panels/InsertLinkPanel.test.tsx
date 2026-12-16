@@ -20,7 +20,7 @@ vi.mock("@/plugins/slots", () => ({ usePluginSlots: () => ({ slots }) }));
 
 import { InsertLinkPanel } from "./InsertLinkPanel";
 
-const card = (id: string, title = `Record ${id}`) => ({ type: "company", id, title, subtitle: "Sub", href: `/x/${id}` });
+const card = (id: string, title = `Record ${id}`) => ({ type: "card-company", id, title, subtitle: "Sub", href: `/x/${id}` });
 
 let root: Root; let container: HTMLDivElement; let client: QueryClient;
 let insertEmbedNode: ReturnType<typeof vi.fn>;
@@ -73,13 +73,26 @@ describe("InsertLinkPanel entity tabs", () => {
     await render(c);
     await click(container.querySelector('[role="tab"][title="company"]'));
     await flush();
-    expect(perform).toHaveBeenCalledWith("id-crm", "canvas.cards.search", { type: "company", q: "", limit: 20 }, "c1");
+    expect(perform).toHaveBeenCalledWith("id-crm", "canvas.cards.search", { type: "card-company", q: "", limit: 20 }, "c1");
     const row = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Acme Holdings"));
     await click(row);
     // Path 11: plugin, type and assetId only; no title, no props.
     expect(insertEmbedNode).toHaveBeenCalledTimes(1);
-    expect(insertEmbedNode).toHaveBeenCalledWith("crm", "company", "co1");
+    expect(insertEmbedNode).toHaveBeenCalledWith("crm", "card-company", "co1");
     expect(insertEmbedNode.mock.calls[0]).toHaveLength(3);
+  });
+
+  it("sends the slot id, not entityCard.kind, as the card type (PAR-14427)", async () => {
+    // Plugins register card kinds under the slot id; EmbedNode finds the slot by `s.id === data.type`.
+    slots = [{ ...slot("crm", "contact", true), id: "card-contact" }];
+    perform.mockResolvedValue({ data: { cards: [{ ...card("ct1", "Jane Doe"), type: "card-contact" }] } });
+    await render();
+    await click(container.querySelector('[role="tab"][title="contact"]'));
+    await flush();
+    expect(perform.mock.calls[0][2]).toEqual({ type: "card-contact", q: "", limit: 20 });
+    expect(perform.mock.calls[0][2].type).not.toBe("contact");
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Jane Doe")));
+    expect(insertEmbedNode).toHaveBeenCalledWith("crm", "card-contact", "ct1");
   });
 
   it("shows the empty state when the search returns nothing", async () => {

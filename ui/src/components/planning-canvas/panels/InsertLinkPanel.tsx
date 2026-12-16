@@ -42,6 +42,8 @@ interface PluginTab {
   pluginId: string;
   pluginKey: string;
   kind: string;
+  /** The slot id (e.g. `card-company`): the card type the plugin registers and the embed node's `type`. */
+  slotId: string;
 }
 
 const RESULT_LIMIT = 30;
@@ -73,7 +75,7 @@ export function InsertLinkPanel({ c }: { c: CanvasController }) {
       const id = `plugin:${slot.pluginKey}:${slot.entityCard.kind}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      tabs.push({ id, label: slot.entityCard.kind, pluginId: slot.pluginId, pluginKey: slot.pluginKey, kind: slot.entityCard.kind });
+      tabs.push({ id, label: slot.entityCard.kind, pluginId: slot.pluginId, pluginKey: slot.pluginKey, kind: slot.entityCard.kind, slotId: slot.id });
     }
     return tabs;
   }, [slots]);
@@ -104,7 +106,7 @@ export function InsertLinkPanel({ c }: { c: CanvasController }) {
         const res = await pluginsApi.bridgePerformAction(
           pluginTab!.pluginId,
           CANVAS_CARDS_SEARCH_ACTION,
-          { type: pluginTab!.kind, q, limit: CANVAS_CARDS_LIMITS.searchLimitMax },
+          { type: pluginTab!.slotId, q, limit: CANVAS_CARDS_LIMITS.searchLimitMax },
           selectedCompanyId,
         );
         const parsed = canvasCardsSearchResultSchema.safeParse(res.data);
@@ -219,7 +221,7 @@ export function InsertLinkPanel({ c }: { c: CanvasController }) {
               <button
                 key={row.id}
                 type="button"
-                onClick={() => (pluginTab ? insertEmbedNode(pluginTab.pluginKey, row.type ?? pluginTab.kind, row.id) : insertLinkNode(kind, row.id))}
+                onClick={() => (pluginTab ? insertEmbedNode(pluginTab.pluginKey, pluginTab.slotId, row.id) : insertLinkNode(kind, row.id))}
                 className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:bg-accent/40"
               >
                 {row.secondary ? <span className="truncate text-xs text-muted-foreground">{row.secondary}</span> : null}
