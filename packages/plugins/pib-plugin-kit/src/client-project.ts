@@ -206,9 +206,9 @@ export async function ensureRestrictedClientProject(
   options: RestrictedClientProjectOptions,
 ): Promise<string | null> {
   if (!scope) return null;
-  const clients = (ctx.projects as { clients?: PluginContext["projects"]["clients"] }).clients;
-  if (typeof clients?.ensure !== "function") return null;
   try {
+    const clients = (ctx.projects as { clients?: PluginContext["projects"]["clients"] } | undefined)?.clients;
+    if (typeof clients?.ensure !== "function") return null;
     const namespace = options.namespace ?? ctx.db.namespace;
     const userIds = await crmManagerUserIdsOfScope(ctx, namespace, companyId, scope);
     if (userIds.length === 0) return null;

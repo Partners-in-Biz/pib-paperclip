@@ -123,6 +123,10 @@ describe("a client a restricted member manages (PAR-20351)", () => {
       throw new Error("unknown method");
     };
     expect(await ensureRestrictedClientProject(broken.ctx, "co-1", humanaut, { namespace: NS, kind: "social", label: "Social" })).toBeNull();
+    // A context with no projects client at all (some test hosts) never throws.
+    const bare = world();
+    (bare.ctx as { projects?: unknown }).projects = undefined;
+    expect(await ensureRestrictedClientProject(bare.ctx, "co-1", humanaut, { namespace: NS, kind: "social", label: "Social" })).toBeNull();
   });
 
   it("reads the managers of a contact's companies", async () => {
