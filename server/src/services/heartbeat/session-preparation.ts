@@ -282,6 +282,12 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
       ...sessionConfigMetadataInput, retainManagedInstructionPaths: true,
     }));
   }
+  // Sessions saved before PAR-20319 fingerprinted a diverging issue mode.
+  if (taskSession && readConfigFingerprintFromSessionParams(taskSession.sessionParamsJson)?.fingerprint !== sessionConfigMetadata.fingerprint) {
+    compatibleConfigMetadata.push(await buildEffectiveRunSessionConfigMetadata({
+      ...sessionConfigMetadataInput, legacyIssueSettingsMode: true,
+    }));
+  }
   if (managedAiRuntime && aiBinding && taskSession &&
     readConfigFingerprintFromSessionParams(taskSession.sessionParamsJson)?.fingerprint !== sessionConfigMetadata.fingerprint) {
     const revisions = requestedAiBinding?.mode === "router"
@@ -322,7 +328,9 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
       taskSession?.sessionParamsJson ?? taskSessionDecodedParams,
     configMetadata: sessionConfigMetadata,
     compatibleConfigMetadata,
-    wakeResetReason: wakeSessionResetReason,
+    wakeResetReason: context.workspaceSelectionChanged === true
+      ? [wakeSessionResetReason, "task workspace selection changed"].filter(Boolean).join("; ")
+      : wakeSessionResetReason,
     preserveLegacySessionWithoutConfigMetadata:
       acceptedPlanContinuationWake && !acceptedPlanWakeRoutingDecision && !agentIdentity,
   });
