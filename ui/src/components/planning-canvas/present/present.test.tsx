@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { CanvasNode } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,9 +135,12 @@ describe("PresentMode with a selected node", () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const commit = vi.fn();
     const ctx = { nodes, connectors: [], selectedNodeIds: ["n"], commitCanvasChange: commit } as never;
+    // Like the app: the board's key listener is attached first, the overlay opens (and listens) later.
     function Host() {
       useCanvasKeyboard(ctx);
-      return <PresentMode frames={orderFrames(nodes, new Map())} onExit={vi.fn()} renderFrame={(f) => <div data-testid="slide">{f.id}</div>} />;
+      const [open, setOpen] = useState(false);
+      useEffect(() => setOpen(true), []);
+      return open ? <PresentMode frames={orderFrames(nodes, new Map())} onExit={vi.fn()} renderFrame={(f) => <div data-testid="slide">{f.id}</div>} /> : null;
     }
     const host = document.createElement("div");
     document.body.appendChild(host);
