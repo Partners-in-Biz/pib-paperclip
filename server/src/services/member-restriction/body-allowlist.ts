@@ -338,7 +338,8 @@ type UnreadableReference = { key: string; message: string };
  * The first `reference` key whose target R cannot read, with today's
  * not-found message; null when all pass. A target that is not there (or in
  * another company) passes: today's code answers for it.
- * - `inheritExecutionWorkspaceFromIssueId`: the task passes R's strict `issue:read`.
+ * - `inheritExecutionWorkspaceFromIssueId`: the task passes R's strict `issue:read`;
+ *   on a create with no `projectId`, the task's project passes R's strict `project:read`.
  * - `executionWorkspaceId`, `workspaceSelection.workspaceId` (`existing`): the
  *   stored one, or the workspace's `sourceIssueId` is a task R can read.
  * - `projectWorkspaceId`, `workspaceSelection.projectWorkspaceId`
@@ -357,8 +358,21 @@ export async function unreadableReference(db: Db, companyId: string, body: Recor
   };
   const selection = recordOf(body.workspaceSelection);
   const source = body.inheritExecutionWorkspaceFromIssueId;
-  if (typeof source === "string" && (await readable("issue", source)) === false) {
-    return { key: "inheritExecutionWorkspaceFromIssueId", message: "Workspace inheritance issue not found" };
+  if (typeof source === "string") {
+    const sourceReadable = await readable("issue", source);
+    if (sourceReadable === false) {
+      return { key: "inheritExecutionWorkspaceFromIssueId", message: "Workspace inheritance issue not found" };
+    }
+    // PAR-20352: a create with no projectId copies the source's project. A task
+    // R reads by grant or ancestor can sit in a project R cannot read, so that
+    // project gets the strict read an explicit projectId gets (4.3, 4.5).
+    if (sourceReadable && stored === null && !body.projectId) {
+      const [row] = await db.select({ projectId: issues.projectId }).from(issues)
+        .where(and(eq(issues.id, source), eq(issues.companyId, companyId)));
+      if (row?.projectId && (await readable("project", row.projectId)) === false) {
+        return { key: "inheritExecutionWorkspaceFromIssueId.projectId", message: "Project not found" };
+      }
+    }
   }
   const executionIds: [string, unknown][] = [["executionWorkspaceId", body.executionWorkspaceId],
     ["workspaceSelection.workspaceId", selection.kind === "existing" ? selection.workspaceId : null]];
