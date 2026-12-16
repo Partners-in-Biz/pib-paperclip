@@ -392,13 +392,14 @@ describe("issue access people database support", () => {
       for (const created of [delegated.body.issue ?? delegated.body, followUp.body, unblock.body]) {
         expect(await people(created.id)).toEqual([MEMBER]);
       }
-      // The run's links (stage 1b writes them) count as its tasks too.
+      // PAR-20405: a link alone (the run wrote to the member's task, but was not
+      // woken for it and does not work for him) does not carry him further.
       const linkedRun = await runOn(null);
       await db.insert(runAccessTasks).values({ companyId, runId: linkedRun, issueId: source.id });
       const linked = await request(app).post(`/api/companies/${companyId}/issues`).set(asRun(linkedRun))
         .send({ title: "From a linked run", projectId, parentId: null, status: "backlog" });
       expect(linked.status, JSON.stringify(linked.body)).toBe(201);
-      expect(await people(linked.body.id)).toEqual([MEMBER]);
+      expect(await people(linked.body.id)).toEqual([]);
     });
 
     it("a body naming a full-access run as originRunId changes nothing", async () => {
