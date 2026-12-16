@@ -31,7 +31,7 @@ function controller(opts: { access?: string; source?: "embed" | "issue"; nodes?:
   const source = opts.source ?? "embed";
   const typed = new Map<string, unknown>(opts.typed ?? []);
   const link = new Map<string, unknown>();
-  const nodes: unknown[] = [source === "embed" ? node("src", "embed") : node("src", "issue"), ...(opts.nodes ?? [])];
+  const nodes: unknown[] = [node("src", "note"), ...(opts.nodes ?? [])];
   if (source === "embed") typed.set("src", { kind: "embed", data: { plugin: "crm", type: "company", assetId: "co1", props: {} } });
   else link.set("src", { refKind: "issue", refId: "i1", links: [] });
   const addItems = vi.fn();
@@ -106,7 +106,7 @@ describe("RelatedPanel", () => {
   it("connects a record already on the board instead of adding it twice", async () => {
     perform.mockImplementation(async (id: string) => (id === "id-crm" ? answer([card("p1")]) : answer([])));
     const { c, addItems } = controller({
-      nodes: [node("dup", "embed", { x: 900 })],
+      nodes: [node("dup", "note", { x: 900 })],
       typed: [["dup", { kind: "embed", data: { plugin: "crm", type: "contact", assetId: "p1", props: {} } }]],
     });
     await render(c);
@@ -121,7 +121,7 @@ describe("RelatedPanel", () => {
     listIssues.mockResolvedValue(Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, identifier: `PAR-${i}`, title: `Sub ${i}` })));
     const { c, addItems } = controller({ source: "issue" });
     await render(c);
-    expect(listIssues).toHaveBeenCalledWith("c1", expect.objectContaining({ parentIds: ["i1"] }));
+    expect(listIssues).toHaveBeenCalledWith("c1", expect.objectContaining({ parentIds: ["i1"], projection: "rows" }));
     expect(perform).not.toHaveBeenCalled();
     await click(container.querySelector('input[aria-label^="All"]'));
     expect(addButton()?.textContent).toBe("Add 50 to board");
@@ -144,7 +144,7 @@ describe("RelatedPanel", () => {
     // Same plugin answer for the next card: the group id is identical, so only a reset keeps it unticked.
     const next = controller();
     (next.c.opStore.typedMeta as Map<string, unknown>).set("src2", { kind: "embed", data: { plugin: "crm", type: "company", assetId: "co2", props: {} } });
-    (next.c as unknown as { nodeById: Map<string, unknown> }).nodeById.set("src2", node("src2", "embed"));
+    (next.c as unknown as { nodeById: Map<string, unknown> }).nodeById.set("src2", node("src2", "note"));
     (next.c as unknown as { relatedFor: string }).relatedFor = "src2";
     await render(next.c);
     expect(container.textContent).not.toContain("Added 1");

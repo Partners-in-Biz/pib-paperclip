@@ -14,7 +14,7 @@ import { CanvasContextMenu } from "@/components/planning-canvas/toolbar/CanvasCo
 import { ContextToolbar } from "@/components/planning-canvas/toolbar/FloatingToolbars";
 import { PANEL_SLOTS } from "@/components/planning-canvas/panels/panel-slots";
 
-const card = { id: "src", kind: "embed", x: 0, y: 0, width: 280, height: 160, zIndex: 1, color: "slate", title: "", content: "" };
+const card = { id: "src", kind: "note", x: 0, y: 0, width: 280, height: 160, zIndex: 1, color: "slate", title: "", content: "" };
 function controller(access = "edit", extra: Record<string, unknown> = {}) {
   const setRelatedFor = vi.fn();
   const c = {
