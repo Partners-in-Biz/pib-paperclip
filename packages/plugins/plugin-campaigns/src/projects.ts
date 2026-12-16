@@ -8,7 +8,7 @@
  * arrives as the CRM's `client.projects.updated` event.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { resolveClientProjectId } from "@partnersinbiz/pib-plugin-kit";
+import { resolveClientProjectId, type ClientProjectChoice, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { campaignScope, type CampaignDraft } from "./domain.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 
@@ -42,4 +42,11 @@ export async function projectForCampaign(ctx: PluginContext, companyId: string, 
   const fallbackProjectId = await campaignsProjectId(ctx, companyId);
   const choice = await resolveClientProjectId(ctx, companyId, campaign ? campaignScope(campaign) : null, { fallbackProjectId, kind: "campaigns" });
   return choice.projectId ?? undefined;
+}
+
+/** The project for a client program's weekly approval, and whether it is the client's own linked project (source `client-link`). */
+export async function projectChoiceForScope(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<{ projectId: string | undefined; source: ClientProjectChoice["source"] }> {
+  const fallbackProjectId = await campaignsProjectId(ctx, companyId);
+  const choice = await resolveClientProjectId(ctx, companyId, scope, { fallbackProjectId, kind: "campaigns" });
+  return { projectId: choice.projectId ?? undefined, source: choice.source };
 }

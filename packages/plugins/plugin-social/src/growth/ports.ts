@@ -25,7 +25,9 @@ export function socialApprovalIssues(ctx: PluginContext): SocialApprovalIssuePor
         return await createWorkIssue(ctx, issue);
       } catch (error) {
         ctx.logger.info("Named approver refused; the approval goes to the usual person", { title: issue.title, error: error instanceof Error ? error.message : String(error) });
-        return createIssueSafely(ctx, { ...issue, assigneeUserId: fallbackAssigneeUserId });
+        // The usual person is not his: he stays out of the responsible seat too.
+        const { responsibleUserId: _responsible, systemOpened: _system, ...plain } = issue as typeof issue & { responsibleUserId?: string; systemOpened?: boolean };
+        return createIssueSafely(ctx, { ...plain, assigneeUserId: fallbackAssigneeUserId });
       }
     },
     async isOpen(companyId, issueId) {

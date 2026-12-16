@@ -46,6 +46,17 @@ describe("client work opens in the client's own project", () => {
     expect(client.projectId).not.toBe(managed);
   });
 
+  it("a step issue carries no responsible override (it sends mail as its responsible person)", async () => {
+    const s = store();
+    const { harness } = await boot({ store: s });
+    harness.seed({ projects: [project("proj-acme")] });
+    await link(harness, ["proj-acme"]);
+    const client = await stepIssueFor(harness, s, "e-acme-resp", "camp-acme");
+    expect(client.projectId).toBe("proj-acme");
+    expect(client).not.toHaveProperty("systemOpened", true);
+    expect((client as unknown as Record<string, unknown>).responsibleUserId ?? null).toBeNull();
+  });
+
   it("falls back to the Campaigns project for a client with no link, a link that was removed, and a project that no longer exists or is archived", async () => {
     const s = store();
     const { harness } = await boot({ store: s });

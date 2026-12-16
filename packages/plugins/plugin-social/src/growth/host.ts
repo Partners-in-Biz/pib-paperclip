@@ -13,7 +13,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { formatClientParam, sameClient, scopeFromParams, scopeOfRow, type ResolvedScope } from "../clients.js";
 import { loadSocialConfig, type SocialConfig } from "../config.js";
-import { ORIGIN_KIND, personAssignee, projectIdFor, SOCIAL_ORIGINS } from "../issues.js";
+import { ORIGIN_KIND, personAssignee, projectChoiceFor, SOCIAL_ORIGINS } from "../issues.js";
 import { socialOn } from "../modules.js";
 import { socialPath } from "../oauth/flow.js";
 import { ownSocialName } from "../preferences.js";
@@ -181,16 +181,21 @@ function wrapKitEnv(env: GrowthEnv, ownName = "Your company"): any {
     actorLabel,
     timezone: () => "UTC",
     buildApprovalInput: async (program: any, week: string, lines: string[], scope: any) => {
-      const config = await loadSocialConfig(env.ctx, program.companyId);
+      const project = await projectChoiceFor(env.ctx, program.companyId, scope);
+      const assignee = await growthApprovalAssignee(env.ctx, program.companyId, program);
+      // His run passes the host's task check only in his own client project (PAR-20109); in a shared project the usual responsible person stays.
+      const his = project.source === "client-link" ? await growthApprover(env.ctx, program.companyId, program) : undefined;
+      const hisOwnProject = Boolean(his) && assignee.assigneeUserId === his;
       return {
         companyId: program.companyId,
-        projectId: await projectIdFor(env.ctx, program.companyId, scope),
+        projectId: project.projectId,
         title: approvalIssueTitle(program, week),
         description: approvalIssueDescription(program, lines, await socialPath(env.ctx, program.companyId, { tab: "growth" }, scope), program.clientRef ? undefined : await ownSocialName(env.ctx, program.companyId)),
         priority: "medium",
         originKind: ORIGIN_KIND,
         originId: `${SOCIAL_ORIGINS.growth}${program.id}:${week}`,
-        ...(await growthApprovalAssignee(env.ctx, program.companyId, program)),
+        ...assignee,
+        ...(hisOwnProject ? { responsibleUserId: his, systemOpened: true } : {}),
         wake: false,
       };
     },

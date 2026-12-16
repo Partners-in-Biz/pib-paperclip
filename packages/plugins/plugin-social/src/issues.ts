@@ -4,7 +4,7 @@
  * woken (kit createWorkIssue); plugin-created issues do not wake on their own.
  */
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { ASK_OWNER_TOOL, companyRoles, createWorkIssue, linkedAgentId, resolveClientProjectId, routeWork, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
+import { ASK_OWNER_TOOL, companyRoles, createWorkIssue, linkedAgentId, resolveClientProjectId, routeWork, type ClientProjectChoice, type ClientScope } from "@partnersinbiz/pib-plugin-kit";
 import { clientPrefix, formatClientParam, scopeOfRow } from "./clients.js";
 import type { AccountRow, DestinationRow, PostRow } from "./db.js";
 import { legacySocialAgent, SOCIAL_HIRE_ROLE } from "./hire.js";
@@ -128,16 +128,20 @@ export async function isSocialProject(ctx: PluginContext, companyId: string, pro
  * in the CRM (`client_projects`, projected by the CRM's `client.projects.updated`)
  * gets its own, so client work never mixes into PiB's. Never throws.
  */
-export async function projectIdFor(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<string | undefined> {
+export async function projectChoiceFor(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<{ projectId: string | undefined; source: ClientProjectChoice["source"] }> {
   const fallback = (await socialProjectId(ctx, companyId)) ?? null;
-  if (!scope) return fallback ?? undefined;
+  if (!scope) return { projectId: fallback ?? undefined, source: fallback ? "own" : "none" };
   try {
     const choice = await resolveClientProjectId(ctx, companyId, scope, { kind: "social", fallbackProjectId: fallback });
-    return choice.projectId ?? undefined;
+    return { projectId: choice.projectId ?? undefined, source: choice.source };
   } catch (error) {
     ctx.logger.info("Client project lookup failed; using the Social project", { companyId, error: error instanceof Error ? error.message : String(error) });
-    return fallback ?? undefined;
+    return { projectId: fallback ?? undefined, source: fallback ? "fallback" : "none" };
   }
+}
+
+export async function projectIdFor(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<string | undefined> {
+  return (await projectChoiceFor(ctx, companyId, scope)).projectId;
 }
 
 /** `projectIdFor` for a row that carries a scope (post, account, inbox item). */

@@ -46,7 +46,7 @@ import { CampaignError } from "./domain.js";
 import { table } from "./db.js";
 import { GROWTH_TOOL_OPTIONS } from "./tools.js";
 import { PLUGIN_ID } from "./namespace.js";
-import { campaignsProjectId } from "./projects.js";
+import { projectChoiceForScope } from "./projects.js";
 
 /** `growth_experiment_items.subject_kind` for Campaigns: the item is a campaign. */
 export const SUBJECT_KIND = "campaign";
@@ -222,6 +222,8 @@ export function campaignsGrowthEnv(ctx: PluginContext, store: GrowthStore = camp
     ],
     changeLines: (c: KitChange) => [`### Playbook change: ${c.diff}`, `- Why: ${c.reason}`, `- changeId: \`${c.id}\``, ""],
     async buildApprovalInput(program: KitProgram, week: string, lines: string[]) {
+      const scope = program.clientRef ? { kind: program.clientKind ?? "company", id: program.clientRef } : null;
+      const project = await projectChoiceForScope(ctx, program.companyId, scope);
       return {
         companyId: program.companyId,
         title: `${program.clientRef ? `[${label(program)}] ` : ""}Approve campaign experiments and playbook changes (${week})`.slice(0, 250),
@@ -234,10 +236,12 @@ export function campaignsGrowthEnv(ctx: PluginContext, store: GrowthStore = camp
         priority: "medium",
         originKind: `plugin:${PLUGIN_ID}`,
         originId: `growth:${program.id}:${week}`,
-        projectId: (await campaignsProjectId(ctx, program.companyId)) ?? undefined,
+        projectId: project.projectId,
         outward: false,
         actorUserId: program.ownerUserId,
-        approverUserId: await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId: program.companyId, kind: "growth_review", classes: CAMPAIGNS_APPROVAL_CLASSES, scope: program.clientRef ? { kind: program.clientKind ?? "company", id: program.clientRef } : null, requesterUserId: program.ownerUserId }),
+        approverUserId: await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId: program.companyId, kind: "growth_review", classes: CAMPAIGNS_APPROVAL_CLASSES, scope, requesterUserId: program.ownerUserId }),
+        // His run passes the host's task check only in his own client project (PAR-20109); a shared project keeps the usual responsible person.
+        ...(project.source === "client-link" ? { responsibleIsApprover: true } : {}),
       };
     },
   } as CampaignsGrowthEnv;
