@@ -37,8 +37,8 @@ describe("frame order", () => {
     expect([...reorderFrames(ordered, "c", 0)]).toEqual([["c", 0], ["a", 1], ["b", 2]]);
   });
   it("maps keys to actions", () => {
-    expect(["ArrowRight", " ", "PageDown"].map(presentActionForKey)).toEqual(["next", "next", "next"]);
-    expect(["ArrowLeft", "PageUp"].map(presentActionForKey)).toEqual(["prev", "prev"]);
+    expect(["ArrowRight", "ArrowDown", " ", "PageDown"].map(presentActionForKey)).toEqual(["next", "next", "next", "next"]);
+    expect(["ArrowLeft", "ArrowUp", "PageUp"].map(presentActionForKey)).toEqual(["prev", "prev", "prev"]);
     expect(presentActionForKey("Escape")).toBe("exit");
     expect(presentActionForKey("a")).toBeNull();
   });
@@ -131,7 +131,7 @@ describe("FrameOrderList", () => {
 });
 
 describe("PresentMode with a selected node", () => {
-  it("ArrowRight changes slide and does not nudge the board behind it", () => {
+  it("every arrow key changes slide and none nudge the board behind it", () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const commit = vi.fn();
     const ctx = { nodes, connectors: [], selectedNodeIds: ["n"], commitCanvasChange: commit } as never;
@@ -146,8 +146,16 @@ describe("PresentMode with a selected node", () => {
     document.body.appendChild(host);
     const r = createRoot(host);
     act(() => r.render(<Host />));
-    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
-    expect(host.querySelector('[data-testid="slide"]')?.textContent).toBe("b");
+    const press = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+    const shown = () => host.querySelector('[data-testid="slide"]')?.textContent;
+    press("ArrowRight");
+    expect(shown()).toBe("b");
+    press("ArrowLeft");
+    expect(shown()).toBe("a");
+    press("ArrowDown");
+    expect(shown()).toBe("b");
+    press("ArrowUp");
+    expect(shown()).toBe("a");
     expect(commit).not.toHaveBeenCalled();
     act(() => r.unmount());
     host.remove();

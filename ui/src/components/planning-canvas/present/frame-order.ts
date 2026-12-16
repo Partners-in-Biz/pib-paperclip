@@ -34,11 +34,13 @@ export type PresentAction = "next" | "prev" | "exit";
 export function presentActionForKey(key: string): PresentAction | null {
   switch (key) {
     case "ArrowRight":
+    case "ArrowDown":
     case " ":
     case "Spacebar":
     case "PageDown":
       return "next";
     case "ArrowLeft":
+    case "ArrowUp":
     case "PageUp":
       return "prev";
     case "Escape":
