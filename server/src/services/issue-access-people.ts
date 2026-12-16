@@ -276,10 +276,65 @@ export async function runPeopleAtCall(
 }
 
 /**
+ * Who a run works for, and so the only people its writes may put on a task
+ * (PAR-20405): its class person, the person who caused its wake, the live rows
+ * of the task it was woken for (people and an unproven write), and the same of
+ * each run its classing took links over from (retried run, helper parent,
+ * causing agent run). Not the rows of the other tasks it is linked to: a run
+ * that works for the owner and touches a task a member sits on must not carry
+ * that member to every task it writes next. A run woken for the member's task
+ * still carries him to a follow-up or unblock task it makes elsewhere.
+ * Company-scoped: a run of another company works for nobody.
+ */
+export async function runWorksFor(
+  tx: Pick<Db, "select" | "execute">,
+  input: { companyId: string; runId: string },
+): Promise<{ userIds: string[]; wakeTaskIds: string[] }> {
+  const own = async (runId: string) => {
+    const [row] = await tx.select({
+      run: heartbeatRuns,
+      classKind: runIdentityContexts.pluginCallerKind, classUserId: runIdentityContexts.pluginCallerUserId,
+    }).from(heartbeatRuns)
+      .leftJoin(runIdentityContexts, and(
+        eq(runIdentityContexts.id, heartbeatRuns.activeIdentityContextId),
+        eq(runIdentityContexts.companyId, heartbeatRuns.companyId),
+      ))
+      .where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, input.companyId)));
+    if (!row) return null;
+    const { run } = row;
+    const context = (run.contextSnapshot ?? null) as Record<string, unknown> | null;
+    const cause = await wakeCauseOfRun(tx, { ...run, contextSnapshot: context });
+    const wakeTask = await loadRunBoundIssue(tx as Db, run);
+    return {
+      userIds: [row.classKind === "person" ? row.classUserId : null, cause.type === "user" ? cause.userId : null],
+      wakeTaskId: wakeTask?.id ?? null,
+      sources: classingSourceRunIds(run, context, cause),
+    };
+  };
+  const self = await own(input.runId);
+  if (!self) return { userIds: [], wakeTaskIds: [] };
+  const userIds = [...self.userIds];
+  const wakeTaskIds = [self.wakeTaskId];
+  for (const sourceId of self.sources) {
+    if (!isUuidLike(sourceId)) continue;
+    const source = await own(sourceId);
+    if (!source) continue;
+    userIds.push(...source.userIds);
+    wakeTaskIds.push(source.wakeTaskId);
+  }
+  return { userIds: distinctIds(userIds), wakeTaskIds: distinctIds(wakeTaskIds) };
+}
+
+/**
  * `linkRunToTask` (plan rev 4, "Target design" 2): links the run to the task
- * and puts the run's current people on it (`from_run`), in the caller's
- * transaction. A run core cannot read in the task's company proves nothing: the
- * task gets an unproven write row instead.
+ * and puts who the run works for on it (`from_run`, see `runWorksFor`), in
+ * the caller's transaction. A run core cannot read in the task's company
+ * proves nothing: the task gets an unproven write row instead.
+ *
+ * PAR-20405: the rows of the run's other linked tasks are not copied. They
+ * still count while the run works (`runPeopleAtCall` reads them at call
+ * time), but they do not spread: before, one write to a client task put that
+ * client's restricted member on every task the run wrote afterwards.
  */
 export async function linkRunToTask(
   tx: LinkTx,
@@ -292,9 +347,9 @@ export async function linkRunToTask(
     return;
   }
   await tx.insert(runAccessTasks).values(input).onConflictDoNothing();
-  const people = await runPeople(tx, input);
+  const worksFor = await runWorksFor(tx, input);
   await addTaskPeople(tx, {
-    companyId: input.companyId, issueId: input.issueId, source: "from_run", userIds: people.userIds, fromIssueIds: people.taskIds,
+    companyId: input.companyId, issueId: input.issueId, source: "from_run", userIds: worksFor.userIds, fromIssueIds: worksFor.wakeTaskIds,
   });
 }
 

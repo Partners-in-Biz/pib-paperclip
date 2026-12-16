@@ -27,7 +27,7 @@ import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { issueRoutes } from "../routes/issues.js";
 import { routineRoutes } from "../routes/routines.js";
-import { linkRunToTask, listTaskPeople, runPeople } from "../services/issue-access-people.js";
+import { addTaskPersonForAction, linkRunToTask, listTaskPeople, runPeople } from "../services/issue-access-people.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import type { StorageService } from "../storage/types.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -488,6 +488,89 @@ describe("run access tasks database support", () => {
       const created = await runRoutine(asKey(runId));
       expect(await people(created.id)).toContain(UNPROVEN);
       expect(await linked(runId)).not.toContain(created.id);
+    });
+  });
+
+  /**
+   * PAR-20405: a restricted member sits on one task (he acted there). A run
+   * that works for the owner touches that task and then writes to other tasks.
+   * The run works for the owner only, so only the owner may reach the other
+   * tasks. Before the fix every write of the run copied the people of every
+   * task the run was linked to, so the member spread over unrelated trees
+   * (16 Dec: PAR-16532 -> PAR-20399 -> Rhea's run -> PAR-20378/20401/20402;
+   * 9 Dec: PAR-16731 -> Sofia's run -> PAR-14609).
+   */
+  describe("a run attaches only the person it works for (PAR-20405)", () => {
+    async function ownerRun() {
+      const wakeTask = (await task()).id;
+      const [wake] = await db.insert(agentWakeupRequests).values({
+        companyId, agentId, source: "on_demand", reason: "The owner asked", status: "claimed",
+        requestedByActorType: "user", requestedByActorId: OWNER, payload: { issueId: wakeTask },
+      }).returning();
+      const [run] = await db.insert(heartbeatRuns).values({
+        companyId, agentId, invocationSource: "on_demand", status: "running", wakeupRequestId: wake!.id,
+        startedAt: new Date(), contextSnapshot: { issueId: wakeTask },
+      }).returning();
+      await initializeRunIdentity(db, { companyId, runId: run!.id, responsibleUserId: OWNER, cause: "company_default" });
+      return run!.id;
+    }
+
+    /** The member's client task: he acted on it, so he is on it. */
+    async function memberTask() {
+      const row = await task({ title: "Client SEO parent" });
+      await addTaskPersonForAction(db, { companyId, issueId: row.id, userId: MEMBER });
+      return row;
+    }
+
+    it("creating a child under the member's task does not carry him to the run's later writes", async () => {
+      const runId = await ownerRun();
+      const clientTask = await memberTask();
+      const child = await request(app).post(`/api/issues/${clientTask.id}/children`).set(asRun(runId))
+        .send({ title: "SEO opt for the client", status: "backlog" });
+      expect(child.status, JSON.stringify(child.body)).toBe(201);
+      const childId = (child.body.issue ?? child.body).id as string;
+      // The child is in the member's tree: it keeps him (from_parent), and the run is linked to it.
+      expect(await people(childId)).toEqual([MEMBER, OWNER].sort());
+      expect(await linked(runId)).toContain(childId);
+
+      const unrelated = await task({ title: "Unblock: SEO week" });
+      const comment = await request(app).post(`/api/issues/${unrelated.id}/comments`).set(asRun(runId)).send({ body: "Applied" });
+      expect(comment.status, JSON.stringify(comment.body)).toBe(201);
+      const followUp = await request(app).post(`/api/companies/${companyId}/issues`).set(asRun(runId))
+        .send({ title: "Restore access", projectId, parentId: null, status: "todo" });
+      expect(followUp.status, JSON.stringify(followUp.body)).toBe(201);
+      expect(await people(unrelated.id)).toEqual([OWNER]);
+      expect(await people(followUp.body.id)).toEqual([OWNER]);
+    });
+
+    it("a comment on the member's task does not carry him to the run's later writes", async () => {
+      const runId = await ownerRun();
+      const clientTask = await memberTask();
+      const onClient = await request(app).post(`/api/issues/${clientTask.id}/comments`).set(asRun(runId)).send({ body: "Seen" });
+      expect(onClient.status, JSON.stringify(onClient.body)).toBe(201);
+      expect(await people(clientTask.id)).toEqual([MEMBER, OWNER].sort());
+
+      const sprint = await task({ title: "SEO sprint" });
+      const edit = await request(app).patch(`/api/issues/${sprint.id}`).set(asRun(runId)).send({ description: "Week plan" });
+      expect(edit.status, JSON.stringify(edit.body)).toBe(200);
+      expect(await people(sprint.id)).toEqual([OWNER]);
+    });
+
+    it("a helper of the owner's run attaches the owner, not the member it saw", async () => {
+      const parentRunId = await ownerRun();
+      const clientTask = await memberTask();
+      const onClient = await request(app).post(`/api/issues/${clientTask.id}/comments`).set(asRun(parentRunId)).send({ body: "Seen" });
+      expect(onClient.status, JSON.stringify(onClient.body)).toBe(201);
+      const [helper] = await db.insert(heartbeatRuns).values({
+        companyId, agentId, invocationSource: "on_demand", status: "running", startedAt: new Date(),
+        contextSnapshot: { parentRunId },
+      }).returning();
+      await initializeRunIdentity(db, { companyId, runId: helper!.id, responsibleUserId: OWNER, cause: "company_default",
+        parentRunId });
+      const target = await task();
+      const res = await request(app).post(`/api/issues/${target.id}/comments`).set(asRun(helper!.id)).send({ body: "Helper" });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(await people(target.id)).toEqual([OWNER]);
     });
   });
 

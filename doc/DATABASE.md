@@ -1115,7 +1115,16 @@ parent's list too), a person's checkout to another agent, a comment, comment
 edit or removal, a document write, restore or delete, an attachment added or
 removed, an interaction answer (through `resolveTaskInteraction`), a tree
 restore, and a member archive's reassignment. A status, label or priority change
-adds nobody. `issue-access-people-structural.test.ts` fails when a write to a
+adds nobody.
+
+An agent's proven run write links the run to the task (`linkRunToTask`) and puts
+on it only who the run works for (`runWorksFor`, PAR-20405): its class person,
+the person who caused its wake, the live rows of the task it was woken for, and
+the same of each run its classing took links over from (retried run, helper
+parent, causing agent run). The rows of the other tasks the run is linked to
+are not copied: they count at call time (below), but do not spread, so a run
+that touches one client task does not carry that client's member to every task
+it writes afterwards. `issue-access-people-structural.test.ts` fails when a write to a
 task's title, description, assignee or parent appears outside its listed
 functions. Company imports leave their people to the backfill.
 
