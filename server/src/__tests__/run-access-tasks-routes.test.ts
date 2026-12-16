@@ -27,7 +27,7 @@ import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { issueRoutes } from "../routes/issues.js";
 import { routineRoutes } from "../routes/routines.js";
-import { addTaskPersonForAction, linkRunToTask, listTaskPeople, runPeople } from "../services/issue-access-people.js";
+import { addTaskPersonForAction, linkRunToTask, listTaskPeople, runPeople, runPeopleAtCall, runWorksFor } from "../services/issue-access-people.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import type { StorageService } from "../storage/types.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -191,6 +191,30 @@ describe("run access tasks database support", () => {
     const res = await request(app).post(`/api/issues/${target.id}/comments`).set(asRun(helper!.id)).send({ body: "From the helper" });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     expect(await people(target.id)).toEqual([MEMBER]);
+  });
+
+  it("a helper of a run the member woke with no task counts the member at call time (PAR-20421)", async () => {
+    const [wake] = await db.insert(agentWakeupRequests).values({
+      companyId, agentId, source: "on_demand", reason: "The member asked", status: "claimed",
+      requestedByActorType: "user", requestedByActorId: MEMBER, payload: {},
+    }).returning();
+    const [parent] = await db.insert(heartbeatRuns).values({
+      companyId, agentId, invocationSource: "on_demand", status: "running", wakeupRequestId: wake!.id,
+      startedAt: new Date(), contextSnapshot: {},
+    }).returning();
+    // The context names the owner, so the parent is classed as the owner; the member only woke it.
+    await initializeRunIdentity(db, { companyId, runId: parent!.id, responsibleUserId: OWNER, cause: "instruction" });
+    const [helper] = await db.insert(heartbeatRuns).values({
+      companyId, agentId, invocationSource: "on_demand", status: "running", startedAt: new Date(),
+      contextSnapshot: { parentRunId: parent!.id },
+    }).returning();
+    await initializeRunIdentity(db, { companyId, runId: helper!.id, responsibleUserId: OWNER, cause: "company_default",
+      parentRunId: parent!.id });
+    const atCall = await runPeopleAtCall(db, { companyId, runId: helper!.id });
+    const worksFor = await runWorksFor(db, { companyId, runId: helper!.id });
+    expect(atCall?.userIds).toContain(MEMBER);
+    expect(worksFor.userIds).toContain(MEMBER);
+    for (const userId of worksFor.userIds) expect(atCall?.userIds).toContain(userId);
   });
 
   describe("moving runs (F1, write side): a limited run touches a task outside its tree", () => {
