@@ -23,7 +23,7 @@ import { buildHostServices } from "../services/plugin-host-services.js";
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
-const eventBusStub = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {} }) } as any;
+const eventBusStub = { forPlugin: () => ({ emit: async () => {}, subscribe: () => {} }) } as unknown as Parameters<typeof buildHostServices>[3];
 
 const manifest: PaperclipPluginManifestV1 = {
   id: "partnersinbiz.social-test",
