@@ -2711,6 +2711,46 @@ describe("effective run session config freshness", () => {
     });
   });
 
+  // PAR-20319: the first run binds its workspace and rewrites the issue's
+  // stored mode (agent_default -> isolated_workspace); the next run must resume.
+  it("does not reset when binding rewrites the issue mode to the realized workspace mode", async () => {
+    const workspaceConfig = (issueMode: string | null, requestedMode = "isolated_workspace") => ({
+      requestedMode, effectiveMode: requestedMode,
+      projectPolicy: { enabled: true, defaultMode: "isolated_workspace", allowIssueOverride: false },
+      issueSettings: issueMode ? { mode: issueMode } : null,
+    });
+    const firstTurn = await buildSessionConfigMetadata({ workspaceConfig: workspaceConfig("agent_default") });
+    const afterBinding = await buildSessionConfigMetadata({ workspaceConfig: workspaceConfig("isolated_workspace") });
+    const decide = (stored: SessionConfigMetadata, next: SessionConfigMetadata, compatible: SessionConfigMetadata[] = []) =>
+      resolveTaskSessionConfigFreshness({
+        hasTaskSession: true, configuredModel: "gpt-5.4-mini",
+        taskSessionParams: sessionParamsWithConfigMetadata(stored), configMetadata: next,
+        compatibleConfigMetadata: compatible,
+      });
+
+    expect(decide(firstTurn, afterBinding)).toMatchObject({ reset: false, changedCategories: [], reasons: [] });
+    expect(firstTurn.fingerprint).toBe(
+      (await buildSessionConfigMetadata({ workspaceConfig: workspaceConfig(null) })).fingerprint,
+    );
+
+    // A real mode change still resets through requestedMode.
+    const shared = await buildSessionConfigMetadata({ workspaceConfig: workspaceConfig("shared_workspace", "shared_workspace") });
+    expect(decide(afterBinding, shared)).toMatchObject({ reset: true, changedCategories: ["workspaceConfig"] });
+
+    // Sessions stored before the fix fingerprinted the diverging mode; the
+    // legacy candidate keeps them, and only them.
+    const legacyStored = await buildSessionConfigMetadata({
+      workspaceConfig: workspaceConfig("agent_default"), legacyIssueSettingsMode: true,
+    });
+    expect(legacyStored.fingerprint).not.toBe(firstTurn.fingerprint);
+    expect(decide(legacyStored, firstTurn).reset).toBe(true);
+    expect(decide(legacyStored, firstTurn, [legacyStored]).reset).toBe(false);
+    const legacyMatchingMode = await buildSessionConfigMetadata({
+      workspaceConfig: workspaceConfig("isolated_workspace"), legacyIssueSettingsMode: true,
+    });
+    expect(legacyMatchingMode.fingerprint).toBe(afterBinding.fingerprint);
+  });
+
   it("keeps model-only compatibility as an additional reset reason", async () => {
     const base = await buildSessionConfigMetadata();
 

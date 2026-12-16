@@ -2812,6 +2812,7 @@ function buildSessionConfigCategoryValues(input: {
   runtimeSkills: unknown;
   agentConfigRevision: unknown;
   agentIdentityKeyId?: string;
+  legacyIssueSettingsMode?: boolean;
 }) {
   const sanitizedSecretManifest = sanitizeSecretManifestForConfigFingerprint(
     input.secretManifest,
@@ -2832,7 +2833,14 @@ function buildSessionConfigCategoryValues(input: {
   delete workspaceConfig.existingExecutionWorkspace;
   delete workspaceConfig.reusableExecutionWorkspaceConfig;
   const issueSettings = { ...parseObject(workspaceConfig.issueSettings) };
-  if (issueSettings.mode === workspaceConfig.requestedMode) delete issueSettings.mode;
+  // The issue's stored mode only matters through requestedMode/effectiveMode,
+  // which stay in the fingerprint. Binding the first run's workspace rewrites
+  // the stored mode to the realized one (agent_default -> isolated_workspace),
+  // so fingerprinting it reset the session on the second run (PAR-20319).
+  // legacyIssueSettingsMode rebuilds the old shape to match stored sessions.
+  if (!input.legacyIssueSettingsMode || issueSettings.mode === workspaceConfig.requestedMode) {
+    delete issueSettings.mode;
+  }
   workspaceConfig.issueSettings = Object.keys(issueSettings).length ? issueSettings : null;
   return {
     adapter: {
@@ -2873,6 +2881,8 @@ export async function buildEffectiveRunSessionConfigMetadata(input: {
   runtimeSkills: unknown;
   agentConfigRevision?: unknown;
   agentIdentityKeyId?: string;
+  /** Fingerprint a diverging issue settings mode, as sessions stored before PAR-20319 did. */
+  legacyIssueSettingsMode?: boolean;
 }): Promise<EffectiveRunSessionConfigMetadata> {
   const secretManifest = input.secretManifest ?? [];
   const instructions = input.managedInstructions ? {
@@ -2922,6 +2932,7 @@ export async function buildEffectiveRunSessionConfigMetadata(input: {
     runtimeSkills: versionedSkills(input.runtimeSkills),
     agentConfigRevision: input.agentConfigRevision ?? null,
     agentIdentityKeyId: input.agentIdentityKeyId,
+    legacyIssueSettingsMode: input.legacyIssueSettingsMode,
   });
   const fingerprints = createEffectiveRunConfigFingerprints({
     session: categoryValues,
