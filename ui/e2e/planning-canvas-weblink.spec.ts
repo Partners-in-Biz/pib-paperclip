@@ -193,7 +193,18 @@ test("web link cards: no YouTube before the click, exact frame URL, real host, p
       // The URL field as a bottom sheet over the rail at 390, with its error state.
       await page.getByRole("button", { name: "Add web link" }).dispatchEvent("click");
       await page.getByRole("dialog", { name: "Add web link" }).getByRole("textbox").fill("http://example.org/a-long-plain-http-link-that-is-refused");
-      await page.getByRole("dialog", { name: "Add web link" }).getByRole("button", { name: "Add" }).dispatchEvent("click");
+      // Release check PAR-14429: the floating Chat button covered Add at 390. The Chat button must be on
+      // the page, and the centre of Add must hit Add itself (a real tap, not a dispatched event).
+      await expect(page.getByTestId("canvas-chat-open")).toBeVisible();
+      const add = page.getByRole("dialog", { name: "Add web link" }).getByRole("button", { name: "Add" });
+      const hit = await add.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { ok: !!top && el.contains(top), top: top ? `${top.tagName} ${top.getAttribute("data-testid") ?? top.textContent?.trim().slice(0, 20)}` : "none" };
+      });
+      console.log(`ADD HIT @390: ${hit.top}`);
+      expect(hit.ok, `centre of Add hits ${hit.top}`).toBe(true);
+      await add.click();
       await expect(page.getByRole("dialog", { name: "Add web link" }).getByRole("alert")).toBeVisible();
       const de = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
       console.log(`FIELD @390: page ${de[0]}/${de[1]}`);

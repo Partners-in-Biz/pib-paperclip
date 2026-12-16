@@ -26,7 +26,9 @@ function WebLinkField({ insertWebLinkNode, onClose }: { insertWebLinkNode: Canva
       }}
       className={cn(
         "pointer-events-auto absolute left-16 top-1/2 z-30 flex w-80 -translate-y-1/2 flex-col gap-2 rounded-xl border border-border bg-popover p-3 shadow-lg",
-        "max-md:inset-x-2 max-md:bottom-20 max-md:left-2 max-md:top-auto max-md:w-auto max-md:translate-y-0",
+        // Under 768 px the floating Chat button sits at bottom-20 (h-11, so up to 124 px): keep the
+        // sheet above it and on top, so the Add button is the tap target (PAR-14425, release check PAR-14429).
+        "max-md:inset-x-2 max-md:bottom-36 max-md:z-40 max-md:left-2 max-md:top-auto max-md:w-auto max-md:translate-y-0",
       )}
     >
       <div className="flex items-center justify-between gap-2">
