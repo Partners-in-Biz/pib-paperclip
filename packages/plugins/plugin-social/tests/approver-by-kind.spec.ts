@@ -23,7 +23,7 @@ const ACTORS: Array<[string, GrowthActor]> = [
 ];
 const MANAGERS: Record<string, string> = { acme: JAN, other: OWNER };
 
-function world(options: Parameters<typeof approvalHost>[1] = {}) {
+function world(options: Parameters<typeof approvalHost>[1] & { linked?: boolean } = {}) {
   const { store } = memoryStore();
   const config = { publicBaseUrl: "https://paperclip.test", timezone: "Africa/Johannesburg" };
   const host = approvalHost({}, options);
@@ -33,7 +33,7 @@ function world(options: Parameters<typeof approvalHost>[1] = {}) {
       ...(host.ctx as unknown as Record<string, unknown>),
       config: { get: async () => config },
       projects: { managed: { get: async () => ({ projectId: "proj-social" }) } },
-      state: { get: async (key: { stateKey?: string }) => (key.stateKey === "plugin-ui-base" ? TEST_UI_BASE : hostCtx.state.get(key)), set: async () => undefined, delete: async () => undefined },
+      state: { get: async (key: { stateKey?: string }) => (key.stateKey === "plugin-ui-base" ? TEST_UI_BASE : options.linked && key.stateKey === "client-projects:company:acme" ? { projectIds: ["proj-acme"], updatedAt: "2026-12-01T00:00:00.000Z" } : hostCtx.state.get(key)), set: async () => undefined, delete: async () => undefined },
     },
     {
       queryResult: (sql, params) => {
@@ -58,7 +58,11 @@ function world(options: Parameters<typeof approvalHost>[1] = {}) {
     await wrapped.issuePort("co-1").createApproval(input);
     return host.created.slice(before).map((i) => i.assigneeUserId ?? null);
   };
-  return { run, viaKit, created: host.created };
+  const issueFor = async (client: string | null) => {
+    await viaKit(ACTORS[0]![1], client);
+    return host.created[host.created.length - 1]!;
+  };
+  return { run, viaKit, issueFor, created: host.created };
 }
 
 describe("Social weekly growth approval", () => {
@@ -83,6 +87,29 @@ describe("Social weekly growth approval", () => {
   it("a manager the host refuses falls back to the usual person (propose-experiment and the host builder)", async () => {
     expect(await world({ refuse: [JAN] }).run(ACTORS[0]![1], "company:acme")).toEqual([OWNER]);
     expect(await world({ refuse: [JAN] }).viaKit(ACTORS[0]![1], "acme")).toEqual([OWNER]);
+  });
+
+  it("his linked Social project: he is the responsible person (systemOpened)", async () => {
+    expect(await world({ linked: true }).issueFor("acme")).toMatchObject({ projectId: "proj-acme", assigneeUserId: JAN, responsibleUserId: JAN, systemOpened: true });
+  });
+
+  it("no link (shared Social project): no responsible override", async () => {
+    const issue = await world().issueFor("acme");
+    expect(issue).toMatchObject({ projectId: "proj-social", assigneeUserId: JAN });
+    expect(issue.responsibleUserId).not.toBe(JAN);
+  });
+
+  it("own-company program: unchanged, even when a link exists for a client", async () => {
+    const issue = await world({ linked: true }).issueFor(null);
+    expect(issue).toMatchObject({ projectId: "proj-social", assigneeUserId: OWNER });
+    expect(issue.responsibleUserId).not.toBe(JAN);
+  });
+
+  it("linked project, host refuses him: the retried input has no responsibleUserId/systemOpened for him", async () => {
+    const w = world({ linked: true, refuse: [JAN] });
+    const issue = await w.issueFor("acme");
+    expect(issue).toMatchObject({ projectId: "proj-acme", assigneeUserId: OWNER });
+    expect(issue.responsibleUserId).not.toBe(JAN);
   });
 
   it("an admin who manages the company keeps the usual person", async () => {
