@@ -212,8 +212,9 @@ export interface RunPeopleAtCall {
  * The people of a run at call time (PAR-16697 plan rev 4, "Target design" 3).
  * People = the live person rows of every task linked to the run (its links and
  * its wake's task), the person who caused its wake, and the people stored at
- * classing: the run's own class person and the class person of each run it
- * took links over from (retried run, helper parent, causing agent run).
+ * classing: the run's own class person and the class person and wake person of
+ * each run it took links over from (retried run, helper parent, causing agent
+ * run), so that runWorksFor is always a subset (PAR-20421).
  * Company-scoped: a run of another company is null (no people). An agent wake
  * that names no causing run counts as an unreadable causing run.
  */
@@ -240,7 +241,11 @@ export async function runPeopleAtCall(
   const sourcePeople: Array<string | null> = [];
   for (const sourceId of classingSourceRunIds(run, context, cause)) {
     const [source] = isUuidLike(sourceId)
-      ? await tx.select({ kind: runIdentityContexts.pluginCallerKind, userId: runIdentityContexts.pluginCallerUserId })
+      ? await tx.select({
+          id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+          wakeupRequestId: heartbeatRuns.wakeupRequestId, contextSnapshot: heartbeatRuns.contextSnapshot,
+          kind: runIdentityContexts.pluginCallerKind, userId: runIdentityContexts.pluginCallerUserId,
+        })
           .from(heartbeatRuns)
           .leftJoin(runIdentityContexts, and(
             eq(runIdentityContexts.id, heartbeatRuns.activeIdentityContextId),
@@ -252,7 +257,11 @@ export async function runPeopleAtCall(
       unreadableSourceRun = true;
       continue;
     }
-    sourcePeople.push(source.kind === "person" ? source.userId : null);
+    // PAR-20421: also the person who caused the source run's wake, as runWorksFor counts it.
+    const sourceCause = await wakeCauseOfRun(tx, {
+      ...source, contextSnapshot: (source.contextSnapshot ?? null) as Record<string, unknown> | null,
+    });
+    sourcePeople.push(source.kind === "person" ? source.userId : null, sourceCause.type === "user" ? sourceCause.userId : null);
   }
 
   const taskIds = await runAccessTaskIds(tx, input);
