@@ -19,6 +19,7 @@
  *   --source           session source tag for filtering
  */
 
+import { applyPerRunTempDir } from "./run-tmpdir.js";
 import { applyHeadlessEnv, detectInputRequired, stripInteractiveToolsets } from "./headless-input.js";
 import { classifyHermesProviderQuota, type HermesProviderQuotaFailure } from "./provider-quota.js";
 import fs from "node:fs/promises";
@@ -955,6 +956,7 @@ async function executeHermes(
   // invocation; never infer its availability from a persisted session ID.
   // Preserve an operator's explicit overlay before Paperclip's instructions.
   applyHeadlessEnv(env);
+  if (!remote) applyPerRunTempDir(env);
   env.HERMES_EPHEMERAL_SYSTEM_PROMPT = hermesSessionSystemPrompt(env.HERMES_EPHEMERAL_SYSTEM_PROMPT, agentInstructions, ctx.agent);
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
