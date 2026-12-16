@@ -29,7 +29,7 @@
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import { formatClientParam, type ClientKind, type ClientScope } from "./client-ref.js";
 import { stampMs } from "./cockpit.js";
-import { CRM_PLUGIN_ID } from "./crm-projection.js";
+import { CRM_PLUGIN_ID, crmManagerUserIdsOfScope, resolveCrmClient } from "./crm-projection.js";
 
 export const CLIENT_PROJECT_EVENTS = {
   /** CRM -> every plugin. Payload: `ClientProjectsEvent`. */
@@ -176,10 +176,71 @@ export async function clientProjectIds(ctx: PluginContext, companyId: string, sc
   return links.map((l) => l.projectId);
 }
 
+/**
+ * Per-client plugin projects for clients a restricted member manages (PAR-20351, alternative A of PAR-20111).
+ *
+ * A restricted member may only work in projects where he has a `project_access_members` row. A client with
+ * no project of the plugin's kind used to get the plugin's SHARED project, where he has none, so his agent's
+ * run setup failed. This asks the host for the plugin's own project for that client and kind; the host
+ * creates it once and gives the client's restricted managers access to it, and to nothing else. For a client
+ * with no restricted manager the host does nothing and the shared project stays the answer.
+ */
+export interface RestrictedClientProjectOptions {
+  /** The plugin's DB namespace that holds its CRM copy (`registerCrmProjection` with `companyManagers`). Default: `ctx.db.namespace`. */
+  namespace?: string;
+  /** The project kind, the same as the CRM link kind: `social`, `seo`, `campaigns`, `ads`. */
+  kind: string;
+  /** Suffix of the project name when it has to be created: `<client name> · <label>`. */
+  label: string;
+}
+
+/**
+ * The plugin's own project for a client a restricted member manages, created and linked on first use.
+ * Null for own work, a client with no restricted manager, an older host without the call, or any failure
+ * (the caller then keeps its fallback). Never throws. Idempotent: the host binds one project per client and kind.
+ */
+export async function ensureRestrictedClientProject(
+  ctx: PluginContext,
+  companyId: string,
+  scope: ClientScope,
+  options: RestrictedClientProjectOptions,
+): Promise<string | null> {
+  if (!scope) return null;
+  const clients = (ctx.projects as { clients?: PluginContext["projects"]["clients"] }).clients;
+  if (typeof clients?.ensure !== "function") return null;
+  try {
+    const namespace = options.namespace ?? ctx.db.namespace;
+    const userIds = await crmManagerUserIdsOfScope(ctx, namespace, companyId, scope);
+    if (userIds.length === 0) return null;
+    const client = await resolveCrmClient(ctx, namespace, companyId, scope).catch(() => null);
+    const clientName = (client?.name ?? "").trim() || formatClientParam(scope);
+    const result = await clients.ensure({
+      companyId,
+      clientKey: formatClientParam(scope),
+      kind: options.kind,
+      name: `${clientName} · ${options.label}`.slice(0, 120),
+      userIds,
+    });
+    return result.projectId ?? null;
+  } catch (error) {
+    ctx.logger?.info("Restricted client project not ensured; keeping the fallback project", {
+      companyId,
+      kind: options.kind,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/** Whether a choice is the client's own project (linked in the CRM, or made for its restricted managers), not the plugin's shared one. */
+export function isClientOwnProject(source: ClientProjectChoice["source"]): boolean {
+  return source === "client-link" || source === "restricted-client";
+}
+
 export interface ClientProjectChoice {
   projectId: string | null;
-  /** `client-link`: the client's own project from the CRM; `fallback`: the plugin's own project, because the client has none linked; `own`: own work, so the plugin's own project; `none`: no project at all. */
-  source: "client-link" | "fallback" | "own" | "none";
+  /** `client-link`: the client's own project from the CRM; `restricted-client`: the plugin's own project for a client a restricted member manages (created on first use); `fallback`: the plugin's own project, because the client has none linked; `own`: own work, so the plugin's own project; `none`: no project at all. */
+  source: "client-link" | "restricted-client" | "fallback" | "own" | "none";
   /** The kind of the chosen link (null for fallback/own/none, or when the link's kind is unknown). */
   kind: string | null;
   /** Every project the CRM linked to the client. */
@@ -194,7 +255,8 @@ export interface ClientProjectChoice {
  * - Step 1: Exact match on the requested kind.
  * - Step 2: If no step 1 match and kind != "platform", fall through to "platform" kind.
  * - Step 3: If no steps 1–2 match, use any legacy link with kind=null (for backward compatibility).
- * - Step 4: Fall back to fallbackProjectId.
+ * - Step 4: With `restricted`, a client a restricted member manages gets the plugin's own project for it (`ensureRestrictedClientProject`).
+ * - Step 5: Fall back to fallbackProjectId.
  * A client with no suitable link gets the fallback, never another client's.
  * Linked projects that no longer exist or are archived are skipped when the plugin
  * may read projects (`projects.read`); without that capability the link is trusted.
@@ -203,7 +265,14 @@ export async function resolveClientProjectId(
   ctx: PluginContext,
   companyId: string,
   scope: ClientScope,
-  options: { fallbackProjectId?: string | null; pick?: (projectIds: string[]) => string | null; verify?: boolean; kind?: string } = {},
+  options: {
+    fallbackProjectId?: string | null;
+    pick?: (projectIds: string[]) => string | null;
+    verify?: boolean;
+    kind?: string;
+    /** Before falling back, give a client a restricted member manages its own project (needs `kind`). */
+    restricted?: Omit<RestrictedClientProjectOptions, "kind">;
+  } = {},
 ): Promise<ClientProjectChoice> {
   const fallback = options.fallbackProjectId ?? null;
   if (!scope) return { projectId: fallback, source: fallback ? "own" : "none", kind: null, linked: [] };
@@ -306,6 +375,12 @@ export async function resolveClientProjectId(
     }
   }
 
-  // Step 4: Fall back to the plugin's own project
+  // Step 4: a client a restricted member manages gets the plugin's own project for it, never the shared one.
+  if (options.restricted) {
+    const own = await ensureRestrictedClientProject(ctx, companyId, scope, { ...options.restricted, kind: requestedKind });
+    if (own) return { projectId: own, source: "restricted-client", kind: requestedKind, linked: linkedIds };
+  }
+
+  // Step 5: Fall back to the plugin's own project
   return { projectId: fallback, source: fallback ? "fallback" : "none", kind: null, linked: linkedIds };
 }

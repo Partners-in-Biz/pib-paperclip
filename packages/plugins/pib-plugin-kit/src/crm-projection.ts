@@ -347,6 +347,40 @@ export async function getCrmContact(ctx: PluginContext, namespace: string, compa
   return rows[0] ?? null;
 }
 
+/**
+ * Who manages a client, from the plugin's CRM copy (`registerCrmProjection` with `companyManagers`):
+ * the owner and extra managers of the CRM company, or of every company a contact belongs to.
+ * A copy without managers names nobody.
+ */
+export async function crmManagerUserIdsOfScope(ctx: PluginContext, namespace: string, companyId: string, scope: ClientRef | null | undefined): Promise<string[]> {
+  if (!scope) return [];
+  let crmCompanyIds = [scope.id];
+  if (scope.kind === "contact") {
+    const rows = await ctx.db.query<{ account_ids: string[] | null }>(
+      `SELECT account_ids FROM ${namespace}.crm_contacts WHERE company_id = $1 AND id = $2 AND deleted = false LIMIT 1`,
+      [companyId, scope.id],
+    );
+    crmCompanyIds = rows[0]?.account_ids ?? [];
+  }
+  const out = new Set<string>();
+  for (const id of crmCompanyIds) {
+    const rows = await ctx.db.query<{ managers: unknown }>(
+      `SELECT managers FROM ${namespace}.crm_companies WHERE company_id = $1 AND id = $2 AND deleted = false`,
+      [companyId, id],
+    );
+    const raw = rows[0]?.managers;
+    let managers: CrmCompanyManagers | null = null;
+    try {
+      managers = cleanManagers(typeof raw === "string" ? JSON.parse(raw) : raw);
+    } catch {
+      managers = null;
+    }
+    if (!managers) continue;
+    for (const userId of [managers.ownerUserId, ...managers.managerUserIds]) if (userId) out.add(userId);
+  }
+  return [...out];
+}
+
 /** A client as the other plugins show it: a CRM company or a CRM contact. */
 export interface CrmClient {
   kind: ClientKind;

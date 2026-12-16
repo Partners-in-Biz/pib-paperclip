@@ -35,6 +35,30 @@ describe("which project an issue opens in", () => {
     expect(await projectIdFor(empty.ctx, "co", CLIENT)).toBe("proj-social");
   });
 
+  it("a client a restricted member manages gets its own Social project, linked to him, and the shared project gets no new row (PAR-20351)", async () => {
+    const w = approvalWorld({ managers: { ownerUserId: "owner-1", managerUserIds: ["stean-1"] }, restrictedUsers: ["stean-1"] });
+    expect(await projectIdFor(w.ctx, "co", CLIENT)).toBe("proj-company-c1-social");
+    expect(w.clientProjectsMade).toEqual([{ projectId: "proj-company-c1-social", name: "Acme · Social" }]);
+    expect(w.accessRows).toEqual([{ projectId: "proj-social", userId: "owner-1" }, { projectId: "proj-company-c1-social", userId: "stean-1" }]);
+    // Idempotent: the next task reuses it and adds nothing.
+    expect(await projectIdFor(w.ctx, "co", CLIENT)).toBe("proj-company-c1-social");
+    expect(w.clientProjectsMade).toHaveLength(1);
+    expect(w.accessRows).toHaveLength(2);
+  });
+
+  it("a plugin task for that client opens in the client's project (PAR-20351)", async () => {
+    const w = approvalWorld({ managers: { ownerUserId: "owner-1", managerUserIds: ["stean-1"] }, restrictedUsers: ["stean-1"] });
+    await openReconnectIssue(w.ctx, "co", account("a1", { client_kind: "company", client_ref: "c1", client_name: "Acme" }), "expired");
+    expect(w.created.map((c) => c.projectId)).toEqual(["proj-company-c1-social"]);
+  });
+
+  it("a client managed only by unrestricted people keeps the Social project (PAR-20351)", async () => {
+    const w = approvalWorld({ managers: { ownerUserId: "owner-1", managerUserIds: [] }, restrictedUsers: ["stean-1"] });
+    expect(await projectIdFor(w.ctx, "co", CLIENT)).toBe("proj-social");
+    expect(w.clientProjectsMade).toEqual([]);
+    expect(w.accessRows).toEqual([{ projectId: "proj-social", userId: "owner-1" }]);
+  });
+
   it("a linked project that was archived is skipped (the plugin reads projects now), and the next linked one is used", async () => {
     const w = approvalWorld({ clientProjects: ["proj-old", "proj-new"], archivedProjects: ["proj-old"] });
     expect(await projectIdFor(w.ctx, "co", CLIENT)).toBe("proj-new");

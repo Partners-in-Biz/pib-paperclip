@@ -28,6 +28,7 @@ import {
   starterPlaybook,
   clientScopeFromInput,
   formatClientParam,
+  isClientOwnProject,
   OPEN_EXPERIMENTS,
   type ApprovalClasses,
   type ApprovalIssuePort,
@@ -241,7 +242,7 @@ export function campaignsGrowthEnv(ctx: PluginContext, store: GrowthStore = camp
         actorUserId: program.ownerUserId,
         approverUserId: await copyClientApproverUserId(ctx, ctx.db.namespace, { companyId: program.companyId, kind: "growth_review", classes: CAMPAIGNS_APPROVAL_CLASSES, scope, requesterUserId: program.ownerUserId }),
         // His run passes the host's task check only in his own client project (PAR-20109); a shared project keeps the usual responsible person.
-        ...(project.source === "client-link" ? { responsibleIsApprover: true } : {}),
+        ...(isClientOwnProject(project.source) ? { responsibleIsApprover: true } : {}),
       };
     },
   } as CampaignsGrowthEnv;

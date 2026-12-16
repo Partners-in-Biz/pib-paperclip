@@ -40,13 +40,13 @@ export async function campaignsProjectId(ctx: PluginContext, companyId: string):
 /** The project to open a campaign's issue in, or undefined for none. */
 export async function projectForCampaign(ctx: PluginContext, companyId: string, campaign: Pick<CampaignDraft, "clientKind" | "clientRef"> | null): Promise<string | undefined> {
   const fallbackProjectId = await campaignsProjectId(ctx, companyId);
-  const choice = await resolveClientProjectId(ctx, companyId, campaign ? campaignScope(campaign) : null, { fallbackProjectId, kind: "campaigns" });
+  const choice = await resolveClientProjectId(ctx, companyId, campaign ? campaignScope(campaign) : null, { fallbackProjectId, kind: "campaigns", restricted: { label: "Campaigns" } });
   return choice.projectId ?? undefined;
 }
 
-/** The project for a client program's weekly approval, and whether it is the client's own linked project (source `client-link`). */
+/** The project for a client program's weekly approval, and whether it is the client's own project (`isClientOwnProject`). */
 export async function projectChoiceForScope(ctx: PluginContext, companyId: string, scope: ClientScope): Promise<{ projectId: string | undefined; source: ClientProjectChoice["source"] }> {
   const fallbackProjectId = await campaignsProjectId(ctx, companyId);
-  const choice = await resolveClientProjectId(ctx, companyId, scope, { fallbackProjectId, kind: "campaigns" });
+  const choice = await resolveClientProjectId(ctx, companyId, scope, { fallbackProjectId, kind: "campaigns", restricted: { label: "Campaigns" } });
   return { projectId: choice.projectId ?? undefined, source: choice.source };
 }

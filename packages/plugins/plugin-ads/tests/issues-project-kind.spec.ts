@@ -252,3 +252,35 @@ describe("projectForScope with kind resolution", () => {
     expect(result).toBe(ADS_PROJECT);
   });
 });
+
+describe("a client a restricted member manages (PAR-20351)", () => {
+  function restrictedCtx(managers: { ownerUserId: string | null; managerUserIds: string[] }) {
+    const { ctx } = createMockCtx({ projects: { [ADS_PROJECT]: {} }, adsProject: ADS_PROJECT });
+    const grants: Array<{ projectId: string; userId: string }> = [{ projectId: ADS_PROJECT, userId: "owner-1" }];
+    const ensure = vi.fn(async (input: { userIds: string[]; kind: string; clientKey: string }) => {
+      if (!input.userIds.includes("stean-1")) return { status: "skipped", projectId: null, restrictedUserIds: [], addedUserIds: [] };
+      const projectId = `p-${input.clientKey.replace(":", "-")}-${input.kind}`;
+      if (!grants.some((g) => g.projectId === projectId)) grants.push({ projectId, userId: "stean-1" });
+      return { status: "resolved", projectId, restrictedUserIds: ["stean-1"], addedUserIds: [] };
+    });
+    (ctx.projects as unknown as { clients: unknown }).clients = { ensure };
+    (ctx as unknown as { db: unknown }).db = {
+      namespace: "plugin_ads",
+      query: vi.fn(async (sql: string) => (sql.includes("SELECT managers") ? [{ managers }] : sql.includes("crm_companies") ? [{ id: "acme", name: "Acme" }] : [])),
+    };
+    (ctx as unknown as { logger: unknown }).logger = { info: vi.fn() };
+    return { ctx, ensure, grants };
+  }
+
+  it("an Ads task for the client opens in the client's own Ads project, and the shared project gets no new row", async () => {
+    const { ctx, ensure, grants } = restrictedCtx({ ownerUserId: "owner-1", managerUserIds: ["stean-1"] });
+    expect(await projectForScope(ctx, CO, "company:acme" as never)).toBe("p-company-acme-ads");
+    expect(ensure).toHaveBeenCalledWith(expect.objectContaining({ kind: "ads", name: "Acme · Paid ads" }));
+    expect(grants.filter((g) => g.projectId === ADS_PROJECT)).toEqual([{ projectId: ADS_PROJECT, userId: "owner-1" }]);
+  });
+
+  it("a client with no restricted manager keeps the Ads project", async () => {
+    const { ctx } = restrictedCtx({ ownerUserId: "owner-1", managerUserIds: [] });
+    expect(await projectForScope(ctx, CO, "company:acme" as never)).toBe(ADS_PROJECT);
+  });
+});

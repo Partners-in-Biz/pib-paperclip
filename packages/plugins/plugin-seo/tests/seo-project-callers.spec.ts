@@ -206,3 +206,37 @@ describe("seo-project-callers", () => {
     expect(r2).toBe("proj-seo-1");
   });
 });
+
+describe("a client a restricted member manages (PAR-20351)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function restrictedHost(managers: { ownerUserId: string | null; managerUserIds: string[] }) {
+    const h = host({ sprint: { clientProjectId: null, clientName: "NoMatch" }, projects: { "proj-1": { name: "SEO" } } });
+    const ensure = vi.fn(async (input: { userIds: string[]; kind: string; name: string; clientKey: string }) =>
+      input.userIds.includes("stean-1")
+        ? { status: "created", projectId: `proj-${input.clientKey.replace(":", "-")}-${input.kind}`, restrictedUserIds: ["stean-1"], addedUserIds: ["stean-1"] }
+        : { status: "skipped", projectId: null, restrictedUserIds: [], addedUserIds: [] },
+    );
+    (h.ctx.projects as unknown as { clients: unknown }).clients = { ensure };
+    (h.ctx as unknown as { db: unknown }).db = {
+      query: vi.fn(async (sql: string) => (sql.includes("SELECT managers") ? [{ managers }] : sql.includes("crm_companies") ? [{ id: "c-acme", name: "Acme Corp" }] : [])),
+    };
+    return { ...h, ensure };
+  }
+
+  it("a sprint with no client project gets SEO's own project for the client, never the shared one", async () => {
+    const h = restrictedHost({ ownerUserId: "user-1", managerUserIds: ["stean-1"] });
+    const result = await autoLinkClientProject(h.env, h.sprint as unknown as dbm.Sprint);
+    expect(result.clientProjectId).toBe("proj-company-c-acme-seo");
+    expect(h.ensure).toHaveBeenCalledWith(expect.objectContaining({ clientKey: "company:c-acme", kind: "seo", name: "Acme Corp · SEO" }));
+    expect(vi.mocked(dbm.updateSprint)).toHaveBeenCalledWith(h.ctx.db, "co-1", "sp-1", { client_project_id: "proj-company-c-acme-seo", project_id: "proj-company-c-acme-seo" });
+  });
+
+  it("a client managed only by unrestricted people keeps the sprint as it is", async () => {
+    const h = restrictedHost({ ownerUserId: "user-1", managerUserIds: [] });
+    const result = await autoLinkClientProject(h.env, h.sprint as unknown as dbm.Sprint);
+    expect(result.clientProjectId).toBeNull();
+    expect(result.projectId).toBe("proj-1");
+    expect(vi.mocked(dbm.updateSprint)).not.toHaveBeenCalled();
+  });
+});

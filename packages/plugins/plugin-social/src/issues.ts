@@ -132,7 +132,7 @@ export async function projectChoiceFor(ctx: PluginContext, companyId: string, sc
   const fallback = (await socialProjectId(ctx, companyId)) ?? null;
   if (!scope) return { projectId: fallback ?? undefined, source: fallback ? "own" : "none" };
   try {
-    const choice = await resolveClientProjectId(ctx, companyId, scope, { kind: "social", fallbackProjectId: fallback });
+    const choice = await resolveClientProjectId(ctx, companyId, scope, { kind: "social", fallbackProjectId: fallback, restricted: { label: "Social" } });
     return { projectId: choice.projectId ?? undefined, source: choice.source };
   } catch (error) {
     ctx.logger.info("Client project lookup failed; using the Social project", { companyId, error: error instanceof Error ? error.message : String(error) });
