@@ -110,6 +110,8 @@ export function useCanvasKeyboard(ctx: Ctx) {
     function onKeyDown(e: KeyboardEvent) {
       const c = latest.current;
       if (e.defaultPrevented || isTypingTarget(e.target)) return;
+      // Present mode (full-screen overlay) owns the keyboard: the board behind it must not react.
+      if (document.querySelector("[data-canvas-present]")) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('[role="dialog"], [role="menu"]')) return;
       const mod = e.metaKey || e.ctrlKey;

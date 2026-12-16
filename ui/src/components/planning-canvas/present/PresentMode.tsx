@@ -73,6 +73,7 @@ export function PresentMode({
       aria-modal="true"
       aria-label="Present"
       data-testid="planning-canvas-present"
+      data-canvas-present=""
       className="fixed inset-0 z-50 flex flex-col bg-background"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}

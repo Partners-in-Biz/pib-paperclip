@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { CanvasNode } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { orderFrames, presentActionForKey, reorderFrames } from "@/components/planning-canvas/present/frame-order";
 import { PresentMode } from "@/components/planning-canvas/present/PresentMode";
+import { useCanvasKeyboard } from "@/components/planning-canvas/keyboard/useCanvasKeyboard";
 import { FrameOrderList } from "@/components/planning-canvas/panels/slides/FrameOrderList";
 
 const frame = (id: string, x: number, y: number, title = id): CanvasNode =>
@@ -36,8 +37,8 @@ describe("frame order", () => {
     expect([...reorderFrames(ordered, "c", 0)]).toEqual([["c", 0], ["a", 1], ["b", 2]]);
   });
   it("maps keys to actions", () => {
-    expect(["ArrowRight", " ", "PageDown"].map(presentActionForKey)).toEqual(["next", "next", "next"]);
-    expect(["ArrowLeft", "PageUp"].map(presentActionForKey)).toEqual(["prev", "prev"]);
+    expect(["ArrowRight", "ArrowDown", " ", "PageDown"].map(presentActionForKey)).toEqual(["next", "next", "next", "next"]);
+    expect(["ArrowLeft", "ArrowUp", "PageUp"].map(presentActionForKey)).toEqual(["prev", "prev", "prev"]);
     expect(presentActionForKey("Escape")).toBe("exit");
     expect(presentActionForKey("a")).toBeNull();
   });
@@ -126,5 +127,37 @@ describe("FrameOrderList", () => {
     act(() => void rows[2]!.dispatchEvent(new Event("dragstart", { bubbles: true })));
     act(() => void rows[0]!.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })));
     expect(onReorder).not.toHaveBeenCalled();
+  });
+});
+
+describe("PresentMode with a selected node", () => {
+  it("every arrow key changes slide and none nudge the board behind it", () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const commit = vi.fn();
+    const ctx = { nodes, connectors: [], selectedNodeIds: ["n"], commitCanvasChange: commit } as never;
+    // Like the app: the board's key listener is attached first, the overlay opens (and listens) later.
+    function Host() {
+      useCanvasKeyboard(ctx);
+      const [open, setOpen] = useState(false);
+      useEffect(() => setOpen(true), []);
+      return open ? <PresentMode frames={orderFrames(nodes, new Map())} onExit={vi.fn()} renderFrame={(f) => <div data-testid="slide">{f.id}</div>} /> : null;
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const r = createRoot(host);
+    act(() => r.render(<Host />));
+    const press = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+    const shown = () => host.querySelector('[data-testid="slide"]')?.textContent;
+    press("ArrowRight");
+    expect(shown()).toBe("b");
+    press("ArrowLeft");
+    expect(shown()).toBe("a");
+    press("ArrowDown");
+    expect(shown()).toBe("b");
+    press("ArrowUp");
+    expect(shown()).toBe("a");
+    expect(commit).not.toHaveBeenCalled();
+    act(() => r.unmount());
+    host.remove();
   });
 });
