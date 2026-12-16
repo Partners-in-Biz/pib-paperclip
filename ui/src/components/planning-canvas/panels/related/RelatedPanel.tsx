@@ -76,7 +76,7 @@ function useRelated(c: CanvasController, source: RelatedSource | null): { data: 
     queryFn: async (): Promise<RelatedResult> => {
       if (!source) return { groups: [], notes: [] };
       if (source.kind === "issue") {
-        const subtasks = await issuesApi.list(companyId!, { parentIds: [source.issueId], limit: CANVAS_CARDS_LIMITS.relatedLimitMax });
+        const subtasks = await issuesApi.list(companyId!, { parentIds: [source.issueId], projection: "rows", limit: CANVAS_CARDS_LIMITS.relatedLimitMax });
         const group: RelatedGroup = {
           id: "core:subtask",
           label: "Subtasks",

@@ -19,15 +19,15 @@ type OpStoreMeta = Pick<CanvasController["opStore"], "typedMeta" | "linkMeta">;
 /** The source a node offers "Related" for, or null (any other node kind, or a card with no record id). */
 export function relatedSourceOf(node: CanvasNode | null | undefined, store: OpStoreMeta): RelatedSource | null {
   if (!node) return null;
-  // The page's legacy node type predates embed and ref kinds; the store holds the real kind.
-  const kind: string = node.kind;
-  if (kind === "embed") {
-    const meta = store.typedMeta.get(node.id);
-    if (meta?.kind !== "embed" || !meta.data.assetId) return null;
+  // The page's legacy node maps every typed or ref card to a "note" (planningCanvasItemsToLegacyBlob); only the store
+  // knows the real kind, so read it from typedMeta (embed) and linkMeta (ref cards).
+  const meta = store.typedMeta.get(node.id);
+  if (meta?.kind === "embed") {
+    if (!meta.data.assetId) return null;
     return { kind: "embed", key: node.id, plugin: meta.data.plugin, type: meta.data.type, assetId: meta.data.assetId };
   }
   const link = store.linkMeta.get(node.id);
-  if (kind === "issue" && link?.refKind === "issue" && link.refId) return { kind: "issue", key: node.id, issueId: link.refId };
+  if (link?.refKind === "issue" && link.refId) return { kind: "issue", key: node.id, issueId: link.refId };
   return null;
 }
 
@@ -35,10 +35,12 @@ export function relatedSourceOf(node: CanvasNode | null | undefined, store: OpSt
 export function placementNodes(nodes: readonly CanvasNode[], store: OpStoreMeta): PlaceRelatedNode[] {
   return nodes.map((n) => {
     const typed = store.typedMeta.get(n.id);
-    const refId = store.linkMeta.get(n.id)?.refId;
+    const link = store.linkMeta.get(n.id);
+    const refId = link?.refId;
     return {
       key: n.id,
-      kind: n.kind,
+      // Real kind from the store (the legacy node says "note"), so duplicate checks match.
+      kind: typed?.kind ?? link?.refKind ?? n.kind,
       x: n.x,
       y: n.y,
       width: n.width,
