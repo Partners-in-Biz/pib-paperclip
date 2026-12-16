@@ -4,7 +4,8 @@ import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  activityLog, authUsers, companies, companyMemberships, createDb, executionWorkspaces, issues, projectAccessMembers,
+  activityLog, authUsers, companies, companyMemberships, createDb, executionWorkspaces, issueAccessGrants, issues,
+  projectAccessMembers,
   projects, projectWorkspaces,
 } from "@paperclipai/db";
 import { MEMBER_RESTRICTED_CODE } from "@paperclipai/shared";
@@ -160,6 +161,64 @@ type Mode = "off" | "report" | "enforce" | "kill";
     await expectToday("patch", { projectWorkspaceId: ids.rPW });
     // O's workspace already stored on R's task: sending it back is today's answer.
     await expectToday("patch", { executionWorkspaceId: ids.oEW }, ids.oEW);
+  });
+
+  it("PAR-20352: a task inherited from a granted task gets the project:read check an explicit projectId gets", async () => {
+    // O's tasks R reads only through a grant: one in a project of O's with no
+    // workspace (so no workspace-source check answers first), one in R's.
+    const [bare] = await db.insert(projects).values({ companyId: Y, name: "O's bare project", status: "backlog" }).returning();
+    const oBare = bare!.id;
+    const granted = async (projectId: string) => {
+      const [task] = await db.insert(issues).values({ companyId: Y, title: "Granted", status: "todo", createdByUserId: O,
+        projectId }).returning();
+      await db.insert(issueAccessGrants).values({ issueId: task!.id, subjectType: "user", subjectId: R, source: "explicit" });
+      return task!.id;
+    };
+    const inOProject = await granted(oBare);
+    const inRProject = await granted(ids.rProject);
+    const createdIn = async (res: request.Response) => (await readTask(res.body.id)).projectId;
+
+    await setMode("enforce");
+    // An explicit projectId R cannot read: the answer the inherited project must match.
+    expect((await send("create", { projectId: oBare })).answer).toBe("404 Project not found");
+    const refused = await send("create", { inheritExecutionWorkspaceFromIssueId: inOProject });
+    expect(refused.answer).toBe("404 Project not found");
+    expect(refused.unchanged).toBe(true);
+    // The plugin task write shares the guard.
+    await pluginRefusal(() => host().create({ companyId: Y, title: "Inherit",
+      inheritExecutionWorkspaceFromIssueId: inOProject } as never, forR), 404, { message: "Project not found" });
+
+    actor = await boardR();
+    const allowed = await request(app).post(`/api/companies/${Y}/issues`)
+      .send({ title: "Allowed", inheritExecutionWorkspaceFromIssueId: inRProject });
+    expect(allowed.status).toBe(201);
+    expect(await createdIn(allowed)).toBe(ids.rProject);
+
+    // Modes report and off (and the kill switch): today's answer, the task lands in O's project.
+    for (const mode of ["report", "off", "kill"] as const) {
+      await setMode(mode);
+      actor = await boardR();
+      const res = await request(app).post(`/api/companies/${Y}/issues`)
+        .send({ title: `Inherit ${mode}`, inheritExecutionWorkspaceFromIssueId: inOProject });
+      expect(res.status, mode).toBe(201);
+      expect(await createdIn(res), mode).toBe(oBare);
+    }
+
+    // A member without the restriction: unchanged.
+    await setMode("enforce");
+    const M = `member-${randomUUID()}`;
+    const now = new Date();
+    await db.insert(authUsers).values({ id: M, name: M, email: `${M}@example.test`, emailVerified: true, createdAt: now,
+      updatedAt: now });
+    await db.insert(companyMemberships).values({ companyId: Y, principalType: "user", principalId: M, status: "active",
+      membershipRole: "operator" });
+    const memberships = await loadActorMemberships(db, { userId: M, activeOnly: true });
+    actor = { type: "board", userId: M, source: "session", isInstanceAdmin: false, memberships,
+      companyIds: memberships.map((row) => row.companyId) } as Actor;
+    const member = await request(app).post(`/api/companies/${Y}/issues`)
+      .send({ title: "Member", inheritExecutionWorkspaceFromIssueId: inOProject });
+    expect(member.status).toBe(201);
+    expect(await createdIn(member)).toBe(oBare);
   });
 
   it("plugin task writes for R: host keys refused, references read-checked, plain fields today's answer", async () => {
