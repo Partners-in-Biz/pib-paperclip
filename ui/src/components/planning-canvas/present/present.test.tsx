@@ -5,6 +5,7 @@ import type { CanvasNode } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { orderFrames, presentActionForKey, reorderFrames } from "@/components/planning-canvas/present/frame-order";
 import { PresentMode } from "@/components/planning-canvas/present/PresentMode";
+import { useCanvasKeyboard } from "@/components/planning-canvas/keyboard/useCanvasKeyboard";
 import { FrameOrderList } from "@/components/planning-canvas/panels/slides/FrameOrderList";
 
 const frame = (id: string, x: number, y: number, title = id): CanvasNode =>
@@ -126,5 +127,26 @@ describe("FrameOrderList", () => {
     act(() => void rows[2]!.dispatchEvent(new Event("dragstart", { bubbles: true })));
     act(() => void rows[0]!.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true })));
     expect(onReorder).not.toHaveBeenCalled();
+  });
+});
+
+describe("PresentMode with a selected node", () => {
+  it("ArrowRight changes slide and does not nudge the board behind it", () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const commit = vi.fn();
+    const ctx = { nodes, connectors: [], selectedNodeIds: ["n"], commitCanvasChange: commit } as never;
+    function Host() {
+      useCanvasKeyboard(ctx);
+      return <PresentMode frames={orderFrames(nodes, new Map())} onExit={vi.fn()} renderFrame={(f) => <div data-testid="slide">{f.id}</div>} />;
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const r = createRoot(host);
+    act(() => r.render(<Host />));
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+    expect(host.querySelector('[data-testid="slide"]')?.textContent).toBe("b");
+    expect(commit).not.toHaveBeenCalled();
+    act(() => r.unmount());
+    host.remove();
   });
 });
