@@ -28,7 +28,7 @@ describe("view switch", () => {
   it("offers no switch to a static or connector table, a projects timeline, or another kind", () => {
     const columns = [{ id: "c", name: "A", type: "text" as const }];
     expect(switchTargets({ kind: "table", data: { columns, rows: [] } })).toEqual([]);
-    expect(switchTargets({ kind: "table", data: { columns, rows: [], source: { tool: "t", params: {} } } })).toEqual([]);
+    expect(switchTargets({ kind: "table", data: { columns, rows: [], source: { tool: "t", params: {}, fetchedAt: "2026-12-17", fetchedBy: "x", agentId: "a", issueId: "i" } } })).toEqual([]);
     expect(switchTargets({ kind: "timeline", data: { source: { kind: "projects" }, scale: "week" } })).toEqual([]);
     expect(switchTargets({ kind: "markdown", data: { markdown: "x" } })).toEqual([]);
     expect(switchTargets({ kind: "kanban", data: { source: query, groupBy: "status", collapsed: [] } })).toEqual(["table", "timeline"]);
