@@ -166,6 +166,87 @@ describe.skipIf(!available)("email cards (real Postgres)", () => {
     return { harness, act, resolve, related, page };
   }
 
+  describe("a private mailbox (PAR-14421 reopen: the card follows the Mailbox page's per-mailbox rule)", () => {
+    /** Roles as the host lists them, so `resolveViewer` reads a real owner, admin and plain member (not the guard's `all` fallback). */
+    function roles(harness: Awaited<ReturnType<typeof boot>>["harness"]) {
+      const at = new Date().toISOString();
+      const row = (userId: string, membershipRole: string) => ({ id: `r-${userId}`, companyId: CO, principalType: "user", principalId: userId, status: "active", membershipRole, grants: [], createdAt: at, updatedAt: at });
+      harness.seed({ accessMembers: [row("user-admin", "owner"), row("user-admin2", "admin"), row("user-member", "member")] as never });
+    }
+
+    async function seedPrivate() {
+      await seedClients();
+      await sql(
+        `INSERT INTO ${NAMESPACE}.accounts (id, company_id, provider, address, owner_user_id, visibility) VALUES
+           ('acc-private-1', $1, 'gmail', 'admin@ours.co', 'user-admin', 'private'),
+           ('acc-shared', $1, 'gmail', 'hello@ours.co', 'agent:op', 'shared'),
+           ('acc-member', $1, 'gmail', 'member@ours.co', 'user-member', 'private')`,
+        [CO],
+      );
+      const put = async (id: string, account: string, received: string) => {
+        await mail({ id, from: "jane@client.co.za", subject: `[dogfood] ${id}`, received });
+        await sql(`UPDATE ${NAMESPACE}.messages SET account_id = $2 WHERE id = $1`, [id, account]);
+      };
+      await put("p-private", "acc-private-1", "2026-11-10T09:00:00Z");
+      await put("p-shared", "acc-shared", "2026-11-09T09:00:00Z");
+      await put("p-member", "acc-member", "2026-11-08T09:00:00Z");
+    }
+
+    it("a plain member: resolve hides another person's private mail and keeps shared mail; related leaves it out; search is refused", async () => {
+      await seedPrivate();
+      const b = await boot();
+      roles(b.harness);
+      const ids = ["p-private", "p-shared", "p-member"];
+
+      // The page first: the member cannot open the owner's private mail, he can open the shared one and his own.
+      expect(await b.page("p-private", MEMBER)).toBeNull();
+      expect(await b.page("p-shared", MEMBER)).not.toBeNull();
+
+      const [priv, shared, own] = await b.resolve(ids, MEMBER);
+      expect(priv).toEqual({ type: "card-mail", id: "p-private", hidden: true });
+      expect(shared).toMatchObject({ id: "p-shared", title: "[dogfood] p-shared", subtitle: "From jane@client.co.za" });
+      expect(own).toMatchObject({ id: "p-member", title: "[dogfood] p-member" });
+
+      const [group] = await b.related({ type: "card-company", id: "cc-1" }, MEMBER);
+      expect(group!.cards.map((c) => c.id)).toEqual(["p-shared", "p-member"]);
+      for (const card of group!.cards) expect(await b.page(card.id, MEMBER), card.id).not.toBeNull();
+
+      // Mailbox has no search: the key stays refused, so nothing can be found that way either.
+      await expect(b.act("canvas.cards.search", { type: "card-mail", q: "dogfood" }, MEMBER)).rejects.toThrow(/No action handler registered for 'canvas\.cards\.search'/);
+    });
+
+    it("record by record for the owner, another admin and a plain member, resolve and related agree with get-message", async () => {
+      await seedPrivate();
+      const b = await boot();
+      roles(b.harness);
+      const ids = ["p-private", "p-shared", "p-member"];
+      const ADMIN2 = person("user-admin2");
+      const seen: Record<string, string[]> = {};
+      for (const actor of [ADMIN, ADMIN2, MEMBER]) {
+        const cards = await b.resolve(ids, actor);
+        for (const card of cards) {
+          const opened = await b.page(card.id, actor);
+          expect(card.hidden === true, `${actor.userId} ${card.id}`).toBe(opened === null);
+        }
+        seen[actor.userId!] = cards.filter((c) => !c.hidden).map((c) => c.id);
+        const related = (await b.related({ type: "card-company", id: "cc-1" }, actor))[0]!.cards.map((c) => c.id);
+        expect(related, actor.userId).toEqual(seen[actor.userId!]);
+      }
+      // The owner sees his private mailbox; another admin does not (a private mailbox is hidden from admins too), nor his own-private peer's.
+      expect(seen).toEqual({ "user-admin": ["p-private", "p-shared"], "user-admin2": ["p-shared"], "user-member": ["p-shared", "p-member"] });
+    });
+
+    it("mailForClient with `seen`: only the listed mailboxes; none listed, none returned", async () => {
+      await seedPrivate();
+      const store = new SqlStore(pg.db);
+      const client = { kind: "company" as const, id: "cc-1", emails: [], domains: ["client.co.za"] };
+      const ids = async (seen?: { accountIds: string[] }) => (await store.mailForClient(CO, client, 50, seen)).map((r) => r.id);
+      expect(await ids()).toEqual(["p-private", "p-shared", "p-member"]);
+      expect(await ids({ accountIds: ["acc-shared", "acc-member"] })).toEqual(["p-shared", "p-member"]);
+      expect(await ids({ accountIds: [] })).toEqual([]);
+    });
+  });
+
   describe("the new store statements", () => {
     it("mailForClient: client ref OR an address in from, reply-to, to, cc or bcc; a domain on the part after @; newest first; drafts, Trash and the other company left out", async () => {
       await seedMail();
@@ -265,10 +346,10 @@ describe.skipIf(!available)("email cards (real Postgres)", () => {
       expect(contact!.cards.map((c) => c.id)).toEqual(["m-ada", "m-ada-tag"]);
     });
 
-    it("an `of` the person cannot see in the CRM: the Mailbox answers what its own page shows him (company-wide), nothing more", async () => {
+    it("an `of` the person cannot see in the CRM: the Mailbox answers what its own page shows him (its mailboxes), nothing more", async () => {
       await seedMail();
       const b = await boot();
-      // The Mailbox has no per-person CRM rule: the plain member gets the admin's set, and each of those he can open on the Mailbox page.
+      // The Mailbox has no per-person CRM rule, only its per-mailbox one: this member reads acc-1 too, so he gets the admin's set, each of which he can open.
       const member = (await b.related({ type: "card-company", id: "cc-1" }, MEMBER))[0]!.cards.map((c) => c.id);
       expect(member).toEqual((await b.related({ type: "card-company", id: "cc-1" }, ADMIN))[0]!.cards.map((c) => c.id));
       for (const id of member) expect(await b.page(id, MEMBER)).not.toBeNull();

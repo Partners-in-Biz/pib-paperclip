@@ -3,8 +3,10 @@
  *
  * One kind, `card-mail` (the id is the message id), with `resolve` and `related` and no `search`: the Mailbox
  * adds no new way of listing mail (Risk 2). Who may see a card is who may open it through `mailbox.get-message`
- * on the Mailbox page: any person of the company (the page reads mail company-wide today). The kit
- * (`registerCanvasCards`) answers agents, restricted members and an unreadable restriction before a kind runs.
+ * on the Mailbox page: the mailboxes `canSeeAccount` gives that person (another person's private mailbox stays
+ * hidden, also from an owner or admin). The kit (`registerCanvasCards`) answers agents, restricted members and an
+ * unreadable restriction before a kind runs; a mail in a mailbox the person cannot read answers `{ hidden: true }`
+ * and is left out of Related (PAR-14421 reopen).
  *
  * A card shows the subject, the other party's address, the date and sent or received; never the body or the
  * snippet. A client message (`private-mail.ts`) shows its subject only.
@@ -24,8 +26,18 @@ const NO_SUBJECT = "(no subject)";
 /** A subject is cut here (the kit allows 200): a long "Re: Fwd: ..." line would push the date and "Open" out of a board-sized card. */
 export const MAIL_CARD_TITLE_MAX = 120;
 
+/** The mailboxes one caller may read, as `mailbox.get-message` decides it (`worker.ts` `assertAccountAccess`). */
+export interface MailSeen {
+  /** Ids of the company's mailboxes this person may read. */
+  accountIds: string[];
+  /** The page's own answer for one message's mailbox. */
+  canSee: (accountId: string) => boolean;
+}
+
 export interface MailCardDeps {
   store: () => SqlStore;
+  /** What this caller may read. Built per call, never cached: sharing can change between two calls. */
+  seenBy: (call: CanvasCardCall) => Promise<MailSeen>;
   /** True for a client message (the page's own check, `worker.ts` `isPrivateMessage`). */
   isPrivate: (companyId: string, row: MessageRow) => Promise<boolean>;
 }
@@ -83,7 +95,9 @@ export function mailCardKind(deps: MailCardDeps): CanvasCardKind {
   return {
     type: MAIL_CARD,
     async resolve(ids: string[], call: CanvasCardCall) {
-      return cardsOf(deps, call.companyId, await deps.store().messagesByIds(call.companyId, ids));
+      const seen = await deps.seenBy(call);
+      const rows = (await deps.store().messagesByIds(call.companyId, ids)).filter((row) => seen.canSee(row.account_id));
+      return cardsOf(deps, call.companyId, rows);
     },
     search: false,
     async related({ of }, call: CanvasCardCall) {
@@ -93,7 +107,10 @@ export function mailCardKind(deps: MailCardDeps): CanvasCardKind {
       // Only a client this company's CRM knows; another company's id or a deleted record answers nothing.
       const client = kind === "company" ? await store.crmCompany(call.companyId, of.id) : await store.crmContact(call.companyId, of.id);
       if (!client) return [];
-      const rows = await store.mailForClient(call.companyId, { kind, id: client.id, ...clientAddresses(client) });
+      const seen = await deps.seenBy(call);
+      // The mailbox filter is in the query, so a person who reads fewer mailboxes still gets up to 50 of his own; checked again here.
+      const rows = (await store.mailForClient(call.companyId, { kind, id: client.id, ...clientAddresses(client) }, MAIL_FOR_CLIENT_MAX, seen))
+        .filter((row) => seen.canSee(row.account_id));
       return [{ relation: "emails", label: "Emails", cards: await cardsOf(deps, call.companyId, rows), more: rows.length >= MAIL_FOR_CLIENT_MAX }];
     },
   };

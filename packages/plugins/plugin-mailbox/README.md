@@ -64,6 +64,11 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.13.4: an email card follows the mailbox's visibility (PAR-14421)
+
+- `canvas.cards.resolve` and `canvas.cards.related` show a mail only when the same person can open it through `mailbox.get-message`: the mailboxes `canSeeAccount` gives him (`mailbox-scope.ts`). Another person's private mailbox answers `{ hidden: true }` and stays out of Related, for admins too; a shared mailbox still shows.
+- `mailForClient` takes the readable mailbox ids (`seen`), so Related still fills up to 50 from the mailboxes he can read.
+
 ## 0.13.0: sent and deleted drafts update their task and support case (PAR-17319)
 
 - `create-draft` takes `issueId` (the issue it is for; must be this company's) and `supportCaseId`. A draft is linked to those, the drafting run's task (`sourceIssueId`) and its thread's Reply-needed issue (`src/draft-outcome.ts`).
@@ -101,7 +106,7 @@ Src-only (kit 0.24.2, PAR-15008 / PAR-15197): a rebuild on the current kit, whos
 
 An email can sit on a planning canvas as a card (`canvasNode` slot `card-mail`, `entityCard` `{ kind: "mail", search: false, related: true }`; PAR-14389 C.2, PAR-14421). The card shows the subject, the other party's address (subtitle), the date and sent or received, never the body or the snippet; a client message (`private-mail.ts`) shows its subject only. "Open" goes to `/mailbox?tab=inbox&mail=<id>`.
 
-- `canvas.cards.resolve`: the messages of this company among the ids (`messagesByIds`). Who sees a card is who can open the mail through `mailbox.get-message` on the page (any person of the company); another company's id, an unknown id and a deleted mail are `{ hidden: true }`.
+- `canvas.cards.resolve`: the messages of this company among the ids (`messagesByIds`). Who sees a card is who can open the mail through `mailbox.get-message` on the page (per mailbox since 0.13.4); another company's id, an unknown id and a deleted mail are `{ hidden: true }`.
 - `canvas.cards.related` for a CRM company or contact (`of` `partnersinbiz.crm` `card-company` / `card-contact`): `mailForClient`, the mail tagged with the client, or with one of its addresses (a contact's emails; a company's domain, not a free-mail one, on the part after `@`) in from, reply-to, to, cc or bcc. Drafts and Trash are left out; newest first, at most 50. A client this company's CRM projection does not know answers nothing.
 - No `canvas.cards.search`: the Mailbox adds no new way to list mail (plan Risk 2).
 - Registered through the kit's `registerCanvasCards` with `ctx.actions.register`: agents are refused, a restricted member gets hidden cards and no groups. Deployed before the core release with the `entityCard` field, core strips the field and no picker tab appears: expected.
