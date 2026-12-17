@@ -79,6 +79,31 @@ describe("CRM change events", () => {
     expect(contactOutreach("not json").country).toBeNull();
   });
 
+  it("emitChanges reads custom and the emitted contact carries the outreach facts (PAR-20821)", async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const emit = vi.fn(async () => undefined);
+    const ctx = {
+      db: {
+        namespace: "plugin_crm_832258244c",
+        query: async (sql: string, params: unknown[]) => {
+          queries.push({ sql, params });
+          if (!sql.includes(".contacts c")) return [];
+          // A row as Postgres returns it: only the columns the SELECT names.
+          const row: Record<string, unknown> = { id: "ct", name: "Jo", emails: ["jo@acme.test"], phones: [], lifecycle: "lead", tags: [], account_ids: [], updated_at: "2026-12-17T05:00:00Z" };
+          if (/\bc\.custom\b/.test(sql)) row.custom = { country: "gb", entity_type: "company", lawful_basis: "legitimate_interest", import_source: "expo", icp_id: "icp-1" };
+          return [row];
+        },
+      },
+      events: { emit },
+    } as unknown as PluginContext;
+    expect(await emitChanges(ctx, "co-1", null)).toEqual({ companies: 0, contacts: 1 });
+    expect(queries.find((q) => q.sql.includes(".contacts c"))!.sql).toMatch(/\bc\.custom\b/);
+    expect(emit).toHaveBeenCalledWith("contact.upserted", "co-1", expect.objectContaining({
+      id: "ct",
+      outreach: { country: "GB", entityType: "company", lawfulBasis: "legitimate_interest", basisSource: "expo", icpId: "icp-1" },
+    }));
+  });
+
   it("emits upserts with the company id and a recent-window filter", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const emit = vi.fn(async () => undefined);
