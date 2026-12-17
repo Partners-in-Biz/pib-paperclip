@@ -3,7 +3,7 @@
  * Keys: action key, `tool:<name>`, `api:<routeKey>`.
  * Owners and admins always pass; limited members need the listed permission when Setup is in `enforce` mode.
  *
- * - `books.catalog`: imprints, series, books, research, comics, EPUB/PDF exports, launch playbooks, ad proposals.
+ * - `books.catalog`: pen names, imprints, series, books, research, comics, EPUB/PDF exports, launch playbooks, ad proposals.
  *   `approve` is required to approve or reject Amazon Ads spend proposals.
  * - `books.settings`: KDP connector & research/ads configuration and setup status.
  * - `ADMIN_ONLY`: managed skill sync (`books.sync-skills`).
@@ -30,6 +30,8 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "comic-prompt": cat("view"),
   "build-aplus": cat("view"),
   "localize-svg": cat("view"),
+  "pen-names.list": cat("view"),
+  "pen-names.profile": cat("view"),
 
   // ── Planning Canvas entity cards ──
   [CANVAS_CARDS_RESOLVE_ACTION]: cat("view"),
@@ -38,6 +40,7 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
 
   // ── UI write / export / approval actions ──
   "create-imprint": cat("create"),
+  "create-pen-name": cat("create"),
   "create-series": cat("create"),
   "create-book": cat("create"),
   "create-translation": cat("create"),
@@ -47,6 +50,9 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "propose-ad-changes": cat("create"),
   "build-launch-kit": cat("create"),
   "update-book": cat("edit"),
+  "update-pen-name": cat("edit"),
+  "archive-pen-name": cat("edit"),
+  "restore-pen-name": cat("edit"),
   "spawn-pipeline": cat("edit"),
   "upsert-bible": cat("edit"),
   "upsert-chapter": cat("edit"),
@@ -74,7 +80,10 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:books-series-funnel": cat("view"),
   "tool:books-build-aplus": cat("view"),
   "tool:books-localize-svg": cat("view"),
+  "tool:books-list-pen-names": cat("view"),
+  "tool:books-get-pen-name": cat("view"),
   "tool:books-create-imprint": cat("create"),
+  "tool:books-create-pen-name": cat("create"),
   "tool:books-create-series": cat("create"),
   "tool:books-create-book": cat("create"),
   "tool:books-save-research": cat("create"),
@@ -83,6 +92,7 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "tool:books-create-translation": cat("create"),
   "tool:books-launch-playbook": cat("create"),
   "tool:books-update-book": cat("edit"),
+  "tool:books-update-pen-name": cat("edit"),
   "tool:books-spawn-pipeline": cat("edit"),
   "tool:books-upsert-bible": cat("edit"),
   "tool:books-upsert-chapter": cat("edit"),

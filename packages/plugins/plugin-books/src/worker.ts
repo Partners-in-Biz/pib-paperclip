@@ -26,8 +26,10 @@ import { BOOKS_ACCESS_TABLE } from "./access-table.js";
 import { loadBooksSettings, mergeConnectorWithSettings, resolveBooksSecret } from "./config.js";
 import { booksOn } from "./modules.js";
 import {
+  archivePenName,
   cloneBookForTranslation,
   countRecentDraftRuns,
+  createPenName,
   createBook,
   createDraftRun,
   createImprint,
@@ -51,14 +53,18 @@ import {
   listDraftRuns,
   listImprints,
   listPages,
+  listPenNames,
   listRankSnapshots,
   listResearch,
   listRoyalties,
   listSeries,
+  penNameProfile,
+  restorePenName,
   saveConnectorConfig,
   saveLaunchKit,
   updateBook,
   updateDraftRunStatus,
+  updatePenName,
   upsertAdCampaigns,
   upsertBibleEntry,
   upsertBookMedia,
@@ -137,14 +143,27 @@ const optBool = (p: Record<string, unknown>, key: string): boolean | undefined =
 const optStrArr = (p: Record<string, unknown>, key: string): string[] | undefined =>
   Array.isArray(p[key]) ? (p[key] as unknown[]).filter((x): x is string => typeof x === "string") : undefined;
 
+/** The pen-name fields of an action or tool call: the routing keys are dropped, anything else unknown is refused later. */
+function penNameFields(p: Record<string, unknown>): Record<string, unknown> {
+  const { companyId: _companyId, penNameId: _penNameId, ...fields } = p;
+  return fields;
+}
+
+async function runPenNameProfile(ctx: PluginContext, companyId: string, p: Record<string, unknown>) {
+  const profile = await penNameProfile(ctx, companyId, reqStr(p, "penNameId"));
+  if (!profile) throw new Error("pen_name_not_found: No pen name with this id in this company.");
+  return profile;
+}
+
 async function getEffectiveConnector(ctx: PluginContext, companyId: string) {
   const [dbConn, settings] = await Promise.all([getConnectorConfig(ctx, companyId), loadBooksSettings(ctx, companyId)]);
   return mergeConnectorWithSettings(dbConn, settings);
 }
 
 async function buildBooksSetupStatus(ctx: PluginContext, companyId: string): Promise<SetupStatus> {
-  const [imprints, books, connector, settings] = await Promise.all([
+  const [imprints, penNames, books, connector, settings] = await Promise.all([
     listImprints(ctx, companyId),
+    listPenNames(ctx, companyId),
     listBooks(ctx, companyId),
     getEffectiveConnector(ctx, companyId),
     loadBooksSettings(ctx, companyId),
@@ -171,10 +190,13 @@ async function buildBooksSetupStatus(ctx: PluginContext, companyId: string): Pro
       },
       {
         key: "imprint",
-        title: "Publishing imprint configured",
-        status: imprints.length > 0 ? "done" : "missing",
+        title: "Publishing imprint or pen name configured",
+        status: imprints.length > 0 || penNames.length > 0 ? "done" : "missing",
         required: true,
-        detail: imprints.length > 0 ? `${imprints.length} imprint(s) ready.` : "Create at least one publishing imprint or pen name.",
+        detail:
+          imprints.length > 0 || penNames.length > 0
+            ? `${penNames.length} pen name(s), ${imprints.length} imprint(s) ready.`
+            : "Create at least one pen name or publishing imprint.",
         href: "/books",
         hrefLabel: "Open Books & KDP",
       },
@@ -214,8 +236,9 @@ async function buildBooksSetupStatus(ctx: PluginContext, companyId: string): Pro
 }
 
 async function buildOverview(ctx: PluginContext, companyId: string) {
-  const [imprints, series, books, research, royalties, connector, rankSnapshots, draftRuns, adCampaigns, adProposals, dailyDraftsUsed] = await Promise.all([
+  const [imprints, penNames, series, books, research, royalties, connector, rankSnapshots, draftRuns, adCampaigns, adProposals, dailyDraftsUsed] = await Promise.all([
     listImprints(ctx, companyId),
+    listPenNames(ctx, companyId),
     listSeries(ctx, companyId),
     listBooks(ctx, companyId),
     listResearch(ctx, companyId),
@@ -234,6 +257,7 @@ async function buildOverview(ctx: PluginContext, companyId: string) {
   const seriesFunnels = series.map((s) => computeSeriesFunnel(s, books, royalties));
   return {
     imprints,
+    penNames,
     series,
     books,
     research,
@@ -646,6 +670,14 @@ const plugin = definePlugin({
       });
     });
 
+    // --- Pen names (the author on the cover, with a profile) ---
+    act("pen-names.list", (companyId, p) => listPenNames(ctx, companyId, { includeArchived: p.includeArchived === true }));
+    act("pen-names.profile", (companyId, p) => runPenNameProfile(ctx, companyId, p));
+    act("create-pen-name", (companyId, p) => createPenName(ctx, companyId, penNameFields(p)));
+    act("update-pen-name", (companyId, p) => updatePenName(ctx, companyId, reqStr(p, "penNameId"), penNameFields(p)));
+    act("archive-pen-name", (companyId, p) => archivePenName(ctx, companyId, reqStr(p, "penNameId")));
+    act("restore-pen-name", (companyId, p) => restorePenName(ctx, companyId, reqStr(p, "penNameId")));
+
     act("create-series", async (companyId, p) => {
       return createSeries(ctx, companyId, {
         title: reqStr(p, "title"),
@@ -664,6 +696,7 @@ const plugin = definePlugin({
       const book = await createBook(ctx, companyId, {
         title: reqStr(p, "title"),
         subtitle: optStr(p, "subtitle") ?? "",
+        penNameId: optStr(p, "penNameId") || null,
         authorName: optStr(p, "authorName") ?? "",
         format: isBookFormat(p.format) ? p.format : "comic",
         imprintId: optStr(p, "imprintId") || null,
@@ -695,6 +728,7 @@ const plugin = definePlugin({
       if (optStr(p, "title") !== undefined) patch.title = optStr(p, "title");
       if (optStr(p, "subtitle") !== undefined) patch.subtitle = optStr(p, "subtitle");
       if (optStr(p, "authorName") !== undefined) patch.authorName = optStr(p, "authorName");
+      if ("penNameId" in p) patch.penNameId = optStr(p, "penNameId") || null;
       if (isBookStatus(p.status)) patch.status = p.status;
       if (isBookFormat(p.format)) patch.format = p.format;
       if (optStr(p, "language") !== undefined) patch.language = optStr(p, "language");
@@ -963,6 +997,7 @@ const plugin = definePlugin({
         status: optStr(p, "status"),
         seriesId: optStr(p, "seriesId"),
         imprintId: optStr(p, "imprintId"),
+        penNameId: optStr(p, "penNameId"),
       }),
     );
     tool("books-get", (companyId, p) => buildBookDetail(ctx, companyId, reqStr(p, "bookId")));
@@ -976,6 +1011,10 @@ const plugin = definePlugin({
         defaultMarketplace: (optStr(p, "defaultMarketplace") as KdpMarketplace) ?? "US",
       }),
     );
+    tool("books-list-pen-names", (companyId, p) => listPenNames(ctx, companyId, { includeArchived: p.includeArchived === true }));
+    tool("books-get-pen-name", (companyId, p) => runPenNameProfile(ctx, companyId, p));
+    tool("books-create-pen-name", (companyId, p) => createPenName(ctx, companyId, penNameFields(p)));
+    tool("books-update-pen-name", (companyId, p) => updatePenName(ctx, companyId, reqStr(p, "penNameId"), penNameFields(p)));
     tool("books-create-series", (companyId, p) =>
       createSeries(ctx, companyId, {
         title: reqStr(p, "title"),
@@ -993,6 +1032,7 @@ const plugin = definePlugin({
       const book = await createBook(ctx, companyId, {
         title: reqStr(p, "title"),
         subtitle: optStr(p, "subtitle") ?? "",
+        penNameId: optStr(p, "penNameId") || null,
         authorName: optStr(p, "authorName") ?? "",
         format: isBookFormat(p.format) ? p.format : "comic",
         imprintId: optStr(p, "imprintId") ?? null,
@@ -1020,6 +1060,7 @@ const plugin = definePlugin({
       if (optStr(p, "title") !== undefined) patch.title = optStr(p, "title");
       if (optStr(p, "subtitle") !== undefined) patch.subtitle = optStr(p, "subtitle");
       if (optStr(p, "authorName") !== undefined) patch.authorName = optStr(p, "authorName");
+      if ("penNameId" in p) patch.penNameId = optStr(p, "penNameId") || null;
       if (isBookStatus(p.status)) patch.status = p.status;
       if (optStr(p, "descriptionHtml") !== undefined) patch.descriptionHtml = optStr(p, "descriptionHtml");
       if (optStrArr(p, "categories")) patch.categories = optStrArr(p, "categories");

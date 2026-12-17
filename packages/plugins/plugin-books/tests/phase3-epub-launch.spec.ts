@@ -15,6 +15,7 @@ function makeBook(over: Partial<BookRecord> = {}): BookRecord {
     seriesOrder: 1,
     title: "The Golden Age of Athens",
     subtitle: "An Illustrated History Graphic Novel",
+    penNameId: null,
     authorName: "Chronicle Press",
     format: "comic",
     status: "live",

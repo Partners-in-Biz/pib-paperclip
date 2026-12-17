@@ -13,8 +13,9 @@ Use the \`partnersinbiz.books\` plugin tools to research, plan, author, illustra
 4. Record validated scorecards with \`books-save-research\` (demand/winnability/profit scores, 1-3 star competitor review gaps, 3 KDP categories, 7 keywords).
 
 ### 2. Turn a Planning Canvas or Brief Into a Book/Series Pipeline
-1. Create the imprint (\`books-create-imprint\`) and series (\`books-create-series\`), passing \`canvasBoardId\` when coming from Planning Canvas.
-2. Create the book or box-set bundle with \`books-create-book\` (\`spawnPipeline: true\`) — or call \`books-spawn-pipeline\` later — to open the standardized 5-stage Paperclip Project issues.
+1. **Pen name first:** find the author with \`books-list-pen-names\`, or create it with \`books-create-pen-name\` (bio, genres, voice guide, links). A pen name is the author on the cover; an imprint is the publisher. Read its voice guide and style notes with \`books-get-pen-name\` before writing; edit the profile with \`books-update-pen-name\` (a rename updates every linked book).
+2. Create the imprint (\`books-create-imprint\`) if needed and the series (\`books-create-series\`), passing \`canvasBoardId\` when coming from Planning Canvas.
+3. Create the book or box-set bundle with \`books-create-book\`, **set \`penNameId\`** (\`authorName\` is ignored when \`penNameId\` is set; use it for unlinked books only), with \`spawnPipeline: true\` — or call \`books-spawn-pipeline\` later — to open the standardized 5-stage Paperclip Project issues.
 
 ### 3. Build a Consistent Comic or Illustrated Book (Nano Banana 3 Workflow)
 1. **Bible first:** Use \`books-upsert-bible\` to define every protagonist, location, and art style rule.

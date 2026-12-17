@@ -31,6 +31,7 @@ function sampleBook(over: Partial<BookRecord> = {}): BookRecord {
     seriesOrder: 1,
     title: "The Golden Age of Athens",
     subtitle: "An Illustrated History Adventure",
+    penNameId: null,
     authorName: "Chronicle Press",
     format: "comic",
     status: "preflight",
