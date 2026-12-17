@@ -23,9 +23,31 @@ export const PIB_PLUGINS = {
   payroll: "partnersinbiz.payroll",
   setup: "partnersinbiz.setup",
   cockpit: "partnersinbiz.cockpit",
+  /** SPIKE W1-02 (PAR-20817, never merged): Explee-style lead sourcing. */
+  prospecting: "partnersinbiz.prospecting",
 } as const;
 
 export type PibPluginKey = (typeof PIB_PLUGINS)[keyof typeof PIB_PLUGINS];
+
+/**
+ * SPIKE W1-02 (PAR-20817, never merged): Campaigns' server request/reply routes. The host delivers a plugin's emit as
+ * `plugin.<emitterId>.<name>` (the emitter id is host-set), so Campaigns subscribes once per caller here and a plugin not
+ * on this list is never heard. Replies are bare names, delivered as `plugin.partnersinbiz.campaigns.<name>`.
+ */
+export const CAMPAIGNS_ROUTE_CALLERS: readonly string[] = [PIB_PLUGINS.prospecting];
+
+export const CAMPAIGNS_ROUTE_EVENTS = {
+  /** Caller → Campaigns: `{ requestId, name, description?, icpId? }`. Creates a draft in Safe, never launched. */
+  draftRequested: "campaign.draft.requested",
+  /** Campaigns → caller: `{ requestId, campaign: { id, status, autopilotMode } }`. */
+  draftCreated: "campaign.draft.created",
+  /** Campaigns → caller: `{ requestId, reason }`. */
+  draftFailed: "campaign.draft.failed",
+  /** Caller → Campaigns: `{ requestId, emails, senderKey }` (at most 200). */
+  suppressionsRequested: "suppressions.check.requested",
+  /** Campaigns → caller: `{ requestId, suppressed: string[] }`. */
+  suppressionsRead: "suppressions.check.read",
+} as const;
 
 /** Full event type for an event `name` emitted by `pluginKey`. */
 export function pluginEvent(pluginKey: string, name: string): `plugin.${string}` {

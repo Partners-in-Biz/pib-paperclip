@@ -139,6 +139,8 @@ import { enrollmentPeople, peopleView, replyList, resultRows, resultsView, stepN
 import { eraseSubject, exportPersonDataTool, onConsentRecorded } from "./privacy.js";
 import { applyImport, clientLeadsForPicker, listMembersWithReach, person, pickableContacts, pickClientLeads, previewImport, readCsvPeople, readProvenance, tickContacts, type ColumnMap } from "./audience-import.js";
 import { CLIENT_LEADS_EVENTS, crmClientLeadsReader, onClientLeadsErased, registerClientLeadsReplies } from "./client-leads.js";
+import { suppressedEmails } from "./db.js";
+import { registerProspectingRoute } from "./prospecting-route.js";
 import { CAMPAIGNS_PROJECT_KEY } from "./namespace.js";
 import { projectForCampaign } from "./projects.js";
 import { campaignsPreferences, preferencesLoad, preferencesSave, readCampaignPreferences } from "./preferences.js";
@@ -249,6 +251,11 @@ const plugin = definePlugin({
     // Stage 4e: a client's leads come from the CRM on request; a CRM erase deletes the list rows copied from those leads.
     // The erase runs with the module off too: POPIA does not wait for a setting.
     registerClientLeadsReplies(ctx);
+    // SPIKE W1-02 (PAR-20817, never merged): Prospecting asks for a draft campaign (Safe, never launched) and reads suppressions.
+    registerProspectingRoute(ctx, {
+      createDraft: (companyId, input) => createCampaignRecord(ctx, companyId, { name: input.name, description: input.description, autopilotMode: "safe" }, { userId: null, agentId: null }, null),
+      suppressed: (companyId, emails, senderKey) => suppressedEmails(ctx, companyId, emails, senderKey),
+    });
     ctx.events.on(pluginEvent(PIB_PLUGINS.crm, CLIENT_LEADS_EVENTS.erased), async (event) => {
       try {
         await onClientLeadsErased(ctx, event);
