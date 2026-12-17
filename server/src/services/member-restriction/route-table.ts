@@ -618,6 +618,9 @@ export const MEMBER_RESTRICTION_ROUTE_TABLE: readonly MemberRestrictionRouteEntr
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/comments/:commentId/resolve"],
     // PAR-14276 (board chat): edit access; the thread issue runs `restrictedTaskBody(..., "createIssue")` on every message.
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/chat"],
+    // PAR-20550 (flows): run needs edit and runs `restrictedTaskBody(..., "createIssue")` on the run issue; history needs view and lists readable run issues only.
+    ["POST", "/api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/run"],
+    ["GET", "/api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/runs"],
     // PAR-14282 (connector nodes): edit access. The read-action list holds names only; a refresh is a chat message (same guards).
     ["GET", "/api/companies/:companyId/planning-canvases/:boardId/agents/:agentId/read-actions"],
     ["POST", "/api/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh"],
