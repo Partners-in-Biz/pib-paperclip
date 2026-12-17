@@ -11,7 +11,7 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import { BOOKS_ACCESS_TABLE } from "../src/access-table.js";
 import { NAMESPACE } from "../src/namespace.js";
-import { instanceConfigSchema, mergeConnectorWithSettings } from "../src/config.js";
+import { instanceConfigSchema, loadBooksSettings, mergeConnectorWithSettings } from "../src/config.js";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const files = (dir: string): string[] =>
@@ -98,6 +98,7 @@ describe("Books & KDP access guard & native settings", () => {
       },
       {
         saved: true,
+        studioGenerateFromBooks: false,
         kdp: { accountLabel: "PiB KDP", defaultMarketplace: "UK", browserAssistEnabled: true, dailyPublishCap: 2 },
         research: { provider: "keepa", apiKeyRef: "sec_keepa", autoRankSync: true },
         amazonAds: { region: "EU", profileId: "12345", clientId: "amzn1.client", clientSecretRef: "sec_cs", refreshTokenRef: "sec_rt" },
@@ -113,5 +114,16 @@ describe("Books & KDP access guard & native settings", () => {
     expect(merged.amazonAdsRefreshTokenRef).toBe("sec_rt");
     expect(merged.autoRankSync).toBe(true);
     expect(merged.dailyPublishCap).toBe(2);
+  });
+});
+
+describe("studioGenerateFromBooks switch (PAR-20679)", () => {
+  const withConfig = (value: unknown) => ({ config: { get: async () => value } }) as never;
+  it("is a boolean setting, off by default; only a saved true turns it on", async () => {
+    expect((instanceConfigSchema().properties as Record<string, { type?: string; default?: unknown }>).studioGenerateFromBooks).toMatchObject({ type: "boolean", default: false });
+    expect((await loadBooksSettings(withConfig(null))).studioGenerateFromBooks).toBe(false);
+    expect((await loadBooksSettings(withConfig({}))).studioGenerateFromBooks).toBe(false);
+    expect((await loadBooksSettings(withConfig({ studioGenerateFromBooks: "true" }))).studioGenerateFromBooks).toBe(false);
+    expect((await loadBooksSettings(withConfig({ studioGenerateFromBooks: true }))).studioGenerateFromBooks).toBe(true);
   });
 });
