@@ -15,6 +15,7 @@ Cards for CRM, billing, mail, social and campaign records (`embed` nodes, ids on
 Generate Studio images or video and place them on a board as a card: `references/studio.md`.
 Read a web link or a YouTube transcript the person named, and turn it into board notes (`web_extract` only, with caps): `references/links.md`.
 Pull connector data (a Sheet, a CRM list) onto a board as a table with `source`, and refresh it: `references/connectors.md`.
+Make a diagram, table, timeline, kanban, doc, slides or chart, cluster or summarise stickies, read an uploaded document (format chips in board chat): `references/create-recipe.md`.
 90-day Growth Partner sprint board: import `references/ninety-day-sprint.md` (format markdown); then create the Day 30/60/90 review issues.
 
 ## Rules (read these first)

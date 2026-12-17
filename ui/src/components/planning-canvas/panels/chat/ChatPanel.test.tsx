@@ -7,6 +7,7 @@ import { ApiError } from "@/api/client";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 
 const sendChat = vi.fn();
+const uploadFiles = vi.fn();
 const uploadImage = vi.fn(async (..._a: unknown[]) => ({ contentPath: "/api/assets/img-1" }));
 const uploadAttachment = vi.fn(async (..._a: unknown[]) => ({ id: "att-1", contentPath: "/api/attachments/att-1/content", originalFilename: "notes.pdf" }));
 vi.mock("@/api/planningCanvases", () => ({ planningCanvasesApi: { sendChat: (...a: unknown[]) => sendChat(...a), readActions: async () => ({ actions: [{ tool: "t", name: "T", description: null, application: null }] }) } }));
@@ -64,8 +65,11 @@ const nodeById = new Map([
   ["n2", { id: "n2", kind: "sticky", title: "Second" }],
   ["f1", { id: "f1", kind: "frame", title: "Frame one" }],
 ]);
-function controller(memberAccess: string, chatAsk: unknown = null): CanvasController {
+function controller(memberAccess: string, chatAsk: unknown = null, selectedNodeIds: string[] = []): CanvasController {
   return {
+    selectedNodeIds,
+    uploadFiles,
+    filesUploading: false,
     selectedCompanyId: "c1",
     agents,
     nodeById,
@@ -79,15 +83,16 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   localStorage.clear();
   sendChat.mockReset();
+  uploadFiles.mockReset();
   stubSearchableSelectDom();
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
-async function mount(access: string, chatAsk: unknown = null) {
+async function mount(access: string, chatAsk: unknown = null, selected: string[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => {
-    root.render(<QueryClientProvider client={client}><ChatPanel c={controller(access, chatAsk)} /></QueryClientProvider>);
+    root.render(<QueryClientProvider client={client}><ChatPanel c={controller(access, chatAsk, selected)} /></QueryClientProvider>);
   });
   const openBtn = container.querySelector('[data-testid="canvas-chat-open"]') as HTMLElement | null;
   if (openBtn) await act(async () => { openBtn.click(); });
@@ -151,7 +156,62 @@ describe("ChatPanel", () => {
     });
     await act(async () => { sendButton().click(); });
     expect(sendChat).toHaveBeenCalledTimes(2);
-    expect(sendChat.mock.calls[1]![2]).toMatchObject({ sidekickId: "planner", body: "second" });
+    expect(sendChat.mock.calls[1]![2]).toMatchObject({ sidekickId: "planner", body: "Format: timeline\n\nsecond" });
+  });
+
+  const chip = (label: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label) as HTMLButtonElement;
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+  it("a format chip prefixes the message, once, and is toggled off by a second click", async () => {
+    sendChat.mockResolvedValue({ threadIssueId: "t1" });
+    await mount("edit");
+    await pickAndType("map the launch");
+    await settle();
+    await act(async () => { chip("diagram").click(); });
+    expect(chip("diagram").getAttribute("aria-pressed")).toBe("true");
+    expect(sendChat).not.toHaveBeenCalled();
+    await act(async () => { sendButton().click(); });
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    expect(sendChat.mock.calls[0]![2].body).toBe("Format: diagram\n\nmap the launch");
+    await act(async () => { chip("table").click(); });
+    await act(async () => { chip("table").click(); });
+    expect(chip("table").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("Cluster and Summarise send a fixed instruction with the sticky keys, one message each click", async () => {
+    sendChat.mockResolvedValue({ threadIssueId: "t1" });
+    await mount("edit", null, ["n1", "n2", "f1"]);
+    await pickAndType("");
+    await settle();
+    await act(async () => { chip("Cluster").click(); chip("Cluster").click(); });
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    const payload = sendChat.mock.calls[0]![2];
+    expect(payload.body).toContain("Cluster the selected stickies");
+    expect(payload.context).toEqual({ itemKeys: ["n1", "n2"] });
+    expect(JSON.stringify(payload)).not.toContain("Secret sticky text");
+  });
+
+  it("an upload adds the file key as a context chip and shows a refusal", async () => {
+    await mount("edit");
+    await pickAndType("");
+    uploadFiles.mockResolvedValueOnce({ keys: [], refusals: ["big.pdf: This file is over 10 MB."] });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["x"], "big.pdf", { type: "application/pdf" });
+    await act(async () => { Object.defineProperty(input, "files", { value: [file], configurable: true }); input.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(container.querySelector('[data-testid="canvas-chat-upload-error"]')?.textContent).toContain("over 10 MB");
+    expect(sendChat).not.toHaveBeenCalled();
+  });
+
+  it("with chat off the chips are inert and nothing is sent", async () => {
+    sendChat.mockRejectedValue(new ApiError("off", 403, {}, { code: "canvas_chat_disabled" }));
+    await mount("edit", null, ["n1", "n2"]);
+    await pickAndType("hello");
+    await act(async () => { sendButton().click(); });
+    expect(chip("diagram").disabled).toBe(true);
+    expect(chip("Cluster").disabled).toBe(true);
+    sendChat.mockClear();
+    await act(async () => { chip("Cluster").click(); });
+    expect(sendChat).not.toHaveBeenCalled();
   });
 
   it("comment access is read-only too", async () => {

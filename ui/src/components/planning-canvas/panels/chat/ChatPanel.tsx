@@ -12,6 +12,13 @@ import { Button } from "@/components/ui/button";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { SidekickPicker, useSidekicks } from "@/components/planning-canvas/panels/chat/SidekickPicker";
 import { ConnectorPicker } from "@/components/planning-canvas/panels/chat/ConnectorPicker";
+import {
+  CLUSTER_INSTRUCTION,
+  CreateChips,
+  SUMMARISE_INSTRUCTION,
+  withFormatPrefix,
+} from "@/components/planning-canvas/panels/chat/CreateChips";
+import type { PlanningCanvasSidekickFormat } from "@paperclipai/shared";
 import { personalRefusalIn } from "@/components/planning-canvas/nodes/source-errors";
 import { useBoardChat } from "@/components/planning-canvas/panels/chat/useBoardChat";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
@@ -34,6 +41,11 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   const [itemKeys, setItemKeys] = useState<string[]>([]);
   const [frameKey, setFrameKey] = useState<string | null>(null);
   const { chatAsk, nodeById } = c;
+  // Create with AI (PAR-19777): undefined follows the sidekick's default format; null is "no format" picked by hand.
+  const [formatChoice, setFormatChoice] = useState<PlanningCanvasSidekickFormat | null | undefined>(undefined);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const sidekickFormat = sidekicks.find((s) => s.id === liveSidekickId)?.defaultFormat ?? null;
+  const format = formatChoice === undefined ? sidekickFormat : formatChoice;
   useEffect(() => {
     if (!chatAsk) return;
     setOpen(true);
@@ -52,6 +64,10 @@ export function ChatPanel({ c }: { c: CanvasController }) {
     const el = list.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [lastId, running, open]);
+
+  const stickyKeys = c.selectedNodeIds.filter((k) => nodeById.get(k)?.kind === "sticky");
+  // The server caps the keys of one message; a larger selection is cut, not refused.
+  const contextKeys = (keys: string[]) => keys.slice(0, 50);
 
   const choices = useMemo(() => agents.filter((a) => a.status !== "terminated"), [agents]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -97,13 +113,32 @@ export function ChatPanel({ c }: { c: CanvasController }) {
     const overrides = runSettings
       ? mergeComposerRunSettings(chat.thread?.assigneeAdapterOverrides, selectedAgent?.adapterType, runSettings)
       : undefined;
-    const ok = await chat.send(body, context, overrides, liveSidekickId);
+    const ok = await chat.send(withFormatPrefix(body, format), context, overrides, liveSidekickId);
     if (!ok) throw new Error("Board chat send failed");
     setItemKeys([]);
     setFrameKey(null);
+    setFormatChoice(undefined);
   };
 
-  const chipsHeader = liveItemKeys.length > 0 || liveFrameKey ? (
+  // Cluster and Summarise: a fixed instruction with the sticky keys; one message per click.
+  const sendFixed = (instruction: string) => {
+    if (stickyKeys.length === 0) return;
+    void chat.send(instruction, { itemKeys: contextKeys(stickyKeys) }, undefined, liveSidekickId);
+  };
+
+  // Upload a document: 13a's uploader, the file node goes on the board, its key rides as context (no new chat field).
+  const handleUpload = async (file: File) => {
+    setUploadError(null);
+    const { keys, refusals } = await c.uploadFiles([file]);
+    if (refusals.length) {
+      setUploadError(refusals.join(" "));
+      return;
+    }
+    setFrameKey(null);
+    setItemKeys((p) => [...p, ...keys]);
+  };
+
+  const chipsList = liveItemKeys.length > 0 || liveFrameKey ? (
     <ul aria-label="Context" data-testid="canvas-chat-chips" className="mb-1 flex min-w-0 flex-wrap gap-1 px-1">
       {liveFrameKey ? (
         <Chip label={`Frame: ${chipLabel(nodeById.get(liveFrameKey))}`} onRemove={() => setFrameKey(null)} />
@@ -113,6 +148,23 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       ))}
     </ul>
   ) : null;
+  const chipsHeader = (
+    <>
+      <CreateChips
+        format={format}
+        onFormat={setFormatChoice}
+        disabled={chat.off || !agentId}
+        canUpload={Boolean(selectedCompanyId)}
+        uploading={c.filesUploading}
+        onUpload={(f) => void handleUpload(f)}
+        uploadError={uploadError}
+        stickyCount={stickyKeys.length}
+        onCluster={() => sendFixed(CLUSTER_INSTRUCTION)}
+        onSummarise={() => sendFixed(SUMMARISE_INSTRUCTION)}
+      />
+      {chipsList}
+    </>
+  );
 
   return (
     <aside
