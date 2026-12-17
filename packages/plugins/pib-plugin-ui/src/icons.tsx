@@ -132,6 +132,7 @@ export const MODULE_ICONS: Record<ModuleKey, LucideIcon> = {
   campaigns: Send,
   ads: Target,
   studio: Clapperboard,
+  books: BookOpen,
   billing: Receipt,
   accounting: Calculator,
   payroll: Wallet,
