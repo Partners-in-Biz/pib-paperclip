@@ -55,13 +55,36 @@ export async function researcherAgentId(env: Env, companyId: string): Promise<st
   return linkedAgentId(env.ctx, companyId, RESEARCHER_MATCH_ROLE).catch(() => null);
 }
 
+/** Longest an action waits for the skill sync: the host cuts an action at 30 s. */
+export const RESEARCHER_SYNC_WAIT_MS = 20_000;
+
+/**
+ * Puts the role's skill in the company's library while the person's action is
+ * still open (a background sync is refused for a company with no saved
+ * settings), without outliving the host's limit: a slower sync finishes behind.
+ */
+export async function syncResearcherSkill(env: Env, companyId: string, waitMs = RESEARCHER_SYNC_WAIT_MS): Promise<string> {
+  const sync = env.skills.ensure(companyId).then(
+    (results) => {
+      const failed = results.filter((s) => s.action === "failed");
+      return failed.length === 0 ? `Synced the \`${SKILL_SLUGS.researcher}\` skill.` : `The skills did not sync (${failed.map((s) => s.error ?? "failed").join("; ")}). Link the agent again to retry.`;
+    },
+    (error) => `The skills did not sync (${message(error)}). Link the agent again to retry.`,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(`The \`${SKILL_SLUGS.researcher}\` skill is still syncing.`), waitMs);
+  });
+  try {
+    return await Promise.race([sync, slow]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** What happens when the agent is linked: its skills are synced. */
 export function onResearcherLinked(env: Env): OnAgentLinked {
-  return async (companyId) => {
-    const skills = await env.skills.force(companyId).catch((error) => [{ skillKey: SKILL_SLUGS.researcher, action: "failed" as const, error: message(error) }]);
-    const failed = skills.filter((s) => s.action === "failed");
-    return [failed.length === 0 ? `Synced the \`${SKILL_SLUGS.researcher}\` skill.` : `The skills did not sync (${failed.map((s) => s.error ?? "failed").join("; ")}). Link the agent again to retry.`];
-  };
+  return async (companyId) => [await syncResearcherSkill(env, companyId)];
 }
 
 /** Hourly: a hire whose agent appeared while an agent event was missed. */

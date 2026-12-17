@@ -27,6 +27,7 @@ const PLUGINS_DIR = fileURLToPath(new URL("../..", import.meta.url));
 
 /** `<plugin folder>/<file under src>` -> how many waiting calls it may hold, and why. */
 const WAITS: Record<string, { count: number; why: string }> = {
+  "plugin-cockpit/researcher-role.ts": { count: 1, why: "A person hiring or linking the Researcher needs the skill in the library, and a background sync is refused for a company with no saved settings. Bounded at 20 s, under the host's 30 s limit." },
   "plugin-crm/worker.ts": { count: 2, why: "company.created (an event), and the background sync of known companies at start (not awaited by setup)." },
   "plugin-partners/worker.ts": { count: 1, why: "company.created (an event)." },
   "plugin-payroll/worker.ts": { count: 1, why: "company.created (an event)." },
