@@ -1,13 +1,13 @@
 import type { PlanningCanvasBlueprint, PlanningCanvasTemplateSummary } from "@paperclipai/shared";
 
-/** The three chips of the gallery (plan PAR-14257 D 7b). `all` is the unfiltered view. */
-export type GalleryFilter = "all" | "blueprint" | "mine" | "company";
+/** The chips of the gallery (plan PAR-14257 D 7b, D 18). `all` is the unfiltered view; `template` is saved templates, mine and company. */
+export type GalleryFilter = "all" | "blueprint" | "playbook" | "template";
 
 export const GALLERY_FILTERS: ReadonlyArray<{ id: GalleryFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "blueprint", label: "Blueprints" },
-  { id: "mine", label: "Mine" },
-  { id: "company", label: "Company" },
+  { id: "playbook", label: "Playbooks" },
+  { id: "template", label: "Templates" },
 ];
 
 export type GalleryEntry =
@@ -39,11 +39,17 @@ export function buildGalleryEntries(
   ];
 }
 
+function matchesFilter(entry: GalleryEntry, filter: GalleryFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "template") return entry.kind !== "blueprint";
+  return entry.kind === "blueprint" && entry.blueprint.category === filter;
+}
+
 /** Chip first, then every whitespace-separated word of the query must appear in the name, description or a tag. */
 export function filterGalleryEntries(entries: readonly GalleryEntry[], filter: GalleryFilter, query: string): GalleryEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return entries.filter((entry) => {
-    if (filter !== "all" && entry.kind !== filter) return false;
+    if (!matchesFilter(entry, filter)) return false;
     if (words.length === 0) return true;
     const haystack = [entry.name, entry.description, ...entry.tags].join("\n").toLowerCase();
     return words.every((word) => haystack.includes(word));
