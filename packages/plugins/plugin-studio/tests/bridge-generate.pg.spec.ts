@@ -85,16 +85,13 @@ describe.skipIf(!available)("generate from Books over the bridge (PAR-20679)", (
   let runtime: Runtime;
   let books: PluginContext;
   let studio: PluginContext;
-  let more: () => PluginContext;
 
   beforeEach(async () => {
     await pg.reset();
     resetQueueStateForTests();
     provider = new CountingProvider();
     runtime = { provider: async () => provider, download: async () => new Uint8Array(PNG), now: () => Date.now() };
-    const w = world(pg.db);
-    ({ books, studio } = w);
-    more = () => w.ctxFor(BOOKS);
+    ({ books, studio } = world(pg.db));
     vi.stubGlobal("fetch", vi.fn(async (_input: string | URL, init?: RequestInit) => (init?.method === "PUT" ? new Response(null, { status: 200 }) : new Response(PNG, { status: 200 }))));
     // Real route and page path; only the membership read and the provider runtime are swapped.
     const deps: BridgeDeps = {
@@ -142,15 +139,17 @@ describe.skipIf(!available)("generate from Books over the bridge (PAR-20679)", (
   });
 
   it("two retries of one confirm in flight together still reserve once", async () => {
-    // One Books worker refuses a second in-flight call with the same id itself; three callers reach Studio together.
-    expect(await Promise.all([generate("inflight1req", 0.5), generate("inflight1req", 0.5)])).toEqual(expect.arrayContaining([expect.objectContaining({ status: "failed", hint: "duplicate_request_id" })]));
-    await pg.reset();
-    await setCap(studio, CO, "company", 100, "owner");
-    const send = (on: PluginContext) => requestStudioGenerate(on, { ...who(), requestId: "parallel01req", request, expectedCredits: 0.5, target });
-    const results = await Promise.all([send(more()), send(more()), send(more())]);
-    expect(results.every((r) => r.status === "answered")).toBe(true);
-    expect(new Set(results.map((r) => (r.status === "answered" ? r.data.groupId : "")))).toHaveProperty("size", 1);
-    expect((await ledger()).map((r) => r.kind)).toEqual(["reserve"]);
+    // One Books worker refuses a second in-flight call with the same id itself.
+    const local = await Promise.all([generate("inflight1req", 0.5), generate("inflight1req", 0.5)]);
+    expect(local).toEqual(expect.arrayContaining([expect.objectContaining({ status: "failed", hint: "duplicate_request_id" })]));
+    // Past that, two calls that both missed the first look-up meet under the company lock: one reserves, one replays.
+    const bridge = { requestId: "parallel01req", linkTargetType: "book", linkTargetId: "book-1" };
+    const actor = { userId: "owner", issueId: null, projectId: null, restriction: "unrestricted" as const, expectedCredits: 0.5, bridge };
+    const page = { model: MODEL, prompt: "A lighthouse cover, painted", params: { aspect_ratio: "3:4" } };
+    const results = await Promise.all([requestGeneration(studio, CO, page, actor, runtime), requestGeneration(studio, CO, page, actor, runtime), requestGeneration(studio, CO, page, actor, runtime)]);
+    expect(new Set(results.map((r) => r.groupId)).size).toBe(1);
+    expect(results.filter((r) => "replayed" in r && r.replayed).length).toBe(2);
+    expect((await ledger()).map((r) => r.kind)).toEqual(["reserve", "reserve"]);
   });
 
   it("a batch keeps the request id on its first row only, and a retry replays the whole group", async () => {
