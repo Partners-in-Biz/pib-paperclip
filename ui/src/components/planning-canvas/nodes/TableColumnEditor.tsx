@@ -21,7 +21,7 @@ export function TableColumnEditor({ data, colId, onChange, onClose }: { data: Pl
     if (has ? spec.args.length > 1 : spec.args.length < 4) patch({ args: has ? spec.args.filter((a) => a !== id) : [...spec.args, id] });
   };
   return (
-    <section aria-label={`Edit column ${column.name}`} className="flex min-w-0 flex-col gap-1.5 rounded-sm border border-border bg-muted/30 p-1.5 text-xs" onPointerDown={stop} onDoubleClick={stop}>
+    <section aria-label={`Edit column ${column.name}`} className="flex max-h-48 min-w-0 shrink-0 flex-col gap-1.5 overflow-auto rounded-sm border border-border bg-muted/30 p-1.5 text-xs" onPointerDown={stop} onDoubleClick={stop}>
       <div className="flex items-center gap-1">
         <input aria-label="Column name" className={FIELD} value={column.name} maxLength={COLUMN_NAME_MAX_LENGTH} onChange={(e) => onChange(renameColumn(data, colId, e.target.value))} />
         <select aria-label="Column type" className={FIELD} value={column.type} onChange={(e) => onChange(setColumnType(data, colId, e.target.value as typeof column.type))}>

@@ -31,7 +31,7 @@ import { Link } from "@/lib/router";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 const titleCase = (key: string) => key.replace(/_/g, " ").replace(/^\w/, (ch) => ch.toUpperCase());
-const INPUT = "w-full min-w-0 bg-transparent px-1.5 py-1 text-xs text-foreground outline-none focus:bg-accent/40";
+const INPUT = "w-full min-w-24 bg-transparent px-1.5 py-1 text-xs text-foreground outline-none focus:bg-accent/40";
 
 /**
  * A table node. Cells, rows and columns edit through the op store; it sends a cell edit as
@@ -233,7 +233,7 @@ function CellInput({ column, value, onChange }: { column: PlanningCanvasTableDat
 
 /** A computed value is plain text and read-only; it is not an input. */
 function ComputedValue({ text }: { text: string }) {
-  return <span className="block px-1.5 py-1 text-xs tabular-nums text-foreground">{text}</span>;
+  return <span className="block min-w-24 px-1.5 py-1 text-xs tabular-nums text-foreground">{text}</span>;
 }
 
 function SkippedNote({ count }: { count: number }) {
@@ -254,7 +254,7 @@ function AddColumnHeader({ data, onAdd }: { data: PlanningCanvasTableData; onAdd
 function ExtraHeader({ column, computedSkipped, onEdit }: { column: PlanningCanvasTableData["columns"][number]; computedSkipped: number; onEdit: () => void }) {
   return (
     <th scope="col" className="border border-border bg-muted/50 p-0 font-semibold">
-      <button type="button" aria-label={`Edit column ${column.name}`} className="flex w-full items-center gap-1 px-1.5 py-1 text-left hover:bg-accent/40" onClick={onEdit}>
+      <button type="button" aria-label={`Edit column ${column.name}`} className="flex w-full min-w-24 items-center gap-1 px-1.5 py-1 text-left hover:bg-accent/40" onClick={onEdit}>
         <span className="truncate">{column.name || "Untitled"}</span>
         <Settings2 className="size-3 shrink-0 text-muted-foreground" />
       </button>
