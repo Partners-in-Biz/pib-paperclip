@@ -65,6 +65,7 @@ export const NAV_GROUPS: Record<NavGroupKey, NavGroup> = {
       { module: "campaigns", pluginKey: "partnersinbiz.campaigns", label: "Campaigns", route: "/campaigns" },
       { module: "ads", pluginKey: "partnersinbiz.ads", label: "Paid ads", route: "/ads" },
       { module: "studio", pluginKey: "partnersinbiz.studio", label: "Studio", route: "/studio", alsoRoutes: ["/studio-canvas"] },
+      { module: "books", pluginKey: "partnersinbiz.books", label: "Books & KDP", route: "/books" },
     ],
   },
   finance: {
