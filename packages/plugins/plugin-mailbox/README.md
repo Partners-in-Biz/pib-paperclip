@@ -64,6 +64,16 @@ Listens to `plugin.<sender>.mail.send.requested` for every kit `MAIL_SENDERS` pl
 - A retry first looks the message up by its Message-ID, so an attempt Gmail accepted is not sent twice.
 - Over the rate, Gmail down or the account needs reconnecting: nothing is stored and the sender's outbox retries. No connected account, a bad address, an expired attachment link or a message Gmail refuses: `failed` with `permanent: true`. The Sent tab retries by hand.
 
+## 0.14.0: per-company dry run (PAR-10592, W1-26)
+
+A canary company can run every outbound email flow while nothing leaves.
+
+- Setting `dryRun`, per company, default off, kept in company plugin state (`mailbox-dry-run/setting`; no table, no migration). Switched with the action `mailbox.dry-run-save` `{ dryRun: true | false }` and read with `mailbox.dry-run-load`.
+- Owner only. Refused: an agent key and a run token (actor `agent`), a person's session used inside a run (actor carries a run id), a member who is not the owner (an admin too), and the system actor.
+- While on, every send of the company (send requests from other plugins, draft sends, manual retries) goes through the same checks as a real send (problem, client scope, do-not-email list, the idempotent claim) and is then recorded by an in-memory mock outbox (`esp/mock.ts`): no Gmail, no email provider, no attachment download, no network. The send row is stored as sent with provider `mock`; the result says `dryRun: true`.
+- `mail-status` answers `companyDryRun` on every call (the key is now optional: without one it answers only that) and `dryRun: true` on a send the mock recorded.
+- Email only: SMS and WhatsApp do not go through the Mailbox and are not touched. Drafts are made as usual (a draft never sends).
+
 ## 0.13.4: an email card follows the mailbox's visibility (PAR-14421)
 
 - `canvas.cards.resolve` and `canvas.cards.related` show a mail only when the same person can open it through `mailbox.get-message`: the mailboxes `canSeeAccount` gives him (`mailbox-scope.ts`). Another person's private mailbox answers `{ hidden: true }` and stays out of Related, for admins too; a shared mailbox still shows.

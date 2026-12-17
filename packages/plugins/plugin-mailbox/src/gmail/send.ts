@@ -22,6 +22,7 @@ import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import { isModuleEnabled, MAIL_EVENTS, OWN_SENDER, receiveOnce, type MailAddress, type MailAttachmentRef, type MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { loadMailboxConfig, type LoadedConfig } from "../config.js";
 import { GmailUnavailable, MailboxError, SendThrottled } from "../domain.js";
+import { performDryRunSend } from "../dry-run-send.js";
 import { performEspSend } from "../esp/send.js";
 import { PLUGIN_ID } from "../namespace.js";
 import { pickSender } from "../pick-sender.js";
@@ -210,13 +211,15 @@ export async function performSend(env: Env, companyId: string, request: MailSend
   if (before?.status === "failed" && before.permanent && !options.force) return resultFromRow(before);
 
   const loaded = await loadMailboxConfig(env.ctx, companyId);
-  const picked = await pickSender(env, loaded, companyId, request);
+  const picked = await pickSender(env, loaded, companyId, request, { send: true });
   // Marketing the provider cannot take is refused for good, never moved to Gmail.
   if (picked.kind === "failed") {
     const message = picked.problem!;
     await env.store.recordSendFailure({ key: request.key, companyId, sourcePlugin: options.sourcePlugin, accountId: null, fromAddress: request.from ?? null, to: request.to, subject: request.subject, context: request.context, request }, message, true, []);
     return failed(request, message);
   }
+  // The company is in dry run (PAR-10592): the mock outbox records it; nothing goes over the network.
+  if (picked.kind === "dry-run") return performDryRunSend(env, companyId, picked, request, options, problem);
   // A send-only account of the email provider is sent by its own path (the same answer, the same rules around it).
   if (picked.kind === "esp") return performEspSend(env, loaded, { account: picked.account!, domain: picked.domain, fromAddress: picked.fromAddress }, request, options, before, problem);
   const account = picked.account;
