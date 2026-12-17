@@ -9,7 +9,8 @@
  * The caller proves the person from its own host context and forwards `userId` and `restriction`
  * (`restricted` | `unrestricted`); `unavailable` is refused by the caller before anything is emitted. Studio re-checks
  * the person's role and its own restricted-member rules. The client scope comes from the caller's own row, never from
- * a browser. Reads, link and models only; nothing here spends.
+ * a browser. Reads, link and models spend nothing. Estimate and generate (PAR-20679) run Studio's own page path, cap
+ * and ledger; generate carries one request id per confirm, so a retry replays the first result and reserves nothing.
  */
 import { randomUUID } from "node:crypto";
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
@@ -19,7 +20,7 @@ export const STUDIO_PLUGIN_ID = "partnersinbiz.studio";
 /** The plugins Studio hears bridge requests from. Add a caller here before it calls a bridge helper. */
 export const STUDIO_BRIDGE_CALLERS = ["partnersinbiz.books"] as const;
 
-export const STUDIO_BRIDGE_OPS = ["assets", "asset-urls", "link", "models"] as const;
+export const STUDIO_BRIDGE_OPS = ["assets", "asset-urls", "link", "models", "estimate", "generate"] as const;
 export type StudioBridgeOp = (typeof STUDIO_BRIDGE_OPS)[number];
 
 /** The bare request name a caller emits for `op`. */
@@ -30,6 +31,8 @@ export const studioBridgeFailed = (op: StudioBridgeOp) => `studio.${op}.failed` 
 
 /** Reads, link and models wait 10 s; no reply in time is `no_ack`, never an empty answer. */
 export const STUDIO_BRIDGE_TIMEOUT_MS = 10_000;
+/** Generate waits 25 s, under the host's 30 s action limit. No reply is `no_ack`: Studio may still be working on it. */
+export const STUDIO_BRIDGE_GENERATE_TIMEOUT_MS = 25_000;
 /** Most assets one `assets` reply lists, and most ids one `asset-urls` request names. */
 export const STUDIO_BRIDGE_MAX_ASSETS = 48;
 export const STUDIO_BRIDGE_MAX_URL_IDS = 24;
@@ -48,6 +51,8 @@ export type StudioBridgeReason =
   | "bad_request"
   | "wrong_client"
   | "not_found"
+  | "cap_exceeded"
+  | "estimate_changed"
   | "failed";
 
 export interface StudioBridgeClient {
@@ -266,5 +271,88 @@ export async function requestStudioModels(ctx: Pick<PluginContext, "events">, t:
       return [{ id: x.id, label: x.label, ratios: strings(x.ratios), resolutions: strings(x.resolutions), maxRefs: Number(x.maxRefs) || 0 }];
     });
     return { models };
+  });
+}
+
+/**
+ * What a bridge estimate or generate asks Studio to make. Only these fields are sent; Studio checks them against the
+ * models its page offers. The client is never one of them: it comes from the caller's row.
+ */
+export interface StudioGenerateRequest {
+  model: string;
+  prompt: string;
+  preset?: string | null;
+  ratio?: string | null;
+  resolution?: string | null;
+  batchSize?: number;
+  referenceAssetIds?: string[];
+  name?: string | null;
+}
+
+export interface StudioEstimate {
+  model: string;
+  batchSize: number;
+  creditsEach: number;
+  creditsTotal: number;
+  monthlyCap: number | null;
+  usedThisMonth: number;
+  remaining: number | null;
+}
+
+export interface StudioGenerated {
+  groupId: string;
+  generationIds: string[];
+  model: string;
+  batchSize: number;
+  status: string;
+  creditsReserved: number;
+  /** True when this request id was seen before: the first result, nothing reserved again. */
+  replayed: boolean;
+}
+
+const REQUEST_FIELDS = ["model", "prompt", "preset", "ratio", "resolution", "batchSize", "referenceAssetIds", "name"] as const;
+
+/** The request with only the fields Studio takes; null when model or prompt is missing. */
+export function studioGenerateRequestOf(value: unknown): StudioGenerateRequest | null {
+  const v = (value ?? {}) as Record<string, unknown>;
+  if (typeof v !== "object" || Array.isArray(v) || typeof v.model !== "string" || !v.model.trim() || typeof v.prompt !== "string") return null;
+  const out: Record<string, unknown> = {};
+  for (const key of REQUEST_FIELDS) if (v[key] !== undefined && v[key] !== null) out[key] = v[key];
+  if (out.referenceAssetIds !== undefined) out.referenceAssetIds = strings(out.referenceAssetIds).slice(0, STUDIO_BRIDGE_MAX_URL_IDS);
+  return out as unknown as StudioGenerateRequest;
+}
+
+const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** Studio's price for a request in the caller's row's client (or own work), with the month's cap and what is left. */
+export async function requestStudioEstimate(ctx: Pick<PluginContext, "events">, t: StudioBridgeTarget & { request: StudioGenerateRequest }): Promise<StudioBridgeResult<StudioEstimate>> {
+  t = withId(t);
+  const req = studioGenerateRequestOf(t.request);
+  if (!req) return { status: "failed", requestId: t.requestId!, reason: "bad_request", hint: "model and prompt are required" };
+  return request(ctx, "estimate", t, { request: req }, (p) => {
+    const total = numOrNull(p.creditsTotal);
+    if (total === null || typeof p.model !== "string") return null;
+    return { model: p.model, batchSize: Number(p.batchSize) || 1, creditsEach: numOrNull(p.creditsEach) ?? total, creditsTotal: total, monthlyCap: numOrNull(p.monthlyCap), usedThisMonth: numOrNull(p.usedThisMonth) ?? 0, remaining: numOrNull(p.remaining) };
+  });
+}
+
+/**
+ * Start a paid generation, linked to a Books row once its file is stored. `requestId` is required: make one when the
+ * person confirms and reuse it on every retry of that confirm, so a retry after `no_ack` replays and never spends twice.
+ * `expectedCredits` is the total the person confirmed; a different price is refused with `estimate_changed`.
+ */
+export async function requestStudioGenerate(
+  ctx: Pick<PluginContext, "events">,
+  t: StudioBridgeTarget & { requestId: string; request: StudioGenerateRequest; expectedCredits: number; target: { type: StudioBridgeTargetType; id: string } },
+): Promise<StudioBridgeResult<StudioGenerated>> {
+  const requestId = typeof t.requestId === "string" ? t.requestId : "";
+  if (!REQUEST_ID.test(requestId)) return { status: "failed", requestId, reason: "bad_request", hint: "invalid_request_id" };
+  const req = studioGenerateRequestOf(t.request);
+  if (!req) return { status: "failed", requestId, reason: "bad_request", hint: "model and prompt are required" };
+  if (typeof t.expectedCredits !== "number" || !Number.isFinite(t.expectedCredits) || t.expectedCredits <= 0) return { status: "failed", requestId, reason: "bad_request", hint: "expectedCredits is required" };
+  if (!validTarget(t.target)) return { status: "failed", requestId, reason: "bad_request" };
+  return request(ctx, "generate", { ...t, timeoutMs: t.timeoutMs ?? STUDIO_BRIDGE_GENERATE_TIMEOUT_MS }, { request: req, expectedCredits: t.expectedCredits, target: t.target }, (p) => {
+    if (typeof p.groupId !== "string" || !Array.isArray(p.generationIds)) return null;
+    return { groupId: p.groupId, generationIds: strings(p.generationIds), model: str(p.model) ?? req.model, batchSize: Number(p.batchSize) || 1, status: str(p.status) ?? "queued", creditsReserved: numOrNull(p.creditsReserved) ?? 0, replayed: p.replayed === true };
   });
 }

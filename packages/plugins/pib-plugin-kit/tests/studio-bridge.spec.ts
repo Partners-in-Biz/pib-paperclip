@@ -1,14 +1,19 @@
 /**
  * The Studio bridge helpers (PAR-20678, plan PAR-20665 (b)): request names, payload, reply matching by request id and
  * the host-set company, the 10 s default timeout and `no_ack`, and refusing a missing restriction before any emit.
+ * PAR-20679: estimate and generate send only the request's own fields, generate needs a request id, a confirmed price
+ * and a target, waits 25 s, and passes `estimate_changed` and `cap_exceeded` through.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   registerStudioBridgeReplies,
   requestStudioAssets,
   requestStudioAssetUrls,
+  requestStudioEstimate,
+  requestStudioGenerate,
   requestStudioLink,
   requestStudioModels,
+  STUDIO_BRIDGE_GENERATE_TIMEOUT_MS,
   STUDIO_BRIDGE_TIMEOUT_MS,
   STUDIO_PLUGIN_ID,
   studioBridgeAnswered,
@@ -175,8 +180,58 @@ describe("reply matching and timeouts", () => {
     registerStudioBridgeReplies(b.ctx);
     registerStudioBridgeReplies(b.ctx);
     expect([...b.handlers.keys()].sort()).toEqual(
-      ["asset-urls", "assets", "link", "models"].flatMap((op) => [`plugin.${STUDIO_PLUGIN_ID}.studio.${op}.answered`, `plugin.${STUDIO_PLUGIN_ID}.studio.${op}.failed`]).sort(),
+      ["asset-urls", "assets", "link", "models", "estimate", "generate"].flatMap((op) => [`plugin.${STUDIO_PLUGIN_ID}.studio.${op}.answered`, `plugin.${STUDIO_PLUGIN_ID}.studio.${op}.failed`]).sort(),
     );
     for (const list of b.handlers.values()) expect(list).toHaveLength(1);
+  });
+});
+
+describe("estimate and generate (PAR-20679)", () => {
+  const REQ = { model: "soul", prompt: "A cover", ratio: "3:4", client: "company:globex", issueId: "i-1", params: { x: 1 } } as never;
+  const target = { type: "book" as const, id: "b1" };
+
+  it("estimate sends only the request's own fields, never a client or issue; parses the price", async () => {
+    const b = bus((_n, _c, p) => ({ event: studioBridgeAnswered("estimate"), payload: { requestId: p.requestId, model: "soul", batchSize: 1, creditsEach: 0.5, creditsTotal: 0.5, monthlyCap: 100, usedThisMonth: 2, remaining: 98 } }));
+    const out = await requestStudioEstimate(b.ctx, { ...T, request: REQ });
+    expect(out).toMatchObject({ status: "answered", data: { creditsTotal: 0.5, monthlyCap: 100, remaining: 98 } });
+    expect(b.emitted[0]!.name).toBe(studioBridgeRequested("estimate"));
+    expect(b.emitted[0]!.payload.request).toEqual({ model: "soul", prompt: "A cover", ratio: "3:4" });
+    expect(b.emitted[0]!.payload.client).toEqual({ kind: "company", ref: "acme" });
+  });
+
+  it("generate carries the caller's request id, the confirmed price and the target; parses replayed", async () => {
+    const b = bus((_n, _c, p) => ({ event: studioBridgeAnswered("generate"), payload: { requestId: p.requestId, groupId: "g1", generationIds: ["g1a"], model: "soul", batchSize: 1, status: "queued", creditsReserved: 0.5, replayed: true } }));
+    const out = await requestStudioGenerate(b.ctx, { ...T, requestId: "confirm123456", request: REQ, expectedCredits: 0.5, target });
+    expect(out).toEqual({ status: "answered", requestId: "confirm123456", data: { groupId: "g1", generationIds: ["g1a"], model: "soul", batchSize: 1, status: "queued", creditsReserved: 0.5, replayed: true } });
+    expect(b.emitted[0]).toMatchObject({ name: studioBridgeRequested("generate"), payload: { requestId: "confirm123456", expectedCredits: 0.5, target, request: { model: "soul", prompt: "A cover", ratio: "3:4" } } });
+  });
+
+  it("generate without a request id, a confirmed price or a target is refused before any emit", async () => {
+    const b = bus(() => null);
+    expect(await requestStudioGenerate(b.ctx, { ...T, requestId: "", request: REQ, expectedCredits: 0.5, target })).toMatchObject({ status: "failed", hint: "invalid_request_id" });
+    expect(await requestStudioGenerate(b.ctx, { ...T, requestId: "confirm123456", request: REQ, expectedCredits: 0, target })).toMatchObject({ status: "failed", reason: "bad_request" });
+    expect(await requestStudioGenerate(b.ctx, { ...T, requestId: "confirm123456", request: REQ, expectedCredits: 0.5, target: { type: "issue", id: "x" } as never })).toMatchObject({ status: "failed", reason: "bad_request" });
+    expect(await requestStudioEstimate(b.ctx, { ...T, request: { model: "", prompt: "x" } })).toMatchObject({ status: "failed", reason: "bad_request" });
+    expect(b.emitted).toEqual([]);
+  });
+
+  it("estimate_changed and cap_exceeded come through as typed reasons", async () => {
+    for (const reason of ["estimate_changed", "cap_exceeded"]) {
+      const b = bus((_n, _c, p) => ({ event: studioBridgeFailed("generate"), payload: { requestId: p.requestId, reason, hint: "why" } }));
+      expect(await requestStudioGenerate(b.ctx, { ...T, requestId: `r${reason.replace(/_/g, "")}1`, request: REQ, expectedCredits: 0.5, target })).toMatchObject({ status: "failed", reason, hint: "why" });
+    }
+  });
+
+  it("generate waits 25 s by default, then no_ack", async () => {
+    vi.useFakeTimers();
+    expect(STUDIO_BRIDGE_GENERATE_TIMEOUT_MS).toBe(25_000);
+    const b = bus(() => null);
+    const pending = requestStudioGenerate(b.ctx, { ...T, requestId: "slowconfirm1", request: REQ, expectedCredits: 0.5, target });
+    let settled = false;
+    void pending.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ status: "no_ack", requestId: "slowconfirm1" });
   });
 });
