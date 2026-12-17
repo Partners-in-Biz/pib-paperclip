@@ -61,6 +61,15 @@ export interface CampaignDraft {
   autopilotMode?: CampaignMode;
   /** Who paused it last: `agent:<id>`, `user:<id>` or `auto`. */
   pausedBy?: string | null;
+  /**
+   * Outbound wave 1 (migration 028, plan PAR-20807 5.1). Stored and read only; nothing acts on them yet.
+   * The ideal customer profile the campaign targets, how its lead pool may be filled, the legitimate-interest
+   * assessment reference, and the ICP as it stood at approval.
+   */
+  icpId?: string | null;
+  poolPolicy?: Record<string, unknown> | null;
+  liAssessment?: string | null;
+  icpSnapshot?: Record<string, unknown> | null;
 }
 
 export const CAMPAIGN_DELIVERIES = ["issue", "email", "auto"] as const;

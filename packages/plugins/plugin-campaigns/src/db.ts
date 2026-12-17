@@ -41,10 +41,14 @@ export interface CampaignRow {
   approval_audience_hash?: string | null;
   autopilot_mode?: string | null;
   paused_by?: string | null;
+  icp_id?: string | null;
+  pool_policy?: unknown;
+  li_assessment?: string | null;
+  icp_snapshot?: unknown;
 }
 
 const CAMPAIGN_COLUMNS =
-  "id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant, client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, approved_by_user_id, launched_at, launch_error, client_yes_ref, client_yes_by, client_yes_at, approval_audience_count, approval_audience_hash, autopilot_mode, paused_by";
+  "id, company_id, name, description, status, from_name, from_local, reply_to, audience_tags, start_at, end_at, approval_issue_id, winner_variant, client_kind, client_ref, client_name, audience_mode, delivery, owner_user_id, owner_agent_id, approved_by_user_id, launched_at, launch_error, client_yes_ref, client_yes_by, client_yes_at, approval_audience_count, approval_audience_hash, autopilot_mode, paused_by, icp_id, pool_policy, li_assessment, icp_snapshot";
 
 export interface StepRow {
   id: string;
@@ -96,6 +100,12 @@ function parseJson(value: string): unknown {
   }
 }
 
+/** A jsonb object column (driver object or JSON text); null when missing or not an object. */
+function asObject(value: unknown): Record<string, unknown> | null {
+  const source = typeof value === "string" ? parseJson(value) : value;
+  return source && typeof source === "object" && !Array.isArray(source) ? (source as Record<string, unknown>) : null;
+}
+
 function asIso(value: unknown): string | null {
   if (value == null) return null;
   if (value instanceof Date) return value.toISOString();
@@ -141,6 +151,139 @@ function mapCampaign(row: CampaignRow): CampaignDraft {
     approvalAudienceHash: row.approval_audience_hash ?? null,
     autopilotMode: parseCampaignMode(row.autopilot_mode) ?? DEFAULT_CAMPAIGN_MODE,
     pausedBy: row.paused_by ?? null,
+    icpId: row.icp_id ?? null,
+    poolPolicy: asObject(row.pool_policy),
+    liAssessment: row.li_assessment ?? null,
+    icpSnapshot: asObject(row.icp_snapshot),
+  };
+}
+
+/** Outbound wave 1 (migration 028): an owner override of one country's outreach rule. */
+export const OUTREACH_REGIMES = ["consent_required", "corporate_only", "opt_out", "blocked"] as const;
+export type OutreachRegime = (typeof OUTREACH_REGIMES)[number];
+
+export interface OutreachRuleRow {
+  company_id: string;
+  country: string;
+  regime: string;
+  notes: string | null;
+  updated_by: string;
+  updated_at: unknown;
+}
+
+export interface OutreachRule {
+  companyId: string;
+  country: string;
+  /** An unknown stored value reads as `blocked`: the strictest regime (fail closed). */
+  regime: OutreachRegime;
+  notes: string | null;
+  updatedBy: string;
+  updatedAt: string | null;
+}
+
+export function mapOutreachRule(row: OutreachRuleRow): OutreachRule {
+  return {
+    companyId: row.company_id,
+    country: row.country,
+    regime: (OUTREACH_REGIMES as readonly string[]).includes(row.regime) ? (row.regime as OutreachRegime) : "blocked",
+    notes: row.notes ?? null,
+    updatedBy: row.updated_by,
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+export interface OutreachAuditRow {
+  id: string;
+  company_id: string;
+  actor: string;
+  change: unknown;
+  direction: string;
+  ask_ref: string | null;
+  status: string;
+  at: unknown;
+}
+
+export interface OutreachAudit {
+  id: string;
+  companyId: string;
+  actor: string;
+  change: Record<string, unknown>;
+  direction: "tighten" | "loosen";
+  askRef: string | null;
+  status: string;
+  at: string | null;
+}
+
+export function mapOutreachAudit(row: OutreachAuditRow): OutreachAudit {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    actor: row.actor,
+    change: asObject(row.change) ?? {},
+    direction: row.direction === "tighten" ? "tighten" : "loosen",
+    askRef: row.ask_ref ?? null,
+    status: row.status,
+    at: asIso(row.at),
+  };
+}
+
+export interface SuppressedDomainRow {
+  company_id: string;
+  domain: string;
+  sender_key: string;
+  reason: string;
+  source: string;
+  created_by: string | null;
+  created_at: unknown;
+}
+
+export interface SuppressedDomain {
+  companyId: string;
+  domain: string;
+  /** Whose list, as on suppressions; empty is every sender. */
+  senderKey: string;
+  reason: string;
+  source: string;
+  createdBy: string | null;
+  createdAt: string | null;
+}
+
+export function mapSuppressedDomain(row: SuppressedDomainRow): SuppressedDomain {
+  return {
+    companyId: row.company_id,
+    domain: row.domain,
+    senderKey: row.sender_key ?? "",
+    reason: row.reason,
+    source: row.source,
+    createdBy: row.created_by ?? null,
+    createdAt: asIso(row.created_at),
+  };
+}
+
+/** The wave 1 compliance columns on a projected CRM contact (migration 028); all null until something sets them. */
+export interface ContactBasisRow {
+  country: string | null;
+  entity_type: string | null;
+  lawful_basis: string | null;
+  basis_source: string | null;
+  icp_id: string | null;
+}
+
+export interface ContactBasis {
+  country: string | null;
+  entityType: string | null;
+  lawfulBasis: string | null;
+  basisSource: string | null;
+  icpId: string | null;
+}
+
+export function mapContactBasis(row: ContactBasisRow): ContactBasis {
+  return {
+    country: row.country ?? null,
+    entityType: row.entity_type ?? null,
+    lawfulBasis: row.lawful_basis ?? null,
+    basisSource: row.basis_source ?? null,
+    icpId: row.icp_id ?? null,
   };
 }
 
