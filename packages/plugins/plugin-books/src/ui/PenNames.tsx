@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useHostNavigation } from "@paperclipai/plugin-sdk/ui";
 import { Button, Field, Input, Pill, ScrollX, Select, TextArea, errorText, formatMoney } from "@partnersinbiz/pib-plugin-ui";
 import { useBooksAction } from "./actions.js";
+import { StudioGenerateButton } from "./StudioGeneratePanel.js";
 import { StudioAssetSlot, Thumb, useStudioUrls } from "./StudioAssetPicker.js";
 import { useStudioThumbs } from "./studio-thumbs.js";
 import { KDP_MARKETPLACES, type BookRecord, type ImprintRecord, type PenNameRecord } from "../domain.js";
@@ -332,9 +333,11 @@ export function PenNameProfilePage({ companyId, penNameId, books, imprints, onBa
       <section style={card} aria-label="Studio images">
         <strong>Studio images</strong>
         <div style={grid(260)}>
-          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Headshot" value={pen.headshotAssetId} round disabled={busy || archived}
+          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Headshot" value={pen.headshotAssetId} extra={<StudioGenerateButton companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Headshot" name={`${pen.name} headshot`} pen={pen} disabled={busy || archived} onRefresh={reload}
+            basePrompt={`Professional author headshot portrait of ${pen.name}. ${pen.tagline}`.trim() + " Natural light, neutral background, square crop, no text or watermarks."} />} round disabled={busy || archived}
             onPick={(id) => void save({ headshotAssetId: id }, "Headshot")} onClear={() => void save({ headshotAssetId: null }, "Headshot")} />
-          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Logo" value={pen.logoAssetId} disabled={busy || archived}
+          <StudioAssetSlot companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Logo" value={pen.logoAssetId} extra={<StudioGenerateButton companyId={companyId} target={{ type: "pen_name", id: penNameId }} label="Logo" name={`${pen.name} logo`} pen={pen} disabled={busy || archived} onRefresh={reload}
+            basePrompt={`Simple, memorable logo mark for the author brand "${pen.name}". ${pen.tagline}`.trim() + " Flat vector style on a plain background, no watermarks."} />} disabled={busy || archived}
             onPick={(id) => void save({ logoAssetId: id }, "Logo")} onClear={() => void save({ logoAssetId: null }, "Logo")} />
         </div>
       </section>

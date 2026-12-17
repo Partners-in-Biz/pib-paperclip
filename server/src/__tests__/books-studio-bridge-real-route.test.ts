@@ -284,7 +284,10 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
 
   it("session user: models and link reach Studio; link writes after the scope check", async () => {
     sessionUser = O;
-    expect((await call("studio.models", {})).body.data).toEqual({ models: [{ id: "soul", label: "Soul", ratios: [], resolutions: [], maxRefs: 0 }] });
+    expect((await call("studio.models", {})).body.data).toEqual({ models: [{ id: "soul", label: "Soul", ratios: [], resolutions: [], maxRefs: 0 }], generateEnabled: false });
+    generateOn = true;
+    expect((await call("studio.models", {})).body.data).toMatchObject({ generateEnabled: true });
+    generateOn = false;
     const res = await call("studio.link", { ...BOOK, assetId: "acme1" });
     expect(res.body.data).toEqual({ assetId: "acme1", targetType: "book", targetId: "b-acme" });
     expect(links).toEqual([{ assetId: "acme1", type: "book", targetId: "b-acme" }]);
