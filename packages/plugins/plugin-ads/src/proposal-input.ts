@@ -19,6 +19,10 @@ export const GOOGLE_CHANNELS = ["SEARCH", GOOGLE_APP_CHANNEL, GOOGLE_VIDEO_CHANN
 export const META_SPECIAL_CATEGORIES = ["CREDIT", "EMPLOYMENT", "HOUSING", "ISSUES_ELECTIONS_POLITICS", "ONLINE_GAMBLING_AND_GAMING", "FINANCIAL_PRODUCTS_SERVICES"] as const;
 export const OPTIMIZATION_GOALS = ["LINK_CLICKS", "LANDING_PAGE_VIEWS", "IMPRESSIONS", "REACH", "OFFSITE_CONVERSIONS", "APP_INSTALLS"] as const;
 export const BILLING_EVENTS = ["IMPRESSIONS", "LINK_CLICKS"] as const;
+/** Meta standard website events an ad set can optimise for (`promoted_object.custom_event_type`). */
+export const META_CONVERSION_EVENTS = ["LEAD", "COMPLETE_REGISTRATION", "CONTACT", "SCHEDULE", "SUBMIT_APPLICATION", "SUBSCRIBE", "START_TRIAL", "PURCHASE", "ADD_TO_CART", "INITIATED_CHECKOUT", "ADD_PAYMENT_INFO", "ADD_TO_WISHLIST", "VIEW_CONTENT", "SEARCH", "FIND_LOCATION", "CUSTOMIZE_PRODUCT", "DONATE", "OTHER"] as const;
+/** Campaign objectives whose ad sets cannot optimise for a website conversion (OFFSITE_CONVERSIONS); lead, sales and engagement campaigns can. */
+const NON_CONVERSION_OBJECTIVES = ["OUTCOME_TRAFFIC", "OUTCOME_AWARENESS", "OUTCOME_APP_PROMOTION"];
 export const CREATIVE_CTAS = ["LEARN_MORE", "SHOP_NOW", "SIGN_UP", "DOWNLOAD", "BOOK_TRAVEL", "CONTACT_US", "GET_OFFER", "SUBSCRIBE", "APPLY_NOW", "ORDER_NOW", "GET_QUOTE", "WATCH_MORE"] as const;
 
 export interface CampaignTarget {
@@ -64,6 +68,29 @@ function creativeFrom(raw: unknown): Creative | null {
   const text = (key: string, max: number) => optionalString(c, key, max) ?? null;
   const creative = { headline: text("headline", 200), primaryText: text("primaryText", 2200), description: text("description", 300), callToAction: text("callToAction", 60), landingUrl: text("landingUrl", 500) };
   return Object.values(creative).some(Boolean) ? creative : null;
+}
+
+/**
+ * The ad set's conversion target. OFFSITE_CONVERSIONS needs a pixel and its event, and a pixel event goes only with OFFSITE_CONVERSIONS; Meta
+ * bills conversion optimisation by impressions, and only lead, sales and engagement campaigns can optimise for a website event.
+ */
+function promotedObjectFrom(raw: unknown, optimizationGoal: string, billingEvent: string, campaignObjective: string | null): { pixelId: string; customEventType: string } | null {
+  const conversions = optimizationGoal === "OFFSITE_CONVERSIONS";
+  if (raw === undefined || raw === null) {
+    if (conversions) throw new AdsError("optimizationGoal OFFSITE_CONVERSIONS needs promotedObject: { pixelId, customEventType } (e.g. the pixel's SCHEDULE or LEAD event).");
+    return null;
+  }
+  if (!conversions) throw new AdsError("promotedObject (a pixel event) only goes with optimizationGoal OFFSITE_CONVERSIONS.");
+  const o = objectParams(raw);
+  const pixelId = requiredString(o, "pixelId", 30);
+  if (!/^\d{5,30}$/.test(pixelId)) throw new AdsError("promotedObject.pixelId must be the pixel's id (digits only)");
+  const customEventType = requiredString(o, "customEventType", 40).toUpperCase();
+  if (!(META_CONVERSION_EVENTS as readonly string[]).includes(customEventType)) throw new AdsError(`promotedObject.customEventType must be one of ${META_CONVERSION_EVENTS.join(", ")}`);
+  if (billingEvent !== "IMPRESSIONS") throw new AdsError("With optimizationGoal OFFSITE_CONVERSIONS, billingEvent must be IMPRESSIONS.");
+  if (campaignObjective && NON_CONVERSION_OBJECTIVES.includes(campaignObjective.toUpperCase())) {
+    throw new AdsError(`A ${campaignObjective} campaign cannot optimise for a website conversion; use an OUTCOME_LEADS, OUTCOME_SALES or OUTCOME_ENGAGEMENT campaign.`);
+  }
+  return { pixelId, customEventType };
 }
 
 async function accountFor(rt: AdsRuntime, scope: ScopeRow, accountId: string): Promise<AccountRow> {
@@ -224,18 +251,27 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     const campaignExternalId = requiredString(input, "campaignExternalId");
     const campaign = await getCampaign(rt.ctx, rt.companyId, account.id, campaignExternalId);
     if (!campaign) throw new AdsError(`Campaign ${campaignExternalId} is not known for ${account.name}. Sync the account first.`);
-    const lifetimeBudgetMinor = minorField(input, "lifetimeBudgetMinor", { required: true })!;
-    if (lifetimeBudgetMinor <= 0) throw new AdsError("lifetimeBudgetMinor must be more than zero");
     if (input.dailyBudgetMinor !== undefined || input.daily_budget !== undefined) throw new AdsError("Daily budgets are not allowed for ad sets; use lifetimeBudgetMinor for a total budget.");
-    const startDate = requiredString(input, "startDate", 10);
-    const endDate = requiredString(input, "endDate", 10);
-    if (!isDay(startDate)) throw new AdsError("startDate must be YYYY-MM-DD");
-    if (!isDay(endDate)) throw new AdsError("endDate must be YYYY-MM-DD");
-    if (endDate < startDate) throw new AdsError("endDate is before startDate");
+    // Campaign budget (CBO): a campaign with its own budget spends it across its ad sets, and Meta refuses a budget on those ad sets. The
+    // campaign's daily budget, monthly cap and campaign cap bound the spend; the ad set adds none. Without CBO the ad set's own lifetime
+    // budget (with its dates) is the only bound, so it is required (PAR-20655).
+    const campaignBudget = campaign.daily_budget_minor !== null || campaign.lifetime_budget_minor !== null;
+    const askedLifetime = minorField(input, "lifetimeBudgetMinor", { required: !campaignBudget });
+    if (campaignBudget && askedLifetime !== undefined) {
+      throw new AdsError(`"${campaign.name}" has its own budget (campaign budget optimisation), so Meta refuses a budget on its ad sets. Leave lifetimeBudgetMinor out: the campaign's budget and cap bound the spend.`, "cbo_adset_budget");
+    }
+    const lifetimeBudgetMinor = campaignBudget ? null : askedLifetime!;
+    if (lifetimeBudgetMinor !== null && lifetimeBudgetMinor <= 0) throw new AdsError("lifetimeBudgetMinor must be more than zero");
+    const startDate = campaignBudget ? optionalString(input, "startDate", 10) ?? null : requiredString(input, "startDate", 10);
+    const endDate = campaignBudget ? optionalString(input, "endDate", 10) ?? null : requiredString(input, "endDate", 10);
+    if (startDate && !isDay(startDate)) throw new AdsError("startDate must be YYYY-MM-DD");
+    if (endDate && !isDay(endDate)) throw new AdsError("endDate must be YYYY-MM-DD");
+    if (startDate && endDate && endDate < startDate) throw new AdsError("endDate is before startDate");
     const optimizationGoal = requiredString(input, "optimizationGoal", 40);
     if (!(OPTIMIZATION_GOALS as readonly string[]).includes(optimizationGoal)) throw new AdsError(`optimizationGoal must be one of ${OPTIMIZATION_GOALS.join(", ")}`);
     const billingEvent = requiredString(input, "billingEvent", 20);
     if (!(BILLING_EVENTS as readonly string[]).includes(billingEvent)) throw new AdsError(`billingEvent must be one of ${BILLING_EVENTS.join(", ")}`);
+    const promotedObject = promotedObjectFrom(input.promotedObject, optimizationGoal, billingEvent, campaign.objective);
     const targeting = objectParams(input.targeting ?? {});
     const countries = stringList(targeting.countries, 300, 2);
     if (countries.length === 0) throw new AdsError("targeting.countries is required: at least one 2-letter ISO code");
@@ -246,7 +282,9 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (ageMax < ageMin) throw new AdsError("targeting.ageMax is less than ageMin");
     const interests = Array.isArray(targeting.interests) ? targeting.interests.filter((i) => typeof i === "object" && i !== null && typeof (i as any).id === "string") : [];
     const publisherPlatforms = stringList(input.publisherPlatforms, 10, 40);
-    const days = Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000) + 1;
+    const days = startDate && endDate ? Math.round((Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86_400_000) + 1 : null;
+    const goal = promotedObject ? ` optimising for the ${promotedObject.customEventType} event of pixel ${promotedObject.pixelId}` : "";
+    const when = startDate ? ` from ${startDate}${endDate ? ` to ${endDate}` : ""}` : "";
     return {
       kind,
       accountId: account.id,
@@ -259,6 +297,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         campaignExternalId,
         campaignName: campaign.name,
         name,
+        budgetMode: campaignBudget ? "campaign" : "ad_set",
         lifetimeBudgetMinor,
         startDate,
         endDate,
@@ -266,6 +305,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         totalCommitmentMinor: lifetimeBudgetMinor,
         optimizationGoal,
         billingEvent,
+        promotedObject,
         targeting: { countries, ageMin, ageMax, interests },
         publisherPlatforms: publisherPlatforms.length ? publisherPlatforms : null,
         notes: optionalString(input, "notes", 2000) ?? null,
@@ -274,8 +314,12 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         creates: "ad set, paused",
       },
       title: `New ad set "${name}"`,
-      summary: `Create "${name}" on "${campaign.name}" with a lifetime budget of ${lifetimeBudgetMinor} minor units from ${startDate} to ${endDate}. It is created paused; switching it on is a separate approved change.`,
-      addition: { dailyMinor: Math.ceil(lifetimeBudgetMinor / days), fromDay: startDate > addDays(today, 1) ? startDate : null, toDay: endDate },
+      summary:
+        lifetimeBudgetMinor === null
+          ? `Create "${name}" on "${campaign.name}"${goal}${when}. It spends from the campaign's own budget (no ad-set budget). It is created paused; it switches on with the campaign's approved resume.`
+          : `Create "${name}" on "${campaign.name}"${goal} with a lifetime budget of ${lifetimeBudgetMinor} minor units${when}. It is created paused; switching it on is a separate approved change.`,
+      // Under CBO the ad set adds nothing to the month: the campaign's daily budget is what spends, counted when the campaign is resumed.
+      addition: lifetimeBudgetMinor === null ? { dailyMinor: 0 } : { dailyMinor: Math.ceil(lifetimeBudgetMinor / days!), fromDay: startDate! > addDays(today, 1) ? startDate : null, toDay: endDate },
       creative: null,
       specialAdCategories: [],
     };
@@ -299,6 +343,8 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
     if (body.length < 1) throw new AdsError("body is required (1-2000 characters)");
     const cta = requiredString(input, "cta", 20);
     if (!(CREATIVE_CTAS as readonly string[]).includes(cta)) throw new AdsError(`cta must be one of ${CREATIVE_CTAS.join(", ")}`);
+    // The display URL / caption under the headline: only from its own field, never from the body or the headline (PAR-20655).
+    const caption = optionalString(input, "caption", 100) ?? null;
     return {
       kind,
       accountId: account.id,
@@ -315,6 +361,7 @@ export async function normalizeProposal(rt: AdsRuntime, scope: ScopeRow, input: 
         link,
         headline,
         body,
+        caption,
         cta,
         notes: optionalString(input, "notes", 2000) ?? null,
         reason,

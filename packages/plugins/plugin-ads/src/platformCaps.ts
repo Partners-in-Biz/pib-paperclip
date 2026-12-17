@@ -12,7 +12,8 @@ import { providerEnv, type AdsRuntime } from "./runtime.js";
 /**
  * Verify that the ad account has the required platform-side caps set.
  * - spendCapMinor must not be null (the account's platform spend cap must exist)
- * - All ad sets for the campaign (or all ad sets if campaignExternalId is null) must have lifetimeBudgetMinor set
+ * - All ad sets for the campaign (or all ad sets if campaignExternalId is null) must have lifetimeBudgetMinor set, unless their campaign has its
+ *   own budget (CBO, PAR-20655): then the campaign budget bounds them and Meta refuses an ad-set budget
  * Throws AdsError if any check fails.
  */
 export async function assertPlatformCaps(
@@ -61,7 +62,9 @@ export async function assertPlatformCaps(
   }
 
   const relevantSets = campaignExternalId ? caps.adSets.filter((s) => s.campaignExternalId === campaignExternalId) : caps.adSets;
-  const withoutBudget = relevantSets.filter((s) => s.lifetimeBudgetMinor === null);
+  // An ad set is bounded by its own lifetime budget, or (CBO) by its campaign's budget, which the monthly cap and the campaign cap check.
+  // `campaignBudget` comes from the same fresh platform read; missing counts as no campaign budget (fail closed).
+  const withoutBudget = relevantSets.filter((s) => s.lifetimeBudgetMinor === null && s.campaignBudget !== true);
   if (withoutBudget.length > 0) {
     const ids = withoutBudget
       .slice(0, 3)

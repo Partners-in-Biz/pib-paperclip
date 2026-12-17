@@ -4,7 +4,8 @@
  * formality (the Setup item says so).
  *
  * Reading: `GET /me/adaccounts`, `GET /act_<id>/campaigns`, `GET /act_<id>/insights` (campaign level, one row per day).
- * Writing (only through `execute.ts`): `POST /act_<id>/campaigns` (always PAUSED), `POST /<campaign id>` for status and budget.
+ * Writing (only through `execute.ts`): `POST /act_<id>/campaigns` (always PAUSED), `POST /<campaign id>` for status and budget, ad sets,
+ * creatives and ads (always PAUSED), and on an approved resume `POST /<ad or ad set id>` status=ACTIVE for the campaign's paused children.
  *
  * Facts this relies on (Meta's docs, checked 2026-10): `ads_read` is enough to read; `ads_management` also changes things; standard
  * access covers ad accounts the signed-in person owns, managing other businesses' accounts needs advanced access (App Review);
@@ -74,6 +75,14 @@ async function pages<T>(env: ProviderEnv, token: TokenBundle, path: string, para
   // More pages exist than we follow. Handing back the part we have would look like a complete answer: days and campaigns missing from it would
   // read as "the platform stopped returning them" and be zeroed. Fail the read instead, so it is seen and nothing real is overwritten.
   throw new ProviderError(`${label} has more than ${PAGE_LIMIT} pages, so the answer would be incomplete and nothing was changed. Ask for fewer days, or tell the platform team.`);
+}
+
+/** True when a campaign read from Meta (`campaign{daily_budget,lifetime_budget}`) carries a non-zero budget of its own (CBO). */
+function hasCampaignBudget(campaign: unknown): boolean {
+  if (!campaign || typeof campaign !== "object") return false;
+  const c = campaign as Record<string, unknown>;
+  const positive = (v: unknown) => v !== undefined && v !== null && Number(v) > 0;
+  return positive(c.daily_budget) || positive(c.lifetime_budget);
 }
 
 const actId = (externalId: string) => (externalId.startsWith("act_") ? externalId : `act_${externalId}`);
@@ -275,6 +284,26 @@ export const metaProvider: AdsProvider = {
     if (res.success === false) throw new ProviderError("Meta did not accept the status change.");
   },
 
+  async activateCampaignChildren(env, token, _account, campaignExternalId) {
+    // Ads first, then ad sets: the caller switches the campaign on last, so nothing delivers until every child switched on.
+    const activate = async (edge: "ads" | "adsets", label: string): Promise<string[]> => {
+      const rows = await pages<Record<string, unknown>>(env, token, `/${campaignExternalId}/${edge}`, { fields: "id,status", limit: 200 }, `Meta campaign ${label}`);
+      const out: string[] = [];
+      for (const row of rows) {
+        const status = str(row.status).toUpperCase();
+        if (status !== "PAUSED") continue; // ACTIVE already; ARCHIVED and DELETED stay as they are.
+        const id = str(row.id);
+        const res = await post<{ success?: boolean }>(env, token, `/${id}`, { status: "ACTIVE" }, `Meta ${label} status`);
+        if (res.success === false) throw new ProviderError(`Meta did not switch on ${label} ${id}.`);
+        out.push(id);
+      }
+      return out;
+    };
+    const ads = await activate("ads", "ad");
+    const adSets = await activate("adsets", "ad set");
+    return { adSets, ads };
+  },
+
   async setCampaignBudget(env, token, _account, campaignExternalId, dailyBudgetMinor) {
     // A campaign whose budget sits on its ad sets cannot take one here; say so instead of letting Meta fail obscurely.
     const current = await get<{ daily_budget?: string; lifetime_budget?: string }>(env, token, `/${campaignExternalId}`, { fields: "daily_budget,lifetime_budget" }, "Meta campaign budget");
@@ -320,6 +349,11 @@ export const metaProvider: AdsProvider = {
       ...(request.targeting.interests?.length ? { interests: request.targeting.interests } : {}),
       ...(request.publisherPlatforms?.length ? { publisher_platforms: request.publisherPlatforms } : {}),
     };
+    // Under a campaign with its own budget (CBO) the ad set carries no budget and no bid strategy: Meta refuses both there. Without CBO the
+    // ad set's lifetime budget is the only bound, so it must be there (and an end time with it).
+    const ownBudget = request.lifetimeBudgetMinor !== null && request.lifetimeBudgetMinor !== undefined;
+    if (ownBudget && !(request.lifetimeBudgetMinor! > 0)) throw new AdsError("An ad set's lifetime budget must be more than zero.");
+    if (ownBudget && (!request.startDate || !request.endDate)) throw new AdsError("An ad set with its own lifetime budget needs a start and an end date.");
     const created = await post<{ id?: string }>(
       env,
       token,
@@ -327,12 +361,12 @@ export const metaProvider: AdsProvider = {
       {
         name: request.name,
         campaign_id: request.campaignExternalId,
-        lifetime_budget: request.lifetimeBudgetMinor,
-        start_time: `${request.startDate}T00:00:00`,
-        end_time: `${request.endDate}T23:59:59`,
+        ...(ownBudget ? { lifetime_budget: request.lifetimeBudgetMinor!, bid_strategy: "LOWEST_COST_WITHOUT_CAP" } : {}),
+        ...(request.startDate ? { start_time: `${request.startDate}T00:00:00` } : {}),
+        ...(request.endDate ? { end_time: `${request.endDate}T23:59:59` } : {}),
         billing_event: request.billingEvent,
         optimization_goal: request.optimizationGoal,
-        bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+        ...(request.promotedObject ? { promoted_object: JSON.stringify({ pixel_id: request.promotedObject.pixelId, custom_event_type: request.promotedObject.customEventType }) } : {}),
         status: "PAUSED",
         targeting: JSON.stringify(targeting),
       },
@@ -343,20 +377,31 @@ export const metaProvider: AdsProvider = {
   },
 
   async createAdCreative(env, token, account, request) {
-    const adCreative = {
-      name: request.name,
-      object_story_spec: {
-        page_id: request.pageId,
-        link_data: {
-          message: request.headline,
-          link: request.link,
-          caption: request.body,
-          call_to_action: { type: request.cta },
-          ...(request.imageHash ? { image_hash: request.imageHash } : {}),
-          ...(request.videoId ? { video_id: request.videoId } : {}),
-        },
-      },
-    };
+    // Meta: `message` is the primary text above the media, `name` (link) / `title` (video) the headline under it. The caption (display URL) is
+    // sent only from its own field (PAR-20655).
+    const cta = { type: request.cta, value: { link: request.link } };
+    const storySpec = request.videoId
+      ? {
+          video_data: {
+            video_id: request.videoId,
+            message: request.body,
+            title: request.headline,
+            ...(request.caption ? { link_description: request.caption } : {}),
+            call_to_action: cta,
+            ...(request.imageHash ? { image_hash: request.imageHash } : {}),
+          },
+        }
+      : {
+          link_data: {
+            link: request.link,
+            message: request.body,
+            name: request.headline,
+            ...(request.caption ? { caption: request.caption } : {}),
+            call_to_action: cta,
+            ...(request.imageHash ? { image_hash: request.imageHash } : {}),
+          },
+        };
+    const adCreative = { name: request.name, object_story_spec: { page_id: request.pageId, ...storySpec } };
     const created = await post<{ id?: string }>(
       env,
       token,
@@ -401,7 +446,7 @@ export const metaProvider: AdsProvider = {
     const accountData = await get<{ spend_cap?: unknown; currency?: string }>(env, token, `/${actId(account.externalId)}`, { fields: "spend_cap,currency" }, "Meta account caps");
     const spendCapStr = str(accountData.spend_cap);
     const spendCapMinor = spendCapStr && spendCapStr !== "0" ? int(spendCapStr) : null;
-    const adSetRows = await pages<Record<string, unknown>>(env, token, `/${actId(account.externalId)}/adsets`, { fields: "id,campaign_id,lifetime_budget,effective_status", limit: 200 }, "Meta ad sets");
+    const adSetRows = await pages<Record<string, unknown>>(env, token, `/${actId(account.externalId)}/adsets`, { fields: "id,campaign_id,lifetime_budget,effective_status,campaign{daily_budget,lifetime_budget}", limit: 200 }, "Meta ad sets");
     const adSets = adSetRows
       .filter((r) => {
         const status = str(r.effective_status).toUpperCase();
@@ -411,6 +456,7 @@ export const metaProvider: AdsProvider = {
         externalId: str(r.id),
         campaignExternalId: str(r.campaign_id),
         lifetimeBudgetMinor: r.lifetime_budget !== undefined && str(r.lifetime_budget) !== "0" ? int(r.lifetime_budget) : null,
+        campaignBudget: hasCampaignBudget(r.campaign),
       }));
     return { spendCapMinor, adSets };
   },

@@ -27,7 +27,7 @@ const RSA = (accountId: string) => ({ kind: "create_responsive_search_ad", scope
 /** Each Peet-only kind, the platform it runs on, and a valid input. Amounts are small on purpose: under the 50,000 threshold. */
 const PEET_ONLY: Array<[ProposalKind, Platform, (accountId: string) => Record<string, unknown>]> = [
   ["create_campaign", "mock", (a) => CREATE(a, { dailyBudgetMinor: 100, startDate: "2026-10-20", endDate: "2026-10-21" })],
-  ["create_ad_set", "meta", (a) => CREATE_AD_SET(a, { lifetimeBudgetMinor: 100 })],
+  ["create_ad_set", "meta", (a) => CREATE_AD_SET(a)],
   ["resume_campaign", "mock", (a) => ({ kind: "resume_campaign", scopeKey: "own", targets: [{ accountId: a, campaignExternalId: "c2" }], reason: "Sale starts" })],
   ["change_budget", "mock", (a) => CHANGE_BUDGET(a, "c1", 10_100)],
   ["create_ad", "meta", (a) => CREATE_AD(a)],

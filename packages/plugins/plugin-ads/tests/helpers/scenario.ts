@@ -39,7 +39,19 @@ export async function seedCampaignCap(w: World, platform: string, externalCampai
 
 export const CREATE = (accountId: string, extra: Record<string, unknown> = {}) => ({ kind: "create_campaign", scopeKey: "own", accountId, name: "Spring leads", objective: "OUTCOME_LEADS", dailyBudgetMinor: 5000, reason: "The last campaign returned 3x.", ...extra });
 
-export const CREATE_AD_SET = (accountId: string, extra: Record<string, unknown> = {}) => ({ kind: "create_ad_set", scopeKey: "own", accountId, campaignExternalId: "c1", name: "Q4 audiences", lifetimeBudgetMinor: 10_000, startDate: "2026-10-18", endDate: "2026-10-31", optimizationGoal: "REACH", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"], ageMin: 18, ageMax: 65, interests: [{ id: "coffee-int", name: "Coffee" }] }, reason: "New targeting experiment.", ...extra });
+/** An ad set under c1, a campaign with its own daily budget (CBO): no ad-set budget (PAR-20655). */
+export const CREATE_AD_SET = (accountId: string, extra: Record<string, unknown> = {}) => ({ kind: "create_ad_set", scopeKey: "own", accountId, campaignExternalId: "c1", name: "Q4 audiences", startDate: "2026-10-18", endDate: "2026-10-31", optimizationGoal: "REACH", billingEvent: "IMPRESSIONS", targeting: { countries: ["ZA"], ageMin: 18, ageMax: 65, interests: [{ id: "coffee-int", name: "Coffee" }] }, reason: "New targeting experiment.", ...extra });
+
+/** An ad set with its own lifetime budget under c4, a campaign without a budget (no CBO; see `addAboCampaign`). */
+export const CREATE_AD_SET_ABO = (accountId: string, extra: Record<string, unknown> = {}) => CREATE_AD_SET(accountId, { campaignExternalId: "c4", lifetimeBudgetMinor: 10_000, ...extra });
+
+/** Adds c4, a paused campaign with no budget of its own (its ad sets carry the budget), to a synced account, with a campaign cap. */
+export async function addAboCampaign(w: World, accountId: string, platform = "meta"): Promise<void> {
+  const account = (await getAccount(w.ctx, COMPANY, accountId))!;
+  (w.mock.campaigns[account.external_id] ??= []).push(campaign("c4", "paused", null, platform));
+  await syncAccount(w.rt(), account);
+  await seedCampaignCap(w, platform, "c4", BIG_CAP);
+}
 
 export const CREATE_AD_CREATIVE = (accountId: string, extra: Record<string, unknown> = {}) => ({ kind: "create_ad_creative", scopeKey: "own", accountId, name: "Q4 creative", pageId: "1234567890", imageHash: "abc123hash", link: "https://example.com/offer", headline: "Q4 Sale", body: "Get 30% off this October.", cta: "LEARN_MORE", reason: "New creative for Q4.", ...extra });
 
