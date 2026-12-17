@@ -29,6 +29,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
+  client.setQueryData(queryKeys.auth.session, { memberRestrictions: [] });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => {
@@ -59,4 +60,40 @@ it("shows the placeholder when the plugin is not installed", async () => {
   await render("other.plugin");
   expect(container.querySelector('[data-canvas-placeholder="embed"]')).not.toBeNull();
   expect(container.textContent).toContain("Plugin not installed");
+});
+
+const ENTITY_EMBEDS = [
+  ["crm", "company"], ["crm", "contact"], ["billing", "invoice"],
+  ["mailbox", "email"], ["social", "post"], ["campaigns", "campaign"],
+] as const;
+
+it("draws No access, never the not-installed card, for every entity embed of a restricted viewer", async () => {
+  // The route table closes the plugin list for him: ui-contributions answers [].
+  client.setQueryData(queryKeys.plugins.uiContributions, []);
+  client.setQueryData(queryKeys.auth.session, {
+    memberRestrictions: [{ companyId: "c1", restricted: true, mode: "enforce", allowPersonalConnectors: false }],
+  });
+  for (const [plugin, type] of ENTITY_EMBEDS) {
+    await render(plugin, type);
+    expect(container.querySelector('[data-canvas-placeholder="embed-no-access"]')).not.toBeNull();
+    expect(container.textContent).toBe("No access");
+    expect(container.textContent).not.toContain("not installed");
+  }
+  expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+});
+
+it("keeps the not-installed card for a restricted member under report (a full operator there)", async () => {
+  client.setQueryData(queryKeys.plugins.uiContributions, []);
+  client.setQueryData(queryKeys.auth.session, {
+    memberRestrictions: [{ companyId: "c1", restricted: true, mode: "report", allowPersonalConnectors: false }],
+  });
+  await render("crm", "company");
+  expect(container.textContent).toContain("Plugin not installed");
+});
+
+it("does not say not installed while the session is still loading", async () => {
+  client.removeQueries({ queryKey: queryKeys.auth.session });
+  await render("other.plugin");
+  expect(container.querySelector('[data-canvas-placeholder="embed-loading"]')).not.toBeNull();
+  expect(container.textContent).not.toContain("not installed");
 });
