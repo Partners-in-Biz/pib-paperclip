@@ -31,8 +31,9 @@ export function toPenNameCard(p: PenNameListItem, imprintName?: string | null): 
   };
 }
 
-async function penNameCards(ctx: PluginContext, companyId: string, keep: (p: PenNameListItem) => boolean): Promise<CanvasCardInput[]> {
-  const [names, imprints] = await Promise.all([listPenNames(ctx, companyId, { includeArchived: true }), listImprints(ctx, companyId)]);
+/** `resolve` and `related` keep archived pen names (existing cards must still render); `search` leaves them out. */
+async function penNameCards(ctx: PluginContext, companyId: string, keep: (p: PenNameListItem) => boolean, includeArchived = true): Promise<CanvasCardInput[]> {
+  const [names, imprints] = await Promise.all([listPenNames(ctx, companyId, { includeArchived }), listImprints(ctx, companyId)]);
   const imprintName = new Map(imprints.map((i) => [i.id, i.name]));
   return names.filter(keep).map((p) => toPenNameCard(p, p.imprintId ? imprintName.get(p.imprintId) : null));
 }
@@ -143,7 +144,7 @@ export function bookCardKinds(ctx: PluginContext): CanvasCardKind[] {
       },
       async search({ q, limit }, call) {
         const needle = q.trim().toLowerCase();
-        return (await penNameCards(ctx, call.companyId, (p) => p.name.toLowerCase().includes(needle))).slice(0, limit);
+        return (await penNameCards(ctx, call.companyId, (p) => p.name.toLowerCase().includes(needle), false)).slice(0, limit);
       },
       /** The pen name of a book. */
       async related({ of }, call) {

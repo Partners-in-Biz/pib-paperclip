@@ -1,10 +1,11 @@
 /**
  * PAR-20681 (plan PAR-20665 rev 2, section c): the four Books canvas cards. The manifest declares the slots, the UI
  * exports a card per slot, the worker registers through the kit with `g.action`, and each kind maps its record and
- * its related groups (pen name -> books and series, book -> pen name and series, series -> books).
+ * its related groups (pen name -> books and series, book -> pen name and series, series -> books), with the foreign-plugin
+ * guard, the empty cases and the pen-name resolve/search rules, on a faked db module.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
@@ -12,6 +13,81 @@ import { BOOK_CARD, NICHE_CARD, PEN_NAME_CARD, SERIES_CARD, toBookCard, toPenNam
 import { PLUGIN_ID } from "../src/namespace.js";
 import type { PenNameListItem } from "../src/db.js";
 import type { BookRecord, SeriesRecord } from "../src/domain.js";
+import { bookCardKinds } from "../src/canvas-cards.js";
+
+const CALL = { companyId: "co-1" } as never;
+const book = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `Book ${id}`, format: "paperback", authorName: "", status: "draft", trimSize: "6x9", targetPages: 100, asin: null, seriesId: null, penNameId: null, ...over });
+const series = (id: string) => ({ id, title: `Series ${id}`, format: "comic", targetBooks: 3, referenceAssetIds: [] });
+const penName = (id: string, name: string, status = "active", imprintId: string | null = null) => ({ id, name, genres: ["Cozy"], status, bookCount: 2, imprintId });
+
+const store = vi.hoisted(() => ({
+  books: [] as Array<Record<string, unknown>>,
+  series: [] as Array<Record<string, unknown>>,
+  pens: [] as Array<Record<string, unknown>>,
+  imprints: [] as Array<Record<string, unknown>>,
+  calls: [] as Array<unknown>,
+}));
+vi.mock("../src/db.js", () => ({
+  getBook: async (_c: unknown, _co: string, id: string) => store.books.find((b) => b.id === id) ?? null,
+  getSeries: async (_c: unknown, _co: string, id: string) => store.series.find((s) => s.id === id) ?? null,
+  getResearch: async () => null,
+  searchBooks: async () => [],
+  searchSeries: async () => [],
+  searchResearch: async () => [],
+  listBooks: async (_c: unknown, _co: string, f: { penNameId?: string; seriesId?: string }) =>
+    store.books.filter((b) => (!f.penNameId || b.penNameId === f.penNameId) && (!f.seriesId || b.seriesId === f.seriesId)),
+  listImprints: async () => store.imprints,
+  listPenNames: async (_c: unknown, _co: string, o: { includeArchived?: boolean }) => {
+    store.calls.push(o);
+    return store.pens.filter((p) => o.includeArchived || p.status === "active");
+  },
+}));
+
+const kind = (type: string) => bookCardKinds({} as never).find((k) => k.type === type)!;
+const relatedOf = async (type: string, of: { type: string; id: string; plugin?: string }) => {
+  const k = kind(type);
+  if (k.related === false) throw new Error("no related");
+  return k.related({ of: { plugin: PLUGIN_ID, ...of }, limit: 10 }, CALL);
+};
+const ids = (groups: Awaited<ReturnType<typeof relatedOf>>) => groups.map((g) => [g.relation, g.label, g.cards.map((c) => c.id)]);
+
+describe("Books canvas card kinds: resolve, search, related", () => {
+  store.pens = [penName("pn1", "Mara Quill", "active", "im1"), penName("pn2", "Old Quill", "archived")];
+  store.imprints = [{ id: "im1", name: "Quill House" }];
+  store.series = [series("s1"), series("s2")];
+  store.books = [book("b1", { penNameId: "pn1", seriesId: "s1" }), book("b2", { penNameId: "pn1", seriesId: "s1" }), book("b3", { penNameId: "pn1", seriesId: "s2" }), book("b4", { penNameId: "pn2" }), book("b5")];
+
+  it("pen name -> its books, and its series deduped from those books", async () => {
+    expect(ids(await relatedOf(BOOK_CARD, { type: PEN_NAME_CARD, id: "pn1" }))).toEqual([["pen-name-books", "Books by this pen name", ["b1", "b2", "b3"]]]);
+    expect(ids(await relatedOf(SERIES_CARD, { type: PEN_NAME_CARD, id: "pn1" }))).toEqual([["pen-name-series", "Series", ["s1", "s2"]]]);
+  });
+  it("book -> its pen name and its series", async () => {
+    expect(ids(await relatedOf(PEN_NAME_CARD, { type: BOOK_CARD, id: "b1" }))).toEqual([["book-pen-name", "Pen name", ["pn1"]]]);
+    expect(ids(await relatedOf(SERIES_CARD, { type: BOOK_CARD, id: "b1" }))).toEqual([["book-series", "Series", ["s1"]]]);
+  });
+  it("series -> its books", async () => {
+    expect(ids(await relatedOf(BOOK_CARD, { type: SERIES_CARD, id: "s1" }))).toEqual([["series-books", "Books", ["b1", "b2"]]]);
+  });
+  it("returns no group for a book with no series or pen name, and for unknown ids", async () => {
+    expect(await relatedOf(SERIES_CARD, { type: BOOK_CARD, id: "b5" })).toEqual([]);
+    expect(await relatedOf(PEN_NAME_CARD, { type: BOOK_CARD, id: "b5" })).toEqual([]);
+    expect(await relatedOf(PEN_NAME_CARD, { type: BOOK_CARD, id: "missing" })).toEqual([]);
+    expect(await relatedOf(BOOK_CARD, { type: PEN_NAME_CARD, id: "missing" })).toEqual([]);
+  });
+  it("refuses an `of` from another plugin", async () => {
+    for (const [type, of] of [[BOOK_CARD, PEN_NAME_CARD], [BOOK_CARD, SERIES_CARD], [SERIES_CARD, BOOK_CARD], [SERIES_CARD, PEN_NAME_CARD], [PEN_NAME_CARD, BOOK_CARD]] as const) {
+      expect(await relatedOf(type, { plugin: "partnersinbiz.crm", type: of, id: "pn1" })).toEqual([]);
+    }
+  });
+  it("pen-name resolve keeps archived pen names; search matches by name and leaves archived out", async () => {
+    const k = kind(PEN_NAME_CARD);
+    const search = k.search as Exclude<typeof k.search, false>;
+    expect((await k.resolve(["pn1", "pn2", "nope"], CALL)).map((c) => c.id)).toEqual(["pn1", "pn2"]);
+    expect((await k.resolve(["pn1"], CALL))[0]!.meta).toContainEqual({ label: "Imprint", value: "Quill House" });
+    expect((await search({ q: "quill", limit: 10 }, CALL)).map((c) => c.id)).toEqual(["pn1"]);
+    expect(await search({ q: "zzz", limit: 10 }, CALL)).toEqual([]);
+  });
+});
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const slots = manifest.ui?.slots ?? [];
