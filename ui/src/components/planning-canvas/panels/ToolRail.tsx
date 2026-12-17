@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
+import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, Workflow, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 import { DocTemplateMenu } from "@/components/planning-canvas/panels/DocTemplateMenu";
 import { FileUploadButton } from "@/components/planning-canvas/files/FileUploadButton";
@@ -147,6 +147,7 @@ export function ToolRail({ c }: { c: CanvasController }) {
           { kind: "markdown", icon: FileText, label: "Add markdown / Mermaid" },
           { kind: "kanban", icon: Columns3, label: "Add kanban from issues" },
           { kind: "timeline", icon: CalendarRange, label: "Add timeline from issues" },
+          { kind: "flow", icon: Workflow, label: "Add flow" },
         ] as const
       ).map(({ kind, icon: Icon, label }) => (
         <button
