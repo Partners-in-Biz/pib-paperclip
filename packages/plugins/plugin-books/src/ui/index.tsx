@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import {
   useHostContext,
+  useHostLocation,
   useHostNavigation,
   type PluginPageProps,
   type PluginSidebarProps,
@@ -22,6 +23,7 @@ import {
   useAccess,
   useGroupedNav,
   usePibBaseStyles,
+  useUrlTab,
 } from "@partnersinbiz/pib-plugin-ui";
 import { useAccessMe, useBooksAction } from "./actions.js";
 import { ModuleOffBanner, useModuleEnabled } from "./module-switch.js";
@@ -45,9 +47,12 @@ import type { AmazonAdCampaignRecord, AmazonAdProposalRecord } from "../amazon-a
 import type { SeriesFunnelReport } from "../growth-books.js";
 import { PLUGIN_ID } from "../namespace.js";
 import { BookWorkbench } from "./BookWorkbench.js";
+import { PenNameCards, PenNameProfilePage, PenNameSelect } from "./PenNames.js";
+import type { PenNameListItem } from "../db.js";
 
 interface OverviewData {
   imprints: ImprintRecord[];
+  penNames: PenNameListItem[];
   series: SeriesRecord[];
   books: BookRecord[];
   research: ResearchRecord[];
@@ -74,6 +79,10 @@ const card: CSSProperties = {
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
 const muted: CSSProperties = { fontSize: 12, color: "var(--muted-foreground)" };
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const TAB_IDS = ["dashboard", "catalog", "series", "research", "kdp", "pen-names"] as const;
+type TabId = (typeof TAB_IDS)[number];
+const highlight = (on: boolean): CSSProperties => (on ? { outline: "2px solid var(--primary)", outlineOffset: 1 } : {});
+const scrollIntoViewRef = (on: boolean) => (el: HTMLElement | null) => { if (on && el) el.scrollIntoView?.({ block: "center" }); };
 
 export function BooksPage(props: PluginPageProps) {
   const access = useAccess(useAccessMe(), props.context.companyId);
@@ -88,7 +97,14 @@ function BooksPageBody(_props: PluginPageProps) {
   usePibBaseStyles();
   const { companyId } = useHostContext();
   const navigation = useHostNavigation();
-  const [tab, setTab] = useState("dashboard");
+  const hostLocation = useHostLocation();
+  const urlParams = new URLSearchParams(hostLocation.search);
+  const penNameParam = urlParams.get("penName");
+  const seriesParam = urlParams.get("series");
+  const researchParam = urlParams.get("research");
+  // `?tab=` opens a tab; ?series= and ?research= open their tab and highlight the record.
+  const defaultTab: TabId = seriesParam ? "series" : researchParam ? "research" : "dashboard";
+  const [tab, setTab] = useUrlTab<TabId>(TAB_IDS, defaultTab, { path: "/books", search: hostLocation.search, navigate: navigation.navigate });
   const [rev, setRev] = useState(0);
   const [openBookId, setOpenBookId] = useState<string | null>(() =>
     typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("book"),
@@ -129,7 +145,7 @@ function BooksPageBody(_props: PluginPageProps) {
 
   // New book form
   const [newTitle, setNewTitle] = useState("");
-  const [newAuthor, setNewAuthor] = useState("");
+  const [newPenNameId, setNewPenNameId] = useState("");
   const [newFormat, setNewFormat] = useState<BookFormat>("comic");
   const [newTrim, setNewTrim] = useState("6.625x10.25");
   const [newSeriesId, setNewSeriesId] = useState("");
@@ -178,7 +194,7 @@ function BooksPageBody(_props: PluginPageProps) {
       const out = (await createBook({
         companyId,
         title: newTitle.trim(),
-        authorName: newAuthor.trim(),
+        ...(newPenNameId ? { penNameId: newPenNameId } : {}),
         format: newFormat,
         trimSize: newTrim,
         seriesId: newSeriesId || undefined,
@@ -426,18 +442,28 @@ function BooksPageBody(_props: PluginPageProps) {
 
       {openBookId ? (
         <BookWorkbench companyId={companyId} bookId={openBookId} onBack={() => setOpenBookId(null)} onChanged={refresh} />
+      ) : penNameParam ? (
+        <PenNameProfilePage
+          companyId={companyId}
+          penNameId={penNameParam}
+          books={ov?.books ?? []}
+          imprints={ov?.imprints ?? []}
+          onBack={() => navigation.navigate("/books?tab=pen-names")}
+          onOpenBook={setOpenBookId}
+          onChanged={refresh}
+        />
       ) : (
         <>
           <Tabs
             active={tab}
-            onChange={setTab}
+            onChange={(id) => setTab(id as TabId)}
             tabs={[
               { id: "dashboard", label: "Dashboard" },
               { id: "catalog", label: `Catalog (${ov?.books.length ?? 0})` },
               { id: "series", label: `Series & Bundles (${ov?.series.length ?? 0})` },
               { id: "research", label: `Research Lab (${ov?.research.length ?? 0})` },
               { id: "kdp", label: "Amazon KDP & Royalties" },
-              { id: "imprints", label: `Imprints (${ov?.imprints.length ?? 0})` },
+              { id: "pen-names", label: `Pen names & imprints (${(ov?.penNames.length ?? 0) + (ov?.imprints.length ?? 0)})` },
             ]}
           />
 
@@ -490,7 +516,9 @@ function BooksPageBody(_props: PluginPageProps) {
                 <strong>New Book / Comic / Illustrated Title</strong>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
                   <Field label="Title"><Input value={newTitle} placeholder="The Golden Age of Athens" onChange={(e) => setNewTitle(e.target.value)} /></Field>
-                  <Field label="Author / Pen Name"><Input value={newAuthor} placeholder="Imprint or pen name" onChange={(e) => setNewAuthor(e.target.value)} /></Field>
+                  <Field label="Pen name">
+                    <PenNameSelect companyId={companyId} penNames={ov?.penNames ?? []} value={newPenNameId} onChange={setNewPenNameId} onCreated={refresh} />
+                  </Field>
                   <Field label="Format">
                     <Select value={newFormat} onChange={(e) => setNewFormat(e.target.value as BookFormat)}>
                       {BOOK_FORMATS.filter((f) => f !== "bundle").map((f) => <option key={f} value={f}>{f}</option>)}
@@ -587,7 +615,7 @@ function BooksPageBody(_props: PluginPageProps) {
                 const members = (ov?.books ?? []).filter((b) => b.seriesId === s.id);
                 const funnel = (ov?.seriesFunnels ?? []).find((f) => f.seriesId === s.id);
                 return (
-                  <div key={s.id} style={card}>
+                  <div key={s.id} ref={scrollIntoViewRef(s.id === seriesParam)} style={{ ...card, ...highlight(s.id === seriesParam) }}>
                     <div style={{ ...row, justifyContent: "space-between" }}>
                       <strong>{s.title}</strong>
                       <span style={muted}>
@@ -663,7 +691,7 @@ function BooksPageBody(_props: PluginPageProps) {
               </div>
 
               {(ov?.research ?? []).map((r) => (
-                <div key={r.id} style={{ ...card, gridTemplateColumns: "1fr auto", alignItems: "center" }}>
+                <div key={r.id} ref={scrollIntoViewRef(r.id === researchParam)} style={{ ...card, gridTemplateColumns: "1fr auto", alignItems: "center", ...highlight(r.id === researchParam) }}>
                   <div>
                     <strong>{r.niche}</strong> <span style={muted}>({r.format} · {r.marketplace} · {r.status})</span>
                     <div style={muted}>Demand {r.demandScore} · Winnability {r.competitionScore} · Profit {r.profitScore}{r.reviewGaps ? ` · Gap: ${r.reviewGaps}` : ""}</div>
@@ -810,10 +838,10 @@ function BooksPageBody(_props: PluginPageProps) {
             </div>
           ) : null}
 
-          {tab === "imprints" ? (
-            <div style={{ display: "grid", gap: 14 }}>
+          {tab === "pen-names" ? (
+            <PenNameCards companyId={companyId} penNames={ov?.penNames ?? []} imprints={ov?.imprints ?? []} onChanged={refresh} onError={(text) => setMsg({ text, tone: "danger" })}>
               <div style={card}>
-                <strong>New Imprint / Pen Name</strong>
+                <strong>New Imprint</strong>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
                   <Field label="Imprint Name"><Input value={impName} placeholder="Chronicle Press" onChange={(e) => setImpName(e.target.value)} /></Field>
                   <Field label="Pen Name"><Input value={impPen} placeholder="A. Vance" onChange={(e) => setImpPen(e.target.value)} /></Field>
@@ -831,7 +859,7 @@ function BooksPageBody(_props: PluginPageProps) {
                   {imp.tagline ? <div style={muted}>{imp.tagline}</div> : null}
                 </div>
               ))}
-            </div>
+            </PenNameCards>
           ) : null}
         </>
       )}

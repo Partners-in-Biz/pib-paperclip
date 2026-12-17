@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent, type CSSProperties } from "react";
 import { Button, Field, Input, PageMessage, Select, Section, errorText } from "@partnersinbiz/pib-plugin-ui";
 import { useBooksAction } from "./actions.js";
+import { LegacyAuthorChip, PenNameSelect } from "./PenNames.js";
 import {
   BOOK_STATUSES,
   COMIC_ART_STYLES,
@@ -16,7 +17,7 @@ import {
 } from "../domain.js";
 import type { KdpCoverSpec, KdpPreflightReport, KdpRoyaltyEstimate, PnlSummary } from "../kdp-math.js";
 import { TRANSLATION_TARGETS } from "../growth-books.js";
-import type { KdpDraftRunRecord, RankSnapshotRecord } from "../domain.js";
+import type { KdpDraftRunRecord, PenNameRecord, RankSnapshotRecord } from "../domain.js";
 import type { BookMediaMeta, LaunchKitRecord } from "../db.js";
 import { applySvgTranslations, extractSvgTextSlots, type SvgTextSlot } from "../svg-localize.js";
 
@@ -95,6 +96,9 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
   const [d, setD] = useState<BookDetailData | null>(null);
   const loadBookDetail = useBooksAction("books.book-detail");
   const updateBook = useBooksAction("update-book");
+  const listPenNames = useBooksAction("pen-names.list");
+  const [penNames, setPenNames] = useState<PenNameRecord[]>([]);
+  const [penRev, setPenRev] = useState(0);
   const spawnPipeline = useBooksAction("spawn-pipeline");
   const upsertBible = useBooksAction("upsert-bible");
   const upsertChapter = useBooksAction("upsert-chapter");
@@ -122,6 +126,14 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
     };
   }, [companyId, bookId, rev]);
 
+  useEffect(() => {
+    let alive = true;
+    void listPenNames({ companyId })
+      .then((list) => { if (alive) setPenNames(list as PenNameRecord[]); })
+      .catch(() => { /* the select just stays empty; saving still works */ });
+    return () => { alive = false; };
+  }, [companyId, penRev]);
+
   const [translateLang, setTranslateLang] = useState("es");
   const [draftEdition, setDraftEdition] = useState<"ebook" | "paperback" | "hardcover">("paperback");
   const [magnetUrl, setMagnetUrl] = useState("");
@@ -136,6 +148,7 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
     title: string;
     subtitle: string;
     authorName: string;
+    penNameId: string;
     status: string;
     descriptionHtml: string;
     categoriesText: string;
@@ -156,6 +169,7 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
     title: book.title,
     subtitle: book.subtitle,
     authorName: book.authorName,
+    penNameId: book.penNameId ?? "",
     status: book.status,
     descriptionHtml: book.descriptionHtml,
     categoriesText: book.categories.join("\n"),
@@ -221,7 +235,9 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
         bookId,
         title: form.title,
         subtitle: form.subtitle,
-        authorName: form.authorName,
+        // A linked book's author is its pen name: never send a typed authorName alongside one.
+        ...(form.penNameId ? {} : { authorName: form.authorName }),
+        ...(form.penNameId !== (curBook.penNameId ?? "") ? { penNameId: form.penNameId } : {}),
         status: form.status,
         descriptionHtml: form.descriptionHtml,
         categories: form.categoriesText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 3),
@@ -585,7 +601,12 @@ export function BookWorkbench({ companyId, bookId, onBack, onChanged }: { compan
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
             <Field label="Title"><Input value={form.title} onChange={(e) => setMetaDraft({ ...form, title: e.target.value })} /></Field>
             <Field label="Subtitle"><Input value={form.subtitle} onChange={(e) => setMetaDraft({ ...form, subtitle: e.target.value })} /></Field>
-            <Field label="Author / Pen Name"><Input value={form.authorName} onChange={(e) => setMetaDraft({ ...form, authorName: e.target.value })} /></Field>
+            <Field label="Pen name (author)">
+              <PenNameSelect companyId={companyId} penNames={penNames.filter((p) => p.status === "active" || p.id === form.penNameId)} value={form.penNameId}
+                onChange={(id) => setMetaDraft({ ...form, penNameId: id })} onCreated={() => setPenRev((n) => n + 1)} />
+              {!form.penNameId ? <Input style={{ marginTop: 6 }} aria-label="Author name (no pen name)" placeholder="Author name, if no pen name" value={form.authorName} onChange={(e) => setMetaDraft({ ...form, authorName: e.target.value })} /> : null}
+              <LegacyAuthorChip companyId={companyId} book={curBook} penNames={penNames.filter((p) => p.status === "active")} onChanged={() => { setMetaDraft(null); setPenRev((n) => n + 1); refreshAll(); }} />
+            </Field>
             <Field label="Stage">
               <Select value={form.status} onChange={(e) => setMetaDraft({ ...form, status: e.target.value })}>
                 {BOOK_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
