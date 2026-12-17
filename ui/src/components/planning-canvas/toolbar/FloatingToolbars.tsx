@@ -1,8 +1,10 @@
 import { CANVAS_NODE_COLORS, type CanvasShapeVariant } from "@paperclipai/shared";
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CalendarClock, Copy, Eraser, Highlighter, LayoutGrid, ListTree, MessageSquareText, Send, Sparkles, Trash2 } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
 import { RelatedButton } from "@/components/planning-canvas/panels/related/RelatedPanel";
 import { Button } from "@/components/ui/button";
+import { switchTargets, switchView } from "@/components/planning-canvas/nodes/view-switch";
 import { CANVAS_COLOR_THEMES } from "@/lib/planning-canvas-helpers";
 import { cn } from "@/lib/utils";
 
@@ -196,6 +198,8 @@ export function ContextToolbar({ c }: { c: CanvasController }) {
     handleGiveNodeToAgent,
     primarySelectedNode,
   } = c;
+  const typedMeta = primarySelectedNode ? c.opStore.typedMeta.get(primarySelectedNode.id) : undefined;
+  const viewTargets = canEditBoard(c.activeBoard) ? switchTargets(typedMeta) : [];
   return (
     primarySelectedNode ? (
       <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 shadow-lg backdrop-blur-xs">
@@ -289,6 +293,21 @@ export function ContextToolbar({ c }: { c: CanvasController }) {
         </Button>
 
         <RelatedButton c={c} nodeId={primarySelectedNode.id} />
+
+        {viewTargets.map((to) => (
+          <Button
+            key={to}
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              const next = typedMeta && switchView(typedMeta, to);
+              if (next) c.opStore.setNodeKind(primarySelectedNode.id, next.kind, next.data);
+            }}
+          >
+            Show as {to}
+          </Button>
+        ))}
 
         {primarySelectedNode.kind === "note" && primarySelectedNode.noteId && notesById.get(primarySelectedNode.noteId) ? (
           <Button

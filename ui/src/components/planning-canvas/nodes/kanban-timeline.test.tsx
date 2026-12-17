@@ -15,6 +15,7 @@ vi.mock("@/components/PriorityIcon", () => ({ PriorityIcon: () => null }));
 import { ApiError } from "@/api/client";
 import { CanvasRefContext } from "@/components/planning-canvas/nodes/canvas-context";
 import { KanbanNode } from "@/components/planning-canvas/nodes/KanbanNode";
+import { TableNode } from "@/components/planning-canvas/nodes/TableNode";
 import { TimelineNode } from "@/components/planning-canvas/nodes/TimelineNode";
 import { cardTitle } from "@/components/planning-canvas/nodes/typed-meta";
 import { activeFilterCount, boardProjectDefault, defaultQueryFor, toggleStatus, withFilter, groupIssues, issueBars, newKanban, newTimeline, projectMilestones, timelineLayout, type QueriedIssue } from "@/components/planning-canvas/nodes/issue-board";
@@ -179,5 +180,19 @@ describe("card header title (PAR-14836)", () => {
     api.query.mockResolvedValue({ issues: [], limit: 200 });
     const host = await mount(<KanbanNode nodeKey="k" title={cardTitle("Sprint 4")} data={newKanban()} />, {});
     expect(host.textContent).toContain("Sprint 4");
+  });
+});
+
+describe("TableNode bound to a query", () => {
+  it("lists live issues read-only and shows the empty state", async () => {
+    api.query.mockResolvedValueOnce({ issues: [issue(1), issue(2, { status: "done" })], limit: 200 });
+    const data = { columns: [], rows: [], query: newKanban().source };
+    const host = await mount(<TableNode nodeKey="t" title="" data={data} />, {});
+    await vi.waitFor(() => expect(host.textContent).toContain("Issue 2"));
+    expect(host.textContent).toContain("Done");
+    expect(host.querySelectorAll("input").length).toBe(0);
+    api.query.mockResolvedValueOnce({ issues: [], limit: 200 });
+    const empty = await mount(<TableNode nodeKey="t2" title="" data={data} />, {});
+    await vi.waitFor(() => expect(empty.textContent).toContain("No issues match"));
   });
 });

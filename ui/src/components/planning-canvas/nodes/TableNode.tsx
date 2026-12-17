@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { BarChart3, Plus, Send, Table2, X } from "lucide-react";
+import { BarChart3, Plus, RefreshCw, Send, Table2, X } from "lucide-react";
 import type { PlanningCanvasTableData } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { useLatestCanvas } from "@/components/planning-canvas/nodes/canvas-context";
@@ -17,10 +17,17 @@ import {
 } from "@/components/planning-canvas/nodes/table-edit";
 import { makeChartFromTable } from "@/components/planning-canvas/nodes/chart/make-chart";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
+import { isCapped } from "@/components/planning-canvas/nodes/issue-board";
+import { QUERY_TABLE_COLUMNS } from "@/components/planning-canvas/nodes/view-switch";
 import { RefCard } from "@/components/planning-canvas/nodes/RefCard";
 import { SourceBadge } from "@/components/planning-canvas/nodes/SourceBadge";
+import { useIssueQuery } from "@/components/planning-canvas/nodes/useIssueQuery";
+import { StatusIcon } from "@/components/StatusIcon";
+import { PriorityIcon } from "@/components/PriorityIcon";
+import { Link } from "@/lib/router";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+const titleCase = (key: string) => key.replace(/_/g, " ").replace(/^\w/, (ch) => ch.toUpperCase());
 const INPUT = "w-full min-w-0 bg-transparent px-1.5 py-1 text-xs text-foreground outline-none focus:bg-accent/40";
 
 /**
@@ -29,6 +36,78 @@ const INPUT = "w-full min-w-0 bg-transparent px-1.5 py-1 text-xs text-foreground
  * editing one table do not conflict. Cell text is rendered as input values, never as HTML.
  */
 export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nodeKey: string; data: PlanningCanvasTableData; title: string }) {
+  return data.query ? <QueryTable query={data.query} title={title} /> : <StaticTable nodeKey={nodeKey} data={data} title={title} />;
+});
+
+/** A table bound to an issue query: live issues as read-only rows. Editing stays in the issue. */
+function QueryTable({ query, title }: { query: NonNullable<PlanningCanvasTableData["query"]>; title: string }) {
+  const latest = useLatestCanvas();
+  const { read, companyId } = useIssueQuery(query);
+  const issues = read.data?.issues;
+  const agentName = (id: string | null) => (id ? (latest.current.agents?.find((a) => a.id === id)?.name ?? "An agent") : null);
+  let body;
+  if (read.isError) {
+    body = (
+      <div role="alert" className="flex flex-col items-start gap-1 text-xs text-destructive">
+        <span>Couldn't load issues.</span>
+        <Button type="button" size="xs" variant="outline" onClick={() => void read.refetch()}>
+          <RefreshCw className="size-3" /> Retry
+        </Button>
+      </div>
+    );
+  } else if (!issues) {
+    body = <p className="text-xs text-muted-foreground">Loading issues…</p>;
+  } else if (issues.length === 0) {
+    body = <p className="text-xs text-muted-foreground">No issues match this query.</p>;
+  } else {
+    body = (
+      <div className="min-h-0 flex-1 overflow-auto" onPointerDown={stop} onDoubleClick={stop} data-canvas-scroll="">
+        <table className="w-full border-collapse text-left text-xs" aria-label={title || "Issues"}>
+          <thead>
+            <tr>
+              {QUERY_TABLE_COLUMNS.map((column) => (
+                <th key={column.id} scope="col" className="border border-border bg-muted/50 px-1.5 py-1 font-semibold">
+                  {column.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {issues.map((issue) => (
+              <tr key={issue.id}>
+                <td className="border border-border px-1.5 py-1">
+                  <Link to={`/issues/${issue.identifier ?? issue.id}`} className="line-clamp-2 break-words font-medium text-foreground hover:underline">
+                    {issue.title}
+                  </Link>
+                </td>
+                <td className="border border-border px-1.5 py-1">
+                  <span className="flex items-center gap-1 whitespace-nowrap"><StatusIcon status={issue.status} />{titleCase(issue.status)}</span>
+                </td>
+                <td className="border border-border px-1.5 py-1">{issue.assigneeUserId && !issue.assigneeAgentId ? "A person" : (agentName(issue.assigneeAgentId) ?? "Unassigned")}</td>
+                <td className="border border-border px-1.5 py-1">
+                  <span className="flex items-center gap-1 whitespace-nowrap"><PriorityIcon priority={issue.priority} />{titleCase(issue.priority)}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return (
+    <RefCard label={title || "Issues"} icon={<Table2 className="size-3.5" />}>
+      {issues ? <span className="text-xs text-muted-foreground">{issues.length} issues</span> : null}
+      {issues && isCapped(issues.length, query) ? (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+          Showing the first {issues.length} issues. Narrow the query to see the rest.
+        </p>
+      ) : null}
+      {companyId ? body : null}
+    </RefCard>
+  );
+}
+
+function StaticTable({ nodeKey, data, title }: { nodeKey: string; data: PlanningCanvasTableData; title: string }) {
   const latest = useLatestCanvas();
   const edit = (next: PlanningCanvasTableData) => {
     if (next !== data) latest.current.opStore.setNodeData(nodeKey, next);
@@ -114,4 +193,4 @@ export const TableNode = memo(function TableNode({ nodeKey, data, title }: { nod
       </div>
     </RefCard>
   );
-});
+}
