@@ -290,7 +290,7 @@ export function planningCanvasItemsToLegacyBlob(
   const connectors = ofType(items, "connector")
     .sort(byDrawOrder)
     .flatMap((item): CanvasConnector[] => {
-      const { fromKey, toKey, label, color, dashed } = item.data as PlanningCanvasConnectorFields;
+      const { fromKey, toKey, label, color, dashed, startEnd, endEnd } = item.data as PlanningCanvasConnectorFields;
       if (!nodeKeys.has(fromKey) || !nodeKeys.has(toKey)) return [];
       return [{
         id: item.key,
@@ -299,6 +299,8 @@ export function planningCanvasItemsToLegacyBlob(
         ...(label !== undefined ? { label } : {}),
         ...(color !== undefined ? { color } : {}),
         ...(dashed !== undefined ? { dashed } : {}),
+        ...(startEnd !== undefined ? { startEnd } : {}),
+        ...(endEnd !== undefined ? { endEnd } : {}),
       }];
     });
   const strokes = ofType(items, "stroke").sort(byDrawOrder).map((item): CanvasStroke => {

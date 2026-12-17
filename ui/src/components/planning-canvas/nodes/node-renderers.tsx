@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils";
 import type { ComponentType } from "react";
 import type { CanvasNode, CanvasNodeColor, CanvasNodeKind, PersonalNote } from "@paperclipai/shared";
 import { CANVAS_COLOR_THEMES } from "@/lib/planning-canvas-helpers";
+import { ShapeBody } from "@/components/planning-canvas/nodes/shapes/ShapeBody";
+import { drawsAsSvg } from "@/components/planning-canvas/nodes/shapes/shape-defs";
 import type { CanvasController } from "@/components/planning-canvas/state/useCanvasController";
 
 function FrameNode({ node, isEditing, theme, c }: NodeRenderProps) {
@@ -167,8 +169,20 @@ function NoteNode({ node, theme, linkedNote }: NodeRenderProps) {
   );
 }
 
-function ShapeNode({ node, isEditing, c }: NodeRenderProps) {
+function ShapeNode({ node, isEditing, theme, c }: NodeRenderProps) {
   const { setNodes, setEditingNodeId } = c;
+
+  if (drawsAsSvg(node.shape)) {
+    return (
+      <ShapeBody
+        node={node}
+        isEditing={isEditing}
+        strokeHex={theme.strokeHex}
+        onTitleChange={(title) => setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, title } : n)))}
+        onDone={() => setEditingNodeId(null)}
+      />
+    );
+  }
 
   return (
     isEditing ? (
@@ -259,13 +273,16 @@ export const NODE_RENDERERS: Record<CanvasNodeKind, NodeRendererEntry> = {
     Render: TextNode,
   },
   shape: {
+    // A drawn variant paints its own outline and fill (ShapeBody); rect, pill and an unknown name keep the CSS box.
     containerClass: (node, theme) =>
-      cn(
-        "flex items-center justify-center border-2 p-3 text-center shadow-xs",
-        theme.shapeBg,
-        theme.shapeBorder,
-        node.shape === "pill" ? "rounded-full" : node.shape === "diamond" ? "rounded-xl" : "rounded-lg",
-      ),
+      drawsAsSvg(node.shape)
+        ? "flex"
+        : cn(
+            "flex items-center justify-center border-2 p-3 text-center shadow-xs",
+            theme.shapeBg,
+            theme.shapeBorder,
+            node.shape === "pill" ? "rounded-full" : "rounded-lg",
+          ),
     Render: ShapeNode,
   },
 };

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
+import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, Workflow, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { ShapePicker } from "@/components/planning-canvas/toolbar/ShapePicker";
 import { DocTemplateMenu } from "@/components/planning-canvas/panels/DocTemplateMenu";
 import { FileUploadButton } from "@/components/planning-canvas/files/FileUploadButton";
 import { Button } from "@/components/ui/button";
@@ -85,14 +86,35 @@ export function ToolRail({ c }: { c: CanvasController }) {
     setOutlineOpen,
     setCheatSheetOpen,
     insertWebLinkNode,
+    addNodeAt,
+    getViewportCenterWorld,
   } = c;
   const [webLinkOpen, setWebLinkOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
+  const [shapesOpen, setShapesOpen] = useState(false);
   // Under 768 px the rail is a bottom sheet (C19): a horizontal strip pinned to the bottom edge.
   // The URL field sits outside the rail: the strip scrolls sideways there and would clip it.
   return (
     <>
     {webLinkOpen ? <WebLinkField insertWebLinkNode={insertWebLinkNode} onClose={() => setWebLinkOpen(false)} /> : null}
+    {shapesOpen ? (
+      <div
+        role="dialog"
+        aria-label="Shape library"
+        className="pointer-events-auto absolute left-16 top-1/2 z-30 -translate-y-1/2 rounded-xl border border-border bg-popover p-3 shadow-lg max-md:inset-x-2 max-md:bottom-36 max-md:left-2 max-md:top-auto max-md:translate-y-0"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setShapesOpen(false);
+        }}
+      >
+        <ShapePicker
+          onPick={(shape) => {
+            const center = getViewportCenterWorld();
+            addNodeAt("shape", center.x, center.y, { shape });
+            setShapesOpen(false);
+          }}
+        />
+      </div>
+    ) : null}
     {docsOpen ? <DocTemplateMenu onPick={(seed) => insertTypedNode("markdown", seed)} onClose={() => setDocsOpen(false)} /> : null}
     <div
       role="toolbar"
@@ -160,6 +182,19 @@ export function ToolRail({ c }: { c: CanvasController }) {
           <Icon className="size-4" />
         </button>
       ))}
+      <button
+        type="button"
+        title="Shape library: flowchart, BPMN, UML, ERD"
+        aria-label="Shape library"
+        aria-pressed={shapesOpen}
+        onClick={() => setShapesOpen((o) => !o)}
+        className={cn(
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
+          shapesOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <Workflow className="size-4" />
+      </button>
       <button
         type="button"
         title="Add a doc from a template"

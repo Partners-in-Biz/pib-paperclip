@@ -49,14 +49,16 @@ export function elementToItem(itemType: PlanningCanvasItemType, element: CanvasE
 /** The page element for an item. `identifiers` maps a linked issue id to the identifier the reader may see. */
 export function itemToElement(key: string, item: StoreItem, identifiers: ReadonlyMap<string, string>): CanvasElement {
   if (item.itemType === "connector") {
-    const { fromKey, toKey, label, color, dashed } = item.fields as {
+    const { fromKey, toKey, label, color, dashed, startEnd, endEnd } = item.fields as {
       fromKey: string;
       toKey: string;
       label?: string;
       color?: CanvasConnector["color"];
       dashed?: boolean;
+      startEnd?: CanvasConnector["startEnd"];
+      endEnd?: CanvasConnector["endEnd"];
     };
-    return defined({ id: key, fromNodeId: fromKey, toNodeId: toKey, label, color, dashed }) as unknown as CanvasConnector;
+    return defined({ id: key, fromNodeId: fromKey, toNodeId: toKey, label, color, dashed, startEnd, endEnd }) as unknown as CanvasConnector;
   }
   const refs: PlanningCanvasRefMap = {};
   for (const link of (item.fields.links as PlanningCanvasIssueLink[] | undefined) ?? []) {
