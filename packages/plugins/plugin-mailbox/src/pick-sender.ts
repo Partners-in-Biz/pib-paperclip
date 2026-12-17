@@ -15,9 +15,15 @@
  *
  * `prefer: marketing` (SES carries marketing only) decides per send on the `marketing` flag, see `pickMarketing`: everything that is not
  * marketing is picked as above (Gmail), and marketing never falls back to Gmail: a marketing send the provider cannot take FAILS.
+ *
+ * Dry run (`dry-run.ts`, PAR-10592): for a send (`options.send`) of a company whose owner switched dry run on, the pick
+ * above is made as usual and then turned into `dry-run`, so the message goes to the mock outbox and never over the
+ * network. A pick that `failed` stays failed (the canary sees the same refusal a real send would get). Drafts never send
+ * and are picked as usual.
  */
 import type { MailSendRequested } from "@partnersinbiz/pib-plugin-kit";
 import { espReadiness, type LoadedConfig } from "./config.js";
+import { readDryRun } from "./dry-run.js";
 import { sendingDomain } from "./dns.js";
 import { holdsProviderSend, senderDomainHealth } from "./domain-health.js";
 import { readEspState } from "./esp/runtime.js";
@@ -27,8 +33,10 @@ import { toMailAddress } from "./gmail/headers.js";
 import type { AccountRow } from "./gmail/types.js";
 
 export interface PickedSender {
-  /** `failed`: the send cannot go out and must not go anywhere else; `problem` says why (permanent). */
-  kind: "gmail" | "esp" | "failed";
+  /** `failed`: the send cannot go out and must not go anywhere else; `problem` says why (permanent). `dry-run`: the company is in dry run; the mock outbox takes it. */
+  kind: "gmail" | "esp" | "failed" | "dry-run";
+  /** dry-run only: the way the message would have gone. */
+  via?: "gmail" | "esp";
   account: AccountRow | null;
   /** The provider's record of the account's domain (esp only). */
   domain: EspDomainRow | null;
@@ -84,7 +92,20 @@ async function pickMarketing(env: Pick<Env, "store" | "ctx" | "now">, esp: Loade
   return espPick(env, chosen);
 }
 
-export async function pickSender(env: Pick<Env, "store" | "ctx" | "now">, loaded: LoadedConfig, companyId: string, request: Pick<MailSendRequested, "from" | "marketing" | "context">): Promise<PickedSender> {
+export async function pickSender(
+  env: Pick<Env, "store" | "ctx" | "now">,
+  loaded: LoadedConfig,
+  companyId: string,
+  request: Pick<MailSendRequested, "from" | "marketing" | "context">,
+  options: { send?: boolean } = {},
+): Promise<PickedSender> {
+  const picked = await pickLive(env, loaded, companyId, request);
+  if (!options.send || picked.kind === "failed") return picked;
+  if (!(await readDryRun(env.ctx, companyId)).dryRun) return picked;
+  return { ...picked, kind: "dry-run", via: picked.kind === "esp" ? "esp" : "gmail" };
+}
+
+async function pickLive(env: Pick<Env, "store" | "ctx" | "now">, loaded: LoadedConfig, companyId: string, request: Pick<MailSendRequested, "from" | "marketing" | "context">): Promise<PickedSender> {
   const prefer = loaded.config.esp.prefer;
   if (prefer === "marketing" && request.marketing === true) return pickMarketing(env, loaded.config.esp, companyId, request);
   if (request.from) {

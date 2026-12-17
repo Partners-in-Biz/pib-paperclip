@@ -112,6 +112,7 @@ import { PLUGIN_ID } from "./namespace.js";
 import { isPrivateMail, NEWSLETTER_RECORD_DAYS, PRIVATE_BODY_NOTE, PRIVATE_STALE_DAYS } from "./private-mail.js";
 import { cleanDisplayName, draftSendContext, parseReplyTo } from "./sender.js";
 import { preferencesLoad, preferencesSave } from "./preferences.js";
+import { DRY_RUN_PROVIDER, readDryRun, setDryRun } from "./dry-run.js";
 import { SKILLS } from "./skills.js";
 import { MAILBOX_TOOLS } from "./tools.js";
 import { taskLinks, threadContext, type MailLinksDeps } from "./mail-links.js";
@@ -181,6 +182,9 @@ const plugin = definePlugin({
     });
     g.action("mailbox.preferences-load", (_params, context) => preferencesLoad(ctx, requiredCompany(context)));
     g.action("mailbox.preferences-save", (params, context) => preferencesSave(ctx, context, (params.patch ?? {}) as Record<string, PreferenceValue | null>));
+    // Dry run (PAR-10592): read by anyone who sees the Mailbox; switched by the company owner only (setDryRun refuses agents).
+    g.action("mailbox.dry-run-load", async (_params, context) => readDryRun(ctx, requiredCompany(context)));
+    g.action("mailbox.dry-run-save", (params, context) => setDryRun(ctx, context, params, Date.now()));
     g.action("mailbox.sync-skills", async (_params, context) => ({ results: await skillSync?.force(requiredCompany(context)) }));
     g.action("mailbox.create-draft", async (params, context, check) => {
       const companyId = requiredCompany(context);
@@ -634,9 +638,14 @@ async function runTool(ctx: PluginContext, name: string, params: unknown, run: T
       return { content: `${data.domains.length} sending domain(s)`, data };
     }
     if (name === "mail-status") {
-      const row = await requireStore().getSend(run.companyId, requiredString(body, "key"));
-      if (!row) return { content: "No send request with that key", data: { key: body.key, status: "unknown" } };
-      return { content: `Send ${row.status}`, data: sendView(row) };
+      const dry = await readDryRun(ctx, run.companyId);
+      const companyDryRun = dry.dryRun;
+      const note = companyDryRun ? " (company in dry run: nothing leaves)" : "";
+      const key = optionalString(body, "key");
+      if (!key) return { content: `Dry run ${companyDryRun ? "on" : "off"}${note}`, data: { companyDryRun, dryRunSince: companyDryRun ? dry.at : null } };
+      const row = await requireStore().getSend(run.companyId, key);
+      if (!row) return { content: `No send request with that key${note}`, data: { key, status: "unknown", companyDryRun } };
+      return { content: `Send ${row.status}${row.provider === DRY_RUN_PROVIDER ? " (dry run, not sent)" : ""}${note}`, data: { ...sendView(row), companyDryRun } };
     }
     if (name === "list-mailboxes") {
       const data = await listMailboxes(requireEnv(), run.companyId, run.agentId);
@@ -988,6 +997,8 @@ function sendView(row: SendRow) {
     gmailMessageId: row.gmail_message_id,
     threadId: row.gmail_thread_id,
     ...(row.provider ? { provider: row.provider, providerMessageId: row.provider_message_id, deliveryStatus: row.delivery_status, delivery: row.delivery ?? {} } : {}),
+    // Recorded by the mock outbox while the company was in dry run (dry-run.ts): it never left.
+    ...(row.provider === DRY_RUN_PROVIDER ? { dryRun: true } : {}),
     sentAt: row.sent_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

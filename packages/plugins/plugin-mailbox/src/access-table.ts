@@ -59,6 +59,9 @@ export const ACCESS_TABLE: AccessTable = Object.freeze({
     "mailbox.clear-reputation-hold", "mailbox.add-client-map", "mailbox.remove-client-map",
   ]),
   ...rows(ADMIN_ONLY, ["mailbox.preferences-load", "mailbox.preferences-save", "mailbox.sync-skills"]),
+  // Dry run (PAR-10592): reading is a settings view; the switch is owner only (`setDryRun` checks the owner role itself).
+  "mailbox.dry-run-load": settings("view"),
+  "mailbox.dry-run-save": ADMIN_ONLY,
 
   // ── agent tools: the same permission as the page action ──
   ...tools(mail("view"), [

@@ -5,6 +5,7 @@
  */
 import type { MailAttachmentRef, MailSendRequested, MailSendResult } from "@partnersinbiz/pib-plugin-kit";
 import { sendingDomain } from "./dns.js";
+import { DRY_RUN_PROVIDER } from "./dry-run.js";
 import { senderDomainHealth } from "./domain-health.js";
 import { errorMessage, type Env } from "./gmail/env.js";
 import type { FetchLike } from "./gmail/api.js";
@@ -25,7 +26,7 @@ export class AttachmentError extends Error {
  * says what is wrong with the sending domain's mail authentication (marketing sends only; it never blocks one
  * through Gmail). `provider` is set when the email provider took the message.
  */
-export type SendResult = MailSendResult & { suppressed?: SkippedRecipient[]; warnings?: string[]; provider?: string };
+export type SendResult = MailSendResult & { suppressed?: SkippedRecipient[]; warnings?: string[]; provider?: string; /** The company is in dry run: the mock outbox recorded it, nothing left. */ dryRun?: boolean };
 
 export function resultFromRow(row: SendRow): SendResult {
   const skipped = row.skipped ?? [];
@@ -42,6 +43,7 @@ export function resultFromRow(row: SendRow): SendResult {
     context: row.context,
     ...(skipped.length ? { suppressed: skipped } : {}),
     ...(sent && row.provider ? { provider: row.provider } : {}),
+    ...(sent && row.provider === DRY_RUN_PROVIDER ? { dryRun: true } : {}),
   };
 }
 

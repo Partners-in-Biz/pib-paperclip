@@ -770,7 +770,7 @@ export class MemoryStore implements GmailStore {
     }
     return null;
   }
-  async markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string; fromAddress: string; skipped?: SkippedRecipient[] }) {
+  async markSendSentProvider(key: string, fields: { provider: string; providerMessageId: string; accountId: string | null; fromAddress: string; skipped?: SkippedRecipient[] }) {
     const row = this.sends.get(key);
     if (!row) return;
     Object.assign(row, { status: "sent", permanent: false, error: null, provider: fields.provider, provider_message_id: fields.providerMessageId, account_id: fields.accountId, from_address: fields.fromAddress, skipped: fields.skipped ?? [], sent_at: nowIso() });

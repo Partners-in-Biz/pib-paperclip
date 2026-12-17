@@ -237,7 +237,7 @@ export const MAILBOX_TOOLS: PluginToolDeclaration[] = [
   {
     name: "mail-status",
     displayName: "Mail send status",
-    description: "Status of a send another plugin asked for, by its key: sending, sent, failed or retrying, with the Gmail or provider ids, the error, any recipients left out as suppressed, and, for mail the email provider took, what happened to it afterwards (delivered, delayed, bounced, complained). For a client message (kind client_message) private is true and textKept says whether its text is still held (only while a retry is pending).",
-    parametersSchema: schema(["key"], { key: str("The send request key, e.g. billing:invoice:<id>:send.") }),
+    description: "Status of a send another plugin asked for, by its key: sending, sent, failed or retrying, with the Gmail or provider ids, the error, any recipients left out as suppressed, and, for mail the email provider took, what happened to it afterwards (delivered, delayed, bounced, complained). For a client message (kind client_message) private is true and textKept says whether its text is still held (only while a retry is pending). Every answer carries companyDryRun: true when the company is in dry run (nothing leaves; sends are recorded and marked dryRun: true). Without a key it answers only that.",
+    parametersSchema: schema([], { key: str("The send request key, e.g. billing:invoice:<id>:send. Leave out to ask only whether the company is in dry run.") }),
   },
 ];
