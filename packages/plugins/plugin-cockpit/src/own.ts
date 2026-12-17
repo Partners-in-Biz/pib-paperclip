@@ -18,6 +18,7 @@ import {
 import { TEAM_SETUP_PATH, teamSetupPath, type TeamRoleKey } from "@partnersinbiz/pib-plugin-kit/team";
 import { countActivitySince, recentActivity, toActivityItems } from "./activity.js";
 import { acceptanceAgentId } from "./acceptance-role.js";
+import { researcherAgentId } from "./researcher-role.js";
 import { ASK_STALE_DAYS, staleAsks } from "./ask-model.js";
 import { openAskViews } from "./asks.js";
 import { extraChecks, formatIncompleteParts, OWN_CHECKS_INCOMPLETE_KEY, type ExtraChecks } from "./checks.js";
@@ -88,6 +89,7 @@ export async function ownSetupStatus(env: Env, companyId: string): Promise<Setup
   const operator = await agentUsable(env, companyId, roles?.operatorAgentId ?? null);
   const reviewer = await agentUsable(env, companyId, roles?.reviewerAgentId ?? null);
   const acceptance = await agentUsable(env, companyId, await acceptanceAgentId(env, companyId));
+  const researcher = await agentUsable(env, companyId, await researcherAgentId(env, companyId));
   const routines = operator ? await routineStates(env, companyId) : [];
   const routinesOk = operator && routines.length > 0 && routines.every((r) => r.status === "active" && r.assigneeAgentId === operator.id);
   const items: SetupItem[] = [
@@ -140,6 +142,18 @@ export async function ownSetupStatus(env: Env, companyId: string): Promise<Setup
       href: teamSetupPath("acceptance" as TeamRoleKey),
       hrefLabel: TEAM_LABEL,
       agentNext: "Works the customer journeys every night and after each plugin release and files a pass or fail report; a failure opens an issue for the role that owns the step.",
+    },
+    {
+      key: "researcher_agent",
+      title: "Link a Researcher agent (optional)",
+      status: researcher ? "done" : "optional",
+      required: false,
+      detail: researcher
+        ? `${researcher.name} answers research questions with sourced recommendations${researcher.status === "paused" ? " (paused: resume it once its model key works)" : ""}.`
+        : "Optional. The Researcher answers questions that need evidence from several sources (markets, competitors, tools, vendors, prices) and recommends what to do.",
+      href: teamSetupPath("researcher"),
+      hrefLabel: TEAM_LABEL,
+      agentNext: "Takes research issues and returns a sourced answer with a recommendation.",
     },
     {
       key: "routines",
@@ -365,6 +379,8 @@ export async function ownSnapshot(env: Env, companyId: string): Promise<CockpitS
       // The Acceptance agent is linked in the kit's hire state, not in the roles table; reported like any role (the kit's registry names it once Setup lists it).
       const acceptanceId = await acceptanceAgentId(env, companyId);
       if (acceptanceId) team.push({ role: "acceptance" as TeamRoleKey, agentId: acceptanceId, status: (await lookupAgent(env, companyId, acceptanceId))?.status ?? null });
+      const researcherId = await researcherAgentId(env, companyId);
+      if (researcherId) team.push({ role: "researcher" as const, agentId: researcherId, status: (await lookupAgent(env, companyId, researcherId))?.status ?? null });
       if (team.length) snapshot.team = team;
     });
   } catch (error) {

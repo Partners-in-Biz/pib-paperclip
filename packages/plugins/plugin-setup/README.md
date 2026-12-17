@@ -6,6 +6,8 @@ Guided setup for each Paperclip company. Hire the company's agents (**Team**), p
 - Namespace: `plugin_setup_48494712db` (slug `setup`)
 - Page: `/<company>/setup` · sidebar entry "Setup" (order 10) · dashboard widget "Setup progress"
 
+- Version 0.11.0: Setup → Team lists the optional Researcher role (needs Cockpit 0.42.0).
+
 ## What it does
 
 1. **Modules per company.** `module_choices` holds `{ crm: true, seo: false, … }` per company. No row means every module is on, so existing companies keep working. Saving emits `plugin.partnersinbiz.setup.modules.updated` (kit `ModulesPayload`). An hourly job re-sends it for every company that has a row, because events are at-most-once. Other plugins keep a copy with kit `registerModuleWatch` and skip switched-off companies with `isModuleEnabled`. Sidebars call kit `setup-client` `moduleEnabled()`, which reads `GET /api/plugins/partnersinbiz.setup/api/modules?companyId=`.

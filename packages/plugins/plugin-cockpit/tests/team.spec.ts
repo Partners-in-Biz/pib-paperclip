@@ -7,12 +7,14 @@ import { COMPANY_OS_HIRE_SKILL, hireTaskDraft, matchesRole } from "@partnersinbi
 import { COMPANY_OS_SKILL_KEY, TEAM_ROLES, teamSetupPath } from "@partnersinbiz/pib-plugin-kit/team";
 import { PAPERCLIP_SKILL, PLUGIN_KEY } from "../src/constants.js";
 import { HIRE_MATCH_ROLES, HIRE_ROLES } from "../src/hire.js";
+import { RESEARCHER_ROLE } from "../src/researcher-role.js";
 import { operatorCheck, ownSetupStatus, ownSnapshot, reviewerCheck } from "../src/own.js";
 import { createEnv, registerCockpit } from "../src/register.js";
 import { grantPluginTools, saveTeam } from "../src/roles.js";
 import { fakeCtx, fixedClock } from "./helpers/fake-ctx.js";
 
 const A = "company-a";
+const userCtx = () => ({ companyId: A, actor: { type: "user", userId: "user-1" } });
 
 function setup() {
   const fake = fakeCtx({
@@ -27,14 +29,38 @@ function setup() {
   return { ...fake, env };
 }
 
+describe("Researcher role", () => {
+  const role = TEAM_ROLES.find((r) => r.key === "researcher")!;
+
+  it("agrees with the registry: skills, setup item and actions", async () => {
+    expect(RESEARCHER_ROLE.skills.map((skill) => skill.key).filter((key) => key !== PAPERCLIP_SKILL.key)).toEqual(role.skills);
+    const { env, actions } = setup();
+    const item = (await ownSetupStatus(env, A)).items.find((i) => i.key === role.setupItemKey);
+    expect(item).toMatchObject({ status: "optional", required: false, href: teamSetupPath("researcher") });
+    for (const name of [role.actions.options, role.actions.start, role.actions.link, role.actions.unlink, role.actions.resync]) expect(actions.has(name!), name).toBe(true);
+    const options = (await actions.get("cockpit.hire-options")!({ role: "researcher" }, userCtx())) as { draft: { description: string } };
+    expect(options.draft.description).toContain("pib-researcher");
+  });
+
+  it("links without granting plugin tools, reports itself and unlinks", async () => {
+    const { ctx, env, actions, grants } = setup();
+    registerCockpit(ctx, env);
+    await actions.get("cockpit.link-agent")!({ role: "researcher", agentId: "rev" }, userCtx());
+    expect(grants.get("rev")).toBeUndefined();
+    expect((await ownSnapshot(env, A)).team).toContainEqual(expect.objectContaining({ role: "researcher", agentId: "rev" }));
+    await actions.get("cockpit.unlink-agent")!({ role: "researcher" }, userCtx());
+    expect((await ownSnapshot(env, A)).team ?? []).not.toContainEqual(expect.objectContaining({ role: "researcher" }));
+  });
+});
+
 describe("Cockpit roles match TEAM_ROLES", () => {
   const roles = TEAM_ROLES.filter((role) => role.pluginKey === PLUGIN_KEY);
 
-  it("owns the Operator and the Reviewer", () => {
-    expect(roles.map((role) => [role.key, role.cockpitRole])).toEqual([["operator", "operator"], ["reviewer", "reviewer"]]);
+  it("owns the Operator, the Reviewer and the Researcher", () => {
+    expect(roles.map((role) => [role.key, role.cockpitRole])).toEqual([["operator", "operator"], ["reviewer", "reviewer"], ["researcher", undefined]]);
   });
 
-  for (const role of roles) {
+  for (const role of roles.filter((r) => r.cockpitRole)) {
     it(`${role.key}: plugin, skills, setup item and actions agree`, async () => {
       const hire = HIRE_ROLES[role.cockpitRole!];
       expect(hire.pluginKey).toBe(role.pluginKey);

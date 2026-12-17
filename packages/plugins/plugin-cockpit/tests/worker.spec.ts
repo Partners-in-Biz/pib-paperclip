@@ -126,7 +126,7 @@ describe("manifest and migration", () => {
     expect(governor?.properties?.triggerFailures?.default).toBe(3);
     expect(governor?.properties?.triggerAgents?.default).toBe(2);
     expect(governor?.properties?.pauseOrder?.default).toEqual([...DEFAULT_PAUSE_ORDER]);
-    expect(manifest.skills?.map((s) => s.slug)).toEqual(["pib-operator", "pib-reviewer", "pib-company-os", "pib-acceptance", "pib-decisions"]);
+    expect(manifest.skills?.map((s) => s.slug)).toEqual(["pib-operator", "pib-reviewer", "pib-company-os", "pib-acceptance", "pib-researcher", "pib-decisions"]);
   });
 
   it("passes the host migration guard", () => {
@@ -514,7 +514,7 @@ describe("own routes", () => {
     expect((snap.body as CockpitSnapshot).health.find((h) => h.key === "operator")).toMatchObject({ status: "warn", href: "/setup?section=team#team-operator" });
     expect((snap.body as CockpitSnapshot).health.find((h) => h.key === "reviewer")).toBeUndefined();
     const before = await ownSetupStatus(env, A);
-    expect(before.items.map((i) => [i.key, i.status])).toEqual([["settings", "done"], ["owner", "missing"], ["operator_agent", "missing"], ["reviewer_agent", "optional"], ["acceptance_agent", "optional"], ["routines", "blocked"], ["company_profile", "missing"], ...NEW_ITEMS, ["memory_jev", "optional"]]);
+    expect(before.items.map((i) => [i.key, i.status])).toEqual([["settings", "done"], ["owner", "missing"], ["operator_agent", "missing"], ["reviewer_agent", "optional"], ["acceptance_agent", "optional"], ["researcher_agent", "optional"], ["routines", "blocked"], ["company_profile", "missing"], ...NEW_ITEMS, ["memory_jev", "optional"]]);
     // The team is staffed in Setup → Team: every team item links there.
     expect(before.items.filter((i) => ["owner", "operator_agent", "reviewer_agent", "routines"].includes(i.key)).map((i) => [i.key, i.href, i.hrefLabel])).toEqual([
       ["owner", "/setup?section=team", "Open Team in Setup"],
@@ -526,7 +526,7 @@ describe("own routes", () => {
     expect(before.items.find((i) => i.key === "operator_agent")!.steps).toEqual(["Open Setup → Team → Operator.", "Hire an Operator (opens a hire task), or pick an existing agent."]);
     await saveTeam(env, A, { operatorAgentId: "op", reviewerAgentId: "rev" }, "user-1");
     const after = await ownSetupStatus(env, A);
-    expect(after.items.map((i) => [i.key, i.status])).toEqual([["settings", "done"], ["owner", "done"], ["operator_agent", "done"], ["reviewer_agent", "done"], ["acceptance_agent", "optional"], ["routines", "done"], ["company_profile", "missing"], ...NEW_ITEMS, ["memory_jev", "optional"]]);
+    expect(after.items.map((i) => [i.key, i.status])).toEqual([["settings", "done"], ["owner", "done"], ["operator_agent", "done"], ["reviewer_agent", "done"], ["acceptance_agent", "optional"], ["researcher_agent", "optional"], ["routines", "done"], ["company_profile", "missing"], ...NEW_ITEMS, ["memory_jev", "optional"]]);
     expect(after.items.find((i) => i.key === "company_profile")).toMatchObject({ required: true, href: "/cockpit?tab=profile", hrefLabel: "Open the profile" });
     expect((await handleApiRoute(env, apiInput("setup-status"))).status).toBe(200);
     expect((await handleApiRoute(env, apiInput("nope"))).status).toBe(404);

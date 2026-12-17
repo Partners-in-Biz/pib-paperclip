@@ -68,6 +68,13 @@
           "by": "Owner session",
           "at": "2026-12-12",
           "expires": "2027-01-11"
+        },
+        {
+          "hash": "0cb14ae7b24a5a70",
+          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-17",
+          "expires": "2027-01-16"
         }
       ]
     },
@@ -180,6 +187,13 @@
           "by": "Owner session",
           "at": "2026-12-12",
           "expires": "2027-01-11"
+        },
+        {
+          "hash": "650bc2a7f4c9a0ff",
+          "reason": "0.42.0 (Researcher role, asked for by Peet 2026-12-17): lists the optional Researcher in the team tables and shortens two Operator sentences without changing a rule. No golden scenario involves research. Re-baseline from a live run before expiry.",
+          "by": "Owner session",
+          "at": "2026-12-17",
+          "expires": "2027-01-16"
         }
       ]
     },

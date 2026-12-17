@@ -84,7 +84,7 @@ const bookkeeper = teamRole("bookkeeper");
 
 describe("team roles", () => {
   it("lists the roles of switched-on modules whose plugin is installed", () => {
-    expect(teamRolesFor({ modules: null, installed: null }).map((r) => r.key)).toEqual(["operator", "reviewer", "account-manager", "sales-lead", "inbound-qualifier", "crm-data-steward", "deal-desk", "revenue-lead", "seo-specialist", "ads-manager", "social", "creative-producer", "bookkeeper", "payroll-clerk"]);
+    expect(teamRolesFor({ modules: null, installed: null }).map((r) => r.key)).toEqual(["operator", "reviewer", "account-manager", "sales-lead", "inbound-qualifier", "crm-data-steward", "deal-desk", "revenue-lead", "seo-specialist", "ads-manager", "social", "creative-producer", "researcher", "bookkeeper", "payroll-clerk"]);
     const installed = {
       "partnersinbiz.cockpit": { status: "ready" },
       "partnersinbiz.seo": { status: "ready" },
@@ -92,7 +92,7 @@ describe("team roles", () => {
       "partnersinbiz.payroll": { status: "ready" },
     };
     // Social and the CRM are not installed; Payroll is switched off.
-    expect(teamRolesFor({ modules: { ...allModulesOn(), payroll: false }, installed }).map((r) => r.key)).toEqual(["operator", "reviewer", "seo-specialist", "bookkeeper"]);
+    expect(teamRolesFor({ modules: { ...allModulesOn(), payroll: false }, installed }).map((r) => r.key)).toEqual(["operator", "reviewer", "seo-specialist", "researcher", "bookkeeper"]);
     expect(teamRolesFor({ modules: null, installed: { ...installed, "partnersinbiz.crm": { status: "ready" } } }).map((r) => r.key)).toContain("account-manager");
     expect(pluginProblem(bookkeeper, installed)).toBe("The Accounting plugin is error. Enable or upgrade it in Settings → Plugins, then check again.");
     expect(pluginProblem(seo, installed)).toBeNull();

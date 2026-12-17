@@ -28,6 +28,7 @@ import {
 } from "@partnersinbiz/pib-plugin-kit";
 import { ACCEPTANCE_MATCH_ROLE, ACCEPTANCE_ROLE, ACCEPTANCE_ROLE_KEY, acceptanceAgentId, linkPendingAcceptance, onAcceptanceLinked } from "./acceptance-role.js";
 import { AcceptanceError } from "./acceptance-model.js";
+import { linkPendingResearcher, onResearcherLinked, RESEARCHER_MATCH_ROLE, RESEARCHER_ROLE, researcherAgentId } from "./researcher-role.js";
 import { nightlyAcceptance, onPluginVersion, requestAcceptanceNow } from "./acceptance.js";
 import { ACCEPTANCE_TOOL_SET, runAcceptanceTool } from "./acceptance-tools.js";
 import { EVAL_TOOL_SET, runEvalTool } from "./eval-tools.js";
@@ -246,6 +247,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
   registerHireWatch(ctx, [
     ...(["operator", "reviewer"] as const).map((kind) => ({ role: HIRE_MATCH_ROLES[kind], onLinked: onLinkedFor(env, kind) })),
     { role: ACCEPTANCE_MATCH_ROLE, onLinked: onAcceptanceLinked(env) },
+    { role: RESEARCHER_MATCH_ROLE, onLinked: onResearcherLinked(env) },
   ]);
   // Edge watch: announce when new blocker edges are created.
   registerW1cEdge(env);
@@ -409,24 +411,36 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     return { ...result, health };
   });
 
+  // Acceptance and Researcher are linked like plugin roles (Setup → Team calls these with their `role`); the Operator and Reviewer are saved with cockpit.save-team.
+  const linkedRoles = {
+    [ACCEPTANCE_ROLE_KEY]: { title: "Acceptance", role: ACCEPTANCE_ROLE, match: ACCEPTANCE_MATCH_ROLE, onLinked: () => onAcceptanceLinked(env), agentId: acceptanceAgentId },
+    researcher: { title: "Researcher", role: RESEARCHER_ROLE, match: RESEARCHER_MATCH_ROLE, onLinked: () => onResearcherLinked(env), agentId: researcherAgentId },
+  };
+  const linkedRole = (value: unknown) => (typeof value === "string" && Object.hasOwn(linkedRoles, value) ? linkedRoles[value as keyof typeof linkedRoles] : null);
+  const linkedOnly = (params: Record<string, unknown>) => {
+    const found = linkedRole(params.role);
+    if (!found) throw new CockpitError("The Operator and the Reviewer are linked with cockpit.save-team; this is for the Acceptance and Researcher agents (role: acceptance or researcher)");
+    return found;
+  };
+
   guard.action("cockpit.hire-options", async (params, context) => {
     const companyId = requiredCompany(context);
     requireUser(context);
     const agents = await listCompanyAgents(ctx, companyId);
-    const hire = params.role === ACCEPTANCE_ROLE_KEY ? ACCEPTANCE_ROLE : HIRE_ROLES[roleKind(params.role)];
+    const hire = linkedRole(params.role)?.role ?? HIRE_ROLES[roleKind(params.role)];
     return { draft: hireTaskDraft(hire), agents, defaultAssigneeAgentId: agents.find((a) => a.role === "ceo")?.id ?? null };
   });
 
   guard.action("cockpit.start-hire", async (params, context) => {
     const companyId = requiredCompany(context);
     const userId = requireUser(context);
-    const acceptance = params.role === ACCEPTANCE_ROLE_KEY;
-    const kind = acceptance ? null : roleKind(params.role);
+    const found = linkedRole(params.role);
+    const kind = found ? null : roleKind(params.role);
     const assigneeAgentId = text(params.assigneeAgentId, 100) ?? null;
     if (assigneeAgentId && !(await ctx.agents.get(assigneeAgentId, companyId).catch(() => null))) throw new CockpitError("That assignee is not an agent in this company");
     // The task lists every skill to attach (HIRE_ROLES); the link itself matches on the role's own skill.
-    const draft = hireTaskDraft(acceptance ? ACCEPTANCE_ROLE : HIRE_ROLES[kind!]);
-    const hire = await startHire(ctx, companyId, acceptance ? ACCEPTANCE_MATCH_ROLE : HIRE_MATCH_ROLES[kind!], {
+    const draft = hireTaskDraft(found?.role ?? HIRE_ROLES[kind!]);
+    const hire = await startHire(ctx, companyId, found?.match ?? HIRE_MATCH_ROLES[kind!], {
       title: text(params.title, 250) ?? draft.title,
       description: text(params.description, 50_000) ?? draft.description,
       assigneeAgentId,
@@ -436,33 +450,28 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     return { hire };
   });
 
-  // The Acceptance agent is linked like a plugin role (Setup → Team calls these with role "acceptance"); the Operator and Reviewer are saved with cockpit.save-team.
-  const acceptanceOnly = (params: Record<string, unknown>) => {
-    if (params.role !== ACCEPTANCE_ROLE_KEY) throw new CockpitError("The Operator and the Reviewer are linked with cockpit.save-team; this is for the Acceptance agent (role: acceptance)");
-  };
   guard.action("cockpit.link-agent", async (params, context) => {
     const companyId = requiredCompany(context);
     const userId = requireUser(context);
-    acceptanceOnly(params);
+    const found = linkedOnly(params);
     const agentId = text(params.agentId, 100);
     if (!agentId) throw new CockpitError("agentId is required");
-    const { agent, steps } = await linkAgent(ctx, companyId, ACCEPTANCE_MATCH_ROLE, agentId, { by: "manual", userId, onLinked: onAcceptanceLinked(env) });
+    const { agent, steps } = await linkAgent(ctx, companyId, found.match, agentId, { by: "manual", userId, onLinked: found.onLinked() });
     return { agent, steps };
   });
   guard.action("cockpit.unlink-agent", async (params, context) => {
     const companyId = requiredCompany(context);
     requireUser(context);
-    acceptanceOnly(params);
-    await unlinkAgent(ctx, companyId, ACCEPTANCE_MATCH_ROLE);
+    await unlinkAgent(ctx, companyId, linkedOnly(params).match);
     return { ok: true };
   });
   guard.action("cockpit.resync-agent", async (params, context) => {
     const companyId = requiredCompany(context);
     const userId = requireUser(context);
-    acceptanceOnly(params);
-    const agentId = await acceptanceAgentId(env, companyId);
-    if (!agentId) throw new CockpitError("No Acceptance agent is linked yet. Hire one or pick an existing agent in Setup → Team.");
-    return { steps: await onAcceptanceLinked(env)(companyId, agentId, { userId }) };
+    const found = linkedOnly(params);
+    const agentId = await found.agentId(env, companyId);
+    if (!agentId) throw new CockpitError(`No ${found.title} agent is linked yet. Hire one or pick an existing agent in Setup → Team.`);
+    return { steps: await found.onLinked()(companyId, agentId, { userId }) };
   });
   // A person asks for an acceptance check now (all journeys, or the named ones).
   guard.action("acceptance.request", async (params, context) => {
@@ -620,6 +629,7 @@ export function registerCockpit(ctx: PluginContext, env: Env = createEnv(ctx)): 
     const result = await trackJob(ctx, JOBS.reemitRoles, async () => {
       const sent = await reemitRoles(env);
       await linkPendingAcceptance(env);
+      await linkPendingResearcher(env);
       return sent;
     });
     if (result.emitted || result.failed) ctx.logger.info("Cockpit roles re-sent", result);

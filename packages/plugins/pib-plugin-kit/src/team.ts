@@ -34,6 +34,7 @@ export type TeamRoleKey =
   | "ads-manager"
   | "social"
   | "creative-producer"
+  | "researcher"
   | "bookkeeper"
   | "payroll-clerk";
 
@@ -267,6 +268,20 @@ export const TEAM_ROLES: TeamRole[] = [
     actions: pluginActions("social", "social.activate-agent", { role: "creative-producer" }),
     pagePath: "/social",
     runProfile: RUN_PROFILES["creative-producer"],
+  },
+  {
+    key: "researcher",
+    pluginKey: PIB_PLUGINS.cockpit,
+    module: "cockpit",
+    title: "Researcher",
+    summary: "Researches questions and recommends.",
+    required: false,
+    setupItemKey: "researcher_agent",
+    skills: withOs(teamSkillKey(PIB_PLUGINS.cockpit, "researcher")),
+    extraSkills: [PAPERCLIP_CORE_SKILL_KEY],
+    actions: pluginActions("cockpit", "cockpit.resync-agent", { role: "researcher" }),
+    pagePath: "/cockpit",
+    runProfile: RUN_PROFILES["researcher"],
   },
   {
     key: "bookkeeper",

@@ -67,6 +67,7 @@ export const RUN_PROFILES: Record<TeamRoleKey, RunProfile> = {
   social: sonnet(),
   "creative-producer": sonnet(),
   bookkeeper: sonnet({ maxTurnsPerRun: 250 }),
+  researcher: sonnet({ maxConcurrentRuns: 2 }),
   "payroll-clerk": sonnet(),
 };
 
