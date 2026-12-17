@@ -36,7 +36,7 @@ export function DocActions({
 }) {
   const noDoc = disabled || markdownCount === 0;
   return (
-    <div data-testid="canvas-doc-actions" role="group" aria-label="Doc actions" className="flex min-w-0 flex-wrap gap-1 border-b border-border px-3 py-2">
+    <div data-testid="canvas-doc-actions" role="group" aria-label="Doc actions" className="flex min-w-0 flex-wrap gap-1 border-b border-border px-3 py-2 max-md:shrink-0 max-md:flex-nowrap max-md:border-b-0 max-md:py-1">
       <button type="button" disabled={disabled} className={chip} onClick={onBoardToDoc}>
         {frameSelected ? "Frame to doc" : "Board to doc"}
       </button>

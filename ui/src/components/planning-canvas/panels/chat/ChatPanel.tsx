@@ -158,8 +158,10 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       ))}
     </ul>
   ) : null;
+  // Under md the chip groups share one row that scrolls sideways, so the composer stays short (PAR-19777).
   const chipsHeader = (
     <>
+      <div className="flex min-w-0 flex-col max-md:flex-row max-md:items-start max-md:overflow-x-auto max-md:border-b max-md:border-border">
       <CreateChips
         format={format}
         onFormat={setFormatChoice}
@@ -179,6 +181,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
         onBoardToDoc={sendBoardToDoc}
         onWrite={sendDocWrite}
       />
+      </div>
       {chipsList}
     </>
   );
@@ -189,7 +192,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
       data-testid="canvas-chat-panel"
       className={cn(
         "pointer-events-auto z-30 flex flex-col border-border bg-background shadow-xl",
-        "absolute inset-x-0 bottom-0 max-h-1/2 border-t md:static md:max-h-none md:w-96 md:shrink-0 md:border-l md:border-t-0",
+        "absolute inset-x-0 bottom-0 max-h-5/6 overflow-y-auto border-t md:overflow-visible md:static md:max-h-none md:w-96 md:shrink-0 md:border-l md:border-t-0",
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
@@ -199,7 +202,9 @@ export function ChatPanel({ c }: { c: CanvasController }) {
         </Button>
       </div>
 
-      <div className="border-b border-border px-3 py-2">
+      {/* Under md the agent, sidekick and connector controls share one row that scrolls sideways. */}
+      <div className="flex min-w-0 flex-col max-md:flex-row max-md:items-start max-md:overflow-x-auto max-md:border-b max-md:border-border">
+      <div className="border-b border-border px-3 py-2 max-md:w-48 max-md:shrink-0 max-md:border-b-0">
         <AgentPicker
           ariaLabel="Agent"
           agents={choices}
@@ -215,13 +220,15 @@ export function ChatPanel({ c }: { c: CanvasController }) {
         <ConnectorPicker companyId={selectedCompanyId} boardId={activeBoard.id} agentId={agentId} sending={chat.sending} send={(body) => chat.send(body)} />
       ) : null}
 
+      </div>
+
       {chat.off ? (
         <p role="status" data-testid="canvas-chat-off" className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
           Board chat is switched off. Nothing is sent.
         </p>
       ) : null}
 
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div ref={list} className="min-h-40 flex-1 overflow-y-auto p-3 md:min-h-0">
         {!agentId ? (
           <p className="text-xs text-muted-foreground">Pick an agent to start a conversation about this board.</p>
         ) : chat.loading ? (

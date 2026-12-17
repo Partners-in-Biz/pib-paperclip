@@ -38,8 +38,8 @@ export function ConnectorPicker({
   const chosen = list.find((a) => a.tool === tool);
 
   return (
-    <section aria-label="Pull data from a connector" data-testid="canvas-connector-picker" className="flex min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+    <section aria-label="Pull data from a connector" data-testid="canvas-connector-picker" className="flex min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2 max-md:w-96 max-md:shrink-0 max-md:flex-row max-md:flex-wrap max-md:items-center max-md:border-b-0">
+      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground max-md:sr-only">
         <Plug className="size-3.5" />
         Pull data from a connector
       </div>
@@ -61,7 +61,7 @@ export function ConnectorPicker({
             }}
             emptyLabel="Pick a read action…"
             placeholder="Pick a read action…"
-            className="min-w-0"
+            className="min-w-0 max-md:w-44"
             triggerClassName="h-8 px-2 text-sm font-normal"
           />
           {chosen?.description ? <p className="text-xs text-muted-foreground wrap-break-word">{chosen.description}</p> : null}

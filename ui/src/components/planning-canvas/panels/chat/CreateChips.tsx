@@ -50,8 +50,8 @@ export function CreateChips({
 }) {
   const input = useRef<HTMLInputElement>(null);
   return (
-    <div data-testid="canvas-create-chips" className="flex min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
-      <div role="group" aria-label="Format" className="flex min-w-0 flex-wrap gap-1">
+    <div data-testid="canvas-create-chips" className="flex min-w-0 flex-col gap-1 border-b border-border px-3 py-2 max-md:shrink-0 max-md:flex-row max-md:items-center max-md:border-b-0 max-md:py-1">
+      <div role="group" aria-label="Format" className="flex min-w-0 flex-wrap gap-1 max-md:shrink-0 max-md:flex-nowrap">
         {PLANNING_CANVAS_SIDEKICK_FORMATS.map((f) => (
           <button
             key={f}
@@ -65,7 +65,7 @@ export function CreateChips({
           </button>
         ))}
       </div>
-      <div className="flex min-w-0 flex-wrap gap-1">
+      <div className="flex min-w-0 flex-wrap gap-1 max-md:shrink-0 max-md:flex-nowrap">
         {canUpload ? (
           <>
             <button type="button" disabled={disabled || uploading} className={cn(chipClass(false), "inline-flex items-center gap-1")} onClick={() => input.current?.click()}>
@@ -97,7 +97,7 @@ export function CreateChips({
         ) : null}
       </div>
       {uploadError ? (
-        <p role="alert" data-testid="canvas-chat-upload-error" className="min-w-0 break-words text-xs text-destructive">
+        <p role="alert" data-testid="canvas-chat-upload-error" className="min-w-0 break-words text-xs text-destructive max-md:w-56 max-md:shrink-0">
           {uploadError}
         </p>
       ) : null}
