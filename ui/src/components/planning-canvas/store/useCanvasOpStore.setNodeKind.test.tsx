@@ -51,7 +51,7 @@ it("setNodeKind changes only kind and data, and the stored data is the switchVie
   const before = state.nodes.find((n) => n.id === "t1")!;
   const linksBefore = handle.linkMeta.get("t1");
 
-  const next = switchView({ kind: "table", data: table }, "kanban")!;
+  const next = switchView({ kind: "table", data: table } as never, "kanban")!;
   await act(async () => { handle.setNodeKind("t1", next.kind, next.data); });
 
   const after = state.nodes.find((n) => n.id === "t1")!;
