@@ -113,6 +113,7 @@ import { compileKdpPrintPdf, sniffImageMeta } from "./pdf-compiler.js";
 import { applySvgTranslations, extractSvgTextSlots } from "./svg-localize.js";
 import { buildBookLaunchPlaybook } from "./launch-playbooks.js";
 import { bookCardKinds } from "./canvas-cards.js";
+import { registerStudioActions } from "./studio.js";
 import { spawnBookPipelineIssues, spawnLaunchPlaybookIssues } from "./projects.js";
 import { PLUGIN_ID, PLUGIN_VERSION } from "./namespace.js";
 import { BOOKS_TOOLS } from "./tools.js";
@@ -600,6 +601,9 @@ const plugin = definePlugin({
       register: (key, handler) => g.action(key, handler),
       kinds: bookCardKinds(ctx),
     });
+
+    // --- Studio bridge: the page reads and links Studio files for one person (PAR-20678, studio.ts) ---
+    registerStudioActions(ctx, (key, handler) => g.action(key, handler));
 
     // --- Scheduled Job: Daily KDP BSR Rank Sync, Setup Status & Skill Reconciliation ---
     ctx.jobs.register("sync-kdp-ranks", async () => {

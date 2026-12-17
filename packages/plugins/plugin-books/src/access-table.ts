@@ -3,7 +3,7 @@
  * Keys: action key, `tool:<name>`, `api:<routeKey>`.
  * Owners and admins always pass; limited members need the listed permission when Setup is in `enforce` mode.
  *
- * - `books.catalog`: pen names, imprints, series, books, research, comics, EPUB/PDF exports, launch playbooks, ad proposals.
+ * - `books.catalog`: Studio bridge reads and links, pen names, imprints, series, books, research, comics, EPUB/PDF exports, launch playbooks, ad proposals.
  *   `approve` is required to approve or reject Amazon Ads spend proposals.
  * - `books.settings`: KDP connector & research/ads configuration and setup status.
  * - `ADMIN_ONLY`: managed skill sync (`books.sync-skills`).
@@ -32,6 +32,12 @@ export const BOOKS_ACCESS_TABLE: AccessTable = Object.freeze({
   "localize-svg": cat("view"),
   "pen-names.list": cat("view"),
   "pen-names.profile": cat("view"),
+
+  // ── Studio bridge (people only; Studio re-checks role, restriction and client scope) ──
+  "studio.assets": cat("view"),
+  "studio.asset-urls": cat("view"),
+  "studio.models": cat("view"),
+  "studio.link": cat("edit"),
 
   // ── Planning Canvas entity cards ──
   [CANVAS_CARDS_RESOLVE_ACTION]: cat("view"),
