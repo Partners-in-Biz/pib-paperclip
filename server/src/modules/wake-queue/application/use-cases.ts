@@ -55,14 +55,26 @@ const UNSUCCESSFUL_HEARTBEAT_RUN_TERMINAL_STATUSES = new Set([
 ]);
 const STRANDED_ISSUE_RECOVERY_ORIGIN_KIND = "stranded_issue_recovery";
 
-function isExecutionReviewParticipantRecoveryRun(run: Pick<RunSnapshot, "contextSnapshot">): boolean {
+function hasReviewParticipantRetryMarker(run: Pick<RunSnapshot, "contextSnapshot">): boolean {
   return readNonEmptyString(run.contextSnapshot.retryReason) === EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON;
+}
+
+/**
+ * True only for the bounded retry itself. A newer wake (a comment saying the PR
+ * is merged, a due monitor) can coalesce into the queued retry: it replaces
+ * `wakeReason` but leaves `retryReason` behind. That run answered new input, so
+ * it must not count as the spent retry and block the issue (PAR-20791).
+ */
+function isExecutionReviewParticipantRecoveryRun(run: Pick<RunSnapshot, "contextSnapshot">): boolean {
+  const wakeReason = readNonEmptyString(run.contextSnapshot.wakeReason);
+  return hasReviewParticipantRetryMarker(run) &&
+    (wakeReason === null || wakeReason === EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON);
 }
 
 function isExecutionReviewParticipantRecoveryEligibleRun(run: Pick<RunSnapshot, "contextSnapshot">): boolean {
   const wakeReason = readNonEmptyString(run.contextSnapshot.wakeReason);
   return (wakeReason !== null && EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASONS.has(wakeReason))
-    || isExecutionReviewParticipantRecoveryRun(run);
+    || hasReviewParticipantRetryMarker(run);
 }
 
 function didAutomaticRecoveryFail(
