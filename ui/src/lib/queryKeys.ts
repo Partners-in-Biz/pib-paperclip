@@ -779,6 +779,8 @@ export const queryKeys = {
       ["plugins", pluginId, "companies", companyId, "config"] as const,
     localFolders: (pluginId: string, companyId: string) =>
       ["plugins", pluginId, "companies", companyId, "local-folders"] as const,
+    voiceRunProfile: (pluginId: string, companyId: string) =>
+      ["plugins", pluginId, "companies", companyId, "voice-run-profile"] as const,
     dashboard: (pluginId: string) =>
       ["plugins", pluginId, "dashboard"] as const,
     logs: (pluginId: string) => ["plugins", pluginId, "logs"] as const,
