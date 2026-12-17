@@ -28,6 +28,11 @@ describe("generateErrorText", () => {
     expect(t).toMatch(/Refresh/);
     expect(t).not.toMatch(/switched off|is off/);
   });
+  it("an estimate timeout says nothing was charged, not the Confirm text", () => {
+    const t = generateErrorText(coded("no_ack"), "estimate");
+    expect(t).toMatch(/Nothing was charged/);
+    expect(t).not.toMatch(/Confirm again/);
+  });
   it("has its own message for each typed failure", () => {
     const codes = ["no_ack", "cap_exceeded", "estimate_changed", "wrong_client", "forbidden", "viewer", "restricted", "restriction_unknown", "STUDIO_GENERATE_OFF", "STUDIO_PERSON_ONLY", "not_found"];
     const texts = codes.map((c) => generateErrorText(coded(c, "x")));

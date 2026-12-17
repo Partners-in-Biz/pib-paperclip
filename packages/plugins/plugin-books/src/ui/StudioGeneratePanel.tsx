@@ -34,11 +34,11 @@ export function makeRequestIds(uuid: () => string = () => crypto.randomUUID()) {
 }
 
 /** What a person reads for each typed failure. Timeout is "still working", never "Studio is off". */
-export function generateErrorText(err: unknown): string {
+export function generateErrorText(err: unknown, phase: "estimate" | "confirm" = "confirm"): string {
   const code = (err as { code?: string } | null)?.code ?? "";
   const fallback = errorText(err).replace(/^[a-z_]+:\s*/, "");
   switch (code) {
-    case "no_ack": return "Studio is still working on it. Press Refresh in a moment. Pressing Confirm again will not charge twice.";
+    case "no_ack": return phase === "estimate" ? "Studio didn't answer in time. Nothing was charged. Press Estimate again in a moment." : "Studio is still working on it. Press Refresh in a moment. Pressing Confirm again will not charge twice.";
     case "cap_exceeded": return `This is over the Studio credit cap. ${fallback}`;
     case "estimate_changed": return "The price changed since the estimate. Press Estimate again to see the new price.";
     case "wrong_client": return "That file belongs to other work than this book or pen name.";
@@ -111,7 +111,7 @@ function StudioGeneratePanel({ companyId, target, label, basePrompt, pen, name, 
     inFlight.current = true;
     setBusy("estimate"); setError(""); setEstimate(null); ids.reset();
     try { setEstimate((await estimateCall({ companyId, target, request })) as Estimate); }
-    catch (e) { setError(generateErrorText(e)); }
+    catch (e) { setError(generateErrorText(e, "estimate")); }
     finally { inFlight.current = false; setBusy(""); }
   }
 
