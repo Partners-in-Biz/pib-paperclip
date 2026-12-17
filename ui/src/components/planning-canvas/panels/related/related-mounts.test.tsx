@@ -26,7 +26,7 @@ function controller(access = "edit", extra: Record<string, unknown> = {}) {
     selectedNodeIds: ["src"], primarySelectedNode: card, nodeById: new Map([["src", card]]),
     contextMenu: { nodeId: "src", x: 10, y: 10 },
     activeBoard: { id: "b1", scope: "project", memberAccess: access },
-    opStore: { linkMeta: new Map(), addItems: vi.fn(), typedMeta: new Map([["src", { kind: "embed", data: { plugin: "crm", type: "company", assetId: "co1", props: {} } }]]) },
+    opStore: { linkMeta: new Map(), getItems: () => new Map(), addItems: vi.fn(), typedMeta: new Map([["src", { kind: "embed", data: { plugin: "crm", type: "company", assetId: "co1", props: {} } }]]) },
     relatedFor: null, setRelatedFor,
     ...extra,
   };

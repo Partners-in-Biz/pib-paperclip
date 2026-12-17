@@ -339,6 +339,8 @@ export function useCanvasOpStore(input: CanvasOpStoreInput) {
     typedMeta,
     addItem,
     addItems,
+    /** Live items by key (read only), for the Mermaid export. */
+    getItems: useCallback((): ReadonlyMap<string, StoreItem> => store?.getItems() ?? new Map<string, StoreItem>(), [store]),
     setNodeData,
     /** Pull in what the server changed since the last read (a handoff links nodes server-side). */
     catchUp: useCallback(() => store?.catchUp(), [store]),

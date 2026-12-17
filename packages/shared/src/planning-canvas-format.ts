@@ -3,10 +3,12 @@ import {
   PLANNING_CANVAS_REF_NODE_KINDS,
   type CanvasConnector,
   type CanvasNode,
+  type CanvasShapeVariant,
   type CanvasStroke,
   type CanvasViewport,
   type PlanningCanvasBoard,
   type PlanningCanvasBoardSharing,
+  type PlanningCanvasConnectorEnd,
   type PlanningCanvasConnectorFields,
   type PlanningCanvasEmbedData,
   type PlanningCanvasIssueLink,
@@ -414,11 +416,28 @@ function mermaidText(value: string) {
     .replace(/\|/g, "#124;");
 }
 
-function mermaidNode(id: string, node: PlanningCanvasNodeFields, refs: PlanningCanvasRefMap) {
+/** Flowchart brackets per shape variant. A variant Mermaid cannot draw is a rectangle plus a `%%` comment. */
+const MERMAID_BRACKETS: Partial<Record<CanvasShapeVariant, [string, string]>> = {
+  diamond: ["{", "}"], pill: ["(", ")"], stadium: ["([", "])"], subroutine: ["[[", "]]"], cylinder: ["[(", ")]"],
+  circle: ["((", "))"], hexagon: ["{{", "}}"], parallelogram: ["[/", "/]"],
+};
+
+function mermaidNode(id: string, node: PlanningCanvasNodeFields, refs: PlanningCanvasRefMap): string[] {
   const label = `"${mermaidText(exportNodeLabel(node, refs))}"`;
-  if (node.kind === "shape" && node.shape === "diamond") return `${id}{${label}}`;
-  if (node.kind === "shape" && node.shape === "pill") return `${id}([${label}])`;
-  return `${id}[${label}]`;
+  const variant = node.kind === "shape" ? node.shape : undefined;
+  const brackets = variant ? MERMAID_BRACKETS[variant] : undefined;
+  if (brackets) return [`${id}${brackets[0]}${label}${brackets[1]}`];
+  const line = `${id}[${label}]`;
+  return variant && variant !== "rect" ? [line, `%% ${id} is a ${variant} shape, drawn as a rectangle`] : [line];
+}
+
+/** Connector end to flowchart arrow: `-->`, `---`, `--o`, `--x`; dashed has `-.->` and `-.-` only. */
+function mermaidArrow(end: PlanningCanvasConnectorEnd | undefined, dashed: boolean | undefined) {
+  if (dashed) return end === "none" ? "-.-" : "-.->";
+  if (end === "none") return "---";
+  if (end === "open" || end === "diamond") return "--o";
+  if (end === "diamond_filled") return "--x";
+  return "-->";
 }
 
 /** `?format=mermaid`: frames as subgraphs, nodes, then connectors. Strokes are not drawn. */
@@ -430,18 +449,18 @@ export function planningCanvasToMermaid(items: PlanningCanvasFormatItem[], refs:
   for (const frame of frames) {
     lines.push(`  subgraph ${ids.get(frame.key)}["${mermaidText(planningCanvasNodeLabel(frame.data as PlanningCanvasNodeFields, refs))}"]`);
     for (const item of members.get(frame.key)!) {
-      lines.push(`    ${mermaidNode(ids.get(item.key)!, item.data as PlanningCanvasNodeFields, refs)}`);
+      lines.push(...mermaidNode(ids.get(item.key)!, item.data as PlanningCanvasNodeFields, refs).map((line) => `    ${line}`));
     }
     lines.push("  end");
   }
-  for (const item of loose) lines.push(`  ${mermaidNode(ids.get(item.key)!, item.data as PlanningCanvasNodeFields, refs)}`);
+  for (const item of loose) lines.push(...mermaidNode(ids.get(item.key)!, item.data as PlanningCanvasNodeFields, refs).map((line) => `  ${line}`));
   for (const item of ofType(items, "connector").sort(byDrawOrder)) {
-    const { fromKey, toKey, label, dashed } = item.data as PlanningCanvasConnectorFields;
+    const { fromKey, toKey, label, dashed, endEnd } = item.data as PlanningCanvasConnectorFields;
     const from = ids.get(fromKey);
     const to = ids.get(toKey);
     if (!from || !to) continue;
     const text = label && oneLine(label) ? `|${mermaidText(label)}|` : "";
-    lines.push(`  ${from} ${dashed ? "-.->" : "-->"}${text} ${to}`);
+    lines.push(`  ${from} ${mermaidArrow(endEnd, dashed)}${text} ${to}`);
   }
   return `${lines.join("\n")}\n`;
 }
