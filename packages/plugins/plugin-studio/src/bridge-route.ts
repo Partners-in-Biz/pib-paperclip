@@ -6,10 +6,17 @@
  * is ignored. The company is the host-set one on the event. The person is the one the caller proved from its own host
  * context; Studio re-checks the role (`memberRole`, the local board is an owner as on the page) and applies the page's
  * restricted-member rule: a restricted member gets no client media. The client is the caller's row's; an asset of
- * any other scope is `wrong_client`. Reads, link and models only; nothing here spends.
+ * any other scope is `wrong_client`. Reads, link and models spend nothing.
+ *
+ * Estimate and generate (PAR-20679) run the page's own path (`pageRequest`, `estimateGeneration`, `requestGeneration`:
+ * the same models, caps, ledger and restricted-member rule) with actor `{userId, issueId: null, projectId: null,
+ * restriction, expectedCredits}`; the client is the caller's row's. Viewers are refused. Generate first looks up its
+ * request id: a repeat replays the first group and reserves nothing. The Books row is stored on the generation (never
+ * in `params`) and linked when the file is stored.
  */
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import {
+  formatClientParam,
   MEMBER_RESTRICTED,
   MEMBER_RESTRICTION_UNAVAILABLE,
   sameClient,
@@ -24,6 +31,7 @@ import {
   studioBridgeClientOf,
   studioBridgeFailed,
   studioBridgeRequested,
+  studioGenerateRequestOf,
   type ActingRestriction,
   type ClientScope,
   type StudioBridgeOp,
@@ -34,7 +42,9 @@ import { addLink, assetUrlsForPerson, getAssetRow, listAssets, type AssetRow } f
 import { StudioConfig } from "./config.js";
 import { table } from "./db.js";
 import { errorText, StudioError } from "./errors.js";
-import { pageModelsFor } from "./page.js";
+import { runDetached } from "./detach.js";
+import { bridgeReplay, estimateGeneration, processQueue, requestGeneration, type Actor } from "./generation.js";
+import { pageModelsFor, pageRequest } from "./page.js";
 import { assertOpenToPerson } from "./scope.js";
 import { canGenerate, geminiReady, memberRole } from "./service.js";
 
@@ -55,6 +65,11 @@ export interface BridgeDeps {
   linkedTargets: (ctx: PluginContext, companyId: string, assetIds: string[]) => Promise<Array<{ asset_id: string; target_type: string; target_id: string }>>;
   addLink: (ctx: PluginContext, companyId: string, assetId: string, type: string, targetId: string) => Promise<void>;
   imageModels: (ctx: PluginContext, companyId: string) => Promise<Array<{ id: string; label: string; ratios: string[]; resolutions: string[]; maxRefs: number }>>;
+  /** The page's estimate and generate; generate also kicks the queue. Tests pass a fake provider runtime here. */
+  estimate: (ctx: PluginContext, companyId: string, request: Record<string, unknown>, actor: Actor) => Promise<Record<string, unknown>>;
+  generate: (ctx: PluginContext, companyId: string, request: Record<string, unknown>, actor: Actor) => Promise<Record<string, unknown>>;
+  /** The first result of a request id seen before, or null. */
+  replay: (ctx: PluginContext, companyId: string, requestId: string, userId: string) => Promise<Record<string, unknown> | null>;
 }
 
 const KINDS = new Set(["image", "video", "audio"]);
@@ -81,6 +96,13 @@ export const DEFAULT_BRIDGE_DEPS: BridgeDeps = {
     pageModelsFor(await geminiReady(new StudioConfig(ctx, companyId)))
       .models.filter((m) => m.kind === "image")
       .map((m) => ({ id: m.id, label: m.label, ratios: [...m.ratios], resolutions: [...m.resolutions], maxRefs: m.maxRefs })),
+  estimate: (ctx, companyId, request, actor) => estimateGeneration(ctx, companyId, request, actor),
+  async generate(ctx, companyId, request, actor) {
+    const out = await requestGeneration(ctx, companyId, request, actor);
+    runDetached(() => void processQueue(ctx).catch((error) => ctx.logger.info("Studio queue kick failed", { error: errorText(error) })));
+    return out;
+  },
+  replay: (ctx, companyId, requestId, userId) => bridgeReplay(ctx, companyId, requestId, userId),
 };
 
 class BridgeRefusal extends Error {
@@ -122,6 +144,19 @@ function targetOf(value: unknown): { type: StudioBridgeTargetType; id: string } 
 }
 
 const inScope = (row: AssetRow, scope: ClientScope) => sameClient(scopeOfRow(row), scope);
+
+/** The page request for a bridge estimate or generate: only the fields the kit sends, the client from the row. */
+function bridgeRequest(p: Record<string, unknown>, scope: ClientScope): Record<string, unknown> {
+  const req = studioGenerateRequestOf(p.request);
+  if (!req) throw new BridgeRefusal("bad_request", "A model and a prompt are required.");
+  return pageRequest({ ...req, ...(scope ? { client: formatClientParam(scope) } : {}) });
+}
+
+function assertMayGenerate(me: BridgePerson): void {
+  if (!canGenerate(me.role)) throw new BridgeRefusal("viewer", "Viewers can look at Studio but can't generate. Ask a company owner for member access.");
+}
+
+const personActor = (me: BridgePerson, expectedCredits?: number): Actor => ({ userId: me.userId, issueId: null, projectId: null, restriction: me.restriction, ...(expectedCredits === undefined ? {} : { expectedCredits }) });
 
 type Handler = (ctx: PluginContext, me: BridgePerson, scope: ClientScope, payload: Record<string, unknown>, deps: BridgeDeps) => Promise<Record<string, unknown>>;
 
@@ -186,7 +221,30 @@ const HANDLERS: Record<StudioBridgeOp, Handler> = {
   async models(ctx, me, _scope, _p, deps) {
     return { models: await deps.imageModels(ctx, me.companyId) };
   },
+
+  async estimate(ctx, me, scope, p, deps) {
+    assertMayGenerate(me);
+    return deps.estimate(ctx, me.companyId, bridgeRequest(p, scope), personActor(me));
+  },
+
+  async generate(ctx, me, scope, p, deps) {
+    assertMayGenerate(me);
+    const requestId = String(p.requestId);
+    // A retry of one confirm: the first result, nothing priced or reserved again.
+    const seen = await deps.replay(ctx, me.companyId, requestId, me.userId);
+    if (seen) return seen;
+    const target = targetOf(p.target);
+    if (!target) throw new BridgeRefusal("bad_request", "Generate needs the book or pen name the file is for.");
+    const expected = typeof p.expectedCredits === "number" && Number.isFinite(p.expectedCredits) && p.expectedCredits > 0 ? p.expectedCredits : null;
+    if (expected === null) throw new BridgeRefusal("bad_request", "Confirm an estimate first: expectedCredits is required.");
+    const request = bridgeRequest(p, scope);
+    const actor: Actor = { ...personActor(me, expected), bridge: { requestId, linkTargetType: target.type, linkTargetId: target.id } };
+    return { replayed: false, ...(await deps.generate(ctx, me.companyId, request, actor)) };
+  },
 };
+
+/** Studio's cap refusals, as one bridge reason. */
+const CAP_CODES = new Set(["cap_reached", "cap_not_set", "provider_cap_reached", "run_limit", "board_daily_limit"]);
 
 /** A Studio error as a typed bridge reason, with a message safe to show. */
 function failureOf(error: unknown): { reason: StudioBridgeReason; hint: string } {
@@ -194,7 +252,8 @@ function failureOf(error: unknown): { reason: StudioBridgeReason; hint: string }
   if (error instanceof StudioError) {
     if (error.code === MEMBER_RESTRICTED) return { reason: "restricted", hint: error.message };
     if (error.code === MEMBER_RESTRICTION_UNAVAILABLE) return { reason: "restriction_unknown", hint: error.message };
-    if (error.code === "wrong_client" || error.code === "forbidden") return { reason: error.code, hint: error.message };
+    if (error.code === "wrong_client" || error.code === "forbidden" || error.code === "estimate_changed") return { reason: error.code, hint: error.message };
+    if (CAP_CODES.has(error.code)) return { reason: "cap_exceeded", hint: error.message };
     return { reason: "bad_request", hint: error.message };
   }
   return { reason: "failed", hint: "Studio couldn't answer just now. Try again in a moment." };
