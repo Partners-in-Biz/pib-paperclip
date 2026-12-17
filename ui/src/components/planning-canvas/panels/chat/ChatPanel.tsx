@@ -10,6 +10,7 @@ import { TaskChatComposer, type CommentReassignment } from "@/components/task-ch
 import { mergeComposerRunSettings, type ComposerRunSettings } from "@/components/task-chat/composer-run-settings";
 import { Button } from "@/components/ui/button";
 import { canEditBoard } from "@/components/planning-canvas/panels/related/related-source";
+import { SidekickPicker, useSidekicks } from "@/components/planning-canvas/panels/chat/SidekickPicker";
 import { ConnectorPicker } from "@/components/planning-canvas/panels/chat/ConnectorPicker";
 import { personalRefusalIn } from "@/components/planning-canvas/nodes/source-errors";
 import { useBoardChat } from "@/components/planning-canvas/panels/chat/useBoardChat";
@@ -25,6 +26,10 @@ export function ChatPanel({ c }: { c: CanvasController }) {
   const { selectedCompanyId, activeBoard, agents } = c;
   const [open, setOpen] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
+  const [sidekickId, setSidekickId] = useState<string | null>(null);
+  // An archived or unknown preset is dropped, so a send never names one the server would refuse.
+  const sidekicks = useSidekicks(open ? (selectedCompanyId ?? null) : null);
+  const liveSidekickId = sidekickId && sidekicks.some((s) => s.id === sidekickId) ? sidekickId : null;
   // Context chips (PAR-14278): keys of the nodes or the frame the ask is about.
   const [itemKeys, setItemKeys] = useState<string[]>([]);
   const [frameKey, setFrameKey] = useState<string | null>(null);
@@ -92,7 +97,7 @@ export function ChatPanel({ c }: { c: CanvasController }) {
     const overrides = runSettings
       ? mergeComposerRunSettings(chat.thread?.assigneeAdapterOverrides, selectedAgent?.adapterType, runSettings)
       : undefined;
-    const ok = await chat.send(body, context, overrides);
+    const ok = await chat.send(body, context, overrides, liveSidekickId);
     if (!ok) throw new Error("Board chat send failed");
     setItemKeys([]);
     setFrameKey(null);
@@ -134,6 +139,8 @@ export function ChatPanel({ c }: { c: CanvasController }) {
           placeholder="Pick an agent…"
         />
       </div>
+
+      {writable && selectedCompanyId ? <SidekickPicker companyId={selectedCompanyId} value={liveSidekickId} onChange={setSidekickId} /> : null}
 
       {writable && agentId && !chat.off && selectedCompanyId ? (
         <ConnectorPicker companyId={selectedCompanyId} boardId={activeBoard.id} agentId={agentId} sending={chat.sending} send={(body) => chat.send(body)} />

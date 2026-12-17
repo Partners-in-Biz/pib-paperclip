@@ -100,15 +100,18 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
       body,
       context,
       assigneeAdapterOverrides,
+      sidekickId,
     }: {
       body: string;
       context?: ChatContext;
       assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;
+      sidekickId?: string | null;
     }) =>
       planningCanvasesApi.sendChat(companyId!, boardId!, {
         agentId: agentId!,
         body,
         ...(context ? { context } : {}),
+        ...(sidekickId ? { sidekickId } : {}),
         ...(assigneeAdapterOverrides !== undefined ? { assigneeAdapterOverrides } : {}),
         clientRequestId: requestId.current!,
       }),
@@ -119,6 +122,7 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
       body: string,
       context?: ChatContext,
       assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null,
+      sidekickId?: string | null,
     ): Promise<boolean> => {
       const text = body.trim();
       if (!text || !companyId || !boardId || !agentId || off || inFlight.current) return false;
@@ -130,6 +134,7 @@ export function useBoardChat(companyId: string | null, boardId: string | undefin
           body: text,
           context,
           assigneeAdapterOverrides,
+          sidekickId,
         });
         requestId.current = null;
         setSentThread({ agentId, issueId: result.threadIssueId });
