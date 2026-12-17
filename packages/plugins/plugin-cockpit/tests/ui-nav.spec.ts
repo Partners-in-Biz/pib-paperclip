@@ -137,6 +137,9 @@ describe("grouped sidebar", () => {
     const contributions = [COCKPIT_WITH_GROUPS, page("partnersinbiz.social", "social"), page("partnersinbiz.ads", "ads")];
     expect(visibleMembers(marketing, contributions, null).map((m) => m.label)).toEqual(["Social", "Paid ads"]);
     expect(visibleMembers(marketing, contributions, { ads: false }).map((m) => m.label)).toEqual(["Social"]);
+    const withBooks = [...contributions, page("partnersinbiz.books", "books")];
+    expect(visibleMembers(marketing, withBooks, null).map((m) => m.label)).toEqual(["Social", "Paid ads", "Books & KDP"]);
+    expect(visibleMembers(marketing, withBooks, { books: false }).map((m) => m.label)).toEqual(["Social", "Paid ads"]);
     expect(isActivePath(ads.route, "/ads/accounts")).toBe(true); // Paid ads pages light up the row, and so the group
   });
 
