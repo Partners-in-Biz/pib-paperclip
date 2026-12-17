@@ -326,7 +326,8 @@ class BatchState {
   }
 }
 
-function contentFieldsChangedAfter(row: ItemRow, baseVersion: number, fields?: Iterable<string>) {
+/** Content fields whose version is newer than `baseVersion` (geometry is never versioned). Also used by flow runs. */
+export function contentFieldsChangedAfter(row: Pick<ItemRow, "fieldVersions">, baseVersion: number, fields?: Iterable<string>) {
   const versions = row.fieldVersions ?? {};
   const names = fields ? [...fields] : Object.keys(versions);
   return names.filter((field) => (versions[field] ?? 0) > baseVersion).sort();

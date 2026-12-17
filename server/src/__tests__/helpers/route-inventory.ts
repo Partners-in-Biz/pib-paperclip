@@ -92,6 +92,7 @@ export const apiPrefixes: Record<string, string> = {
   "planning-canvas-sharing.ts": "/api",
   "planning-canvas-comments.ts": "/api",
   "planning-canvas-chat.ts": "/api",
+  "planning-canvas-flows.ts": "/api",
   "planning-canvas-sources.ts": "/api",
   "planning-canvas-links.ts": "/api",
   "planning-canvas-blueprints.ts": "/api",

@@ -32,6 +32,7 @@ import { planningCanvasRoutes } from "../routes/planning-canvases.js";
 import { planningCanvasSharingRoutes } from "../routes/planning-canvas-sharing.js";
 import { planningCanvasCommentRoutes } from "../routes/planning-canvas-comments.js";
 import { planningCanvasChatRoutes } from "../routes/planning-canvas-chat.js";
+import { planningCanvasFlowRoutes } from "../routes/planning-canvas-flows.js";
 import { planningCanvasSourceRoutes } from "../routes/planning-canvas-sources.js";
 import { planningCanvasUnfurlRoutes } from "../routes/planning-canvas-unfurl.js";
 import { planningCanvasBlueprintRoutes } from "../routes/planning-canvas-blueprints.js";
@@ -82,6 +83,8 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId/resolve
  *   /api/companies/:companyId/planning-canvases/:boardId/chat
+ *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/run
+ *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/runs
  *   /api/companies/:companyId/planning-canvases/:boardId/agents/:agentId/read-actions
  *   /api/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh
  *   /api/companies/:companyId/planning-canvases/:boardId/refs
@@ -193,6 +196,9 @@ const DENIAL_ROUTES: DenialRoute[] = [
   { method: "POST", path: `${P}/:boardId/comments/:commentId/resolve`, url: (ctx) => `${board(ctx)}/comments/${ctx.grantId}/resolve`, body: { resolved: true } },
   // Board chat (PAR-14276).
   { method: "POST", path: `${P}/:boardId/chat`, url: (ctx) => `${board(ctx)}/chat`, body: { agentId: "00000000-0000-4000-8000-000000000000", body: "Hi", clientRequestId: "r1" } },
+  // Flow runs (PAR-20550).
+  { method: "POST", path: `${P}/:boardId/flows/:itemKey/run`, url: (ctx) => `${board(ctx)}/flows/n1/run`, body: { baseVersion: 1, clientRequestId: "r1" } },
+  { method: "GET", path: `${P}/:boardId/flows/:itemKey/runs`, url: (ctx) => `${board(ctx)}/flows/n1/runs` },
   // Connector sources (PAR-14282).
   { method: "GET", path: `${P}/:boardId/agents/:agentId/read-actions`, url: (ctx) => `${board(ctx)}/agents/00000000-0000-4000-8000-000000000000/read-actions` },
   { method: "POST", path: `${P}/:boardId/items/:itemKey/refresh`, url: (ctx) => `${board(ctx)}/items/n1/refresh`, body: { clientRequestId: "r1" } },
@@ -342,6 +348,7 @@ const DENIAL_ROUTES: DenialRoute[] = [
     api.use(planningCanvasSharingRoutes(db));
     api.use(planningCanvasCommentRoutes(db));
     api.use(planningCanvasChatRoutes(db));
+    api.use(planningCanvasFlowRoutes(db));
     api.use(planningCanvasSourceRoutes(db));
     api.use(planningCanvasUnfurlRoutes(db));
     api.use(planningCanvasLinkRoutes(db));
