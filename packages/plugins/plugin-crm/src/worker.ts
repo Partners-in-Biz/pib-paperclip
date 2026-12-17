@@ -1439,10 +1439,15 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
   // Where the list came from and the lawful basis (Campaigns' import states both): kept on the contact, never overwritten.
   const sourceIdx = headers.indexOf("source");
   const basisIdx = headers.indexOf("lawful_basis");
+  // The outreach facts Campaigns' email gate reads (PAR-20821): kept the same way, as custom.country, entity_type, icp_id.
+  const countryIdx = headers.indexOf("country");
+  const entityIdx = headers.indexOf("entity_type");
+  const icpIdx = headers.indexOf("icp_id");
+  const provenance: ProvenanceCols = { sourceIdx, basisIdx, countryIdx, entityIdx, icpIdx };
   if (nameIdx < 0) throw new CrmError("CSV needs a name column");
   // A limited person (linked decision): every row is checked first and one multi-row insert writes them (PAR-15264).
   if (viewer.linkedCompanyIds) {
-    return importOwnContacts(ctx, viewer, parsed, headers, { nameIdx, emailIdx, phoneIdx, lifecycleIdx, tagsIdx, sourceIdx, basisIdx });
+    return importOwnContacts(ctx, viewer, parsed, headers, { nameIdx, emailIdx, phoneIdx, lifecycleIdx, tagsIdx, ...provenance });
   }
   let created = 0;
   let updated = 0;
@@ -1453,7 +1458,7 @@ async function importContacts(ctx: PluginContext, viewer: Viewer, params: Record
     const emails = normalizeEmails(splitList(row[emailIdx]));
     const phones = splitList(row[phoneIdx]);
     const tags = splitList(row[tagsIdx]);
-    const custom = importProvenance(row[sourceIdx], row[basisIdx]);
+    const custom = importProvenance(row, provenance);
     // Earlier rows are already saved, so a person listed twice in the file is matched too.
     const existing = await findExistingContact(ctx, viewer.companyId, emails, phones);
     if (existing) {
@@ -1599,7 +1604,7 @@ async function importOwnContacts(
   viewer: Viewer,
   parsed: string[][],
   headers: string[],
-  cols: { nameIdx: number; emailIdx: number; phoneIdx: number; lifecycleIdx: number; tagsIdx: number; sourceIdx: number; basisIdx: number },
+  cols: { nameIdx: number; emailIdx: number; phoneIdx: number; lifecycleIdx: number; tagsIdx: number } & ProvenanceCols,
 ) {
   requireOwnPerson(viewer, "import");
   refuseOwnColumns(headers);
@@ -1627,7 +1632,7 @@ async function importOwnContacts(
       const emails = normalizeEmails(splitList(row[cols.emailIdx]));
       const phones = splitList(row[cols.phoneIdx]);
       const tags = splitList(row[cols.tagsIdx]);
-      const custom = importProvenance(row[cols.sourceIdx], row[cols.basisIdx]);
+      const custom = importProvenance(row, cols);
       refuseCanaryFlag({ tags, custom });
       const named = [...new Set(splitList(row[companiesIdx]).map((id) => idOf(id, "company")))];
       if (named.length === 0) throw new CrmError("names no company");
@@ -1700,10 +1705,25 @@ async function importOwnContacts(
 
 const LAWFUL_BASES = new Set(["consent", "contract", "legitimate_interest", "legal_obligation"]);
 
-function importProvenance(source: string | undefined, basis: string | undefined): Record<string, string> {
+/** Entity types an import may state (plan PAR-20807 5.1: a sole trader needs consent where a company may not). */
+const ENTITY_TYPES = new Set(["company", "sole_trader", "unknown"]);
+
+type ProvenanceCols = { sourceIdx: number; basisIdx: number; countryIdx: number; entityIdx: number; icpIdx: number };
+
+/** The custom keys an import row sets; a value that does not fit is left out (as a bad lawful_basis always was). */
+export function importProvenance(row: readonly (string | undefined)[], cols: ProvenanceCols): Record<string, string> {
+  const at = (idx: number) => (idx < 0 ? "" : (row[idx] ?? "").trim());
   const out: Record<string, string> = {};
-  if (source?.trim()) out.import_source = source.trim().slice(0, 200);
-  if (basis && LAWFUL_BASES.has(basis.trim())) out.lawful_basis = basis.trim();
+  const source = at(cols.sourceIdx);
+  if (source) out.import_source = source.slice(0, 200);
+  const basis = at(cols.basisIdx);
+  if (LAWFUL_BASES.has(basis)) out.lawful_basis = basis;
+  const country = at(cols.countryIdx).toUpperCase();
+  if (/^[A-Z]{2}$/.test(country)) out.country = country;
+  const entity = at(cols.entityIdx).toLowerCase();
+  if (ENTITY_TYPES.has(entity)) out.entity_type = entity;
+  const icp = at(cols.icpIdx);
+  if (icp) out.icp_id = icp.slice(0, 200);
   return out;
 }
 

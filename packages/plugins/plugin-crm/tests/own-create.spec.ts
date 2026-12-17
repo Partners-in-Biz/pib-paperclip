@@ -244,6 +244,24 @@ describe("PAR-15264: import-contacts for a limited person", () => {
     expect(rows.contact_companies.filter((l) => l.contact_id === "ada" && l.account_id === "acme")).toHaveLength(1);
   });
 
+  it("keeps the outreach facts (country, entity_type, icp_id) on custom for his rows; a bad value is left out (PAR-20821)", async () => {
+    const { act, rows } = await world("enforce");
+    const out = await act("crm.import-contacts", {
+      csv: [
+        "name,emails,companies,source,lawful_basis,country,entity_type,icp_id",
+        "Nia N,nia@acme.co.za,acme,expo,legitimate_interest,za,Sole_Trader,icp-1",
+        "Omar O,omar@acme.co.za,acme,,,Narnia,partnership,",
+      ].join("\n"),
+    });
+    expect(out).toEqual({ created: 2, updated: 0 });
+    const custom = (name: string) => {
+      const value = rows.contacts.find((c) => c.name === name)!.custom;
+      return typeof value === "string" ? JSON.parse(value) : value;
+    };
+    expect(custom("Nia N")).toEqual({ import_source: "expo", lawful_basis: "legitimate_interest", country: "ZA", entity_type: "sole_trader", icp_id: "icp-1" });
+    expect(custom("Omar O")).toEqual({});
+  });
+
   it("a file with no companies column, a column he may not set, or too many rows is refused", async () => {
     const { act, snap } = await world("enforce");
     const before = snap();

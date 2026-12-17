@@ -19,6 +19,9 @@
  *     tags text[] NOT NULL DEFAULT '{}', account_ids text[] NOT NULL DEFAULT '{}',
  *     updated_at timestamptz NOT NULL, deleted boolean NOT NULL DEFAULT false);
  *   CREATE INDEX crm_contacts_company ON NS.crm_contacts (company_id, name);
+ *
+ * A consumer that passes `outreach: true` also adds, on crm_contacts:
+ *   country text, entity_type text, lawful_basis text, basis_source text, icp_id text (all nullable).
  */
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
 import type { ClientKind, ClientRef } from "./client-ref.js";
@@ -76,6 +79,19 @@ export interface CrmCompanyEvent {
   services?: string[] | null;
 }
 
+/**
+ * The facts an outbound email gate needs about a contact, from the CRM contact's custom fields (PAR-20821).
+ * Opt-in through `outreach`. `basisSource` is where the list came from (`custom.import_source`).
+ */
+export type CrmContactOutreach = {
+  /** ISO 3166-1 alpha-2, upper case. */
+  country: string | null;
+  entityType: string | null;
+  lawfulBasis: string | null;
+  basisSource: string | null;
+  icpId: string | null;
+};
+
 export interface CrmContactEvent {
   id: string;
   name: string;
@@ -85,6 +101,8 @@ export interface CrmContactEvent {
   tags: string[];
   accountIds: string[];
   updatedAt: string;
+  /** Absent from a CRM older than 0.65.0. */
+  outreach?: CrmContactOutreach | null;
 }
 
 export interface CrmCompanyRow {
@@ -127,6 +145,11 @@ export function registerCrmProjection(
      * Needed by paid-service plugins (Social, SEO, Ads, Campaigns) to gate client work on explicit opt-in.
      */
     companyServices?: boolean;
+    /**
+     * Also keep the outreach facts on crm_contacts (`country`, `entity_type`, `lawful_basis`, `basis_source`, `icp_id`);
+     * the consumer adds those text columns itself. Needed by Campaigns' email basis gate.
+     */
+    outreach?: boolean;
   } ={ companies: true, contacts: true },
 ): void {
   const guard = (label: string, fn: (event: PluginEvent) => Promise<void>) => async (event: PluginEvent) => {
@@ -191,6 +214,28 @@ export function registerCrmProjection(
     ctx.events.on(`plugin.${CRM_PLUGIN_ID}.contact.upserted`, guard("contact.upserted", async (event) => {
       const p = event.payload as CrmContactEvent;
       if (!p?.id || !event.companyId) return;
+      // An event without `outreach` (a CRM older than 0.65.0) leaves the stored facts as they are.
+      if (options.outreach === true && p.outreach !== undefined) {
+        const o = cleanContactOutreach(p.outreach);
+        await ctx.db.execute(
+          `INSERT INTO ${namespace}.crm_contacts (id, company_id, name, emails, phones, lifecycle, tags, account_ids, updated_at, deleted,
+             country, entity_type, lawful_basis, basis_source, icp_id)
+           VALUES ($1, $2, $3, ${textArrayParam(4)}, ${textArrayParam(5)}, $6, ${textArrayParam(7)}, ${textArrayParam(8)}, $9, false,
+             $10, $11, $12, $13, $14)
+           ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, emails = EXCLUDED.emails, phones = EXCLUDED.phones,
+             lifecycle = EXCLUDED.lifecycle, tags = EXCLUDED.tags, account_ids = EXCLUDED.account_ids,
+             updated_at = EXCLUDED.updated_at, deleted = false,
+             country = EXCLUDED.country, entity_type = EXCLUDED.entity_type, lawful_basis = EXCLUDED.lawful_basis,
+             basis_source = EXCLUDED.basis_source, icp_id = EXCLUDED.icp_id
+           WHERE ${namespace}.crm_contacts.updated_at <= EXCLUDED.updated_at`,
+          [
+            p.id, event.companyId, p.name, jsonList(p.emails), jsonList(p.phones), p.lifecycle ?? null, jsonList(p.tags), jsonList(p.accountIds), p.updatedAt,
+            o.country, o.entityType, o.lawfulBasis, o.basisSource, o.icpId,
+          ],
+        );
+        return;
+      }
+      // Without `outreach` this statement stays byte-identical to kit 0.40.1 (tests/crm-projection-outreach.spec.ts).
       await ctx.db.execute(
         `INSERT INTO ${namespace}.crm_contacts (id, company_id, name, emails, phones, lifecycle, tags, account_ids, updated_at, deleted)
          VALUES ($1, $2, $3, ${textArrayParam(4)}, ${textArrayParam(5)}, $6, ${textArrayParam(7)}, ${textArrayParam(8)}, $9, false)
@@ -216,6 +261,20 @@ export function cleanManagers(value: unknown): CrmCompanyManagers | null {
   const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
   const ids = Array.isArray(v.managerUserIds) ? v.managerUserIds.map(str).filter((x): x is string => x !== null) : [];
   return { ownerUserId: str(v.ownerUserId), managerUserIds: [...new Set(ids)] };
+}
+
+/** The outreach facts of an event, each null when missing or unreadable; a country is kept only as two letters, upper case. */
+export function cleanContactOutreach(value: unknown): CrmContactOutreach {
+  const v = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim().slice(0, 200) : null);
+  const country = str(v.country)?.toUpperCase() ?? null;
+  return {
+    country: country && /^[A-Z]{2}$/.test(country) ? country : null,
+    entityType: str(v.entityType),
+    lawfulBasis: str(v.lawfulBasis),
+    basisSource: str(v.basisSource),
+    icpId: str(v.icpId),
+  };
 }
 
 /** Normalized lowercase service keys from a CRM event or stored jsonb array. Empty array when unset (fail closed). */

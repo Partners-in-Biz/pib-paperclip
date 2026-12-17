@@ -149,6 +149,28 @@ describe.skipIf(!available)("wave 1 schema (postgres)", () => {
     expect((await q(`SELECT name, services FROM ${N}.crm_companies WHERE id = 'acme'`)).rows).toEqual([{ name: "Acme", services: ["campaigns"] }]);
   });
 
+  it("with outreach on (PAR-20821) the projection writes the five facts, clears them on null, and keeps them for an older CRM", async () => {
+    const handlers = new Map<string, (event: unknown) => Promise<void>>();
+    const ctx = { ...h.ctx, events: { on: (name: string, fn: (event: unknown) => Promise<void>) => handlers.set(name, fn) } } as unknown as PluginContext;
+    registerCrmProjection(ctx, N, { companies: true, contacts: true, companyManagers: true, companyServices: true, outreach: true });
+    const upsert = [...handlers.entries()].find(([name]) => name.endsWith(".contact.upserted"))![1];
+    const contact = (updatedAt: string, extra: Record<string, unknown>) =>
+      upsert({ companyId: CO, payload: { id: "p-out", name: "Dee", emails: ["dee@d.test"], phones: [], lifecycle: "lead", tags: [], accountIds: [], updatedAt, ...extra } });
+    const facts = async () =>
+      (await q(`SELECT country, entity_type, lawful_basis, basis_source, icp_id FROM ${N}.crm_contacts WHERE id = 'p-out'`)).rows[0] as ContactBasisRow;
+
+    await contact("2026-12-04T00:00:00Z", { outreach: { country: "gb", entityType: "sole_trader", lawfulBasis: "consent", basisSource: "expo", icpId: "icp2" } });
+    expect(mapContactBasis(await facts())).toEqual({ country: "GB", entityType: "sole_trader", lawfulBasis: "consent", basisSource: "expo", icpId: "icp2" });
+    // A CRM older than 0.65.0 sends no `outreach`: the facts stay.
+    await contact("2026-12-05T00:00:00Z", {});
+    expect((await facts()).country).toBe("GB");
+    // An older event never overwrites a newer row.
+    await contact("2026-12-01T00:00:00Z", { outreach: { country: "ZA" } });
+    expect((await facts()).country).toBe("GB");
+    await contact("2026-12-06T00:00:00Z", { outreach: null });
+    expect(await facts()).toEqual({ country: null, entity_type: null, lawful_basis: null, basis_source: null, icp_id: null });
+  });
+
   it("outreach_rules: one row per company and country, the regime check holds, and the mapper reads it", async () => {
     const add = (country: string, regime: string) =>
       exec(`INSERT INTO ${N}.outreach_rules (company_id, country, regime, notes, updated_by) VALUES ($1, $2, $3, $4, $5)`, [CO, country, regime, null, "user:peet"]);

@@ -810,7 +810,7 @@ export const CRM_TOOLS: PluginToolDeclaration[] = [
     displayName: "Import contacts",
     description: "Create contacts from CSV text. Only import people who agreed to hear from us or are existing clients (POPIA). Search first to avoid duplicates.",
     parametersSchema: schema(["csv"], {
-      csv: text("CSV with a header row: name, emails, phones, lifecycle, tags (only name is required). Separate several values with ;. A person working only on their own companies also needs a companies column on every row (company:<id>, separate several with ;); one bad row refuses the whole import."),
+      csv: text("CSV with a header row: name, emails, phones, lifecycle, tags, and optionally source, lawful_basis, country (two letters), entity_type (company, sole_trader, unknown), icp_id (only name is required). Separate several values with ;. A person working only on their own companies also needs a companies column on every row (company:<id>, separate several with ;); one bad row refuses the whole import."),
     }),
   },
   {

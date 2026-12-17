@@ -180,6 +180,10 @@ Core keeps sending the run's person in `onBehalfOfUserId` for older kits, also f
 * A spec (`tests/access-one-reader.spec.ts`) fails when a plugin's `src` reads core's person itself: `onBehalfOfUserId`, or the guard's caller form `onBehalfOf.userId` (also through a copy of `onBehalfOf`). Allowed: the reader, the kit guard (`guard.ts`, which judges the host's person by design), the Drive relay (`drive.ts`, which forwards the fields unread) and the test helper.
 * **No run lookup.** The guard's fallback for a core older than H3 (`actingPersonForRun`, `ACTING_PERSON_SQL`, `cachedActingPerson`) is removed. An agent the host sent no person for has none: refused, and `access.me` is closed. The kit no longer queries `heartbeat_runs`; plugins that list it in `coreReadTables` only for the guard can drop it in a later release.
 
+## Outreach facts in the CRM copy (0.41.0, PAR-20821)
+
+`registerCrmProjection(ctx, ns, { ..., outreach: true })` also keeps a contact's `country`, `entity_type`, `lawful_basis`, `basis_source` and `icp_id` on `crm_contacts` (the consumer adds those nullable text columns; Campaigns 028 has them). The CRM (0.65.0) sends them as `CrmContactEvent.outreach`; `cleanContactOutreach` keeps a country only as two upper-case letters and makes blanks null. `outreach: null` clears them; an event without `outreach` (an older CRM) leaves them alone. A consumer without the option gets the 0.40.1 contact upsert byte for byte (`tests/crm-projection-outreach.spec.ts`), so the other nine consumers behave the same when rebuilt. Release order (plan PAR-20807 N1): kit, CRM 0.65.0, then Campaigns 0.37.0; each step is safe on its own (an old CRM sends no `outreach`, an old Campaigns ignores it).
+
 ## Budgets and rules to keep
 
 * Skills stay <= 18,000 characters; the Cockpit manual <= 16,000. The Cockpit Operator skill sits at 17,944 against its own test's 17,950, so the shared asking section was rewritten to grow by 3 characters only. Any further growth of `ASKING_SECTION` needs room made in the Cockpit skills first (move reference material into the skill's references).
