@@ -27,10 +27,13 @@ export function useCanvasFiles(ctx: Ctx) {
 
   const uploadFiles = useCallback(async (files: File[], at?: { x: number; y: number }) => {
     let index = 0;
+    const keys: string[] = [];
+    const refusals: string[] = [];
     for (const file of files) {
       const result = await upload.current(file);
       const c = latest.current;
       if (!result.ok) {
+        refusals.push(`${result.name}: ${result.message}`);
         c.pushToast({ title: `${result.name}: ${result.message}`, tone: "warn" });
         continue;
       }
@@ -54,8 +57,10 @@ export function useCanvasFiles(ctx: Ctx) {
       });
       c.setSelectedNodeIds([key]);
       c.setTool("select");
+      keys.push(key);
       index += 1;
     }
+    return { keys, refusals };
   }, []);
 
   useEffect(() => {
