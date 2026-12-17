@@ -13,9 +13,10 @@ import { planningCanvasItemInputSchema, planningCanvasNodeFieldsSchema } from ".
 const AGENT = "11111111-1111-4111-8111-111111111111";
 
 describe("planning canvas blueprints (PAR-13941, C14)", () => {
-  it("has the seven built-ins, one per id", () => {
+  it("has the eleven built-ins, one per id", () => {
     expect(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => blueprint.id)).toEqual([...PLANNING_CANVAS_BLUEPRINT_IDS]);
-    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint"]);
+    expect(PLANNING_CANVAS_BLUEPRINT_IDS).toEqual(["sprint_plan", "okr_workshop", "roadmap", "retro", "launch_checklist", "agent_workflow_map", "ninety_day_sprint", "ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan"]);
+    expect(PLANNING_CANVAS_BLUEPRINTS.every((blueprint) => blueprint.category === "blueprint")).toBe(true);
   });
 
   describe.each(PLANNING_CANVAS_BLUEPRINTS.map((blueprint) => [blueprint.id, blueprint] as const))("%s", (_id, blueprint) => {
@@ -90,6 +91,14 @@ describe("planning canvas blueprints (PAR-13941, C14)", () => {
         items.flatMap((item) => (item.itemType === "node" ? [`${item.kind}:${item.title}`] : []));
       expect(titles(importMarkdownOutline(source))).toEqual(titles(blueprint.items));
     });
+  });
+
+  it.each(["ai_initiative_plan", "technical_solution_design", "ux_research", "org_plan"] as const)("%s has frames, stickies, a table and stays inside the caps", (id) => {
+    const blueprint = planningCanvasBlueprint(id)!;
+    const kinds = new Set(blueprint.items.flatMap((item) => (item.itemType === "node" ? [item.kind] : [])));
+    for (const kind of ["frame", "sticky", "table"]) expect(kinds.has(kind as never), kind).toBe(true);
+    expect(blueprint.items.length).toBeLessThanOrEqual(200);
+    expect(blueprint.issueKeys.length + 1).toBeLessThanOrEqual(PLANNING_CANVAS_BLUEPRINT_ISSUES_PER_CALL_MAX);
   });
 
   it("finds a blueprint by id, and nothing for an unknown id", () => {
