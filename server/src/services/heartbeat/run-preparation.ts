@@ -2868,6 +2868,7 @@ export async function buildPaperclipWakePayload(input: {
   const payload = {
     reason: readNonEmptyString(input.contextSnapshot.wakeReason),
     unblockOwnerAction: readNonEmptyString(input.contextSnapshot[UNBLOCK_ACTION_CONTEXT_KEY]),
+    reviewRecoveryInstruction: readNonEmptyString(input.contextSnapshot.reviewRecoveryInstruction),
     executionContinuation: input.contextSnapshot.executionContinuation ?? null,
     chatCompletionUpdates: input.contextSnapshot.chatCompletionUpdates ?? null,
     attachmentOmissions,

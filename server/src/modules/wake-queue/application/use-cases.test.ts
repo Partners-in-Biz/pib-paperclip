@@ -751,6 +751,35 @@ describe("releaseIssueExecution", () => {
     expect(transaction.queueImmediateRecoveryRun).toHaveBeenCalledTimes(1);
   });
 
+  // PAR-20791: a "PR merged" comment coalesced into the queued review retry. It
+  // replaced wakeReason but left retryReason, so the run was read as the spent
+  // retry and the issue was blocked 3 seconds after the reviewer's PASS.
+  it.each([
+    ["the bounded retry itself", "execution_review_participant_recovery", null, "blocked"],
+    ["a comment that coalesced into the retry", "issue_commented", null, "queued_review_participant_recovery"],
+    ["a due monitor that coalesced into the retry", "issue_monitor_due", null, "queued_review_participant_recovery"],
+    ["the retry with a monitor scheduled", "execution_review_participant_recovery", new Date("2026-12-17T20:00:00Z"), "released"],
+  ] as const)("settles a review run that ended without a decision: %s", async (_label, wakeReason, monitorNextCheckAt, outcome) => {
+    const transaction = createFakeTransaction();
+    const recovery = createFakeRecovery();
+    const release = createReleaseIssueExecution({
+      issueLock: createFakeIssueLock(createFakeHost(), transaction, {
+        ...ISSUE,
+        status: "in_review",
+        monitorNextCheckAt,
+        executionState: { status: "pending", currentParticipant: { type: "agent", agentId: RUN.agentId } },
+      }, {
+        ...RUN,
+        status: "succeeded",
+        contextSnapshot: { issueId: ISSUE.id, wakeReason, retryReason: "execution_review_participant_recovery" },
+      }),
+      recovery,
+    });
+    const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date("2026-12-17T19:54:48Z") });
+    expect(result.outcome.kind).toBe(outcome);
+    expect(recovery.escalateStrandedAssignedIssue).toHaveBeenCalledTimes(outcome === "blocked" ? 1 : 0);
+  });
+
   it("throws WakeQueueApplicationError with code responsible_user_unresolved for a recovery run, without queuing it", async () => {
     const transaction = createFakeTransaction();
     const host = createFakeHost({ resolveResponsibleUserId: vi.fn(async () => null) });

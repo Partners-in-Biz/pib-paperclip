@@ -4235,6 +4235,25 @@ describe("wake continuation comment ownership", () => {
   });
 });
 
+// PAR-20791: the host wrote this instruction into the run context, but no prompt showed it.
+describe("renderPaperclipWakePrompt review recovery instruction", () => {
+  const payload = {
+    reason: "execution_review_participant_recovery",
+    reviewRecoveryInstruction: "Submit the review decision now.",
+    issue: { id: "issue-x", identifier: "PAR-1", title: "Card spacing", status: "in_review", priority: "medium" },
+    commentIds: [],
+    comments: [],
+  };
+
+  it.each([false, true])("shows the reviewer how to close the stage (resumed session: %s)", (resumedSession) => {
+    expect(renderPaperclipWakePrompt(payload, { resumedSession })).toContain("- instruction: Submit the review decision now.");
+  });
+
+  it("adds no line without an instruction", () => {
+    expect(renderPaperclipWakePrompt({ ...payload, reviewRecoveryInstruction: null })).not.toContain("review decision");
+  });
+});
+
 // PAR-9390 AC 7: the named unblock owner sees the action and the owner line.
 describe("renderPaperclipWakePrompt unblock owner action", () => {
   const payload = {
