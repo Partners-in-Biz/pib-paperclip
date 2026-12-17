@@ -74,6 +74,11 @@ const manifest: PaperclipPluginManifestV1 = {
     slots: [
       { type: "page", id: "books-page", displayName: "Books & KDP", exportName: "BooksPage", routePath: "books" },
       { type: "sidebar", id: "books-sidebar", displayName: "Books & KDP", exportName: "BooksSidebar", order: 46 },
+      // Planning Canvas: the card of an embed node { plugin, type: <slot id>, assetId: <record id> }.
+      { type: "canvasNode", id: "card-book", displayName: "Book", exportName: "BookCanvasCard", entityCard: { kind: "book", search: true, related: true } },
+      { type: "canvasNode", id: "card-series", displayName: "Series", exportName: "SeriesCanvasCard", entityCard: { kind: "series", search: true, related: true } },
+      { type: "canvasNode", id: "card-niche", displayName: "Niche research", exportName: "NicheCanvasCard", entityCard: { kind: "niche", search: true, related: false } },
+      { type: "canvasNode", id: "card-pen-name", displayName: "Pen name", exportName: "PenNameCanvasCard", entityCard: { kind: "pen-name", search: true, related: true } },
     ],
   },
 };

@@ -902,3 +902,5 @@ function BooksSidebarEntry({ context }: PluginSidebarProps) {
     </a>
   );
 }
+
+export { BookCanvasCard, NicheCanvasCard, PenNameCanvasCard, SeriesCanvasCard } from "./canvas-card.js";

@@ -596,9 +596,9 @@ const plugin = definePlugin({
     // Watch Setup module switches (`modules.updated`) so companies with Books switched off are skipped.
     registerModuleWatch(ctx);
 
-    // --- Planning Canvas cards (`card-book`, `card-series`, `card-niche`) ---
+    // --- Planning Canvas cards (`card-book`, `card-series`, `card-niche`, `card-pen-name`) ---
     registerCanvasCards({
-      register: (key, handler) => g.action(key, handler),
+      register: g.action,
       kinds: bookCardKinds(ctx),
     });
 
