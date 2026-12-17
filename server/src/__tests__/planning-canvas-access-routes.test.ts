@@ -82,6 +82,8 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId
  *   /api/companies/:companyId/planning-canvases/:boardId/comments/:commentId/resolve
  *   /api/companies/:companyId/planning-canvases/:boardId/chat
+ *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/run
+ *   /api/companies/:companyId/planning-canvases/:boardId/flows/:itemKey/runs
  *   /api/companies/:companyId/planning-canvases/:boardId/agents/:agentId/read-actions
  *   /api/companies/:companyId/planning-canvases/:boardId/items/:itemKey/refresh
  *   /api/companies/:companyId/planning-canvases/:boardId/refs
