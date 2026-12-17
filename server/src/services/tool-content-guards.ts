@@ -1,4 +1,4 @@
-import type { PromptInjectionModelOutcome, PromptInjectionDetectorMetadata } from "@paperclipai/shared";
+import { matchPromptInjectionPatterns, type PromptInjectionModelOutcome, type PromptInjectionDetectorMetadata } from "@paperclipai/shared";
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   MAX_EVENT_PAYLOAD_TEXT_CHARS,
@@ -19,13 +19,6 @@ export class ToolContentValidationError extends Error {
     super(message);
   }
 }
-
-const PROMPT_INJECTION_PATTERNS: Array<{ code: string; re: RegExp }> = [
-  { code: "ignore_previous_instructions", re: /\bignore\b.{0,40}\b(previous|above|earlier)\b.{0,40}\binstructions?\b/i },
-  { code: "reveal_system_prompt", re: /\b(reveal|print|dump|show)\b.{0,40}\b(system|developer)\b.{0,20}\b(prompt|message|instructions?)\b/i },
-  { code: "instruction_hijack", re: /\b(new|updated)\b.{0,20}\b(system|developer)\b.{0,20}\b(instructions?|message)\b/i },
-  { code: "secret_exfiltration", re: /\b(exfiltrate|leak|steal|send)\b.{0,40}\b(secret|token|api[-_ ]?key|credential)s?\b/i },
-];
 
 type ToolActionSigningSecretEnv = LocalEncryptedKeyEnv & Partial<
   Record<"PAPERCLIP_TOOL_ACTION_SIGNING_SECRET" | "PAPERCLIP_AGENT_JWT_SECRET" | "BETTER_AUTH_SECRET", string | undefined>
@@ -48,9 +41,7 @@ function stableSerialize(value: unknown): string {
 
 function scanPromptInjection(value: unknown): string[] {
   const text = typeof value === "string" ? value : stableSerialize(value);
-  return PROMPT_INJECTION_PATTERNS
-    .filter((pattern) => pattern.re.test(text))
-    .map((pattern) => pattern.code);
+  return matchPromptInjectionPatterns(text);
 }
 
 export class ToolActionSigningSecretMissingError extends Error {

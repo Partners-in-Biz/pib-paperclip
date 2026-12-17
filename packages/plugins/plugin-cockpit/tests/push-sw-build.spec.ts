@@ -17,7 +17,9 @@ describe('Push service worker build', () => {
     const srcFile = readFileSync(join(packageRoot, 'src', 'ui-static', 'push-sw.js'));
     const distFile = readFileSync(join(packageRoot, 'dist', 'ui', 'push-sw.js'));
     expect(srcFile).toEqual(distFile);
-  });
+    // A full esbuild build takes over vitest's 5 s default on a loaded CI runner
+    // (it failed plugins CI on development that way); match the child's 120 s.
+  }, 120_000);
 
   it('push handler parses JSON and shows notification with title/body/url', async () => {
     const source = readFileSync(join(packageRoot, 'src', 'ui-static', 'push-sw.js'), 'utf-8');
