@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PLANNING_CANVAS_LIMITS, type CanvasShapeVariant, type PlanningCanvasItemInput } from "./types/planning-canvas.js";
+import { PLANNING_CANVAS_LIMITS, type CanvasShapeVariant, type PlanningCanvasConnectorEnd, type PlanningCanvasItemInput } from "./types/planning-canvas.js";
 
 /**
  * Planning Canvas import (plan PAR-13925 sections G and L, C9). Turns a small
@@ -13,7 +13,7 @@ import { PLANNING_CANVAS_LIMITS, type CanvasShapeVariant, type PlanningCanvasIte
  * heading, is an error.
  *
  * Mermaid: `flowchart|graph [TD|TB|LR|RL|BT]`; nodes `A`, `A[t]`, `A(t)`,
- * `A{t}`, `A((t))`; edges `-->`, `---`, `-.->`, `==>` with optional `|label|`,
+ * `A{t}`, `A((t))`, `A([t])`, `A[[t]]`, `A[(t)]`, `A{{t}}`, `A[/t/]`; edges `-->`, `---`, `-.->`, `-.-`, `==>`, `--o`, `--x` with optional `|label|`,
  * chained (`A --> B --> C`); `subgraph id [title]` ... `end` becomes a frame.
  * `%%` comment lines and `;` line endings are ignored.
  */
@@ -128,16 +128,38 @@ export function importMarkdownOutline(source: string, options: PlanningCanvasImp
 // ---------------------------------------------------------------------------
 
 type Direction = "TD" | "TB" | "LR" | "RL" | "BT";
-interface MNode { id: string; text: string; shape: "rect" | "round" | "diamond" | "circle"; group: number | null }
-interface MEdge { from: string; to: string; label?: string; dashed: boolean }
+type MShape = CanvasShapeVariant | "round";
+interface MNode { id: string; text: string; shape: MShape; group: number | null }
+interface MEdge { from: string; to: string; label?: string; dashed: boolean; endEnd?: PlanningCanvasConnectorEnd }
 interface MGroup { id: string; title: string; parent: number | null }
 
 const ID = /[A-Za-z_][A-Za-z0-9_]*/y;
-const EDGE = /\s*(-\.->|-->|---|==>)\s*(?:\|([^|]*)\|\s*)?/y;
+const EDGE = /\s*(-\.->|-\.-|-->|---|==>|--o|--x)\s*(?:\|([^|]*)\|\s*)?/y;
 
+/** Flowchart edge operator to the connector end it draws (`-->` is the default arrow). */
+const EDGE_END: Record<string, PlanningCanvasConnectorEnd | undefined> = { "---": "none", "-.-": "none", "--o": "open", "--x": "diamond_filled" };
+
+/**
+ * Node brackets, longest first. Mermaid has no exact match for some variants, so these are the
+ * 14b pairs: `([ ])` stadium, `[[ ]]` subroutine, `[( )]` cylinder, `(( ))` circle, `{{ }}` hexagon,
+ * `[/ /]` parallelogram. `( )` stays the rounded pill.
+ */
+const NODE_BRACKETS: Array<[string, string, MShape]> = [
+  ["([", "])", "stadium"], ["[[", "]]", "subroutine"], ["[(", ")]", "cylinder"], ["((", "))", "circle"],
+  ["{{", "}}", "hexagon"], ["[/", "/]", "parallelogram"], ["[", "]", "rect"], ["(", ")", "round"], ["{", "}", "diamond"],
+];
+
+const ENTITY = /#(?:(\d{1,6})|(quot|lt|gt|amp));/g;
+
+/** Undo the `#35;` and `#quot;` entities the exporter writes so a label survives a round trip. */
 function unquote(text: string) {
   const t = text.trim();
-  return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
+  const body = t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
+  return body.replace(ENTITY, (whole, code?: string, name?: string) => {
+    if (name) return ({ quot: '"', lt: "<", gt: ">", amp: "&" } as const)[name as "quot"];
+    const n = Number(code);
+    return n > 0 && n < 0x10ffff ? String.fromCodePoint(n) : whole;
+  });
 }
 
 export function importMermaidFlowchart(source: string, options: PlanningCanvasImportOptions = {}): PlanningCanvasItemInput[] {
@@ -151,7 +173,7 @@ export function importMermaidFlowchart(source: string, options: PlanningCanvasIm
   const stack: number[] = [];
   let count = 0;
 
-  const declare = (id: string, text: string | null, shape: MNode["shape"] | null, line: number) => {
+  const declare = (id: string, text: string | null, shape: MShape | null, line: number) => {
     if (id.length > ID_MAX) throw new PlanningCanvasImportError(line, `node id \`${clip(id, 20)}\` is longer than ${ID_MAX} characters`);
     const group = stack.length ? stack[stack.length - 1]! : null;
     const existing = nodes.get(id);
@@ -195,10 +217,12 @@ export function importMermaidFlowchart(source: string, options: PlanningCanvasIm
       if (!m) return fail(`expected a node id at column ${pos + 1}`);
       pos = ID.lastIndex;
       const rest = text.slice(pos);
-      const shapes: Array<[string, string, MNode["shape"]]> = [["((", "))", "circle"], ["[", "]", "rect"], ["(", ")", "round"], ["{", "}", "diamond"]];
-      for (const [open, close, shape] of shapes) {
+      for (const [open, close, shape] of NODE_BRACKETS) {
         if (!rest.startsWith(open)) continue;
-        const end = rest.indexOf(close, open.length);
+        // A quoted label may hold the closing characters; look for them after the closing quote.
+        const quoted = rest[open.length] === '"' ? rest.indexOf('"', open.length + 1) : -1;
+        const end = rest.indexOf(close, quoted > 0 ? quoted + 1 : open.length);
+        if (end < 0 && open.length > 1) continue;
         if (end < 0) return fail(`unclosed \`${open}\``);
         const label = unquote(rest.slice(open.length, end));
         if (label === "") return fail("empty node text");
@@ -219,7 +243,8 @@ export function importMermaidFlowchart(source: string, options: PlanningCanvasIm
       const next = readNode();
       const label = e[2]?.trim();
       count = countItem(count, line);
-      edges.push({ from: prev, to: next, dashed: e[1] === "-.->", ...(label ? { label: clip(label, 120) } : {}) });
+      const endEnd = EDGE_END[e[1]!];
+      edges.push({ from: prev, to: next, dashed: e[1] === "-.->" || e[1] === "-.-", ...(endEnd ? { endEnd } : {}), ...(label ? { label: clip(label, 120) } : {}) });
       prev = next;
     }
   });
@@ -276,7 +301,7 @@ export function importMermaidFlowchart(source: string, options: PlanningCanvasIm
   for (const n of nodes.values()) {
     const p = place.get(n.id)!;
     grow(n.group, p.x, p.y, NODE_W, NODE_H);
-    const shape: CanvasShapeVariant | undefined = n.shape === "round" || n.shape === "circle" ? "pill" : n.shape === "diamond" ? "diamond" : undefined;
+    const shape: CanvasShapeVariant | undefined = n.shape === "round" ? "pill" : n.shape === "rect" ? undefined : n.shape;
     nodeItems.push({
       itemType: "node", key: keyOf(n.id), kind: shape ? "shape" : "sticky", x: p.x, y: p.y, width: NODE_W, height: NODE_H,
       zIndex: groups.length + 1, color: n.shape === "diamond" ? "amber" : "yellow", title: clip(n.text, 300), content: "", ...(shape ? { shape } : {}),
@@ -289,7 +314,7 @@ export function importMermaidFlowchart(source: string, options: PlanningCanvasIm
   });
   items.push(...nodeItems);
   edges.forEach((e, i) => {
-    items.push({ itemType: "connector", key: `${prefix}-e${i + 1}`, fromKey: keyOf(e.from), toKey: keyOf(e.to), ...(e.label ? { label: e.label } : {}), ...(e.dashed ? { dashed: true } : {}) });
+    items.push({ itemType: "connector", key: `${prefix}-e${i + 1}`, fromKey: keyOf(e.from), toKey: keyOf(e.to), ...(e.label ? { label: e.label } : {}), ...(e.dashed ? { dashed: true } : {}), ...(e.endEnd ? { endEnd: e.endEnd } : {}) });
   });
   return items;
 }
