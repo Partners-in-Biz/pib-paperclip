@@ -67,6 +67,14 @@ A `markdown` node holds the text (max 50,000 characters).
 }
 ```
 
+### Doc actions
+
+The board chat sends these as one message each. Read the keys in `context` (`?keys=<key>`) before you write.
+
+- **Board to doc** (no `context`, or a `frameKey`): read the board, or the frame's nodes, and add ONE `markdown` node with a clear document. Do not change or delete the existing nodes.
+- **Rewrite, grammar, translate (Afrikaans included), tone** (`itemKeys` of `markdown` nodes): edit each node's `data.markdown` in place with a `set` op. Keep the headings, links and tables. Never write raw HTML, and keep the text under 50,000 characters.
+- Built-in doc templates (meeting notes, one-pager, PRD, retro summary) are plain markdown nodes the user inserts from the tool rail. Fill them in; do not rename their headings.
+
 ## slides: frames with `slideOrder`
 
 Each slide is a `frame`. `slideOrder` (0, 1, 2 ...) sets the order and is allowed on frames only. Put the slide's nodes inside the frame bounds.

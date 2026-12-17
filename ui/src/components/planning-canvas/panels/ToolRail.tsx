@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
+import { BookText, ArrowRight, Frame, Globe, Hand, Keyboard, Link2, ListTree, MessageSquare, MousePointer2, FileText, Table2, Columns3, CalendarRange, NotebookPen, Pen, Presentation, Shapes, StickyNote, Type, X } from "lucide-react";
 import { type CanvasController } from "@/components/planning-canvas/state/useCanvasController";
+import { DocTemplateMenu } from "@/components/planning-canvas/panels/DocTemplateMenu";
 import { FileUploadButton } from "@/components/planning-canvas/files/FileUploadButton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -86,11 +87,13 @@ export function ToolRail({ c }: { c: CanvasController }) {
     insertWebLinkNode,
   } = c;
   const [webLinkOpen, setWebLinkOpen] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   // Under 768 px the rail is a bottom sheet (C19): a horizontal strip pinned to the bottom edge.
   // The URL field sits outside the rail: the strip scrolls sideways there and would clip it.
   return (
     <>
     {webLinkOpen ? <WebLinkField insertWebLinkNode={insertWebLinkNode} onClose={() => setWebLinkOpen(false)} /> : null}
+    {docsOpen ? <DocTemplateMenu onPick={(seed) => insertTypedNode("markdown", seed)} onClose={() => setDocsOpen(false)} /> : null}
     <div
       role="toolbar"
       aria-label="Canvas tools"
@@ -157,6 +160,19 @@ export function ToolRail({ c }: { c: CanvasController }) {
           <Icon className="size-4" />
         </button>
       ))}
+      <button
+        type="button"
+        title="Add a doc from a template"
+        aria-label="Doc templates"
+        aria-pressed={docsOpen}
+        onClick={() => setDocsOpen((o) => !o)}
+        className={cn(
+          "flex size-9 shrink-0 max-md:size-11 items-center justify-center rounded-lg transition-colors",
+          docsOpen ? "bg-foreground text-background shadow-xs" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+        )}
+      >
+        <BookText className="size-4" />
+      </button>
       <button
         type="button"
         title="Add web link or YouTube video"
