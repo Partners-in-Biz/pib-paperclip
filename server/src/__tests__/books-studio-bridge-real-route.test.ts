@@ -15,7 +15,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { createAccessGuard } from "../../../packages/plugins/pib-plugin-kit/src/access/guard.js";
 import { PERMISSION_DENIED } from "../../../packages/plugins/pib-plugin-kit/src/access/refusal.js";
 import { BOOKS_ACCESS_TABLE } from "../../../packages/plugins/plugin-books/src/access-table.js";
-import { registerStudioActions, STUDIO_PERSON_ONLY } from "../../../packages/plugins/plugin-books/src/studio.js";
+import { registerStudioActions, STUDIO_GENERATE_OFF, STUDIO_PERSON_ONLY } from "../../../packages/plugins/plugin-books/src/studio.js";
 import { registerStudioBridge, DEFAULT_BRIDGE_DEPS, type BridgeDeps } from "../../../packages/plugins/plugin-studio/src/bridge-route.js";
 import type { AssetRow } from "../../../packages/plugins/plugin-studio/src/assets.js";
 import { StudioError } from "../../../packages/plugins/plugin-studio/src/errors.js";
@@ -26,6 +26,8 @@ import { StudioError } from "../../../packages/plugins/plugin-studio/src/errors.
  * board, an agent key and a run token. The stand-in Books worker runs the real Books access guard and the real
  * `registerStudioActions`; its emits go over an in-process bus, stamped `plugin.<emitter>.<name>` as the host does, to
  * the real Studio bridge route. Only the database rows (Books' row client, Studio's asset table) are in memory.
+ * PAR-20679 adds the spend actions: the `studioGenerateFromBooks` switch, one Studio generate per confirm, and the
+ * same person-only and restriction refusals on `studio.estimate` and `studio.generate`.
  */
 
 const failRead = vi.hoisted(() => ({ on: false }));
@@ -73,6 +75,10 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
   /** Every plugin event on the bus, by its host-stamped type. */
   const events: string[] = [];
   const links: Array<{ assetId: string; type: string; targetId: string }> = [];
+  const generated: Array<{ request: Record<string, unknown>; actor: Record<string, unknown> & { bridge?: { requestId: string } } }> = [];
+  const seen = new Map<string, Record<string, unknown>>();
+  /** The `studioGenerateFromBooks` switch. */
+  let generateOn = false;
   /** An older host: the action arrives without the acting-person fields. */
   let olderHost = false;
 
@@ -109,6 +115,15 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
     linkedTargets: async () => [],
     addLink: async (_c, _co, assetId, type, targetId) => void links.push({ assetId, type, targetId }),
     imageModels: async () => [{ id: "soul", label: "Soul", ratios: [], resolutions: [], maxRefs: 0 }],
+    // Spend (PAR-20679): the page path itself is covered by plugin-studio's bridge-generate.pg.spec; here, what reaches it.
+    estimate: async (_c, _co, req) => ({ model: req.model, batchSize: 1, creditsEach: 0.5, creditsTotal: 0.5, monthlyCap: 100, usedThisMonth: 0, remaining: 100 }),
+    generate: async (_c, _co, req, actor) => {
+      generated.push({ request: req, actor });
+      const out = { groupId: `g-${generated.length}`, generationIds: [`gen-${generated.length}`], model: req.model, batchSize: 1, status: "queued", creditsReserved: 0.5 };
+      if (actor.bridge) seen.set(actor.bridge.requestId, out);
+      return out;
+    },
+    replay: async (_c, _co, requestId) => (seen.has(requestId) ? { ...seen.get(requestId)!, replayed: true } : null),
   };
 
   // ── Books: the real guard over the real access table, and the real studio actions. ──
@@ -186,6 +201,7 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
     const guard = createAccessGuard(booksCtx, { pluginKey: BOOKS, table: BOOKS_ACCESS_TABLE });
     registerStudioActions(booksCtx, (key, handler) => guard.action(key, handler), {
       clientOf: async (_c, _co, target) => (`${target.type}:${target.id}` in ROWS ? ROWS[`${target.type}:${target.id}`] : undefined),
+      generateEnabled: async () => generateOn,
     });
     app = mount("authenticated");
     localApp = mount("local_trusted");
@@ -203,6 +219,9 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
     failRead.on = false;
     events.length = 0;
     links.length = 0;
+    generated.length = 0;
+    seen.clear();
+    generateOn = false;
     workerManager.call.mockClear();
   });
 
@@ -215,6 +234,44 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
   const BOOK = { target: { type: "book", id: "b-acme" } };
   const PEN_OWN = { target: { type: "pen_name", id: "pn-own" } };
   const studioRequests = () => events.filter((e) => e.startsWith(`plugin.${BOOKS}.studio.`));
+  const ALL_KEYS = ["studio.assets", "studio.asset-urls", "studio.link", "studio.models", "studio.estimate", "studio.generate"];
+  const REQ = { model: "higgsfield-ai/soul/v2/standard", prompt: "A lighthouse cover" };
+  const anyParams = { ...BOOK, assetIds: ["acme1"], assetId: "acme1", request: REQ, expectedCredits: 0.5, requestId: randomUUID() };
+
+  it("switch off: studio.generate is refused before anything is emitted; the free estimate still answers", async () => {
+    sessionUser = O;
+    const off = await call("studio.generate", { ...BOOK, request: REQ, expectedCredits: 0.5, requestId: randomUUID() });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    expect(off.body.data).toMatchObject({ ok: false, refused: true, code: STUDIO_GENERATE_OFF });
+    expect(studioRequests()).toEqual([]);
+    expect(generated).toEqual([]);
+    const est = await call("studio.estimate", { ...BOOK, request: REQ });
+    expect(est.body.data).toMatchObject({ creditsTotal: 0.5, monthlyCap: 100 });
+    expect(studioRequests()).toEqual([`plugin.${BOOKS}.studio.estimate-requested`]);
+  });
+
+  it("switch on: a confirm pressed twice reaches Studio's generate once; the retry replays; the client is the book's", async () => {
+    sessionUser = O;
+    generateOn = true;
+    const requestId = randomUUID();
+    const first = await call("studio.generate", { ...BOOK, request: REQ, expectedCredits: 0.5, requestId, client: "company:globex" });
+    const again = await call("studio.generate", { ...BOOK, request: REQ, expectedCredits: 0.5, requestId });
+    expect(first.body.data).toMatchObject({ groupId: "g-1", replayed: false });
+    expect(again.body.data).toMatchObject({ groupId: "g-1", replayed: true });
+    expect(generated).toHaveLength(1);
+    expect(generated[0]!.request).toMatchObject({ model: REQ.model, client: "company:acme" });
+    expect(generated[0]!.actor).toMatchObject({ userId: O, issueId: null, projectId: null, restriction: "unrestricted", expectedCredits: 0.5, bridge: { requestId: requestId.replace(/-/g, ""), linkTargetType: "book", linkTargetId: "b-acme" } });
+  });
+
+  it("switch on: a restricted member can't generate client work; a confirm without a request id is refused", async () => {
+    generateOn = true;
+    sessionUser = R;
+    const res = await call("studio.generate", { ...BOOK, request: REQ, expectedCredits: 0.5, requestId: randomUUID() });
+    expect(res.body.data).toMatchObject({ ok: false, refused: true, code: "restricted" });
+    sessionUser = O;
+    expect((await call("studio.generate", { ...BOOK, request: REQ, expectedCredits: 0.5 })).body.data).toMatchObject({ ok: false, refused: true, code: "bad_request" });
+    expect(generated).toEqual([]);
+  });
 
   it("session user (owner): assets of the book's client, with links; the request went out stamped as Books", async () => {
     sessionUser = O;
@@ -272,8 +329,9 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
     failRead.on = false;
     sessionUser = O;
     olderHost = true;
-    for (const key of ["studio.assets", "studio.asset-urls", "studio.link", "studio.models"]) {
-      const res = await call(key, { ...BOOK, assetIds: ["acme1"], assetId: "acme1" });
+    generateOn = true;
+    for (const key of ALL_KEYS) {
+      const res = await call(key, anyParams);
       expect(res.body.data, key).toMatchObject({ ok: false, refused: true, code: "MEMBER_RESTRICTION_UNAVAILABLE" });
     }
     expect(studioRequests()).toEqual([]);
@@ -287,8 +345,9 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
   });
 
   it("agent key: refused as person-only on every studio action, nothing emitted", async () => {
-    for (const key of ["studio.assets", "studio.asset-urls", "studio.link", "studio.models"]) {
-      const res = await call(key, { ...BOOK, assetIds: ["acme1"], assetId: "acme1" }, { headers: bearer(id.key!) });
+    generateOn = true;
+    for (const key of ALL_KEYS) {
+      const res = await call(key, anyParams, { headers: bearer(id.key!) });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(res.body.data, key).toMatchObject({ ok: false, refused: true, code: STUDIO_PERSON_ONLY });
     }
@@ -297,8 +356,9 @@ const asset = (id: string, client: { kind: string; ref: string } | null): AssetR
 
   it("run JWT: refused, nothing emitted (the guard refuses a run it can't tie to one person first; else person-only)", async () => {
     const token = createLocalAgentJwt(id.agent!, id.co!, "process", id.run!, O)!;
-    for (const key of ["studio.assets", "studio.asset-urls", "studio.link", "studio.models"]) {
-      const res = await call(key, { ...BOOK, assetIds: ["acme1"], assetId: "acme1" }, { headers: { ...bearer(token), "x-paperclip-run-id": id.run! } });
+    generateOn = true;
+    for (const key of ALL_KEYS) {
+      const res = await call(key, anyParams, { headers: { ...bearer(token), "x-paperclip-run-id": id.run! } });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(res.body.data, key).toMatchObject({ ok: false, refused: true });
       expect([PERMISSION_DENIED, STUDIO_PERSON_ONLY], key).toContain(res.body.data.code);

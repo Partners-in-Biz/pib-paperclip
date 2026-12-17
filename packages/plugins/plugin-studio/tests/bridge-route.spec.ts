@@ -89,6 +89,10 @@ function world(opts: { members?: Member[] } = {}) {
     linkedTargets: async (_ctx, _co, ids) => links.filter((l) => ids.includes(l.asset_id)),
     addLink: async (_ctx, _co, assetId, type, targetId) => void links.push({ asset_id: assetId, target_type: type, target_id: targetId }),
     imageModels: async () => [{ id: "soul", label: "Soul v2 (image)", ratios: ["1:1"], resolutions: ["1k"], maxRefs: 0 }],
+    // Spend runs against real Postgres in bridge-generate.pg.spec.ts.
+    estimate: async () => ({ model: "soul", creditsTotal: 1 }),
+    generate: async () => ({ groupId: "g", generationIds: ["g1"] }),
+    replay: async () => null,
   };
   const studio = ctxFor(STUDIO_PLUGIN_ID);
   registerStudioBridge(studio, deps);
@@ -122,7 +126,9 @@ describe("event names", () => {
     expect(bridgeOpOf("plugin.partnersinbiz.books.studio.assets-requested", BOOKS)).toBe("assets");
     expect(bridgeOpOf("plugin.partnersinbiz.books.studio.asset-urls-requested", BOOKS)).toBe("asset-urls");
     expect(bridgeOpOf("plugin.partnersinbiz.books.studio.assets-requested.x", BOOKS)).toBeNull();
-    expect(bridgeOpOf("plugin.partnersinbiz.books.studio.generate-requested", BOOKS)).toBeNull();
+    expect(bridgeOpOf("plugin.partnersinbiz.books.studio.generate-requested", BOOKS)).toBe("generate");
+    expect(bridgeOpOf("plugin.partnersinbiz.books.studio.estimate-requested", BOOKS)).toBe("estimate");
+    expect(bridgeOpOf("plugin.partnersinbiz.books.studio.delete-requested", BOOKS)).toBeNull();
     expect(bridgeOpOf("plugin.partnersinbiz.social.studio.assets-requested", BOOKS)).toBeNull();
   });
 
