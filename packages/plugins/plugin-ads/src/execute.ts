@@ -23,7 +23,7 @@ import { ProviderError } from "./providers/http.js";
 import type { GoogleAppSettings } from "./providers/google-app.js";
 import type { GoogleVideoSettings } from "./providers/google-video.js";
 import type { GoogleVideoAd } from "./providers/google-video-ad.js";
-import type { AccountRef } from "./providers/types.js";
+import type { AccountRef, PromotedObject } from "./providers/types.js";
 import type { CampaignTarget } from "./proposal-input.js";
 import { providerEnv, type AdsRuntime } from "./runtime.js";
 import { reviewStands, signoffState } from "./signoffs.js";
@@ -55,6 +55,8 @@ export function additionFromPayload(p: Pick<ProposalRow, "kind" | "payload">): S
   if (p.kind === "change_budget") return x.campaignStatus === "active" ? { dailyMinor: Math.max(0, Number(x.newDailyBudgetMinor) - Number(x.currentDailyBudgetMinor)) } : null;
   if (p.kind === "resume_campaign") return { dailyMinor: ((x.targets as CampaignTarget[]) ?? []).reduce((sum, t) => sum + (t.dailyBudgetMinor ?? 0), 0) };
   if (p.kind === "create_ad_set") {
+    // Under a campaign budget (CBO) the ad set has none and adds nothing: the campaign's daily budget spends, counted on its resume.
+    if (x.lifetimeBudgetMinor === null || x.lifetimeBudgetMinor === undefined) return { dailyMinor: 0 };
     const days = Number(x.plannedDays) || 1;
     return { dailyMinor: Math.ceil(Number(x.lifetimeBudgetMinor) / days), fromDay: (x.startDate as string | null) ?? null, toDay: (x.endDate as string | null) ?? null };
   }
@@ -195,13 +197,14 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
         const created = await t.provider.createAdSet(t.env, t.token, t.ref, {
           campaignExternalId: String(payload.campaignExternalId),
           name: String(payload.name),
-          lifetimeBudgetMinor: Number(payload.lifetimeBudgetMinor),
-          startDate: String(payload.startDate),
-          endDate: String(payload.endDate),
+          lifetimeBudgetMinor: payload.lifetimeBudgetMinor === null || payload.lifetimeBudgetMinor === undefined ? null : Number(payload.lifetimeBudgetMinor),
+          startDate: (payload.startDate as string | null) ?? null,
+          endDate: (payload.endDate as string | null) ?? null,
           optimizationGoal: String(payload.optimizationGoal),
           billingEvent: String(payload.billingEvent),
           targeting: payload.targeting as any,
           publisherPlatforms: (payload.publisherPlatforms as string[] | null) ?? undefined,
+          ...(payload.promotedObject ? { promotedObject: payload.promotedObject as PromotedObject } : {}),
           status: "PAUSED",
         });
         results.push({ what: `Created "${created.name}" (paused)`, ok: true, externalId: created.externalId });
@@ -215,6 +218,7 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
           link: String(payload.link),
           headline: String(payload.headline),
           body: String(payload.body),
+          ...(payload.caption ? { caption: String(payload.caption) } : {}),
           cta: String(payload.cta),
         });
         results.push({ what: `Created creative "${created.name}"`, ok: true, externalId: created.externalId });
@@ -267,8 +271,13 @@ export async function executeProposal(rt: AdsRuntime, actor: ExecuteActor, input
         results.push({ what: `Added ${added.added} keyword${added.added === 1 ? "" : "s"} (paused)`, ok: true, externalId: String(p.payload.adGroupExternalId) });
       } else {
         const status = p.kind === "pause_campaign" ? "paused" : "active";
+        // A resume switches the campaign's paused ad sets and ads on first (they are all created PAUSED), then the campaign last: a failure
+        // part-way leaves the campaign paused, so nothing delivers. The same approval covers both; under CBO the children spend only the
+        // campaign's checked daily budget (PAR-20655).
+        const children = status === "active" && t.provider.activateCampaignChildren ? await t.provider.activateCampaignChildren(t.env, t.token, t.ref, t.target!.campaignExternalId) : null;
         await t.provider.setCampaignStatus(t.env, t.token, t.ref, t.target!.campaignExternalId, status);
-        results.push({ what: `${status === "paused" ? "Paused" : "Resumed"} "${t.target!.campaignName}"`, ok: true, externalId: t.target!.campaignExternalId });
+        const switched = children && (children.adSets.length || children.ads.length) ? ` with ${children.adSets.length} ad set${children.adSets.length === 1 ? "" : "s"} and ${children.ads.length} ad${children.ads.length === 1 ? "" : "s"} switched on` : "";
+        results.push({ what: `${status === "paused" ? "Paused" : "Resumed"} "${t.target!.campaignName}"${switched}`, ok: true, externalId: t.target!.campaignExternalId });
       }
     } catch (error) {
       if (error instanceof ProviderError && error.tokenInvalid) {
