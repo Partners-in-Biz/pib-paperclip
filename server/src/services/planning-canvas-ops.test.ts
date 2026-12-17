@@ -552,6 +552,81 @@ databaseSuite("planning canvas ops engine (real PostgreSQL)", () => {
     });
   });
 
+  describe("wave 3 seam rollback (PAR-20549): stored values this build no longer validates", () => {
+    const base = { x: 0, y: 0, width: 200, height: 120, zIndex: 1, color: "yellow", content: "" };
+    async function seed(target: { companyId: string; boardId: string }, key: string, kind: string, extra: Record<string, unknown>) {
+      await db.insert(planningCanvasItems).values({
+        companyId: target.companyId,
+        boardId: target.boardId,
+        itemKey: key,
+        itemType: "node",
+        kind: kind as never,
+        data: { ...base, kind, title: key, ...extra } as never,
+        zIndex: 1,
+        version: 1,
+        fieldVersions: {},
+        revision: 1,
+      });
+    }
+    async function exerciseGeometry(target: { companyId: string; boardId: string }, key: string) {
+      expect((await apply(target, [{ op: "update", key, set: { x: 50, y: 60 } }])).results[0]).toMatchObject({ status: "applied" });
+      expect((await apply(target, [{ op: "update", key, set: { width: 300, height: 90 } }])).results[0]).toMatchObject({ status: "applied" });
+      expect((await apply(target, [{ op: "update", key, baseVersion: 1, set: { title: "x" } }])).results[0]).toMatchObject({ status: "rejected" });
+      expect((await apply(target, [{ op: "delete", key }])).results[0]).toMatchObject({ status: "applied" });
+      expect((await apply(target, [{ op: "restore", key }])).results[0]).toMatchObject({ status: "applied" });
+      const [row] = await db.select().from(planningCanvasItems).where(and(eq(planningCanvasItems.boardId, target.boardId), eq(planningCanvasItems.itemKey, key)));
+      expect(row!.data).toMatchObject({ x: 50, y: 60, width: 300, height: 90 });
+      expect(row!.deletedAt).toBeNull();
+    }
+
+    it("a shape variant no longer in the list", async () => {
+      const b = await board();
+      await seed(b, "s1", "shape", { shape: "bpmn_future" });
+      await exerciseGeometry(b, "s1");
+    });
+
+    it("a computed column type no longer in the list", async () => {
+      const b = await board();
+      await seed(b, "t1", "table", {
+        data: { columns: [{ id: "c1", name: "A", type: "number" }, { id: "c2", name: "B", type: "computed_future", computed: { fn: "sum", args: ["c1"] } }], rows: [] },
+      });
+      await exerciseGeometry(b, "t1");
+    });
+
+    it("a flow kind no longer in the list", async () => {
+      const b = await board();
+      await seed(b, "f1", "flow", { data: { steps: ["a"] } });
+      const mutable = PLANNING_CANVAS_NODE_KINDS as unknown as string[];
+      const index = mutable.indexOf("flow");
+      mutable.splice(index, 1);
+      try {
+        await exerciseGeometry(b, "f1");
+      } finally {
+        mutable.splice(index, 0, "flow");
+      }
+    });
+
+    it("a connector end no longer in the list still deletes and restores; content update is refused", async () => {
+      const b = await board();
+      await apply(b, [node("a"), node("b")]);
+      await db.insert(planningCanvasItems).values({
+        companyId: b.companyId,
+        boardId: b.boardId,
+        itemKey: "cx",
+        itemType: "connector",
+        kind: null,
+        data: { fromKey: "a", toKey: "b", endEnd: "future_end" } as never,
+        zIndex: null,
+        version: 1,
+        fieldVersions: {},
+        revision: 1,
+      });
+      expect((await apply(b, [{ op: "update", key: "cx", baseVersion: 1, set: { label: "x" } }])).results[0]).toMatchObject({ status: "rejected" });
+      expect((await apply(b, [{ op: "delete", key: "cx" }])).results[0]).toMatchObject({ status: "applied" });
+      expect((await apply(b, [{ op: "restore", key: "cx" }])).results[0]).toMatchObject({ status: "applied" });
+    });
+  });
+
   describe("weblink nodes (PAR-14389 D1a)", () => {
     it("an agent writes an https link; http, javascript and userinfo are refused for every writer", async () => {
       const b = await board();

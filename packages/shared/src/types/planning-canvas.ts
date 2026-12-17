@@ -26,6 +26,31 @@ export const CANVAS_SHAPE_VARIANTS = [
   "rect",
   "pill",
   "diamond",
+  // Wave 3 (PAR-20549): flowchart, BPMN, UML and ERD variants. These names are the 14a/14b contract.
+  "parallelogram",
+  "document",
+  "cylinder",
+  "hexagon",
+  "circle",
+  "subroutine",
+  "stadium",
+  "bpmn_task",
+  "bpmn_event_start",
+  "bpmn_event_end",
+  "bpmn_event_intermediate",
+  "bpmn_gateway_exclusive",
+  "bpmn_gateway_parallel",
+  "bpmn_pool",
+  "uml_class",
+  "uml_actor",
+  "uml_usecase",
+  "uml_package",
+  "uml_component",
+  "uml_note",
+  "erd_entity",
+  "erd_weak_entity",
+  "erd_relationship",
+  "erd_attribute",
 ] as const;
 
 export type CanvasShapeVariant = (typeof CANVAS_SHAPE_VARIANTS)[number];
@@ -115,6 +140,7 @@ export const PLANNING_CANVAS_NODE_KINDS = [
   "weblink",
   "file",
   "chart",
+  "flow",
 ] as const;
 export type PlanningCanvasNodeKind = (typeof PLANNING_CANVAS_NODE_KINDS)[number];
 
@@ -244,18 +270,32 @@ export interface PlanningCanvasIssueQuery {
   limit: number;
 }
 
-export const PLANNING_CANVAS_TABLE_COLUMN_TYPES = ["text", "number", "status", "person", "date"] as const;
+export const PLANNING_CANVAS_TABLE_COLUMN_TYPES = ["text", "number", "status", "person", "date", "computed"] as const;
 export type PlanningCanvasTableColumnType = (typeof PLANNING_CANVAS_TABLE_COLUMN_TYPES)[number];
 export type PlanningCanvasTableCellValue = string | number | boolean | null;
+
+export const PLANNING_CANVAS_COMPUTED_FNS = ["sum", "average", "weighted_sum", "count"] as const;
+export type PlanningCanvasComputedFn = (typeof PLANNING_CANVAS_COMPUTED_FNS)[number];
+
+/** A column computed from other columns of the same table. No expressions: one function over 1-4 column ids. */
+export interface PlanningCanvasComputedSpec {
+  fn: PlanningCanvasComputedFn;
+  args: string[];
+  weightColumnId?: string;
+}
 
 export interface PlanningCanvasTableColumn {
   id: string;
   name: string;
   type: PlanningCanvasTableColumnType;
+  /** Only when `type` is `computed`. */
+  computed?: PlanningCanvasComputedSpec;
 }
 
 export interface PlanningCanvasTableRow {
   id: string;
+  /** Set on a row bound to an issue by a table `query`; its cells are custom values. */
+  issueId?: string;
   cells: Record<string, PlanningCanvasTableCellValue>;
 }
 
@@ -279,6 +319,8 @@ export interface PlanningCanvasTableData {
   columns: PlanningCanvasTableColumn[];
   rows: PlanningCanvasTableRow[];
   source?: PlanningCanvasConnectorSource;
+  /** Rows follow an issue query. Never together with `source`. */
+  query?: PlanningCanvasIssueQuery;
 }
 
 export interface PlanningCanvasKanbanData {
@@ -352,7 +394,17 @@ export interface PlanningCanvasChartData {
   title?: string;
 }
 
+export const PLANNING_CANVAS_FLOW_LIMITS = { stepsMax: 20, stepMaxLength: 2000 } as const;
+
+/** A flow card: an ordered list of steps an agent may run (wave 3). */
+export interface PlanningCanvasFlowData {
+  title?: string;
+  agentId?: string;
+  steps: string[];
+}
+
 export type PlanningCanvasTypedData =
+  | PlanningCanvasFlowData
   | PlanningCanvasTableData
   | PlanningCanvasKanbanData
   | PlanningCanvasTimelineData
@@ -384,12 +436,29 @@ export interface PlanningCanvasNodeFields {
   legacyId?: unknown;
 }
 
+export const PLANNING_CANVAS_CONNECTOR_ENDS = [
+  "none",
+  "arrow",
+  "open",
+  "triangle",
+  "diamond",
+  "diamond_filled",
+  "crow_one",
+  "crow_many",
+  "crow_zero_many",
+  "crow_one_many",
+] as const;
+export type PlanningCanvasConnectorEnd = (typeof PLANNING_CANVAS_CONNECTOR_ENDS)[number];
+
 export interface PlanningCanvasConnectorFields {
   fromKey: string;
   toKey: string;
   label?: string;
   color?: CanvasNodeColor;
   dashed?: boolean;
+  /** Missing = today's arrow at `endEnd` and nothing at `startEnd`. */
+  startEnd?: PlanningCanvasConnectorEnd;
+  endEnd?: PlanningCanvasConnectorEnd;
   legacyId?: unknown;
 }
 
@@ -423,6 +492,8 @@ export const PLANNING_CANVAS_CONTENT_FIELDS = [
   "noteId",
   "shape",
   "dashed",
+  "startEnd",
+  "endEnd",
   "highlighter",
 ] as const;
 

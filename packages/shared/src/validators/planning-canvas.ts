@@ -9,6 +9,9 @@ import {
   PLANNING_CANVAS_LIMITS,
   PLANNING_CANVAS_MEMBER_ACCESS,
   PLANNING_CANVAS_CHART_TYPES,
+  PLANNING_CANVAS_COMPUTED_FNS,
+  PLANNING_CANVAS_CONNECTOR_ENDS,
+  PLANNING_CANVAS_FLOW_LIMITS,
   PLANNING_CANVAS_NODE_KINDS,
   PLANNING_CANVAS_PARTNER_ACCESS,
   PLANNING_CANVAS_REF_NODE_KINDS,
@@ -133,13 +136,38 @@ export const planningCanvasTableCellValueSchema = z.union([
   z.boolean(),
   z.null(),
 ]);
-export const planningCanvasTableColumnSchema = z.strictObject({
-  id: tableIdSchema,
-  name: z.string().max(200),
-  type: z.enum(PLANNING_CANVAS_TABLE_COLUMN_TYPES),
-});
+export const planningCanvasComputedSpecSchema = z
+  .strictObject({
+    fn: z.enum(PLANNING_CANVAS_COMPUTED_FNS),
+    args: z.array(tableIdSchema).min(1).max(4),
+    weightColumnId: tableIdSchema.optional(),
+  })
+  .superRefine((spec, ctx) => {
+    if (spec.fn === "weighted_sum" && spec.weightColumnId === undefined) {
+      ctx.addIssue({ code: "custom", message: "weighted_sum needs weightColumnId", path: ["weightColumnId"] });
+    }
+    if (spec.fn !== "weighted_sum" && spec.weightColumnId !== undefined) {
+      ctx.addIssue({ code: "custom", message: "only weighted_sum takes weightColumnId", path: ["weightColumnId"] });
+    }
+  });
+export const planningCanvasTableColumnSchema = z
+  .strictObject({
+    id: tableIdSchema,
+    name: z.string().max(200),
+    type: z.enum(PLANNING_CANVAS_TABLE_COLUMN_TYPES),
+    computed: planningCanvasComputedSpecSchema.optional(),
+  })
+  .superRefine((column, ctx) => {
+    if (column.type === "computed" && !column.computed) {
+      ctx.addIssue({ code: "custom", message: "computed column needs computed", path: ["computed"] });
+    }
+    if (column.type !== "computed" && column.computed) {
+      ctx.addIssue({ code: "custom", message: "only a computed column takes computed", path: ["computed"] });
+    }
+  });
 export const planningCanvasTableRowSchema = z.strictObject({
   id: tableIdSchema,
+  issueId: z.string().uuid().optional(),
   cells: z.record(tableIdSchema, planningCanvasTableCellValueSchema),
 });
 
@@ -171,9 +199,22 @@ export const planningCanvasTableDataSchema = z
     columns: z.array(planningCanvasTableColumnSchema).max(L.tableColumnsMax),
     rows: z.array(planningCanvasTableRowSchema).max(L.tableRowsMax),
     source: planningCanvasConnectorSourceSchema.optional(),
+    query: planningCanvasIssueQuerySchema.optional(),
   })
   .superRefine((table, ctx) => {
+    if (table.query !== undefined && table.source !== undefined) {
+      ctx.addIssue({ code: "custom", message: "a table takes a query or a source, not both", path: ["query"] });
+    }
     const columnIds = new Set(table.columns.map((column) => column.id));
+    table.columns.forEach((column, index) => {
+      if (!column.computed) return;
+      const refs = [...column.computed.args, ...(column.computed.weightColumnId ? [column.computed.weightColumnId] : [])];
+      for (const ref of refs) {
+        if (!columnIds.has(ref) || ref === column.id) {
+          ctx.addIssue({ code: "custom", message: `computed column refers to missing column ${ref}`, path: ["columns", index, "computed"] });
+        }
+      }
+    });
     if (columnIds.size !== table.columns.length) ctx.addIssue({ code: "custom", message: "duplicate column id" });
     if (new Set(table.rows.map((row) => row.id)).size !== table.rows.length) {
       ctx.addIssue({ code: "custom", message: "duplicate row id" });
@@ -260,6 +301,15 @@ export const planningCanvasChartDataSchema = z.strictObject({
   title: z.string().max(200).optional(),
 });
 
+export const planningCanvasFlowDataSchema = z.strictObject({
+  title: z.string().max(300).optional(),
+  agentId: z.string().uuid().optional(),
+  steps: z
+    .array(z.string().min(1).max(PLANNING_CANVAS_FLOW_LIMITS.stepMaxLength))
+    .min(1)
+    .max(PLANNING_CANVAS_FLOW_LIMITS.stepsMax),
+});
+
 const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   table: planningCanvasTableDataSchema,
   kanban: planningCanvasKanbanDataSchema,
@@ -269,9 +319,11 @@ const TYPED_DATA_SCHEMAS: Partial<Record<PlanningCanvasNodeKind, z.ZodType>> = {
   weblink: planningCanvasWebLinkDataSchema,
   file: planningCanvasFileDataSchema,
   chart: planningCanvasChartDataSchema,
+  flow: planningCanvasFlowDataSchema,
 };
 
 export const planningCanvasTypedDataSchema = z.union([
+  planningCanvasFlowDataSchema,
   planningCanvasTableDataSchema,
   planningCanvasKanbanDataSchema,
   planningCanvasTimelineDataSchema,
@@ -308,6 +360,8 @@ const connectorShape = {
   label: z.string().max(120).optional(),
   color: z.enum(CANVAS_NODE_COLORS).optional(),
   dashed: z.boolean().optional(),
+  startEnd: z.enum(PLANNING_CANVAS_CONNECTOR_ENDS).optional(),
+  endEnd: z.enum(PLANNING_CANVAS_CONNECTOR_ENDS).optional(),
   legacyId: z.unknown().optional(),
 };
 const strokeShape = {
