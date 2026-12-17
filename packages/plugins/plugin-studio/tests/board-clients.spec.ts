@@ -256,7 +256,9 @@ describe("board generation charges the board's link (AC5)", () => {
     expect(out.data).toMatchObject({ status: "queued", client: { kind: "company", id: CLIENT_B } });
     const insert = genInsert(genWrites())!;
     expect(insert.params.slice(3, 6)).toEqual(["company", CLIENT_B, "Globex"]);
-    expect(insert.params.slice(-3, -1)).toEqual(["board", OWNER]);
+    // $20-$21 origin and acting person; $23-$25 are the Books bridge columns (PAR-20679), unset here.
+    expect(insert.params.slice(19, 21)).toEqual(["board", OWNER]);
+    expect(insert.params.slice(22)).toEqual([null, null, null]);
   });
 
   it("agent path: the same client is fine, another client is refused with wrong_client", async () => {
