@@ -74,9 +74,17 @@ describe("Books canvas card kinds: resolve, search, related", () => {
     expect(await relatedOf(PEN_NAME_CARD, { type: BOOK_CARD, id: "missing" })).toEqual([]);
     expect(await relatedOf(BOOK_CARD, { type: PEN_NAME_CARD, id: "missing" })).toEqual([]);
   });
-  it("refuses an `of` from another plugin", async () => {
-    for (const [type, of] of [[BOOK_CARD, PEN_NAME_CARD], [BOOK_CARD, SERIES_CARD], [SERIES_CARD, BOOK_CARD], [SERIES_CARD, PEN_NAME_CARD], [PEN_NAME_CARD, BOOK_CARD]] as const) {
-      expect(await relatedOf(type, { plugin: "partnersinbiz.crm", type: of, id: "pn1" })).toEqual([]);
+  it("answers only for an `of` from Books: a real record gives a group, the same id from another plugin gives none", async () => {
+    const cases = [
+      [BOOK_CARD, PEN_NAME_CARD, "pn1"],
+      [BOOK_CARD, SERIES_CARD, "s1"],
+      [SERIES_CARD, BOOK_CARD, "b1"],
+      [SERIES_CARD, PEN_NAME_CARD, "pn1"],
+      [PEN_NAME_CARD, BOOK_CARD, "b1"],
+    ] as const;
+    for (const [type, of, id] of cases) {
+      expect((await relatedOf(type, { type: of, id })).length, `${type} of ${of}`).toBeGreaterThan(0);
+      expect(await relatedOf(type, { plugin: "partnersinbiz.crm", type: of, id }), `${type} of ${of} (foreign)`).toEqual([]);
     }
   });
   it("pen-name resolve keeps archived pen names; search matches by name and leaves archived out", async () => {
